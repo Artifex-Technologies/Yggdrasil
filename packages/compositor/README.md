@@ -464,8 +464,10 @@ the brightness keys, an X11 program (XWayland started on demand, its menu where 
 into an X11 program and back, and between two Wayland programs) and the lock (Super+L, unlocked with the password) all
 worked. Not checked on that build: a screen plugged in (none at hand) and screen copies from GPU buffers. A screen plugged
 in was checked on 2026-11-28 with the packaged session (yggdrasil-compositor 1.0.0-211, from its own login entry): a
-monitor on HDMI-A-1 came up with the desktop, and unplugging it took it off. Screen copies from GPU buffers are still not
-checked on the laptop. With a finger
+monitor on HDMI-A-1 came up with the desktop, and unplugging it took it off. The same day, OBS's Screen Capture (PipeWire,
+through the installed desktop portal) streamed the whole 1920x1200 screen as BGRx for about a minute with no error; the
+portal negotiated shared memory, so screen copies straight into GPU buffers are still not seen on the laptop's hardware.
+With a finger
 there is no way yet to a dock app's menu (a right click's new window, close, keep in dock). The screen, backlight, screens
 off and suspend depend on Intel's driver here; AMD, NVIDIA and Arc laptops are still to be tried.
 
