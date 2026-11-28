@@ -193,6 +193,8 @@ pub struct Model {
     pub status: crate::status::Status,
     /// The trash has files in it (its dock icon shows full).
     pub trash_full: bool,
+    /// The lit half of the blink behind an asking window's icon (the panel turns it over while such a window is open).
+    pub ask_lit: bool,
     /// Fylgja (the notch) is open: its tab in the bar reaches down to meet the card.
     pub notch_open: bool,
     /// What Fylgja shows, read while it is open.
@@ -257,6 +259,30 @@ impl Hit {
         let (rx, ry, rw, rh) = self.rect;
         x >= rx && x < rx + rw && y >= ry && y < ry + rh
     }
+}
+
+/// Windows that wait for an answer only the person at the computer can give: the password box (authentication, Bluetooth
+/// pairing and network passwords are the same program). The dock blinks behind their icon so they are not lost among the others.
+const ASKING: &[&str] = &["yggdrasil-polkit"];
+
+/// Whether a window with this app id asks.
+pub fn asks(app_id: &str) -> bool {
+    ASKING.contains(&app_id)
+}
+
+/// The colour an asking window blinks in: the highlight (what is picked on a map: the time zone picker's chosen zone), which is
+/// the operating system's (`os`) or Yggdrasil's orange, a little deeper on the light style.
+pub fn ask_colour(dark: bool, os: Option<[u8; 3]>) -> paint::Rgba {
+    match os {
+        Some([r, g, b]) => (r, g, b, 255),
+        None if dark => (255, 140, 50, 255),
+        None => (234, 108, 16, 255),
+    }
+}
+
+/// The blink behind an asking window's icon: `rect` (the icon's own highlight area) filled, rounded.
+pub fn paint_ask(pix: &mut Pixmap, rect: (f32, f32, f32, f32), s: f32, colour: paint::Rgba) {
+    paint::fill_rounded(pix, rect.0, rect.1, rect.2, rect.3, 12.0 * s, colour);
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1924,7 +1950,9 @@ pub fn paint_dock(pix: &mut Pixmap, s: f32, m: &Model, fonts: &Fonts, icons: &mu
         let slots = if it.wins.is_empty() { vec![] } else { dot_slots(it.wins.len(), icon * s, 4.4 * s, 3.2 * s) };
         // this item's hits: its dots (when it has several windows), then the icon itself
         let span = hits.len()..hits.len() + if it.wins.len() > 1 { slots.len() } else { 0 } + 1;
-        if hover.is_some_and(|h| span.contains(&h)) {
+        if m.ask_lit && it.wins.iter().any(|&wi| asks(&m.wins[wi].app_id)) {
+            paint_ask(pix, rect, s, ask_colour(m.dark, yggdrasil_conf::integrations::default_highlight()));
+        } else if hover.is_some_and(|h| span.contains(&h)) {
             paint::fill_rounded(pix, rect.0, rect.1, rect.2, rect.3, 12.0 * s, lk.hover);
         }
         match icons.get_app(&it.icon, isz) {
@@ -2106,6 +2134,7 @@ mod tests {
             dark: true,
             status: Default::default(),
             trash_full: false,
+            ask_lit: true,
         };
         m.conf.notify_pane = true;
         let now = crate::notify::now_secs();
@@ -2164,10 +2193,35 @@ mod tests {
             dark: true,
             status: Default::default(),
             trash_full: false,
+            ask_lit: true,
         };
         let items = dock_items(&m);
         assert_eq!(items.iter().map(|i| i.app_id.as_str()).collect::<Vec<_>>(), vec!["vivaldi-stable", "minos", TRASH_ID]); // the trash is always last
         assert!(items.iter().all(|i| i.pinned && i.wins.is_empty()));
+    }
+
+    #[test]
+    fn the_password_box_asks_and_nothing_else_does() {
+        assert!(asks("yggdrasil-polkit"));
+        for other in ["agora", "yggdrasil-settings", "", "polkit", "Yggdrasil-Polkit"] {
+            assert!(!asks(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn an_asking_window_blinks_in_the_highlight_colour() {
+        // Yggdrasil's orange (the time zone map's chosen zone), deeper on the light style; the operating system's own if it names one
+        assert_eq!(ask_colour(true, None), (255, 140, 50, 255));
+        assert_eq!(ask_colour(false, None), (234, 108, 16, 255));
+        assert_eq!(ask_colour(true, Some([1, 2, 3])), (1, 2, 3, 255));
+        // behind the icon, as wide as the pointer's own highlight there, and nowhere else
+        let mut pix = Pixmap::new(80, 80).unwrap();
+        paint_ask(&mut pix, (14.0, 14.0, 52.0, 52.0), 1.0, ask_colour(true, None));
+        let at = |x: u32, y: u32| pix.pixel(x, y).map(|c| (c.red(), c.green(), c.blue(), c.alpha())).unwrap();
+        assert_eq!(at(40, 40), (255, 140, 50, 255));
+        assert_eq!(at(40, 16), (255, 140, 50, 255));
+        assert_eq!(at(4, 4).3, 0);
+        assert_eq!(at(14, 14).3, 0, "rounded: the corner stays clear");
     }
 
     #[test]

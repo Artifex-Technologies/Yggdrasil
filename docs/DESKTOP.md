@@ -18,7 +18,7 @@ files, Minos, installer, snapshots and settings.
 | Menus | The focused app's File/Edit/View in the top bar (global menu) | None (apps keep their own) |
 | Terminal | Ghostty (Win + Return): tabs in the title bar; F12 drop-down with tabs | foot (SUPER + Return) |
 | Launcher | Tap Meta (Kickoff), or Alt + F1 | SUPER + Space (fuzzel) |
-| Dock | Floating, always visible like the Windows taskbar: maximized and new windows stop above it | None (as in Omarchy) |
+| Dock | Floating, always visible like the Windows taskbar: maximized and new windows stop above it. A password box (authentication, Bluetooth pairing, a network password) has its own lock icon there and blinks in the highlight orange (the time zone map's) until it is answered | None (as in Omarchy) |
 | Full screen | Meta + F (or F11 in the app) covers the dock and top bar; Meta + Space brings them up over the app, Esc puts them away | SUPER + F |
 | Lock screen | Plasma's | hyprlock, the "Split" design from omarchy-lock-explorer |
 

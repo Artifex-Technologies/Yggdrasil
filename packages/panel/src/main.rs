@@ -441,7 +441,7 @@ struct State {
     zone_spotter: zones::Spotter,
     /// The short timers that run only while what they are for goes on (`Tick`): each is armed when that starts and dropped when it
     /// ends (`arm_timers`, after every pass of the event loop). Nothing ticks while the desktop is idle.
-    ticks: [Option<calloop::RegistrationToken>; 3],
+    ticks: [Option<calloop::RegistrationToken>; TICKS.len()],
     /// The timer for the next moment something waits for (a held key's repeat, the dock's window list, ...), and that moment.
     deadline: Option<(calloop::RegistrationToken, Instant)>,
     /// The bar's clock (a wall-clock timer), and whether it is armed for every second or every minute (None: arm it again).
@@ -4822,6 +4822,7 @@ fn main() {
             dark: system_dark(),
             status: Default::default(),
             trash_full: shell::trash_has_files(),
+            ask_lit: true,
             notch_open: false,
             fylgja: Default::default(),
             notch_w: 0.0,
@@ -4866,7 +4867,7 @@ fn main() {
         zone_hits: vec![],
         assist_after: None,
         zone_spotter: zones::Spotter::new(zones::input_dir(), zones::on()),
-        ticks: [None; 3],
+        ticks: [None; TICKS.len()],
         deadline: None,
         clock: None,
         clock_every_second: None,
@@ -5360,10 +5361,16 @@ enum Tick {
     Spot,
     /// A full-screen window is in front of the dock's screen: is the pointer pushed against the dock's edge?
     Peek,
+    /// A window that asks (the password box) is open: the dock blinks behind its icon.
+    Ask,
 }
 
-const TICKS: [(Tick, Duration); 3] =
-    [(Tick::Follow, Duration::from_millis(30)), (Tick::Spot, Duration::from_millis(60)), (Tick::Peek, Duration::from_millis(100))];
+const TICKS: [(Tick, Duration); 4] = [
+    (Tick::Follow, Duration::from_millis(30)),
+    (Tick::Spot, Duration::from_millis(60)),
+    (Tick::Peek, Duration::from_millis(100)),
+    (Tick::Ask, Duration::from_millis(550)),
+];
 
 /// Resting on a dock app this long (as Windows does) lists its windows.
 const HOVER: Duration = Duration::from_millis(400);
@@ -5374,6 +5381,7 @@ impl State {
             Tick::Follow => matches!(self.popup, Some(Popup { kind: PopupKind::Zones(ref z), .. }) if z.mode == zones::Mode::Drag),
             Tick::Spot => self.popup.is_none() && self.zone_spotter.held(),
             Tick::Peek => !self.covered.is_empty() || self.dock_peek.is_some(),
+            Tick::Ask => self.model.wins.iter().any(|w| w.listed() && shell::asks(&w.app_id)),
         }
     }
 
@@ -5387,6 +5395,10 @@ impl State {
                 }
             }
             Tick::Peek => self.check_dock_peek(),
+            Tick::Ask => {
+                self.model.ask_lit = !self.model.ask_lit;
+                self.dirty = true;
+            }
         }
     }
 
@@ -5479,6 +5491,8 @@ impl State {
                                 TimeoutAction::ToDuration(every)
                             } else {
                                 st.ticks[i] = None;
+                                // the next asking window starts lit
+                                st.model.ask_lit = true;
                                 TimeoutAction::Drop
                             }
                         })
