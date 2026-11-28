@@ -176,3 +176,53 @@ fn each_command_is_sent_once_and_its_answer_told_apart() {
         "an answer the fan driver took is no failure"
     );
 }
+
+#[test]
+fn one_live_frame_is_the_channel_in_software_mode_three_colour_packets_and_a_commit() {
+    // how iCUE lights a channel: the colours sent live, not an effect the device stores. One frame only (never a stream beside
+    // the fan driver); the device goes back to its own effect by itself after a short while.
+    let p = flash(1, 3, [0x7c, 0x54, 0xd6]);
+    assert_eq!(p.len(), 5);
+    assert_eq!(head(&p[0], 3), [0x38, 1, 2], "the channel plays what it is sent");
+    assert_eq!(head(&p[1], 8), [0x32, 1, 0, 3, 0, 0x7c, 0x7c, 0x7c], "red for LEDs 0 to 2");
+    assert_eq!(head(&p[2], 8), [0x32, 1, 0, 3, 1, 0x54, 0x54, 0x54], "green");
+    assert_eq!(head(&p[3], 8), [0x32, 1, 0, 3, 2, 0xd6, 0xd6, 0xd6], "blue");
+    assert_eq!(head(&p[4], 2), [0x33, 0xff]);
+    assert_eq!(flash(0, 200, [1, 2, 3])[1][3], 50, "one packet's worth of LEDs at most");
+}
+
+#[test]
+fn reading_asks_the_firmware_and_each_channels_led_groups_and_changes_nothing() {
+    let p = read();
+    assert_eq!(p.len(), 3);
+    assert_eq!(head(&p[0], 1), [0x02], "the firmware's version");
+    assert_eq!(head(&p[1], 2), [0x30, 0], "channel 1's LED groups");
+    assert_eq!(head(&p[2], 2), [0x30, 1]);
+}
+
+#[test]
+fn the_raw_answers_come_back_in_order_for_a_diagnosis() {
+    let mut a = [0u8; 16];
+    a[1] = 9;
+    let mut s = Stand { sent: vec![], answers: VecDeque::from([Some(a), None, Some([0u8; 16])]), stale: 0 };
+    let got = answers(&mut s, &read()).unwrap();
+    assert_eq!(got, vec![Some(a), None, Some([0u8; 16])]);
+    assert_eq!(s.sent.len(), 3);
+}
+
+#[test]
+fn the_helper_takes_read_and_flash_beside_an_effect() {
+    let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(ask(&v(&["read"])), Ok(Ask::Read));
+    assert_eq!(ask(&v(&["flash", "2", "30", "7C54D6"])), Ok(Ask::Flash(1, 30, [0x7c, 0x54, 0xd6])));
+    assert!(matches!(ask(&v(&["1", "10", "static"])), Ok(Ask::Effect(_))));
+    for bad in [
+        &["read", "x"][..],
+        &["flash", "3", "30", "7C54D6"],
+        &["flash", "1", "0", "7C54D6"],
+        &["flash", "1", "30"],
+        &["flash", "1", "30", "purple"],
+    ] {
+        assert!(ask(&v(bad)).is_err(), "{bad:?}");
+    }
+}

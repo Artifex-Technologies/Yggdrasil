@@ -14,18 +14,23 @@ fn main() {
     if dry {
         args.remove(0);
     }
-    let r = match cpro::request(&args) {
-        Ok(r) => r,
+    let ask = match cpro::ask(&args) {
+        Ok(a) => a,
         Err(e) => {
             eprintln!("lights-cpro: {e}");
             std::process::exit(2);
         }
     };
-    let packets = cpro::commands(&r);
+    let packets = match &ask {
+        cpro::Ask::Effect(r) => cpro::commands(r),
+        cpro::Ask::Read => cpro::read(),
+        cpro::Ask::Flash(channel, leds, colour) => cpro::flash(*channel, *leds, *colour),
+    };
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
     if dry {
         for p in &packets {
             let used = p.iter().rposition(|b| *b != 0).map_or(1, |i| i + 1).max(2);
-            println!("{}", p[..used].iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "));
+            println!("{}", hex(&p[..used]));
         }
         return;
     }
@@ -34,20 +39,42 @@ fn main() {
         eprintln!("lights-cpro: no Corsair Commander Pro is connected");
         std::process::exit(3);
     };
-    let went = cpro::Device::open(node).and_then(|mut d| {
-        let d: &mut dyn Port = &mut d;
-        cpro::exchange(d, &packets)
-    });
-    match went {
+    let mut device = match cpro::Device::open(node) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("lights-cpro: {}: {e}", node.display());
+            std::process::exit(4);
+        }
+    };
+    let port: &mut dyn Port = &mut device;
+    if ask == cpro::Ask::Read {
+        // each question and its raw answer; an answer may be one to the fan driver's own command (they arrive here too)
+        match cpro::answers(port, &packets) {
+            Ok(got) => {
+                for (p, a) in packets.iter().zip(got) {
+                    println!("asked {}: {}", hex(&p[..2]), a.map_or("no answer".to_string(), |a| hex(&a)));
+                }
+            }
+            Err(e) => {
+                eprintln!("lights-cpro: {}: {e}", node.display());
+                std::process::exit(4);
+            }
+        }
+        return;
+    }
+    let what = match &ask {
+        cpro::Ask::Effect(r) => format!("channel {}: {}", r.channel + 1, r.effect.mode.name()),
+        cpro::Ask::Flash(channel, leds, _) => format!("channel {}: one live frame on {} LEDs", channel + 1, (*leds).min(50)),
+        cpro::Ask::Read => String::new(),
+    };
+    match cpro::exchange(port, &packets) {
         Err(e) => {
             eprintln!("lights-cpro: {}: {e}", node.display());
             std::process::exit(4);
         }
         Ok(rep) => {
             println!(
-                "channel {}: {} sent ({} commands: {} answered, {} answer(s) went to the fan driver, {} refused)",
-                r.channel + 1,
-                r.effect.mode.name(),
+                "{what} sent ({} commands: {} answered, {} answer(s) went to the fan driver, {} refused)",
                 rep.sent,
                 rep.accepted,
                 rep.unanswered,

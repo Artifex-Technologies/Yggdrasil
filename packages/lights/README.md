@@ -16,8 +16,16 @@ The first part of Yggdrasil's lighting: a Corsair Commander Pro's two LED channe
 - Exit codes: 0 sent and nothing refused, 1 the device refused a command, 2 the request is not understood, 3 no Commander
   Pro, 4 the device could not be opened or written.
 
+For a diagnosis:
+
+    yggdrasil-lights-cpro read                        what the device answers about itself: its firmware's version and each
+                                                      channel's LED groups, as raw bytes; changes nothing
+    yggdrasil-lights-cpro flash CHANNEL LEDS RRGGBB   one live frame (the colours sent, as iCUE lights a channel, not an effect
+                                                      the device stores); the device returns to its own effect by itself
+
 It runs as root, because the Commander Pro's device node also sets the fan and pump speeds, so that node is not opened to
-the session. The program builds the device's LED commands only (0x33 to 0x39): nothing addresses fans, pump or sensors.
+the session. The program builds the device's LED commands only (0x30 to 0x3b), and the one question about its firmware: nothing addresses
+fans, pump or sensors.
 
 ## Beside the kernel's fan driver
 

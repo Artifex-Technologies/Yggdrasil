@@ -1,7 +1,8 @@
 //! A Corsair Commander Pro's lighting (USB 1b1c:0c10): a built-in effect for one of its two LED channels, which the device then
 //! plays by itself and keeps, also without power.
 //!
-//! Only the device's LED commands (0x33 to 0x39) are ever built here; nothing addresses its fans, pump or sensors. Every command
+//! Only the device's LED commands (0x30 to 0x3b) are ever built here, and one question that changes nothing (the firmware's
+//! version, for a diagnosis); nothing addresses its fans, pump or sensors. Every command
 //! is 64 bytes (the command byte, its values, zeros); hidraw takes it behind one zero byte, and the device answers 16 bytes whose
 //! first is 0 (done) or 1 (refused).
 //!
@@ -122,6 +123,26 @@ pub fn apply(channel: u8, leds: u8, e: &Effect, brightness: u8) -> Vec<Packet> {
     ]
 }
 
+/// One live frame: the channel set to play what it is sent, `colour` on its first `leds` LEDs (50 at most, one packet's
+/// worth), applied. This is how iCUE lights a channel. It is one frame for a diagnosis, never a stream (the fan driver shares
+/// the device): the device goes back to its own effect by itself after some seconds without another.
+pub fn flash(channel: u8, leds: u8, colour: [u8; 3]) -> Vec<Packet> {
+    let n = leds.min(50);
+    let mut p = vec![packet(&[0x38, channel, 2])];
+    for (which, value) in colour.into_iter().enumerate() {
+        let mut bytes = vec![0x32, channel, 0, n, which as u8];
+        bytes.extend(std::iter::repeat_n(value, n as usize));
+        p.push(packet(&bytes));
+    }
+    p.push(packet(&[0x33, 0xff]));
+    p
+}
+
+/// What is asked for a diagnosis, changing nothing: the firmware's version and each channel's LED groups.
+pub fn read() -> Vec<Packet> {
+    vec![packet(&[0x02]), packet(&[0x30, 0]), packet(&[0x30, 1])]
+}
+
 /// What hidraw is written: the command behind one zero byte (the device has no numbered reports).
 pub fn frame(p: &Packet) -> [u8; 65] {
     let mut f = [0u8; 65];
@@ -160,7 +181,9 @@ pub fn commands(r: &Request) -> Vec<Packet> {
 pub const USAGE: &str = "usage: yggdrasil-lights-cpro [--dry-run] CHANNEL LEDS EFFECT [--colours RRGGBB[,RRGGBB]] [--speed fast|medium|slow] [--backward] [--brightness 0-100] [--leds ws2812b|ucs1903]
   CHANNEL  1 or 2 (the Commander Pro's LED ports)
   LEDS     how many LEDs are on it, 1 to 204
-  EFFECT   off, static, pulse, shift, wave, visor, marquee, blink, sequential, rainbow, rainbow-wave";
+  EFFECT   off, static, pulse, shift, wave, visor, marquee, blink, sequential, rainbow, rainbow-wave
+for a diagnosis: yggdrasil-lights-cpro read (what the device answers about itself; changes nothing)
+                 yggdrasil-lights-cpro flash CHANNEL LEDS RRGGBB (one live frame; the device returns to its own effect by itself)";
 
 fn colour(text: &str) -> Option<[u8; 3]> {
     let h = text.strip_prefix('#').unwrap_or(text);
@@ -227,6 +250,36 @@ pub fn request(args: &[String]) -> Result<Request, String> {
     Ok(Request { channel, leds, effect, brightness, kind })
 }
 
+/// What the helper is asked to do.
+#[derive(Debug, PartialEq)]
+pub enum Ask {
+    /// A built-in effect on a channel.
+    Effect(Request),
+    /// `read`: what the device answers about itself.
+    Read,
+    /// `flash CHANNEL LEDS RRGGBB`: one live frame on a channel (0 or 1), its LEDs, the colour.
+    Flash(u8, u8, [u8; 3]),
+}
+
+/// The helper's arguments (after `--dry-run`), checked.
+pub fn ask(args: &[String]) -> Result<Ask, String> {
+    match args.first().map(String::as_str) {
+        Some("read") if args.len() == 1 => Ok(Ask::Read),
+        Some("read") => Err("read takes nothing after it".into()),
+        Some("flash") => {
+            let [_, channel, leds, hex] = args else { return Err("usage: yggdrasil-lights-cpro flash CHANNEL LEDS RRGGBB".into()) };
+            let channel = match channel.as_str() {
+                "1" => 0,
+                "2" => 1,
+                _ => return Err("the channel is 1 or 2".into()),
+            };
+            let leds = leds.parse::<u8>().ok().filter(|n| (1..=MAX_LEDS).contains(n)).ok_or("the number of LEDs is 1 to 204")?;
+            Ok(Ask::Flash(channel, leds, colour(hex).ok_or_else(|| format!("the colour is RRGGBB: {hex}"))?))
+        }
+        _ => request(args).map(Ask::Effect),
+    }
+}
+
 /// The Commander Pro's device nodes, from the USB ids /sys gives for each hidraw node (`sys` is /sys).
 pub fn find(sys: &Path) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(sys.join("class/hidraw")) else { return vec![] };
@@ -283,6 +336,18 @@ pub fn exchange(port: &mut dyn Port, packets: &[Packet]) -> std::io::Result<Repo
         }
     }
     Ok(r)
+}
+
+/// Sends each command once and gives back its raw answer (None: none came in time), for a diagnosis. An answer may be one
+/// to the fan driver's own command, which arrives here too.
+pub fn answers(port: &mut dyn Port, packets: &[Packet]) -> std::io::Result<Vec<Option<[u8; 16]>>> {
+    port.drain()?;
+    let mut got = vec![];
+    for p in packets {
+        port.send(&frame(p))?;
+        got.push(port.answer()?);
+    }
+    Ok(got)
 }
 
 /// The real device: its hidraw node, opened for reading and writing (root).
