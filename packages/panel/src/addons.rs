@@ -3,9 +3,9 @@
 //! An add-on describes itself in an integration file of kind `bar-item` (docs/INTEGRATIONS.md):
 //!
 //!   kind = bar-item
-//!   name = Agent usage
-//!   command = /usr/bin/yggdrasil-agent-usage --bar
-//!   interval = 300
+//!   name = Agents
+//!   command = /usr/bin/yggdrasil-agent-usage --agents
+//!   interval = 600
 //!
 //! The panel runs `command` every `interval` seconds (at least 60) on a thread of its own, with a 30-second limit and 64 KiB of output,
 //! and when the card is opened. It prints one JSON object:

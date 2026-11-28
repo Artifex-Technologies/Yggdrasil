@@ -9,7 +9,7 @@
 //!     session counts as running only while its process is the same one (`/proc/PID/stat`'s start time = `procStart`). Its
 //!     last activity is also the time of its transcript (`~/.claude/projects/FOLDER/ID.jsonl`, and the folder of its helpers):
 //!     only their times are looked at, never what is in them.
-//!   - Claude's limits: the same reading as the Agent usage pill (its four-minute cache, `crate::collect`).
+//!   - Claude's limits: the limits' own reading (its four-minute cache, `crate::collect`).
 //!   - Sarina and the other agents' usage records: `sarina fleet-status --json` (Sarina's docs/ECOSYSTEM.md, section 1). Its
 //!     text is someone else's and is treated as untrusted: control, bidi and zero-width characters removed, cut short.
 //!
@@ -137,7 +137,7 @@ pub fn claude_sessions(dir: &Path, proc_root: &Path, now: i64) -> Vec<Agent> {
     out
 }
 
-/// Claude's busiest window from the Agent usage record (its card lines): percent, and "Session (5-hour) 55%, resets 2:14 PM".
+/// Claude's busiest window from the limits' record (its lines): percent, and "Session (5-hour) 55%, resets 2:14 PM".
 pub fn claude_busiest(usage: &Value) -> Option<(f64, String)> {
     let lines = usage["lines"].as_array()?;
     let top = lines.iter().filter(|l| l["percent"].is_number()).max_by(|a, b| {
@@ -154,7 +154,7 @@ pub fn claude_busiest(usage: &Value) -> Option<(f64, String)> {
     Some((p, text))
 }
 
-/// Sarina and the other agents from `sarina fleet-status --json`. `claude_known`: Claude's limits come from the Agent usage
+/// Sarina and the other agents from `sarina fleet-status --json`. `claude_known`: Claude's limits come from this add-on's own
 /// reading, so a "claude" record would only say it again.
 pub fn fleet(doc: &Value, now: i64, claude_known: bool) -> Vec<Agent> {
     let mut out = vec![];
@@ -260,7 +260,19 @@ pub fn record(mut agents: Vec<Agent>, usage: &Value, fleet_note: &str, now: i64)
             l
         })
         .collect();
+    // then every limit as its own line (what the separate usage pill showed: the value, when it resets, the pace)
+    let mut lines = lines;
+    for limit in usage["lines"].as_array().into_iter().flatten() {
+        let mut l = limit.clone();
+        if let Some(t) = limit["title"].as_str() {
+            l["title"] = json!(format!("Limit · {t}"));
+        }
+        lines.push(l);
+    }
     let mut help = String::from("Read-only: nothing here starts or stops an agent.");
+    if let Some(h) = usage["help"].as_str().filter(|h| !h.is_empty()) {
+        help += &format!(" Limits: {h}");
+    }
     if agents.len() > shown {
         help += &format!(" {} more not shown.", agents.len() - shown);
     }
@@ -370,6 +382,37 @@ mod tests {
     }
 
     #[test]
+    fn the_limits_follow_the_agents_in_the_one_card() {
+        // one pill for both: the agents first, then every limit as the usage pill showed it (reset time, pace), named as limits
+        let now = 1_800_000_000;
+        let agents =
+            vec![Agent {
+                name: "Claude Code · a".into(), state: State::Working, last: Some(now - 5), percent: None, usage: String::new()
+            }];
+        let mut u = usage(now);
+        u["help"] = json!("From Claude Code's own sign-in.");
+        let rec = record(agents, &u, "", now);
+        let lines = rec["lines"].as_array().unwrap();
+        let limits = u["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 1 + limits.len(), "{lines:?}");
+        assert_eq!(lines[0]["title"], "Claude Code · a");
+        for (shown, limit) in lines[1..].iter().zip(limits) {
+            assert_eq!(shown["title"], format!("Limit · {}", limit["title"].as_str().unwrap()));
+            assert_eq!((&shown["value"], &shown["note"], &shown["percent"]), (&limit["value"], &limit["note"], &limit["percent"]));
+        }
+        assert_eq!(rec["text"], "Agents 1", "the pill stays short; its ring is the busiest limit");
+        assert!(rec["help"].as_str().unwrap().contains(u["help"].as_str().unwrap()), "where the limits come from is said too");
+        // no limit known: only the agents
+        let rec = record(
+            vec![Agent { name: "Codex".into(), state: State::Idle, last: Some(now), percent: None, usage: String::new() }],
+            &json!({}),
+            "",
+            now,
+        );
+        assert_eq!(rec["lines"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
     fn untrusted_text_is_cleaned() {
         assert_eq!(clean("\u{1b}]0;x\u{7}Cla\u{202e}ude\u{200b}  ", 40), "]0;xClaude");
         assert_eq!(clean("abcdef", 3), "abc");
@@ -461,7 +504,7 @@ mod tests {
         });
         let got = fleet(&doc, now, true);
         let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, ["Sarina", "Co[2Jdex", "gemini"], "Claude's record is left to the Agent usage reading");
+        assert_eq!(names, ["Sarina", "Co[2Jdex", "gemini"], "Claude's record is left to the limits' own reading");
         assert_eq!(got[0].state, State::Working);
         assert_eq!((got[1].state, got[1].percent), (State::Idle, Some(92.0)));
         assert!(got[1].usage.starts_with("Weekly 92%, resets "), "{}", got[1].usage);

@@ -130,9 +130,9 @@ new-device alert (`detector_id` "lan-watch", `event_kind` "new_lan_device") open
 
 ```
 kind = bar-item
-name = Agent usage
-command = /usr/bin/yggdrasil-agent-usage --bar   # prints one JSON object (below)
-interval = 300                                    # seconds between runs, at least 60; it also runs when its card is opened
+name = Agents
+command = /usr/bin/yggdrasil-agent-usage --agents   # prints one JSON object (below)
+interval = 600                                       # seconds between runs, at least 60; it also runs when its card is opened
 ```
 
 The panel runs the command on a thread of its own (30-second limit, 64 KiB of output) and shows a pill in the top bar; a click opens
@@ -168,10 +168,11 @@ redrawn by the panel every second, so a countdown needs no program running every
 
 #### The Agents item (packages/agent-usage)
 
-`agents.conf`, shipped with the Agent usage add-on, is one item for every AI agent on the computer: the pill is the number of
+`agents.conf`, the agent-usage add-on's one item, is every AI agent on the computer and Claude's limits: the pill is the number of
 agents running and a ring for the busiest limit; its card lists each agent (Claude Code's sessions, Sarina, other agents' usage
 records) with its state (working, idle, stopped), its usage and reset time where known, and when it last did something. It runs
-`yggdrasil-agent-usage --agents`, which reads Claude Code's own session notes, the Agent usage reading for Claude's limits and, when
+`yggdrasil-agent-usage --agents`, which reads Claude Code's own session notes, its reading of Claude's limits (each also a line of
+its own under the agents, with its reset time and pace) and, when
 the assistant has one, `sarina fleet-status --json`; it watches the folders those come from and is otherwise run every ten
 minutes. It is read-only: its card's one button opens the add-on's README ("How to start one"); starting an agent stays a command
 in a terminal that asks first (`sarina fleet-launch`). Without the assistant it shows Claude's sessions and limits; with no agent

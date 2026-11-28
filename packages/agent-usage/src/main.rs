@@ -1,6 +1,6 @@
-//! yggdrasil-agent-usage: a bar add-on (Yggdrasil's docs/INTEGRATIONS.md, kind bar-item) showing how much of Claude's limits is
-//! used: the weekly (7-day) window in the bar, red when it is ahead of an even pace through the week; the 5-hour window and any
-//! model-scoped windows in its card. Adapted from Omarchy's agent-usage plugin (robzolkos/omarchy-agent-usage, MIT) and Omarchy's
+//! yggdrasil-agent-usage: a bar add-on (Yggdrasil's docs/INTEGRATIONS.md, kind bar-item), one pill, Agents: the AI agents on
+//! this computer and how much of Claude's limits is used (each window with its reset time, the weekly one against an even pace
+//! through the week). The limits had a pill of their own until 2026-11-28; they are lines of the Agents card now. Adapted from Omarchy's agent-usage plugin (robzolkos/omarchy-agent-usage, MIT) and Omarchy's
 //! collector.
 //!
 //! Where the numbers come from: Anthropic's usage endpoint (api.anthropic.com/api/oauth/usage), asked with Claude Code's own
@@ -8,9 +8,8 @@
 //! (never on a command line other programs can read), and is never stored or refreshed here: Claude Code renews it itself.
 //! Answers are cached (~/.cache/yggdrasil/agent-usage/claude.json) and the endpoint is asked at most every four minutes.
 //!
-//!   yggdrasil-agent-usage --bar     the JSON the bar reads
-//!   yggdrasil-agent-usage           the same, readable
-//!   yggdrasil-agent-usage --agents  the Agents item's JSON (agents.rs): every agent, its state, usage and last activity
+//!   yggdrasil-agent-usage           Claude's limits, readable
+//!   yggdrasil-agent-usage --agents  the Agents item's JSON (agents.rs): every agent, its state, usage and last activity, then the limits
 //!   yggdrasil-agent-usage --act ID  a press on the Agents card (only "howto": this package's README)
 
 use std::io::Write;
@@ -273,10 +272,6 @@ fn main() {
         return;
     }
     let rec = collect();
-    if args.iter().any(|a| a == "--bar") {
-        println!("{rec}");
-        return;
-    }
     println!("{}", rec["text"].as_str().unwrap_or(""));
     for l in rec["lines"].as_array().into_iter().flatten() {
         println!(
