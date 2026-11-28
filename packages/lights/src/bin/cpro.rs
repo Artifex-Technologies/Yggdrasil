@@ -21,7 +21,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let packets = cpro::apply(r.channel, r.leds, &r.effect, r.brightness);
+    let packets = cpro::commands(&r);
     if dry {
         for p in &packets {
             let used = p.iter().rposition(|b| *b != 0).map_or(1, |i| i + 1).max(2);

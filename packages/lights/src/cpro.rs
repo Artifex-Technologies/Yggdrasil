@@ -129,16 +129,35 @@ pub fn frame(p: &Packet) -> [u8; 65] {
     f
 }
 
-/// What the helper is asked: a channel (0 or 1), how many of its LEDs, the effect and the brightness.
+/// The LED chips a channel drives (the device's port type): Corsair's strips and most fans, or the older SP fans' kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Ws2812b,
+    Ucs1903,
+}
+
+/// What the helper is asked: a channel (0 or 1), how many of its LEDs, the effect and the brightness, and the kind of LED
+/// when the device is to be told (iCUE tells it; a strip of the other kind than the device assumes stays dark).
 #[derive(Debug, PartialEq)]
 pub struct Request {
     pub channel: u8,
     pub leds: u8,
     pub effect: Effect,
     pub brightness: u8,
+    pub kind: Option<Kind>,
 }
 
-pub const USAGE: &str = "usage: yggdrasil-lights-cpro [--dry-run] CHANNEL LEDS EFFECT [--colours RRGGBB[,RRGGBB]] [--speed fast|medium|slow] [--backward] [--brightness 0-100]
+/// Every command of a request, in order: the LED type first when it is told, then the effect.
+pub fn commands(r: &Request) -> Vec<Packet> {
+    let mut p = vec![];
+    if let Some(k) = r.kind {
+        p.push(packet(&[0x3b, r.channel, if k == Kind::Ws2812b { 1 } else { 2 }]));
+    }
+    p.extend(apply(r.channel, r.leds, &r.effect, r.brightness));
+    p
+}
+
+pub const USAGE: &str = "usage: yggdrasil-lights-cpro [--dry-run] CHANNEL LEDS EFFECT [--colours RRGGBB[,RRGGBB]] [--speed fast|medium|slow] [--backward] [--brightness 0-100] [--leds ws2812b|ucs1903]
   CHANNEL  1 or 2 (the Commander Pro's LED ports)
   LEDS     how many LEDs are on it, 1 to 204
   EFFECT   off, static, pulse, shift, wave, visor, marquee, blink, sequential, rainbow, rainbow-wave";
@@ -169,6 +188,7 @@ pub fn request(args: &[String]) -> Result<Request, String> {
         Effect { mode, speed: Speed::Medium, forward: true, colours: vec![] }
     };
     let mut brightness = 100;
+    let mut kind = None;
     let mut it = options.iter();
     while let Some(o) = it.next() {
         let mut value = || it.next().ok_or_else(|| format!("{o} needs a value"));
@@ -185,6 +205,13 @@ pub fn request(args: &[String]) -> Result<Request, String> {
             "--brightness" => {
                 brightness = value()?.parse::<u8>().ok().filter(|n| *n <= 100).ok_or("the brightness is 0 to 100")?;
             }
+            "--leds" => {
+                kind = Some(match value()?.as_str() {
+                    "ws2812b" => Kind::Ws2812b,
+                    "ucs1903" => Kind::Ucs1903,
+                    k => return Err(format!("the kind of LED is ws2812b or ucs1903, not {k}")),
+                })
+            }
             "--colours" => {
                 let list = value()?;
                 let c: Option<Vec<[u8; 3]>> = list.split(',').map(colour).collect();
@@ -197,7 +224,7 @@ pub fn request(args: &[String]) -> Result<Request, String> {
             _ => return Err(format!("not understood: {o}")),
         }
     }
-    Ok(Request { channel, leds, effect, brightness })
+    Ok(Request { channel, leds, effect, brightness, kind })
 }
 
 /// The Commander Pro's device nodes, from the USB ids /sys gives for each hidraw node (`sys` is /sys).

@@ -84,6 +84,23 @@ fn the_request_names_a_channel_its_leds_and_an_effect() {
 }
 
 #[test]
+fn the_kind_of_led_on_a_channel_can_be_told_first() {
+    // iCUE tells the device which LED chips a channel drives; without it a strip of the other kind stays dark
+    let r = req(&["1", "10", "static", "--colours", "7c54d6", "--leds", "ucs1903"]).unwrap();
+    assert_eq!(r.kind, Some(Kind::Ucs1903));
+    let p = commands(&r);
+    assert_eq!(p.len(), 7);
+    assert_eq!(head(&p[0], 3), [0x3b, 0, 2], "the port's LED type, before anything is shown on it");
+    assert_eq!(head(&p[1], 2), [0x37, 0]);
+    let r = req(&["2", "10", "static", "--leds", "ws2812b"]).unwrap();
+    assert_eq!(head(&commands(&r)[0], 3), [0x3b, 1, 1]);
+    // not told: the device's own idea of it is left alone
+    let r = req(&["1", "10", "static"]).unwrap();
+    assert_eq!((r.kind, commands(&r).len()), (None, 6));
+    assert!(req(&["1", "10", "static", "--leds", "neopixel"]).is_err());
+}
+
+#[test]
 fn anything_else_is_refused() {
     for bad in [
         &["0", "10", "static"][..],
