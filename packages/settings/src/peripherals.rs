@@ -26,12 +26,12 @@ use crate::razer::{self, Change, Effect, ZoneKind};
 use crate::{sys, ui};
 
 /// Programs that set up devices of other makers: (program, title, what it is). A row opens each one installed.
-const TOOLS: [(&str, &str, &str); 5] = [
-    ("polychromatic-controller", "More Razer settings", "Polychromatic: effects, profiles and the rest of OpenRazer"),
+/// Other makers' own tools, offered when installed, for what this page does not do yet (receivers, macros, button mapping).
+/// None is a lighting app: lighting is set here, so nobody is sent to another program for it.
+const TOOLS: [(&str, &str, &str); 3] = [
     ("solaar", "Logitech devices", "Solaar: receivers, battery and the devices' own settings"),
-    ("ckb-next", "Corsair devices", "ckb-next: lighting, macros and keys"),
-    ("openrgb", "Lights of other makers", "OpenRGB: one app for many makers' lighting"),
-    ("piper", "Gaming mouse buttons and lights", "Piper: Logitech, SteelSeries, Roccat and others"),
+    ("ckb-next", "Corsair keyboards and mice", "ckb-next: macros, keys and DPI"),
+    ("piper", "Gaming mouse buttons", "Piper: Logitech, SteelSeries, Roccat and others"),
 ];
 const OPENRAZER: &str = "openrazer-daemon";
 /// How long a colour must stay put in the picker before it is sent (it changes on every pixel of a drag).
@@ -737,7 +737,7 @@ impl State {
                 let sub = match z.effect {
                     Some(e) => e.label(),
                     None if z.effects.is_empty() => "Brightness",
-                    None => "Another effect (set in Polychromatic or a game)",
+                    None => "Another effect (set by a game or another program)",
                 };
                 ui::row(ui, pal, next_first(), z.kind.label(), Some(sub), |ui| {
                     // right to left: the colour, the effect, the brightness
@@ -1000,6 +1000,14 @@ mod tests {
     use super::*;
 
     /// The desktop fixture's device offers: one to install, one answered "Don't ask again"; junk is no offer.
+    #[test]
+    fn the_page_sends_no_one_to_a_separate_lighting_app() {
+        // lighting is set here; the other makers' tools that stay do more than lights (receivers, macros, buttons)
+        let programs: Vec<&str> = TOOLS.iter().map(|t| t.0).collect();
+        assert_eq!(programs, ["solaar", "ckb-next", "piper"]);
+        assert!(!TOOLS.iter().any(|t| t.2.contains("Polychromatic") || t.2.contains("OpenRGB")));
+    }
+
     #[test]
     fn the_device_offers_come_from_the_offers_program() {
         let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/system.json")).unwrap();

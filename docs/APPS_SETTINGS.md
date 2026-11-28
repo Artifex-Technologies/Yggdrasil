@@ -386,7 +386,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     page, mice and mouse mats on the Mouse page, anything else on Peripherals itself. Every call has a 2-second limit and runs
     off the window's thread; a colour is sent once it has stayed put for 0.4 s; the daemon is never started by asking (a row
     offers "Start it" when it is installed but not running). `src/razer.rs`.
-  - **Other makers:** a row that opens Polychromatic, Solaar (Logitech), ckb-next (Corsair), OpenRGB or Piper when installed;
+  - **Other makers:** a row that opens Solaar (Logitech), ckb-next (Corsair) or Piper when installed, for what the page does not do yet (receivers, macros, button mapping). No lighting app is offered: lighting is set on this page;
     with none of them and no OpenRazer, one line points to Agora > Devices.
   - **Tests:** the OpenRazer client against a made-up daemon on a peer-to-peer D-Bus socket pair (devices, zones and effects
     from introspection, every change reaching the right method, a daemon that hangs giving up at the time limit); the
