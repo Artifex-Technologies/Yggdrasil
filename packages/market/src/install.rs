@@ -90,6 +90,14 @@ pub struct Job {
 
 pub type Shared = Arc<Mutex<Job>>;
 
+/// A command run with the sudo stand-in as its broker: the stand-in asks for everything under it, the component command's own
+/// steps and its yay's, so polkit, which remembers a password for the one program that asked, asks once for the whole install.
+fn under_broker(cmd: Vec<String>) -> (String, Vec<String>) {
+    let mut args = vec!["--broker".to_string(), "--".to_string()];
+    args.extend(cmd);
+    (SUDO_WRAPPER.into(), args)
+}
+
 /// A stand-in for `sudo` that asks through the desktop's password box (pkexec), for yay and for an OS's component command (AGORA_SUDO).
 const SUDO_WRAPPER: &str = "/usr/lib/agora/sudo";
 /// Runs one narrow pacman command as root and can cancel and clean it up (see packages/agora-helpers; the Python script it replaced is in git, packages/market/helpers/python/pkg-root until 2026-11-15).
@@ -127,7 +135,8 @@ pub fn command(e: &Entry, op: Op) -> Option<(String, Vec<String>)> {
             let mut cmd = crate::catalog::component_command()?;
             let prog = cmd.remove(0);
             cmd.extend(s(&[if op == Op::Remove { "remove" } else { "install" }, c]));
-            (prog, cmd)
+            cmd.insert(0, prog);
+            under_broker(cmd)
         }
         (_, Op::UpdateAll) => {
             // One yay run does it all: the repositories (its refresh becomes a full upgrade in the helper), then the AUR. Every root
@@ -642,6 +651,13 @@ mod tests {
 
     /// A recorded AUR install (an AUR dependency built first): the bar says which package is being built, and follows the builds
     /// instead of jumping to full at the first pacman install.
+    #[test]
+    fn a_components_install_runs_under_the_broker_so_it_asks_once() {
+        let (prog, args) = under_broker(["/usr/bin/os-apps", "install", "waydroid"].map(String::from).to_vec());
+        assert_eq!(prog, SUDO_WRAPPER);
+        assert_eq!(args, ["--broker", "--", "/usr/bin/os-apps", "install", "waydroid"]);
+    }
+
     #[test]
     fn an_aur_build_says_which_package_it_is_on() {
         let mut j = job();

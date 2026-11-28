@@ -22,6 +22,8 @@
 //! One check is stricter than the script's: its patterns ended in `$`, which in Python also matches before a final newline,
 //! so a package name or --ignore list ending in a newline passed them. Here a newline is never part of either.
 
+pub mod broker;
+
 use std::collections::BTreeSet;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};

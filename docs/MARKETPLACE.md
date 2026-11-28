@@ -78,6 +78,6 @@ It has no Cancel (cancelling a system upgrade half-way is not safe).
 
 A component (the operating system's own optional software) asks once as well (2026-11-27): the sudo stand-in sends every pacman
 command through `pkg-root`, whoever started it, and the component's own root steps (setup commands, groups, services) are one
-`COMPONENT setup ID...` step that `pkg-root` runs (packages/agora-helpers/README.md). A component with parts from the AUR asks once
-more, for its yay run (polkit remembers the password for the one program that asked). Before, a device offer's install asked at
+`COMPONENT setup ID...` step that `pkg-root` runs (packages/agora-helpers/README.md). The whole install runs under the sudo stand-in as a broker (2026-11-28), which makes every request in it, the component command's
+and its yay's, so a component with parts from the AUR asks once too (polkit remembers the password for the one program that asked). Before, a device offer's install asked at
 each of yay's steps, and each setup command, group or service asked on its own.

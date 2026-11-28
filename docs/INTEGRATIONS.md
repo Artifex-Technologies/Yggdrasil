@@ -63,7 +63,8 @@ Without one, Agora lists only the sources the user adds (each marked as not revi
 The component command gets Agora's sudo stand-in as AGORA_SUDO and runs its root steps through it. Its pacman commands, and
 `COMPONENT setup ID...` / `COMPONENT teardown ID...` (a component's own root steps after its packages are in and before they
 go: setup commands, groups, services), go through Agora's root helper, whose password polkit remembers a few minutes for the
-program that asked, so one install asks once. The helper runs `setup` and `teardown` as root, with SUDO_USER (the user who
+program that asked. Agora and the device offers start the component command under that stand-in as a broker (`sudo --broker --
+COMMAND install ID`; packages/agora-helpers/README.md), which makes every request in the install, so one install asks once. The helper runs `setup` and `teardown` as root, with SUDO_USER (the user who
 asked) and nothing else of the caller's environment, and only for the integration's own `component` (one absolute path; the
 integration file and the program root's and writable by no one else) with plain ids. Anything else the command runs through
 AGORA_SUDO asks every time.

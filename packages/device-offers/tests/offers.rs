@@ -40,7 +40,8 @@ impl World {
         w.tool("pacman", "printf '%s\\n' ${INSTALLED:-base}");
         w.tool("notify-send", "case \"$*\" in *-A*) [ -n \"$NO_SERVER\" ] && exit 1; echo \"$ANSWER\";; esac");
         w.tool("os-apps", "echo \"AGORA_SUDO=$AGORA_SUDO\" >> \"$WORLD/calls\"; exit ${APPS_RC:-0}");
-        w.tool("sudo", "");
+        // the password-box sudo as a broker: it runs the install as its child (and is what asks for everything under it)
+        w.tool("sudo", "[ \"$1\" = --broker ] && { shift 2; exec \"$@\"; }");
         // the dispatcher starts systemctl with a clean environment: this one knows its world by itself
         std::fs::create_dir_all(w.dir.join("bin")).unwrap();
         write_script(
@@ -170,6 +171,8 @@ fn online_a_razer_mouse_is_offered_and_installed_with_one_click() {
     assert!(q[0].contains("OpenRazer."), "the list's note");
     assert!(calls.contains("os-apps [install] [razer]\n"), "{calls}");
     assert!(calls.contains(&format!("AGORA_SUDO={}", w.dir.join("bin/sudo").display())), "root steps through the password box");
+    let broker = format!("sudo [--broker] [--] [{}] [install] [razer]\n", w.dir.join("bin/os-apps").display());
+    assert!(calls.contains(&broker), "under the broker, so the password is asked once for the whole install: {calls}");
     assert!(calls.contains("[Installed] [Ready: Razer.]"), "{calls}");
     assert_eq!(w.read("run/yggdrasil/device-offers-asked"), "razer\n");
     // the next trigger in this session asks nothing, whatever happened

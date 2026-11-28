@@ -174,12 +174,24 @@ fn ask(list: &[Offer]) -> Answer {
 fn install(os: &Os, list: &[Offer]) -> bool {
     let ids: Vec<String> = list.iter().flat_map(|o| o.components.iter().cloned()).collect();
     let names = names(list);
-    tell(&format!("Installing {names}"), "Your password is asked once (once more if something has to be built); this can take a while.");
+    tell(&format!("Installing {names}"), "Your password is asked once; this can take a while.");
     let log_path = yggdrasil_conf::dirs::state().join("device-offers.log");
     let _ = std::fs::create_dir_all(log_path.parent().unwrap_or(Path::new("/")));
     let log = std::fs::OpenOptions::new().append(true).create(true).open(&log_path);
-    let mut c = Command::new(&os.command[0]);
-    c.args(&os.command[1..]).arg("install").args(&ids).stdin(Stdio::null());
+    // under Agora's sudo stand-in as a broker: it asks for everything in the install (the component command's steps and its
+    // yay's), so the password box comes up once
+    let sudo = std::env::var("DEVICE_OFFERS_AGORA_SUDO").unwrap_or_else(|_| AGORA_SUDO.into());
+    let brokered = Path::new(&sudo).exists();
+    let mut c = if brokered {
+        let mut c = Command::new(&sudo);
+        c.args(["--broker", "--"]).args(&os.command);
+        c
+    } else {
+        let mut c = Command::new(&os.command[0]);
+        c.args(&os.command[1..]);
+        c
+    };
+    c.arg("install").args(&ids).stdin(Stdio::null());
     match log.and_then(|l| Ok((l.try_clone()?, l))) {
         Ok((o, e)) => {
             c.stdout(o).stderr(e);
@@ -188,8 +200,7 @@ fn install(os: &Os, list: &[Offer]) -> bool {
             c.stdout(Stdio::null()).stderr(Stdio::null());
         }
     }
-    let sudo = std::env::var("DEVICE_OFFERS_AGORA_SUDO").unwrap_or_else(|_| AGORA_SUDO.into());
-    if Path::new(&sudo).exists() {
+    if brokered {
         c.env("AGORA_SUDO", &sudo);
     }
     if c.status().is_ok_and(|s| s.success()) {

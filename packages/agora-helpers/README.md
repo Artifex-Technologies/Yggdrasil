@@ -17,7 +17,7 @@ Agora's cancel file, and a device offer's Razer install asked for the password a
 runs the operating system's component command (its `packages` integration's `component`, docs/INTEGRATIONS.md) as root:
 `COMMAND setup ID...` (a component's setup commands, groups and services, once its packages are in) or `teardown ID...` (its
 services switched off before they go). The stand-in sends `COMMAND setup|teardown ID...` here when COMMAND is that integration's,
-so the remembered password covers a component's whole install (once more for a yay run, which is another program asking). Only
+so the remembered password covers a component's own steps. Only
 the verb and plain ids (`a-z0-9._+-`, starting with a letter or digit, at most 64 characters) come from the caller; the program is
 read from `/usr/share/yggdrasil/integrations` and `/etc/yggdrasil/integrations` (the same rules as everywhere: the first
 `packages` integration, the administrator's file of the same name winning), and it must be one absolute path, with the
@@ -41,6 +41,24 @@ Python's `sys.exit(-N)` gave). Its cache folder is fixed: a root helper takes no
 Not 1:1: a package name or `--ignore` list that ends in a newline passed the script's patterns (`$` matches before a final
 newline in Python); here it is refused.
 
+## The broker: one password for a whole install
+
+    /usr/lib/agora/sudo --broker -- COMMAND...
+
+polkit remembers a password for the one program that asked. A component's install has two that ask (the component command,
+and the yay it starts for parts from the AUR), so it asked twice. As a broker, the stand-in starts COMMAND as its child with
+`AGORA_SUDO_BROKER` naming a socket in the user's runtime folder (`agora/broker-PID.sock`, the user's alone); every stand-in
+started under it sends its arguments there, and the broker starts pkexec for it and gives back pkexec's exit code. One
+program asks for the whole install, and the password box comes up once (again only if a build outlasts polkit's few
+minutes). Agora (components) and the device offers start the component command this way; a caller from another package
+checks `sudo --can` (it prints `broker`) first, since an older stand-in would take `--broker` for one of sudo's options.
+
+- A request is served only from the same user and from a program started, however far down, by COMMAND. Any other gets
+  exit code 126 and nothing is started for it.
+- What is asked for is checked as always: pacman and a component's setup go through pkg-root.
+- Without a runtime folder to listen in, COMMAND runs all the same and each stand-in under it asks for itself. A stand-in
+  whose broker is gone asks for itself; one that reached a broker never does, whatever goes wrong.
+
 ## Tests and parity
 
 `cargo test`: the script's 12 tests (`tests/test_agora_pkg_root.py`) carried over, hostile arguments, pacman's exit codes,
@@ -52,6 +70,11 @@ relative path, a path with arguments or `..`, no integration), the verb and id c
 nothing of the caller's environment (its arguments, environment and exit code written down), a cancel that stops it (130), and
 through the program itself its refusals before anything of the system is read. The sudo stand-in's tests check which commands
 go through pkg-root (pacman always, the component command's setup and teardown) and which do not.
+
+The broker (`tests/broker.rs`, with a stand-in pkexec that writes down which program started it): a component command that
+asks itself and through a yay under it gets every request made by one program, the broker; each request's exit code goes
+back to who asked; a program outside the install is refused and nothing is started; without a broker, or with one that is
+gone, the stand-in asks itself as before.
 
 `parity/compare.py` runs it and the script on the same cases in that sandbox, with a stand-in pacman: refusals, the shapes
 yay sends, pacman failing or killed, cancels before, during and just after a run. Exit code, output, pacman's calls, the
