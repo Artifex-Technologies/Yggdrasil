@@ -1,0 +1,27 @@
+[package]
+name = "yggdrasil-lights"
+version = "0.1.0"
+edition = "2021"
+description = "Lighting: the colours and effects of RGB equipment. First part: a Corsair Commander Pro's two LED channels, set through a root helper that accepts lighting commands only"
+license = "MPL-2.0"
+
+# The Commander Pro's lighting commands and the exchange with the device (no other part of the device is ever addressed).
+[lib]
+name = "lights"
+path = "src/lib.rs"
+
+# installed as /usr/lib/yggdrasil/lights-cpro: sets a built-in effect on the Commander Pro's LED channels (root: the device node
+# also sets the fan and pump speeds, so it is not opened to the session)
+[[bin]]
+name = "yggdrasil-lights-cpro"
+path = "src/bin/cpro.rs"
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

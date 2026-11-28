@@ -58,6 +58,7 @@ recipes are parsed. Every program ported from Python was measured against the Py
 | `packages/controllers` | `yggdrasil-controllers` | game controllers in the top bar: battery, rumble test, light bar colour, notifications |
 | `packages/gamepads` | | the game controller library that Settings and the controllers add-on share (reads sysfs) |
 | `packages/device-offers` | `yggdrasil-device-offers` | device software: the optional parts this computer's devices ask for (the installer ticks them), offered later once online or when such a device is plugged in ([README](packages/device-offers/README.md)) |
+| `packages/lights` | `yggdrasil-lights-cpro` | lighting, first part: a built-in effect (static, pulse, wave, rainbow, ...) for a Corsair Commander Pro's LED channels, through a root helper that builds lighting commands only |
 | `packages/laptop` | `yggdrasil-laptop` | a laptop's hardware: tablet mode and screen rotation on a 2-in-1, and the fingerprint reader (off until Secure Boot is on and the disk is encrypted) |
 | `packages/tzpicker` | | the time zone picker that Settings > Date & Time and the installer share: a world map and a short list ([README](packages/tzpicker/README.md)) |
 | `packages/geolocate` | | where the computer roughly is, for Weather's automatic place and Settings' automatic time zone: its IP address only, through beaconDB (no Wi-Fi networks, no hardware IDs), and nothing while a VPN is on |
