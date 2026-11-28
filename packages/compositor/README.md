@@ -462,7 +462,10 @@ suspend and resume (Wi-Fi back), screens off and woken by a key or a tap, the to
 scrolling), the touchscreen (the dock and the start button tapped, a long press on a dock app showing its windows' preview),
 the brightness keys, an X11 program (XWayland started on demand, its menu where clicked), drag and drop (a file from Files
 into an X11 program and back, and between two Wayland programs) and the lock (Super+L, unlocked with the password) all
-worked. Not checked on that build: a screen plugged in (none at hand) and screen copies from GPU buffers. With a finger
+worked. Not checked on that build: a screen plugged in (none at hand) and screen copies from GPU buffers. A screen plugged
+in was checked on 2026-11-28 with the packaged session (yggdrasil-compositor 1.0.0-211, from its own login entry): a
+monitor on HDMI-A-1 came up with the desktop, and unplugging it took it off. Screen copies from GPU buffers are still not
+checked on the laptop. With a finger
 there is no way yet to a dock app's menu (a right click's new window, close, keep in dock). The screen, backlight, screens
 off and suspend depend on Intel's driver here; AMD, NVIDIA and Arc laptops are still to be tried.
 
