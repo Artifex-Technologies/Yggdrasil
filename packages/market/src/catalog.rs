@@ -27,6 +27,23 @@ pub fn os_catalog() -> Option<String> {
     std::fs::read_to_string(os()?.path("catalog")?).ok()
 }
 
+/// A mark of the operating system's catalog as it is on disk now (0 without one): it changes when an update replaces the file,
+/// which is when the list of apps is read again.
+pub fn os_catalog_mark() -> u64 {
+    text_mark(&os_catalog().unwrap_or_default())
+}
+
+fn text_mark(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    if text.is_empty() {
+        0
+    } else {
+        h.finish() | 1
+    }
+}
+
 /// The program that installs and removes the operating system's optional components (`install ID` / `remove ID`), if any.
 pub fn component_command() -> Option<Vec<String>> {
     os()?.command("component")
@@ -457,12 +474,14 @@ pub fn local_builds() -> Vec<String> {
     v
 }
 
-/// What a full update must not take from the AUR: every package installed from outside the repositories (the operating system's
-/// own builds among them, and anything else installed by hand) that is not known to come from the AUR. yay treats every such
-/// package as an AUR one, so an AUR package with the same name and a higher version (anyone can publish one) would replace it.
+/// What a full update must not take from the AUR: every package installed from outside the repositories (`foreign`: the
+/// operating system's own builds made on this computer among them, and anything else installed by hand) that is not known to
+/// come from the AUR. yay treats every such package as an AUR one, so an AUR package with the same name and a higher version
+/// (anyone can publish one) would replace it. An own build (`local`) is skipped only while it is such a package: the names are
+/// given to pacman's `--ignore`, which holds back a repository's update too, so one that came from the operating system's
+/// repository must not be in the list, or its updates never arrive.
 pub fn aur_ignore(foreign: &[String], aur_allowed: &[String], local: &[String]) -> Vec<String> {
-    let mut v: Vec<String> = foreign.iter().filter(|p| !aur_allowed.contains(p)).cloned().collect();
-    v.extend(local.iter().cloned());
+    let mut v: Vec<String> = foreign.iter().filter(|p| !aur_allowed.contains(p) || local.contains(p)).cloned().collect();
     v.sort();
     v.dedup();
     v
@@ -647,14 +666,25 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_catalog_has_another_mark() {
+        // Agora, open while an update replaced the catalog, kept showing the old one (2026-11-29: the new apps were not there)
+        assert_eq!(text_mark(""), 0);
+        assert_ne!(text_mark(r#"{"apps":[]}"#), 0);
+        assert_eq!(text_mark(r#"{"apps":[]}"#), text_mark(r#"{"apps":[]}"#));
+        assert_ne!(text_mark(r#"{"apps":[]}"#), text_mark(r#"{"apps":[{"id":"lumo"}]}"#));
+    }
+
+    #[test]
     fn a_full_update_takes_only_known_aur_packages_from_the_aur() {
         let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let foreign = v(&["yggdrasil-settings", "heimdall-git", "yay", "spotify", "my-hand-built-thing"]);
-        let allowed = v(&["yay", "spotify"]);
-        let local = v(&["labyrinth-branding"]);
-        assert_eq!(
-            aur_ignore(&foreign, &allowed, &local),
-            v(&["heimdall-git", "labyrinth-branding", "my-hand-built-thing", "yggdrasil-settings"])
-        );
+        let foreign = v(&["yggdrasil-settings", "heimdall-git", "yay", "spotify", "my-hand-built-thing", "own-build-git"]);
+        let allowed = v(&["yay", "spotify", "own-build-git"]);
+        // the operating system's own builds: one installed by hand here (not from a repository), two that came from its repository
+        let local = v(&["own-build-git", "labyrinth-branding", "yggdrasil-panel"]);
+        let skip = aur_ignore(&foreign, &allowed, &local);
+        assert_eq!(skip, v(&["heimdall-git", "my-hand-built-thing", "own-build-git", "yggdrasil-settings"]));
+        // what a repository has is updated from it: skipping it would hold back the operating system's own updates (2026-11-29:
+        // "Update everything" left the panel's update in place three times, because every own build was skipped by name)
+        assert!(!skip.contains(&"yggdrasil-panel".to_string()) && !skip.contains(&"labyrinth-branding".to_string()));
     }
 }

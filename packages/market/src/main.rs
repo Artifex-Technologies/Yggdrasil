@@ -79,6 +79,8 @@ struct App {
     update_list: Vec<catalog::Update>,
     checking: bool,
     last_check: Option<Instant>,
+    /// The operating system's catalog as it was when the list of apps was last built (`catalog::os_catalog_mark`).
+    catalog_mark: u64,
     show_log: HashSet<String>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -147,6 +149,7 @@ impl App {
             update_list: vec![],
             checking: false,
             last_check: None,
+            catalog_mark: 0,
             show_log: HashSet::new(),
             tx,
             rx,
@@ -186,6 +189,7 @@ impl App {
 
     /// Put the built-in catalog and every enabled repository (from its last download; `download` fetches them again) together.
     fn rebuild(&mut self, ctx: &egui::Context, download: bool) {
+        self.catalog_mark = catalog::os_catalog_mark();
         let edition = catalog::edition();
         // the operating system's catalog is always first (empty when it has none)
         let os = catalog::os_catalog().and_then(|t| catalog::parse_catalog(&t, catalog::os_name(), true).ok()).unwrap_or_default();
@@ -292,6 +296,10 @@ impl App {
                     self.refresh_installed(ctx);
                     self.last_check = None; // look again soon: what was just installed may change the list
                     self.installs = history::load();
+                    // an update may have replaced the operating system's catalog: its new apps are shown without a restart
+                    if catalog::os_catalog_mark() != self.catalog_mark {
+                        self.rebuild(ctx, false);
+                    }
                 }
                 Msg::Details(id, d) => {
                     self.details_loading.remove(&id);
@@ -1104,7 +1112,7 @@ impl App {
                     && !self.is_running("*update*")
                     && ui
                         .add(
-                            egui::Button::new(RichText::new("Update everything").color(self.pal.on_accent()))
+                            egui::Button::new(RichText::new("Update all").color(self.pal.on_accent()))
                                 .fill(self.pal.accent)
                                 .min_size(vec2(150.0, 30.0)),
                         )
