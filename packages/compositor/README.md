@@ -524,7 +524,8 @@ ran, the user's bus had `WAYLAND_DISPLAY`, `DISPLAY` and `XDG_CURRENT_DESKTOP`, 
 `ctl quit` ended it cleanly ("the compositor ended after 48 s (status 0)", the panel stopped, the display taken off the bus).
 A screen's turn from Settings > Displays' file was tried there too: with `transform = 1` for the guest's screen in
 `~/.config/yggdrasil/monitors.lua` the compositor reported `logical=1080x1920` and drew the whole desktop turned (the bar along
-the screen's new top edge, the dock at its new bottom), and went back when the line was taken out; so Settings offers turning
+the screen's new top edge, the dock at its new bottom). Taking the line out again left the screen turned: a screen keeps
+its turn until a line or a command sets another (src/outputs.rs), so Settings writes `transform = 0` to turn it back. Settings offers turning
 on this compositor since that day (mirroring and a screen's own variable refresh are not read yet and are not offered).
 Not shown there: the password box's agent did not register (the guest signs in on a text console by itself beside ssh
 sessions, so polkit sees more than one session; it registers on a computer signed in through the login screen).
