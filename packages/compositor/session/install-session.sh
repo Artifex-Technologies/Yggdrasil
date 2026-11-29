@@ -12,7 +12,10 @@
 # What it puts where:
 #   /usr/local/lib/yggdrasil-own/yggdrasil-compositor, yggdrasil-panel   the release builds, copied (the checkout may change)
 #   /usr/local/bin/yggdrasil-compositor                                  a link to the compositor (the session finds it there)
-#   /usr/local/bin/yggdrasil-compositor-session                          the session's start (this folder)
+#   /usr/local/bin/yggdrasil-compositor-session                          the session's start: the Rust program (packages/session)
+#   /usr/local/bin/yggdrasil-compositor-session.sh                       the shell script it replaced on 2026-11-29, kept one
+#                                                                        week as the way back (to use it again: copy it over
+#                                                                        the file above)
 #   /usr/share/wayland-sessions/yggdrasil-compositor.desktop             the login screen's entry (this folder)
 #   (the panel build runs only in the own compositor's session: its start stops the autostart folder's panel and runs this
 #   one in its place, so the Yggdrasil session on Hyprland, the way back, keeps the packaged panel exactly as it was)
@@ -51,15 +54,15 @@ if [ "$MODE" = --undo ]; then
   step "the login screen's default back to what it was"
   if [ -f "$BACKUP" ]; then run cp -p "$BACKUP" "$GREETER"; else echo "   no backup ($BACKUP): left as it is"; grep -n '^session' "$GREETER" || true; fi
   step "the files this added"
-  run rm -f "$ENTRY" /usr/local/bin/yggdrasil-compositor-session /usr/local/bin/yggdrasil-compositor "$NVPROFILE"
+  run rm -f "$ENTRY" /usr/local/bin/yggdrasil-compositor-session /usr/local/bin/yggdrasil-compositor-session.sh /usr/local/bin/yggdrasil-compositor "$NVPROFILE"
   run rm -rf "$LIB"
   echo; echo "Done. Sign out: the login screen starts the Yggdrasil session on Hyprland again."
   exit 0
 fi
 
 step "the release builds in $BUILD"
-for b in yggdrasil-compositor yggdrasil-panel; do
-  [ -x "$BUILD/$b" ] || { echo "   missing $BUILD/$b: build it first (cargo build --release in packages/compositor and packages/panel)"; exit 1; }
+for b in yggdrasil-compositor yggdrasil-panel yggdrasil-compositor-session; do
+  [ -x "$BUILD/$b" ] || { echo "   missing $BUILD/$b: build it first (cargo build --release in packages/compositor, packages/panel and packages/session)"; exit 1; }
   echo "   $b: $(stat -c '%y' "$BUILD/$b" | cut -d. -f1), $(du -h "$BUILD/$b" | cut -f1)"
   if ldd "$BUILD/$b" | grep -q 'not found'; then echo "   $b needs a library that is not installed:"; ldd "$BUILD/$b" | grep 'not found'; exit 1; fi
 done
@@ -72,7 +75,8 @@ rm -rf "$rt"
 if printf '%s' "$out" | grep -q '^WAYLAND_DISPLAY='; then echo "   it started and made its socket"; else echo "   it did not start:"; printf '%s\n' "$out" | tail -5; exit 1; fi
 
 step "the session's start and the login screen's entry"
-sh -n "$HERE/yggdrasil-compositor-session" && echo "   yggdrasil-compositor-session: the shell reads it"
+# the Rust start says what it would set and run, starting nothing (its own check)
+if "$BUILD/yggdrasil-compositor-session" --check >/dev/null 2>&1; then echo "   yggdrasil-compositor-session (Rust): it runs and lists its steps"; else echo "   yggdrasil-compositor-session does not run: stopping"; exit 1; fi
 grep -q '^Exec=yggdrasil-compositor-session$' "$HERE/yggdrasil-compositor.desktop" && echo "   yggdrasil-compositor.desktop: Exec as expected (found on PATH: /usr/local/bin before the package's /usr/bin)"
 [ -x /usr/bin/yggdrasil-session ] && echo "   the way back, /usr/bin/yggdrasil-session (Hyprland), is installed" || { echo "   /usr/bin/yggdrasil-session is missing: no way back, stopping"; exit 1; }
 
@@ -85,7 +89,8 @@ run install -m755 "$BUILD/yggdrasil-panel" "$LIB/yggdrasil-panel"
 run ln -sf "$LIB/yggdrasil-compositor" /usr/local/bin/yggdrasil-compositor
 
 step "the session's start and the login screen's entry"
-run install -m755 "$HERE/yggdrasil-compositor-session" /usr/local/bin/yggdrasil-compositor-session
+run install -m755 "$BUILD/yggdrasil-compositor-session" /usr/local/bin/yggdrasil-compositor-session
+run install -m755 "$HERE/yggdrasil-compositor-session" /usr/local/bin/yggdrasil-compositor-session.sh
 run install -m644 "$HERE/yggdrasil-compositor.desktop" "$ENTRY"
 
 if [ -d /proc/driver/nvidia ]; then

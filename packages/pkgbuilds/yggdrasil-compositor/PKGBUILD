@@ -2,6 +2,8 @@
 # compositor)": the same desktop as the Yggdrasil session on Hyprland (the panel, idle and lock, the password box, the autostart
 # folder through yggdrasil-session.target), drawn by the compositor itself on the hardware (DRM/KMS through logind). When it
 # ends badly within its first seconds, its session start goes on with the Hyprland session instead, if that is installed.
+# It needs no Hyprland: the session's shared part is yggdrasil-session-base, and its start is yggdrasil-compositor-session
+# (Rust, packages/session; the shell script of the same name until 2026-11-29).
 # On NVIDIA: an application profile for the driver (read only by NVIDIA's driver; nothing on other GPUs) so the compositor's
 # freed GPU memory goes back instead of staying in the driver's pool (about 1 GB otherwise, as other Wayland compositors found).
 pkgname=yggdrasil-compositor
@@ -14,22 +16,24 @@ license=('MPL-2.0')
 depends=('gcc-libs' 'glibc' 'libdrm' 'libinput' 'libxkbcommon' 'lua54' 'mesa' 'pixman' 'seatd' 'systemd-libs'
          'xorg-xwayland' 'fontconfig'
          # the session it starts: the target, the autostart's programs, the careful log-out
-         'yggdrasil-session' 'yggdrasil-panel' 'yggdrasil-idle' 'yggdrasil-lock' 'yggdrasil-polkit' 'yggdrasil-portal')
-optdepends=('hyprsunset: Night Light (Settings > Displays)'
-            'xdg-desktop-portal-hyprland: screenshots and screen sharing through the portal')
+         'yggdrasil-session-base' 'yggdrasil-panel' 'yggdrasil-idle' 'yggdrasil-lock' 'yggdrasil-polkit' 'yggdrasil-portal')
+optdepends=('hyprsunset: Night Light (Settings > Displays)')
 makedepends=('cargo')
 backup=('etc/nvidia/nvidia-application-profiles-rc.d/50-yggdrasil-compositor')
 options=('!lto')
 
 _src="$startdir/../../compositor"
 _wm="$startdir/../../wm"
+_session="$startdir/../../session"
 # the system's version (VERSION at the top); the build number counts the commits that touch these folders and this recipe
 . "$startdir/../../../scripts/package-version.sh"
-_version "$startdir" "$_src" "$_wm"
+_version "$startdir" "$_src" "$_wm" "$_session"
 
 build() {
   cd "$_src"
   cargo build --release --locked --target-dir "$srcdir/target"
+  cd "$_session"
+  cargo build --release --locked --target-dir "$srcdir/target" --bin yggdrasil-compositor-session
 }
 
 check() {
@@ -40,7 +44,7 @@ check() {
 
 package() {
   install -Dm755 "$srcdir/target/release/yggdrasil-compositor" "$pkgdir/usr/bin/yggdrasil-compositor"
-  install -Dm755 "$_src/session/yggdrasil-compositor-session" "$pkgdir/usr/bin/yggdrasil-compositor-session"
+  install -Dm755 "$srcdir/target/release/yggdrasil-compositor-session" "$pkgdir/usr/bin/yggdrasil-compositor-session"
   install -Dm644 "$_src/session/yggdrasil-compositor.desktop" "$pkgdir/usr/share/wayland-sessions/yggdrasil-compositor.desktop"
   install -Dm644 "$_src/session/nvidia-application-profile.json" \
     "$pkgdir/etc/nvidia/nvidia-application-profiles-rc.d/50-yggdrasil-compositor"

@@ -156,3 +156,30 @@ fn the_own_panel_build_takes_the_packaged_panels_place_and_a_test_leaves_the_use
     // YGGDRASIL_SESSION_TEST: nothing stopped at the end
     assert!(!sc.iter().any(|l| l.contains("yggdrasil-own-panel.service") || l.contains("unset-environment WAYLAND_DISPLAY")), "{sc:?}");
 }
+
+#[test]
+fn check_lists_what_the_session_would_do_and_starts_nothing() {
+    // what an installer runs before it trusts a build with a login: nothing is started, not the compositor, not a unit
+    let w = World::new("check");
+    let b = |n: &str| w.dir.join("bin").join(n);
+    let o = Command::new(env!("CARGO_BIN_EXE_yggdrasil-compositor-session"))
+        .arg("--check")
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", w.dir.join("bin").display()))
+        .env("HOME", w.dir.join("home"))
+        .env("XDG_RUNTIME_DIR", w.dir.join("run"))
+        .env("YGGDRASIL_COMPOSITOR", b("fake-compositor"))
+        .env("YGGDRASIL_SESSION_FALLBACK", b("fake-hyprland-session"))
+        .env("YGGDRASIL_OWN_PANEL", w.dir.join("no-own-panel"))
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("XDG_CURRENT_DESKTOP=Yggdrasil-Compositor:Yggdrasil"), "{out}");
+    assert!(out.contains("fake-compositor --drm --run") && out.contains("--autostart"), "{out}");
+    assert!(out.contains("systemctl --user import-environment WAYLAND_DISPLAY DISPLAY"), "{out}");
+    assert!(out.contains("fake-hyprland-session (installed)"), "the way back and whether it is there: {out}");
+    for noted in ["compositor", "systemctl", "systemd-cat", "dbus", "fallback", "splash"] {
+        assert!(w.log(noted).is_empty(), "{noted} was started");
+    }
+}

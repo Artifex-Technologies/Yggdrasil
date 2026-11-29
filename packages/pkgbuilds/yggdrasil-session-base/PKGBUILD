@@ -1,0 +1,51 @@
+# Yggdrasil's desktop session, the part every compositor shares: the session target (starting it starts the autostart folder:
+# the panel, the idle watch and lock, the password box), the window keys yggdrasil-snap and yggdrasil-close and the careful
+# log-out yggdrasil-logout (Rust, packages/wm: they speak to whichever compositor runs), the magnifier and the screen reader
+# switch (packages/session), and the rule that lets the person at the screen read their own mice and touchpads.
+#
+# It needs no compositor of its own: yggdrasil-compositor (Yggdrasil's own) and yggdrasil-session (the session on Hyprland)
+# each depend on it. Until 2026-11-29 all of this was inside yggdrasil-session, which needs Hyprland, so Hyprland could not be
+# removed from a computer that runs the own compositor.
+pkgname=yggdrasil-session-base
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Yggdrasil's desktop session, the part its compositors share: the session target, the window keys, the careful log-out"
+arch=('x86_64')
+url="https://github.com/Artifex-Technologies/Yggdrasil"
+license=('MPL-2.0')
+depends=('gcc-libs' 'yggdrasil-panel' 'yggdrasil-idle' 'yggdrasil-lock' 'yggdrasil-polkit' 'yggdrasil-portal'
+         'grim' 'slurp' 'wl-clipboard' 'libnotify' 'xdg-user-dirs')
+optdepends=('ghostty: the terminal on Super+Return' 'btop: running programs on Ctrl+Shift+Esc')
+makedepends=('cargo')
+options=('!lto')
+
+_src="$startdir/../../session"
+_wm="$startdir/../../wm"
+# The version is the system's (VERSION at the top of this repository); the build number counts the commits since that release
+# which touch the folders above, the crates they use and this recipe (scripts/package-version.sh, Labyrinth_OS docs/VERSIONING.md)
+. "$startdir/../../../scripts/package-version.sh"
+_version "$startdir" "$_src" "$_wm"
+
+build() {
+  cd "$_wm"
+  cargo build --release --locked --target-dir "$srcdir/target"
+  cd "$_src"
+  cargo build --release --locked --target-dir "$srcdir/target" --bin yggdrasil-zoom --bin yggdrasil-screen-reader
+}
+
+check() {
+  cd "$_wm"
+  cargo test --release --locked --target-dir "$srcdir/target"
+}
+
+package() {
+  install -Dm755 "$srcdir/target/release/yggdrasil-snap" "$pkgdir/usr/bin/yggdrasil-snap"
+  install -Dm755 "$srcdir/target/release/yggdrasil-close" "$pkgdir/usr/bin/yggdrasil-close"
+  install -Dm755 "$srcdir/target/release/yggdrasil-logout" "$pkgdir/usr/bin/yggdrasil-logout"
+  install -Dm755 "$srcdir/target/release/yggdrasil-zoom" "$pkgdir/usr/bin/yggdrasil-zoom"
+  install -Dm755 "$srcdir/target/release/yggdrasil-screen-reader" "$pkgdir/usr/bin/yggdrasil-screen-reader"
+  # the person at the screen may read their mice and touchpads (the end of a window drag, for window zones); never keyboards
+  install -Dm644 "$_src/udev/71-yggdrasil-pointer.rules" "$pkgdir/usr/lib/udev/rules.d/71-yggdrasil-pointer.rules"
+  # the session target: starting it starts the autostart folder (the panel and the rest)
+  install -Dm644 "$_src/systemd/yggdrasil-session.target" "$pkgdir/usr/lib/systemd/user/yggdrasil-session.target"
+}

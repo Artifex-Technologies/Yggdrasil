@@ -343,7 +343,11 @@ RESOURCE_MANAGER` shows Xft.dpi 120, and a GTK window under X11 drew at its plac
    cases (the laptop at 1.5 and 2, portrait, a bare screen, no gap), `tests/places.rs` and `tests/behaviour.rs`. Left: the
    session checks again 150 ms and 1.2 s after a window opens (Electron sets its saved size late); here a window is placed
    once, at its first picture, and a size it sets for itself later is left as it is.
-10. **The session:** `yggdrasil-session` starting it instead of Hyprland (the environment to systemd and D-Bus, the autostart
+10. **The session:** since 2026-11-29 the own compositor's session needs no Hyprland: its start is `yggdrasil-compositor-session`
+   (Rust, `packages/session/src/own_session.rs`; `--check` lists what it would set and start and starts nothing), and the part
+   both sessions share (the session target, the window keys, the careful log-out, the magnifier, the screen reader switch) is
+   the package `yggdrasil-session-base`; `yggdrasil-session` is only the Hyprland session and can be removed with Hyprland
+   (proved in the test machine, "The whole desktop without Hyprland" below). Before that: `yggdrasil-session` starting it instead of Hyprland (the environment to systemd and D-Bus, the autostart
    target, restarts after a crash), and a log kept across a crash. A first step, 2026-11-13: the launcher is Rust now, and
    `packages/session/tests/nested_session.rs` starts it with this compositor, headless, in Hyprland's place (a stand-in
    "Hyprland" on the PATH runs it), with the autostart line of yggdrasil.lua as its `--run` program and stand-ins for systemd and
@@ -509,6 +513,17 @@ in on tty1 by itself; `deploy` copies the release builds in; `start [ARGS]` runs
 the own session's environment (default: the panel and Settings); `shot NAME [KEYS]` presses keys and saves the screen (through
 QEMU's VNC socket, which reads the virgl picture back); `type`, `click`, `move` give input; `ctl`, `measure`, `stop`. Screenshots
 stay in the VM's folder, not here.
+
+**The whole desktop without Hyprland** (`drm-vm.sh session PACKAGE-FILE...`, 2026-11-29): the guest gets Labyrinth's package
+repository, the given package files are installed with pacman (their dependencies come from the repository), and tty1 starts
+`yggdrasil-compositor-session` as the login screen does. Tried with `yggdrasil-session-base` 1.0.0-57 and `yggdrasil-compositor`
+1.0.0-234 built from this tree: pacman installed the desktop (the panel, the idle watch, the lock, the password box, the
+portal) with no `hyprland`, `yggdrasil-session` or `xdg-desktop-portal-hyprland` in the guest; the session's start (Rust)
+brought up the compositor on the screen, `yggdrasil-session.target` was active, the panel, the idle watch and the clipboard
+ran, the user's bus had `WAYLAND_DISPLAY`, `DISPLAY` and `XDG_CURRENT_DESKTOP`, the top bar and the dock were drawn, and
+`ctl quit` ended it cleanly ("the compositor ended after 48 s (status 0)", the panel stopped, the display taken off the bus).
+Not shown there: the password box's agent did not register (the guest signs in on a text console by itself beside ssh
+sessions, so polkit sees more than one session; it registers on a computer signed in through the login screen).
 
 ## Building and running the tests
 

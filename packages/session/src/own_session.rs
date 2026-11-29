@@ -15,6 +15,7 @@
 //! session's units are not stopped at the end).
 //!
 //! It replaces the shell script of the same name (packages/compositor/session), with the same steps in the same order.
+//! `--check` lists what it would set and start and starts nothing.
 
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
@@ -154,17 +155,47 @@ fn is_executable(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
+/// `yggdrasil-compositor-session --check`: what the session would set and start, in order, starting nothing (an installer
+/// runs it before it trusts a build with a login).
+pub fn check_text(nvidia: bool, own_panel: Option<&Path>, compositor: &str, fallback: &str, fallback_there: bool) -> String {
+    let mut out = String::from("the environment:\n");
+    for (k, v) in environment(nvidia) {
+        out += &format!("  {k}={v}\n");
+    }
+    out += &format!("the compositor:\n  systemd-cat -t yggdrasil-compositor {compositor} --drm --run {ME} --autostart\n");
+    out += "its first program (--autostart):\n";
+    for step in autostart_steps(nvidia, own_panel) {
+        let words: Vec<String> = step.iter().map(|w| w.to_string_lossy().into_owned()).collect();
+        out += &format!("  {}\n", words.join(" "));
+    }
+    out += &format!(
+        "the way back when it ends badly within {EARLY_SECS} s:\n  {fallback} ({})\n",
+        if fallback_there { "installed" } else { "not installed" }
+    );
+    out
+}
+
 /// The session: the compositor with its autostart, then what comes after it.
 pub fn main() -> ! {
-    if std::env::args().nth(1).as_deref() == Some("--autostart") {
+    let asked = std::env::args().nth(1);
+    if asked.as_deref() == Some("--autostart") {
         std::process::exit(autostart());
     }
     let nvidia = Path::new(NVIDIA).exists();
+    let compositor = var("YGGDRASIL_COMPOSITOR").unwrap_or_else(|| "yggdrasil-compositor".into());
+    let fallback = var("YGGDRASIL_SESSION_FALLBACK").unwrap_or_else(|| "/usr/bin/yggdrasil-session".into());
+    if asked.as_deref() == Some("--check") {
+        let own = var("YGGDRASIL_OWN_PANEL").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(OWN_PANEL));
+        let own = is_executable(&own).then_some(own.as_path());
+        print!(
+            "{}",
+            check_text(nvidia, own, &compositor.to_string_lossy(), &fallback.to_string_lossy(), is_executable(Path::new(&fallback)))
+        );
+        std::process::exit(0);
+    }
     for (k, v) in environment(nvidia) {
         std::env::set_var(k, v);
     }
-    let compositor = var("YGGDRASIL_COMPOSITOR").unwrap_or_else(|| "yggdrasil-compositor".into());
-    let fallback = var("YGGDRASIL_SESSION_FALLBACK").unwrap_or_else(|| "/usr/bin/yggdrasil-session".into());
     let test = var("YGGDRASIL_SESSION_TEST").is_some();
     // Restart and Shut down: yggdrasil-logout closes every window, writes "reboot" or "poweroff" here and ends the
     // compositor; this does it once the compositor has let go of the screen (as yggdrasil-session does for Hyprland). A note

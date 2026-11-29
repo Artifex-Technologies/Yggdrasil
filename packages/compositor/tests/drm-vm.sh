@@ -14,6 +14,10 @@
 #   drm-vm.sh start [ARGS]     start the compositor on tty1 through logind: --drm ARGS (default: the panel and Settings), with
 #                              the session's environment (session/yggdrasil-compositor-session's exports), then
 #                              YGG_DRM_ENV="VAR=value ..." (YGGDRASIL_COMPOSITOR_RENDERER=pixman, ..._DEBUG=1)
+#   drm-vm.sh session PKG...   the whole desktop from packages, with no Hyprland in the guest: adds Labyrinth's package
+#                              repository once, installs the given package files (yggdrasil-session-base, yggdrasil-compositor;
+#                              their dependencies come from the repository), and tty1 starts yggdrasil-compositor-session as
+#                              the login screen does. `drm-vm.sh start` goes back to the bare compositor from ~/bin
 #   drm-vm.sh ctl COMMAND      the running compositor's control socket (outputs, windows, quit, ...)
 #   drm-vm.sh shot NAME [KEYS [WAIT]]   press KEYS (QEMU names: ctrl-alt-f2), wait, and save the screen as $YGG_DRM_VM/shots/NAME.png
 #   drm-vm.sh type TEXT | click X Y | move X Y   keyboard and tablet input, as a person gives it
@@ -68,7 +72,7 @@ provision)
       sudo tee /etc/systemd/system/getty@tty1.service.d/autologin.conf >/dev/null
     grep -q drm-start ~/.bash_profile 2>/dev/null ||
       printf "\nif [ \"\$(tty)\" = /dev/tty1 ] && [ -x ~/drm-start ]; then ~/drm-start; fi\n" >> ~/.bash_profile
-    printf "#!/bin/sh\nexport PATH=\"\$HOME/bin:\$PATH\" LIBSEAT_BACKEND=logind XDG_SESSION_TYPE=wayland\ncd ~\n[ -f ~/drm-env ] && . ~/drm-env\nyggdrasil-compositor --drm \$(cat ~/drm-args 2>/dev/null) > ~/drm.log 2>&1\necho \"compositor ended: \$?\" >> ~/drm.log\n" > ~/drm-start
+    printf "#!/bin/sh\n[ -f ~/drm-session ] && { export LIBSEAT_BACKEND=logind; cd ~; exec yggdrasil-compositor-session > ~/session.log 2>&1; }\nexport PATH=\"\$HOME/bin:\$PATH\" LIBSEAT_BACKEND=logind XDG_SESSION_TYPE=wayland\ncd ~\n[ -f ~/drm-env ] && . ~/drm-env\nyggdrasil-compositor --drm \$(cat ~/drm-args 2>/dev/null) > ~/drm.log 2>&1\necho \"compositor ended: \$?\" >> ~/drm.log\n" > ~/drm-start
     chmod +x ~/drm-start; mkdir -p ~/bin; sudo systemctl daemon-reload; echo provisioned'
   ;;
 deploy)
@@ -87,13 +91,35 @@ start)
 "
   for kv in ${YGG_DRM_ENV:-}; do env="${env}export $kv
 "; done
-  ssh_ "XDG_RUNTIME_DIR=/run/user/1000 bin/yggdrasil-compositor ctl quit 2>/dev/null; sleep 1
+  ssh_ "XDG_RUNTIME_DIR=/run/user/1000 bin/yggdrasil-compositor ctl quit 2>/dev/null; sleep 1; rm -f ~/drm-session
     printf '%s' '$env' > ~/drm-env; printf '%s\n' '$args' > ~/drm-args
     sudo systemctl restart getty@tty1; sleep 8; head -4 ~/drm.log"
   ;;
+session)
+  shift
+  [ $# -gt 0 ] || { echo "usage: drm-vm.sh session PACKAGE-FILE..." >&2; exit 2; }
+  scp -q -i "$VM/key" -P 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$@" ygg@127.0.0.1:/tmp/
+  names=$(for f in "$@"; do printf '/tmp/%s ' "$(basename "$f")"; done)
+  repo=https://github.com/Artifex-Technologies/Labyrinth_OS/releases/download/packages
+  ssh_ "set -e
+    if ! grep -q '^\[labyrinth\]' /etc/pacman.conf; then
+      curl -fsSL -o /tmp/labyrinth-keyring.pkg.tar.zst $repo/labyrinth-keyring-2026.11.05-2-any.pkg.tar.zst
+      sudo pacman -U --noconfirm --needed /tmp/labyrinth-keyring.pkg.tar.zst >/dev/null
+      printf '\n[labyrinth]\nSigLevel = Required\nServer = $repo\n' | sudo tee -a /etc/pacman.conf >/dev/null
+    fi
+    sudo pacman -Syu --noconfirm >/dev/null
+    for c in yggdrasil-compositor bin/yggdrasil-compositor; do XDG_RUNTIME_DIR=/run/user/1000 \$c ctl quit 2>/dev/null || true; done
+    sudo pacman -U --noconfirm $names >/dev/null
+    grep -q drm-session ~/drm-start || sed -i '1a [ -f ~/drm-session ] \&\& { export LIBSEAT_BACKEND=logind; cd ~; exec yggdrasil-compositor-session > ~/session.log 2>\&1; }' ~/drm-start
+    touch ~/drm-session; sudo systemctl restart getty@tty1; sleep 14
+    echo \"Hyprland: \$(pacman -Q hyprland 2>&1 | head -1)\"
+    echo \"session target: \$(XDG_RUNTIME_DIR=/run/user/1000 systemctl --user is-active yggdrasil-session.target)\"
+    echo \"running: \$(ps -eo comm --no-headers | grep '^yggdrasil' | sort -u | tr '\n' ' ')\"
+    journalctl --user -t yggdrasil-compositor-session --since -1min --no-pager -o cat | tail -2"
+  ;;
 ctl)
   shift
-  ssh_ "XDG_RUNTIME_DIR=/run/user/1000 bin/yggdrasil-compositor ctl $*"
+  ssh_ "XDG_RUNTIME_DIR=/run/user/1000 \$(command -v yggdrasil-compositor || echo bin/yggdrasil-compositor) ctl $*"
   ;;
 shot)
   if [ -n "${3:-}" ]; then
