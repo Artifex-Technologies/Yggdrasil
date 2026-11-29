@@ -1,0 +1,252 @@
+//! yggdrasil-safe session with stand-ins for everything it starts: the compositor (in a kept copy or installed; it notes the
+//! environment it got, runs its `--run` program with a display, leaves an after-session note when told to, and ends with the
+//! exit codes it is told, one for each start), systemctl, systemd-run, systemd-cat, dbus-update-activation-environment, nmcli
+//! and the system's reboot. Each notes how it was called; nothing of the real session, network or system is touched.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+struct World {
+    dir: PathBuf,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+const ME: &str = env!("CARGO_BIN_EXE_yggdrasil-safe");
+
+impl World {
+    /// `kept`: with a kept copy (its compositor, panel and idle watch); the password box is only installed.
+    fn new(name: &str, kept: bool) -> World {
+        let dir = std::env::temp_dir().join(format!("safe-session-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["bin", "log", "run", "home", "kept/usr/bin"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let w = World { dir };
+        let l = w.dir.join("log").display().to_string();
+        let note = |name: &str| format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> {l}/{name}\n");
+        w.tool("bin", "systemctl", &note("systemctl"));
+        w.tool("bin", "systemd-run", &note("systemd-run"));
+        w.tool("bin", "dbus-update-activation-environment", &note("dbus"));
+        w.tool("bin", "fake-power", &note("power"));
+        w.tool(
+            "bin",
+            "systemd-cat",
+            &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> {l}/systemd-cat\nshift 2\n[ $# -gt 0 ] && exec \"$@\"\ncat >/dev/null\n"),
+        );
+        // nmcli: `networking` says log/network (enabled when there is none), `networking on|off` is noted and sets it
+        w.tool(
+            "bin",
+            "nmcli",
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {l}/nmcli\ncase \"$2\" in\n on) echo enabled > {l}/network ;;\n off) echo disabled > {l}/network ;;\n \
+                 *) cat {l}/network 2>/dev/null || echo enabled ;;\nesac\n"
+            ),
+        );
+        // the compositor: where it runs from, its arguments and environment noted; its --run program run with a display; the
+        // after-session note left; its exit code the next line of log/plan-codes (0 when there is none left)
+        let compositor = |from: &str| {
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"{from} $*\" >> {l}/compositor\n\
+                 printf '%s\\n' \"SAFE=$YGGDRASIL_SAFE RENDERER=$YGGDRASIL_COMPOSITOR_RENDERER GL=$LIBGL_ALWAYS_SOFTWARE CONFIG=$XDG_CONFIG_HOME \
+                 PATH=$PATH NETWORK=$(cat {l}/network 2>/dev/null)\" >> {l}/compositor-env\n\
+                 [ -d \"$XDG_CONFIG_HOME\" ] && [ -z \"$(ls -A \"$XDG_CONFIG_HOME\")\" ] && echo empty >> {l}/config-folder\n\
+                 while [ $# -gt 0 ] && [ \"$1\" != --run ]; do shift; done\nshift\n\
+                 n=$(( $(cat {l}/starts 2>/dev/null || echo 0) + 1 )); echo $n > {l}/starts\n\
+                 code=$(sed -n \"${{n}}p\" {l}/plan-codes 2>/dev/null); code=${{code:-0}}\n\
+                 [ \"$code\" = 0 ] && WAYLAND_DISPLAY=wayland-test DISPLAY=:9 \"$@\"\n\
+                 [ -f {l}/plan-after ] && cat {l}/plan-after > \"$XDG_RUNTIME_DIR/yggdrasil-after-session\"\n\
+                 exit $code\n"
+            )
+        };
+        w.tool("bin", "yggdrasil-compositor", &compositor("installed"));
+        for p in ["yggdrasil-panel", "yggdrasil-polkit", "yggdrasil-idle", "ghostty"] {
+            w.tool("bin", p, "#!/bin/sh\n");
+        }
+        if kept {
+            w.tool("kept/usr/bin", "yggdrasil-compositor", &compositor("kept"));
+            w.tool("kept/usr/bin", "yggdrasil-panel", "#!/bin/sh\n");
+            w.tool("kept/usr/bin", "yggdrasil-idle", "#!/bin/sh\n");
+            std::fs::write(w.dir.join("kept/kept"), "when = 1700000000\nhow = proven\n").unwrap();
+        }
+        w
+    }
+
+    fn tool(&self, dir: &str, name: &str, text: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let p = self.dir.join(dir).join(name);
+        std::fs::write(&p, text).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.dir.join("log").join(name), text).unwrap();
+    }
+
+    /// The session, run to its end: its exit code.
+    fn run(&self, args: &[&str]) -> i32 {
+        let mut c = Command::new(ME);
+        c.args(args)
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", self.dir.join("bin").display()))
+            .env("HOME", self.dir.join("home"))
+            .env("XDG_RUNTIME_DIR", self.dir.join("run"))
+            .env("YGGDRASIL_SAFE_KEPT", self.dir.join("kept"))
+            .env("YGGDRASIL_SYSTEMCTL", self.dir.join("bin/fake-power"));
+        c.status().expect("the session runs").code().unwrap_or(-1)
+    }
+
+    fn log(&self, name: &str) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("log").join(name)).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+}
+
+#[test]
+fn safe_mode_runs_the_kept_copy_with_default_settings_no_network_and_only_its_own_programs() {
+    let w = World::new("kept", true);
+    assert_eq!(w.run(&["session"]), 0);
+    let kept_bin = w.dir.join("kept/usr/bin").display().to_string();
+    assert_eq!(w.log("compositor"), [format!("kept --drm --run {ME} autostart")], "the kept compositor, on the hardware");
+    let env = w.log("compositor-env").join("\n");
+    assert!(env.contains("SAFE=1 RENDERER=pixman GL=1 "), "software drawing: {env}");
+    assert!(env.contains(&format!("CONFIG={}", w.dir.join("run/yggdrasil-safe/config").display())), "{env}");
+    assert!(env.contains(&format!("PATH={kept_bin}:")), "the kept copy first: {env}");
+    assert!(env.ends_with("NETWORK=disabled"), "the network is off before the compositor starts: {env}");
+    assert_eq!(w.log("config-folder"), ["empty"], "settings at their defaults: an empty folder");
+    // the network: off for the session, back on after it, and the note gone
+    assert_eq!(w.log("nmcli"), ["networking", "networking off", "networking on"]);
+    assert!(!w.dir.join("home/.local/state/yggdrasil/safe-network-off").exists());
+    // only the session's own programs: the kept ones where the copy has them, the installed password box
+    let run = w.log("systemd-run");
+    assert_eq!(run.len(), 4, "{run:?}");
+    assert!(
+        run[0].contains("--unit=yggdrasil-safe-panel -p Restart=on-failure") && run[0].ends_with(&format!(" {kept_bin}/yggdrasil-panel")),
+        "{}",
+        run[0]
+    );
+    assert!(run[1].ends_with(&format!(" {}", w.dir.join("bin/yggdrasil-polkit").display())), "{}", run[1]);
+    assert!(run[2].ends_with(&format!(" {kept_bin}/yggdrasil-idle")), "{}", run[2]);
+    assert!(run[3].contains("--unit=yggdrasil-safe-menu ") && run[3].ends_with(&format!("/ghostty -e {ME} menu")), "{}", run[3]);
+    for r in &run {
+        assert!(
+            r.contains(&format!("--setenv=PATH={kept_bin}:"))
+                && r.contains("--setenv=XDG_CONFIG_HOME=")
+                && r.contains("--setenv=YGGDRASIL_SAFE=1"),
+            "{r}"
+        );
+        assert!(r.contains("--setenv=LIBGL_ALWAYS_SOFTWARE=1") && !r.contains("RENDERER"), "{r}");
+    }
+    let sc = w.log("systemctl");
+    assert!(sc[0].starts_with("--user stop yggdrasil-session.target graphical-session.target yggdrasil-safe-panel.service"), "{}", sc[0]);
+    assert_eq!(sc[1], "--user reset-failed");
+    assert!(sc[2].starts_with("--user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP"), "{}", sc[2]);
+    assert_eq!(
+        sc[3],
+        "--user stop yggdrasil-safe-panel.service yggdrasil-safe-polkit.service yggdrasil-safe-idle.service yggdrasil-safe-menu.service"
+    );
+    assert_eq!(sc[4], "--user unset-environment WAYLAND_DISPLAY DISPLAY");
+    assert_eq!(sc.len(), 5, "no session target, no autostart folder: {sc:?}");
+    assert!(sc.iter().chain(&w.log("dbus")).all(|l| !l.contains("XDG_CONFIG_HOME") && !l.contains("PATH") && !l.contains("--all")));
+    assert!(!w.dir.join("run/yggdrasil-safe").exists(), "the empty settings folder is gone with the session");
+    assert!(w.log("power").is_empty());
+    let journal = w.log("systemd-cat").join("\n");
+    assert!(journal.contains("Safe Mode with the copy kept 2023-11-1") && journal.contains("(3 programs)"), "{journal}");
+}
+
+#[test]
+fn with_network_nothing_is_switched_and_without_a_copy_the_installed_desktop_runs() {
+    let w = World::new("network", false);
+    assert_eq!(w.run(&["session", "--network"]), 0);
+    assert_eq!(w.log("compositor"), [format!("installed --drm --run {ME} autostart")]);
+    let env = w.log("compositor-env").join("\n");
+    assert!(env.contains("SAFE=network RENDERER=pixman"), "{env}");
+    assert!(env.contains(&format!("PATH={}:", w.dir.join("bin").display())), "no kept copy in PATH: {env}");
+    assert!(w.log("nmcli").is_empty(), "the network is left as it is");
+    let journal = w.log("systemd-cat").join("\n");
+    assert!(journal.contains("no copy has been kept yet"), "{journal}");
+}
+
+#[test]
+fn a_network_that_was_off_before_stays_off_after() {
+    let w = World::new("was-off", true);
+    w.write("network", "disabled\n");
+    assert_eq!(w.run(&["session"]), 0);
+    assert_eq!(w.log("nmcli"), ["networking"], "asked, and nothing switched");
+}
+
+#[test]
+fn when_software_drawing_cannot_start_the_graphics_driver_is_tried_once() {
+    let w = World::new("retry", true);
+    w.write("plan-codes", "1\n0\n");
+    assert_eq!(w.run(&["session", "--network"]), 0);
+    assert_eq!(w.log("compositor").len(), 2);
+    let env = w.log("compositor-env");
+    assert!(env[0].contains("RENDERER=pixman GL=1 "), "{}", env[0]);
+    assert!(env[1].contains("SAFE=network RENDERER= GL= "), "still Safe Mode, with the driver: {}", env[1]);
+    let journal = w.log("systemd-cat").join("\n");
+    assert!(journal.contains("once more with the graphics driver"), "{journal}");
+    // and when that fails too, it ends: no third start, no loop
+    let w = World::new("retry-fails", true);
+    w.write("plan-codes", "1\n1\n");
+    assert_eq!(w.run(&["session", "--network"]), 0);
+    assert_eq!(w.log("compositor").len(), 2);
+}
+
+#[test]
+fn restart_normally_restarts_once_the_session_has_ended() {
+    let w = World::new("reboot", true);
+    w.write("plan-after", "reboot\n");
+    assert_eq!(w.run(&["session"]), 0);
+    assert_eq!(w.log("power"), ["reboot"]);
+    assert_eq!(w.log("nmcli").last().map(String::as_str), Some("networking on"), "the network is back on before the restart");
+}
+
+#[test]
+fn a_copy_others_could_change_is_not_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new("untrusted", true);
+    std::fs::set_permissions(w.dir.join("kept/usr/bin"), std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(w.run(&["session", "--network"]), 0);
+    assert_eq!(w.log("compositor"), [format!("installed --drm --run {ME} autostart")]);
+}
+
+#[test]
+fn the_menu_switches_the_network_and_sets_settings_aside_only_on_a_yes() {
+    use std::io::Write;
+    let w = World::new("menu", true);
+    std::fs::create_dir_all(w.dir.join("home/.config/yggdrasil")).unwrap();
+    std::fs::write(w.dir.join("home/.config/yggdrasil/monitors.lua"), "broken").unwrap();
+    let mut c = Command::new(ME)
+        .arg("menu")
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", w.dir.join("bin").display()))
+        .env("HOME", w.dir.join("home"))
+        .env("XDG_RUNTIME_DIR", w.dir.join("run"))
+        .env("YGGDRASIL_SAFE", "network")
+        .env("YGGDRASIL_SAFE_KEPT", w.dir.join("kept"))
+        .env("YGGDRASIL_SAFE_SETTINGS", w.dir.join("home/.config"))
+        .env("XDG_CONFIG_HOME", w.dir.join("run/empty"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // the network off and on again; settings: first not confirmed, then confirmed; something that is no choice; close
+    c.stdin.take().unwrap().write_all(b"2\n2\n4\nno\n4\nyes\n9\nq\n").unwrap();
+    let out = c.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("Yggdrasil: Safe Mode") && text.contains("the one that last worked, kept 2023-11-1"), "{text}");
+    assert!(text.contains("The network is off.") && text.contains("Not possible: 9"), "{text}");
+    let nm: Vec<String> = w.log("nmcli").into_iter().filter(|l| l != "networking").collect();
+    assert_eq!(nm, ["networking off", "networking on"]);
+    assert!(!w.dir.join("home/.config/yggdrasil").exists(), "set aside");
+    let aside: Vec<_> =
+        std::fs::read_dir(w.dir.join("home/.config")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(aside.len(), 1);
+    assert!(aside[0].starts_with("yggdrasil.before-safe-mode-20"), "{aside:?}");
+    assert_eq!(std::fs::read_to_string(w.dir.join("home/.config").join(&aside[0]).join("monitors.lua")).unwrap(), "broken", "kept whole");
+}

@@ -4,8 +4,10 @@
 
 pub mod hypr_logkeep;
 pub mod hypr_plugin;
+pub mod known_good;
 pub mod own_session;
 pub mod run;
+pub mod safe;
 pub mod screen_reader;
 pub mod session;
 pub mod zoom;

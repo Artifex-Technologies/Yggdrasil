@@ -1,0 +1,45 @@
+# Safe Mode for Yggdrasil's desktop: the two login entries "Safe Mode" and "Safe Mode with network", the program behind them
+# (yggdrasil-safe, Rust, packages/session: the session, its short menu, the kept copy) and the package manager's hook that
+# keeps the desktop's core programs in /var/lib/yggdrasil/known-good right before an update replaces them, when a session has
+# marked them good. Safe Mode runs that copy with default settings, no start-up programs and software drawing, so a desktop
+# update that does not start still leaves a desktop to sign in to and undo it from. docs/SAFE_MODE.md.
+pkgname=yggdrasil-safe
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Safe Mode for Yggdrasil's desktop: the last desktop that worked, kept and started with default settings"
+arch=('x86_64')
+url="https://github.com/Artifex-Technologies/Yggdrasil"
+license=('MPL-2.0')
+depends=('gcc-libs' 'glibc' 'systemd')
+optdepends=('networkmanager: Safe Mode without network'
+            'polkit: undoing the last update from the menu'
+            'ghostty: the terminal the menu opens in (or foot, kitty, alacritty, xterm)')
+makedepends=('cargo')
+options=('!lto')
+
+_src="$startdir/../../session"
+_wm="$startdir/../../wm"
+_conf="$startdir/../../yggdrasil-conf"
+# the system's version (VERSION at the top); the build number counts the commits that touch these folders and this recipe
+. "$startdir/../../../scripts/package-version.sh"
+_version "$startdir" "$_src" "$_wm" "$_conf"
+
+build() {
+  cd "$_src"
+  cargo build --release --locked --target-dir "$srcdir/target" --bin yggdrasil-safe
+}
+
+check() {
+  cd "$_src"
+  # the kept copy and the menu in private folders, a whole Safe Mode session with stand-ins for everything it starts
+  cargo test --release --locked --target-dir "$srcdir/target" --lib known_good
+  cargo test --release --locked --target-dir "$srcdir/target" --lib safe
+  cargo test --release --locked --target-dir "$srcdir/target" --test safe_session
+}
+
+package() {
+  install -Dm755 "$srcdir/target/release/yggdrasil-safe" "$pkgdir/usr/bin/yggdrasil-safe"
+  install -Dm644 "$_src/safe/yggdrasil-safe.desktop" "$pkgdir/usr/share/wayland-sessions/yggdrasil-safe.desktop"
+  install -Dm644 "$_src/safe/yggdrasil-safe-network.desktop" "$pkgdir/usr/share/wayland-sessions/yggdrasil-safe-network.desktop"
+  install -Dm644 "$_src/safe/yggdrasil-safe-keep.hook" "$pkgdir/usr/share/libalpm/hooks/yggdrasil-safe-keep.hook"
+}

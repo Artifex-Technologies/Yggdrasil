@@ -18,6 +18,8 @@
 #                              repository once, installs the given package files (yggdrasil-session-base, yggdrasil-compositor;
 #                              their dependencies come from the repository), and tty1 starts yggdrasil-compositor-session as
 #                              the login screen does. `drm-vm.sh start` goes back to the bare compositor from ~/bin
+#   drm-vm.sh safe [--network|off]   Safe Mode as the login screen's entry starts it: tty1 runs `yggdrasil-safe session`
+#                              (the packages from `session`, with yggdrasil-safe); `off` goes back to the normal session
 #   drm-vm.sh ctl COMMAND      the running compositor's control socket (outputs, windows, quit, ...)
 #   drm-vm.sh shot NAME [KEYS [WAIT]]   press KEYS (QEMU names: ctrl-alt-f2), wait, and save the screen as $YGG_DRM_VM/shots/NAME.png
 #   drm-vm.sh type TEXT | click X Y | move X Y   keyboard and tablet input, as a person gives it
@@ -82,6 +84,16 @@ deploy)
     "$TARGET/yggdrasil-compositor" "$TARGET/yggdrasil-panel" "$TARGET/yggdrasil-settings" ygg@127.0.0.1:bin/.new/
   ssh_ 'mv bin/.new/* bin/'
   ;;
+safe)
+  ssh_ "grep -q drm-safe ~/drm-start || sed -i '1a [ -f ~/drm-safe ] \&\& { export LIBSEAT_BACKEND=logind; cd ~; exec yggdrasil-safe session \$(cat ~/drm-safe) > ~/session.log 2>\&1; }' ~/drm-start
+    for c in yggdrasil-compositor bin/yggdrasil-compositor; do XDG_RUNTIME_DIR=/run/user/1000 \$c ctl quit 2>/dev/null || true; done
+    sleep 2
+    if [ '${2:-}' = off ]; then rm -f ~/drm-safe; else printf '%s' '${2:-}' > ~/drm-safe; fi
+    sudo systemctl restart getty@tty1; sleep 14
+    echo \"running: \$(ps -eo comm --no-headers | grep '^yggdrasil' | sort -u | tr '\n' ' ')\"
+    echo \"the compositor: \$(readlink /proc/\$(pgrep -o -x yggdrasil-compos)/exe 2>/dev/null)\"
+    journalctl --user -t yggdrasil-safe -t yggdrasil-compositor-session --since -1min --no-pager -o cat | tail -4"
+  ;;
 start)
   shift
   args=${*:---run dbus-run-session -- yggdrasil-panel --run yggdrasil-settings}
@@ -91,7 +103,7 @@ start)
 "
   for kv in ${YGG_DRM_ENV:-}; do env="${env}export $kv
 "; done
-  ssh_ "XDG_RUNTIME_DIR=/run/user/1000 bin/yggdrasil-compositor ctl quit 2>/dev/null; sleep 1; rm -f ~/drm-session
+  ssh_ "XDG_RUNTIME_DIR=/run/user/1000 bin/yggdrasil-compositor ctl quit 2>/dev/null; sleep 1; rm -f ~/drm-session ~/drm-safe
     printf '%s' '$env' > ~/drm-env; printf '%s\n' '$args' > ~/drm-args
     sudo systemctl restart getty@tty1; sleep 8; head -4 ~/drm.log"
   ;;

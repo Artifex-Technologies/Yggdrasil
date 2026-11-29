@@ -14,6 +14,10 @@
 //! YGGDRASIL_OWN_PANEL (this session's own panel build) and YGGDRASIL_SESSION_TEST=1 (the user manager is left alone: the
 //! session's units are not stopped at the end).
 //!
+//! Safe Mode's part here (known_good.rs, safe.rs): a session that runs the installed programs (no stand-in, no own panel
+//! build) marks them good once the desktop has run ten minutes (YGGDRASIL_PROVEN_SECS: another time, for a test), and any
+//! session switches networking back on when a Safe Mode session without network could not do it itself (a power cut).
+//!
 //! It replaces the shell script of the same name (packages/compositor/session), with the same steps in the same order.
 //! `--check` lists what it would set and start and starts nothing.
 
@@ -29,6 +33,8 @@ const NVIDIA: &str = "/proc/driver/nvidia/version";
 const OWN_PANEL: &str = "/usr/local/lib/yggdrasil-own/yggdrasil-panel";
 /// A compositor that ends badly sooner than this never got going: the Hyprland session starts instead.
 const EARLY_SECS: u64 = 15;
+/// A desktop that has run this long with the installed programs has shown that they work.
+const PROVEN_SECS: u64 = 600;
 
 /// The session's environment, in the order the script exported it.
 pub fn environment(nvidia: bool) -> Vec<(&'static str, &'static str)> {
@@ -107,6 +113,25 @@ pub fn after(asked: Option<&[u8]>, status: i32, ran_secs: u64, fallback_there: b
     } else {
         After::Nothing
     }
+}
+
+/// This session runs the installed programs, so it may mark them good: no stand-in for the compositor, no own panel build,
+/// and the compositor found (`found`, as PATH gives it, links followed) is the installed one.
+pub fn runs_installed(stand_in: bool, own_panel: bool, found: Option<&Path>, installed: &Path) -> bool {
+    !stand_in && !own_panel && found.is_some_and(|f| f == installed.join(crate::known_good::COMPOSITOR))
+}
+
+/// The installed programs as they are now, marked good in `secs` seconds if this session still runs then.
+fn mark_when_proven(secs: u64) {
+    let Some(home) = var("HOME").map(PathBuf::from) else { return };
+    let ids = crate::known_good::identities(Path::new(crate::known_good::INSTALLED));
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        match crate::known_good::write_mark(&home, &ids) {
+            Ok(()) => say(&format!("the desktop has run {secs} s: its {} programs are marked good for Safe Mode", ids.len())),
+            Err(e) => say(&format!("the programs could not be marked good for Safe Mode: {e}")),
+        }
+    });
 }
 
 fn var(name: &str) -> Option<OsString> {
@@ -203,6 +228,15 @@ pub fn main() -> ! {
     let after_file = runtime().join("yggdrasil-after-session");
     let _ = std::fs::remove_file(&after_file);
     let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(ME));
+    if crate::safe::network_back() {
+        say("networking is switched back on: a Safe Mode session without network ended before it could");
+    }
+    let own_panel = is_executable(&var("YGGDRASIL_OWN_PANEL").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(OWN_PANEL)));
+    let found = crate::run::which(crate::known_good::COMPOSITOR).and_then(|p| p.canonicalize().ok());
+    let installed = Path::new(crate::known_good::INSTALLED).canonicalize().unwrap_or_default();
+    if !test && runs_installed(var("YGGDRASIL_COMPOSITOR").is_some(), own_panel, found.as_deref(), &installed) {
+        mark_when_proven(var("YGGDRASIL_PROVEN_SECS").and_then(|s| s.to_str()?.parse().ok()).unwrap_or(PROVEN_SECS));
+    }
 
     say(&format!("starting {} --drm", compositor.to_string_lossy()));
     let start = Instant::now();
@@ -281,6 +315,20 @@ mod tests {
         assert_eq!(last.first().map(String::as_str), Some("systemd-run"));
         assert_eq!(last.last().map(String::as_str), Some("/opt/panel"));
         assert!(!with_panel[3].iter().any(|w| w == "NVD_BACKEND"));
+    }
+
+    #[test]
+    fn only_a_session_on_the_installed_programs_marks_them_good() {
+        let installed = Path::new("/usr/bin");
+        let there = Path::new("/usr/bin/yggdrasil-compositor");
+        assert!(runs_installed(false, false, Some(there), installed));
+        assert!(!runs_installed(true, false, Some(there), installed), "a stand-in compositor");
+        assert!(!runs_installed(false, true, Some(there), installed), "an own panel build");
+        assert!(
+            !runs_installed(false, false, Some(Path::new("/usr/local/lib/yggdrasil-own/yggdrasil-compositor")), installed),
+            "a local build"
+        );
+        assert!(!runs_installed(false, false, None, installed));
     }
 
     #[test]

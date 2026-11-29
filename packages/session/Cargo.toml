@@ -18,6 +18,11 @@ path = "src/bin/yggdrasil-session.rs"
 name = "yggdrasil-compositor-session"
 path = "src/bin/yggdrasil-compositor-session.rs"
 
+# Safe Mode: its session, menu and kept copy (packages/pkgbuilds/yggdrasil-safe)
+[[bin]]
+name = "yggdrasil-safe"
+path = "src/bin/yggdrasil-safe.rs"
+
 [[bin]]
 name = "yggdrasil-zoom"
 path = "src/bin/yggdrasil-zoom.rs"
@@ -41,6 +46,8 @@ libc = "0.2"
 serde_json = "1"
 # yggdrasil-zoom on Yggdrasil's own compositor (its control socket); Hyprland is still asked with hyprctl as before
 yggdrasil-wm = { path = "../wm" }
+# yggdrasil-safe: the operating system's way to undo an update (a `recovery` integration file)
+yggdrasil-conf = { path = "../yggdrasil-conf" }
 
 [profile.release]
 opt-level = "s"

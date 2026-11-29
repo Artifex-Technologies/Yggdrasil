@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Safe Mode with network
+Comment=The desktop that last worked, with default settings, no start-up programs and software drawing; the network stays on
+Exec=yggdrasil-safe session --network
+Type=Application
+DesktopNames=Yggdrasil-Compositor;Yggdrasil

@@ -1,0 +1,22 @@
+# Right before an update replaces (or a removal takes away) one of the desktop's core programs, the installed ones are kept
+# for Safe Mode, when a session has marked them good (packages/session/src/known_good.rs). It never stops the update.
+[Trigger]
+Type = Path
+Operation = Upgrade
+Operation = Remove
+Target = usr/bin/yggdrasil-compositor
+Target = usr/bin/yggdrasil-compositor-session
+Target = usr/bin/yggdrasil-panel
+Target = usr/bin/yggdrasil-panelctl
+Target = usr/bin/yggdrasil-idle
+Target = usr/bin/yggdrasil-lock
+Target = usr/bin/yggdrasil-polkit
+Target = usr/bin/yggdrasil-settings
+Target = usr/bin/yggdrasil-greeter
+Target = usr/bin/yggdrasil-logout
+Target = usr/bin/yggdrasil-safe
+
+[Action]
+Description = Keeping the desktop that works, for Safe Mode...
+When = PreTransaction
+Exec = /usr/bin/yggdrasil-safe keep --if-proven
