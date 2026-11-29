@@ -252,3 +252,40 @@ fn the_menu_switches_the_network_and_sets_settings_aside_only_on_a_yes() {
     assert!(aside[0].starts_with("yggdrasil.before-safe-mode-20"), "{aside:?}");
     assert_eq!(std::fs::read_to_string(w.dir.join("home/.config").join(&aside[0]).join("monitors.lua")).unwrap(), "broken", "kept whole");
 }
+
+/// In the desktop the menu runs in a terminal window, as a unit of its own: what it starts must outlive that window. The
+/// careful log-out closes every window, the menu's among them, and the user manager then ends everything in the menu's unit.
+#[test]
+fn what_the_menu_starts_in_the_desktop_does_not_end_with_the_menus_window() {
+    use std::io::Write;
+    let w = World::new("menu-desktop", true);
+    w.tool("bin", "yggdrasil-logout", "#!/bin/sh\n");
+    let mut c = Command::new(ME)
+        .arg("menu")
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", w.dir.join("bin").display()))
+        .env("HOME", w.dir.join("home"))
+        .env("XDG_RUNTIME_DIR", w.dir.join("run"))
+        .env("WAYLAND_DISPLAY", "wayland-test")
+        .env("YGGDRASIL_SAFE", "1")
+        .env("XDG_CONFIG_HOME", w.dir.join("run/empty"))
+        .env("YGGDRASIL_SAFE_KEPT", w.dir.join("kept"))
+        .env("YGGDRASIL_SYSTEMCTL", w.dir.join("bin/fake-power"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(b"3\n5\n").unwrap();
+    assert!(c.wait().unwrap().success());
+    let run = w.log("systemd-run");
+    assert_eq!(run.len(), 2, "{run:?}");
+    let bin = w.dir.join("bin").display().to_string();
+    assert!(run[0].starts_with("--user --collect --quiet --setenv=PATH=") && run[0].ends_with(&format!(" {bin}/ghostty")), "{}", run[0]);
+    assert!(
+        run[0].contains("--setenv=XDG_CONFIG_HOME=") && run[0].contains("--setenv=YGGDRASIL_SAFE=1"),
+        "Safe Mode's settings go along: {}",
+        run[0]
+    );
+    assert!(run[1].ends_with(&format!(" {bin}/yggdrasil-logout reboot")), "{}", run[1]);
+    assert!(w.log("power").is_empty(), "the restart is the careful log-out's, once every window has closed");
+}

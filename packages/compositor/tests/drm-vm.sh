@@ -91,7 +91,7 @@ safe)
     if [ '${2:-}' = off ]; then rm -f ~/drm-safe; else printf '%s' '${2:-}' > ~/drm-safe; fi
     sudo systemctl restart getty@tty1; sleep 14
     echo \"running: \$(ps -eo comm --no-headers | grep '^yggdrasil' | sort -u | tr '\n' ' ')\"
-    echo \"the compositor: \$(readlink /proc/\$(pgrep -o -x yggdrasil-compo)/exe 2>/dev/null)\"
+    echo \"the compositor: \$(for p in \$(pgrep -x yggdrasil-compo); do readlink /proc/\$p/exe; done | grep -v session | head -1)\"
     journalctl --user -t yggdrasil-safe -t yggdrasil-compositor-session --since -1min --no-pager -o cat | tail -4"
   ;;
 start)
@@ -123,7 +123,7 @@ session)
     for c in yggdrasil-compositor bin/yggdrasil-compositor; do XDG_RUNTIME_DIR=/run/user/1000 \$c ctl quit 2>/dev/null || true; done
     sudo pacman -U --noconfirm $names >/dev/null
     grep -q drm-session ~/drm-start || sed -i '1a [ -f ~/drm-session ] \&\& { export LIBSEAT_BACKEND=logind; cd ~; exec yggdrasil-compositor-session > ~/session.log 2>\&1; }' ~/drm-start
-    touch ~/drm-session; sudo systemctl restart getty@tty1; sleep 14
+    rm -f ~/drm-safe; touch ~/drm-session; sudo systemctl restart getty@tty1; sleep 14
     echo \"Hyprland: \$(pacman -Q hyprland 2>&1 | head -1)\"
     echo \"session target: \$(XDG_RUNTIME_DIR=/run/user/1000 systemctl --user is-active yggdrasil-session.target)\"
     echo \"running: \$(ps -eo comm --no-headers | grep '^yggdrasil' | sort -u | tr '\n' ' ')\"

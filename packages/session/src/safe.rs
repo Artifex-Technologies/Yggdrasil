@@ -455,6 +455,22 @@ fn ask(question: &str) -> Option<String> {
     }
 }
 
+/// A program started from the menu in the desktop, as a unit of its own with Safe Mode's variables: the menu runs in a
+/// terminal window, and what it starts must not end with that window (the careful log-out closes it, and the user manager
+/// then ends everything left in the menu's unit). False when it could not be started that way.
+fn detached(cmd: &[OsString]) -> bool {
+    let mut c = Command::new("systemd-run");
+    c.args(["--user", "--collect", "--quiet"]);
+    for k in FOR_PROGRAMS {
+        if let Some(v) = var(k) {
+            let mut e = OsString::from(format!("--setenv={k}="));
+            e.push(v);
+            c.arg(e);
+        }
+    }
+    c.args(cmd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
 fn menu() -> i32 {
     let graphical = var("WAYLAND_DISPLAY").is_some();
     loop {
@@ -476,9 +492,8 @@ fn menu() -> i32 {
                 }
             }
             Some(Choice::Terminal) => {
-                if let Some(t) = TERMINALS.iter().find_map(|t| run::which(t)).filter(|_| graphical) {
-                    let _ = Command::new(t).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn();
-                } else {
+                let terminal = TERMINALS.iter().find_map(|t| run::which(t)).filter(|_| graphical);
+                if !terminal.is_some_and(|t| detached(&[t.into_os_string()])) {
                     println!("A shell; `exit` comes back to this menu.");
                     let _ = Command::new(var("SHELL").unwrap_or_else(|| "/bin/sh".into())).status();
                 }
@@ -495,7 +510,9 @@ fn menu() -> i32 {
                 }
             }
             Some(Choice::Restart) => {
-                if !(graphical && quiet("yggdrasil-logout", &["reboot"])) {
+                // in the desktop: the careful log-out (every window is asked to close first), then the restart
+                let logout = run::which("yggdrasil-logout").filter(|_| graphical);
+                if !logout.is_some_and(|l| detached(&[l.into_os_string(), "reboot".into()])) {
                     let _ = Command::new(var("YGGDRASIL_SYSTEMCTL").unwrap_or_else(|| "systemctl".into())).arg("reboot").status();
                 }
                 return 0;
