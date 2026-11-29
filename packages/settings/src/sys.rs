@@ -764,10 +764,16 @@ pub struct Caps {
     pub vrr: bool,
 }
 
-/// Hyprland does all of it (a fixture stands in for Hyprland); Yggdrasil's own compositor not yet.
+/// Hyprland does all of it (a fixture stands in for Hyprland). Yggdrasil's own compositor turns a screen (it reads
+/// monitors.lua's `transform`) and reads no `mirror` or `vrr` key yet, so only turning is offered there.
 fn caps() -> Caps {
-    let hypr = crate::fixture::get().is_some() || hyprland() && !matches!(desk(), Some(yggdrasil_wm::Desk::Own(_)));
-    Caps { transform: hypr, mirror: hypr, vrr: hypr }
+    let own = matches!(desk(), Some(yggdrasil_wm::Desk::Own(_)));
+    caps_for(crate::fixture::get().is_some() || hyprland() && !own, own)
+}
+
+/// What is offered on Hyprland (`hypr`), on Yggdrasil's own compositor (`own`), or on neither.
+fn caps_for(hypr: bool, own: bool) -> Caps {
+    Caps { transform: hypr || own, mirror: hypr, vrr: hypr }
 }
 
 pub fn displays() -> Displays {
@@ -2532,6 +2538,15 @@ mod limit_tests {
 #[cfg(test)]
 mod icon_tests {
     use super::*;
+
+    #[test]
+    fn each_compositor_is_offered_what_it_applies() {
+        // Hyprland: all three. Yggdrasil's own compositor reads a screen's turn from monitors.lua, so turning is offered there;
+        // it reads no mirror or vrr key yet, so those are not shown as if they worked
+        assert_eq!(caps_for(true, false), Caps { transform: true, mirror: true, vrr: true });
+        assert_eq!(caps_for(false, true), Caps { transform: true, mirror: false, vrr: false });
+        assert_eq!(caps_for(false, false), Caps::default(), "another compositor: only what every one does");
+    }
 
     #[test]
     fn index_keys_and_names() {
