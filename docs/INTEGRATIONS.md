@@ -289,6 +289,19 @@ account, which the window says). Without this file the report is made all the sa
 
 ![Report a problem, the report made](../assets/screenshots/settings-report-problem.png)
 
+### `recovery` (undoing an update)
+
+```
+kind = recovery
+undo_update = /usr/bin/labyrinth-rollback last-update     # puts the system back to before the last update
+```
+
+Safe Mode's menu ([SAFE_MODE.md](SAFE_MODE.md)) offers **Undo the last update** when a file of this kind names `undo_update`: the
+command is run with pkexec (the administrator's password, as for any change to the system) in the menu's terminal, so it can
+say what it will do and ask before it does it. How the update is undone is the operating system's business (a snapshot of
+the whole system, older packages); Yggdrasil only starts the command. Without such a file the menu says that this system
+offers no way from there.
+
 ### `settings-page` (an OS page in Settings)
 
 ```
