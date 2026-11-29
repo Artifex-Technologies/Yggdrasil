@@ -27,6 +27,21 @@ pub fn os_catalog() -> Option<String> {
     std::fs::read_to_string(os()?.path("catalog")?).ok()
 }
 
+/// Who an app is from, as shown on its page: its publisher, or whose catalog it is in when none is named.
+pub fn publisher_of(e: &Entry) -> &str {
+    if e.publisher.is_empty() {
+        &e.from
+    } else {
+        &e.publisher
+    }
+}
+
+/// The apps of one publisher (by `publisher_of`, however the name is typed), in the catalog's order.
+pub fn by_publisher(apps: &[Entry], publisher: &str) -> Vec<usize> {
+    let want = publisher.trim().to_lowercase();
+    (0..apps.len()).filter(|&i| publisher_of(&apps[i]).trim().to_lowercase() == want).collect()
+}
+
 /// A mark of the operating system's catalog as it is on disk now (0 without one): it changes when an update replaces the file,
 /// which is when the list of apps is read again.
 pub fn os_catalog_mark() -> u64 {
@@ -103,6 +118,9 @@ pub struct Entry {
     pub tags: Vec<String>,
     /// The catalog this came from.
     pub from: String,
+    /// Who makes the app ("Proton AG"), from the operating system's catalog; empty: not said (`publisher_of` then names the
+    /// catalog). A catalog someone added cannot name one: it could claim another maker's name.
+    pub publisher: String,
     pub launch: String,
     /// AppStream ids (only in the operating system's catalog): the app's own, and its Flathub one.
     pub appstream: String,
@@ -181,6 +199,7 @@ pub fn parse_catalog(text: &str, from: &str, trusted: bool) -> Result<Catalog, S
             note: s(a, "note"),
             tags: strings(&a["tags"]),
             from: from.to_string(),
+            publisher: if trusted { s(a, "publisher") } else { String::new() },
             launch: s(a, "launch"),
             editions: if trusted { strings(&a["editions"]) } else { vec![] },
             repo: if trusted && s(a, "repo").starts_with("https://") { s(a, "repo") } else { String::new() },
@@ -263,6 +282,7 @@ pub fn parse_omarchy(text: &str, from: &str) -> Result<Catalog, String> {
                 note,
                 tags,
                 from: from.to_string(),
+                publisher: String::new(),
                 launch: String::new(),
                 appstream: String::new(),
                 flathub: String::new(),
@@ -663,6 +683,25 @@ mod tests {
         assert_eq!(install_script(e).unwrap(), "sudo pacman -S --needed krita");
         let a = c.apps.iter().find(|a| a.id == "pdfcraft").unwrap();
         assert_eq!(install_script(a).unwrap(), "yay -S --needed pdfcraft-bin");
+    }
+
+    #[test]
+    fn an_app_names_its_publisher_and_a_publishers_apps_are_found() {
+        let text = r#"{"name":"OS","apps":[
+            {"id":"mail","name":"Mail","category":"Work","subcategory":"Email","source":{"type":"pacman","packages":["mail"]},"publisher":"Proton AG"},
+            {"id":"pass","name":"Pass","category":"Work","subcategory":"Passwords","source":{"type":"pacman","packages":["pass"]},"publisher":"Proton AG"},
+            {"id":"paint","name":"Paint","category":"Create","subcategory":"Graphics","source":{"type":"pacman","packages":["paint"]},"publisher":"KDE"},
+            {"id":"own","name":"Own","category":"Work","subcategory":"Office","source":{"type":"pacman","packages":["own"]}}]}"#;
+        let apps = parse_catalog(text, "OS", true).unwrap().apps;
+        assert_eq!(publisher_of(&apps[0]), "Proton AG");
+        assert_eq!(publisher_of(&apps[3]), "OS", "none named: whose catalog it is, as before");
+        assert_eq!(by_publisher(&apps, "Proton AG"), vec![0, 1]);
+        assert_eq!(by_publisher(&apps, "proton ag"), vec![0, 1], "however it is typed");
+        assert_eq!(by_publisher(&apps, "OS"), vec![3]);
+        assert!(by_publisher(&apps, "Nobody").is_empty());
+        // a catalog someone added cannot say its apps are another maker's: it is named itself
+        let added = parse_catalog(text, "Some repo", false).unwrap().apps;
+        assert_eq!(publisher_of(&added[0]), "Some repo");
     }
 
     #[test]

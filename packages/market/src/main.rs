@@ -37,6 +37,8 @@ enum Page {
     /// Apps installed through the Marketplace.
     History,
     Detail(usize),
+    /// Every app of one publisher (a click on the name on an app's page).
+    Publisher(String),
     Sources,
     Search,
 }
@@ -527,6 +529,7 @@ impl App {
             note: String::new(),
             tags: vec![],
             from: String::new(),
+            publisher: String::new(),
             launch: String::new(),
             appstream: String::new(),
             flathub: String::new(),
@@ -1162,13 +1165,29 @@ impl App {
         let (badge, bcol) =
             if e.reviewed { (format!("Reviewed by {os}"), self.pal.green) } else { (format!("Not reviewed by {os}"), self.pal.amber) };
         ui.painter().circle_filled(rect.left_top() + vec2(136.0, 82.0), 4.0, bcol);
-        ui.painter().text(
+        // who reviewed it, then who makes it: the maker's name is a link to everything of theirs in the catalogs
+        let said = ui.painter().text(
             rect.left_top() + vec2(148.0, 82.0),
             Align2::LEFT_CENTER,
-            format!("{badge}  \u{b7}  from {}", e.from),
+            format!("{badge}  \u{b7}  from "),
             FontId::proportional(12.5),
             self.pal.dim,
         );
+        let publisher = catalog::publisher_of(&e).to_string();
+        let link =
+            Rect::from_min_size(pos2(said.right(), said.top() - 2.0), vec2((rect.right() - said.right()).max(60.0), said.height() + 4.0));
+        let mut to_publisher = false;
+        ui.scope_builder(UiBuilder::new().max_rect(link).layout(Layout::left_to_right(Align::Center)), |ui| {
+            let r = ui
+                .add(egui::Label::new(RichText::new(&publisher).size(12.5).color(self.pal.accent)).sense(Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("Everything from {publisher}"));
+            to_publisher = r.clicked();
+        });
+        if to_publisher {
+            let old = std::mem::replace(&mut self.page, Page::Publisher(publisher));
+            self.history.push(old);
+        }
         let mut asked = None;
         ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(rect.left_top() + vec2(130.0, 92.0), vec2(110.0, 30.0))), |ui| {
             asked = self.pill(ui, &e, true);
@@ -1595,8 +1614,18 @@ impl App {
         let terms: Vec<&str> = q.split_whitespace().collect();
         let mut hits: Vec<(i32, usize)> = vec![];
         for (i, a) in self.apps.iter().enumerate() {
-            let hay =
-                format!("{} {} {} {} {} {}", a.name, a.subtitle, a.description, a.category, a.subcategory, a.tags.join(" ")).to_lowercase();
+            // the maker's name finds its apps too ("proton ag")
+            let hay = format!(
+                "{} {} {} {} {} {} {}",
+                a.name,
+                a.subtitle,
+                a.description,
+                a.category,
+                a.subcategory,
+                a.tags.join(" "),
+                a.publisher
+            )
+            .to_lowercase();
             if terms.iter().all(|t| hay.contains(t)) {
                 let name = a.name.to_lowercase();
                 let score = if name == q {
@@ -1870,6 +1899,10 @@ impl eframe::App for App {
                         Page::Activity => self.page_activity(ui),
                         Page::History => self.page_history(ui, &ctx),
                         Page::Detail(i) => self.page_detail(ui, &ctx, i),
+                        Page::Publisher(name) => {
+                            let list = catalog::by_publisher(&self.apps, &name);
+                            self.page_list(ui, &ctx, &format!("From {name}"), list);
+                        }
                         Page::Sources => self.page_sources(ui, &ctx),
                         Page::Search => {
                             let list = self.search_results();

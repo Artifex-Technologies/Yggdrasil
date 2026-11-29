@@ -39,6 +39,10 @@ integration's `devices`, the installer's own list); see packages/device-offers/R
 ```
 `source.type` is `pacman`, `aur` (packages) or `flatpak` (`app`). `category` is any text (Create, Work, Play and Develop get their own tabs).
 
+`publisher` (the operating system's catalog only) names who makes the app ("Proton AG"). An app's page says "from PUBLISHER" as a
+link that lists everything of that publisher's in the catalogs, and a search for the name finds them. Without one the page names
+the catalog the app is in, as before; a catalog someone added cannot name a publisher (it could claim another maker's name).
+
 ## Known limitations
 Plugins from the Omarchy registry are not installed (the ones wanted were rewritten in Rust, above). No ratings, no pin to the start menu from an app's page, and searches are not remembered. (Pin to dock: built 2026-11-07, on an installed app's page when it has a menu
 entry; `yggdrasil_conf::dock`, which the panel re-reads within a second.)

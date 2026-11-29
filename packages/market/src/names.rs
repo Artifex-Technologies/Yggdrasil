@@ -114,6 +114,7 @@ mod tests {
             note: String::new(),
             tags: vec![],
             from: from.into(),
+            publisher: String::new(),
             launch: String::new(),
             appstream: String::new(),
             flathub: String::new(),
