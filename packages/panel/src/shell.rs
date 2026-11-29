@@ -1244,6 +1244,8 @@ pub enum StartAct {
     Folder(usize),
     /// Open or close the power choices (the Folders theme).
     TogglePower,
+    /// The power choices' own box: what is behind it is neither pointed at nor clicked.
+    Cover,
 }
 
 #[derive(Clone, Debug)]
@@ -1251,6 +1253,37 @@ pub struct StartHit {
     /// (x, y, w, h) in logical pixels.
     pub rect: (f32, f32, f32, f32),
     pub act: StartAct,
+}
+
+/// The power choices' box: above their button `btn`, right edges together, `n` choices, as wide as `min_w` or the button.
+pub fn power_box(btn: (f32, f32, f32, f32), n: usize, min_w: f32) -> (f32, f32, f32, f32) {
+    let (pw, ph) = (min_w.max(btn.2), n as f32 * 34.0 + 12.0);
+    (btn.0 + btn.2 - pw, btn.1 - 8.0 - ph, pw, ph)
+}
+
+fn within(p: (f32, f32), r: (f32, f32, f32, f32)) -> bool {
+    p.0 >= r.0 && p.0 < r.0 + r.2 && p.1 >= r.1 && p.1 < r.1 + r.3
+}
+
+/// Whether `r` is drawn as pointed at: the pointer is on it, and not on the power choices' box over it (`cover`).
+pub fn hovered(pointer: (f32, f32), r: (f32, f32, f32, f32), cover: Option<(f32, f32, f32, f32)>) -> bool {
+    within(pointer, r) && !cover.is_some_and(|c| within(pointer, c))
+}
+
+/// What the pointer is on in the start menu: the last drawn is on top (the power choices over the list).
+pub fn start_hit_at(hits: &[StartHit], x: f32, y: f32) -> Option<&StartAct> {
+    hits.iter().rev().find(|h| within((x, y), h.rect)).map(|h| &h.act)
+}
+
+/// Which folder is open after the pointer moved (the Folders theme: a folder opens to the side while the pointer is on it,
+/// and closes when it is on an app of the list, left of `x` 316). While the power choices are up no folder opens.
+pub fn folder_after_hover(over: Option<&StartAct>, power_open: bool, open: Option<usize>, x: f32) -> Option<usize> {
+    match over {
+        _ if power_open => open,
+        Some(StartAct::Folder(i)) => Some(*i),
+        Some(StartAct::Launch(_)) if x < 316.0 => None,
+        _ => open,
+    }
 }
 
 pub struct StartPaint {
@@ -1384,7 +1417,6 @@ pub fn paint_start(
     let ch = (surf_h - 12.0).clamp(240.0, 600.0);
     let rr =
         |pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba| paint::fill_rounded(pix, x * s, y * s, w * s, h * s, r * s, c);
-    let inside = |r: (f32, f32, f32, f32)| pointer.0 >= r.0 && pointer.0 < r.0 + r.2 && pointer.1 >= r.1 && pointer.1 < r.1 + r.3;
     rr(pix, cx, cy, cw, ch, 14.0, pal.bg);
     paint::stroke_rounded(pix, (cx + 0.5) * s, (cy + 0.5) * s, (cw - 1.0) * s, (ch - 1.0) * s, 14.0 * s, s, pal.border);
     let mut hits: Vec<StartHit> = vec![];
@@ -1420,6 +1452,14 @@ pub fn paint_start(
     }
 
     let bottom = cy + ch - 62.0; // the power row starts here
+                                 // the power button (your name) and, when open, its choices' box: worked out before the list is drawn, because what is
+                                 // behind that box is not drawn as pointed at
+    let my = bottom + 31.0;
+    let name = fit_text(&fonts.regular, 13.5 * s, &m.user, 220.0 * s);
+    let nw = paint::text_width(&fonts.regular, 13.5 * s, &name) / s;
+    let ubtn = (cx + cw - 12.0 - (nw + 60.0), my - 19.0, nw + 60.0, 38.0);
+    let cover = power_open.then(|| power_box(ubtn, power_items(m).len(), 180.0));
+    let inside = |r: (f32, f32, f32, f32)| hovered(pointer, r, cover);
     let mut max_scroll = 0;
     if query.trim().is_empty() {
         // pinned
@@ -1487,10 +1527,6 @@ pub fn paint_start(
 
     // bottom: your name on the right, as a button; a click opens the power choices above it (Lock, Sleep, Log out...)
     paint::fill_rounded(pix, (cx + 1.0) * s, bottom * s, (cw - 2.0) * s, s, 0.0, pal.border);
-    let my = bottom + 31.0;
-    let name = fit_text(&fonts.regular, 13.5 * s, &m.user, 220.0 * s);
-    let nw = paint::text_width(&fonts.regular, 13.5 * s, &name) / s;
-    let ubtn = (cx + cw - 12.0 - (nw + 60.0), my - 19.0, nw + 60.0, 38.0);
     rr(
         pix,
         ubtn.0,
@@ -1513,17 +1549,16 @@ pub fn paint_start(
     text(pix, &fonts.bold, 15.0, ax - iw / 2.0, my, (255, 255, 255, 255), &initial);
     text(pix, &fonts.regular, 13.5, tx, my, pal.text, &name);
     hits.push(StartHit { rect: ubtn, act: StartAct::TogglePower });
-    if power_open {
+    if let Some((px, py, pw, ph)) = cover {
         let items = power_items(m);
-        let pw = 180.0_f32.max(ubtn.2);
-        let ph = items.len() as f32 * 34.0 + 12.0;
-        let (px, py) = (ubtn.0 + ubtn.2 - pw, ubtn.1 - 8.0 - ph);
         rr(pix, px, py, pw, ph, 12.0, pal.field);
         paint::stroke_rounded(pix, (px + 0.5) * s, (py + 0.5) * s, (pw - 1.0) * s, (ph - 1.0) * s, 12.0 * s, s, pal.border);
-        // the choices are on top of the apps: their click areas go last, and the last drawn wins
+        // the choices are on top of the apps: their click areas go last, and the last drawn wins; the whole box first, so its
+        // edges do not let the pointer through to what is behind
+        hits.push(StartHit { rect: (px, py, pw, ph), act: StartAct::Cover });
         for (n, (label, act)) in items.iter().enumerate() {
             let r = (px + 6.0, py + 6.0 + n as f32 * 34.0, pw - 12.0, 34.0);
-            if inside(r) {
+            if within(pointer, r) {
                 rr(pix, r.0, r.1, r.2, r.3 - 2.0, 8.0, pal.select);
             }
             text(pix, &fonts.regular, 13.5, r.0 + 12.0, r.1 + 17.0, pal.text, label);
@@ -1632,7 +1667,6 @@ pub fn paint_start_folders(
     let ch = (surf_h - 12.0).clamp(240.0, 640.0);
     let rr =
         |pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba| paint::fill_rounded(pix, x * s, y * s, w * s, h * s, r * s, c);
-    let inside = |r: (f32, f32, f32, f32)| pointer.0 >= r.0 && pointer.0 < r.0 + r.2 && pointer.1 >= r.1 && pointer.1 < r.1 + r.3;
     let text = |pix: &mut Pixmap, font: &ab_glyph::FontVec, size: f32, x: f32, y: f32, c: Rgba, t: &str| {
         paint::draw_text(pix, font, size * s, x * s, y * s, c, t)
     };
@@ -1671,6 +1705,12 @@ pub fn paint_start_folders(
 
     let top = cy + 60.0;
     let bottom = cy + ch - 56.0;
+    // the power button and, when open, its choices' box: worked out before the list is drawn, because what is behind that
+    // box is not drawn as pointed at
+    let my = bottom + 28.0;
+    let pbtn = (cx + cw - 12.0 - 34.0, my - 17.0, 34.0, 34.0);
+    let cover = v.power_open.then(|| power_box(pbtn, power_items(m).len(), 170.0));
+    let inside = |r: (f32, f32, f32, f32)| hovered(pointer, r, cover);
     let row_h = 32.0;
     let mut max_scroll = 0;
     let mut eff_scroll = v.scroll;
@@ -1793,13 +1833,11 @@ pub fn paint_start_folders(
 
     // bottom: your name, and the power button
     paint::fill_rounded(pix, (cx + 1.0) * s, bottom * s, (cw - 2.0) * s, s, 0.0, pal.border);
-    let my = bottom + 28.0;
     paint::fill_circle(pix, (cx + 30.0) * s, my * s, 14.0 * s, paint::accent(255));
     let initial: String = m.user.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
     let iw = paint::text_width(&fonts.bold, 14.0 * s, &initial) / s;
     text(pix, &fonts.bold, 14.0, cx + 30.0 - iw / 2.0, my, (255, 255, 255, 255), &initial);
     text(pix, &fonts.regular, 13.0, cx + 52.0, my, pal.text, &fit_text(&fonts.regular, 13.0 * s, &m.user, (cw - 120.0) * s));
-    let pbtn = (cx + cw - 12.0 - 34.0, my - 17.0, 34.0, 34.0);
     rr(
         pix,
         pbtn.0,
@@ -1881,16 +1919,15 @@ pub fn paint_start_folders(
     }
 
     // the power choices, above the button
-    if v.power_open {
+    if let Some((px, py, pw, ph)) = cover {
         let items = power_items(m);
-        let pw = 170.0;
-        let ph = items.len() as f32 * 34.0 + 12.0;
-        let (px, py) = (pbtn.0 + pbtn.2 - pw, pbtn.1 - 8.0 - ph);
         rr(pix, px, py, pw, ph, 12.0, pal.field);
         paint::stroke_rounded(pix, (px + 0.5) * s, (py + 0.5) * s, (pw - 1.0) * s, (ph - 1.0) * s, 12.0 * s, s, pal.border);
+        // the whole box first, so its edges do not let the pointer through to the folder behind
+        hits.push(StartHit { rect: (px, py, pw, ph), act: StartAct::Cover });
         for (n, (label, act)) in items.iter().enumerate() {
             let r = (px + 6.0, py + 6.0 + n as f32 * 34.0, pw - 12.0, 34.0);
-            if inside(r) || (v.focus == StartFocus::Power && n == v.power_sel.min(items.len() - 1)) {
+            if within(pointer, r) || (v.focus == StartFocus::Power && n == v.power_sel.min(items.len() - 1)) {
                 rr(pix, r.0, r.1, r.2, r.3 - 2.0, 8.0, pal.select);
             }
             text(pix, &fonts.regular, 13.5, r.0 + 12.0, r.1 + 17.0, pal.text, label);
@@ -2198,6 +2235,48 @@ mod tests {
         let items = dock_items(&m);
         assert_eq!(items.iter().map(|i| i.app_id.as_str()).collect::<Vec<_>>(), vec!["vivaldi-stable", "minos", TRASH_ID]); // the trash is always last
         assert!(items.iter().all(|i| i.pinned && i.wins.is_empty()));
+    }
+
+    #[test]
+    fn the_power_choices_cover_what_is_behind_them() {
+        // a folder's row behind, the power choices' box over part of it, one choice in the box
+        let row = (20.0, 390.0, 280.0, 32.0);
+        let power = power_box((262.0, 443.0, 34.0, 34.0), 6, 170.0);
+        assert_eq!(power, (126.0, 219.0, 170.0, 216.0), "above its button, right edges together");
+        let choice = (power.0 + 6.0, power.1 + 6.0 + 5.0 * 34.0, power.2 - 12.0, 34.0);
+        let hits = vec![
+            StartHit { rect: row, act: StartAct::Folder(5) },
+            StartHit { rect: power, act: StartAct::Cover },
+            StartHit { rect: choice, act: StartAct::Power(PowerAct::Shutdown) },
+        ];
+        // on a choice: the choice
+        assert!(matches!(start_hit_at(&hits, 200.0, 400.0), Some(StartAct::Power(_))));
+        // on the box's own edge, over the folder's row: nothing of the list (before, the folder opened behind the choices)
+        assert!(matches!(start_hit_at(&hits, 128.0, 400.0), Some(StartAct::Cover)));
+        // beside the box, on the row: the folder as always
+        assert!(matches!(start_hit_at(&hits, 60.0, 400.0), Some(StartAct::Folder(5))));
+        assert!(start_hit_at(&hits, 5.0, 5.0).is_none());
+        // and nothing behind the box is drawn as pointed at
+        assert!(!hovered((128.0, 400.0), row, Some(power)));
+        assert!(!hovered((200.0, 400.0), row, Some(power)));
+        assert!(hovered((60.0, 400.0), row, Some(power)));
+        assert!(hovered((200.0, 400.0), row, None), "no choices open: the row as always");
+        // a button wider than the choices (a long name in the classic menu) sets their width
+        assert_eq!(power_box((100.0, 500.0, 240.0, 38.0), 5, 180.0), (100.0, 310.0, 240.0, 182.0));
+    }
+
+    #[test]
+    fn no_folder_opens_while_the_power_choices_are_up() {
+        let folder = StartAct::Folder(3);
+        let app = StartAct::Launch("minos".into());
+        // as always: the folder under the pointer opens, an app in the list closes it, anything else leaves it
+        assert_eq!(folder_after_hover(Some(&folder), false, None, 100.0), Some(3));
+        assert_eq!(folder_after_hover(Some(&app), false, Some(3), 100.0), None);
+        assert_eq!(folder_after_hover(Some(&app), false, Some(3), 400.0), Some(3), "an app in the open folder's own list");
+        assert_eq!(folder_after_hover(None, false, Some(3), 100.0), Some(3));
+        // the power choices are up: no folder opens, whatever the pointer passes over
+        assert_eq!(folder_after_hover(Some(&folder), true, None, 100.0), None);
+        assert_eq!(folder_after_hover(Some(&StartAct::Cover), true, None, 200.0), None);
     }
 
     #[test]

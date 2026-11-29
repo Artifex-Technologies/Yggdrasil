@@ -2885,20 +2885,12 @@ impl State {
     /// The Folders theme: a folder opens to the side while the pointer is on it, and closes when it is on something else.
     fn start_hover(&mut self) {
         let (px, py) = self.pointer_pos;
-        let over = self
-            .start_hits
-            .iter()
-            .rev()
-            .find(|h| px >= h.rect.0 && px < h.rect.0 + h.rect.2 && py >= h.rect.1 && py < h.rect.1 + h.rect.3)
-            .map(|h| h.act.clone());
+        let over = shell::start_hit_at(&self.start_hits, px, py).cloned();
         let Some(Popup { kind: PopupKind::Start(st), .. }) = &mut self.popup else { return };
-        match over {
-            Some(shell::StartAct::Folder(i)) if st.cat != Some(i) => {
-                st.cat = Some(i);
-                st.sub_scroll = 0;
-            }
-            Some(shell::StartAct::Launch(_)) if px < 316.0 => st.cat = None,
-            _ => {}
+        let cat = shell::folder_after_hover(over.as_ref(), st.power_open, st.cat, px);
+        if cat != st.cat {
+            st.cat = cat;
+            st.sub_scroll = 0;
         }
     }
 
@@ -2922,10 +2914,16 @@ impl State {
             StartAct::TogglePower => {
                 if let Some(Popup { kind: PopupKind::Start(st), .. }) = &mut self.popup {
                     st.power_open = !st.power_open;
+                    if st.power_open {
+                        // one thing open at a time: a folder that opened on the pointer's way here is put away
+                        st.cat = None;
+                    }
                 }
                 self.dirty = true;
                 return;
             }
+            // the power choices' own edge: nothing behind it is clicked, and the choices stay
+            StartAct::Cover => return,
             StartAct::Power(p) => match p {
                 PowerAct::Lock => run(&["loginctl", "lock-session"]),
                 PowerAct::Sleep => run(&["systemctl", "suspend"]),
@@ -4466,12 +4464,7 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                             }
                         } else if matches!(state.popup, Some(Popup { kind: PopupKind::Start(_), .. })) {
                             // the last drawn is on top (the power choices over the list)
-                            let hit = state
-                                .start_hits
-                                .iter()
-                                .rev()
-                                .find(|h| px >= h.rect.0 && px < h.rect.0 + h.rect.2 && py >= h.rect.1 && py < h.rect.1 + h.rect.3)
-                                .map(|h| h.act.clone());
+                            let hit = shell::start_hit_at(&state.start_hits, px, py).cloned();
                             if let Some(act) = hit {
                                 state.start_act(act);
                             } else if let Some(Popup { kind: PopupKind::Start(st), .. }) = &mut state.popup {
