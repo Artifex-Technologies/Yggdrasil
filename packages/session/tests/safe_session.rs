@@ -141,15 +141,17 @@ fn safe_mode_runs_the_kept_copy_with_default_settings_no_network_and_only_its_ow
         assert!(r.contains("--setenv=LIBGL_ALWAYS_SOFTWARE=1") && !r.contains("RENDERER"), "{r}");
     }
     let sc = w.log("systemctl");
-    assert!(sc[0].starts_with("--user stop yggdrasil-session.target graphical-session.target yggdrasil-safe-panel.service"), "{}", sc[0]);
-    assert_eq!(sc[1], "--user reset-failed");
-    assert!(sc[2].starts_with("--user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP"), "{}", sc[2]);
-    assert_eq!(
-        sc[3],
-        "--user stop yggdrasil-safe-panel.service yggdrasil-safe-polkit.service yggdrasil-safe-idle.service yggdrasil-safe-menu.service"
-    );
-    assert_eq!(sc[4], "--user unset-environment WAYLAND_DISPLAY DISPLAY");
-    assert_eq!(sc.len(), 5, "no session target, no autostart folder: {sc:?}");
+    // what an earlier session left is stopped first, each in a call of its own (systemctl stops nothing at all when one unit
+    // it is given is not loaded); this session's units by a pattern, which may match nothing
+    assert_eq!(sc[0], "--user stop yggdrasil-session.target");
+    assert_eq!(sc[1], "--user stop graphical-session.target");
+    assert_eq!(sc[2], "--user stop yggdrasil-safe-*.service");
+    assert_eq!(sc[3], "--user reset-failed");
+    assert!(sc[4].starts_with("--user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP"), "{}", sc[4]);
+    assert_eq!(sc[5], "--user stop yggdrasil-safe-*.service");
+    assert_eq!(sc[6], "--user unset-environment WAYLAND_DISPLAY DISPLAY");
+    assert_eq!(sc.len(), 7, "the session target and the autostart folder are never started: {sc:?}");
+    assert!(sc.iter().all(|l| !l.contains(" start ")));
     assert!(sc.iter().chain(&w.log("dbus")).all(|l| !l.contains("XDG_CONFIG_HOME") && !l.contains("PATH") && !l.contains("--all")));
     assert!(!w.dir.join("run/yggdrasil-safe").exists(), "the empty settings folder is gone with the session");
     assert!(w.log("power").is_empty());

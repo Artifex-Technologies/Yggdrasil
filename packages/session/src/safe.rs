@@ -45,6 +45,9 @@ const MESA_EGL: &str = "/usr/share/glvnd/egl_vendor.d/50_mesa.json";
 const PROGRAMS: [(&str, &str); 3] =
     [("yggdrasil-safe-panel", "yggdrasil-panel"), ("yggdrasil-safe-polkit", "yggdrasil-polkit"), ("yggdrasil-safe-idle", "yggdrasil-idle")];
 const MENU_UNIT: &str = "yggdrasil-safe-menu";
+/// The session's units, as `systemctl stop` takes them: a pattern (it may match nothing). Never a list of names: systemctl
+/// stops nothing at all when one unit it is given is not loaded.
+const UNITS: &str = "yggdrasil-safe-*.service";
 /// The terminals the menu opens in, the first one installed (each takes `-e COMMAND`).
 const TERMINALS: [&str; 5] = ["ghostty", "foot", "kitty", "alacritty", "xterm"];
 /// What software drawing sets, and the retry with the driver takes back.
@@ -102,20 +105,25 @@ pub fn environment(s: &Setup) -> Vec<(&'static str, OsString)> {
 }
 
 /// The autostart, once the compositor's sockets exist, in order: each a command. What an earlier session left is stopped
-/// first; the display and the desktop's names are handed to the user manager and D-Bus by name (never everything: the empty
+/// first, each unit in a call of its own (one unit that is not loaded and systemctl stops none of them); the display and the desktop's names are handed to the user manager and D-Bus by name (never everything: the empty
 /// settings folder must not stay behind in the user manager); then the session's own programs (`programs`: unit, program)
 /// as units with Safe Mode's variables (`env`), and the menu.
 pub fn autostart_steps(programs: &[(&str, PathBuf)], env: &[(&str, OsString)], menu: Option<&[OsString]>) -> Vec<Vec<OsString>> {
     let s = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
     let names: Vec<&str> =
         ["WAYLAND_DISPLAY", "DISPLAY"].into_iter().chain(own_session::environment(false).into_iter().map(|(k, _)| k)).collect();
-    let mut stop = s(&["systemctl", "--user", "stop", "yggdrasil-session.target", "graphical-session.target"]);
-    stop.extend(units().into_iter().map(OsString::from));
     let mut import = s(&["systemctl", "--user", "import-environment"]);
     import.extend(names.iter().map(OsString::from));
     let mut dbus = s(&["dbus-update-activation-environment", "--systemd"]);
     dbus.extend(names.iter().map(OsString::from));
-    let mut steps = vec![stop, s(&["systemctl", "--user", "reset-failed"]), import, dbus];
+    let mut steps = vec![
+        s(&["systemctl", "--user", "stop", "yggdrasil-session.target"]),
+        s(&["systemctl", "--user", "stop", "graphical-session.target"]),
+        s(&["systemctl", "--user", "stop", UNITS]),
+        s(&["systemctl", "--user", "reset-failed"]),
+        import,
+        dbus,
+    ];
     let unit = |name: &str, again: bool| {
         let mut c = s(&["systemd-run", "--user", "--collect", "--quiet"]);
         c.push(format!("--unit={name}").into());
@@ -140,11 +148,6 @@ pub fn autostart_steps(programs: &[(&str, PathBuf)], env: &[(&str, OsString)], m
         steps.push(c);
     }
     steps
-}
-
-/// The session's units, as `systemctl stop` takes them.
-fn units() -> Vec<String> {
-    PROGRAMS.iter().map(|(u, _)| *u).chain([MENU_UNIT]).map(|u| format!("{u}.service")).collect()
 }
 
 /// The proven copy of this program runs the session, when there is one and this is not it (nor was started by it).
@@ -293,9 +296,7 @@ fn session(network: bool) -> i32 {
     }
     say(&format!("the compositor ended after {ran} s (status {status})"));
 
-    let mut stop = vec!["--user".to_string(), "stop".to_string()];
-    stop.extend(units());
-    let _ = Command::new("systemctl").args(&stop).stderr(Stdio::null()).status();
+    let _ = Command::new("systemctl").args(["--user", "stop", UNITS]).stderr(Stdio::null()).status();
     let _ = Command::new("systemctl").args(["--user", "unset-environment", "WAYLAND_DISPLAY", "DISPLAY"]).stderr(Stdio::null()).status();
     if network_back() {
         say("networking is switched back on");
@@ -630,36 +631,34 @@ mod tests {
         let menu: Vec<OsString> = ["/usr/bin/foot", "-e", "/usr/bin/yggdrasil-safe", "menu"].iter().map(OsString::from).collect();
         let steps = autostart_steps(&programs, &env, Some(&menu));
         let words: Vec<String> = steps.iter().map(|s| s.iter().map(|w| w.to_string_lossy()).collect::<Vec<_>>().join(" ")).collect();
-        assert_eq!(
-            words[0],
-            "systemctl --user stop yggdrasil-session.target graphical-session.target yggdrasil-safe-panel.service \
-             yggdrasil-safe-polkit.service yggdrasil-safe-idle.service yggdrasil-safe-menu.service"
-        );
-        assert_eq!(words[1], "systemctl --user reset-failed");
-        assert!(words[2].starts_with("systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP "), "{}", words[2]);
+        assert_eq!(words[0], "systemctl --user stop yggdrasil-session.target");
+        assert_eq!(words[1], "systemctl --user stop graphical-session.target");
+        assert_eq!(words[2], "systemctl --user stop yggdrasil-safe-*.service");
+        assert_eq!(words[3], "systemctl --user reset-failed");
+        assert!(words[4].starts_with("systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP "), "{}", words[4]);
         assert!(
-            words[3].starts_with("dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP "),
+            words[5].starts_with("dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP "),
             "{}",
-            words[3]
+            words[5]
         );
         // the empty settings folder and the kept copy's PATH never reach the user manager, which outlives the session
-        for handed in &words[..4] {
+        for handed in &words[..6] {
             assert!(!handed.contains("XDG_CONFIG_HOME") && !handed.contains("PATH") && !handed.contains("--all"), "{handed}");
         }
         assert_eq!(
-            words[4],
+            words[6],
             "systemd-run --user --collect --quiet --unit=yggdrasil-safe-panel -p Restart=on-failure --setenv=XDG_CONFIG_HOME=/run/x/config \
              --setenv=YGGDRASIL_SAFE=1 /kept/yggdrasil-panel"
         );
-        assert!(words[5].ends_with(" /usr/bin/yggdrasil-idle"), "{}", words[5]);
+        assert!(words[7].ends_with(" /usr/bin/yggdrasil-idle"), "{}", words[7]);
         assert_eq!(
-            words[6],
+            words[8],
             "systemd-run --user --collect --quiet --unit=yggdrasil-safe-menu --setenv=XDG_CONFIG_HOME=/run/x/config --setenv=YGGDRASIL_SAFE=1 \
              /usr/bin/foot -e /usr/bin/yggdrasil-safe menu"
         );
-        assert_eq!(words.len(), 7, "no session target, no autostart folder");
+        assert_eq!(words.len(), 9, "no session target, no autostart folder");
         assert!(words.iter().all(|w| !w.contains("start yggdrasil-session.target") && !w.contains("xdg-desktop-autostart")));
-        assert_eq!(autostart_steps(&programs, &env, None).len(), 6, "no terminal: no menu");
+        assert_eq!(autostart_steps(&programs, &env, None).len(), 8, "no terminal: no menu");
     }
 
     #[test]

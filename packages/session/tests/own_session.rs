@@ -106,9 +106,12 @@ fn a_session_starts_the_compositor_with_its_autostart_and_cleans_up_after() {
     assert_eq!(w.log("dbus"), ["--systemd --all"]);
     assert_eq!(w.log("splash").len(), 1, "the sign-in animation");
     // after the compositor: the session's programs stopped, its display taken back
-    assert_eq!(sc[5], "--user stop yggdrasil-own-panel.service yggdrasil-session.target graphical-session.target");
-    assert_eq!(sc[6], "--user unset-environment WAYLAND_DISPLAY DISPLAY");
-    assert_eq!(sc.len(), 7);
+    // (the own panel's unit in a call of its own: systemctl stops nothing at all when one unit it is given is not loaded, and
+    // without an own panel build that unit is not)
+    assert_eq!(sc[5], "--user stop yggdrasil-own-panel.service");
+    assert_eq!(sc[6], "--user stop yggdrasil-session.target graphical-session.target");
+    assert_eq!(sc[7], "--user unset-environment WAYLAND_DISPLAY DISPLAY");
+    assert_eq!(sc.len(), 8);
     assert!(w.log("systemd-run").is_empty(), "no own panel installed: none started");
     assert!(w.log("fallback").is_empty() && w.log("power").is_empty(), "a sign-out is only a sign-out");
     let journal = w.log("systemd-cat").join("\n");

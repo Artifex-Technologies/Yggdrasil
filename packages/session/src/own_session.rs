@@ -255,10 +255,11 @@ pub fn main() -> ! {
 
     // the session's programs end with it (as yggdrasil-session does for Hyprland)
     if !test {
-        let _ = Command::new("systemctl")
-            .args(["--user", "stop", "yggdrasil-own-panel.service", "yggdrasil-session.target", "graphical-session.target"])
-            .stderr(Stdio::null())
-            .status();
+        // the own panel's unit in a call of its own: systemctl stops nothing at all when one unit it is given is not loaded,
+        // and without an own panel build that unit is not (found 2026-11-29: the targets stayed active after a sign-out)
+        for units in [&["yggdrasil-own-panel.service"][..], &["yggdrasil-session.target", "graphical-session.target"]] {
+            let _ = Command::new("systemctl").args(["--user", "stop"]).args(units).stderr(Stdio::null()).status();
+        }
         let _ =
             Command::new("systemctl").args(["--user", "unset-environment", "WAYLAND_DISPLAY", "DISPLAY"]).stderr(Stdio::null()).status();
     }

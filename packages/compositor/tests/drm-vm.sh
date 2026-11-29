@@ -91,7 +91,7 @@ safe)
     if [ '${2:-}' = off ]; then rm -f ~/drm-safe; else printf '%s' '${2:-}' > ~/drm-safe; fi
     sudo systemctl restart getty@tty1; sleep 14
     echo \"running: \$(ps -eo comm --no-headers | grep '^yggdrasil' | sort -u | tr '\n' ' ')\"
-    echo \"the compositor: \$(readlink /proc/\$(pgrep -o -x yggdrasil-compos)/exe 2>/dev/null)\"
+    echo \"the compositor: \$(readlink /proc/\$(pgrep -o -x yggdrasil-compo)/exe 2>/dev/null)\"
     journalctl --user -t yggdrasil-safe -t yggdrasil-compositor-session --since -1min --no-pager -o cat | tail -4"
   ;;
 start)
