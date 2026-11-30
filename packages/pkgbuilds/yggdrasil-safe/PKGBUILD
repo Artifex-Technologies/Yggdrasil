@@ -1,4 +1,4 @@
-# Safe Mode for Yggdrasil's desktop: the two login entries "Safe Mode" and "Safe Mode with network", the program behind them
+# Safe Mode for Yggdrasil's desktop: the two login entries "Safe-Mode" and "Safe-Mode w/ Network", the program behind them
 # (yggdrasil-safe, Rust, packages/session: the session, its short menu, the kept copy) and the package manager's hook that
 # keeps the desktop's core programs in /var/lib/yggdrasil/known-good right before an update replaces them, when a session has
 # marked them good. Safe Mode runs that copy with default settings, no start-up programs and software drawing, so a desktop

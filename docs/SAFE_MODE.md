@@ -1,9 +1,9 @@
 # Safe Mode
 
 A desktop update that does not start should not leave a computer without a desktop. Safe Mode is the way back in: the login
-screen offers **Safe Mode** and **Safe Mode with network** (F2 changes the session), and both start the desktop that last
-worked, with as little else as possible. I wanted it to work as Windows' does: a stable version without the last updates,
-with or without the network, and the same password as always.
+screen offers **Safe-Mode** and **Safe-Mode w/ Network** beside **Yggdrasil** (F2 changes the session), and both start the
+desktop that last worked, with as little else as possible. I wanted it to work as Windows' does: a stable version without
+the last updates, with or without the network, and the same password as always.
 
 ## What it runs
 

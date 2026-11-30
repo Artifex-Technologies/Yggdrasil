@@ -102,9 +102,11 @@ pub fn inside(win: Rect, screen: Rect, zone: Rect, gap: i32) -> Option<Rect> {
 }
 
 /// A window back from maximize or full screen: when it still covers nearly all the free room (90 % each way), a normal size,
-/// three quarters of the room, centred in it. None when its own size is fine.
-pub fn normal(win: Rect, screen: Rect, zone: Rect) -> Option<Rect> {
-    if covers(win, screen) {
+/// three quarters of the room, centred in it. None when its own size is fine. A window that covered its whole screen exactly
+/// before it went full screen (`from_full_screen`: a borderless game or a video) is left at that; back from maximize, the
+/// whole screen is no size to come back to (a program that remembered the screen's size would never get smaller again).
+pub fn normal(win: Rect, screen: Rect, zone: Rect, from_full_screen: bool) -> Option<Rect> {
+    if from_full_screen && covers(win, screen) {
         return None;
     }
     let (fw, fh) = (zone.size.w as f64, zone.size.h as f64);
@@ -159,11 +161,16 @@ mod tests {
     #[test]
     fn back_from_maximize_a_window_gets_a_normal_size() {
         let (s, z) = ipad();
-        assert_eq!(normal(rect(0, 28, 1210, 806), s, z), Some(rect(151, 120, 908, 552)), "VS Code's old size under the dock");
-        assert_eq!(normal(rect(0, 29, 1208, 734), s, z), Some(rect(151, 120, 908, 552)), "Vivaldi at the maximized size");
-        assert_eq!(normal(rect(200, 100, 700, 500), s, z), None, "a normal window keeps its size");
-        assert_eq!(normal(rect(0, 28, 1210, 400), s, z), None, "wide but short keeps its size");
-        assert_eq!(normal(rect(0, 0, 1210, 834), s, z), None, "the whole screen (a game) is left alone");
+        assert_eq!(normal(rect(0, 28, 1210, 806), s, z, false), Some(rect(151, 120, 908, 552)), "VS Code's old size under the dock");
+        assert_eq!(normal(rect(0, 29, 1208, 734), s, z, false), Some(rect(151, 120, 908, 552)), "Vivaldi at the maximized size");
+        assert_eq!(normal(rect(200, 100, 700, 500), s, z, false), None, "a normal window keeps its size");
+        assert_eq!(normal(rect(0, 28, 1210, 400), s, z, false), None, "wide but short keeps its size");
+        assert_eq!(normal(rect(0, 0, 1210, 834), s, z, true), None, "back from full screen, the whole screen (a game) is left alone");
+        assert_eq!(
+            normal(rect(0, 0, 1210, 834), s, z, false),
+            Some(rect(151, 120, 908, 552)),
+            "back from maximize, the whole screen is no size to come back to"
+        );
     }
 
     #[test]

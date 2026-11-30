@@ -1,6 +1,6 @@
 //! yggdrasil-safe: Safe Mode, the desktop that still starts when an update broke the installed one.
 //!
-//! `yggdrasil-safe session [--network]` is what the login screen's two entries start ("Safe Mode", "Safe Mode with network").
+//! `yggdrasil-safe session [--network]` is what the login screen's two entries start ("Safe-Mode", "Safe-Mode w/ Network").
 //! It runs the desktop from the kept copy (`known_good.rs`: the programs that last worked; the installed ones for whatever the
 //! copy does not hold, or when there is no copy yet), and little else:
 //!

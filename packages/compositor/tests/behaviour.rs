@@ -195,6 +195,36 @@ fn windows_keep_clear_of_a_dock_that_appears_and_come_back_from_maximize_at_a_no
 /// A screen that gets smaller (another mode, then another scale) or goes: floating windows are pulled back inside the free room
 /// of their screen, none left partly off it, on other desktops too (in the test machine, Settings hung off the right of a
 /// 1920x1080 screen switched to 1280x1024).
+/// A program that opens its window at exactly the screen's size (it remembers the size it had when it was last closed) is
+/// left alone as it opens, like a borderless game. Maximized and brought back, it must not come back at that same size: the
+/// window would go from one size of the whole screen to another and never get smaller (2026-11-29, an editor on my PC:
+/// "Super+Up was just different variations of full screen").
+#[test]
+fn a_window_that_opened_at_the_screens_size_comes_back_from_maximize_at_a_normal_size() {
+    let _l = limit(60, "back from maximize");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let mut c = comp.connect();
+    let w = c.window("test.remembers", "Remembers");
+    c.draw(&w, (1600, 900), BLUE);
+    assert_eq!(settle(&comp, &mut c, &w, "test.remembers", BLUE).rect(), (0, 0, 1600, 900), "as it opened: the whole screen");
+    w.toplevel.set_maximized();
+    c.roundtrip();
+    let info = settle(&comp, &mut c, &w, "test.remembers", BLUE);
+    assert!(info.has("maximized"), "{info:?}");
+    w.toplevel.unset_maximized();
+    c.roundtrip();
+    let info = settle(&comp, &mut c, &w, "test.remembers", BLUE);
+    assert!(!info.has("maximized"));
+    assert_eq!(info.rect(), (200, 113, 1200, 675), "three quarters of the room, centred: {info:?}");
+    // and from there it maximizes and comes back to that size, as any window does
+    w.toplevel.set_maximized();
+    c.roundtrip();
+    settle(&comp, &mut c, &w, "test.remembers", BLUE);
+    w.toplevel.unset_maximized();
+    c.roundtrip();
+    assert_eq!(settle(&comp, &mut c, &w, "test.remembers", BLUE).rect(), (200, 113, 1200, 675));
+}
+
 #[test]
 fn windows_are_pulled_back_inside_a_screen_that_gets_smaller_or_goes() {
     let _l = limit(60, "windows inside a smaller screen");

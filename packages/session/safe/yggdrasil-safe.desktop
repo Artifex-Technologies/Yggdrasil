@@ -1,5 +1,5 @@
 [Desktop Entry]
-Name=Safe Mode
+Name=Safe-Mode
 Comment=The desktop that last worked, with default settings, no start-up programs, software drawing and no network
 Exec=yggdrasil-safe session
 Type=Application

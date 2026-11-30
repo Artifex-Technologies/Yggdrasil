@@ -1086,9 +1086,10 @@ impl App {
         let back = surface.as_ref().and_then(|surface| self.saved.iter().position(|(s, _)| s == surface)).map(|i| self.saved.remove(i).1);
         // as the session's keep-clear does: a window that comes back nearly as big as the free room gets a normal size, and none
         // comes back under the bar or the dock
+        let from_full_screen = win_has(window, xdg_toplevel::State::Fullscreen);
         let back = back.map(|r| {
             let (screen, zone) = self.screen_of(r);
-            let r = crate::placement::normal(r, screen, zone).unwrap_or(r);
+            let r = crate::placement::normal(r, screen, zone, from_full_screen).unwrap_or(r);
             crate::placement::fit(r, screen, zone).unwrap_or(r)
         });
         if let Some(t) = window.toplevel() {
