@@ -40,6 +40,7 @@ SIZE=1920x1080
 # compositor control command (`yggdrasil-compositor ctl`, e.g. `type TEXT`); `agents-demo` writes the Agents item's made-up agents
 declare -A ACTIONS=(
     [settings-cooling-curves]="tap 1408 273"
+    [settings-peripherals-lighting-effect]="tap 1375 452; wait 1; tap 1344 598; wait 2"
     [settings-network-before-signin]="pointer 1088 600; scroll 250; wait 1; scroll 250; wait 2"
     [settings-peripherals-lighting-colour]="tap 1427 280; wait 1; tap 1427 370; wait 2"
     [settings-displays-connect]="tap 1413 517"
@@ -90,6 +91,7 @@ shots() {
     shot settings-peripherals-keyboard  desktop settings peripherals:keyboard peripherals
     shot settings-peripherals-lighting  desktop settings peripherals:lighting peripherals
     shot settings-peripherals-lighting-colour desktop settings peripherals:lighting peripherals
+    shot settings-peripherals-lighting-effect desktop settings peripherals:lighting peripherals
     shot settings-camera                desktop settings peripherals:camera system
     shot settings-microphone            desktop settings peripherals:microphone system
     shot settings-printers              desktop settings printers system

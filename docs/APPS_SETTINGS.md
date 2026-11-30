@@ -384,7 +384,10 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     and they follow it when it changes; off, a colour of my own: a picker (a saturation and brightness square with a hue
     slider), a field that takes a code as people write them (`#7c54d6`, `7c54d6`, `#f80`, `124,84,214`, `rgb(124 84 214)`,
     `hsl(258 62% 59%)`) and the colours in use (the last few chosen and what the devices show now) to click. **Effect**: off,
-    one colour, spectrum, breathing or wave, and a brightness. **All devices together** (on by default) is one choice for
+    one colour, spectrum, breathing, wave (with its direction), and a keyboard's own: reactive (a key lights when pressed)
+    and stars, each with a speed, and ripple (a ring from the key pressed; drawn by OpenRazer's daemon); and a brightness. A
+    device by itself is offered the effects it has; with every device together all are offered, and the row names the
+    devices that show the nearest they have instead (one colour on a mouse for reactive). **All devices together** (on by default) is one choice for
     every light; off, each device has its own. A change is sent to the devices once the picker has come to rest, and saved
     in `~/.config/yggdrasil/lighting.conf` (its form: `packages/yggdrasil-conf/src/lighting.rs`), which the lighting service
     ([packages/lights](../packages/lights/README.md)) shows again at every sign-in and on a device that is plugged in. With no
@@ -447,6 +450,7 @@ About only when switched on, have no picture.
 | **Peripherals > Keyboard**: key repeat, the layout, the lights while dimmed. | ![Settings > Peripherals > Keyboard](../assets/screenshots/settings-peripherals-keyboard.png) |
 | **Peripherals > Lighting**: the lights follow the desktop's colour, one choice for every device. | ![Settings > Peripherals > Lighting](../assets/screenshots/settings-peripherals-lighting.png) |
 | **Peripherals > Lighting, a colour of my own**: each device by itself, with the picker, the code field and the colours in use (the red line is the fixture's: nothing is sent). | ![Settings > Peripherals > Lighting, a colour of my own](../assets/screenshots/settings-peripherals-lighting-colour.png) |
+| **Peripherals > Lighting, an effect of the keyboard's own**: Reactive with its speed, and which device shows something else. | ![Settings > Peripherals > Lighting, Reactive](../assets/screenshots/settings-peripherals-lighting-effect.png) |
 | **Peripherals > Camera**: the default camera and its preview (`system.json`; ffmpeg's test picture stands in for a camera). | ![Settings > Peripherals > Camera](../assets/screenshots/settings-camera.png) |
 | **Peripherals > Microphone**: the input device, its level, volume and mute (a made-up level). | ![Settings > Peripherals > Microphone](../assets/screenshots/settings-microphone.png) |
 | **Printers**: two printers, their ink and toner. | ![Settings > Printers](../assets/screenshots/settings-printers.png) |

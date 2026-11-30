@@ -3,7 +3,7 @@
 
 use yggdrasil_conf::lighting::{self, LightingConf};
 
-use crate::razer::{self, Change, Device, Zone};
+use crate::razer::{self, Change, Device, Motion, Zone};
 
 /// OpenRazer's effect for a chosen one.
 fn razer_effect(e: lighting::Effect) -> razer::Effect {
@@ -13,11 +13,15 @@ fn razer_effect(e: lighting::Effect) -> razer::Effect {
         lighting::Effect::Spectrum => razer::Effect::Spectrum,
         lighting::Effect::Breathing => razer::Effect::Breathing,
         lighting::Effect::Wave => razer::Effect::Wave,
+        lighting::Effect::Reactive => razer::Effect::Reactive,
+        lighting::Effect::Stars => razer::Effect::Starlight,
+        lighting::Effect::Ripple => razer::Effect::Ripple,
     }
 }
 
 /// The effect a zone shows for the one chosen: that one when the zone has it, else the nearest it has (one colour for
-/// breathing, the spectrum for a wave, then one colour, then whatever it does now).
+/// breathing, reactive and stars; the spectrum, then one colour, for a wave; reactive, then one colour, for a ripple). None:
+/// the zone has none of them and is left as it is.
 pub fn effect_for(zone: &Zone, wanted: razer::Effect) -> Option<razer::Effect> {
     use razer::Effect as E;
     let has = |e: E| zone.effects.contains(&e);
@@ -27,8 +31,16 @@ pub fn effect_for(zone: &Zone, wanted: razer::Effect) -> Option<razer::Effect> {
         E::Breathing => &[E::Breathing, E::Static],
         E::Spectrum => &[E::Spectrum, E::Static],
         E::Wave => &[E::Wave, E::Spectrum, E::Static],
+        E::Reactive => &[E::Reactive, E::Static],
+        E::Starlight => &[E::Starlight, E::Static],
+        E::Ripple => &[E::Ripple, E::Reactive, E::Static],
     };
     order.iter().copied().find(|e| has(*e))
+}
+
+/// Whether a device has the chosen effect itself, on one of its zones at least (otherwise it shows the nearest it has).
+pub fn offers(device: &Device, effect: lighting::Effect) -> bool {
+    device.zones.iter().any(|z| z.effects.contains(&razer_effect(effect)))
 }
 
 /// What to tell OpenRazer's devices so that each shows what was chosen: (the device's id on the bus, the change). Only what
@@ -45,9 +57,9 @@ pub fn razer_changes(conf: &LightingConf, accent: [u8; 3], devices: &[Device]) -
                 }
             }
             let Some(effect) = effect_for(z, razer_effect(light.effect)) else { continue };
-            let same = z.effect == Some(effect) && (!effect.coloured() || z.color == light.colour);
-            if !same {
-                out.push((d.id.clone(), Change::Effect(z.kind, effect, light.colour)));
+            let motion = Motion { speed: light.speed, leftwards: light.leftwards };
+            if !z.shows(effect, light.colour, motion) {
+                out.push((d.id.clone(), Change::Effect(z.kind, effect, light.colour, motion)));
             }
         }
     }
@@ -58,10 +70,13 @@ pub fn razer_changes(conf: &LightingConf, accent: [u8; 3], devices: &[Device]) -
 mod tests {
     use super::*;
     use razer::{Effect as E, ZoneKind};
-    use yggdrasil_conf::lighting::Light;
+    use yggdrasil_conf::lighting::{Light, Speed};
+
+    const M: Motion = Motion { speed: Speed::Medium, leftwards: false };
 
     fn zone(kind: ZoneKind, effects: &[E], now: Option<E>, color: [u8; 3], brightness: Option<f64>) -> Zone {
-        Zone { kind, brightness, effects: effects.to_vec(), effect: now, color }
+        // a wave runs to the right and a speed is medium, as from the factory
+        Zone { kind, brightness, effects: effects.to_vec(), effect: now, color, speed: Some(2), wave_dir: Some(1) }
     }
 
     fn device(id: &str, name: &str, kind: &str, zones: Vec<Zone>) -> Device {
@@ -103,9 +118,9 @@ mod tests {
         assert_eq!(
             changes,
             [
-                ("KB1".to_string(), Change::Effect(ZoneKind::Main, E::Static, PURPLE)),
+                ("KB1".to_string(), Change::Effect(ZoneKind::Main, E::Static, PURPLE, M)),
                 ("MS1".to_string(), Change::Brightness(ZoneKind::Logo, 100.0)),
-                ("MS1".to_string(), Change::Effect(ZoneKind::Logo, E::Static, PURPLE)),
+                ("MS1".to_string(), Change::Effect(ZoneKind::Logo, E::Static, PURPLE, M)),
             ],
             "the wheel shows it already and the keyboard is at full brightness: nothing is sent for those"
         );
@@ -123,16 +138,16 @@ mod tests {
     #[test]
     fn a_device_gets_the_nearest_effect_it_has() {
         let mut conf = LightingConf { match_accent: false, ..Default::default() };
-        conf.all = Light { effect: lighting::Effect::Wave, colour: [1, 2, 3], brightness: 100 };
+        conf.all = Light { effect: lighting::Effect::Wave, ..Light::of([1, 2, 3]) };
         let changes = razer_changes(&conf, PURPLE, &desk());
-        assert!(changes.contains(&("KB1".to_string(), Change::Effect(ZoneKind::Main, E::Wave, [1, 2, 3]))));
+        assert!(changes.contains(&("KB1".to_string(), Change::Effect(ZoneKind::Main, E::Wave, [1, 2, 3], M))));
         // the mouse has no wave: the spectrum, which its logo runs already, so only the wheel changes
         let mouse: Vec<&Change> = changes.iter().filter(|(id, _)| id == "MS1").map(|(_, c)| c).collect();
-        assert_eq!(mouse, [&Change::Brightness(ZoneKind::Logo, 100.0), &Change::Effect(ZoneKind::Scroll, E::Spectrum, [1, 2, 3])]);
+        assert_eq!(mouse, [&Change::Brightness(ZoneKind::Logo, 100.0), &Change::Effect(ZoneKind::Scroll, E::Spectrum, [1, 2, 3], M)]);
         conf.all.effect = lighting::Effect::Breathing;
         let changes = razer_changes(&conf, PURPLE, &desk());
         assert!(
-            changes.contains(&("MS1".to_string(), Change::Effect(ZoneKind::Logo, E::Static, [1, 2, 3]))),
+            changes.contains(&("MS1".to_string(), Change::Effect(ZoneKind::Logo, E::Static, [1, 2, 3], M))),
             "breathing: one colour there"
         );
         // a zone that can do nothing asked for is left as it is
@@ -144,18 +159,83 @@ mod tests {
     #[test]
     fn devices_set_one_by_one_and_lights_switched_off() {
         let mut conf = LightingConf { match_accent: false, together: false, ..Default::default() };
-        conf.all = Light { effect: lighting::Effect::Static, colour: PURPLE, brightness: 50 };
-        conf.devices.insert("Example Mouse".into(), Light { effect: lighting::Effect::Off, colour: [9, 9, 9], brightness: 10 });
+        conf.all = Light { brightness: 50, ..Light::of(PURPLE) };
+        conf.devices.insert("Example Mouse".into(), Light { effect: lighting::Effect::Off, brightness: 10, ..Light::of([9, 9, 9]) });
         let changes = razer_changes(&conf, [0; 3], &desk());
         assert_eq!(
             changes,
             [
                 ("KB1".to_string(), Change::Brightness(ZoneKind::Main, 50.0)),
-                ("KB1".to_string(), Change::Effect(ZoneKind::Main, E::Static, PURPLE)),
-                ("MS1".to_string(), Change::Effect(ZoneKind::Logo, E::Off, [9, 9, 9])),
-                ("MS1".to_string(), Change::Effect(ZoneKind::Scroll, E::Off, [9, 9, 9])),
+                ("KB1".to_string(), Change::Effect(ZoneKind::Main, E::Static, PURPLE, M)),
+                ("MS1".to_string(), Change::Effect(ZoneKind::Logo, E::Off, [9, 9, 9], M)),
+                ("MS1".to_string(), Change::Effect(ZoneKind::Scroll, E::Off, [9, 9, 9], M)),
             ],
             "off: the brightness is left as it is"
         );
+    }
+
+    /// A keyboard with every effect, showing a wave to the right.
+    fn full_keyboard() -> Vec<Device> {
+        vec![device("KB1", "Example Keyboard", "keyboard", vec![zone(ZoneKind::Main, &E::ALL, Some(E::Wave), [0; 3], Some(100.0))])]
+    }
+
+    #[test]
+    fn the_keyboards_own_effects_with_their_speed_and_a_waves_way() {
+        let mut conf = LightingConf { match_accent: false, ..Default::default() };
+        // the wave it runs already, the other way: sent; the same way: nothing
+        conf.all = Light { effect: lighting::Effect::Wave, leftwards: true, ..Light::of(PURPLE) };
+        let left = Motion { speed: Speed::Medium, leftwards: true };
+        assert_eq!(
+            razer_changes(&conf, PURPLE, &full_keyboard()),
+            [("KB1".to_string(), Change::Effect(ZoneKind::Main, E::Wave, PURPLE, left))]
+        );
+        conf.all.leftwards = false;
+        assert!(razer_changes(&conf, PURPLE, &full_keyboard()).is_empty());
+        // reactive, fast; then only the speed changes: sent again
+        conf.all = Light { effect: lighting::Effect::Reactive, speed: Speed::Fast, ..Light::of([1, 2, 3]) };
+        let fast = Motion { speed: Speed::Fast, leftwards: false };
+        assert_eq!(
+            razer_changes(&conf, PURPLE, &full_keyboard()),
+            [("KB1".to_string(), Change::Effect(ZoneKind::Main, E::Reactive, [1, 2, 3], fast))]
+        );
+        let mut now = full_keyboard();
+        now[0].zones[0].effect = Some(E::Reactive);
+        now[0].zones[0].color = [1, 2, 3];
+        now[0].zones[0].speed = Some(1);
+        assert!(razer_changes(&conf, PURPLE, &now).is_empty(), "shown already, at that speed");
+        conf.all.speed = Speed::Slow;
+        assert_eq!(razer_changes(&conf, PURPLE, &now).len(), 1, "the speed alone");
+        // stars and a ripple by their names there
+        conf.all.effect = lighting::Effect::Stars;
+        assert!(matches!(razer_changes(&conf, PURPLE, &now)[..], [(_, Change::Effect(_, E::Starlight, [1, 2, 3], _))]));
+        conf.all.effect = lighting::Effect::Ripple;
+        assert!(matches!(razer_changes(&conf, PURPLE, &now)[..], [(_, Change::Effect(_, E::Ripple, [1, 2, 3], _))]));
+    }
+
+    #[test]
+    fn a_mouse_shows_one_colour_for_the_keyboards_effects() {
+        let mut conf = LightingConf { match_accent: false, ..Default::default() };
+        for e in [lighting::Effect::Reactive, lighting::Effect::Stars, lighting::Effect::Ripple] {
+            conf.all = Light { effect: e, ..Light::of([1, 2, 3]) };
+            let changes = razer_changes(&conf, PURPLE, &desk());
+            assert!(changes.contains(&("MS1".to_string(), Change::Effect(ZoneKind::Logo, E::Static, [1, 2, 3], M))), "{e:?}: {changes:?}");
+            assert!(
+                changes.iter().all(|(id, c)| id != "KB1" || matches!(c, Change::Effect(_, E::Static, ..))),
+                "that keyboard has none of them either"
+            );
+        }
+        // a keyboard with reactive but no ripple shows reactive for a ripple
+        let kb =
+            vec![device("KB2", "Other", "keyboard", vec![zone(ZoneKind::Main, &[E::Static, E::Reactive], Some(E::Static), [0; 3], None)])];
+        conf.all.effect = lighting::Effect::Ripple;
+        assert!(matches!(razer_changes(&conf, PURPLE, &kb)[..], [(_, Change::Effect(_, E::Reactive, ..))]));
+    }
+
+    #[test]
+    fn which_effects_a_device_has_itself() {
+        let d = desk();
+        assert!(offers(&d[0], lighting::Effect::Wave) && offers(&d[1], lighting::Effect::Spectrum));
+        assert!(!offers(&d[1], lighting::Effect::Wave) && !offers(&d[0], lighting::Effect::Ripple));
+        assert!(offers(&full_keyboard()[0], lighting::Effect::Stars));
     }
 }

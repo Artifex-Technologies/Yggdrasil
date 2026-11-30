@@ -16,9 +16,11 @@ purple until it is changed), one colour, full brightness, every device together:
 
     match_accent = 1          the accent colour from Appearance; 0: the colours below
     together = 1              one choice for every device; 0: the sections below, by device name
-    effect = static           off | static | spectrum | breathing | wave
+    effect = static           off | static | spectrum | breathing | wave | reactive | stars | ripple
     colour = #7c54d6
     brightness = 100
+    speed = medium            slow | medium | fast, for reactive (how long a key stays lit) and stars
+    direction = right         right | left: which way a wave runs
     recent = #7c54d6 #ff8800  the colours chosen last (Settings' swatches)
     [Razer Example Keyboard]
     effect = wave
@@ -31,7 +33,12 @@ purple until it is changed), one colour, full brightness, every device together:
 - **Only differences are sent** (`plan::razer_changes`): a zone that already shows the effect, colour and brightness is left
   alone, so starting the service changes nothing on a device that is already right.
 - **A device shows only what it can**: for an effect a zone does not offer it gets the nearest it has (one colour for
-  breathing, the spectrum for a wave, then one colour).
+  breathing, reactive and stars; the spectrum, then one colour, for a wave; reactive, then one colour, for a ripple).
+- **OpenRazer's calls**, as its daemon lists them for a keyboard: `setReactive(r, g, b, speed)` and
+  `setStarlightSingle(r, g, b, speed)` with speed 1 (fast) to 3 (slow), `setRipple(r, g, b, 0.05)` (the daemon draws the
+  ripple itself, every 0.05 s, from the keys it reads), `setWave(1 | 2)` (to the right, to the left). A speed or a
+  direction that differs from what the device says (`getEffectSpeed`, `getWaveDir`) is a change; one it does not tell is
+  sent.
 - Razer devices are reached through OpenRazer's daemon on the session bus (`razer.rs`, the same code Settings uses for
   battery, DPI and polling rate). The daemon is never started from here; without it there is nothing to do.
 - Safe Mode starts no start-up programs, so the lights are left as they are there.

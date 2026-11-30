@@ -7,12 +7,14 @@
 //! ```text
 //! match_accent = 1           the lights take the desktop's accent colour (Appearance); 0: the colour below
 //! together = 1               one choice for every device; 0: a device with a section of its own shows that
-//! effect = static            off, static, spectrum, breathing or wave
+//! effect = static            off, static, spectrum, breathing, wave, reactive, stars or ripple
 //! colour = #7c54d6           any form `parse_colour` reads
 //! brightness = 100           0 to 100
+//! speed = medium             slow, medium or fast (reactive: how long a key stays lit; stars: how fast they come and go)
+//! direction = right          right or left (which way a wave runs)
 //! recent = #7c54d6 #ff8800   the colours chosen last, newest first (the picker's "Currently used")
 //! [Example Keyboard]         one device, by its name
-//! effect = wave              what that device shows instead (the three keys above)
+//! effect = wave              what that device shows instead (the five keys above)
 //! ```
 
 use std::collections::BTreeMap;
@@ -29,10 +31,17 @@ pub enum Effect {
     Spectrum,
     Breathing,
     Wave,
+    /// A key lights when it is pressed and fades.
+    Reactive,
+    /// Lights come and go here and there.
+    Stars,
+    /// A ring runs outwards from the key pressed.
+    Ripple,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 5] = [Effect::Off, Effect::Static, Effect::Spectrum, Effect::Breathing, Effect::Wave];
+    pub const ALL: [Effect; 8] =
+        [Effect::Off, Effect::Static, Effect::Spectrum, Effect::Breathing, Effect::Wave, Effect::Reactive, Effect::Stars, Effect::Ripple];
 
     pub fn word(self) -> &'static str {
         match self {
@@ -41,6 +50,9 @@ impl Effect {
             Effect::Spectrum => "spectrum",
             Effect::Breathing => "breathing",
             Effect::Wave => "wave",
+            Effect::Reactive => "reactive",
+            Effect::Stars => "stars",
+            Effect::Ripple => "ripple",
         }
     }
 
@@ -55,12 +67,58 @@ impl Effect {
             Effect::Spectrum => "Spectrum",
             Effect::Breathing => "Breathing",
             Effect::Wave => "Wave",
+            Effect::Reactive => "Reactive",
+            Effect::Stars => "Stars",
+            Effect::Ripple => "Ripple",
         }
     }
 
     /// Takes a colour (the others run through all of them).
     pub fn coloured(self) -> bool {
-        matches!(self, Effect::Static | Effect::Breathing)
+        matches!(self, Effect::Static | Effect::Breathing | Effect::Reactive | Effect::Stars | Effect::Ripple)
+    }
+
+    /// Has a speed to choose.
+    pub fn has_speed(self) -> bool {
+        matches!(self, Effect::Reactive | Effect::Stars)
+    }
+
+    /// Runs one way or the other.
+    pub fn has_direction(self) -> bool {
+        self == Effect::Wave
+    }
+}
+
+/// How fast an effect that has a speed runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Speed {
+    Slow,
+    #[default]
+    Medium,
+    Fast,
+}
+
+impl Speed {
+    pub const ALL: [Speed; 3] = [Speed::Slow, Speed::Medium, Speed::Fast];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Speed::Slow => "slow",
+            Speed::Medium => "medium",
+            Speed::Fast => "fast",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Speed> {
+        Speed::ALL.into_iter().find(|v| v.word() == s)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Speed::Slow => "Slow",
+            Speed::Medium => "Medium",
+            Speed::Fast => "Fast",
+        }
     }
 }
 
@@ -71,11 +129,15 @@ pub struct Light {
     pub colour: [u8; 3],
     /// 0 to 100.
     pub brightness: u8,
+    /// For an effect that has one (`Effect::has_speed`).
+    pub speed: Speed,
+    /// A wave runs from right to left (`direction = left`); otherwise left to right.
+    pub leftwards: bool,
 }
 
 impl Light {
     pub fn of(colour: [u8; 3]) -> Light {
-        Light { effect: Effect::Static, colour, brightness: 100 }
+        Light { effect: Effect::Static, colour, brightness: 100, speed: Speed::Medium, leftwards: false }
     }
 }
 
@@ -218,6 +280,16 @@ impl LightingConf {
                         }
                     }
                 }
+                "speed" => {
+                    if let Some(sp) = Speed::parse(v) {
+                        light.speed = sp;
+                    }
+                }
+                "direction" => match v {
+                    "left" => light.leftwards = true,
+                    "right" => light.leftwards = false,
+                    _ => {}
+                },
                 "match_accent" if section.is_none() => c.match_accent = v != "0",
                 "together" if section.is_none() => c.together = v != "0",
                 "recent" if section.is_none() => {
@@ -230,7 +302,16 @@ impl LightingConf {
     }
 
     pub fn text(&self) -> String {
-        let light = |l: &Light| format!("effect = {}\ncolour = {}\nbrightness = {}\n", l.effect.word(), hex(l.colour), l.brightness);
+        let light = |l: &Light| {
+            format!(
+                "effect = {}\ncolour = {}\nbrightness = {}\nspeed = {}\ndirection = {}\n",
+                l.effect.word(),
+                hex(l.colour),
+                l.brightness,
+                l.speed.word(),
+                if l.leftwards { "left" } else { "right" }
+            )
+        };
         let mut out = String::from("# Settings > Peripherals > Lighting\n");
         out += &format!("match_accent = {}\ntogether = {}\n", self.match_accent as u8, self.together as u8);
         out += &light(&self.all);
@@ -337,12 +418,12 @@ mod tests {
              [Example Keyboard]\neffect = breathing\ncolour = rgb(0 128 255)\n[Bad]Name]\neffect = off\n[Example Mouse]\nbrightness = 250\neffect = disco\n",
         );
         assert!(!c.match_accent && !c.together);
-        assert_eq!(c.all, Light { effect: Effect::Wave, colour: [255, 136, 0], brightness: 40 });
+        assert_eq!(c.all, Light { effect: Effect::Wave, brightness: 40, ..Light::of([255, 136, 0]) });
         assert_eq!(c.recent, [[255, 136, 0], [0x7c, 0x54, 0xd6]]);
-        assert_eq!(c.devices["Example Keyboard"], Light { effect: Effect::Breathing, colour: [0, 128, 255], brightness: 40 });
+        assert_eq!(c.devices["Example Keyboard"], Light { effect: Effect::Breathing, brightness: 40, ..Light::of([0, 128, 255]) });
         assert_eq!(
             c.devices["Example Mouse"],
-            Light { effect: Effect::Wave, colour: [255, 136, 0], brightness: 100 },
+            Light { effect: Effect::Wave, ..Light::of([255, 136, 0]) },
             "clamped; the unknown effect skipped"
         );
         assert_eq!(c.devices.len(), 2, "a name that is no name is skipped with its lines");
@@ -350,16 +431,39 @@ mod tests {
     }
 
     #[test]
+    fn every_effect_its_speed_and_a_waves_direction_are_kept() {
+        for e in Effect::ALL {
+            assert_eq!(Effect::parse(e.word()), Some(e));
+            assert!(!e.label().is_empty());
+        }
+        assert!(Effect::Reactive.coloured() && Effect::Stars.coloured() && Effect::Ripple.coloured() && !Effect::Wave.coloured());
+        assert!(Effect::Reactive.has_speed() && Effect::Stars.has_speed() && !Effect::Ripple.has_speed() && !Effect::Static.has_speed());
+        assert!(Effect::Wave.has_direction() && !Effect::Spectrum.has_direction());
+        let c = LightingConf::parse(
+            "effect = reactive\nspeed = fast\ndirection = left\n[Example Keyboard]\neffect = stars\nspeed = slow\ndirection = right\n",
+        );
+        assert_eq!(
+            c.all,
+            Light { effect: Effect::Reactive, speed: Speed::Fast, leftwards: true, ..Light::of(crate::integrations::FALLBACK_ACCENT) }
+        );
+        assert_eq!(c.devices["Example Keyboard"], Light { effect: Effect::Stars, speed: Speed::Slow, leftwards: false, ..c.all });
+        assert_eq!(LightingConf::parse(&c.text()), c);
+        // a file from before these keys, and values that are none: medium, left to right
+        let old = LightingConf::parse("effect = wave\nspeed = warp\ndirection = up\n");
+        assert_eq!((old.all.speed, old.all.leftwards), (Speed::Medium, false));
+    }
+
+    #[test]
     fn what_a_device_shows() {
         let accent = [1, 2, 3];
-        let mut c = LightingConf { all: Light { effect: Effect::Breathing, colour: [9, 9, 9], brightness: 60 }, ..Default::default() };
-        c.devices.insert("Example Mouse".into(), Light { effect: Effect::Wave, colour: [7, 7, 7], brightness: 20 });
+        let mut c = LightingConf { all: Light { effect: Effect::Breathing, brightness: 60, ..Light::of([9, 9, 9]) }, ..Default::default() };
+        c.devices.insert("Example Mouse".into(), Light { effect: Effect::Wave, brightness: 20, ..Light::of([7, 7, 7]) });
         // together, following the desktop: every device the same, in the accent colour
-        assert_eq!(c.light_for("Example Mouse", accent), Light { effect: Effect::Breathing, colour: accent, brightness: 60 });
+        assert_eq!(c.light_for("Example Mouse", accent), Light { effect: Effect::Breathing, brightness: 60, ..Light::of(accent) });
         c.match_accent = false;
         assert_eq!(c.light_for("Example Mouse", accent).colour, [9, 9, 9], "a colour of my own");
         c.together = false;
-        assert_eq!(c.light_for("Example Mouse", accent), Light { effect: Effect::Wave, colour: [7, 7, 7], brightness: 20 });
+        assert_eq!(c.light_for("Example Mouse", accent), Light { effect: Effect::Wave, brightness: 20, ..Light::of([7, 7, 7]) });
         assert_eq!(c.light_for("Example Keyboard", accent), c.all, "a device without a choice of its own");
         c.match_accent = true;
         assert_eq!(c.light_for("Example Mouse", accent).colour, accent);

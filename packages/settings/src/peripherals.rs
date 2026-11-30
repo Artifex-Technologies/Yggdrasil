@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
-use yggdrasil_conf::lighting::{self, Effect as LightEffect, Light, LightingConf};
+use yggdrasil_conf::lighting::{self, Effect as LightEffect, Light, LightingConf, Speed as LightSpeed};
 use yggdrasil_ui::theme::Palette;
 use yggdrasil_wm::input::{self, Accel, InputConf, Pointer};
 
@@ -315,9 +315,15 @@ impl State {
             if let Some(d) = list.iter_mut().find(|d| d.id == id) {
                 match &change {
                     Change::Brightness(z, b) => d.zones.iter_mut().filter(|x| x.kind == *z).for_each(|x| x.brightness = Some(*b)),
-                    Change::Effect(z, e, c) => d.zones.iter_mut().filter(|x| x.kind == *z).for_each(|x| {
+                    Change::Effect(z, e, c, m) => d.zones.iter_mut().filter(|x| x.kind == *z).for_each(|x| {
                         x.effect = Some(*e);
                         x.color = *c;
+                        if e.has_speed() {
+                            x.speed = Some(m.speed_number() as i32);
+                        }
+                        if *e == razer::Effect::Wave {
+                            x.wave_dir = Some(m.wave_number());
+                        }
                     }),
                     Change::Dpi(v) => {
                         if let Some(dpi) = &mut d.dpi {
@@ -774,13 +780,29 @@ impl State {
         if conf.together {
             let mut l = conf.all;
             let text = self.light_text.entry(String::new()).or_default();
-            light_rows(ui, pal, "", "Every device", &mut l, own_colour, accent, &recent, text);
+            // every effect is offered; a device without the one chosen shows the nearest it has, and is named
+            let without: Vec<&str> = devices.iter().filter(|d| !lights::plan::offers(d, l.effect)).map(|d| d.name.as_str()).collect();
+            let note = (!without.is_empty() && l.effect != LightEffect::Off).then(|| {
+                format!(
+                    "{} {} no such effect and {} the nearest",
+                    without.join(", "),
+                    plural(&without, "has", "have"),
+                    plural(&without, "shows", "show")
+                )
+            });
+            let row =
+                LightRow { salt: "", title: "Every device", own_colour, accent, recent: &recent, offered: LightEffect::ALL.to_vec(), note };
+            light_rows(ui, pal, &row, &mut l, text);
             conf.all = l;
         } else {
             for d in &devices {
                 let mut l = conf.devices.get(&d.name).copied().unwrap_or(conf.all);
                 let text = self.light_text.entry(d.name.clone()).or_default();
-                light_rows(ui, pal, &d.name, &d.name, &mut l, own_colour, accent, &recent, text);
+                // a device by itself is offered what it has (and what it shows now, should that be none of them)
+                let offered: Vec<LightEffect> =
+                    LightEffect::ALL.into_iter().filter(|e| lights::plan::offers(d, *e) || *e == l.effect).collect();
+                let row = LightRow { salt: &d.name, title: &d.name, own_colour, accent, recent: &recent, offered, note: None };
+                light_rows(ui, pal, &row, &mut l, text);
                 if conf.devices.contains_key(&d.name) || l != conf.all {
                     conf.devices.insert(d.name.clone(), l);
                 }
@@ -964,27 +986,60 @@ fn accent() -> [u8; 3] {
     yggdrasil_conf::appearance::load().accent.unwrap_or_else(yggdrasil_conf::integrations::default_accent)
 }
 
-/// One light's rows: effect, colour (a picker, a field for a colour code, the colours in use) and brightness.
-#[allow(clippy::too_many_arguments)]
-fn light_rows(
-    ui: &mut egui::Ui,
-    pal: &Palette,
-    salt: &str,
-    title: &str,
-    l: &mut Light,
+/// What one light's rows need besides the light itself.
+struct LightRow<'a> {
+    salt: &'a str,
+    title: &'a str,
     own_colour: bool,
     accent: [u8; 3],
-    recent: &[[u8; 3]],
-    text: &mut String,
-) {
-    ui::group(ui, pal, Some(title), |ui| {
-        ui::row(ui, pal, true, "Effect", None, |ui| {
+    recent: &'a [[u8; 3]],
+    /// The effects to choose from.
+    offered: Vec<LightEffect>,
+    /// Said under the effect (which devices show something else).
+    note: Option<String>,
+}
+
+fn plural<'a>(of: &[&str], one: &'a str, many: &'a str) -> &'a str {
+    if of.len() == 1 {
+        one
+    } else {
+        many
+    }
+}
+
+/// One light's rows: effect (with its speed, or a wave's direction), colour (a picker, a field for a colour code, the
+/// colours in use) and brightness.
+fn light_rows(ui: &mut egui::Ui, pal: &Palette, row: &LightRow, l: &mut Light, text: &mut String) {
+    let (salt, own_colour, accent, recent) = (row.salt, row.own_colour, row.accent, row.recent);
+    ui::group(ui, pal, Some(row.title), |ui| {
+        ui::row(ui, pal, true, "Effect", row.note.as_deref(), |ui| {
             egui::ComboBox::from_id_salt(("light-fx", salt)).width(140.0).selected_text(l.effect.label()).show_ui(ui, |ui| {
-                for e in LightEffect::ALL {
-                    ui.selectable_value(&mut l.effect, e, e.label());
+                for e in &row.offered {
+                    ui.selectable_value(&mut l.effect, *e, e.label());
                 }
             });
         });
+        if l.effect.has_speed() {
+            let sub = if l.effect == LightEffect::Reactive {
+                "How long a key stays lit after it was pressed"
+            } else {
+                "How fast the lights come and go"
+            };
+            ui::row(ui, pal, false, "Speed", Some(sub), |ui| {
+                let labels: Vec<&str> = LightSpeed::ALL.iter().map(|s| s.label()).collect();
+                let now = LightSpeed::ALL.iter().position(|s| *s == l.speed).unwrap_or(1);
+                if let Some(i) = ui::segmented(ui, pal, &labels, now) {
+                    l.speed = LightSpeed::ALL[i];
+                }
+            });
+        }
+        if l.effect.has_direction() {
+            ui::row(ui, pal, false, "Direction", None, |ui| {
+                if let Some(i) = ui::segmented(ui, pal, &["Left to right", "Right to left"], l.leftwards as usize) {
+                    l.leftwards = i == 1;
+                }
+            });
+        }
         if l.effect.coloured() {
             let sub = if own_colour {
                 "A code works too: #7c54d6, 124,84,214, rgb(124 84 214), hsl(258 62% 59%)"

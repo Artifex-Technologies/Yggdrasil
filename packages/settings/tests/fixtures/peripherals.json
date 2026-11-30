@@ -17,8 +17,13 @@
             "static",
             "spectrum",
             "breathing",
-            "wave"
+            "wave",
+            "reactive",
+            "starlight",
+            "ripple"
           ],
+          "speed": 2,
+          "wave_dir": 1,
           "effect": "static",
           "color": [
             124,
