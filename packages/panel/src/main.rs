@@ -489,6 +489,9 @@ struct State {
     /// What can be clicked in the tray pop-up, and the sender the tray threads report through.
     tray_hits: Vec<(trayui::Rect, trayui::RowAct)>,
     tray_tx: Option<calloop::channel::Sender<tray::TrayMsg>>,
+    /// The menu entries of the tray icons a bar add-on stands in for, as its card's buttons, by the icon's key (an empty
+    /// list: asked for and not read yet).
+    tray_menus: HashMap<String, Vec<addons::Button>>,
     /// Wallpaper pictures already scaled to a screen's size.
     wall_cache: Vec<((String, u32, u32), Pixmap)>,
     toast_hide_tx: calloop::channel::Sender<u32>,
@@ -3077,10 +3080,54 @@ impl State {
         self.dirty = true;
     }
 
-    /// A press on an add-on's card: its `act` runs with the id (only an id its card lists), then it is read again.
+    /// The add-ons as their thread last read them, with the menu entries of the tray icons they stand in for on their cards.
+    fn show_addons(&mut self) {
+        let Ok(raw) = self.addons_shared.lock().map(|v| v.clone()) else { return };
+        let merged = addons::with_tray(raw, &self.model.tray, &self.tray_menus);
+        if merged != self.model.addons {
+            self.model.addons = merged;
+            self.dirty = true;
+        }
+        self.read_card_menus(None);
+    }
+
+    /// Reads the menus of the tray icons that add-ons stand in for (off the loop; the answer is a TrayMsg::CardMenu): the ones
+    /// not read yet, or, for `again`, that add-on's icons once more.
+    fn read_card_menus(&mut self, again: Option<usize>) {
+        let Some(tx) = self.tray_tx.clone() else { return };
+        // a menu of an icon that is gone, or that nothing stands in for any more, is forgotten
+        let wanted: Vec<tray::TrayItem> = self
+            .model
+            .tray
+            .iter()
+            .filter(|t| !t.menu_path.is_empty() && addons::stands_for(&self.model.addons, &t.id).is_some())
+            .cloned()
+            .collect();
+        self.tray_menus.retain(|key, _| wanted.iter().any(|t| &t.key == key));
+        for it in wanted {
+            let stood = addons::stands_for(&self.model.addons, &it.id);
+            if self.tray_menus.contains_key(&it.key) && (again.is_none() || again != stood) {
+                continue;
+            }
+            self.tray_menus.entry(it.key.clone()).or_default();
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                if let Some(items) = tray::fetch_menu(&it.bus, &it.menu_path) {
+                    let _ = tx.send(tray::TrayMsg::CardMenu(it.key.clone(), items));
+                }
+            });
+        }
+    }
+
+    /// A press on an add-on's card: its `act` runs with the id (only an id its card lists), then it is read again. An entry
+    /// of a tray icon the add-on stands in for goes to that icon's app instead, as a choice from its menu.
     fn addon_press(&mut self, i: usize, id: &str, text: Option<String>, close: bool) {
         let Some(a) = self.model.addons.get(i) else { return };
-        if let (true, Some(act)) = (a.lists(id), a.act.clone()) {
+        if let (true, Some(entry)) = (a.lists(id), addons::tray_event(id)) {
+            if let Some(it) = self.model.tray.iter().find(|t| addons::stands_for(&self.model.addons, &t.id) == Some(i)) {
+                tray::menu_event(&it.bus, &it.menu_path, entry);
+            }
+        } else if let (true, Some(act)) = (a.lists(id), a.act.clone()) {
             addons::press(act, id.to_string(), text, self.addons_now.clone());
         }
         if close {
@@ -3717,6 +3764,8 @@ impl State {
                     self.addons_now.ask();
                     self.addon_field = None;
                     self.addon_refreshed = None;
+                    // the entries of a tray icon it stands in for, fresh (an app may change its menu at any time)
+                    self.read_card_menus(Some(i));
                     self.toggle_popup(PopupKind::Addon(i));
                 }
             }
@@ -4891,6 +4940,7 @@ fn main() {
         toasts: vec![],
         tray_hits: vec![],
         tray_tx: None,
+        tray_menus: HashMap::new(),
         wall_cache: vec![],
         toast_hide_tx,
         icon_stamp: None,
@@ -5072,12 +5122,25 @@ fn main() {
         .insert_source(tray_rx, |event, _, st| {
             if let calloop::channel::Event::Msg(m) = event {
                 match m {
-                    tray::TrayMsg::Set(it) => match st.model.tray.iter().position(|t| t.key == it.key) {
-                        Some(i) => st.model.tray[i] = it,
-                        None => st.model.tray.push(it),
-                    },
-                    tray::TrayMsg::Remove(k) => st.model.tray.retain(|t| t.key != k),
-                    tray::TrayMsg::Clear => st.model.tray.clear(),
+                    tray::TrayMsg::Set(it) => {
+                        match st.model.tray.iter().position(|t| t.key == it.key) {
+                            Some(i) => st.model.tray[i] = it,
+                            None => st.model.tray.push(it),
+                        }
+                        st.show_addons();
+                    }
+                    tray::TrayMsg::Remove(k) => {
+                        st.model.tray.retain(|t| t.key != k);
+                        st.show_addons();
+                    }
+                    tray::TrayMsg::Clear => {
+                        st.model.tray.clear();
+                        st.show_addons();
+                    }
+                    tray::TrayMsg::CardMenu(key, items) => {
+                        st.tray_menus.insert(key, addons::tray_buttons(&items));
+                        st.show_addons();
+                    }
                     tray::TrayMsg::Menu(key, items, x) => {
                         st.open_tray_popup(trayui::TrayPop { anchor_x: x, mode: trayui::TrayMode::Menu { key, items, path: vec![] } })
                     }
@@ -5194,12 +5257,7 @@ fn main() {
         .handle()
         .insert_source(addons_rx, |event, _, st| {
             if let calloop::channel::Event::Msg(()) = event {
-                if let Ok(cur) = st.addons_shared.lock() {
-                    if *cur != st.model.addons {
-                        st.model.addons = cur.clone();
-                        st.dirty = true;
-                    }
-                }
+                st.show_addons();
             }
         })
         .expect("add-ons channel");

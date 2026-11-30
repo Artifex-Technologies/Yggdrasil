@@ -93,7 +93,7 @@ pub fn paint(
     let mut rows: Vec<Row> = vec![];
     let passive: Vec<&crate::tray::TrayItem> = match &pop.mode {
         TrayMode::Overflow(keys) => keys.iter().filter_map(|k| model.tray.iter().find(|t| &t.key == k)).collect(),
-        _ => model.tray.iter().filter(|t| !t.shown()).collect(),
+        _ => model.tray.iter().filter(|t| !t.shown() && crate::addons::stands_for(&model.addons, &t.id).is_none()).collect(),
     };
     match &pop.mode {
         TrayMode::Overflow(_) => {

@@ -168,15 +168,18 @@ redrawn by the panel every second, so a countdown needs no program running every
 
 #### The Agents item (packages/agent-usage)
 
-`agents.conf`, the agent-usage add-on's one item, is every AI agent on the computer and Claude's limits: the pill is the number of
-agents running and a ring for the busiest limit; its card lists each agent (Claude Code's sessions, Sarina, other agents' usage
-records) with its state (working, idle, stopped), its usage and reset time where known, and when it last did something. It runs
-`yggdrasil-agent-usage --agents`, which reads Claude Code's own session notes, its reading of Claude's limits (each also a line of
-its own under the agents, with its reset time and pace) and, when
-the assistant has one, `sarina fleet-status --json`; it watches the folders those come from and is otherwise run every ten
-minutes. It is read-only: its card's one button opens the add-on's README ("How to start one"); starting an agent stays a command
-in a terminal that asks first (`sarina fleet-launch`). Without the assistant it shows Claude's sessions and limits; with no agent
-at all the pill is off.
+`agents.conf`, the agent-usage add-on's one item, is every AI agent on the computer and Claude's limits: the pill is Claude's
+weekly usage and the time left until it resets, with a ring for the busiest limit (the number of agents running when no limit
+is known); its card lists each agent that runs now (Claude Code's sessions, Sarina, other agents' usage records) with its state
+(working or idle), its usage and reset time where known, and when it last did something, then each of Claude's limits with its
+reset time and pace. An agent that does not run has no row: a conversation that is restarted leaves its old note behind each
+time, and a list of those said nothing. It runs `yggdrasil-agent-usage --agents`, which reads Claude Code's own session notes,
+its reading of Claude's limits and, when the assistant has one, `sarina fleet-status --json`; it watches the folders those come
+from and is otherwise run every ten minutes. Nothing on it starts or stops an agent.
+
+It also stands in for the Claude desktop app's tray icon (`tray = Claude_status_icon_*`, below): the app's icon, whose menu
+said the same usage again, is left out of the tray, and its entries (Show App, Open Quick Entry, Quit) are buttons on this
+card. While the app does not run the card has one button of its own, Open Claude.
 
 ![The Agents item's card, made-up agents](../assets/screenshots/agents.png)
 
@@ -187,6 +190,21 @@ whenever a program starts or stops sharing a screen on Yggdrasil's own composito
 anything is, a red "Sharing" pill with the screen-shared icon, whose card lists each program (by its menu entry, else "A
 program") with the screens it sees, and a Stop sharing button: its `act`, `yggdrasil-portal --stop-sharing`, has the running
 portal end every share at once (each program is told its session closed).
+
+#### Standing in for an app's tray icon (`tray`)
+
+An add-on that shows what an app's tray icon shows can take the icon's place instead of sitting beside it:
+
+```
+tray = Claude_status_icon_*     # the icons' ids (StatusNotifierItem's Id): a whole id, or its beginning and `*`; at most 4
+```
+
+While the add-on shows (not switched off in Settings, not "off"), the panel leaves an icon with such an id out of the tray
+and out of the list behind the tray's arrow, reads the icon's own menu, and puts its entries that can be pressed (not greyed
+out, not separators or submenus; at most 6) as buttons at the top of the add-on's card. A press goes to the app as a choice
+from its menu and closes the card. The menu is read when the icon appears and again each time the card opens. When the add-on
+is switched off the icon is in the tray again. The buttons' ids (`tray:NUMBER`) are the panel's: an add-on's own JSON
+cannot list one.
 
 #### Cards you can use (`card` and `act`)
 

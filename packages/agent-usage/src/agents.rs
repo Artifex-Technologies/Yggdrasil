@@ -1,8 +1,11 @@
 //! `yggdrasil-agent-usage --agents`: the Agents bar item (agents.conf). The pill is Claude's weekly usage and the time left
 //! until it resets ("81% · 48h"; the number of agents running when no limit is known) and a ring for the busiest limit any
-//! agent is near; its card says how many agents run and lists every agent with its state (working, idle, stopped), its usage and
-//! reset time where known, and when it last did something. Read-only: nothing here starts, stops or signals an agent (launching
-//! one stays `sarina fleet-launch` in a terminal, which asks first).
+//! agent is near; its card lists every agent that runs now with its state (working or idle), its usage and reset time where
+//! known, and when it last did something, then each of Claude's limits. Nothing here starts, stops or signals an agent.
+//!
+//! The Claude desktop app's tray icon is stood in for by this item (agents.conf's `tray`): while the app runs, the panel puts
+//! the icon's own entries (Show App, Open Quick Entry, Quit) on this card and leaves the icon out of the tray; while it does
+//! not run, the card has one button, Open Claude.
 //!
 //! Where it looks, all on this computer and all cheap:
 //!   - Claude Code's sessions: `~/.claude/sessions/PID.json`, Claude Code's own note of each session it runs (its status
@@ -102,7 +105,9 @@ fn transcript_time(sessions: &Path, v: &Value) -> Option<i64> {
     [secs(base.join(format!("{id}.jsonl"))), secs(base.join(id).join("subagents"))].into_iter().flatten().max()
 }
 
-/// Claude Code's sessions from its folder of notes: running ones, and ones that stopped within the last day.
+/// Claude Code's sessions from its folder of notes: the ones that run now. A note whose process is gone is no agent: a
+/// conversation that is restarted leaves its old note behind each time, and that note looks active through the transcript it
+/// shares with the new one (a list full of "stopped" agents that are all the same conversation).
 pub fn claude_sessions(dir: &Path, proc_root: &Path, now: i64) -> Vec<Agent> {
     let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
     let mut out = vec![];
@@ -128,7 +133,7 @@ pub fn claude_sessions(dir: &Path, proc_root: &Path, now: i64) -> Vec<Agent> {
             (true, "busy" | "working" | "running" | "active") => State::Working,
             (true, _) => State::Idle,
         };
-        if state == State::Stopped && last.is_none_or(|t| now - t > 86400) {
+        if state == State::Stopped {
             continue;
         }
         let session = clean(v["name"].as_str().unwrap_or(""), 28);
@@ -168,7 +173,7 @@ pub fn fleet(doc: &Value, now: i64, claude_known: bool) -> Vec<Agent> {
             _ if running => State::Idle,
             _ => State::Stopped,
         };
-        if running || last.is_some() {
+        if running {
             let name = clean(me["name"].as_str().unwrap_or("Sarina"), 28);
             out.push(Agent {
                 name: if name.is_empty() { "Sarina".into() } else { name },
@@ -188,7 +193,10 @@ pub fn fleet(doc: &Value, now: i64, claude_known: bool) -> Vec<Agent> {
             n if n.is_empty() => clean(id, 28),
             n => n,
         };
-        let stale = a["stale"].as_bool() != Some(false);
+        // a record nobody writes any more is no agent that runs
+        if a["stale"].as_bool() != Some(false) {
+            continue;
+        }
         let last = crate::parse_time(&a["updatedAt"]).filter(|t| *t <= now + 60);
         // the busiest window it reported (an unknown percent is null and counts for nothing)
         let busiest = a["limits"]
@@ -198,7 +206,7 @@ pub fn fleet(doc: &Value, now: i64, claude_known: bool) -> Vec<Agent> {
             .take(16)
             .filter_map(|l| Some((l["percentUsed"].as_f64().filter(|p| p.is_finite())?.clamp(0.0, 100.0), l)))
             .max_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
-        let (percent, usage) = match busiest.filter(|_| !stale) {
+        let (percent, usage) = match busiest {
             Some((p, l)) => {
                 let mut text = format!("{} {p:.0}%", clean(l["label"].as_str().unwrap_or("limit"), 24));
                 if let Some(r) = crate::parse_time(&l["resetsAt"]) {
@@ -208,7 +216,7 @@ pub fn fleet(doc: &Value, now: i64, claude_known: bool) -> Vec<Agent> {
             }
             None => (None, clean(a["statusText"].as_str().unwrap_or(""), 40)),
         };
-        out.push(Agent { name, state: if stale { State::Stopped } else { State::Idle }, last, percent, usage });
+        out.push(Agent { name, state: State::Idle, last, percent, usage });
     }
     out
 }
@@ -223,8 +231,10 @@ fn pill(usage: &Value, running: usize) -> String {
     }
 }
 
-/// The bar's record: the pill (usage and time left, a ring for the busiest limit) and the card.
-pub fn record(mut agents: Vec<Agent>, usage: &Value, fleet_note: &str, now: i64) -> Value {
+/// The bar's record: the pill (usage and time left, a ring for the busiest limit) and the card: the agents that run now,
+/// then Claude's limits. `app`: the Claude desktop app, Some(running) when it is installed.
+pub fn record(mut agents: Vec<Agent>, usage: &Value, app: Option<bool>, now: i64) -> Value {
+    agents.retain(|a| a.state != State::Stopped);
     let claude = claude_busiest(usage);
     // every Claude Code session draws from the same account's limits
     for a in agents.iter_mut().filter(|a| a.name.starts_with("Claude Code")) {
@@ -233,17 +243,16 @@ pub fn record(mut agents: Vec<Agent>, usage: &Value, fleet_note: &str, now: i64)
             a.usage = text.clone();
         }
     }
-    if let Some((p, text)) = &claude {
-        if !agents.iter().any(|a| a.name.starts_with("Claude Code")) {
-            agents.push(Agent { name: "Claude".into(), state: State::Stopped, last: None, percent: Some(*p), usage: text.clone() });
-        }
-    }
-    if agents.is_empty() {
-        return json!({"text": "", "state": "off", "help": "No agent is running or has a record here."});
+    if agents.is_empty() && claude.is_none() {
+        return json!({"text": "", "state": "off", "help": ""});
     }
     agents.sort_by(|a, b| a.state.cmp(&b.state).then(b.last.cmp(&a.last)));
-    let running = agents.iter().filter(|a| a.state != State::Stopped).count();
-    let busiest = agents.iter().filter_map(|a| a.percent).fold(None, |m: Option<f64>, p| Some(m.map_or(p, |m| m.max(p))));
+    let running = agents.len();
+    let busiest = agents
+        .iter()
+        .filter_map(|a| a.percent)
+        .chain(claude.as_ref().map(|(p, _)| *p))
+        .fold(None, |m: Option<f64>, p| Some(m.map_or(p, |m| m.max(p))));
     let ahead = usage["state"].as_str() == Some("alert");
     let state = match busiest {
         Some(p) if p >= 90.0 => "alert",
@@ -252,15 +261,11 @@ pub fn record(mut agents: Vec<Agent>, usage: &Value, fleet_note: &str, now: i64)
         _ => "ok",
     };
     let shown = agents.len().min(12);
-    let lines: Vec<Value> = agents
+    let mut lines: Vec<Value> = agents
         .iter()
         .take(shown)
         .map(|a| {
-            let mut note = match (a.name.as_str(), a.last) {
-                ("Claude", None) => "no Claude Code session open".to_string(),
-                (_, Some(t)) => format!("active {}", ago(t, now)),
-                (_, None) => String::new(),
-            };
+            let mut note = a.last.map(|t| format!("active {}", ago(t, now))).unwrap_or_default();
             if !a.usage.is_empty() {
                 note = if note.is_empty() { a.usage.clone() } else { format!("{note} · {}", a.usage) };
             }
@@ -271,8 +276,10 @@ pub fn record(mut agents: Vec<Agent>, usage: &Value, fleet_note: &str, now: i64)
             l
         })
         .collect();
-    // then every limit as its own line (what the separate usage pill showed: the value, when it resets, the pace)
-    let mut lines = lines;
+    if agents.len() > shown {
+        lines.push(json!({"title": format!("{} more running", agents.len() - shown), "value": "", "note": ""}));
+    }
+    // then every limit as its own line (the value, when it resets, the pace)
     for limit in usage["lines"].as_array().into_iter().flatten() {
         let mut l = limit.clone();
         if let Some(t) = limit["title"].as_str() {
@@ -280,27 +287,18 @@ pub fn record(mut agents: Vec<Agent>, usage: &Value, fleet_note: &str, now: i64)
         }
         lines.push(l);
     }
-    let mut help = match running {
-        0 => "No agent running.".to_string(),
-        1 => "1 agent running.".to_string(),
-        n => format!("{n} agents running."),
+    // the Claude app, when it does not run: one button opens it. While it runs, its own entries come from its tray icon,
+    // which this item stands in for (agents.conf's `tray`; the panel puts them on the card)
+    let card = match app {
+        Some(false) => json!([{"buttons": [{"id": OPEN_APP, "label": "Open Claude", "close": true}]}]),
+        _ => json!([]),
     };
-    help += " Read-only: nothing here starts or stops an agent.";
-    if let Some(h) = usage["help"].as_str().filter(|h| !h.is_empty()) {
-        help += &format!(" Limits: {h}");
-    }
-    if agents.len() > shown {
-        help += &format!(" {} more not shown.", agents.len() - shown);
-    }
-    if !fleet_note.is_empty() {
-        help += &format!(" {fleet_note}");
-    }
     let mut rec = json!({
         "text": pill(usage, running),
         "state": state,
         "lines": lines,
-        "card": [{"buttons": [{"id": "howto", "label": "How to start one", "close": true}]}],
-        "help": help,
+        "card": card,
+        "help": "",
         // while the card is open it is read again every half minute
         "refresh_at": now + 30,
     });
@@ -308,6 +306,25 @@ pub fn record(mut agents: Vec<Agent>, usage: &Value, fleet_note: &str, now: i64)
         rec["ring"] = json!(p);
     }
     rec
+}
+
+/// The card's one button of its own: open the Claude desktop app.
+const OPEN_APP: &str = "open-app";
+/// The Claude desktop app's menu entry (its package's) and its program's name.
+const APP_ENTRY: &str = "/usr/share/applications/com.anthropic.Claude.desktop";
+const APP_PROGRAM: &str = "claude-desktop";
+
+/// The Claude desktop app: None when it is not installed (no menu entry), else whether it runs now (a process of its
+/// program's name).
+pub fn claude_app(entry: &Path, proc_root: &Path) -> Option<bool> {
+    if !entry.is_file() {
+        return None;
+    }
+    let running = std::fs::read_dir(proc_root).ok()?.flatten().any(|e| {
+        e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())
+            && small_file(&e.path().join("comm"), 64).is_some_and(|c| c.trim_end() == APP_PROGRAM)
+    });
+    Some(running)
 }
 
 /// Runs `sarina fleet-status --json` (10 seconds, 1 MiB at most): its JSON, or why there is none.
@@ -355,26 +372,17 @@ pub fn collect(now: i64) -> Value {
     let usage = crate::collect();
     let mut agents = claude_sessions(&crate::claude_dir().join("sessions"), Path::new("/proc"), now);
     let claude_known = claude_busiest(&usage).is_some();
-    let note = match fleet_status() {
-        Ok(doc) => {
-            agents.extend(fleet(&doc, now, claude_known));
-            String::new()
-        }
-        Err(why) => why,
-    };
-    record(agents, &usage, &note, now)
+    if let Ok(doc) = fleet_status() {
+        agents.extend(fleet(&doc, now, claude_known));
+    }
+    record(agents, &usage, claude_app(Path::new(APP_ENTRY), Path::new("/proc")), now)
 }
 
-/// A press on the card (`act ID`): only "How to start one", which opens this package's README (fleet-launch is described
-/// there; it runs in a terminal and asks first).
+/// A press on the card (`act ID`): only "Open Claude", which starts the Claude desktop app (the entries of the running app
+/// are its own tray menu's, pressed through the panel, never through this program).
 pub fn act(id: &str) {
-    if id == "howto" {
-        let _ = Command::new("xdg-open")
-            .arg("/usr/share/doc/yggdrasil-agent-usage/README.md")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+    if id == OPEN_APP && Path::new(APP_ENTRY).is_file() {
+        let _ = Command::new(APP_PROGRAM).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     }
 }
 
@@ -407,7 +415,7 @@ mod tests {
             }];
         let mut u = usage(now);
         u["help"] = json!("From Claude Code's own sign-in.");
-        let rec = record(agents, &u, "", now);
+        let rec = record(agents, &u, None, now);
         let lines = rec["lines"].as_array().unwrap();
         let limits = u["lines"].as_array().unwrap();
         assert_eq!(lines.len(), 1 + limits.len(), "{lines:?}");
@@ -417,12 +425,12 @@ mod tests {
             assert_eq!((&shown["value"], &shown["note"], &shown["percent"]), (&limit["value"], &limit["note"], &limit["percent"]));
         }
         assert_eq!(rec["text"], "31% · 2d", "the pill is the usage and the time left; its ring is the busiest limit");
-        assert!(rec["help"].as_str().unwrap().contains(u["help"].as_str().unwrap()), "where the limits come from is said too");
+        assert_eq!(rec["help"], "", "no sentence under the card");
         // no limit known: only the agents
         let rec = record(
             vec![Agent { name: "Codex".into(), state: State::Idle, last: Some(now), percent: None, usage: String::new() }],
             &json!({}),
-            "",
+            None,
             now,
         );
         assert_eq!(rec["lines"].as_array().unwrap().len(), 1);
@@ -473,10 +481,9 @@ mod tests {
         let mut got = claude_sessions(&dir, &proc_root, now);
         got.sort_by(|a, b| a.name.cmp(&b.name));
         let seen: Vec<(&str, State)> = got.iter().map(|a| (a.name.as_str(), a.state)).collect();
-        assert_eq!(
-            seen,
-            [("Claude Code · repo-a", State::Working), ("Claude Code · repo-b", State::Idle), ("Claude Code · repo-c", State::Stopped)]
-        );
+        // only what runs now: a note whose process ended (repo-c, an hour ago; a restarted conversation leaves one behind
+        // each time, still "active" through the transcript it shares) is no agent
+        assert_eq!(seen, [("Claude Code · repo-a", State::Working), ("Claude Code · repo-b", State::Idle)]);
         assert_eq!(got[0].last, Some(now - 5));
         assert_eq!(got[1].last, Some(now - 60), "the transcript's time");
         assert!(claude_sessions(&dir.join("missing"), &proc_root, now).is_empty());
@@ -521,16 +528,13 @@ mod tests {
         });
         let got = fleet(&doc, now, true);
         let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, ["Sarina", "Co[2Jdex", "gemini"], "Claude's record is left to the limits' own reading");
+        assert_eq!(names, ["Sarina", "Co[2Jdex"], "Claude's record is left to the limits' own reading; a stale record is no agent");
         assert_eq!(got[0].state, State::Working);
         assert_eq!((got[1].state, got[1].percent), (State::Idle, Some(92.0)));
         assert!(got[1].usage.starts_with("Weekly 92%, resets "), "{}", got[1].usage);
-        assert_eq!(
-            (got[2].state, got[2].percent, got[2].usage.as_str()),
-            (State::Stopped, None, "prepaid"),
-            "a stale record's limits are not current"
-        );
-        assert_eq!(fleet(&doc, now, false).len(), 4, "without Claude's own reading its record is shown");
+        assert_eq!(fleet(&doc, now, false).len(), 3, "without Claude's own reading its record is shown");
+        let was = fleet(&json!({"self": {"running": false, "lastActive": at(now - 30)}}), now, true);
+        assert!(was.is_empty(), "a Sarina that ran and does not now has no row");
         let idle = fleet(&json!({"self": {"running": true, "lastActive": at(now - 3600)}}), now, true);
         assert_eq!(idle[0].state, State::Idle);
         let off = fleet(&json!({"self": {"running": false, "lastActive": ""}}), now, true);
@@ -558,9 +562,8 @@ mod tests {
             Agent { name: "Claude Code · b".into(), state: State::Working, last: Some(now - 5), percent: None, usage: String::new() },
             Agent { name: "Codex".into(), state: State::Stopped, last: Some(now - 7200), percent: None, usage: "prepaid".into() },
         ];
-        let rec = record(agents, &usage(now), "", now);
+        let rec = record(agents, &usage(now), None, now);
         assert_eq!(rec["text"], "31% · 2d", "the weekly limit and when it resets, as the limits' reading words them");
-        assert!(rec["help"].as_str().unwrap().starts_with("2 agents running. "), "the count moved to the card: {}", rec["help"]);
         assert_eq!(rec["ring"], 55.0);
         assert_eq!(rec["state"], "ok");
         let lines = rec["lines"].as_array().unwrap();
@@ -568,39 +571,68 @@ mod tests {
         assert_eq!(lines[0]["value"], "Working");
         assert_eq!(lines[0]["percent"], 55.0);
         assert!(lines[0]["note"].as_str().unwrap().starts_with("active just now · Session (5-hour) 55%"));
-        assert_eq!(lines[2]["note"], "active 2h ago · prepaid");
-        assert!(lines[2].get("percent").is_none());
-        assert_eq!(rec["card"][0]["buttons"][0]["id"], "howto", "the card's one control opens the docs; nothing launches");
+        assert_eq!(lines[1]["title"], "Claude Code · a");
+        assert_eq!(lines[2]["title"], "Limit · Weekly (7-day)", "an agent that does not run has no row: {lines:?}");
+        // nothing under the card and no button of its own: the Claude app's own entries are put there by the panel
+        assert_eq!(rec["help"], "");
+        assert_eq!(rec["card"], json!([]));
         assert_eq!(rec["refresh_at"], now + 30);
 
         let busy = vec![Agent { name: "Codex".into(), state: State::Idle, last: None, percent: Some(93.0), usage: String::new() }];
         let off = json!({"text": "", "state": "off"});
-        let rec = record(busy, &off, "note", now);
+        let rec = record(busy, &off, None, now);
         assert_eq!(rec["text"], "Agents 1", "no reading of Claude's limits: the number of agents running");
         assert_eq!((rec["state"].as_str(), rec["ring"].as_f64()), (Some("alert"), Some(93.0)));
         // a reading that could not be made ("Claude ?") is no usage to show
         let unknown = json!({"text": "Claude ?", "state": "warn", "lines": []});
         let one = vec![Agent { name: "Codex".into(), state: State::Idle, last: None, percent: None, usage: String::new() }];
-        assert_eq!(record(one, &unknown, "", now)["text"], "Agents 1");
-        assert!(rec["help"].as_str().unwrap().ends_with(" note"));
+        assert_eq!(record(one, &unknown, None, now)["text"], "Agents 1");
         let many: Vec<Agent> = (0..15)
             .map(|i| Agent { name: format!("A{i}"), state: State::Idle, last: Some(now - i), percent: None, usage: String::new() })
             .collect();
-        let rec = record(many, &off, "", now);
-        assert_eq!(rec["lines"].as_array().unwrap().len(), 12);
-        assert!(rec["help"].as_str().unwrap().contains("3 more not shown."));
+        let rec = record(many, &off, None, now);
+        let lines = rec["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 13);
+        assert_eq!((lines[12]["title"].as_str(), lines[12]["value"].as_str()), (Some("3 more running"), Some("")));
         assert!(rec.get("ring").is_none(), "no limit known: no ring");
     }
 
     #[test]
     fn with_only_claudes_limits_it_still_shows_and_with_nothing_it_hides() {
         let now = 1_800_000_000;
-        let rec = record(vec![], &usage(now), "", now);
+        let rec = record(vec![], &usage(now), None, now);
         assert_eq!(rec["text"], "31% · 2d");
-        assert!(rec["help"].as_str().unwrap().starts_with("No agent running. "), "{}", rec["help"]);
-        assert_eq!(rec["lines"][0]["title"], "Claude");
-        assert_eq!(rec["lines"][0]["note"].as_str().unwrap().split(" · ").next(), Some("no Claude Code session open"));
-        let none = record(vec![], &json!({"state": "off", "text": ""}), "", now);
+        assert_eq!(rec["lines"][0]["title"], "Limit · Weekly (7-day)", "no agent runs: the limits alone");
+        // only agents that do not run, and no limit known: nothing to show
+        let stopped = vec![Agent { name: "Codex".into(), state: State::Stopped, last: Some(now), percent: None, usage: String::new() }];
+        assert_eq!(record(stopped, &json!({"state": "off", "text": ""}), None, now)["state"], "off");
+        let none = record(vec![], &json!({"state": "off", "text": ""}), None, now);
         assert_eq!(none["state"], "off");
+    }
+
+    /// The Claude desktop app: while it runs, its own tray entries (Show App ...) are on the card through the panel (the
+    /// add-on stands in for its tray icon); while it does not, the card has one button that opens it. Not installed: nothing.
+    #[test]
+    fn the_claude_app_is_opened_from_the_card_when_it_does_not_run() {
+        let now = 1_800_000_000;
+        let rec = record(vec![], &usage(now), Some(false), now);
+        assert_eq!(rec["card"], json!([{"buttons": [{"id": "open-app", "label": "Open Claude", "close": true}]}]));
+        assert_eq!(record(vec![], &usage(now), Some(true), now)["card"], json!([]), "it runs: its own entries come from its tray icon");
+        assert_eq!(record(vec![], &usage(now), None, now)["card"], json!([]), "not installed");
+        // the app alone (no limit known, no agent) is no reason for a pill
+        assert_eq!(record(vec![], &json!({"state": "off", "text": ""}), Some(false), now)["state"], "off");
+
+        let (root, proc_root) = (scratch("app"), scratch("app-proc"));
+        assert_eq!(claude_app(&root.join("missing.desktop"), &proc_root), None);
+        let entry = root.join("com.anthropic.Claude.desktop");
+        std::fs::write(&entry, "[Desktop Entry]\nName=Claude\nExec=claude-desktop %U\n").unwrap();
+        assert_eq!(claude_app(&entry, &proc_root), Some(false));
+        for (pid, comm) in [(40, "bash"), (41, "claude"), (42, "claude-desktop")] {
+            std::fs::create_dir_all(proc_root.join(pid.to_string())).unwrap();
+            std::fs::write(proc_root.join(pid.to_string()).join("comm"), format!("{comm}\n")).unwrap();
+            assert_eq!(claude_app(&entry, &proc_root), Some(comm == "claude-desktop"), "{comm}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&proc_root);
     }
 }

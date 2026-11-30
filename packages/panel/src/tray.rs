@@ -45,6 +45,8 @@ pub enum TrayMsg {
     Remove(String),
     /// An item's menu was read: its key, the entries, and where on the bar it was asked for.
     Menu(String, Vec<MenuItem>, f32),
+    /// The menu of an item a bar add-on stands in for was read, for that add-on's card (addons.rs): its key and the entries.
+    CardMenu(String, Vec<MenuItem>),
 }
 
 /// "name/path" or just "name" -> (bus name, object path). libappindicator items register as ":1.23/org/ayatana/NotificationItem/x".

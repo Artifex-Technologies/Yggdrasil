@@ -716,11 +716,13 @@ pub fn paint_bar(pix: &mut Pixmap, s: f32, slim: bool, m: &Model, fonts: &Fonts,
             })
             .sum();
         let system_w = (if m.status.bt != crate::status::Bt::Missing { 2.0 } else { 1.0 }) * 34.0 * s;
-        let shown: Vec<&crate::tray::TrayItem> = m.tray.iter().filter(|t| t.shown()).collect();
+        // an icon a bar add-on stands in for is neither in the tray nor behind its arrow: its entries are on that add-on's card
+        let in_tray = |t: &&crate::tray::TrayItem| crate::addons::stands_for(&m.addons, &t.id).is_none();
+        let shown: Vec<&crate::tray::TrayItem> = m.tray.iter().filter(in_tray).filter(|t| t.shown()).collect();
         let room = |n: usize, chevron: bool| {
             rx - n as f32 * (tw + 6.0 * s) - if chevron { 24.0 * s } else { 0.0 } - addons_w - system_w >= notch_right
         };
-        let any_passive = m.tray.iter().any(|t| !t.shown());
+        let any_passive = m.tray.iter().filter(in_tray).any(|t| !t.shown());
         let mut fit = shown.len().min(8);
         while fit > 0 && !room(fit, any_passive || fit < shown.len()) {
             fit -= 1;
@@ -749,7 +751,7 @@ pub fn paint_bar(pix: &mut Pixmap, s: f32, slim: bool, m: &Model, fonts: &Fonts,
         // icons the apps keep hidden (status "Passive"), and the ones with no room, are one click away
         if any_passive || !crowded.is_empty() {
             let mut keys = crowded.clone();
-            keys.extend(m.tray.iter().filter(|t| !t.shown()).map(|t| t.key.clone()));
+            keys.extend(m.tray.iter().filter(in_tray).filter(|t| !t.shown()).map(|t| t.key.clone()));
             let cw = 18.0 * s;
             rx -= cw;
             pill(pix, rx, cw);

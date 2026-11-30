@@ -66,6 +66,8 @@ pub struct Addon {
     pub act: Option<Vec<String>>,
     /// Folders whose changes run a command add-on again (at most once a minute).
     pub watch: Vec<std::path::PathBuf>,
+    /// The tray icons this add-on stands in for (`tray_ids`).
+    pub tray: Vec<String>,
 }
 
 /// A command add-on is run again for a change in its watched folders at most this often.
@@ -165,6 +167,8 @@ pub struct View {
     pub refresh_at: Option<i64>,
     /// A small ring before the text, filled this far (0-100).
     pub ring: Option<f32>,
+    /// The tray icons this add-on stands in for (its conf's `tray`).
+    pub tray: Vec<String>,
 }
 
 impl View {
@@ -230,9 +234,75 @@ pub fn load() -> Vec<Addon> {
                 settings: i.command("settings"),
                 act: i.command("act"),
                 watch: watch_dirs(i.get("watch").unwrap_or("")),
+                tray: tray_ids(i.get("tray").unwrap_or("")),
             })
         })
         .collect()
+}
+
+/// The start of a card id that is a stood-for tray icon's menu entry (`tray:NUMBER`): the panel's own, never an add-on's.
+pub const TRAY_ID: &str = "tray:";
+
+/// The tray icons a `tray` value names, by their ids (StatusNotifierItem's Id): a whole id, or its beginning followed by
+/// `*` (an app that numbers its icons: `Claude_status_icon_*`). At most 4; letters, digits and `_.-` only, and at least 4
+/// characters before a `*`, so nothing stands in for every icon.
+pub fn tray_ids(v: &str) -> Vec<String> {
+    v.split_whitespace()
+        .filter(|t| {
+            let name = t.strip_suffix('*').unwrap_or(t);
+            let enough = if t.ends_with('*') { name.len() >= 4 } else { !name.is_empty() };
+            enough && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+        })
+        .take(4)
+        .map(str::to_string)
+        .collect()
+}
+
+/// The add-on that stands in for the tray icon with this id, when it shows (an add-on that is off, or hidden in Settings,
+/// stands in for nothing: the icon is in the tray again).
+pub fn stands_for(views: &[View], item_id: &str) -> Option<usize> {
+    views.iter().position(|v| {
+        !v.off
+            && v.tray.iter().any(|t| match t.strip_suffix('*') {
+                Some(begin) => item_id.starts_with(begin),
+                None => item_id == t,
+            })
+    })
+}
+
+/// A tray menu's entries as a card's buttons: the ones that can be pressed (not greyed out, not a separator, not a
+/// submenu), at most 6. A press closes the card, as choosing from the icon's menu closed the menu.
+pub fn tray_buttons(menu: &[crate::tray::MenuItem]) -> Vec<Button> {
+    menu.iter()
+        .filter(|m| m.enabled && !m.separator && m.children.is_empty())
+        .map(|m| (m.id, clip(&crate::tray::clean_label(&m.label), 28)))
+        .filter(|(_, label)| !label.is_empty())
+        .take(6)
+        .map(|(id, label)| Button { id: format!("{TRAY_ID}{id}"), label, close: true, ..Default::default() })
+        .collect()
+}
+
+/// The menu entry a card id names (`tray:7` is 7).
+pub fn tray_event(id: &str) -> Option<i32> {
+    id.strip_prefix(TRAY_ID)?.parse().ok()
+}
+
+/// The views with, for each add-on that stands in for a tray icon that is there, that icon's menu entries (`menus`, by the
+/// icon's key) as the first block of its card.
+pub fn with_tray(
+    mut views: Vec<View>,
+    tray: &[crate::tray::TrayItem],
+    menus: &std::collections::HashMap<String, Vec<Button>>,
+) -> Vec<View> {
+    for item in tray {
+        let Some(buttons) = menus.get(&item.key).filter(|b| !b.is_empty()) else { continue };
+        if let Some(i) = stands_for(&views, &item.id) {
+            if !views[i].card.iter().any(|b| matches!(b, Block::Buttons { items, .. } if items.iter().any(|x| x.id.starts_with(TRAY_ID)))) {
+                views[i].card.insert(0, Block::Buttons { items: buttons.clone(), columns: buttons.len().min(3) });
+            }
+        }
+    }
+    views
 }
 
 /// The folders of a `watch` value: absolute ones only (after %h), at most 8.
@@ -289,7 +359,8 @@ pub fn parse(id: &str, name: &str, out: &str) -> View {
 /// An id the card may give `act`: letters, digits and ._:+- only.
 fn act_id(v: &serde_json::Value) -> String {
     let s = v.as_str().unwrap_or("");
-    if !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || "._:+-".contains(c)) {
+    // (`tray:` ids are the panel's own: a stood-for tray icon's menu entries)
+    if !s.is_empty() && s.len() <= 64 && !s.starts_with(TRAY_ID) && s.chars().all(|c| c.is_ascii_alphanumeric() || "._:+-".contains(c)) {
         s.to_string()
     } else {
         String::new()
@@ -423,6 +494,7 @@ fn read(a: &Addon) -> View {
     view.open = a.open.clone();
     view.settings = a.settings.clone();
     view.act = a.act.clone();
+    view.tray = a.tray.clone();
     // the add-on's own JSON may change the icon (the weather's follows the sky); the conf's is the default
     if view.icon.is_empty() {
         view.icon = a.icon.clone();
@@ -668,6 +740,7 @@ mod tests {
             settings: None,
             act: None,
             watch: vec![],
+            tray: vec![],
         };
         assert_eq!((read(&a).text.as_str(), read(&a).off), ("", false), "no file yet: no text, the icon still shows");
         std::fs::write(&f, r#"{"state":"off","text":"x"}"#).unwrap();
@@ -682,6 +755,89 @@ mod tests {
         let s = Addon { feed: Feed::Text("2FA".into()), ..a };
         assert_eq!(read(&s).text, "2FA");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn tray_item(id: &str) -> crate::tray::TrayItem {
+        crate::tray::TrayItem {
+            key: format!(":1.5/{id}"),
+            bus: ":1.5".into(),
+            path: "/StatusNotifierItem".into(),
+            id: id.into(),
+            title: String::new(),
+            icon_name: String::new(),
+            theme_path: String::new(),
+            pixmap: None,
+            status: "Active".into(),
+            menu_path: "/com/canonical/dbusmenu".into(),
+        }
+    }
+
+    /// An add-on that stands in for an app's tray icon (its conf's `tray`): the icon is left out of the tray while the
+    /// add-on shows, and the icon's own menu entries are buttons on the add-on's card.
+    #[test]
+    fn an_add_on_stands_in_for_a_tray_icon() {
+        assert_eq!(
+            tray_ids("Claude_status_icon_* chrome_status_icon_1 x* * ../a b\u{202e}c"),
+            ["Claude_status_icon_*", "chrome_status_icon_1"]
+        );
+        assert!(tray_ids("").is_empty());
+        let agents = View { id: "agents".into(), text: "85%".into(), tray: tray_ids("Claude_status_icon_*"), ..Default::default() };
+        let other = View { id: "timer".into(), text: "Tea".into(), ..Default::default() };
+        let views = vec![other.clone(), agents.clone()];
+        assert_eq!(stands_for(&views, "Claude_status_icon_1"), Some(1));
+        assert_eq!(stands_for(&views, "Claude_status_icon_"), Some(1));
+        assert_eq!(stands_for(&views, "Claude_status"), None, "the id must begin with all of the name");
+        assert_eq!(stands_for(&views, "steam"), None);
+        // an add-on that shows nothing (off, or hidden in Settings and so not among the views) stands for nothing
+        let off = View { off: true, ..agents.clone() };
+        assert_eq!(stands_for(&[off], "Claude_status_icon_1"), None);
+        assert_eq!(stands_for(std::slice::from_ref(&other), "Claude_status_icon_1"), None);
+
+        // the menu's entries that can be pressed become buttons; separators, greyed lines and submenus do not
+        let entry = |id: i32, label: &str, enabled: bool, separator: bool| crate::tray::MenuItem {
+            id,
+            label: label.into(),
+            enabled,
+            separator,
+            checked: None,
+            children: vec![],
+        };
+        let mut sub = entry(9, "More", true, false);
+        sub.children = vec![entry(10, "Inside", true, false)];
+        let menu = vec![
+            entry(1, "Show _App", true, false),
+            entry(2, "Open Quick Entry", true, false),
+            entry(3, "", false, true),
+            entry(4, "Ultra plan", false, false),
+            entry(5, "Usage: 85%", false, false),
+            entry(6, "", false, true),
+            sub,
+            entry(7, "Quit", true, false),
+        ];
+        let buttons = tray_buttons(&menu);
+        let seen: Vec<(&str, &str, bool)> = buttons.iter().map(|b| (b.id.as_str(), b.label.as_str(), b.close)).collect();
+        assert_eq!(seen, [("tray:1", "Show App", true), ("tray:2", "Open Quick Entry", true), ("tray:7", "Quit", true)]);
+        assert_eq!(tray_event("tray:7"), Some(7));
+        assert_eq!((tray_event("tray:x"), tray_event("howto"), tray_event("tray:")), (None, None, None));
+
+        // on the card, before the add-on's own blocks; only while the icon is there and its menu was read
+        let item = tray_item("Claude_status_icon_1");
+        let there = std::slice::from_ref(&item);
+        let mut menus = std::collections::HashMap::new();
+        let own = Block::Text { text: "mine".into(), dim: false };
+        let with_own = View { card: vec![own.clone()], ..agents.clone() };
+        assert_eq!(with_tray(vec![with_own.clone()], there, &menus), vec![with_own.clone()], "no menu read yet");
+        menus.insert(item.key.clone(), buttons.clone());
+        let merged = with_tray(vec![other.clone(), with_own.clone()], there, &menus);
+        assert_eq!(merged[0], other, "an add-on that stands for nothing is as it was");
+        assert_eq!(merged[1].card, [Block::Buttons { items: buttons.clone(), columns: 3 }, own]);
+        assert!(merged[1].lists("tray:1") && !with_own.lists("tray:1"));
+        assert_eq!(with_tray(vec![with_own.clone()], &[], &menus), vec![with_own.clone()], "the app closed: its entries go");
+        assert_eq!(with_tray(vec![with_own.clone()], &[tray_item("steam")], &menus), vec![with_own]);
+
+        // an add-on cannot name such an id itself: `tray:` ids are the panel's
+        let forged = parse("x", "X", r#"{"text":"x","card":[{"buttons":[{"id":"tray:7","label":"Quit"},{"id":"ok","label":"Fine"}]}]}"#);
+        assert!(!forged.lists("tray:7") && forged.lists("ok"));
     }
 
     #[test]

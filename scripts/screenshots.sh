@@ -420,6 +420,9 @@ agents_demo() {
     utc() { TZ=UTC printf "%(%Y-%m-%dT%H:%M:%SZ)T" "$1"; }
     printf '{"agents":[{"id":"codex","name":"Codex","ready":true,"stale":false,"updatedAt":"%s","limits":[{"label":"Weekly","percentUsed":23,"resetsAt":"%s"}],"statusText":""},{"id":"gemini","name":"Gemini","ready":true,"stale":true,"updatedAt":"%s","limits":[],"statusText":"no limit data"}],"self":{"id":"sarina","name":"Sarina","running":true,"lastActive":"%s"}}\n' \
         "$(utc $((now - 240)))" "$(utc $((now + 3 * 86400)))" "$(utc $((now - 3 * 3600)))" "$(utc $((now - 1500)))" > "$state/fleet.json"
+    # a stand-in for the Claude desktop app's tray icon, which the Agents item stands in for: its entries go onto the card
+    python3 "$repo/tests/tools/fake_sni.py" 300 app > "$work/fake-app.log" 2>&1 &
+    pids+=($!)
     local pid status name ago st
     for pid in "${pids[@]:0:2}"; do
         if [ "$pid" = "${pids[0]}" ]; then status=busy name=photo-site ago=20; else status=idle name=trip-planner ago=840; fi
