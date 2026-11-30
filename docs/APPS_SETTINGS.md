@@ -339,7 +339,10 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     (its menu never offers 21:9; settings.txt at the screen's size, V-Sync off: true 21:9 tried at 3440x1440) and
     **Fallout 4** (the settings files its launcher would make, from its templates, at the screen's size, borderless; the
     world fills 21:9 (confirmed by the owner in play), the HUD stays 16:9 and stretched; and a launch option that starts the game without Bethesda's launcher, which kept the keyboard
-    once the game was up: tried by the owner 2026-11-05, keys work). A fix's `launch` is offered with Copy launch option (with
+    once the game was up: tried by the owner 2026-11-05, keys work; since 2026-11-30 also 60 frames a second: the game's own
+    vsync ran it at a whole fraction of the screen's rate, 48 on my 144 Hz screen, because its physics break above 60, so the
+    fix switches that vsync off (`iPresentInterval=0` in both files) and its launch option caps the game at 60 through DXVK,
+    `env DXVK_FRAME_RATE=60 ...`). A fix's `launch` is offered with Copy launch option (with
     `kairos` in front when frame generation is installed); Steam keeps launch options to itself, so it is copied,
     not written. Tests: `packages/settings-helpers/src/gamefix/tests.rs`. Patches to games' code come per game.
   - **Frame generation (preview)**, Kairos, Labyrinth's own (`labyrinth-framegen` until 2026-11-07; from Agora): every installed Steam game (from the

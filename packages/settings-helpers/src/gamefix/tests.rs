@@ -123,9 +123,15 @@ fn test_fallout_4_files_from_its_templates() {
     let text = read(&l.prefs());
     assert!(text.contains("iSize W=3440\r\n"));
     assert!(text.contains("iSize H=1440\r\n"));
-    assert!(text.contains("iPresentInterval=1\r\n"), "the template's other lines are kept");
+    assert!(text.contains("bFull Screen=0\r\n"), "the template's other lines are kept");
     assert!(text.contains("[Imagespace]\r\nbDoDepthOfField=1"));
     assert!(Path::new(&l.prefs()).parent().unwrap().join("Fallout4.ini").is_file(), "made from Fallout4_Default.ini");
+    // 60 frames a second: the game's own vsync runs it at a whole fraction of the screen's rate (48 on a 144 Hz screen), so
+    // it is switched off in both files and the cap comes from outside (the launch option)
+    assert!(text.contains("iPresentInterval=0\r\n") && !text.contains("iPresentInterval=1"), "{text}");
+    let ini = read(&Path::new(&l.prefs()).parent().unwrap().join("Fallout4.ini").display().to_string());
+    // (a file made from a template keeps the template's line ends: the test's has plain ones)
+    assert!(ini.replace('\r', "").contains("[Display]\niPresentInterval=0\n"), "{ini:?}");
     assert_eq!(l.state("377160"), "applied");
     l.undo("377160");
     assert!(!Path::new(&l.prefs()).exists());
@@ -136,6 +142,10 @@ fn test_fallout_4_offers_its_launch_option() {
     let l = setup();
     let launch = l.fixes["377160"]["launch"].as_str().unwrap();
     assert!(launch.contains("Fallout4Launcher.exe/Fallout4.exe"));
+    // capped at 60 from outside (its physics break above that); through `env`, so the line still works behind another
+    // launcher (`kairos env ... %command%`)
+    assert!(launch.starts_with("env DXVK_FRAME_RATE=60 "), "{launch}");
+    assert!(launch.ends_with(" -- %command%"), "{launch}");
     assert!(launch.ends_with("%command%"));
     assert_eq!(l.fixes["47780"].get("launch").and_then(|v| v.as_str()).unwrap_or(""), "", "Dead Space 2 needs none");
 }

@@ -65,9 +65,9 @@
   {
    "appid": "377160",
    "name": "Fallout 4",
-   "title": "Your screen's size, its settings files, and starting without Bethesda's launcher",
+   "title": "Your screen's size, 60 frames a second, its settings files, and starting without Bethesda's launcher",
    "about": "Without its launcher's settings files the game starts at 1280x720: this makes them from the game's own templates at your screen's size. Its launcher also keeps the keyboard once the game is up (the mouse works, the keys do not): Copy launch option and put it in Steam's launch options for the game (Properties > Launch options) to start the game directly. At 21:9 the world is wider; the title screen, HUD and menus stay 16:9-shaped, which needs an interface mod.",
-   "tip": "Its physics are tied to the frame rate and break above 60 fps: with frame generation at 3x (180 Hz) the game runs at 60 and the screen at 180.",
+   "tip": "Its physics are tied to the frame rate and break above 60 fps. With its own vsync the game runs at a whole fraction of the screen's rate (48 on a 144 Hz screen), so this turns that vsync off and the launch option below caps the game at 60: copy it into Steam again if you had the older one. With frame generation at 2x or 3x the screen gets 120 or 180.",
    "files": [
     {
      "path": "{documents}/My Games/Fallout4/Fallout4Prefs.ini",
@@ -78,7 +78,8 @@
       "Display": {
        "iSize W": "{width}",
        "iSize H": "{height}",
-       "bBorderless": "1"
+       "bBorderless": "1",
+       "iPresentInterval": "0"
       }
      }
     },
@@ -87,10 +88,14 @@
      "format": "ini",
      "newline": "crlf",
      "template": "{game}/Fallout4_Default.ini",
-     "set": {}
+     "set": {
+      "Display": {
+       "iPresentInterval": "0"
+      }
+     }
     }
    ],
-   "launch": "bash -c 'exec \"${@/Fallout4Launcher.exe/Fallout4.exe}\"' -- %command%"
+   "launch": "env DXVK_FRAME_RATE=60 bash -c 'exec \"${@/Fallout4Launcher.exe/Fallout4.exe}\"' -- %command%"
   }
  ]
 }
