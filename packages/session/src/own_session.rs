@@ -60,15 +60,22 @@ pub const UNLESS_SET: [(&str, &str); 2] = [
     ("_JAVA_AWT_WM_NONREPARENTING", "1"),
 ];
 
+/// MangoHud's variable for its settings file (gamestats.rs).
+pub const GAME_STATS: &str = "MANGOHUD_CONFIGFILE";
+
 /// The autostart, once the compositor's sockets exist, in order: each a command. A session that ended without its cleanup
 /// (killed, or the login screen restarted) can leave graphical-session.target and yggdrasil-session.target active with their
 /// programs gone, and starting an active target starts nothing (no panel: a black screen, YGG-91): so whatever is left is
 /// stopped first. With this session's own panel build (a developer's, in /usr/local), the autostart folder's panel (the
 /// packaged one) is stopped and the own one runs.
-pub fn autostart_steps(nvidia: bool, own_panel: Option<&Path>) -> Vec<Vec<OsString>> {
+pub fn autostart_steps(nvidia: bool, own_panel: Option<&Path>, game_stats: bool) -> Vec<Vec<OsString>> {
     let s = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
     let mut import = s(&["systemctl", "--user", "import-environment", "WAYLAND_DISPLAY", "DISPLAY"]);
     import.extend(environment(nvidia).into_iter().chain(UNLESS_SET).map(|(k, _)| OsString::from(k)));
+    // the game stats' look, when the session or the person named one (gamestats.rs)
+    if game_stats {
+        import.push(GAME_STATS.into());
+    }
     let mut steps = vec![
         s(&["systemctl", "--user", "stop", "graphical-session.target"]),
         s(&["systemctl", "--user", "reset-failed"]),
@@ -162,7 +169,7 @@ pub fn autostart() -> i32 {
     let _ = Command::new("systemd-cat").args(["-t", "yggdrasil-splash", "yggdrasil-splash"]).stdin(Stdio::null()).spawn();
     let own = var("YGGDRASIL_OWN_PANEL").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(OWN_PANEL));
     let own = is_executable(&own).then_some(own.as_path());
-    for step in autostart_steps(Path::new(NVIDIA).exists(), own) {
+    for step in autostart_steps(Path::new(NVIDIA).exists(), own, var(GAME_STATS).is_some()) {
         let _ = Command::new(&step[0]).args(&step[1..]).stdin(Stdio::null()).status();
     }
     let desktop = var("XDG_CURRENT_DESKTOP").unwrap_or_default();
@@ -186,9 +193,10 @@ pub fn check_text(nvidia: bool, own_panel: Option<&Path>, compositor: &str) -> S
     for (k, v) in UNLESS_SET {
         out += &format!("  {k}={v} (unless it is set already)\n");
     }
+    out += &format!("  {GAME_STATS}=$XDG_RUNTIME_DIR/yggdrasil-mangohud.conf (unless it is set already, or you have a MangoHud.conf)\n");
     out += &format!("the compositor:\n  systemd-cat -t yggdrasil-compositor {compositor} --drm --run {ME} --autostart\n");
     out += "its first program (--autostart):\n";
-    for step in autostart_steps(nvidia, own_panel) {
+    for step in autostart_steps(nvidia, own_panel, true) {
         let words: Vec<String> = step.iter().map(|w| w.to_string_lossy().into_owned()).collect();
         out += &format!("  {}\n", words.join(" "));
     }
@@ -215,6 +223,12 @@ pub fn main() -> ! {
     for (k, v) in UNLESS_SET {
         if var(k).is_none() {
             std::env::set_var(k, v);
+        }
+    }
+    // game stats in Yggdrasil's look, unless the person named a settings file for them or has one of their own
+    if var(GAME_STATS).is_none() {
+        if let Some(file) = crate::gamestats::prepare() {
+            std::env::set_var(GAME_STATS, file);
         }
     }
     let test = var("YGGDRASIL_SESSION_TEST").is_some();
@@ -289,7 +303,7 @@ mod tests {
         assert!(UNLESS_SET.contains(&("QT_QPA_PLATFORMTHEME", "xdgdesktopportal")));
         assert!(UNLESS_SET.contains(&("_JAVA_AWT_WM_NONREPARENTING", "1")));
         assert!(e.iter().all(|(k, _)| UNLESS_SET.iter().all(|(u, _)| u != k)), "never both forced and left to the person");
-        let import: Vec<String> = autostart_steps(false, None)[2].iter().map(|w| w.to_string_lossy().into_owned()).collect();
+        let import: Vec<String> = autostart_steps(false, None, false)[2].iter().map(|w| w.to_string_lossy().into_owned()).collect();
         assert!(
             import.contains(&"QT_QPA_PLATFORMTHEME".to_string()) && import.contains(&"_JAVA_AWT_WM_NONREPARENTING".to_string()),
             "{import:?}"
@@ -298,7 +312,7 @@ mod tests {
 
     #[test]
     fn the_autostart_stops_what_is_left_first_and_hands_the_environment_on() {
-        let steps = autostart_steps(true, None);
+        let steps = autostart_steps(true, None, false);
         let words: Vec<String> = steps.iter().map(|s| s.iter().map(|w| w.to_string_lossy()).collect::<Vec<_>>().join(" ")).collect();
         assert_eq!(words[0], "systemctl --user stop graphical-session.target");
         assert_eq!(words[1], "systemctl --user reset-failed");
@@ -307,7 +321,7 @@ mod tests {
         assert_eq!(words[3], "dbus-update-activation-environment --systemd --all");
         assert_eq!(words[4], "systemctl --user start yggdrasil-session.target");
         assert_eq!(words.len(), 5, "no panel swap without the own panel");
-        let with_panel = autostart_steps(false, Some(Path::new("/opt/panel")));
+        let with_panel = autostart_steps(false, Some(Path::new("/opt/panel")), false);
         let last: Vec<String> = with_panel[with_panel.len() - 1].iter().map(|w| w.to_string_lossy().into_owned()).collect();
         assert_eq!(last.first().map(String::as_str), Some("systemd-run"));
         assert_eq!(last.last().map(String::as_str), Some("/opt/panel"));

@@ -5,7 +5,10 @@ lock, the idle manager, the panel and the login screen all run on one compositor
 
 **Today (2026-11-29):** Yggdrasil's desktop runs on this compositor and on no other. The login entry "Yggdrasil" starts
 `yggdrasil-compositor-session` (Rust, `packages/session/src/own_session.rs`), which starts the compositor on the hardware
-(`--drm`) with the session's autostart as its first program. When an update of the compositor does not start, the login
+(`--drm`) with the session's autostart as its first program. The session also gives game stats (MangoHud, for a game
+started with `MANGOHUD=1`) Yggdrasil's look: one slim line across the top centre in the accent colour and the desktop's
+font, written to `$XDG_RUNTIME_DIR/yggdrasil-mangohud.conf` at sign-in and named in `MANGOHUD_CONFIGFILE`
+(`packages/session/src/gamestats.rs`); a `~/.config/MangoHud/MangoHud.conf` of my own, or a file I name myself, wins. When an update of the compositor does not start, the login
 screen's Safe Mode entries start the desktop that last worked ([SAFE_MODE.md](SAFE_MODE.md)). The compositor also runs nested
 in a window (below), headless, with no screen at all, for tests (2026-11-10, next section), and on the screen of a virtual
 machine (the hardware backend's first milestone, 2026-11-15). Our own desktop pieces are tested on it in CI, headless (since

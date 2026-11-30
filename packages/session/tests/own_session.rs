@@ -43,6 +43,7 @@ impl World {
             &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {l}/compositor\n\
                  printf '%s\\n' \"QT=$QT_QPA_PLATFORMTHEME JAVA=$_JAVA_AWT_WM_NONREPARENTING\" >> {l}/compositor-env\n\
+                 printf '%s\\n' \"$MANGOHUD_CONFIGFILE\" >> {l}/compositor-hud\n\
                  while [ $# -gt 0 ] && [ \"$1\" != --run ]; do shift; done\nshift\n\
                  WAYLAND_DISPLAY=wayland-test DISPLAY=:9 \"$@\"\n\
                  [ -f {l}/plan-after ] && cat {l}/plan-after > \"$XDG_RUNTIME_DIR/yggdrasil-after-session\"\n\
@@ -197,4 +198,37 @@ fn qt_programs_follow_the_desktops_look_unless_the_person_chose_another() {
     w.plan(0, None);
     assert_eq!(w.run(&[("QT_QPA_PLATFORMTHEME", Path::new("qt6ct"))]), 0);
     assert_eq!(w.log("compositor-env"), ["QT=qt6ct JAVA=1"]);
+}
+
+/// Game stats (MangoHud) get Yggdrasil's look for the session, unless the person has settings of their own for them.
+#[test]
+fn game_stats_get_the_desktops_look_unless_the_person_has_their_own() {
+    let w = World::new("hud");
+    w.plan(0, None);
+    std::fs::create_dir_all(w.dir.join("home/.config/yggdrasil")).unwrap();
+    std::fs::write(w.dir.join("home/.config/yggdrasil/appearance.conf"), "style = dark\naccent = 255,136,0\n").unwrap();
+    assert_eq!(w.run(&[]), 0);
+    let file = w.dir.join("run/yggdrasil-mangohud.conf");
+    assert_eq!(w.log("compositor-hud"), [file.display().to_string()], "what every program of the session inherits");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.lines().any(|l| l == "cpu_color=ff8800") && text.lines().any(|l| l == "position=top-center"), "{text}");
+    let sc = w.log("systemctl");
+    assert!(sc[2].contains(" MANGOHUD_CONFIGFILE"), "handed on to the session's services too: {}", sc[2]);
+
+    // settings of the person's own: nothing is written and nothing is named
+    let w = World::new("hud-own");
+    w.plan(0, None);
+    std::fs::create_dir_all(w.dir.join("home/.config/MangoHud")).unwrap();
+    std::fs::write(w.dir.join("home/.config/MangoHud/MangoHud.conf"), "fps\n").unwrap();
+    assert_eq!(w.run(&[]), 0);
+    assert_eq!(w.log("compositor-hud"), [""]);
+    assert!(!w.dir.join("run/yggdrasil-mangohud.conf").exists());
+    assert!(!w.log("systemctl")[2].contains("MANGOHUD"), "{}", w.log("systemctl")[2]);
+
+    // a file they named themselves stays the one named
+    let w = World::new("hud-named");
+    w.plan(0, None);
+    assert_eq!(w.run(&[("MANGOHUD_CONFIGFILE", Path::new("/home/example/hud.conf"))]), 0);
+    assert_eq!(w.log("compositor-hud"), ["/home/example/hud.conf"]);
+    assert!(!w.dir.join("run/yggdrasil-mangohud.conf").exists());
 }
