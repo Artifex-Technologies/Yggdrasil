@@ -418,15 +418,14 @@ fn compositor_windows() -> std::collections::HashMap<String, Vec<R>> {
     }
 }
 
-/// Each screen's windows on the desktops it shows (and a hidden workspace open over it), not hidden or unmapped ones.
+/// Each screen's windows on the desktop it shows, not hidden or unmapped ones.
 fn windows_on_screens(screens: &[yggdrasil_wm::Screen], windows: &[yggdrasil_wm::Window]) -> std::collections::HashMap<String, Vec<R>> {
     let mut out = std::collections::HashMap::new();
     for m in screens {
         let (mx, my, scale) = (m.x as f64, m.y as f64, m.scale.unwrap_or(1.0));
-        let shown = [m.active_workspace, m.special_workspace_id];
         let mut v = vec![];
         for c in windows {
-            if c.hidden || !c.mapped || !shown.contains(&c.workspace) {
+            if c.hidden || !c.mapped || c.workspace != m.active_workspace {
                 continue;
             }
             let at = c.at.unwrap_or((0.0, 0.0));

@@ -632,14 +632,14 @@ reads /dev/kmsg instead of keeping a journalctl child (about 46 MB). The Python 
 Decision rule (owner, 2026-10-23): the compositor was to be chosen by measurement on this machine's real games and a CAD model,
 with the shell on standard protocols whichever won. `tools/bakeoff/yggdrasil-bakeoff` adds one login entry per candidate, each
 starting the compositor with only Steam in it. Round 1 also had KWin alone and the full Plasma desktop as the baseline; Hyprland
-won, KDE is gone, and those two entries were removed from the tool (2026-10-26). Their results stay in `~/bakeoff` for the report.
-The desktop then ran on Hyprland until 2026-11-29, when I removed it for Yggdrasil's own compositor.
-The table is round 1 as it was set up:
+won, KDE is gone, and those two entries were removed from the tool (2026-10-26). The desktop then ran on Hyprland until
+2026-11-29, when I removed it for Yggdrasil's own compositor; its entry left the tool on 2026-11-30. The results of all three
+stay in `~/bakeoff` for the report. The table is round 1 as it was set up:
 
 | Entry | Compositor | Notes |
 | --- | --- | --- |
 | Bake-off: KWin alone | `kwin_wayland --xwayland --exit-with-session=steam` | KDE's compositor without Plasma; removed with KDE |
-| Bake-off: Hyprland | Hyprland (0.56 then), a generated Lua config | games may tear (`immediate` rule), VRR per `yggdrasil-bakeoff vrr` |
+| Bake-off: Hyprland | Hyprland (0.56 then), a generated Lua config | games could tear (`immediate` rule), VRR per `yggdrasil-bakeoff vrr`; removed with Hyprland |
 | Bake-off: Yggdrasil's own compositor | `yggdrasil-compositor --drm --run steam` (added 2026-11-23), the screen at `highrr` through `YGGDRASIL_COMPOSITOR_MONITORS` | VRR per `yggdrasil-bakeoff vrr` (`YGGDRASIL_COMPOSITOR_VRR`); a full screen game's buffer may go to the screen directly (primary plane); no tearing control yet; the session ends when Steam does |
 | Bake-off: COSMIC compositor | cosmic-comp 1.0 (Smithay, Rust) | Steam is started into it once its Wayland and X sockets exist |
 | Bake-off: gamescope | Valve's, `gamescope -e -f -- steam -gamepadui` | the Steam Deck way; a candidate for a game session, not for the desktop |

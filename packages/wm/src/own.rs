@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::{Desktops, MonitorRef, Rect, Screen, Window};
+use crate::{Desktops, Rect, Screen, Window};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 /// The answers are a line per window or output: far below this.
@@ -254,8 +254,7 @@ pub fn parse_client(line: &str) -> Option<Window> {
         mapped: true,
         // minimized here is hidden: not on any desktop's screen
         hidden: minimized,
-        monitor: Some(MonitorRef::Name(output.to_string())),
-        focus_order: i64::MAX,
+        monitor: Some(output.to_string()),
         pid: pid.parse::<u32>().ok().filter(|p| *p > 0),
     })
 }
@@ -312,11 +311,8 @@ pub fn parse_screen(index: usize, line: &str, workspace: Option<i64>) -> Option<
         focused: *focused == "focused",
         disabled: all.is_some_and(|(_, _, on)| on == "off"),
         active_workspace: workspace,
-        special_workspace: None,
-        special_workspace_id: None,
         refresh: all.and_then(|(r, _, _)| r.parse().ok()),
         modes: all.map(|(_, m, _)| m.split(',').filter(|m| !m.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
-        mirror_of: None,
     })
 }
 
@@ -331,7 +327,7 @@ mod tests {
         assert_eq!((w.id.as_str(), w.class.as_str(), w.title.as_str()), ("7", "org.example.Editor", "notes - Editor"));
         assert_eq!((w.at, w.size, w.workspace, w.floating), (Some((40.0, 60.0)), Some((800.0, 600.0)), Some(2), Some(true)));
         assert!(!w.minimized && !w.fullscreen);
-        assert_eq!(w.monitor, Some(MonitorRef::Name("HEADLESS-1".into())));
+        assert_eq!(w.monitor.as_deref(), Some("HEADLESS-1"));
         let m = parse_client("8\ta\tb\t0,0\t10x10\t1\ttiled,minimized\tHEADLESS-1\t0").unwrap();
         assert!(m.minimized && m.special && m.hidden && m.floating == Some(false) && m.pid.is_none());
         assert_eq!(parse_client("x\ta\tb\t0,0\t10x10\t1\t\tH\t0"), None, "the id is a number");

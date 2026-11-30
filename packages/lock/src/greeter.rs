@@ -567,8 +567,8 @@ fn session_name(text: &str) -> Option<String> {
     None
 }
 
-/// The sessions to offer: every file in `dir` but the compositor bake-off's and bare Hyprland's (without Yggdrasil it is a black
-/// screen with no way out); the configured one first. A configured command that is not a file is offered as itself.
+/// The sessions to offer: every file in `dir` but the compositor bake-off's (measuring sessions with only Steam in them); the
+/// configured one first. A configured command that is not a file is offered as itself.
 pub fn sessions_in(dir: &std::path::Path, chosen: Option<&str>) -> Vec<Session> {
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
         .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "desktop")).collect())
@@ -577,7 +577,7 @@ pub fn sessions_in(dir: &std::path::Path, chosen: Option<&str>) -> Vec<Session> 
     let mut out: Vec<(String, Session)> = vec![];
     for p in files {
         let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        if stem.starts_with("bakeoff-") || stem.starts_with("hyprland") {
+        if stem.starts_with("bakeoff-") {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&p) else { continue };
@@ -771,9 +771,10 @@ mod session_tests {
         std::fs::write(d.join("bakeoff-kwin.desktop"), "[Desktop Entry]\nName=Bake-off\nExec=x\n").unwrap();
         std::fs::write(d.join("hyprland.desktop"), "[Desktop Entry]\nName=Hyprland\nExec=Hyprland\n").unwrap();
         let l = super::sessions_in(&d, Some("yggdrasil"));
-        assert_eq!(l.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Yggdrasil", "Plasma (Wayland)"]);
+        // another desktop somebody installed is offered like any other (Hyprland too, now that it is no part of Yggdrasil)
+        assert_eq!(l.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Yggdrasil", "Hyprland", "Plasma (Wayland)"]);
         assert_eq!(super::hint_text(&l, 0, 1), "Yggdrasil session \u{b7} F2 to change");
-        assert_eq!(super::hint_text(&l, 1, 2), "Plasma (Wayland) session \u{b7} F2 to change \u{b7} Tab: another user");
+        assert_eq!(super::hint_text(&l, 2, 2), "Plasma (Wayland) session \u{b7} F2 to change \u{b7} Tab: another user");
         let _ = std::fs::remove_dir_all(&d);
     }
 

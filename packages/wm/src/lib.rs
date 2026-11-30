@@ -18,28 +18,10 @@ use std::path::PathBuf;
 
 pub use own::Own;
 
-/// Whether a line from `Desk::events` can change the desktops the panel shows (which numbered workspaces hold a window or are
-/// shown, and which is in front): a workspace shown, made, removed or moved, a window opened, closed or moved, a screen added,
-/// removed or focused; on Yggdrasil's compositor, its "desktops".
+/// Whether a line from `Desk::events` says the desktops the panel shows changed (which numbered workspaces hold a window or
+/// are shown, and which is in front): the compositor's "desktops".
 pub fn moves_desktops(line: &str) -> bool {
-    let name = line.split_once(">>").map(|(n, _)| n).unwrap_or(line.trim());
-    let name = name.strip_suffix("v2").unwrap_or(name);
-    matches!(
-        name,
-        "workspace"
-            | "createworkspace"
-            | "destroyworkspace"
-            | "moveworkspace"
-            | "renameworkspace"
-            | "focusedmon"
-            | "activespecial"
-            | "openwindow"
-            | "closewindow"
-            | "movewindow"
-            | "monitoradded"
-            | "monitorremoved"
-            | "desktops"
-    )
+    line.trim() == "desktops"
 }
 
 /// A rectangle in logical pixels: x, y, width, height.
@@ -48,13 +30,6 @@ pub type Rect = (i32, i32, i32, i32);
 /// The compositor that runs: Yggdrasil's own, through its control socket.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Desk(pub Own);
-
-/// Which screen a window is on: by its number, or by its name (what the compositor gives).
-#[derive(Clone, Debug, PartialEq)]
-pub enum MonitorRef {
-    Id(i64),
-    Name(String),
-}
 
 /// A window, as the compositor lists it.
 #[derive(Clone, Debug, PartialEq)]
@@ -76,9 +51,8 @@ pub struct Window {
     pub fullscreen: bool,
     pub mapped: bool,
     pub hidden: bool,
-    pub monitor: Option<MonitorRef>,
-    /// 0 for the window used last, then 1, ...; i64::MAX when the compositor does not say.
-    pub focus_order: i64,
+    /// The screen it is on, by name.
+    pub monitor: Option<String>,
     pub pid: Option<u32>,
 }
 
@@ -106,14 +80,9 @@ pub struct Screen {
     pub disabled: bool,
     /// The workspace it shows.
     pub active_workspace: Option<i64>,
-    /// A hidden workspace open over it, and its number, when the compositor gives them (Yggdrasil's gives none).
-    pub special_workspace: Option<String>,
-    pub special_workspace_id: Option<i64>,
     /// The refresh rate (Hz) and the modes the screen offers ("2560x1440@59.95Hz"), when the compositor says.
     pub refresh: Option<f64>,
     pub modes: Vec<String>,
-    /// The screen it shows a copy of, when the compositor says it mirrors one (Yggdrasil's says none).
-    pub mirror_of: Option<String>,
 }
 
 impl Screen {
@@ -128,13 +97,6 @@ impl Screen {
             scale: self.scale.unwrap_or(1.0) as f32,
             transform: self.transform,
             reserved: self.reserved,
-        }
-    }
-
-    pub fn is(&self, r: &MonitorRef) -> bool {
-        match r {
-            MonitorRef::Id(i) => self.id == Some(*i),
-            MonitorRef::Name(n) => self.name == *n,
         }
     }
 }
@@ -364,20 +326,11 @@ mod tests {
 
     #[test]
     fn only_what_moves_the_desktops_wakes_the_panel() {
-        for l in [
-            "workspace>>2",
-            "workspacev2>>2,2",
-            "createworkspace>>5",
-            "openwindow>>80a1,1,foot,~",
-            "closewindow>>80a1",
-            "movewindowv2>>80a1,3,3",
-            "focusedmon>>DP-1,1",
-            "desktops",
-        ] {
-            assert!(moves_desktops(l), "{l}");
+        for l in ["desktops", "desktops\n", " desktops "] {
+            assert!(moves_desktops(l), "{l:?}");
         }
-        for l in ["activewindow>>foot,~", "activewindowv2>>80a1", "windowtitlev2>>80a1,vim", "configreloaded>>", "fullscreen>>1", ""] {
-            assert!(!moves_desktops(l), "{l}");
+        for l in ["", "desktop", "desktops 2", "workspace>>2", "openwindow>>80a1,1,foot,~"] {
+            assert!(!moves_desktops(l), "{l:?}");
         }
     }
 
@@ -397,7 +350,6 @@ mod tests {
             mapped: true,
             hidden: false,
             monitor: None,
-            focus_order: i64::MAX,
             pid: None,
         }
     }

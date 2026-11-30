@@ -3,17 +3,18 @@
 #
 #   yggdrasil-bakeoff install            add one login entry per compositor (needs root: run with sudo)
 #   yggdrasil-bakeoff uninstall          remove them again (sudo)
-#   yggdrasil-bakeoff session NAME       what a login entry runs (hyprland, yggdrasil, cosmic, gamescope)
+#   yggdrasil-bakeoff session NAME       what a login entry runs (yggdrasil, cosmic, gamescope)
 #   yggdrasil-bakeoff vrr on|off         the next sessions use variable refresh or not (default: off)
 #   yggdrasil-bakeoff report             compare every run so far
 #
 # Each session starts one compositor and Steam in it, nothing else (no panel, no desktop). Round 1 (2026) also had KWin alone and
-# Plasma as the baseline; Hyprland won, KDE is gone, and their results stay in ~/bakeoff for the report.
+# Plasma as the baseline, and Hyprland, which won it and was the desktop until 2026-11-29; all three are gone from this
+# computer, and their results stay in ~/bakeoff for the report.
 # Every Vulkan game started there (Proton games are) is measured by MangoHud: 20 seconds after the game starts, 90 seconds of
 # frame times are written to ~/bakeoff/NAME-vrrX/. Nothing is shown on screen, so the measuring costs nothing that would differ
 # between compositors.
 set -u
-NAMES="hyprland yggdrasil cosmic gamescope"
+NAMES="yggdrasil cosmic gamescope"
 out_root=${BAKEOFF_DIR:-$HOME/bakeoff}
 vrr_file=${XDG_CONFIG_HOME:-$HOME/.config}/yggdrasil/bakeoff-vrr
 
@@ -33,34 +34,14 @@ nvidia_env() {
   fi
 }
 
-hypr_conf() { # a minimal Hyprland (Lua config, Hyprland 0.55 and later): the monitor at its fastest mode, Steam, games may tear
-  local f="$XDG_RUNTIME_DIR/bakeoff-hyprland.lua"
-  cat >"$f" <<EOF
--- Yggdrasil's compositor bake-off: Hyprland with nothing but Steam. Super+Shift+E ends the session.
-hl.monitor({ output = "", mode = "highrr", position = "auto", scale = 1 })
-hl.config({
-    general = { allow_tearing = true },
-    misc = { vrr = $(vrr), disable_hyprland_logo = true, disable_splash_rendering = true },
-})
-hl.window_rule({ name = "games-may-tear", match = { class = "^(steam_app_.*)\$" }, immediate = true })
-hl.on("hyprland.start", function() hl.exec_cmd("steam") end)
-hl.bind("SUPER + SHIFT + E", hl.dsp.exit())
-EOF
-  echo "$f"
-}
-
 session() {
   local name=$1
   measure_env "$name"
   nvidia_env
   case $name in
-    hyprland)
-      export XDG_CURRENT_DESKTOP=Hyprland
-      exec dbus-run-session -- Hyprland --config "$(hypr_conf)" ;;
     yggdrasil)
-      # Yggdrasil's own compositor (packages/compositor), the screen at its fastest mode as Hyprland's highrr above, variable
-      # refresh as `vrr` says (as Hyprland's misc.vrr: 1 always, 0 never); Steam alone, and the session ends with it. It has
-      # no tearing control yet (Hyprland's entry lets games tear).
+      # Yggdrasil's own compositor (packages/compositor), the screen at its fastest mode, variable refresh as `vrr` says
+      # (1 always, 0 never); Steam alone, and the session ends with it. It has no tearing control yet.
       local mon="$XDG_RUNTIME_DIR/bakeoff-monitors.lua"
       echo 'hl.monitor({ output = "", mode = "highrr", position = "auto", scale = 1 })' >"$mon"
       export XDG_CURRENT_DESKTOP=Yggdrasil YGGDRASIL_COMPOSITOR_MONITORS=$mon YGGDRASIL_COMPOSITOR_VRR=$(vrr)
@@ -95,7 +76,7 @@ install_sessions() {
   install -Dm755 "$(dirname "$self")/bakeoff-report" /usr/local/bin/yggdrasil-bakeoff-report
   for n in $NAMES; do
     local label=$n
-    case $n in hyprland) label=Hyprland;; yggdrasil) label="Yggdrasil's own compositor";; cosmic) label="COSMIC compositor";; gamescope) label="gamescope (Steam big screen)";; esac
+    case $n in yggdrasil) label="Yggdrasil's own compositor";; cosmic) label="COSMIC compositor";; gamescope) label="gamescope (Steam big screen)";; esac
     cat >/usr/share/wayland-sessions/bakeoff-$n.desktop <<EOF
 [Desktop Entry]
 Name=Bake-off: $label

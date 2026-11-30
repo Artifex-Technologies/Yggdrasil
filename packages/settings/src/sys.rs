@@ -869,7 +869,8 @@ pub fn outputs_from(screens: &[yggdrasil_wm::Screen], main: Option<&yggdrasil_co
                 y: m.y as i64,
                 transform: m.transform,
                 turn_kept: false,
-                mirror_of: m.mirror_of.clone(),
+                // the compositor does not copy one screen onto another yet
+                mirror_of: None,
                 vrr: None,
             }
         })

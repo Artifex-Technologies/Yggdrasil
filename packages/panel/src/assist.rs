@@ -32,17 +32,15 @@ pub struct Assist {
     pub scroll: usize,
 }
 
-/// The windows on desktop `workspace` of `screen`, not hidden, minimized or full-screen, other than `placed`, most recently used
-/// first (in the compositor's order when it does not say).
+/// The windows on desktop `workspace` of `screen`, not hidden, minimized or full-screen, other than `placed`, in the
+/// compositor's order.
 pub fn offer(windows: Vec<yggdrasil_wm::Window>, screen: &yggdrasil_wm::Screen, workspace: i64, placed: &str) -> Vec<Win> {
-    let mut wins: Vec<(i64, Win)> = windows
+    windows
         .into_iter()
-        .filter(|c| c.monitor.as_ref().is_some_and(|m| screen.is(m)) && c.workspace == Some(workspace))
+        .filter(|c| c.monitor.as_deref() == Some(screen.name.as_str()) && c.workspace == Some(workspace))
         .filter(|c| c.mapped && !c.hidden && !c.fullscreen && !c.special && c.id != placed)
-        .map(|c| (c.focus_order, Win { address: c.id, class: c.class, title: c.title }))
-        .collect();
-    wins.sort_by_key(|(o, _)| *o);
-    wins.into_iter().map(|(_, w)| w).collect()
+        .map(|c| Win { address: c.id, class: c.class, title: c.title })
+        .collect()
 }
 
 /// After a window went into zone `hit` of the session's layouts: the other zones and windows, if there is anything to offer.
@@ -220,26 +218,22 @@ mod tests {
 
     #[test]
     fn the_clients_on_this_desktop_are_offered() {
-        // the compositor's `clients` lines (id, app id, title, place, size, workspace, states, output, process id), each with
-        // how recently it was used (a compositor that says: lower is more recent)
-        let win = |id: u32, class: &str, title: &str, ws: i64, states: &str, output: &str, used: i64| {
-            let mut w =
-                yggdrasil_wm::own::parse_client(&format!("{id}\t{class}\t{title}\t0,0\t800x600\t{ws}\t{states}\t{output}\t0")).unwrap();
-            w.focus_order = used;
-            w
+        // the compositor's `clients` lines (id, app id, title, place, size, workspace, states, output, process id)
+        let win = |id: u32, class: &str, title: &str, ws: i64, states: &str, output: &str| {
+            yggdrasil_wm::own::parse_client(&format!("{id}\t{class}\t{title}\t0,0\t800x600\t{ws}\t{states}\t{output}\t0")).unwrap()
         };
         let windows = vec![
-            win(1, "vivaldi", "Mail", 1, "floating", "DP-1", 2),
-            win(2, "foot", "Shell", 1, "tiled", "DP-1", 1),
-            win(3, "x", "placed", 1, "floating", "DP-1", 0),
-            win(4, "y", "other desk", 2, "floating", "DP-1", 3),
-            win(5, "z", "min", 1, "floating,minimized", "DP-1", 4),
-            win(6, "z", "full", 1, "floating,fullscreen", "DP-1", 5),
-            win(7, "z", "other screen", 1, "floating", "HDMI-A-1", 6),
+            win(1, "vivaldi", "Mail", 1, "floating", "DP-1"),
+            win(2, "foot", "Shell", 1, "tiled", "DP-1"),
+            win(3, "x", "placed", 1, "floating", "DP-1"),
+            win(4, "y", "other desk", 2, "floating", "DP-1"),
+            win(5, "z", "min", 1, "floating,minimized", "DP-1"),
+            win(6, "z", "full", 1, "floating,fullscreen", "DP-1"),
+            win(7, "z", "other screen", 1, "floating", "HDMI-A-1"),
         ];
         let screen = yggdrasil_wm::own::parse_screen(0, "DP-1\t0,0\t3440x1440\t1\t0,28,0,70\tfocused", Some(1)).unwrap();
         let w = offer(windows, &screen, 1, "3");
-        assert_eq!(w.iter().map(|w| w.address.as_str()).collect::<Vec<_>>(), vec!["2", "1"], "most recently used first");
+        assert_eq!(w.iter().map(|w| w.address.as_str()).collect::<Vec<_>>(), vec!["1", "2"], "in the compositor's order");
     }
 
     #[test]

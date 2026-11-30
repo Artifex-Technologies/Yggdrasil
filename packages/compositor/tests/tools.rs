@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use wayland_client::Proxy;
 use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
-use yggdrasil_wm::{Desk, Desktops, MonitorRef};
+use yggdrasil_wm::{Desk, Desktops};
 
 const BLUE: u32 = 0xff0000ff;
 const GREEN: u32 = 0xff00ff00;
@@ -81,7 +81,7 @@ fn the_tools_read_the_windows_screens_and_desktops() {
     assert_eq!(wins[0].at, Some((info.at.0 as f64, info.at.1 as f64)));
     assert_eq!(wins[0].size, Some((400.0, 300.0)));
     assert_eq!((wins[0].workspace, wins[0].floating, wins[0].minimized), (Some(1), Some(true), false));
-    assert_eq!(wins[0].monitor, Some(MonitorRef::Name("HEADLESS-1".into())));
+    assert_eq!(wins[0].monitor.as_deref(), Some("HEADLESS-1"));
     assert_ne!(wins[0].id, wins[1].id);
     assert_eq!(d.active_window().map(|w| w.class), Some("test.b".into()), "the newest window has the keyboard");
     assert_eq!(d.find("test.a", "renamed").map(|w| w.id), Some(wins[0].id.clone()), "the only window of its app");
@@ -93,7 +93,7 @@ fn the_tools_read_the_windows_screens_and_desktops() {
         (s.name.as_str(), s.x, s.y, s.width, s.height, s.scale, s.reserved),
         ("HEADLESS-1", 0, 0, 1600, 900, Some(1.0), [0, 32, 0, 64])
     );
-    assert!(s.focused && s.is(&MonitorRef::Name("HEADLESS-1".into())));
+    assert!(s.focused);
     let free: Vec<String> = comp.must("free");
     assert_eq!(free, ["HEADLESS-1\t0,32\t1600x804"]);
     assert_eq!(s.monitor().free_area(), (0, 32, 1600, 804), "the zones' free room is the compositor's");

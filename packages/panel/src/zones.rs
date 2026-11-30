@@ -377,7 +377,7 @@ pub fn begin(mode: Mode) -> Option<Session> {
     let monitors: Vec<Monitor> = screens.iter().map(|s| s.monitor()).collect();
     let monitor = match mode {
         Mode::Drag => desk.cursor().and_then(|(x, y)| monitors.iter().find(|m| m.contains(x, y)).cloned()),
-        Mode::Pick => win.monitor.as_ref().and_then(|r| screens.iter().find(|s| s.is(r))).map(|s| s.monitor()),
+        Mode::Pick => win.monitor.as_ref().and_then(|name| screens.iter().find(|s| s.name == *name)).map(|s| s.monitor()),
     }
     .or_else(|| monitors.first().cloned())?;
     Some(Session {

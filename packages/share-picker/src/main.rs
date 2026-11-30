@@ -276,11 +276,8 @@ mod tests {
             focused: false,
             disabled: false,
             active_workspace: None,
-            special_workspace: None,
-            special_workspace_id: None,
             refresh: None,
             modes: vec![],
-            mirror_of: None,
         }
     }
 
