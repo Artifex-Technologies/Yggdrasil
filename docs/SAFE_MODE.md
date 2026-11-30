@@ -19,7 +19,9 @@ the last updates, with or without the network, and the same password as always.
   drawing. When the compositor cannot start that way it is started once more with the driver.
 - **The network off**, unless the entry with network was chosen: networking is switched off before the desktop starts and
   back on when the session ends. Should the computer lose power in between, the next sign-in of any kind switches it back
-  on. A network that was already off stays off.
+  on. A network that was already off stays off. Where Heimdall holds the network off until someone signs in ("Connect
+  before sign-in" off), it switches networking on a moment after the sign-in: Safe Mode waits for that (three seconds at
+  most) and then switches it off, so the two do not undo each other.
 
 Signing in is the login screen's, with the same password, and the screen locks as always. Safe Mode never asks less.
 

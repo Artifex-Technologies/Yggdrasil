@@ -400,6 +400,20 @@ impl App {
             self.multilink = Some(crate::multilink_ui::Panel::new(ctx));
             self.status.clear();
         }
+        // Heimdall's gate, when it is installed: one switch for the whole computer, Wi-Fi and Ethernet alike (netgate.rs)
+        if let Some(mut before) = n.connect_before_signin {
+            let mut changed = false;
+            ui::group(ui, pal, None, |ui| {
+                let sub = "Saved networks connect when the computer starts. Off: no network until someone signs in, and none \
+                           once the last person has signed out. Changing it asks for the administrator's password";
+                ui::row(ui, pal, true, "Connect before sign-in", Some(sub), |ui| {
+                    changed = ui::switch(ui, pal, &mut before).changed();
+                });
+            });
+            if changed {
+                self.change(ctx, move || crate::netgate::set(before));
+            }
+        }
         if let Some((ssid, ask)) = connect {
             if ask {
                 self.wifi_join = Some(Request::new(&ssid, ""));

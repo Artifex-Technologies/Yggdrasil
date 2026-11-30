@@ -100,6 +100,12 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   /usr/bin/heimdall-multilink on|off|set ...` (the administrator's password, remembered for a few minutes). The figures come
   from the service's status file once a second, and from `heimdall-multilink status --json` every 5 seconds while it is off.
   They are read only while the page is open and the window is in front, and the window is woken only when they changed.
+  Since 2026-11-30, **Connect before sign-in** (`src/netgate.rs`, shown when Heimdall has its `heimdall-net-gate`;
+  Heimdall/docs/NET_GATE.md) is one switch under the lists for the whole computer, Wi-Fi and Ethernet alike. On, saved
+  networks connect when the computer starts, as always. Off, there is no network from power-on until someone signs in, and
+  none once the last person has signed out. Settings reads `heimdall-net-gate get` and changes it with
+  `pkexec /usr/bin/heimdall-net-gate set yes|no`, so the change asks for the administrator's password; switching it off
+  takes effect at the next sign-out, switching it on at once.
   Since 2026-11-17 a saved network's Heimdall group (`src/wifitrust.rs`) also has **This network is** (Home router, Mesh,
   Phone hotspot, Travel / hotel, Other) under the trust level and the discoverable switch, with what Heimdall makes of the
   choice under it. It is read with `heimdall-wifi-guard kind --uuid UUID` when the page opens and set with `pkexec
@@ -427,6 +433,7 @@ About only when switched on, have no picture.
 | **General > Storage**: each disk's use (`system.json`'s made-up disks). | ![Settings > General > Storage](../assets/screenshots/settings-storage.png) |
 | **General > Language & Region**: the system's language, a separate region for dates and times. | ![Settings > General > Language & Region](../assets/screenshots/settings-language.png) |
 | **Wi-Fi & Network**: the network in use, Known Networks and Other Networks (`wifi.json`). | ![Settings > Wi-Fi & Network](../assets/screenshots/settings-network.png) |
+| **Wi-Fi & Network, further down**: Previously connected networks, Several connections at once, Connect before sign-in. | ![Settings > Wi-Fi & Network, Connect before sign-in](../assets/screenshots/settings-network-before-signin.png) |
 | **Wi-Fi & Network > a network**: the Heimdall group, with the discoverable switch and "This network is" (`wifi.json`). | ![Settings > Wi-Fi & Network > Lantern Hall](../assets/screenshots/settings-network-heimdall.png) |
 | **Bluetooth**: My Devices (Connected / Not Connected, an (i) each), Other Devices found nearby, a game controller. | ![Settings > Bluetooth](../assets/screenshots/settings-bluetooth.png) |
 | **VPN**: a VPN and a WireGuard connection, Tailscale. | ![Settings > VPN](../assets/screenshots/settings-vpn.png) |

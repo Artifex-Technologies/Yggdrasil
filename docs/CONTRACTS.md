@@ -70,5 +70,6 @@ Used by: the Argus app's `argus-tools/crates/argus-app/smoke-yggdrasil.sh` (the 
 | `heimdall-fileguard scan --json` and `extract --json` | Heimdall | Settings > Appearance > Fonts (every added font file) |
 | `~/.config/heimdall/privacy.json` (`downloads_guard`, `remove_hidden_info`, `lookalike_warnings`, ...) | Heimdall | Settings > Security > Privacy writes it (`yggdrasil_ui::privacy_prefs`); Minos, Settings and Agora read it |
 | `heimdall-multilink status --json` | Heimdall | Settings > Wi-Fi & Network > Several connections at once |
+| `heimdall-net-gate get`, `pkexec /usr/bin/heimdall-net-gate set yes\|no` | Heimdall | Settings > Wi-Fi & Network > Connect before sign-in; Safe Mode without network asks `get` and waits for the gate to let go before it switches networking off |
 | The reading font packages `ttf-atkinson-hyperlegible-next`, `ttf-atkinson-hyperlegible-mono`, `ttf-lexend`, `otf-opendyslexic`, `otf-opendyslexic-mono` (and Arch's `ttf-atkinson-hyperlegible`) | Labyrinth OS's `[labyrinth]` repository (its docs/CONTRACTS.md) | yggdrasil-theme's depends (the two defaults), yggdrasil-settings' (all six) |
 | `sarina fleet-status --json` | Sarina | the Agents bar add-on (`packages/agent-usage`) |

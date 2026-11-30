@@ -33,6 +33,7 @@ mod media;
 mod multilink_ui;
 mod nav;
 mod netconf;
+mod netgate;
 mod noaddress;
 mod peripherals;
 mod printers;

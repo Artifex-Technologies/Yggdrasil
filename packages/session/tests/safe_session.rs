@@ -63,6 +63,8 @@ impl World {
                  exit $code\n"
             )
         };
+        // Heimdall's gate (never this computer's own): asked what it holds, it says nothing is held
+        w.tool("bin", "heimdall-net-gate", &format!("{}echo '{{\"connect_before_signin\":true,\"gated\":false}}'\n", note("gate")));
         w.tool("bin", "yggdrasil-compositor", &compositor("installed"));
         for p in ["yggdrasil-panel", "yggdrasil-polkit", "yggdrasil-idle", "ghostty"] {
             w.tool("bin", p, "#!/bin/sh\n");
@@ -288,4 +290,44 @@ fn what_the_menu_starts_in_the_desktop_does_not_end_with_the_menus_window() {
     );
     assert!(run[1].ends_with(&format!(" {bin}/yggdrasil-logout reboot")), "{}", run[1]);
     assert!(w.log("power").is_empty(), "the restart is the careful log-out's, once every window has closed");
+}
+
+/// With "Connect before sign-in" off, Heimdall's gate holds networking off until a sign-in and switches it on a moment
+/// after the session starts. Safe Mode without network waits for that, so the gate does not undo its switch.
+#[test]
+fn safe_mode_waits_for_the_sign_in_gate_before_it_switches_the_network_off() {
+    let w = World::new("gate", true);
+    let l = w.dir.join("log").display().to_string();
+    w.write("network", "disabled\n");
+    // the gate still holds for its first two answers; by the third it has switched networking on
+    w.tool(
+        "bin",
+        "heimdall-net-gate",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {l}/gate\nif [ \"$(wc -l < {l}/gate)\" -lt 3 ]; then echo '{{\"connect_before_signin\":false,\"gated\":true}}'\n\
+             else echo enabled > {l}/network; echo '{{\"connect_before_signin\":false,\"gated\":false}}'; fi\n"
+        ),
+    );
+    assert_eq!(w.run(&["session"]), 0);
+    assert_eq!(w.log("gate"), ["get", "get", "get"], "asked until it let go, and no longer");
+    let env = w.log("compositor-env").join("\n");
+    assert!(env.ends_with("NETWORK=disabled"), "off before the compositor starts, after the gate switched it on: {env}");
+    assert_eq!(w.log("nmcli"), ["networking", "networking off", "networking on"]);
+}
+
+/// A gate that never lets go does not hold the session up for long, and the session with network asks nothing.
+#[test]
+fn a_gate_that_never_lets_go_is_not_waited_for_long() {
+    let w = World::new("gate-stuck", true);
+    let l = w.dir.join("log").display().to_string();
+    w.tool("bin", "heimdall-net-gate", &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> {l}/gate\necho '{{\"gated\":true}}'\n"));
+    let start = std::time::Instant::now();
+    assert_eq!(w.run(&["session"]), 0);
+    assert!(start.elapsed() < std::time::Duration::from_secs(8), "{:?}", start.elapsed());
+    assert!(w.log("gate").len() > 5, "{:?}", w.log("gate").len());
+    assert_eq!(w.log("nmcli"), ["networking", "networking off", "networking on"], "and the network is switched off all the same");
+
+    let w = World::new("gate-network", true);
+    assert_eq!(w.run(&["session", "--network"]), 0);
+    assert!(w.log("gate").is_empty(), "{:?}", w.log("gate"));
 }

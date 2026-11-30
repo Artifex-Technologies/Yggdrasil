@@ -191,6 +191,8 @@ pub struct Network {
     pub private_wifi: bool,
     /// The link the internet goes through (its interface: the lowest default route; YGG-107), None with a fixture or none.
     pub through: Option<String>,
+    /// Whether saved networks may connect before anyone signs in (Heimdall's gate, netgate.rs); None without the gate.
+    pub connect_before_signin: Option<bool>,
 }
 
 impl Network {
@@ -346,6 +348,7 @@ pub fn network() -> Network {
                 std::path::Path::new("/sys"),
             )
         },
+        connect_before_signin: crate::netgate::read(),
     };
     // the connection to the router (not a VPN or Tailscale's tunnel)
     let home = n.live.iter().filter(|(_, l)| !l.router.is_empty()).map(|(u, _)| u.clone()).min();

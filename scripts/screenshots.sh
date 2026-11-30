@@ -40,6 +40,7 @@ SIZE=1920x1080
 # compositor control command (`yggdrasil-compositor ctl`, e.g. `type TEXT`); `agents-demo` writes the Agents item's made-up agents
 declare -A ACTIONS=(
     [settings-cooling-curves]="tap 1408 273"
+    [settings-network-before-signin]="pointer 1088 600; scroll 250; wait 1; scroll 250; wait 2"
     [settings-peripherals-lighting-colour]="tap 1427 280; wait 1; tap 1427 370; wait 2"
     [settings-displays-connect]="tap 1413 517"
     [settings-lock-screen-designs]="wait 30"
@@ -76,6 +77,7 @@ shots() {
     shot settings-language              desktop settings language system
     shot settings-network               desktop settings network wifi
     shot settings-network-heimdall      desktop settings network wifi
+    shot settings-network-before-signin desktop settings network wifi
     shot settings-bluetooth             desktop settings bluetooth system
     shot settings-vpn                   desktop settings vpn system
     shot settings-vpn-add               desktop settings vpn:add system

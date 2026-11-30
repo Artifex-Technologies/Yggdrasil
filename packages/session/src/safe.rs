@@ -206,8 +206,27 @@ fn network_note() -> PathBuf {
     run::xdg("XDG_STATE_HOME", ".local/state").join("yggdrasil/safe-network-off")
 }
 
+/// Whether Heimdall's sign-in gate says it holds networking off (its `get`: one JSON line with `"gated":true`).
+pub fn gate_holds(answer: &[u8]) -> bool {
+    String::from_utf8_lossy(answer).split_whitespace().collect::<String>().contains("\"gated\":true")
+}
+
+/// Where Heimdall's gate keeps the network off until someone signs in, it switches networking on a moment after this
+/// session's sign-in. Waited for here, three seconds at most, so that it does not undo Safe Mode's own switch right after
+/// it. Without the gate, or with nothing held, this returns at once.
+fn gate_let_go() {
+    for _ in 0..30 {
+        let answer = run::output(Command::new("heimdall-net-gate").arg("get").stdin(Stdio::null()).stderr(Stdio::null()));
+        if !gate_holds(&answer) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// Networking off, when it is on; noted first, so it is switched back on whatever happens to this session.
 pub fn network_off() {
+    gate_let_go();
     if networking() != Some(true) {
         return;
     }
@@ -600,6 +619,21 @@ pub fn main() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gates_answer_says_whether_it_holds_the_network() {
+        // Heimdall's own lines (its docs/NET_GATE.md)
+        assert!(gate_holds(br#"{"connect_before_signin":false,"source":"setting","signed_in":true,"gated":true}"#));
+        assert!(gate_holds(b"{ \"gated\": true }"));
+        for free in [
+            &br#"{"connect_before_signin":false,"source":"os","signed_in":true,"gated":false}"#[..],
+            br#"{"gated":null}"#,
+            b"",
+            b"heimdalld: unknown command",
+        ] {
+            assert!(!gate_holds(free), "{}", String::from_utf8_lossy(free));
+        }
+    }
 
     fn setup(kept: bool, network: bool, mesa: bool) -> Setup {
         Setup {
