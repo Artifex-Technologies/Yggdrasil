@@ -259,7 +259,9 @@ write-once-and-reload. **Not tested, because it needs the real machine:**
   - **The `blocking` crate's thread pool** (blocking 1.7, through zbus) keeps its idle threads and wakes each twice a second
     for as long as the program runs. The panel's own D-Bus connections are made on sockets it opens itself, so they never
     start it; AccessKit's (the screen-reader support) does: 120 wake-ups a minute.
-  - **Heimdall's alerts are polled** every 5 s over its local API (24-30 wake-ups a minute): the API has no stream.
+  - **Heimdall's alerts** were asked for every 5 s over its local API (24-30 wake-ups a minute). Since 2026-11-30 the panel
+    waits on Heimdall's `GET /v1/alerts/wait` instead, which answers when an alert is raised: one request a minute while
+    nothing happens. A Heimdall from before that is asked every 5 s as before.
   - The Night Light keeper (yggdrasil-conf, shared with Settings) looks at hyprsunset every 30 s.
 - Which monitor games use when fullscreen, and workspace assignment per monitor.
 

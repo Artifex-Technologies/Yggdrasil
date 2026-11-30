@@ -69,6 +69,7 @@ Used by: the Argus app's `argus-tools/crates/argus-app/smoke-yggdrasil.sh` (the 
 | --- | --- | --- |
 | `heimdall-fileguard scan --json` and `extract --json` | Heimdall | Settings > Appearance > Fonts (every added font file) |
 | `~/.config/heimdall/privacy.json` (`downloads_guard`, `remove_hidden_info`, `lookalike_warnings`, ...) | Heimdall | Settings > Security > Privacy writes it (`yggdrasil_ui::privacy_prefs`); Minos, Settings and Agora read it |
+| the security monitor's loopback API (the `security` integration's `api`): `GET /v1/alerts?n=60` and, to wait for the next alert, `GET /v1/alerts/wait?after=N&timeout=S` (`{"seq":M}`; a 404 means it cannot be waited on) | Heimdall | the panel's security notifications (`packages/panel/src/notify.rs`, `AlertWatch`) |
 | `heimdall-multilink status --json` | Heimdall | Settings > Wi-Fi & Network > Several connections at once |
 | `heimdall-net-gate get`, `pkexec /usr/bin/heimdall-net-gate set yes\|no` | Heimdall | Settings > Wi-Fi & Network > Connect before sign-in; Safe Mode without network asks `get` and waits for the gate to let go before it switches networking off |
 | The reading font packages `ttf-atkinson-hyperlegible-next`, `ttf-atkinson-hyperlegible-mono`, `ttf-lexend`, `otf-opendyslexic`, `otf-opendyslexic-mono` (and Arch's `ttf-atkinson-hyperlegible`) | Labyrinth OS's `[labyrinth]` repository (its docs/CONTRACTS.md) | yggdrasil-theme's depends (the two defaults), yggdrasil-settings' (all six) |

@@ -704,14 +704,72 @@ pub fn from_alert(v: &serde_json::Value, min: &str, id: u32) -> Option<Notif> {
     })
 }
 
-fn http_get(addr: &str, path: &str) -> Option<String> {
+/// One GET on the monitor's loopback API: the status and the body. None when it does not answer within `patience`.
+fn http_status(addr: &str, path: &str, patience: Duration) -> Option<(u16, String)> {
     let mut s = std::net::TcpStream::connect_timeout(&addr.parse().ok()?, Duration::from_secs(2)).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    s.set_read_timeout(Some(patience)).ok()?;
     s.write_all(format!("GET {path} HTTP/1.0\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
     let mut text = String::new();
     s.read_to_string(&mut text).ok()?;
     let (head, body) = text.split_once("\r\n\r\n")?;
-    head.starts_with("HTTP/1.0 200").then(|| body.to_string()).or_else(|| head.starts_with("HTTP/1.1 200").then(|| body.to_string()))
+    let status = head.strip_prefix("HTTP/1.0 ").or_else(|| head.strip_prefix("HTTP/1.1 "))?.get(..3)?.parse().ok()?;
+    Some((status, body.to_string()))
+}
+
+fn http_get(addr: &str, path: &str) -> Option<String> {
+    http_status(addr, path, Duration::from_secs(3)).filter(|(status, _)| *status == 200).map(|(_, body)| body)
+}
+
+/// How the panel learns of a new alert without asking again and again: the monitor's `GET /v1/alerts/wait` (Heimdall's
+/// docs/CONTRACTS.md) is answered when an alert is raised, or when the time asked for is up. `count` is the monitor's count
+/// of alerts the list was last read at; `asks` is set by a monitor that has no such way (it is then asked every few seconds,
+/// as before).
+#[derive(Default)]
+struct AlertWatch {
+    count: Option<u64>,
+    asks: bool,
+}
+
+/// What to do after a wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    /// The count changed (or is the first one told): read the list.
+    Read,
+    /// The time was up and nothing came: wait again.
+    Again,
+    /// The monitor did not answer, had no place to wait or cannot be waited on: read the list in a while, as before.
+    Pause,
+}
+
+impl AlertWatch {
+    /// Waits up to `secs` for the monitor's count to differ from the one kept.
+    fn wait(&mut self, addr: &str, secs: u64) -> Next {
+        if self.asks {
+            return Next::Pause;
+        }
+        let path = match self.count {
+            Some(n) => format!("/v1/alerts/wait?after={n}&timeout={secs}"),
+            None => "/v1/alerts/wait".to_string(),
+        };
+        match http_status(addr, &path, Duration::from_secs(secs + 5)) {
+            Some((200, body)) => {
+                let told = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v.get("seq")?.as_u64());
+                match told {
+                    Some(n) if Some(n) != self.count => {
+                        self.count = Some(n);
+                        Next::Read
+                    }
+                    Some(_) => Next::Again,
+                    None => Next::Pause,
+                }
+            }
+            Some((404, _)) => {
+                self.asks = true;
+                Next::Pause
+            }
+            _ => Next::Pause,
+        }
+    }
 }
 
 /// What makes two alerts the same one: everything but the time. The time is when the monitor saw it, so an alert it
@@ -729,16 +787,29 @@ fn fresh_alerts(list: &[serde_json::Value], seen: &mut HashSet<String>, first: b
     fresh
 }
 
-/// Polls the security monitor's local API (its integration's `api`) for alerts. What is already there when the panel starts is not
-/// announced. Nothing runs when the operating system has no security monitor.
+/// The security monitor's alerts, from its local API (its integration's `api`), as notifications. The panel waits on the
+/// monitor for the next alert (`AlertWatch`: one request a minute while nothing happens) and reads the list when one was
+/// raised; a monitor that cannot be waited on is asked every 5 seconds, as before. What is already there when the panel
+/// starts is not announced. Nothing runs when the operating system has no security monitor.
 pub fn spawn_security_alerts(tx: calloop::channel::Sender<NMsg>) {
     let Some(addr) = yggdrasil_conf::integrations::security().and_then(|i| i.loopback("api")) else { return };
     std::thread::spawn(move || {
         let mut seen: HashSet<String> = HashSet::new();
         let mut first = true;
+        let mut watch = AlertWatch::default();
         loop {
             let min = yggdrasil_conf::PanelConf::load().security_alerts.as_str();
-            if min != "off" {
+            if min == "off" {
+                // switched off in Settings: looked at again in a while, and nothing is asked of the monitor
+                std::thread::sleep(Duration::from_secs(30));
+                continue;
+            }
+            match watch.wait(&addr, 55) {
+                Next::Read => {}
+                Next::Again => continue,
+                Next::Pause => std::thread::sleep(Duration::from_secs(5)),
+            }
+            {
                 if let Some(body) = http_get(&addr, "/v1/alerts?n=60") {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
                         let list =
@@ -759,7 +830,6 @@ pub fn spawn_security_alerts(tx: calloop::channel::Sender<NMsg>) {
                     }
                 }
             }
-            std::thread::sleep(Duration::from_secs(5));
         }
     });
 }
@@ -1201,6 +1271,68 @@ pub fn max_scroll(store: &Store) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in for the security monitor's API on loopback: answers each request with the next of `answers` (a status and
+    /// a body) and notes the paths asked.
+    fn monitor(answers: Vec<(u16, &'static str)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            for (status, body) in answers {
+                let Ok((mut s, _)) = l.accept() else { return };
+                let mut line = String::new();
+                let _ = BufReader::new(&s).read_line(&mut line);
+                log.lock().unwrap().push(line.split_whitespace().nth(1).unwrap_or_default().to_string());
+                let _ = s.write_all(format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
+            }
+        });
+        (addr, asked)
+    }
+
+    #[test]
+    fn the_panel_waits_for_an_alert_instead_of_asking_again() {
+        let (addr, asked) =
+            monitor(vec![(200, "{\"seq\":3}\n"), (200, "{\"seq\":3}\n"), (200, "{\"seq\":4}\n"), (503, "too many\n"), (200, "{}")]);
+        let mut w = AlertWatch::default();
+        // the count first (answered at once), and the list is read
+        assert_eq!(w.wait(&addr, 2), Next::Read);
+        // then waiting on that count: the time was up and nothing came, so nothing is read
+        assert_eq!(w.wait(&addr, 2), Next::Again);
+        // an alert: read
+        assert_eq!(w.wait(&addr, 2), Next::Read);
+        // no place to wait, or an answer that is none: as before, in a while, and waiting is tried again
+        assert_eq!(w.wait(&addr, 2), Next::Pause);
+        assert_eq!(w.wait(&addr, 2), Next::Pause);
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                "/v1/alerts/wait",
+                "/v1/alerts/wait?after=3&timeout=2",
+                "/v1/alerts/wait?after=3&timeout=2",
+                "/v1/alerts/wait?after=4&timeout=2",
+                "/v1/alerts/wait?after=4&timeout=2"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_monitor_that_cannot_be_waited_on_is_asked_as_before() {
+        // a monitor from before the wait: 404 once, and it is not asked to wait again
+        let (addr, asked) = monitor(vec![(404, "404 page not found\n")]);
+        let mut w = AlertWatch::default();
+        assert_eq!(w.wait(&addr, 2), Next::Pause);
+        assert_eq!(w.wait(&addr, 2), Next::Pause);
+        assert_eq!(w.wait(&addr, 2), Next::Pause);
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        // no monitor at all: in a while, and it is tried again (it may be starting)
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+        let mut w = AlertWatch::default();
+        assert_eq!(w.wait(&gone, 2), Next::Pause);
+        assert!(!w.asks);
+    }
 
     fn n(id: u32, app: &str, summary: &str, time: u64) -> Notif {
         Notif {
