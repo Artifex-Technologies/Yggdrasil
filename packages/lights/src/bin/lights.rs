@@ -6,6 +6,9 @@
 //!   yggdrasil-lights watch   apply, then again whenever a device is plugged in, OpenRazer's daemon starts, or the choice or
 //!                            the desktop's accent colour changes (started with the session)
 //!
+//! While the idle watch has the lights off for a dimmed screen (its record in the state folder), colours and effects are
+//! still sent and no brightness is: the lights stay off until someone is back.
+//!
 //! Devices run their effects themselves, so nothing runs between two changes: `watch` waits on the session bus and on the
 //! settings folder and looks at nothing meanwhile. Razer devices are reached through OpenRazer's daemon (lights::razer); the
 //! daemon is never started from here, and without it there is nothing to do.
@@ -31,7 +34,8 @@ fn changes(bus: &zbus::blocking::Connection) -> Result<Vec<(String, razer::Chang
         return Ok(vec![]);
     }
     let devices = razer::list_on(bus)?;
-    Ok(plan::razer_changes(&LightingConf::load(), accent(), &devices))
+    // while the screen is dimmed and the idle watch has the lights off, they stay off (it puts each brightness back)
+    Ok(plan::while_held_off(plan::razer_changes(&LightingConf::load(), accent(), &devices), yggdrasil_conf::lighting::held_off()))
 }
 
 /// Every attached device told what it should show. The number of changes sent.

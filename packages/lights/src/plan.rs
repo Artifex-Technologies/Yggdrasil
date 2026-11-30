@@ -38,6 +38,16 @@ pub fn effect_for(zone: &Zone, wanted: razer::Effect) -> Option<razer::Effect> {
     order.iter().copied().find(|e| has(*e))
 }
 
+/// The changes to make while the idle watch holds the lights off for a dimmed screen (`held`: yggdrasil_conf::lighting's
+/// `held_off`): colours and effects, no brightness. The idle watch remembered each brightness and puts it back when someone
+/// returns; raising one here would light the room behind a dark screen.
+pub fn while_held_off(changes: Vec<(String, Change)>, held: bool) -> Vec<(String, Change)> {
+    if !held {
+        return changes;
+    }
+    changes.into_iter().filter(|(_, c)| !matches!(c, Change::Brightness(..))).collect()
+}
+
 /// Whether a device has the chosen effect itself, on one of its zones at least (otherwise it shows the nearest it has).
 pub fn offers(device: &Device, effect: lighting::Effect) -> bool {
     device.zones.iter().any(|z| z.effects.contains(&razer_effect(effect)))
@@ -237,5 +247,17 @@ mod tests {
         assert!(offers(&d[0], lighting::Effect::Wave) && offers(&d[1], lighting::Effect::Spectrum));
         assert!(!offers(&d[1], lighting::Effect::Wave) && !offers(&d[0], lighting::Effect::Ripple));
         assert!(offers(&full_keyboard()[0], lighting::Effect::Stars));
+    }
+
+    /// While the idle watch has the lights off for a dimmed screen (it remembers each brightness and puts it back), nothing
+    /// here may switch them on again: colours and effects still go, a brightness does not.
+    #[test]
+    fn while_the_lights_are_held_off_no_brightness_is_sent() {
+        let changes = razer_changes(&LightingConf::default(), PURPLE, &desk());
+        assert!(changes.iter().any(|(_, c)| matches!(c, Change::Brightness(..))), "the mouse's logo would be raised");
+        let held = while_held_off(changes.clone(), true);
+        assert!(held.iter().all(|(_, c)| !matches!(c, Change::Brightness(..))), "{held:?}");
+        assert_eq!(held.len(), changes.len() - 1, "the colours still go");
+        assert_eq!(while_held_off(changes.clone(), false), changes, "not held: as planned");
     }
 }

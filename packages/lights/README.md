@@ -41,6 +41,9 @@ purple until it is changed), one colour, full brightness, every device together:
   sent.
 - Razer devices are reached through OpenRazer's daemon on the session bus (`razer.rs`, the same code Settings uses for
   battery, DPI and polling rate). The daemon is never started from here; without it there is nothing to do.
+- **Lights off while the screen is dimmed stay off.** The idle watch switches the lights off with a dimmed screen and
+  remembers each brightness (`lights-off` in the state folder). While that record is there the service sends colours and
+  effects but no brightness; the idle watch puts the brightness back when someone returns.
 - Safe Mode starts no start-up programs, so the lights are left as they are there.
 
 ## `yggdrasil-lights-cpro`: a built-in effect for a Commander Pro channel

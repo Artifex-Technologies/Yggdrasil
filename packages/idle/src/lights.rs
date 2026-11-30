@@ -44,7 +44,7 @@ pub const ZONES: [(&str, &str, &str); 6] = [
     ("right", "getRightBrightness", "setRightBrightness"),
 ];
 /// The list's name in the state folder.
-pub const STATE: &str = "lights-off";
+pub const STATE: &str = yggdrasil_conf::lighting::HELD_OFF;
 /// The list is never read past this (a few lines in real life).
 const MAX_STATE: u64 = 64 * 1024;
 /// Nor are more entries than this put back (or more devices asked about).

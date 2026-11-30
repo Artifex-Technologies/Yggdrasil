@@ -20,6 +20,19 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// The idle watch's record of the lights it switched off for a dimmed screen (yggdrasil-idle, in the state folder): while it
+/// is there the lights are meant to be off, and the idle watch puts each brightness back when someone returns.
+pub const HELD_OFF: &str = "lights-off";
+
+/// Whether the idle watch holds the lights off now.
+pub fn held_off() -> bool {
+    held_off_in(&crate::dirs::state())
+}
+
+pub fn held_off_in(state_dir: &Path) -> bool {
+    state_dir.join(HELD_OFF).is_file()
+}
+
 /// The colours remembered for the picker.
 pub const RECENT: usize = 8;
 
@@ -451,6 +464,18 @@ mod tests {
         // a file from before these keys, and values that are none: medium, left to right
         let old = LightingConf::parse("effect = wave\nspeed = warp\ndirection = up\n");
         assert_eq!((old.all.speed, old.all.leftwards), (Speed::Medium, false));
+    }
+
+    #[test]
+    fn the_idle_watchs_record_says_the_lights_are_held_off() {
+        let d = std::env::temp_dir().join(format!("ygg-lights-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(!held_off_in(&d), "no folder");
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(!held_off_in(&d), "no record");
+        std::fs::write(d.join(HELD_OFF), "razer\tEXAMPLE\tbrightness\t80\n").unwrap();
+        assert!(held_off_in(&d));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
