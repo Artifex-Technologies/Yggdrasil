@@ -32,10 +32,11 @@ fn fit_axis(p: i32, len: i32, lo: i32, hi: i32) -> (i32, i32) {
 }
 
 /// The window `win` on a screen `screen` whose free room is `zone`. None when it may stay where it is. Only edges with something
-/// reserved on them count (a window may still hang off a bare screen edge), and a window that covers its whole screen exactly (a
-/// borderless game or a video) is left alone.
-pub fn fit(win: Rect, screen: Rect, zone: Rect) -> Option<Rect> {
-    if covers(win, screen) {
+/// reserved on them count (a window may still hang off a bare screen edge), and a window that covers its whole screen exactly
+/// is left alone when it chose that place itself (`places_itself`: an X11 window, as a borderless game or a video). A window
+/// that never chooses its place (a Wayland one) only covers its screen because there was no bar when it opened.
+pub fn fit(win: Rect, screen: Rect, zone: Rect, places_itself: bool) -> Option<Rect> {
+    if places_itself && covers(win, screen) {
         return None;
     }
     let (top, left) = (zone.loc.y - screen.loc.y, zone.loc.x - screen.loc.x);
@@ -65,7 +66,7 @@ pub fn open(win: Rect, screen: Rect, zone: Rect, gap: i32) -> Option<Rect> {
     }
     let (fw, fh) = (zone.size.w, zone.size.h);
     if fw < 100 || fh < 100 || (win.size.w <= fw && win.size.h <= fh) {
-        return fit(win, screen, zone);
+        return fit(win, screen, zone, false);
     }
     let mut gap = gap.clamp(0, 64);
     if fw - 2 * gap < 100 || fh - 2 * gap < 100 {
@@ -141,21 +142,26 @@ mod tests {
     #[test]
     fn windows_keep_clear_of_the_bar_and_dock() {
         let (s, z) = ipad();
-        assert_eq!(fit(rect(0, 28, 1210, 806), s, z), Some(rect(0, 28, 1210, 736)), "VS Code back from maximize");
-        assert_eq!(fit(rect(300, 500, 600, 300), s, z), Some(rect(300, 464, 600, 300)), "small window over the dock");
-        assert_eq!(fit(rect(100, 10, 500, 400), s, z), Some(rect(100, 28, 500, 400)), "under the bar");
-        assert_eq!(fit(rect(100, 100, 500, 400), s, z), None, "clear already");
-        assert_eq!(fit(rect(0, 28, 1210, 736), s, z), None, "touching the dock's edge");
-        assert_eq!(fit(rect(0, 0, 1210, 834), s, z), None, "borderless full screen");
-        assert_eq!(fit(rect(-200, 100, 500, 400), s, z), None, "off a bare edge");
+        assert_eq!(fit(rect(0, 28, 1210, 806), s, z, true), Some(rect(0, 28, 1210, 736)), "VS Code back from maximize");
+        assert_eq!(fit(rect(300, 500, 600, 300), s, z, true), Some(rect(300, 464, 600, 300)), "small window over the dock");
+        assert_eq!(fit(rect(100, 10, 500, 400), s, z, true), Some(rect(100, 28, 500, 400)), "under the bar");
+        assert_eq!(fit(rect(100, 100, 500, 400), s, z, true), None, "clear already");
+        assert_eq!(fit(rect(0, 28, 1210, 736), s, z, true), None, "touching the dock's edge");
+        assert_eq!(fit(rect(0, 0, 1210, 834), s, z, true), None, "borderless full screen");
+        assert_eq!(
+            fit(rect(0, 0, 1210, 834), s, z, false),
+            Some(rect(0, 28, 1210, 736)),
+            "it never chose that place: no bar when it opened"
+        );
+        assert_eq!(fit(rect(-200, 100, 500, 400), s, z, true), None, "off a bare edge");
         let (s, z) = wide();
-        assert_eq!(fit(rect(1300, 28, 2000, 1412), s, z), None, "tall window, no dock");
-        assert_eq!(fit(rect(1300, 0, 2000, 1412), s, z), Some(rect(1300, 28, 2000, 1412)), "under the bar of the big screen");
-        assert_eq!(fit(rect(1300, 0, 2000, 1440), s, z), Some(rect(1300, 28, 2000, 1412)), "taller than the room");
+        assert_eq!(fit(rect(1300, 28, 2000, 1412), s, z, true), None, "tall window, no dock");
+        assert_eq!(fit(rect(1300, 0, 2000, 1412), s, z, true), Some(rect(1300, 28, 2000, 1412)), "under the bar of the big screen");
+        assert_eq!(fit(rect(1300, 0, 2000, 1440), s, z, true), Some(rect(1300, 28, 2000, 1412)), "taller than the room");
         // the dock on the left side
         let (s, z) = (rect(0, 0, 1920, 1080), rect(70, 28, 1850, 1052));
-        assert_eq!(fit(rect(10, 100, 800, 600), s, z), Some(rect(70, 100, 800, 600)), "left dock");
-        assert_eq!(fit(rect(0, 100, 1920, 600), s, z), Some(rect(70, 100, 1850, 600)), "wider than the room");
+        assert_eq!(fit(rect(10, 100, 800, 600), s, z, true), Some(rect(70, 100, 800, 600)), "left dock");
+        assert_eq!(fit(rect(0, 100, 1920, 600), s, z, true), Some(rect(70, 100, 1850, 600)), "wider than the room");
     }
 
     #[test]
@@ -201,7 +207,7 @@ mod tests {
         // 1920x1080 became 1280x1024 (bar 32, dock 64): Settings at 430,164 1060x720 hung 210 off the right edge
         let (s, z) = (rect(0, 0, 1280, 1024), rect(0, 32, 1280, 928));
         assert_eq!(inside(rect(430, 164, 1060, 720), s, z, 8), Some(rect(220, 164, 1060, 720)), "moved in, its size and height kept");
-        assert_eq!(fit(rect(430, 164, 1060, 720), s, z), None, "a bare edge alone would have let it hang off");
+        assert_eq!(fit(rect(430, 164, 1060, 720), s, z, true), None, "a bare edge alone would have let it hang off");
         assert_eq!(inside(rect(100, 500, 600, 480), s, z, 8), Some(rect(100, 480, 600, 480)), "out of the dock's room");
         assert_eq!(inside(rect(-300, 0, 600, 400), s, z, 8), Some(rect(0, 32, 600, 400)), "off the left edge and under the bar");
         assert_eq!(inside(rect(100, 100, 600, 400), s, z, 8), None, "inside already");

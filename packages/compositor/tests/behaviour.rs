@@ -225,6 +225,32 @@ fn a_window_that_opened_at_the_screens_size_comes_back_from_maximize_at_a_normal
     assert_eq!(settle(&comp, &mut c, &w, "test.remembers", BLUE).rect(), (200, 113, 1200, 675));
 }
 
+/// A program's ordinary window that opened at the whole screen's size while there was no bar yet (the first program of a
+/// session, with a size it remembered) is not left under the bar and the dock when they appear. A Wayland window never
+/// chooses its own place, so the screen's size at the screen's corner is no borderless game here: it only means there was
+/// no bar when it opened.
+#[test]
+fn a_window_that_opened_at_the_screens_size_is_cleared_when_the_bar_appears() {
+    let _l = limit(60, "a screen-sized window and the bar");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let mut c = comp.connect();
+    let w = c.window("test.early", "Early");
+    c.draw(&w, (1600, 900), BLUE);
+    assert_eq!(settle(&comp, &mut c, &w, "test.early", BLUE).rect(), (0, 0, 1600, 900), "as it opened: no bar yet");
+    let _bar_and_dock = bar_and_dock(&mut c);
+    c.roundtrip();
+    let free = (0, BAR_H as i32, 1600, 900 - BAR_H as i32 - DOCK.1 as i32);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let info = settle(&comp, &mut c, &w, "test.early", BLUE);
+        if info.rect() == free {
+            break;
+        }
+        assert!(Instant::now() < deadline, "still at {:?}, the free room is {free:?}", info.rect());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn windows_are_pulled_back_inside_a_screen_that_gets_smaller_or_goes() {
     let _l = limit(60, "windows inside a smaller screen");

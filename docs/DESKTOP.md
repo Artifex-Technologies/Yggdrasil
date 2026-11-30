@@ -98,8 +98,11 @@ How the macOS mode was put together (KDE era; none of this is used now):
   (`packages/compositor/src/placement.rs`): a floating window is moved out from under the bar and
   the dock, and shortened if it does not fit. That happens when the window opens, when it comes
   back from maximize or full screen, and when the room the bar and the dock leave free changes
-  (the dock appears on a screen). A window that covers its whole screen exactly (a borderless game
-  or a video) and true full screen are left alone. No floating window opens bigger than its screen
+  (the dock appears on a screen). An X11 window that covers its whole screen exactly (a borderless game
+  or a video: such a window places itself) and true full screen are left alone; the compositor's journal names
+  an X11 window it leaves over the bar that way, once. A Wayland window never chooses its place, so one at the
+  whole screen's size only opened before there was a bar, and it is moved clear when the bar appears
+  (since 2026-11-30). No floating window opens bigger than its screen
   (in the Hyprland session since 2026-11-13): on my laptop (a small screen at scale 1.5 or 2) VS
   Code's workspace-trust dialog opened larger than the screen and I had to drag it around to read
   it. A window that opens bigger than the room the bar and the dock leave free is made as big as

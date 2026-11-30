@@ -359,6 +359,8 @@ pub struct App {
     unplaced: Vec<WlSurface>,
     /// The free room of each output (what the bar and the dock leave) when windows were last kept clear of them.
     clear_zones: Vec<Rectangle<i32, Logical>>,
+    /// the X11 windows already said in the journal to be left over the bar because they cover their screen (keep_clear)
+    left_alone: std::collections::HashSet<u32>,
     /// X11 programs (xwayland.rs): the window manager once XWayland is ready, its display number (DISPLAY=:n), and the X11
     /// menus and tooltips now shown (override-redirect windows: drawn where they ask, on top, never given the keyboard).
     pub xwm: Option<smithay::xwayland::X11Wm>,
@@ -951,6 +953,7 @@ impl App {
             x11_snapped: vec![],
             unplaced: vec![],
             clear_zones: vec![],
+            left_alone: Default::default(),
             xwm: None,
             x11_display: None,
             x11_sockets: None,
@@ -1090,7 +1093,7 @@ impl App {
         let back = back.map(|r| {
             let (screen, zone) = self.screen_of(r);
             let r = crate::placement::normal(r, screen, zone, from_full_screen).unwrap_or(r);
-            crate::placement::fit(r, screen, zone).unwrap_or(r)
+            crate::placement::fit(r, screen, zone, window.x11_surface().is_some()).unwrap_or(r)
         });
         if let Some(t) = window.toplevel() {
             t.with_pending_state(|s| {
@@ -1324,7 +1327,19 @@ impl App {
                 continue;
             }
             let (screen, zone) = self.screen_of(r);
-            let n = crate::placement::fit(r, screen, zone).unwrap_or(r);
+            // an X11 window places itself, and one that covers its screen exactly is left alone (a borderless game); said in
+            // the journal once, because a program that only remembered the whole screen looks the same
+            let x11 = w.x11_surface();
+            let n = crate::placement::fit(r, screen, zone, x11.is_some()).unwrap_or(r);
+            if let Some(x) = x11.filter(|_| n == r && r.loc == screen.loc && r.size == screen.size && zone != screen) {
+                if self.left_alone.len() > 64 {
+                    self.left_alone.clear();
+                }
+                if self.left_alone.insert(x.window_id()) {
+                    let frame = if x.is_decorated() { "draws its own frame or none" } else { "asks for a frame" };
+                    eprintln!("yggdrasil-compositor: {} (X11, {frame}) covers its screen and is left over the bar and the dock", x.class());
+                }
+            }
             self.place_at(&w, n);
         }
     }
