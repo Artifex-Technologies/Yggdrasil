@@ -1,25 +1,24 @@
 //! Settings > Peripherals' mouse and keyboard settings: `~/.config/yggdrasil/input.conf`, read with yggdrasil-wm's own parser
-//! (`yggdrasil_wm::input::InputConf`, where the file's form is written down), the same file the Hyprland session reads. Taken at
-//! start, when the file changes (the config files' watch, configs.rs) and on `reload` (yggdrasil-wm's `apply_input` asks for
-//! one after Settings saved the file).
+//! (`yggdrasil_wm::input::InputConf`, where the file's form is written down). Taken at start, when the file changes (the config
+//! files' watch, configs.rs) and on `reload` (yggdrasil-wm's `apply_input` asks for one after Settings saved the file).
 //!
 //! - **Key repeat** (`repeat_rate`, `repeat_delay`): what programs are told (wl_keyboard.repeat_info, at once to every keyboard)
 //!   and the repeat of the compositor's own held shortcuts (volume, brightness, the magnifier).
 //! - **The mouse** (`sensitivity`, `accel_profile`, `scroll_factor`, `natural_scroll`, `left_handed`), for every mouse and per
 //!   mouse (`[name]` sections, by the compositor's name for the device; its own settings over every mouse's). Headless there is
 //!   one virtual mouse, `yggdrasil-headless-mouse`, moved and clicked from the control socket (`pointer-move`, `scroll`, `click`):
-//!   its speed as libinput's flat profile works it out (the movement times 1 + sensitivity), the scroll factor and natural
-//!   scrolling as Hyprland applies them, the main button on the right when left-handed. The adaptive profile's curve is
+//!   its speed as libinput's flat profile works it out (the movement times 1 + sensitivity), a scroll times the scroll factor and
+//!   turned round by natural scrolling, the main button on the right when left-handed. The adaptive profile's curve is
 //!   libinput's own: on the hardware backend libinput is told the speed and profile; headless an adaptive mouse moves as a flat
 //!   one at that speed.
 //! - **Touchpads and TrackPoints** (hardware backend; `settings`): a device's kind decides what it takes. A touchpad: tap to
 //!   click, tap and drag, drag lock, disable while typing, the click method, middle-button emulation, the scroll method, and
-//!   natural scrolling and the scroll factor of its own (`[touchpad]`, not every mouse's), with the Hyprland session's
+//!   natural scrolling and the scroll factor of its own (`[touchpad]`, not every mouse's), with these
 //!   defaults (taps click and drag, nothing while typing, the bottom corners are its buttons, natural scrolling). A TrackPoint
 //!   (by its name, and a touchpad's companion "-mouse" device, which carries a ThinkPad's TrackPoint buttons): its speed from
 //!   `[trackpoint]`, and it scrolls while its middle button is held, as the session sets it. A device's own section comes first.
-//! - **Device names**: as Hyprland names them (lower case, spaces as `-`, `-1`, `-2` ... after a name already taken), so
-//!   input.conf's sections and Settings > Peripherals mean the same device on both.
+//! - **Device names** (`device_name`): lower case, spaces as `-`, `-1`, `-2` ... after a name already taken. input.conf's
+//!   sections have named devices so since the desktop ran on Hyprland, so a file written then still means the same devices.
 
 use smithay::backend::input::InputTime;
 use yggdrasil_wm::input::{self, Accel, ClickMethod, InputConf, Pointer, ScrollMethod};
@@ -70,13 +69,13 @@ impl Kind {
         }
     }
 
-    /// A pointing device (Settings > Peripherals lists these as "pointer", touchpads too, as Hyprland's "mice").
+    /// A pointing device (Settings > Peripherals lists these as "pointer", touchpads too).
     pub fn points(self) -> bool {
         matches!(self, Kind::Mouse | Kind::Touchpad | Kind::TrackPoint)
     }
 }
 
-/// One input device the compositor has: libinput's name for it, its name here (as Hyprland's) and its kind.
+/// One input device the compositor has: libinput's name for it, its name here (`device_name`) and its kind.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceInfo {
     pub raw: String,
@@ -84,7 +83,7 @@ pub struct DeviceInfo {
     pub kind: Kind,
 }
 
-/// The compositor's name for a device, as Hyprland makes it: lower case, spaces (and line breaks) as `-`; a name already taken
+/// The compositor's name for a device: lower case, spaces (and line breaks) as `-`; a name already taken
 /// gets `-1`, `-2` ... after it ("ELAN067B:00 04F3:31F8 Touchpad" is "elan067b:00-04f3:31f8-touchpad").
 pub fn device_name(raw: &str, taken: &[String]) -> String {
     let base: String = raw.trim().chars().map(|c| if c == ' ' || c == '\n' { '-' } else { c.to_ascii_lowercase() }).collect();
@@ -135,7 +134,7 @@ pub fn kind_of(name: &str, caps: Caps, touchpads: &[String]) -> Kind {
 }
 
 /// The settings a device takes in the end: its own section, then its kind's ([touchpad], [trackpoint]), then every mouse's (a
-/// touchpad without their scrolling), then the kind's defaults (the Hyprland session's).
+/// touchpad without their scrolling), then the kind's defaults.
 pub fn settings(conf: &InputConf, device: &str, kind: Kind) -> Pointer {
     let own = conf.devices.get(input::group_name(device)).cloned().unwrap_or_default();
     let section = match kind {
@@ -145,7 +144,7 @@ pub fn settings(conf: &InputConf, device: &str, kind: Kind) -> Pointer {
     };
     let all = if kind == Kind::Touchpad { conf.all.touchpad_part() } else { conf.all.clone() };
     let defaults = match kind {
-        // Hyprland's own touchpad defaults and the session's natural scrolling
+        // a touchpad: taps click and drag, no drag lock, off while typing, button areas, natural scrolling
         Kind::Touchpad => Pointer {
             natural_scroll: Some(true),
             tap_to_click: Some(true),
@@ -334,16 +333,16 @@ mod tests {
         assert_eq!(m, Mouse { speed: -0.5, accel: Some(Accel::Flat), scroll: 1.0, natural: true, left_handed: true });
         assert_eq!(mouse(&conf, "another-mouse-1").speed, 0.5, "another mouse: every mouse's");
         assert_eq!(repeat(&conf), (40, 300));
-        assert_eq!(repeat(&InputConf::default()), (25, 600), "Hyprland's defaults");
+        assert_eq!(repeat(&InputConf::default()), (25, 600), "the defaults");
         assert_eq!(button(&m, 0x110), 0x111);
         assert_eq!(button(&m, 0x112), 0x112);
         assert_eq!(scroll(&m, 10.0), -10.0);
         assert_eq!(motion(&m, (100.0, -40.0)), (50.0, -20.0));
     }
 
-    /// This laptop's devices as libinput names them (a ThinkPad X1 Yoga): Hyprland's names for them and their kinds.
+    /// This laptop's devices as libinput names them (a ThinkPad X1 Yoga): the compositor's names for them and their kinds.
     #[test]
-    fn devices_are_named_as_hyprland_names_them_and_known_by_kind() {
+    fn devices_are_named_and_known_by_kind() {
         assert_eq!(device_name("ELAN067B:00 04F3:31F8 Touchpad", &[]), "elan067b:00-04f3:31f8-touchpad");
         assert_eq!(device_name("TPPS/2 Elan TrackPoint", &[]), "tpps/2-elan-trackpoint");
         let taken = vec!["wacom-hid-5349-pen".to_string()];
@@ -364,7 +363,7 @@ mod tests {
     #[test]
     fn a_touchpad_takes_its_own_settings_with_the_sessions_defaults() {
         let pad = "elan067b:00-04f3:31f8-touchpad";
-        // nothing in the file: Hyprland's touchpad defaults and the session's natural scrolling
+        // nothing in the file: a touchpad's defaults
         let p = settings(&InputConf::default(), pad, Kind::Touchpad);
         assert_eq!(
             (p.tap_to_click, p.tap_and_drag, p.drag_lock, p.disable_while_typing),

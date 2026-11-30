@@ -1,5 +1,6 @@
-//! Night Light: the screen's warm tint, by hyprsunset (Hyprland's own). The notch's Controls tile turns it on and off and drops down
-//! its settings; Settings > Displays has the same ones. Both run the same code from here.
+//! Night Light: the screen's warm tint, by hyprsunset (of the Hyprland project; it sets the tint through Yggdrasil's compositor).
+//! The notch's Controls tile turns it on and off and drops down its settings; Settings > Displays has the same ones. Both run the
+//! same code from here.
 //!
 //! Everything is kept in ~/.config/hypr/hyprsunset.conf. Its first line holds the settings as they are shown:
 //!
@@ -10,7 +11,7 @@
 //! Langer). Without a schedule there is one profile, at midnight, that holds the light as it was left (`light`), so it is the
 //! same after signing in. (With no profile at all hyprsunset would start at 6000 K, a faint tint.)
 //!
-//! hyprsunset is spoken to on its own socket and found in /proc, so nothing else (hyprctl, pgrep) is started to ask it anything.
+//! hyprsunset is spoken to on its own socket and found in /proc, so nothing else (pgrep) is started to ask it anything.
 //! One thread does all the work (`spawn`): it writes the file a moment after the last change, restarts hyprsunset when the
 //! schedule changed, and every 30 seconds starts hyprsunset if it is not running.
 

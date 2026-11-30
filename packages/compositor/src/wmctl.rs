@@ -1,5 +1,5 @@
 //! The desktop commands of the control socket: what Yggdrasil's own tools ask of the compositor and tell it to do, through the
-//! compositor-neutral layer `yggdrasil-wm` (packages/wm), which speaks Hyprland's socket on Hyprland and these commands here.
+//! library `yggdrasil-wm` (packages/wm), which speaks these commands.
 //! Unlike the test commands of headless.rs (input made inside the compositor, screenshots, output sizes, quit), none of them
 //! makes input or reaches outside the compositor: they read the windows, the workspaces and the screens, and move, close,
 //! minimize, maximize, place and activate windows, which any program can already ask for its own windows (xdg-shell) or the
@@ -22,7 +22,7 @@
 //!   screens                     one line per output: name, place, mode size (pixels), scale, the strips panels reserve
 //!                               (left, top, right, bottom) and "focused" or "-" (tab separated)
 //!   screens all                 every screen, switched-off ones too (Settings > Displays), as `screens` and then the refresh
-//!                               rate (Hz), the modes it offers (comma separated, as Hyprland writes them: 2560x1440@59.95Hz)
+//!                               rate (Hz), the modes it offers (comma separated, each as 2560x1440@59.95Hz)
 //!                               and "on" or "off", then the monitor's maker and model (Settings > Displays' main display)
 //!   pointer-timeout [SECONDS]   how long the pointer may rest before it is hidden (0: never); with a number, set it
 //!   zoom [FACTOR]               the magnifier: the screen under the pointer drawn FACTOR times larger about it (1: off, up to
@@ -239,7 +239,7 @@ pub fn command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, Stri
             }
             Ok(vec![])
         }
-        // the hardware backend's devices (touchpads and TrackPoints are pointers, as Hyprland lists them), else the headless ones
+        // the hardware backend's devices (touchpads and TrackPoints are pointers), else the headless ones
         ["devices"] if !app.input_devices.is_empty() => Ok(app
             .input_devices
             .iter()
@@ -384,8 +384,8 @@ fn screens(app: &App) -> Vec<String> {
         .collect()
 }
 
-/// A mode as Hyprland writes it (Settings > Displays reads it so): 2560x1440@59.95Hz.
-fn hypr_mode(m: &smithay::output::Mode) -> String {
+/// A mode as `screens all` lists it (Settings > Displays reads it so): 2560x1440@59.95Hz.
+fn listed_mode(m: &smithay::output::Mode) -> String {
     format!("{}x{}@{:.2}Hz", m.size.w, m.size.h, m.refresh as f64 / 1000.0)
 }
 
@@ -394,7 +394,7 @@ fn screens_all(app: &App) -> Vec<String> {
     let on = screens(app);
     let extra = |o: &smithay::output::Output| {
         let rate = o.current_mode().map(|m| m.refresh as f64 / 1000.0).unwrap_or(60.0);
-        format!("{rate:.2}\t{}", o.modes().iter().map(hypr_mode).collect::<Vec<_>>().join(","))
+        format!("{rate:.2}\t{}", o.modes().iter().map(listed_mode).collect::<Vec<_>>().join(","))
     };
     // the maker and model, last (an older yggdrasil-wm reads the lines without them)
     let named = |o: &smithay::output::Output| {

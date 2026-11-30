@@ -7,7 +7,7 @@ pub mod appearance;
 pub mod apps;
 pub mod bar_hidden;
 
-/// Yggdrasil's own session (on Hyprland, `yggdrasil-session`), rather than another desktop's with Yggdrasil's panel in it:
+/// Yggdrasil's own session (XDG_CURRENT_DESKTOP names Yggdrasil), rather than another desktop's with Yggdrasil's panel in it:
 /// then nothing else draws the wallpaper, locks the screen or answers the shortcuts.
 pub fn own_session() -> bool {
     std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|x| x == "Yggdrasil"))

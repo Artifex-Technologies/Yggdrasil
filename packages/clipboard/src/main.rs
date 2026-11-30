@@ -63,8 +63,8 @@ fn now() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Pasting is offered only where the compositor itself can send the key press (Hyprland's sendshortcut, Yggdrasil's own
-/// compositor's `paste`, through yggdrasil-wm); nothing types into other windows through a fake keyboard.
+/// Pasting is offered only where the compositor itself can send the key press (Yggdrasil's compositor's `paste`,
+/// through yggdrasil-wm); nothing types into other windows through a fake keyboard.
 fn can_paste() -> bool {
     yggdrasil_wm::Desk::detect().is_some()
 }

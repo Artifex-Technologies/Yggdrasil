@@ -535,9 +535,9 @@ pub fn owner(app: &AppInfo) -> Option<(String, bool)> {
     Some((String::from_utf8_lossy(&out.stdout).trim().to_string(), false)).filter(|(p, _)| !p.is_empty())
 }
 
-/// Packages Settings will not uninstall, because removing them would break the system: the desktop's own (Yggdrasil, its icons, the
-/// Hyprland compositor under it, the greetd login, the portals and sound it runs on), the system's core, and what the operating system lists in
-/// /etc/yggdrasil/protected-packages (one name per line; `name*` covers every package starting with `name`).
+/// Packages Settings will not uninstall, because removing them would break the system: the desktop's own (Yggdrasil, its icons,
+/// Night Light's helper, the greetd login, the portals and sound it runs on), the system's core, and what the operating system
+/// lists in /etc/yggdrasil/protected-packages (one name per line; `name*` covers every package starting with `name`).
 pub fn protected(pkg: &str) -> bool {
     let os_list = std::fs::read_to_string(yggdrasil_conf::dirs::system_config().join("protected-packages")).unwrap_or_default();
     protected_with(pkg, &os_list)
@@ -554,7 +554,7 @@ fn protected_with(pkg: &str, os_list: &str) -> bool {
         || pkg.starts_with("liki-")
         || pkg.starts_with("greetd")
         || pkg.starts_with("xdg-desktop-portal")
-        // hyprsunset: Night Light's helper (it speaks to Yggdrasil's compositor); nothing else of Hyprland's is needed
+        // hyprsunset: Night Light's helper (it speaks to Yggdrasil's compositor), the one package of the Hyprland project needed
         || matches!(pkg, "hyprsunset" | "pipewire" | "wireplumber" | "pacman" | "systemd" | "networkmanager" | "polkit" | "bash")
 }
 

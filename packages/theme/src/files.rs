@@ -323,7 +323,7 @@ pub fn apply_cursor(name: &str, live: bool) -> R<()> {
     }
     if live {
         run(&["systemctl", "--user", "set-environment", &format!("XCURSOR_THEME={name}"), &format!("XCURSOR_SIZE={size}")]);
-        // the compositor (yggdrasil-wm: Hyprland's `setcursor` on its socket, or Yggdrasil's own compositor)
+        // the running compositor, at once (through yggdrasil-wm)
         if let Some(d) = yggdrasil_wm::Desk::detect() {
             d.set_cursor(name, size as u32);
         }

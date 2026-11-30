@@ -6,7 +6,7 @@
 //! presses and releases come as events ([`ButtonEvents`]); with zones off no mouse is open, and a press wakes nothing. While the
 //! button is held, the panel asks the compositor every 60 ms for the window in front, and once that moved, for the pointer: a
 //! window dragged with Super to the notch opens the sheet ([`Spotter`]). While the sheet is open, the panel asks every 30 ms where
-//! the pointer is, to light the zone under it (yggdrasil-wm: Hyprland's socket or Yggdrasil's own compositor's, no process per
+//! the pointer is, to light the zone under it (yggdrasil-wm: the compositor's control socket, no process per
 //! question). Layouts and the gap come from `zones.conf` (yggdrasil_conf::zones).
 //!
 //! The drop is the button's release event, and nothing else: the window goes to the zone under the pointer. The compositor's move
@@ -225,8 +225,8 @@ impl ButtonEvents {
     }
 }
 
-/// Notices a window being dragged to the notch, with no binding on the mouse button (a binding on the left button kept Hyprland
-/// 0.56 from ending its own window move when the button came up). The left button's presses and releases come as events
+/// Notices a window being dragged to the notch, with no binding on the mouse button (a binding on the left button once kept a
+/// compositor from ending its own window move when the button came up). The left button's presses and releases come as events
 /// ([`ButtonEvents`]) from the mice in the input folder, open only while window zones are on; only while the button is held does
 /// the panel tick and ask the compositor where the window in front is and where the pointer is.
 pub struct Spotter {
@@ -300,7 +300,8 @@ impl Spotter {
                 if near_notch(&monitors, c) {
                     // once per drag: only a Super+drag opens the sheet. A title-bar drag is the app's own move, and such an app
                     // never hears the button come up once its window is placed away from the pointer: it picks the window up
-                    // again on the next move (every app tried, 2026-10-25). Super+drag is Hyprland's move and ends cleanly.
+                    // again on the next move (every app tried, 2026-10-25). Super+drag is the compositor's own move and ends
+                    // cleanly.
                     self.told = true;
                     let held = desk.super_held();
                     note(&format!("drag at the notch; Super held: {held:?}"));

@@ -7,8 +7,8 @@
 //! - Pointer size (`ygg-theme cursor-size`: the compositor at once, programs as they start, everything at the next sign-in).
 //! - Links to key repeat (Keyboard) and the on-screen keyboard (tablet mode, Displays).
 //!
-//! Left out because nothing can do them yet: colour filters (the compositor has none; they were Hyprland's screen shaders
-//! until 2026-11-29), sticky, slow and bounce keys, mono audio (PipeWire needs a filter chain set up for it).
+//! Left out because nothing can do them yet: colour filters (the compositor has none), sticky, slow and bounce keys, mono
+//! audio (PipeWire needs a filter chain set up for it).
 
 use eframe::egui;
 use yggdrasil_ui::theme::Palette;

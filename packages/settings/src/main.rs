@@ -4949,8 +4949,8 @@ fn account_row(ui: &mut egui::Ui, pal: &Palette, first: bool, a: &users::Account
     resp.clicked()
 }
 
-/// The shortcuts of the running session (Hyprland's binds, Yggdrasil's own and the user's, or Yggdrasil's own compositor's), grouped
-/// (yggdrasil_conf::shortcuts), read every few seconds.
+/// The shortcuts of the running session (the compositor's bindings: the built-in ones as the user's shortcuts.conf changed them),
+/// grouped (yggdrasil_conf::shortcuts), read every few seconds.
 fn live_shortcuts() -> Vec<yggdrasil_conf::shortcuts::Shortcut> {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
@@ -4975,7 +4975,7 @@ fn live_shortcuts() -> Vec<yggdrasil_conf::shortcuts::Shortcut> {
     out
 }
 
-/// Opens the user's own Hyprland additions (made with a short example the first time).
+/// Opens the user's own shortcuts, shortcuts.conf (made with a short example the first time).
 fn open_own_shortcuts() {
     let dir = sys::config_dir().join("yggdrasil");
     let file = dir.join("shortcuts.conf");

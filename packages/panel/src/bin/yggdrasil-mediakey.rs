@@ -18,7 +18,7 @@ const USAGE: &str = "\
 #   notifications                              the notification list
 #   favorite                                   the star key: what ~/.config/yggdrasil/keys.conf says (`favorite = ...`):
 #                                              sarina (the default), notifications, screenshot, app:DESKTOP-ID or none
-# Hyprland example:  bindel = , XF86AudioRaiseVolume, exec, yggdrasil-mediakey volume-up
+# Example (~/.config/yggdrasil/shortcuts.conf):  XF86AudioRaiseVolume = exec yggdrasil-mediakey volume-up
 ";
 
 fn main() {

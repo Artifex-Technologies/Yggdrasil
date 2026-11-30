@@ -1,6 +1,6 @@
 //! The headless backend (the "hidden test mode"): virtual outputs of a chosen size and scale, drawn in memory with the software
 //! renderer (pixman), no screen, no GPU and no input devices. It lets Yggdrasil's own programs (the panel first) be tested on this
-//! compositor in a CI container, and is the first step towards replacing Hyprland with it.
+//! compositor in a CI container.
 //!
 //!   yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S]]... [--run COMMAND ...]
 //!       --outputs N      N outputs side by side (default 1), each --size (default 1920x1080) at --scale (default 1)

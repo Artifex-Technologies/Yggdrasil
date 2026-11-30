@@ -1,5 +1,5 @@
 //! The hardware backend (DRM/KMS): the compositor drives the screens itself, on a virtual terminal, instead of running in a window
-//! or headless. This is what will let it replace Hyprland; it is developed in a virtual machine, never on the running desktop.
+//! or headless. The desktop's session runs this way (yggdrasil-compositor-session, packages/session).
 //!
 //!   yggdrasil-compositor --drm [--run COMMAND ...]        (`--backend drm` and `--backend udev` are the same)
 //!
@@ -46,9 +46,9 @@
 //!   the rest go out with its next frame, at most 1/24 s after its last one (`vrr_flip`).
 //!   Nothing is drawn and no timer runs while nothing changes.
 //! - **Input**: libinput (keyboards, mice, touchpads, TrackPoints, the touchscreen and pen, a virtual machine's tablet), named
-//!   as Hyprland names them; Settings > Peripherals' input.conf sets libinput's speed, profile, natural scrolling, left-handed
-//!   buttons and a touchpad's taps, click method, scrolling and the rest per device and per kind (input.rs), and its scroll
-//!   factor is applied here. The touchscreen and the pen are the laptop screen's (touch.rs).
+//!   by input.rs's `device_name`; Settings > Peripherals' input.conf sets libinput's speed, profile, natural scrolling,
+//!   left-handed buttons and a touchpad's taps, click method, scrolling and the rest per device and per kind (input.rs), and
+//!   its scroll factor is applied here. The touchscreen and the pen are the laptop screen's (touch.rs).
 //! - **The control socket** (control.rs) is there too, for Yggdrasil's own tools (yggdrasil-wm); it makes no input.
 //! - **Ending**: `ctl quit`, SIGTERM, SIGINT or SIGHUP end it cleanly: the CRTCs it tinted (Night Light) get a straight gamma
 //!   table back so the next session is not tinted, the session is closed and the console comes back. The same tint comes off
@@ -372,7 +372,7 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
     gpu_buffers(&udev, &mut app, &dh);
 
     // Ctrl+Alt+Fn: another virtual terminal. The screens' tint (Night Light) is taken off first, while the session still has
-    // the GPUs: the kernel keeps a CRTC's gamma table for whoever shows next (the console, a Hyprland session). Each screen's
+    // the GPUs: the kernel keeps a CRTC's gamma table for whoever shows next (the console, another compositor). Each screen's
     // `gamma` stays as it was, so no frame before the switch puts the tint back; coming back sets it again (ActivateSession)
     let mut vt_session = session.clone();
     let u = udev.clone();
@@ -610,9 +610,10 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
 
 /// Before the session lets a GPU go: every CRTC it tinted (Night Light) gets a straight gamma table back, and one of its CRTCs
 /// without a gamma table has a colour matrix (CTM) or degamma table someone left on it cleared, so the session after this one
-/// (Hyprland, the console) is not tinted: the kernel keeps a CRTC's colour tables for whoever takes the GPU next. Gamescope
-/// clears them on exit the same way. (On an atomic driver the kernel's legacy gamma call also clears the CTM and degamma table.)
-/// Also before a switch to another virtual terminal (`App::vt_switch`). A CRTC set straight is no longer counted as tinted.
+/// (another compositor, the console) is not tinted: the kernel keeps a CRTC's colour tables for whoever takes the GPU next.
+/// Gamescope clears them on exit the same way. (On an atomic driver the kernel's legacy gamma call also clears the CTM and
+/// degamma table.) Also before a switch to another virtual terminal (`App::vt_switch`). A CRTC set straight is no longer counted
+/// as tinted.
 fn untint(dev: &mut Device) {
     let drm = gpu_drm(&dev.gpu);
     let crtcs: HashSet<crtc::Handle> = dev.screens.keys().chain(&dev.tinted).copied().collect();
@@ -653,7 +654,7 @@ fn same_gpu(a: DrmNode, b: DrmNode) -> bool {
 }
 
 /// When variable refresh (VRR) is on: YGGDRASIL_COMPOSITOR_VRR says 0 (never), 1 (always) or 2 (while a full screen window
-/// covers the screen: the default, as the Hyprland session's `vrr = 2`). A desktop at a varying rate makes its animations
+/// covers the screen: the default). A desktop at a varying rate makes its animations
 /// uneven and some monitors flicker in their brightness; a game in full screen is what it is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VrrPolicy {
@@ -1443,8 +1444,8 @@ fn resumed(udev: &Rc<RefCell<Udev>>, app: &mut App) {
     app.wake();
 }
 
-/// An input device appeared: its name (as Hyprland's) and kind, set up as input.conf says. Every pointer is set up again, as a
-/// touchpad that comes after its companion "-mouse" device makes that one a TrackPoint's buttons.
+/// An input device appeared: its name (input.rs's `device_name`) and kind, set up as input.conf says. Every pointer is set up
+/// again, as a touchpad that comes after its companion "-mouse" device makes that one a TrackPoint's buttons.
 fn input_added(udev: &Rc<RefCell<Udev>>, app: &mut App, device: smithay::reexports::input::Device) {
     let mut b = udev.borrow_mut();
     let taken: Vec<String> = b.inputs.iter().map(|(_, i)| i.name.clone()).collect();
@@ -2579,7 +2580,7 @@ mod tests {
         assert_eq!(n("Normal"), Some(0));
         assert_eq!(n("Left Side Up"), Some(1));
         assert_eq!(n("Upside Down"), Some(2));
-        assert_eq!(n("Right Side Up"), Some(3), "a Steam Deck's, which Hyprland users turn with transform 3");
+        assert_eq!(n("Right Side Up"), Some(3), "a Steam Deck's");
         assert_eq!(n("Sideways"), None);
     }
 

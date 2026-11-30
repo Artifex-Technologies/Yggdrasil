@@ -1,6 +1,6 @@
 //! yggdrasil-panel: Yggdrasil's top bar and dock, written for Wayland (wlr-layer-shell) and drawn
 //! on the CPU. Windows come from the compositor through the standard wlr-foreign-toplevel-management
-//! protocol (Hyprland, Yggdrasil's session).
+//! protocol.
 //!
 //! One full bar on every screen except the tiling screen (which gets a slim one), and the dock on
 //! the main screen (Settings > Displays: the chosen monitor, else the one at the top left;
@@ -127,7 +127,7 @@ enum BusMsg {
     ToggleStart,
     ShowClipboard,
     Ask,
-    /// Hold-to-talk from a compositor that reports the key going down and up (Hyprland's press and release bindings).
+    /// The talk key going down (true) or up, as `yggdrasil-panelctl ask-press` and `ask-release` report it.
     AskKey(bool),
     ToggleCalendar,
     FylgjaSection(u32),
@@ -211,14 +211,15 @@ impl PanelBus {
     }
 }
 
-/// A popover and what it shows.
-/// The talk key, as `yggdrasil-panelctl ask-press` (and the older `ask-release`) report it; Hyprland binds Super+S and Ctrl+Alt+S.
+/// The talk key, as `yggdrasil-panelctl ask-press` (and the older `ask-release`) report it; the compositor binds Super+S and
+/// Ctrl+Alt+S to the press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum VoiceKey {
     Down,
     Up,
 }
 
+/// A popover and what it shows.
 struct Popup {
     kind: PopupKind,
 }
@@ -269,7 +270,7 @@ struct Buffer {
 
 impl Drop for Buffer {
     /// Dropping the proxy alone sends nothing, so the buffer lived on in the compositor and kept its memory mapped there:
-    /// on 2026-11-09 Hyprland held 819 of the panel's old buffers, about 4 GB, after a day and a half (each redraw at a
+    /// on 2026-11-09 the compositor held 819 of the panel's old buffers, about 4 GB, after a day and a half (each redraw at a
     /// new size, each pop-up, toast and dock rebuild left one behind). A buffer is only dropped when the compositor is
     /// done with it (not busy) or its surface is gone.
     fn drop(&mut self) {
@@ -363,7 +364,7 @@ struct Assets {
     icons: paint::Icons,
 }
 
-/// Which screen does what (Hyprland's monitors, the tiling setting).
+/// Which screen does what (the compositor's screens, the tiling setting).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Layout {
     tiling: Vec<String>,
@@ -848,7 +849,7 @@ impl State {
     }
 
     /// An output's place in the global space (x, y, width, height in logical pixels): from the compositor (xdg-output) when it says,
-    /// else from Hyprland's list of monitors.
+    /// else from its list of screens (yggdrasil-wm).
     fn area_of(&self, output: u32) -> Option<(i32, i32, u32, u32)> {
         let o = self.outputs.get(&output)?;
         o.logical
@@ -885,8 +886,8 @@ impl State {
     }
 
     /// In Yggdrasil's own session, the screens whose focused window is full screen (a game, a video). The bar and the dock are
-    /// taken away there while it is: any surface above a full-screen window, even one it hides, makes Hyprland draw every frame
-    /// itself instead of handing the game's frames straight to the monitor (more input delay).
+    /// taken away there while it is: any surface above a full-screen window, even one it hides, can make a compositor draw every
+    /// frame itself instead of handing the game's frames straight to the monitor (more input delay).
     fn covered_outputs(&self) -> Vec<u32> {
         if !yggdrasil_conf::own_session() {
             return vec![];
@@ -902,7 +903,8 @@ impl State {
             .flat_map(|w| w.outputs.iter())
             .filter_map(|wl| self.outputs.iter().find(|(_, o)| o.wl == *wl).map(|(k, _)| *k))
             .collect();
-        // Hyprland does not say which screen a window is on (no output_enter): the focused window is on the focused screen
+        // the compositor's window list does not say which screen a window is on (no output_enter): the focused window is on the
+        // focused screen
         if full.iter().any(|w| w.outputs.is_empty()) {
             if let Some(name) = wm::focused_monitor() {
                 keys.extend(self.outputs.iter().filter(|(_, o)| o.name == name).map(|(k, _)| *k));
@@ -915,7 +917,7 @@ impl State {
 
     /// Every tenth of a second while the dock's screen has a full-screen window in front: the pointer pushed against the
     /// dock's edge brings the dock back over the window; once the pointer has been off it for 0.4 s it goes again. The
-    /// pointer is read from Hyprland's socket (no program started), and only while a window is full screen.
+    /// pointer is read from the compositor's control socket (no program started), and only while a window is full screen.
     fn check_dock_peek(&mut self) {
         let Some(out) = self.dock_output() else { return };
         if !self.covered.contains(&out) {
@@ -1085,7 +1087,7 @@ impl State {
         let Some(out) = self.outputs.get(&output) else { return };
         let want = shell::dock_size(&shell::dock_items(&self.model), self.model.conf.dock_icon, self.model.conf.dock_pos);
         let wl = self.compositor.create_surface(&self.qh, ());
-        // over a full-screen window it must be on the overlay layer (Hyprland draws full-screen windows above the top one)
+        // over a full-screen window it must be on the overlay layer (the compositor draws a full-screen window above the top one)
         let level = if self.dock_peek.is_some() { Layer::Overlay } else { Layer::Top };
         let layer = self.layer_shell.get_layer_surface(&wl, Some(&out.wl), level, "yggdrasil-dock".into(), &self.qh, id);
         self.configure_layer_dock(&layer, want);
@@ -1157,8 +1159,8 @@ impl State {
         let h = if full_h > 0 { full_h.saturating_sub(shell::BAR_H + strut) } else { 0 };
         layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
         layer.set_size(0, h);
-        // 0, not -1: the surface keeps out of the bar's reserved strip. KWin put it under the bar either way; Hyprland follows
-        // the protocol, and with -1 it sat over the bar, where the notch's card hid Fylgja's section titles.
+        // 0, not -1: the surface keeps out of the bar's reserved strip. With -1 it is laid out over the bar (what the protocol
+        // says), where the notch's card hid Fylgja's section titles.
         layer.set_exclusive_zone(0);
         // The start menu takes the keyboard at once, so you can type as soon as it opens.
         layer.set_keyboard_interactivity(
@@ -4772,7 +4774,7 @@ fn main() {
     });
     let _seat: Option<WlSeat> = globals.bind(&qh, 1..=7, ()).ok();
     let cursor_mgr: Option<WpCursorShapeManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
-    // the window list: the standard protocol (Hyprland, Sway, labwc ...)
+    // the window list: the standard protocol (wlr-foreign-toplevel-management)
     let wlr_wm: Option<ZwlrForeignToplevelManagerV1> = globals.bind(&qh, 1..=3, ()).ok();
     if wlr_wm.is_none() {
         eprintln!(
@@ -4963,7 +4965,7 @@ fn main() {
         match conn {
             Ok(_conn) => {
                 // the connection serves org.yggdrasil.Panel for as long as the panel runs (the Super key reaches it as
-                // `yggdrasil-panelctl start`, bound by Hyprland)
+                // `yggdrasil-panelctl start`, which the compositor runs)
                 loop {
                     std::thread::park();
                 }

@@ -1,7 +1,7 @@
 //! The main display: the screen the dock lives on, where notifications pop up and where the start menu, the on-screen volume and
 //! the other panels open when nothing says otherwise. The top bar and the wallpaper are on every screen either way.
 //!
-//! Neither Hyprland nor Yggdrasil's compositor has a main screen of its own, so the screen at the top left of the space is the
+//! The compositor does not choose a main screen, so the screen at the top left of the space is the
 //! main one until another is chosen in Settings > Displays ("Make main"). The choice is kept in `~/.config/yggdrasil/display.conf`
 //! by the monitor's maker and model, so it follows the monitor to another port; the connector name it was on only decides between
 //! two monitors of the same make and model. When the chosen monitor is not connected, the top-left screen is the main one again.

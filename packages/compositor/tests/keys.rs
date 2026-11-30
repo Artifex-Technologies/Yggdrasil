@@ -1,5 +1,5 @@
-//! The shortcut table of Yggdrasil's Hyprland session (packages/session/hyprland/yggdrasil.lua) on the headless backend: every
-//! key that starts a program starts the same command line as there (stand-ins on the compositor's PATH write down how they were
+//! The built-in shortcut table (src/shortcuts.rs) on the headless backend: every
+//! key that starts a program starts its command line (stand-ins on the compositor's PATH write down how they were
 //! called; nothing real runs), the window keys do what the session's yggdrasil-close and yggdrasil-snap do, a modifier tapped on
 //! its own (Super: the start menu, Ctrl: Find my mouse) runs on its release and still reaches the program, held volume keys
 //! repeat, Super+Shift+M shows the minimized windows, and the control socket lists the bindings with the session's words.
@@ -170,7 +170,7 @@ fn taps_and_untaken_keys_still_reach_the_program() {
     comp.must("key ctrl+c");
     c.roundtrip();
     let keys: Vec<u32> = c.state.keys.iter().map(|(_, k)| *k).collect();
-    // Super and Ctrl on their own (their binds do not take the key: Hyprland's non_consuming), then Ctrl+C for the program
+    // Super and Ctrl on their own (their binds do not take the key), then Ctrl+C for the program
     assert_eq!(keys, [125, 29, 29, 46], "{keys:?}");
     // a shortcut takes its key: Super+N's N never reaches the program
     let before = c.state.keys.len();

@@ -9,8 +9,8 @@
 //!
 //! The dialog opens in the folder the same program last picked from (remembered per program in
 //! `~/.local/state/yggdrasil/picker-folders`), unless the program asks for a folder of its own. "The same program" is the
-//! app id the portal gives, else the window with the focus when the dialog is asked for (Hyprland; that is the program
-//! asking), else the dialog's title.
+//! app id the portal gives, else the window with the focus when the dialog is asked for (that is the program asking), else
+//! the dialog's title.
 
 mod screencast;
 mod screenshot;

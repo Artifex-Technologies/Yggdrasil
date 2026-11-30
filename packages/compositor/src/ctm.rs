@@ -1,6 +1,6 @@
 //! A screen's colour matrix (CTM), set by a program through hyprland-ctm-control-v1: the protocol hyprsunset speaks, and so
 //! Settings' Night Light and the notch's tile (yggdrasil_conf::nightlight runs hyprsunset with its schedule and fade) work on
-//! this compositor as they do on Hyprland.
+//! this compositor.
 //!
 //! - One program at a time: the first manager bound while none is counts; another is told `blocked` (version 2) and what it
 //!   sets is ignored. When the one that counts goes, every screen is back to no tint.

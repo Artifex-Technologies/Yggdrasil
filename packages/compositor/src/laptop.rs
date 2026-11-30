@@ -5,8 +5,9 @@
 //!   its windows and panels move as when a screen is unplugged; opened, it comes back with its settings (`lid_takes_off`).
 //!   Closed with no other screen, the panel stays, nothing is drawn on it and its CRTC is switched off: logind suspends (its
 //!   HandleLidSwitch), and when it does not (set to ignore, or an inhibitor) the panel is dark.
-//! - **The tablet-mode switch** (a 2-in-1 folded back): recorded and shown by the control socket's `switches`; nothing follows
-//!   from it yet. Both switches are known from the start (`Switches::device_added`).
+//! - **The tablet-mode switch** (a 2-in-1 folded back): recorded, shown by the control socket's `switches`, and told to
+//!   the tablet watcher (`/usr/lib/yggdrasil/tablet mode on|off`, state.rs's `tablet_mode`), which turns the built-in screen
+//!   with the accelerometer and shows the on-screen keyboard. Both switches are known from the start (`Switches::device_added`).
 //! - **The default scale** of a screen Settings' monitors.lua gives none (`default_scale`): from its size and resolution.
 //! - **Waking from suspend** (`SleepWatch`): the kernel cancels a realtime timer set with TFD_TIMER_CANCEL_ON_SET when the
 //!   system resumes (and when the clock is set); the time the system was suspended (CLOCK_BOOTTIME runs on through a suspend,
@@ -30,7 +31,7 @@ const ASPECT_AS_SIZE: [(i32, i32); 6] = [(16, 9), (16, 10), (160, 90), (160, 100
 /// The scale a screen gets when Settings' monitors.lua gives it none, from its size (millimetres, as its EDID says) and
 /// resolution, in Settings' steps of 0.25: the screen's pixels per inch over the density things look right at, 135 for a screen
 /// under 20 inches (a laptop's, seen up close) and 110 for a larger one (on a desk, further away), the rule GNOME uses. A 14-inch
-/// 1920x1200 panel (161 per inch) is 1.25, as I set it in Settings on the laptop's Hyprland session; a 27-inch 4K monitor 1.5;
+/// 1920x1200 panel (161 per inch) is 1.25, as I had set it in Settings on the laptop; a 27-inch 4K monitor 1.5;
 /// 1920x1080 at 24 inches and 3440x1440 at 34 inches 1. From 1 to 3, and never so large that less than 800x480 is left. An
 /// unknown size (0, projectors, an aspect ratio instead of a size) is 1.
 pub fn default_scale(size_mm: (i32, i32), mode: (i32, i32)) -> f64 {
@@ -192,7 +193,7 @@ mod tests {
 
     #[test]
     fn the_default_scale_comes_from_the_screens_size() {
-        // this laptop: 1920x1200, 30x19 cm (Hyprland on it: 1.25, as Settings set it)
+        // this laptop: 1920x1200, 30x19 cm (1.25 is what I had set in Settings on it)
         assert_eq!(default_scale((300, 190), (1920, 1200)), 1.25);
         assert_eq!(default_scale((309, 174), (1920, 1080)), 1.25, "a 14-inch full HD panel");
         assert_eq!(default_scale((344, 194), (1920, 1080)), 1.0, "15.6 inches");

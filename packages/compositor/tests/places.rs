@@ -1,4 +1,4 @@
-//! Window places as in the Hyprland session (packages/session/hyprland/yggdrasil.lua): a program's window comes back where its
+//! Window places: a program's window comes back where its
 //! last one closed (the session's file, ~/.local/state/yggdrasil/window-places, read and written in its form), the screens set to
 //! tile in Settings > Displays (~/.config/yggdrasil/tiling) tile the windows opened on them, and Steam's own maximize request is
 //! ignored.
@@ -101,9 +101,9 @@ fn a_programs_window_comes_back_where_its_last_one_closed() {
 }
 
 #[test]
-fn places_kept_on_hyprland_are_used_kept_clear_of_the_bar_and_skipped_off_screen() {
+fn places_kept_before_are_used_kept_clear_of_the_bar_and_skipped_off_screen() {
     let _l = limit(60, "the session's places file");
-    // as the Hyprland session left it
+    // a file an earlier session left
     let comp = Compositor::start_with(&["--size", "1280x720"], |dir| {
         let p = places_file(dir);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -138,7 +138,7 @@ fn a_kept_place_too_big_for_the_screen_is_made_to_fit_and_dialogs_are_not_kept()
     });
     let mut c = comp.connect();
     let _bar = bar(&mut c);
-    // the free room is 0,32 1280x688: the kept size is made to fit it less the gap of 8, centred (keep-clear.lua's open)
+    // the free room is 0,32 1280x688: the kept size is made to fit it less the gap of 8, centred (placement.rs's `open`)
     let main = c.window("test.code", "Main");
     c.draw(&main, (640, 480), BLUE);
     assert_eq!(settle(&comp, &mut c, &main, "Main", BLUE).rect(), (36, 40, 1208, 672));
@@ -211,7 +211,7 @@ fn windows_opened_on_a_screen_set_to_tile_tile_there() {
     }
 
     // the screen no longer tiles (Settings writes the file and reloads): windows opening there now float, those tiled stay so
-    // (as on Hyprland, where the rule is applied when a window opens)
+    // (the rule is applied when a window opens)
     std::fs::write(comp.dir.join("home/.config/yggdrasil/tiling"), tiling_file(&[])).unwrap();
     comp.must("reload");
     let n = c.window("test.new", "New");

@@ -23,7 +23,7 @@ compositor is the heaviest crate; build it only when it changed.
 CI (`.github/workflows/checks.yml`, an Arch container, every push): for every crate `cargo fmt --check`, `cargo clippy
 --all-targets -- -D warnings`, `cargo test` and `cargo audit` (the ignored advisories are listed with their reason in the
 workflow); the panel's leak stress test on headless sway and on the own compositor; Yggdrasil's programs on the headless
-compositor; the login screen in cage on three screens; the session's Lua and the package recipes parsed. After a push, watch
+compositor; the login screen in cage on three screens; the package recipes parsed. After a push, watch
 the run for the full commit: `gh run list --commit <sha>`.
 
 Package recipes: `packages/pkgbuilds/<name>/PKGBUILD` (`makepkg -f` there). `VERSION` is the system version shared with
@@ -63,8 +63,8 @@ docs/plans/BACKLOG.md and docs/plans/LOG.md (private; ask the owner).
 - **The shared look.** `packages/yggdrasil-ui` holds the egui apps' palette, widgets, fonts (`fonts.rs`, the system font from
   fontconfig), accessibility (`theme::apply_accessibility`, called every frame), drop-downs and the privacy prefs; change the
   look there, not per app. `packages/yggdrasil-conf` reads and writes the desktop's settings files.
-- **The compositor.** `packages/compositor/README.md` has the headless mode (`--headless`, `ctl` commands), its tests, the gap
-  to Hyprland item by item, and the hardware backend (`--drm`, tried in a virtual machine: `tests/drm-vm.sh`).
+- **The compositor.** `packages/compositor/README.md` has the headless mode (`--headless`, `ctl` commands), its tests, what each part
+  does and its known limitations, and the hardware backend (`--drm`, tried in a virtual machine: `tests/drm-vm.sh`).
   `YGGDRASIL_COMPOSITOR_DEBUG=1` prints input and move requests.
 - **Tools talk to the compositor through `packages/wm`** (yggdrasil-wm: the compositor's control socket); do not speak to
   the socket yourself from a new tool. In tests, build windows and screens from the socket's own lines

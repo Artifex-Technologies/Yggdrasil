@@ -1,7 +1,7 @@
-//! The window look of Yggdrasil's Hyprland session (packages/session/hyprland/yggdrasil.lua) on the headless backend, drawn in
+//! The window look of Yggdrasil's session (src/look.rs) on the headless backend, drawn in
 //! software: the 1-pixel border in the accent colour (80 % in front, faint behind), the corners rounded at 10, the shadow (18
 //! wide, the third power), the gaps (8 around a maximized or tiled window, 4 + 4 between tiled ones), nothing of it in full
-//! screen; and the animations (open, close, move: 800 ms on Hyprland's default curve), none with "reduce motion" nor for a window
+//! screen; and the animations (open, close, move: 800 ms on look.rs's curve), none with "reduce motion" nor for a window
 //! moved or resized by hand (the pointer or a finger). Each is held to a snapshot (tests/snapshots/*.png) and to numbers worked
 //! out from the session's values.
 //!
@@ -181,7 +181,7 @@ fn gaps_around_maximized_and_tiled_windows_and_nothing_in_full_screen() {
     let pic = comp.screenshot("HEADLESS-1");
     snapshot!(pic, "look-tiled");
     assert!(pic.fills(i2.rect(), RGB_YELLOW, 10));
-    // the one in front (the newer) casts its shadow over the other's right side, as on Hyprland
+    // the one in front (the newer) casts its shadow over the other's right side
     assert!(pic.fills((9, 33, 306 - 18, 358), RGB_BLUE, 10));
     assert_eq!(pic.at(314, 200), blend_u8((0, 0, 0), shadow(9.5), RGB_BLUE));
     // between them: border, 8 pixels of gap (shadows over the background), border
@@ -330,7 +330,7 @@ fn reduce_motion_draws_every_window_at_once() {
 }
 
 /// A window moved or resized by hand (its program's own move and resize, with the button held or a finger down on it) is drawn
-/// where the pointer or the finger puts it at every frame, however the clock stands: no animation then, as on Hyprland.
+/// where the pointer or the finger puts it at every frame, however the clock stands: no animation then.
 #[test]
 fn a_window_moved_or_resized_by_hand_is_drawn_under_the_hand_at_once() {
     let _l = limit(60, "moved by hand");

@@ -1,16 +1,14 @@
-//! Where a floating window goes: the same rules as the Hyprland session (`packages/session/hyprland/yggdrasil.lua` and
-//! `keep-clear.lua`), so both compositors place windows alike:
-//! - a new window opens centred in the room the bar and the dock leave free (Hyprland: `float, center` plus keep-clear); one
-//!   bigger than that room is made as big as the room less the outer gap and centred in it (keep-clear's `open`), and so is a
-//!   remembered place that no longer fits its screen (the scale changed since);
+//! Where a floating window goes:
+//! - a new window opens centred in the room the bar and the dock leave free; one bigger than that room is made as big as the
+//!   room less the outer gap and centred in it (`open`), and so is a remembered place that no longer fits its screen (the scale
+//!   changed since);
 //! - a window keeps clear of the bar and the dock: one that reaches under them is moved out (and shortened if it must be);
 //! - a window whose screen gets smaller (another mode or scale), or goes, is pulled back inside the free room of the screen it
 //!   is on, bare screen edges too (made to fit along a side where it has become longer than the room);
 //! - a window back from maximize or full screen that still covers nearly all the free room gets a normal size: three quarters
 //!   of the room each way, centred.
 //!
-//! Pure functions on rectangles in the layout's coordinates; `packages/session/tests/keep-clear.lua` checks the Lua original with
-//! the same cases as the tests below.
+//! Pure functions on rectangles in the layout's coordinates.
 
 use smithay::utils::{Logical, Rectangle};
 
@@ -58,7 +56,7 @@ pub fn fit(win: Rect, screen: Rect, zone: Rect) -> Option<Rect> {
     (out != win).then_some(out)
 }
 
-/// A window as it opens (keep-clear.lua's `open`): one bigger than the free room is made as big as that room less `gap` (the
+/// A window as it opens: one bigger than the free room is made as big as that room less `gap` (the
 /// session's gaps_out; none when the room would be under 100 less it) and centred in it; one that fits is only kept clear of
 /// the bar and the dock (`fit`). None when it may stay as it is; a window covering its whole screen is left alone.
 pub fn open(win: Rect, screen: Rect, zone: Rect, gap: i32) -> Option<Rect> {
@@ -128,7 +126,7 @@ pub fn centred(size: (i32, i32), zone: Rect) -> Rect {
 mod tests {
     use super::*;
 
-    // the same screens as packages/session/tests/keep-clear.lua, in layout pixels
+    // the screens, in layout pixels
     // the iPad screen: 1210x834 to lay out, the bar 28 high, the dock 70
     fn ipad() -> (Rect, Rect) {
         (rect(0, 0, 1210, 834), rect(0, 28, 1210, 834 - 28 - 70))
@@ -170,7 +168,7 @@ mod tests {
 
     #[test]
     fn a_window_opens_no_bigger_than_its_screen() {
-        // the same cases as keep-clear.lua's open(): the laptop's 1920x1200 at 1.5 (1280x800 to lay out), bar 28, dock 70
+        // the laptop's 1920x1200 at 1.5 (1280x800 to lay out), bar 28, dock 70
         let (s, z) = (rect(0, 0, 1280, 800), rect(0, 28, 1280, 702));
         assert_eq!(open(rect(100, 50, 1208, 806), s, z, 8), Some(rect(36, 36, 1208, 686)), "kept size from before the scale changed");
         assert_eq!(open(rect(-110, 200, 1500, 400), s, z, 8), Some(rect(8, 179, 1264, 400)), "wider than the screen");

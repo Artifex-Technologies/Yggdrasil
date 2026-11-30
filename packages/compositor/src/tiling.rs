@@ -1,5 +1,5 @@
 //! Workspace profiles: each workspace is either **standard** (windows float and you place them) or **tiling** (windows are laid out
-//! automatically, Hyprland-style, "dwindle": the first takes the left half, the next the top right, and so on, each splitting the
+//! automatically, "dwindle": the first takes the left half, the next the top right, and so on, each splitting the
 //! space that is left). A default profile can be chosen (or "ask each time" a workspace is opened empty) with exceptions per workspace.
 //!
 //! `~/.config/yggdrasil/workspaces.conf` (written by Settings > Appearance > Workspaces):
@@ -82,7 +82,7 @@ pub fn config_path() -> std::path::PathBuf {
     yggdrasil_conf::dirs::config().join("workspaces.conf")
 }
 
-/// Where `n` tiled windows go inside `zone`, as Hyprland's dwindle with the session's gaps: each window takes half of what is left,
+/// Where `n` tiled windows go inside `zone`, with the session's gaps: each window takes half of what is left,
 /// splitting left/right, then top/bottom, and so on, the last takes the rest; then each box keeps `gaps_out` from the zone's edges
 /// and `gaps_in` from its neighbours (so two windows are 2 x `gaps_in` apart). The boxes include the window's border.
 pub fn dwindle(zone: Rectangle<i32, Logical>, n: usize, gaps_in: i32, gaps_out: i32) -> Vec<Rectangle<i32, Logical>> {
@@ -145,7 +145,7 @@ mod tests {
 
     #[test]
     fn two_windows_split_left_and_right_with_the_sessions_gaps() {
-        // 8 from the edges, 4 + 4 between them (Hyprland's gaps_out and gaps_in)
+        // 8 from the edges, 4 + 4 between them (`gaps_out` and `gaps_in`)
         assert_eq!(dwindle(r(0, 32, 1600, 804), 2, 4, 8), vec![r(8, 40, 788, 788), r(804, 40, 788, 788)]);
     }
 

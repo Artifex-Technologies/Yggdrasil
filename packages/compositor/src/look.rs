@@ -1,15 +1,15 @@
-//! The window look of Yggdrasil's Hyprland session (packages/session/hyprland/yggdrasil.lua), drawn by this compositor:
+//! The window look of Yggdrasil's session:
 //!
 //! - a 1-pixel border in the accent colour (Settings > Appearance; Yggdrasil's purple when none is chosen) at 80 % for the
 //!   window in front, a faint one for the others (white at 8 % in the dark style, black at 9 % in the light one);
 //! - corners rounded at 10 pixels (the window's picture clipped, the border following the curve);
-//! - a shadow 18 pixels wide, black at 27 % against the window fading out with the third power (`render_power = 3`);
+//! - a shadow 18 pixels wide, black at 27 % against the window fading out with the third power (`shadow_power`);
 //! - gaps: 8 pixels around a maximized window and the tiled ones, 4 on each side between tiled ones (`gaps_out`, `gaps_in`);
-//! - animations (Hyprland's defaults, which the session keeps): a window opens growing from its middle and fading in, closes
-//!   shrinking and fading out, and slides to a new place and size (maximize, snapping, tiling, keep-clear), each in 800 ms
-//!   along Hyprland's "default" curve; none with "reduce motion" (panel.conf, Settings > Accessibility).
+//! - animations: a window opens growing from its middle and fading in, closes shrinking and fading out, and slides to a new
+//!   place and size (maximize, snapping, tiling, keep-clear), each in 800 ms along one curve (`ease`); none with "reduce
+//!   motion" (panel.conf, Settings > Accessibility).
 //!
-//! A full screen window gets none of it, as on Hyprland. Everything is drawn in software too (the headless backend's pixman):
+//! A full screen window gets none of it. Everything is drawn in software too (the headless backend's pixman):
 //! the border's corners and the shadow are small pictures made once per scale and colour and stretched along the edges; the
 //! rounded corners are a clip of what the program drew (whole pixels by the damage regions, the pixels on the curve drawn once
 //! more at their share of coverage). Nothing is drawn while nothing changes; an animation draws at most 60 frames a second
@@ -27,10 +27,10 @@ use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions}
 use smithay::backend::renderer::{Color32F, Frame, ImportAll, ImportMem, Renderer, Texture};
 use smithay::utils::{Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 
-/// How long each animation runs (Hyprland's `global` speed 8: 8 x 100 ms).
+/// How long each animation runs.
 pub const DURATION: Duration = Duration::from_millis(800);
 
-/// The session's look, from its config and the appearance settings.
+/// The session's look: its sizes (`new`) and the appearance settings (the accent, dark or light, reduce motion).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
     pub gaps_in: i32,
@@ -50,7 +50,7 @@ pub struct Look {
 impl Look {
     /// The look for an accent, the dark or light style and "reduce motion".
     pub fn new(accent: Option<[u8; 3]>, dark: bool, reduce_motion: bool) -> Look {
-        // Yggdrasil's purple when no accent is chosen, as the session's config
+        // Yggdrasil's purple when no accent is chosen
         let [r, g, b] = accent.unwrap_or([0x7c, 0x54, 0xd6]);
         Look {
             gaps_in: 4,
@@ -78,7 +78,8 @@ impl Look {
     }
 }
 
-/// Hyprland's "default" curve: a cubic Bézier through (0, 0.75) and (0.15, 1). `t` from 0 to 1, the share of the way.
+/// The animations' curve: a cubic Bézier through (0, 0.75) and (0.15, 1), quick at first and easing out. `t` from 0 to 1, the
+/// share of the way.
 pub fn ease(t: f64) -> f64 {
     let (x1, y1, x2, y2) = (0.0, 0.75, 0.15, 1.0);
     if t <= 0.0 {
@@ -154,7 +155,7 @@ impl RectF {
         let l = |x: f64, y: f64| x + (y - x) * p;
         RectF { x: l(a.x, b.x), y: l(a.y, b.y), w: l(a.w, b.w), h: l(a.h, b.h) }
     }
-    /// The same middle at `f` of the size, at least 5 x 5 (Hyprland's popin).
+    /// The same middle at `f` of the size, at least 5 x 5 (where a window starts as it opens and ends as it closes).
     fn shrunk(self, f: f64) -> RectF {
         let (w, h) = ((self.w * f).max(5.0).min(self.w), (self.h * f).max(5.0).min(self.h));
         RectF { x: self.x + (self.w - w) / 2.0, y: self.y + (self.h - h) / 2.0, w, h }
@@ -254,7 +255,7 @@ impl Default for WinLook {
 }
 
 /// Where a window is drawn this frame and how opaque, from where it should be (`goal`): an animation in between, or the goal.
-/// `moved_by_hand`: the pointer or a finger drags or resizes it (no animation then, as on Hyprland).
+/// `moved_by_hand`: the pointer or a finger drags or resizes it (no animation then).
 pub fn place(
     look: &mut WinLook,
     goal: Rectangle<i32, Logical>,
@@ -762,7 +763,7 @@ pub fn change(
 
 /// A part of a window's own picture (a surface of it, or of one of its menus), stretched about the window's corner while an
 /// animation runs (`origin`, `rescale`), and the window's own surfaces clipped to its rounded rectangle (its corners cut,
-/// nothing outside drawn: as on Hyprland, a program's own shadow outside its window geometry is not shown). Menus are not
+/// nothing outside drawn: a program's own shadow outside its window geometry is not shown). Menus are not
 /// clipped. A picture drawn exactly as the program made it (a full screen window once it has settled) offers its buffer to
 /// Smithay's DrmCompositor, which then may put it on the primary plane (direct scanout); any `Change` keeps it composited.
 pub struct Clipped<R: Renderer> {
@@ -980,7 +981,7 @@ pub fn clip_of(rect: RectF, cam: &Camera, look: &Look, fullscreen: bool) -> (Rec
     (rect.seen(cam), radius)
 }
 
-/// The scale to draw a window's picture at so that its `size` fills `rect` (an animation stretches it, as Hyprland does).
+/// The scale to draw a window's picture at so that its `size` fills `rect` (an animation stretches it).
 pub fn stretch(rect: RectF, size: Size<i32, Logical>) -> (f64, f64) {
     if size.w <= 0 || size.h <= 0 {
         return (1.0, 1.0);
@@ -993,7 +994,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hyprlands_default_curve() {
+    fn the_curve_is_quick_at_first_then_eases_out() {
         assert_eq!(ease(0.0), 0.0);
         assert!((ease(1.0) - 1.0).abs() < 1e-9);
         // quick at first, then easing out (0, 0.75, 0.15, 1)

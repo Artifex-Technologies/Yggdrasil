@@ -4,7 +4,8 @@
 //! The compositor is Yggdrasil's own (packages/compositor), found by `Desk::detect`: its control socket,
 //! `$XDG_RUNTIME_DIR/yggdrasil-compositor-$WAYLAND_DISPLAY.ctl`, the one that belongs to the display this program is on. Its
 //! window list for the panel is the standard wlr-foreign-toplevel protocol (the panel's own code); the rest goes through the
-//! socket (own.rs). Until 2026-11-29 there was a second backend, for Hyprland.
+//! socket (own.rs). Some fields below are wider than this compositor fills (a screen's number, a hidden workspace, a mirrored
+//! screen): they are from a second backend, for Hyprland, that went on 2026-11-29.
 //!
 //! Every exchange is bounded in time and size (sock.rs), and a socket is only spoken to when it is this user's own.
 
@@ -48,7 +49,7 @@ pub type Rect = (i32, i32, i32, i32);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Desk(pub Own);
 
-/// Which screen a window is on: Hyprland numbers them, Yggdrasil's compositor names them.
+/// Which screen a window is on: by its number, or by its name (what the compositor gives).
 #[derive(Clone, Debug, PartialEq)]
 pub enum MonitorRef {
     Id(i64),
@@ -58,16 +59,16 @@ pub enum MonitorRef {
 /// A window, as the compositor lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
-    /// Hyprland's address ("0x..."), or the number Yggdrasil's compositor gives it.
+    /// The number the compositor gives it (`clients`).
     pub id: String,
     /// The app id (Wayland) or class (X11).
     pub class: String,
     pub initial_class: String,
     pub title: String,
     pub workspace: Option<i64>,
-    /// On Hyprland's hidden "minimized" workspace, or minimized.
+    /// Minimized.
     pub minimized: bool,
-    /// On a hidden workspace (Hyprland's "special:..."), or minimized: not on any desktop.
+    /// Not on any desktop: minimized.
     pub special: bool,
     pub at: Option<(f64, f64)>,
     pub size: Option<(f64, f64)>,
@@ -105,13 +106,13 @@ pub struct Screen {
     pub disabled: bool,
     /// The workspace it shows.
     pub active_workspace: Option<i64>,
-    /// A hidden workspace open over it (Hyprland's "special:minimized"), and its number when the compositor gives one.
+    /// A hidden workspace open over it, and its number, when the compositor gives them (Yggdrasil's gives none).
     pub special_workspace: Option<String>,
     pub special_workspace_id: Option<i64>,
     /// The refresh rate (Hz) and the modes the screen offers ("2560x1440@59.95Hz"), when the compositor says.
     pub refresh: Option<f64>,
     pub modes: Vec<String>,
-    /// The screen it shows a copy of (Hyprland's `mirror`), when it mirrors one.
+    /// The screen it shows a copy of, when the compositor says it mirrors one (Yggdrasil's says none).
     pub mirror_of: Option<String>,
 }
 

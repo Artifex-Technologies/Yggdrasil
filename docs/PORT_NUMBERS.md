@@ -325,7 +325,9 @@ Eleven shell scripts of the session, the panel, Liki, Agora and the spell check 
 ([packages/session](../packages/session/src)), `yggdrasil-panelctl`, `yggdrasil-mediakey` and `yggdrasil-mount-open`
 ([packages/panel](../packages/panel/src/bin)), `liki-icon` and `liki-minos-icon` ([packages/liki](../packages/liki/README.md)),
 Agora's sudo stand-in `/usr/lib/agora/sudo` ([packages/agora-helpers](../packages/agora-helpers/README.md)) and the spell
-check's root helper `/usr/lib/yggdrasil/spell-global` ([packages/spell](../packages/spell/README.md)).
+check's root helper `/usr/lib/yggdrasil/spell-global` ([packages/spell](../packages/spell/README.md)). The two
+`yggdrasil-hypr-*` programs (the loader of the Hyprland session's plugin and the keeper of Hyprland's logs) were removed with
+the Hyprland session on 2026-11-29; their rows below stay as the record of the port.
 
 Measured differently from the cases above: with `tools/parity-shell-ports.py --bench 30`, which first runs every case of
 both on the same made-up world and compares exit code, output, errors, the stand-ins' calls and every file left (131 of 131
@@ -333,7 +335,7 @@ the same, against the scripts at f54dc78, which has the fixes below; 120 of 131 
 being those bugs). Then the everyday cases, 30 runs of each side after two warm-up runs, taking turns, at nice 19, each run
 started by bench-port's launcher inside the case's namespaces (the namespaces' own set-up is not counted).
 
-Most of these programs are a few lines that start another program (busctl, wpctl, hyprctl, pkexec, udisksctl). In the cases
+Most of these programs are a few lines that start another program (busctl, wpctl, pkexec, udisksctl, and at the time hyprctl). In the cases
 that program is a stand-in, a small shell script (about 1.5–2 ms and 3.7 MB each), and it is counted on both sides: in the
 Rust columns it is most of the time and the whole peak memory. The real busctl or wpctl costs the same on both sides.
 
@@ -362,15 +364,16 @@ Rust columns it is most of the time and the whole peak memory. The real busctl o
   there the gain is the shell's start-up, under a millisecond; busctl and wpctl stay.
 - Safer, which is the reason for these ports: no shell between pkexec and yggdrasil-spell or pacman (spell-global and the sudo
   stand-in run as root's front door); pkg-config's flags reach g++ as words, never through the shell's globbing; the Hyprland
-  version is read as JSON, not by a Python one-liner; the old logs are chosen without `find | sort | cut | xargs rm`; Minos's
+  version was read as JSON, not by a Python one-liner; the old logs are chosen without `find | sort | cut | xargs rm`; Minos's
   accent is checked as three numbers before any arithmetic (bash evaluated an accent like `a[$(command)]` as code); and the
   bugs listed in the packages' READMEs and in f54dc78 (a drive named "Photos at home" opened "home").
 
 ### The session's launcher, yggdrasil-session (2026-11-13)
 
-The program the login screen starts ([packages/session](../packages/session/src/session.rs)): the environment, MangoHud's
-look, Hyprland's crash watchdog and safe mode, the copies of Hyprland's log, the monitor log and the restart or shut-down
-after the session. A bash script of 164 lines until 2026-11-13; while the session ran it kept two background shells, one of
+The program the login screen started while the desktop ran on Hyprland (`packages/session/src/session.rs`; removed with the
+Hyprland session on 2026-11-29, when `yggdrasil-compositor-session`, `own_session.rs`, became the session's start): the
+environment, MangoHud's look, Hyprland's crash watchdog and safe mode, the copies of Hyprland's log, the monitor log and
+the restart or shut-down after the session. A bash script of 164 lines until 2026-11-13; while the session ran it kept two background shells, one of
 which started `sleep`, `ls`, `head` and `basename` every five seconds to copy Hyprland's log.
 
 Differential first, with `tools/parity-shell-ports.py --only yggdrasil-session`: 43 of 43 cases the same (exit code, output,
@@ -405,11 +408,12 @@ the process IDs a new process namespace hands out one after another (a thread ta
   `printf`, which read a leading zero as octal, kept here for the comparison), and the crash notice is a forked process with
   its arguments fixed, not a background shell.
 
-The nested-session test the plan asked for (`packages/session/tests/nested_session.rs`, in CI since 2026-11-13) starts this
-launcher with Yggdrasil's own compositor in its headless mode as the compositor, running the session's autostart line from
-yggdrasil.lua against stand-ins: it comes up (the environment reaches the systemd and D-Bus stand-ins with the compositor's
-display, the session target starts), ends cleanly (exit 0, the target stopped, nothing left running, the compositor's
-socket gone), and a compositor killed under it is started again, with the notice ten seconds later. About 11 s for both.
+The nested-session test the plan asked for (`packages/session/tests/nested_session.rs`, in CI from 2026-11-13 until the
+launcher was removed on 2026-11-29) started this launcher with Yggdrasil's own compositor in its headless mode as the
+compositor, running the session's autostart line from yggdrasil.lua against stand-ins: it came up (the environment reached
+the systemd and D-Bus stand-ins with the compositor's display, the session target started), ended cleanly (exit 0, the
+target stopped, nothing left running, the compositor's socket gone), and a compositor killed under it was started again,
+with the notice ten seconds later. About 11 s for both.
 
 ### The graphics card unlock, gpuunlock (2026-11-13)
 

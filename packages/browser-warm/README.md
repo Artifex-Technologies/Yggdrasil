@@ -39,8 +39,8 @@ The `yggdrasil-browser-warm` user service checks every minute.
   background.
 - **Restarting:** it restarts the background browser only when the browser was updated (its program on disk was
   replaced) or your default browser changed. Even then, it only restarts it when it has no windows open and pacman is
-  not installing anything. It finds open windows through the compositor (yggdrasil-wm: Hyprland's
-  window list on its socket, or Yggdrasil's own compositor's). When it cannot tell whether
+  not installing anything. It finds open windows through the compositor (yggdrasil-wm: the window
+  list on the compositor's control socket). When it cannot tell whether
   windows are open, it does not restart anything.
 - **A browser that will not stay running:** if the background browser quits on its own right after it was started
   (gone by the next check), it is tried again after 5 minutes, then after 15. After the third such exit it is not

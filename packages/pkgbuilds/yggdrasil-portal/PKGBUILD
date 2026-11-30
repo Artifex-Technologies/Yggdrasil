@@ -49,7 +49,8 @@ package() {
   install -Dm755 "$srcdir/target/release/yggdrasil-share-picker" "$pkgdir/usr/bin/yggdrasil-share-picker"
   install -Dm644 "$_src/data/yggdrasil.portal" "$pkgdir/usr/share/xdg-desktop-portal/portals/yggdrasil.portal"
   install -Dm644 "$_src/data/org.freedesktop.impl.portal.desktop.yggdrasil.service" "$pkgdir/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.yggdrasil.service"
-  install -Dm644 "$_src/data/yggdrasil-portals.conf" "$pkgdir/usr/share/xdg-desktop-portal/yggdrasil-portals.conf"
+  # the same routing for a session that names the desktop "Yggdrasil" alone (the login screen's start when no session file is there)
+  install -Dm644 "$_src/data/yggdrasil-compositor-portals.conf" "$pkgdir/usr/share/xdg-desktop-portal/yggdrasil-portals.conf"
   install -Dm644 "$_src/data/yggdrasil-compositor-portals.conf" "$pkgdir/usr/share/xdg-desktop-portal/yggdrasil-compositor-portals.conf"
   # the bar's screen sharing item (a bar-item integration)
   install -Dm644 "$_src/data/screen-sharing.conf" "$pkgdir/usr/share/yggdrasil/integrations/screen-sharing.conf"

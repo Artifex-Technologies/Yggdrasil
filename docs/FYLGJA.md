@@ -31,9 +31,10 @@ of its own since 2026-10-25: `yggdrasil-clipboard` (Super+V), see [packages/clip
 
 ## Night Light
 
-Done by hyprsunset (Hyprland's own). The code is shared by the notch and Settings > Displays (the same settings, shown as rows
+Done by hyprsunset (a program of the Hyprland project; Yggdrasil's compositor serves the protocol it sets the colours through,
+`packages/compositor/src/ctm.rs`). The code is shared by the notch and Settings > Displays (the same settings, shown as rows
 there): `packages/yggdrasil-conf/src/nightlight.rs`. hyprsunset is spoken to on its own socket
-(`$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.hyprsunset.sock`) and found in `/proc`; no `hyprctl` or `pgrep` is started.
+(`$XDG_RUNTIME_DIR/hypr/.hyprsunset.sock`) and found in `/proc`; no other program (`pgrep`) is started to ask it anything.
 The settings are kept in `~/.config/hypr/hyprsunset.conf`, whose first line holds them as they are shown
 (`# yggdrasil: temperature=… schedule=… fade=… minutes=…`); a file of the user's own found there is moved to
 `hyprsunset.conf.before-yggdrasil` the first time. The panel starts hyprsunset when the session starts and starts it again if it
@@ -64,7 +65,7 @@ stops (checked every 30 seconds).
 - Stats on real hardware: the NVIDIA readings (`nvidia-smi`; only the parsing is tested against a sample line), AMD (read from `/sys`, untested), Intel graphics (not read at all), the disk's model name on an NVMe drive, the CPU clock on a real machine. The VM showed CPU, RAM, disk, uptime, top apps and the speed test working (179 Mbps down, 33 up).
 - The speed test is approximate (a few streams of a few MB); a gigabit line will read low.
 - Super+V and Super+S pressed on a real keyboard. Under KDE they were written into `kglobalshortcutsrc`;
-  in the Yggdrasil session Hyprland binds them (`packages/session/hyprland/yggdrasil.lua`: Super+V opens
+  now Yggdrasil's compositor binds them (`packages/compositor/src/shortcuts.rs`: Super+V opens
   `yggdrasil-clipboard`, Super+S talks to the assistant through `yggdrasil-panelctl`: a tap starts a hands-free conversation, a tap ends it).
 - Hibernate in the Power section on real hardware.
 - Cover pictures from the web (Spotify) are fetched once with `curl` and cached in

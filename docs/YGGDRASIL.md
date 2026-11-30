@@ -7,7 +7,7 @@ Chymaera OS; [LykanOS](https://github.com/Artifex-Technologies/LykanOS)) will us
 
 | Piece | Today's program (package) | Notes |
 | --- | --- | --- |
-| Session (on Hyprland 0.57: configuration, window rules, keys) | `yggdrasil-session` | the desktop's login entry "Yggdrasil". It is Hyprland's watchdog: after a crash Hyprland starts again with Yggdrasil's settings (safe mode only after 3 crashes in 10 minutes) and the session's programs (panel, idle watch, clipboard, portals: everything of graphical-session.target) are stopped first, so the new Hyprland's autostart starts them all again; the crashed run's log kept in `~/.local/state/yggdrasil/hyprland-logs/`; monitor connects and disconnects are timed in `monitor-events.log` there |
+| Session (the start, the session's target, the window keys, the careful log-out, Safe Mode) | `yggdrasil-compositor-session` (package `yggdrasil-compositor`); `yggdrasil-snap`, `yggdrasil-close`, `yggdrasil-logout` and `yggdrasil-session.target` (package `yggdrasil-session-base`); `yggdrasil-safe` | the desktop's login entry "Yggdrasil". The start runs the compositor on the hardware; the compositor's first program hands the environment to systemd and D-Bus and starts `yggdrasil-session.target`, which starts the autostart folder (the panel, the idle watch and lock, the password box). When the compositor ends, the session's units are stopped. When it does not start, the login screen is back, and its Safe Mode entries start the desktop that last worked ([SAFE_MODE.md](SAFE_MODE.md)). Until 2026-11-29 the session was `yggdrasil-session`, on Hyprland 0.57 |
 | Panel: top bar, dock, tray, Fylgja, notifications, start menu, wallpaper | `yggdrasil-panel` | |
 | Settings | `yggdrasil-settings` | Labyrinth-only pages (games, Artifex apps) are separable |
 | File manager and file chooser | `minos`, `yggdrasil-portal` | |
@@ -15,8 +15,8 @@ Chymaera OS; [LykanOS](https://github.com/Artifex-Technologies/LykanOS)) will us
 | Lock screen, login screen | `yggdrasil-lock`, `yggdrasil-greeter` (package `yggdrasil-lock`) | designs shared |
 | Idle manager (dim, black screen, lock, screen off, sleep) | `yggdrasil-idle` | the pointer hides while dimmed or black. Black screen keeps the monitor on (black pixels; kind to OLEDs), unlike screen off, which some monitors treat as unplugging |
 | Polkit agent, keyring sync, distress password | `yggdrasil-polkit`, `yggdrasil-keyring-sync`, `labyrinth-distress` (+ PAM module) | |
-| Screen sharing, screenshots and picked colours for programs on the own compositor (the portal's ScreenCast and Screenshot) | `yggdrasil-portal`, `yggdrasil-share-picker`, `yggdrasil-screencast` (package `yggdrasil-portal`); `yggdrasil-shot`, `yggdrasil-colorpicker` | built 2026-11-24 ([packages/portal](../packages/portal/README.md), [packages/screencast](../packages/screencast/README.md)); the session on Hyprland uses Hyprland's portal |
-| Compositor | `yggdrasil-compositor` | in progress: nested, headless, and the DRM/KMS backend's first milestone in a virtual machine (2026-11-15, COMPOSITOR.md); Hyprland is the compositor today |
+| Screen sharing, screenshots and picked colours for programs (the portal's ScreenCast and Screenshot) | `yggdrasil-portal`, `yggdrasil-share-picker`, `yggdrasil-screencast` (package `yggdrasil-portal`); `yggdrasil-shot`, `yggdrasil-colorpicker` | built 2026-11-24 ([packages/portal](../packages/portal/README.md), [packages/screencast](../packages/screencast/README.md)) |
+| Compositor | `yggdrasil-compositor` | on Smithay; the desktop's only compositor since 2026-11-29 ([COMPOSITOR.md](COMPOSITOR.md)). It runs on the hardware (DRM/KMS), nested in a window, or headless for tests |
 | Calculator, weather | `yggdrasil-calculator`, `yggdrasil-weather` | small apps |
 | Saga MD (Markdown reader) | `saga-md` | Markdown and text files, formatted or as their source (replaced ghostwriter, KDE's, 2026-11-08) |
 | Look for other programs (colour scheme, GTK colours, cursors) | `ygg-theme`, `ygg-cursors` (package `yggdrasil-theme`; [THEME.md](THEME.md)) | replaced WhiteSur |
@@ -40,7 +40,7 @@ pack and the Labyrinth app tiles (`labyrinth-brand-pack`, `labyrinth-app-icons`)
 Decided (owner, 2026-10-18):
 - The operating system is still called **Labyrinth**; Yggdrasil is only the desktop environment.
 - Step 2 (the rename) **waits until the compositor can replace KWin**, so the whole desktop is renamed once, when it is whole. (In the end it was done on
-  2026-10-23, when Hyprland was chosen as the compositor instead; Yggdrasil's own compositor is still in progress.)
+  2026-10-23, when Hyprland was chosen as the compositor instead; since 2026-11-29 the desktop runs on Yggdrasil's own compositor and Hyprland is gone.)
 - Yggdrasil gets **its own repository**: done, [Artifex-Technologies/Yggdrasil](https://github.com/Artifex-Technologies/Yggdrasil) (the desktop's code moved there on 2026-10-18).
 - LykanOS (then Chymaera) is on hold: the owner wants Labyrinth in a better state first and does not have LykanOS's target device yet. When it starts, LykanOS uses **Labyrinth as a
   template** (installer, boot theme and the like, with LykanOS's own branding) and Yggdrasil as its desktop. Until then, keep Labyrinth's installer and boot theme easy to

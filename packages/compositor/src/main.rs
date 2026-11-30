@@ -1,4 +1,4 @@
-//! yggdrasil-compositor: Yggdrasil's own Wayland compositor, on Smithay, in development (the session runs on Hyprland meanwhile).
+//! yggdrasil-compositor: Yggdrasil's own Wayland compositor, on Smithay. The desktop runs on it.
 //!
 //! It runs nested in a window (winit backend), headless (virtual outputs in memory, for tests), or on the hardware from a text
 //! console (DRM/KMS, udev.rs; developed in a virtual machine, never started inside a running desktop):
@@ -177,7 +177,7 @@ fn start_programs(run: &[Vec<String>], wayland: &str, x11: Option<u32>) {
     for cmd in run {
         let mut c = std::process::Command::new(&cmd[0]);
         plain_signals(&mut c);
-        // never the running desktop's compositor: Yggdrasil's tools (yggdrasil-wm) would act on Hyprland's windows otherwise
+        // never the compositor this one was started inside: a program started here must find this one alone
         c.args(&cmd[1..]).env("WAYLAND_DISPLAY", wayland).env_remove("DISPLAY").env_remove("HYPRLAND_INSTANCE_SIGNATURE");
         if let Some(n) = x11 {
             c.env("DISPLAY", format!(":{n}"));

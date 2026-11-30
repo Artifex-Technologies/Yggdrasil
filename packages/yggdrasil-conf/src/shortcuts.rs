@@ -3,7 +3,7 @@
 //! parsed by the caller into `Bind`); the doc is made from the compositor's built-in table (`markdown`), and a test there keeps it current
 //! (packages/compositor/src/shortcuts.rs).
 
-/// One bind as the compositor reports it: Hyprland's modifier mask (Shift 1, Ctrl 4, Alt 8, Super 64), the key and its description.
+/// One bind as the compositor reports it: the modifier mask (Shift 1, Ctrl 4, Alt 8, Super 64), the key and its description.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bind {
     pub modmask: u32,

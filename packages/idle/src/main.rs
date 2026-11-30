@@ -108,12 +108,12 @@ pub struct App {
     pointer_was: Option<f32>,
 }
 
-/// The value this program sets the compositor's idle-pointer timeout to (Hyprland's `cursor:inactive_timeout`) while it hides the
-/// pointer. Seeing it at start-up means an earlier run ended with the pointer hidden, so it is put back to 0 (the default).
+/// The value this program sets the compositor's idle-pointer timeout to while it hides the pointer. Seeing it at start-up means
+/// an earlier run ended with the pointer hidden, so it is put back to 0 (the default).
 const POINTER_HIDDEN: f32 = 0.25;
 
-/// The compositor's idle-pointer timeout now (seconds; 0 = never hide), or None when no compositor answers (yggdrasil-wm: Hyprland
-/// or Yggdrasil's own).
+/// The compositor's idle-pointer timeout now (seconds; 0 = never hide), or None when no compositor answers (through
+/// yggdrasil-wm).
 fn pointer_timeout() -> Option<f32> {
     yggdrasil_wm::Desk::detect()?.pointer_timeout()
 }

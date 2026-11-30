@@ -1,4 +1,4 @@
-//! The system's settings for input and the screens, as the Hyprland session takes them (packages/session/hyprland/yggdrasil.lua):
+//! The system's settings for input and the screens:
 //! the keyboard layout from the file the installer writes (/etc/X11/xorg.conf.d/00-keyboard.conf; here the test's own etc
 //! folder), Settings > Displays' file (~/.config/yggdrasil/monitors.lua, in the form Settings writes it) read through
 //! yggdrasil-wm as Settings does, the standard wlr-output-management protocol (list, change, test, refuse), and screens plugged
@@ -113,9 +113,9 @@ fn without_the_x11_file_vconsole_conf_then_us() {
     comp.wait(5, "the reason in the log", |c| c.log_tail(50).contains("could not be loaded"));
 }
 
-/// monitors.lua as Settings > Displays writes it (packages/settings: hypr_monitors_lua).
+/// monitors.lua as Settings > Displays writes it (packages/settings: monitors_lua).
 fn monitors_lua(lines: &[&str]) -> String {
-    let mut t = String::from("-- Written by Settings > Displays. Loaded by Yggdrasil's Hyprland config.\n");
+    let mut t = String::from("-- Written by Settings > Displays. Loaded by Yggdrasil's compositor.\n");
     for l in lines {
         t.push_str(l);
         t.push('\n');
@@ -163,7 +163,7 @@ fn settings_monitors_file_sets_modes_scales_places_and_screens_off() {
     assert_eq!((all[1].x, all[1].y, all[1].scale), (-1280, 100, Some(1.25)));
     assert!(all.iter().all(|s| s.make == "Yggdrasil" && s.model == "headless"), "each says its maker and model, a switched-off one too");
 
-    // Settings changes them: it writes the file and asks for a reload (as on Hyprland)
+    // Settings changes them: it writes the file and asks for a reload
     write_monitors(
         &comp.dir,
         &monitors_lua(&[

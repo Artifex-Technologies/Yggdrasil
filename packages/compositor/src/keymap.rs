@@ -1,11 +1,10 @@
-//! The keyboard layout the system was set up with, read the way the session's Hyprland config reads it
-//! (`packages/session/hyprland/yggdrasil.lua`, `system_keyboard`): `/etc/X11/xorg.conf.d/00-keyboard.conf`, which the installer
-//! and `localectl set-x11-keymap` write, its `Option "XkbLayout"`, `"XkbVariant"` and `"XkbOptions"` lines; US when there is none.
-//! One addition: when that file is missing, the `XKBLAYOUT`, `XKBVARIANT` and `XKBOPTIONS` lines of `/etc/vconsole.conf` (the
-//! installer writes the same layout there, and systemd-localed keeps both).
+//! The keyboard layout the system was set up with: `/etc/X11/xorg.conf.d/00-keyboard.conf`, which the installer and
+//! `localectl set-x11-keymap` write, its `Option "XkbLayout"`, `"XkbVariant"` and `"XkbOptions"` lines; US when there is
+//! none. When that file is missing, the `XKBLAYOUT`, `XKBVARIANT` and `XKBOPTIONS` lines of `/etc/vconsole.conf` (the installer
+//! writes the same layout there, and systemd-localed keeps both).
 //!
 //! Read at start and again when either file changes (the config files' watch, configs.rs); a layout set from outside with the
-//! control socket's `keyboard` (the installer's try-out) stays until the system's file changes, as on Hyprland until a reload.
+//! control socket's `keyboard` (the installer's try-out) stays until the system's file changes.
 //! `YGGDRASIL_COMPOSITOR_ETC` names another folder in place of /etc (the tests' own).
 
 use std::path::PathBuf;

@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 yggdrasil-conf = { path = "../yggdrasil-conf" }
-# the compositor's idle-pointer timeout (Hyprland or Yggdrasil's own)
+# the compositor's idle-pointer timeout
 yggdrasil-wm = { path = "../wm" }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }

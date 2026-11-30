@@ -5,7 +5,7 @@ yggdrasil-game-fix: per-game fixes for Steam games (Settings > Games > Game fixe
     yggdrasil-game-fix undo APPID        put the game's files back as they were
 
 The fixes are data (/usr/share/yggdrasil/game-fixes.json, or YGGDRASIL_GAME_FIXES): for each game, settings files and the
-values to set in them. A value can name the screen: {width}, {height} (the desktop's largest monitor: hyprctl, else xrandr;
+values to set in them. A value can name the screen: {width}, {height} (the desktop's largest monitor: the compositor's list, else xrandr;
 YGGDRASIL_SCREEN=WxH overrides). Paths can use {game} (the install folder), {prefix} (Proton's drive_c), {userprofile},
 {localappdata}, {documents}. A file the game has not made yet can be made from a template (a file in the game's folder, or
 lines in the catalogue).

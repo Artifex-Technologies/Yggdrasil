@@ -1,14 +1,12 @@
-//! Keyboard shortcuts handled by the compositor itself: the same table as the Hyprland session's (packages/session/hyprland/
-//! yggdrasil.lua; a test below holds them together), with the same descriptions, the same programs for the keys that start one
-//! (`yggdrasil-panelctl ...`, `yggdrasil-shot`, `loginctl lock-session` ...) and the window keys done here as the session's
-//! `yggdrasil-close` and `yggdrasil-snap` do them on Hyprland.
+//! Keyboard shortcuts handled by the compositor itself: the built-in table (`defaults`) with its descriptions, the programs for
+//! the keys that start one (`yggdrasil-panelctl ...`, `yggdrasil-shot`, `loginctl lock-session` ...) and the window keys done
+//! here as the session's `yggdrasil-close` and `yggdrasil-snap` do them.
 //!
 //! - A binding on a modifier key itself (Super+Super_L: the start menu; Ctrl+Control_L: a Ctrl tap for Find my mouse) runs when
-//!   that key is let go with nothing else pressed in between, and the key still reaches the program (Hyprland's `release` and
-//!   `non_consuming` binds).
-//! - The volume, brightness and magnifier keys repeat while held (Hyprland's `repeating`), after the keyboard's delay and at its
-//!   rate (Settings > Peripherals' input.conf, input.rs; Hyprland's 600 ms and 25 a second when it says nothing).
-//! - Only the media keys work on the lock screen (`works_locked`; Hyprland's `locked`).
+//!   that key is let go with nothing else pressed in between, and the key still reaches the program.
+//! - The volume, brightness and magnifier keys repeat while held, after the keyboard's delay and at its rate (Settings >
+//!   Peripherals' input.conf, input.rs; 600 ms and 25 a second when it says nothing).
+//! - Only the media keys work on the lock screen (`works_locked`).
 //!
 //! `~/.config/yggdrasil/shortcuts.conf` changes the table, one binding per line:
 //!
@@ -36,7 +34,7 @@ pub enum Action {
     Restore,
     Fullscreen,
     Minimize,
-    /// Show the minimized windows over the desktop, again: hide them (Hyprland's special workspace "minimized").
+    /// Show the minimized windows over the desktop, again: hide them.
     ShowMinimized,
     SnapLeft,
     SnapRight,
@@ -157,7 +155,7 @@ pub fn lower(raw: u32) -> u32 {
     }
 }
 
-/// A binding as the shortcut lists read it (Settings > Keyboard Shortcuts, the panel's card): Hyprland's modifier numbers (Shift
+/// A binding as the shortcut lists read it (Settings > Keyboard Shortcuts, the panel's card): the modifier mask (Shift
 /// 1, Ctrl 4, Alt 8, Super 64), the key's xkb name, what it does, and its kind (`release` for a tap, `repeat`, `locked`; comma
 /// separated, `-` for none).
 pub fn listed(b: &Binding) -> (u32, String, String, String) {
@@ -170,7 +168,8 @@ pub fn listed(b: &Binding) -> (u32, String, String, String) {
 }
 
 /// The mouse's bindings, built in (Super and the left button moves the window under the pointer, Super and the right button
-/// resizes it: state.rs's super_drag), as the lists show them: Hyprland's mask, the button as Hyprland names it, what it does.
+/// resizes it: state.rs's super_drag), as the lists show them: the modifier mask, the button (`mouse:` and its evdev code), what
+/// it does.
 pub const MOUSE: [(u32, &str, &str); 2] = [(64, "mouse:272", "Move the window"), (64, "mouse:273", "Resize the window")];
 
 /// What an action does, in words.
@@ -281,7 +280,7 @@ pub fn defaults() -> Vec<Binding> {
         let repeat = what.contains("volume") || what.contains("brightness");
         v.push(Binding { repeat, ..b(key, exec(&format!("yggdrasil-mediakey {what}")), "") });
     }
-    // a laptop's other top-row keys (as the Hyprland session's yggdrasil.lua): screens, airplane mode, notifications, the star key
+    // a laptop's other top-row keys: screens, airplane mode, notifications, the star key
     for (key, what, words) in [
         ("XF86Display", "display", "Screens"),
         ("XF86RFKill", "airplane", "Airplane mode"),
@@ -376,8 +375,8 @@ pub fn switch_vt(modified_sym: u32) -> Option<i32> {
         .then(|| (modified_sym - keysyms::KEY_XF86Switch_VT_1) as i32 + 1)
 }
 
-/// The media keys (volume, microphone, player, brightness) work on the lock screen too, whatever they are bound to (the session's
-/// Hyprland binds them with `locked = true`); no other shortcut runs while the screen is locked.
+/// The media keys (volume, microphone, player, brightness) work on the lock screen too, whatever they are bound to; no other
+/// shortcut runs while the screen is locked.
 pub fn works_locked(sym: u32) -> bool {
     use keysyms as k;
     [

@@ -1,4 +1,4 @@
-//! Windows come back where they were, as in the Hyprland session (`packages/session/hyprland/yggdrasil.lua`, "window-places"):
+//! Windows come back where they were:
 //! when a program's last window closes, its place and size are kept, one line per program in
 //! `~/.local/state/yggdrasil/window-places`:
 //!
@@ -7,7 +7,7 @@
 //! (app id or X11 class, x, y, width, height in the layout's logical pixels), and its next window opens there when the middle of
 //! that spot is still on a screen (kept clear of the bar and the dock after). Only floating windows count: not tiled, maximized,
 //! full screen or minimized, at least 120 x 80; a dialog or a second window of a program that has one open is left where the
-//! program puts it. The same file and lines as the Hyprland session's, so a place kept on one compositor is found on the other.
+//! program puts it. The file has had this form since the desktop ran on Hyprland, so a place kept then is still found.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

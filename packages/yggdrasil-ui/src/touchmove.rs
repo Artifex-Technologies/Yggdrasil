@@ -1,8 +1,8 @@
 //! Moving and resizing a window with a finger. The title bar and the edges ask the compositor to move or resize the window with
 //! the pointer (xdg_toplevel move/resize, through winit's drag_window), which needs a pointer button's serial: a finger has
 //! none, so on a touchscreen nothing happened (an X1 Yoga in tablet mode, 2026-11-13). A finger's drag is done here instead:
-//! about 60 times a second the window is placed where the finger has taken it, through the compositor (yggdrasil-wm: Hyprland
-//! or Yggdrasil's own), from where the finger is in the window and where the window really is.
+//! about 60 times a second the window is placed where the finger has taken it, through the compositor (yggdrasil-wm), from
+//! where the finger is in the window and where the window really is.
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;

@@ -1,5 +1,5 @@
 # Yggdrasil: the person at the screen may read their pointing devices (mice, touchpads, trackballs), so the panel can tell when the
-# left button comes up at the end of a window drag (FancyZones: Hyprland reports no mouse buttons). Keyboards are left alone, and so
+# left button comes up at the end of a window drag (window zones). Keyboards are left alone, and so
 # is a mouse's own keyboard part (its macro keys show up as a separate keyboard device). A mouse with extra buttons is still a
 # mouse. uaccess grants it to the active seat only.
 ACTION=="remove", GOTO="yggdrasil_pointer_end"

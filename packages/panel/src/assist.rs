@@ -276,7 +276,7 @@ mod tests {
         assert_eq!(a.scroll, 0);
     }
 
-    /// On a live session (`cargo test -- --ignored live`; Hyprland or Yggdrasil's own compositor): opens a foot window of its own,
+    /// On a live session (`cargo test -- --ignored live`): opens a foot window of its own,
     /// lists this desktop's windows as Snap Assist does, puts the foot window into a zone and reads back where the compositor put
     /// it, then closes it.
     #[test]

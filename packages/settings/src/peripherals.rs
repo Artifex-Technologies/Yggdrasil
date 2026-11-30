@@ -663,7 +663,7 @@ impl State {
             std::thread::spawn(move || {
                 let r = sys::act("localectl", &["set-x11-keymap", &layout, &model, &variant, &options]);
                 if r.is_ok() {
-                    // the running session too, at once (the session's config reads the system's file at its next start)
+                    // the running session too, at once (the compositor also reads the system's file again when it changes)
                     if let Some(d) = sys::desk() {
                         d.set_keyboard(&layout, &variant);
                     }

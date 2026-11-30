@@ -372,13 +372,11 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     the sign-in screen: `localectl set-x11-keymap`, which asks for the password, then the running session at once), and
     "Keyboard and mouse lights off while dimmed", moved here from Power (the same `lights_off` in
     `~/.config/yggdrasil/idle.conf`). Below them Shortcuts, Spelling and languages, and the Color Picker, as before.
-  - **Where the settings go:** `~/.config/yggdrasil/input.conf` (its form is in `packages/wm/src/input.rs`), which the session's
-    `yggdrasil.lua` reads at every start and reload, so they survive restarts; and the running compositor through yggdrasil-wm
-    (`Desk::apply_input`): on Hyprland its Lua (`hl.config({ input = ... })`) at once, and a reload when a mouse's own settings
-    change (Hyprland keeps `hl.device` rules until its config is read again). A mouse's settings are given to its other parts
-    too (Hyprland lists a mouse's extra buttons as NAME-1, NAME-2, ...). **Not on Yggdrasil's own compositor yet:** there the
-    file is kept and the page says so; the compositor is meant to read the same input.conf on start and `reload` (an item for
-    its gap list, with libinput on the hardware backend).
+  - **Where the settings go:** `~/.config/yggdrasil/input.conf` (its form is in `packages/wm/src/input.rs`), which the
+    compositor reads at every start, when the file changes and on a reload (`packages/compositor/src/input.rs`), so they
+    survive restarts. Settings saves the file and asks the running compositor through yggdrasil-wm to read it again, so a
+    change shows at once. A mouse's settings are given to its other parts too (the compositor lists a mouse's extra buttons
+    as NAME-1, NAME-2, ...).
   - **Razer** (when OpenRazer is installed): each device from OpenRazer's daemon on the session bus (`org.razer`), what it
     offers read from its introspection: the battery, a mouse's DPI (in steps of 50, up to its own maximum) and polling rate, and
     every lighting zone (the whole device, logo, scroll wheel, backlight, left and right) with its brightness, its effect (off,
@@ -390,8 +388,8 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     with none of them and no OpenRazer, one line points to Agora > Devices.
   - **Tests:** the OpenRazer client against a made-up daemon on a peer-to-peer D-Bus socket pair (devices, zones and effects
     from introspection, every change reaching the right method, a daemon that hangs giving up at the time limit); the
-    input.conf form, its writer (temporary folders only) and the Hyprland requests (yggdrasil-wm, against its stand-in
-    socket); the session's reader in plain Lua (`packages/session/tests/input-conf.lua`). The screenshots are made-up devices
+    input.conf form and its writer (temporary folders only; `packages/wm`); the compositor taking the file at its start and
+    when Settings applies it (`packages/compositor/tests/input.rs`, headless). The screenshots are made-up devices
     (`tests/fixtures/peripherals.json`) on Yggdrasil's headless compositor.
   - **Cost** (release build on the headless compositor, Mesa's software renderer, three runs each, before and after): the
     window shows after 0.154-0.174 s and 0.164 s; idle 0.9-1.1 % and 0.9-1.0 % of a core on the Keyboard page; 148-149 MB and
@@ -424,7 +422,7 @@ About only when switched on, have no picture.
 | **VPN > Add VPN Configuration**: WireGuard from a file or pasted. | ![Settings > VPN > Add VPN Configuration](../assets/screenshots/settings-vpn-add.png) |
 | **Displays**: three displays attached, one disconnected; the arrangement box with the main display (1) selected, its settings below. | ![Settings > Displays](../assets/screenshots/settings-displays.png) |
 | **Displays, a disconnected display selected**: grey and smaller in the box, Connect among its settings. | ![Settings > Displays, a disconnected display](../assets/screenshots/settings-displays-connect.png) |
-| **Displays, one display** (`displays-single.json`): its settings at once, no box, no Duplicate or Disconnect. | ![Settings > Displays, one display](../assets/screenshots/settings-displays-single.png) |
+| **Displays, one display** (`displays-single.json`): its settings at once, no box, no Disconnect. | ![Settings > Displays, one display](../assets/screenshots/settings-displays-single.png) |
 | **Sound**: the output with its volume, and a row to Microphone. | ![Settings > Sound](../assets/screenshots/settings-sound.png) |
 | **Peripherals > Mouse**: every mouse, or one by one (`peripherals.json`). | ![Settings > Peripherals > Mouse](../assets/screenshots/settings-peripherals-mouse.png) |
 | **Peripherals > Mouse, a Razer mouse**: OpenRazer's battery, DPI, polling rate and lights. | ![Settings > Peripherals > Mouse, a Razer mouse](../assets/screenshots/settings-peripherals-razer.png) |

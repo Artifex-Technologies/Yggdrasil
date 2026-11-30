@@ -336,7 +336,7 @@ fn the_panel_draws_its_bar_dock_and_wallpaper_and_windows_keep_clear_of_them() {
     // the start menu takes the keyboard at once (exclusive), and gives it back when it closes
     bus.call(&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel", "ToggleStart"]).expect("ToggleStart");
     comp.wait(10, "the start menu with the keyboard", |c| c.focus().starts_with("layer\tyggdrasil-popup\t"));
-    // (modifier keys such as the Super of Super+Up reach the window too, as on Hyprland: only the others count here)
+    // (modifier keys such as the Super of Super+Up reach the window too: only the others count here)
     let typed = |c: &Client| c.state.keys.iter().filter(|(_, k)| ![29, 42, 54, 56, 97, 100, 125, 126].contains(k)).count();
     let before = typed(&c);
     comp.must("type x");
@@ -535,8 +535,7 @@ fn bar_and_dock(c: &mut Client) -> (LayerSurf, LayerSurf) {
     (bar, dock)
 }
 
-/// One of the session's window keys, run once inside the compositor as its shortcut would (a Hyprland is named in the environment
-/// but not there: the compositor's own socket is found first). Its exit code.
+/// One of the session's window keys, run once inside the compositor as its shortcut would. Its exit code.
 fn session_key(comp: &Compositor, bin: &Path, arg: Option<&str>) -> i32 {
     let home = comp.dir.join("home");
     let mut cmd = Command::new(bin);
@@ -545,7 +544,6 @@ fn session_key(comp: &Compositor, bin: &Path, arg: Option<&str>) -> i32 {
         .env("HOME", &home)
         .env("XDG_RUNTIME_DIR", comp.dir.join("run"))
         .env("WAYLAND_DISPLAY", comp.wayland.file_name().unwrap())
-        .env("HYPRLAND_INSTANCE_SIGNATURE", "no-hyprland-here")
         .args(arg)
         .stdin(Stdio::null());
     dies_with_test(&mut cmd).status().expect("the session key runs").code().unwrap_or(-1)
@@ -1279,7 +1277,6 @@ fn start_logout(comp: &Compositor, bin: &Path, path: &Path, arg: &str) -> Child 
         .env("HOME", comp.dir.join("home"))
         .env("XDG_RUNTIME_DIR", comp.dir.join("run"))
         .env("WAYLAND_DISPLAY", comp.wayland.file_name().unwrap())
-        .env("HYPRLAND_INSTANCE_SIGNATURE", "no-hyprland-here")
         .arg(arg)
         .stdin(Stdio::null());
     dies_with_test(&mut cmd).spawn().expect("yggdrasil-logout starts")
@@ -1324,7 +1321,7 @@ fn logout_closes_every_window_then_ends_the_session() {
     assert_eq!(
         std::fs::read_to_string(&calls).unwrap(),
         "systemd-cat [-t] [yggdrasil-session] [echo] [poweroff: every window closed]\n",
-        "no Hyprland portal to stop here"
+        "nothing else is run"
     );
     assert_eq!(std::fs::read_to_string(comp.dir.join("run/yggdrasil-after-session")).unwrap(), "poweroff\n");
     let deadline = Instant::now() + Duration::from_secs(10);

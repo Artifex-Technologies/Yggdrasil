@@ -1,4 +1,4 @@
-# Yggdrasil's own session (yggdrasil-session starts it once Hyprland is up, and stops it when Hyprland ends). Starting it starts the
+# Yggdrasil's session (the compositor's first program starts it, and the session's start stops it when the compositor ends). Starting it starts the
 # graphical session and the autostart folder: the panel, the idle watch and lock, the password box, the keyring check. Those two
 # targets refuse to be started by hand; a session target like this one is how a desktop pulls them in.
 [Unit]

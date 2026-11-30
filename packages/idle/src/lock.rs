@@ -60,8 +60,8 @@ fn lock_before_sleep(running: &Arc<Mutex<Option<Child>>>) {
     }
 }
 
-/// Waits for the locker. It ends with 0 only after the right password; ending any other way (a crash) would leave Hyprland's
-/// "lock screen died" screen up, so it is started again (Hyprland's misc.allow_session_lock_restore lets the new one take over),
+/// Waits for the locker. It ends with 0 only after the right password; ending any other way (a crash) would leave the session
+/// locked with no lock screen to unlock it, so it is started again (the compositor lets a new locker take over from a dead one),
 /// at most a few times a minute so a locker that cannot start does not loop.
 fn watch(running: Arc<Mutex<Option<Child>>>) {
     let mut restarts: Vec<std::time::Instant> = vec![];

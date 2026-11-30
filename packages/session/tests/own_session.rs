@@ -41,7 +41,9 @@ impl World {
         w.tool(
             "fake-compositor",
             &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {l}/compositor\nwhile [ $# -gt 0 ] && [ \"$1\" != --run ]; do shift; done\nshift\n\
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {l}/compositor\n\
+                 printf '%s\\n' \"QT=$QT_QPA_PLATFORMTHEME JAVA=$_JAVA_AWT_WM_NONREPARENTING\" >> {l}/compositor-env\n\
+                 while [ $# -gt 0 ] && [ \"$1\" != --run ]; do shift; done\nshift\n\
                  WAYLAND_DISPLAY=wayland-test DISPLAY=:9 \"$@\"\n\
                  [ -f {l}/plan-after ] && cat {l}/plan-after > \"$XDG_RUNTIME_DIR/yggdrasil-after-session\"\n\
                  exit $(cat {l}/plan-code 2>/dev/null || echo 0)\n"
@@ -180,4 +182,19 @@ fn check_lists_what_the_session_would_do_and_starts_nothing() {
     for noted in ["compositor", "systemctl", "systemd-cat", "dbus", "splash"] {
         assert!(w.log(noted).is_empty(), "{noted} was started");
     }
+}
+
+#[test]
+fn qt_programs_follow_the_desktops_look_unless_the_person_chose_another() {
+    let w = World::new("qt");
+    w.plan(0, None);
+    assert_eq!(w.run(&[]), 0);
+    assert_eq!(w.log("compositor-env"), ["QT=xdgdesktopportal JAVA=1"], "what every program of the session inherits");
+    let sc = w.log("systemctl");
+    assert!(sc[2].contains(" QT_QPA_PLATFORMTHEME") && sc[2].contains(" _JAVA_AWT_WM_NONREPARENTING"), "handed on too: {}", sc[2]);
+    // a platform theme of the person's own choice (qt6ct, say) is left alone
+    let w = World::new("qt-own");
+    w.plan(0, None);
+    assert_eq!(w.run(&[("QT_QPA_PLATFORMTHEME", Path::new("qt6ct"))]), 0);
+    assert_eq!(w.log("compositor-env"), ["QT=qt6ct JAVA=1"]);
 }

@@ -16,10 +16,12 @@ time (no python-gobject), and replaces its colours as the script did; without li
 (GTK's own theme underneath, Yggdrasil's surfaces on top).
 
 `cargo test` carries the script's tests over (the colour scheme, the GTK colours, ini files, apply with and without KDE
-programs). `parity/compare.py` runs both on the same inputs: every print command in many accents, GTK 4's own theme
+programs). `parity/compare.py` ran both on the same inputs: every print command in many accents, GTK 4's own theme
 retinted in 47 accents dark and light, and apply and cursor on every combination of files that may be there before, with
-stand-ins for gsettings, systemctl, hyprctl and pkill (and, for the Rust side, which sets the pointer through yggdrasil-wm, a
-stand-in Hyprland socket that writes the same call down); output, calls and files must be the same.
+stand-ins for gsettings, systemctl, hyprctl and pkill (and, for the Rust side, which set the pointer through yggdrasil-wm, a
+stand-in Hyprland socket that wrote the same call down); output, calls and files had to be the same. That comparison was
+made while the desktop ran on Hyprland. Since 2026-11-29 `ygg-theme` gives the pointer to Yggdrasil's compositor (through
+yggdrasil-wm, its control socket's `cursor-theme`) where the script ran hyprctl, so that one call is no longer the script's.
 
 ## The default system font
 
@@ -84,8 +86,8 @@ and every case: [docs/PORT_NUMBERS.md](../../docs/PORT_NUMBERS.md).
 | `ygg-cursors`, peak memory | 31.6 MB | 16.1 MB | −49 %, 15.5 MB less |
 | on disk | 44 KB of scripts (+ Python, 75 MB, python-gobject and python-pillow) | 1.9 MB (two binaries) | +1.9 MB; the package needs no Python |
 
-`apply` waits for each of the programs it tells (gsettings, systemctl, hyprctl, pkill) and goes on the moment each one
-ends. Until 2026-11-11 it looked every 5 ms instead, and took 21.7 ms; the `apply` numbers above are from a run that day
+`apply` waits for each of the programs it tells (gsettings, systemctl, pkill; hyprctl too when this was measured) and goes
+on the moment each one ends. Until 2026-11-11 it looked every 5 ms instead, and took 21.7 ms; the `apply` numbers above are from a run that day
 after the change, the rest from the first run. GTK 4's library is most of `gtk4-theme`'s time and memory in both.
 
 Until 2026-11-25 `ygg-cursors` was slower than Python with Pillow, whose drawing and resampling are C: 1604 ms against

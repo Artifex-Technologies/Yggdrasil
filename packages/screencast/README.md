@@ -12,9 +12,8 @@ xdg-desktop-portal; three parts of Yggdrasil answer:
    (ext-image-capture-source and ext-image-copy-capture, which the compositor already serves for the panel's window previews)
    and publishes the frames as a PipeWire video stream: a `Video/Source` node.
 
-The session on the own compositor routes screen sharing here: its desktop names are `Yggdrasil-Compositor:Yggdrasil`, and
-xdg-desktop-portal reads `yggdrasil-compositor-portals.conf` (installed with the portal) for that session. The session on
-Hyprland keeps Hyprland's portal for screen sharing (`yggdrasil-portals.conf`).
+The session routes screen sharing here: its desktop names are `Yggdrasil-Compositor:Yggdrasil`, and
+xdg-desktop-portal reads `yggdrasil-compositor-portals.conf` (installed with the portal) for that session.
 
 ## The worker
 

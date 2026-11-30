@@ -1,5 +1,5 @@
-//! Settings > Peripherals' mouse and keyboard settings on the compositor: `~/.config/yggdrasil/input.conf` (yggdrasil-wm's form,
-//! the file the Hyprland session reads) taken at start and again when Settings applies a change (yggdrasil-wm's `apply_input`:
+//! Settings > Peripherals' mouse and keyboard settings on the compositor: `~/.config/yggdrasil/input.conf` (yggdrasil-wm's
+//! form) taken at start and again when Settings applies a change (yggdrasil-wm's `apply_input`:
 //! a reload here). Key repeat as programs are told it; the headless virtual mouse's speed, left-handed buttons, scroll factor
 //! and natural scrolling, every mouse's and in a section of its own; the devices as yggdrasil-wm lists them for Settings.
 

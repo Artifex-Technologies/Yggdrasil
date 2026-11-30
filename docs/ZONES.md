@@ -7,20 +7,18 @@ the space around windows and picks which layouts the sheet shows (`~/.config/ygg
 
 ## How a drag is noticed
 
-Only a **Super+drag** opens the sheet. I learned why on my machine on 2026-10-25, on Hyprland 0.56:
+Only a **Super+drag** opens the sheet. I decided that on my machine on 2026-10-25, when the desktop still ran on Hyprland
+(0.56 then), and the panel has kept the rule on Yggdrasil's own compositor:
 
-- **No drag or mouse-button event.** The Lua API's events cover windows, workspaces, monitors and keys; none fires when a window
-  starts or stops moving, and `hl.is_key_down(272)` answers false while the left button is held (it tracks keyboard keys only).
-- **No binding on the mouse button.** A binding on `mouse:272` (press or release, even `non_consuming`, with or without
-  `binds.pass_mouse_when_bound`) kept the release from ending Hyprland's window move: the window went on following the pointer
-  after the drop until the next click.
-- **Title-bar drags cannot be zoned.** Dragging by the title bar is the app's own move (xdg_toplevel.move). Once the window is
-  placed away from the pointer the app never hears the button come up, and picks the window up again as soon as the pointer moves
-  (Vivaldi, VS Code, Minos, Agora, Obsidian and Ghostty all did). Super+drag is Hyprland's own move and ends cleanly, so it is the
-  one the sheet answers to.
-- **The panel cannot see the pointer during a drag** (the compositor holds it), so it asks the compositor's socket (through
-  yggdrasil-wm, `packages/wm`: Hyprland's socket, or the control socket of Yggdrasil's own compositor; the panel's side is the
-  same on both).
+- **Nothing told the panel about a drag.** Hyprland's Lua events covered windows, workspaces, monitors and keys; none fired
+  when a window started or stopped moving. A binding on the left mouse button kept the release from ending Hyprland's window
+  move: the window went on following the pointer after the drop until the next click. So the panel watches the button itself.
+- **Title-bar drags were not zoned.** Dragging by the title bar is the app's own move (xdg_toplevel.move). Once the window was
+  placed away from the pointer the app never heard the button come up, and picked the window up again as soon as the pointer
+  moved (Vivaldi, VS Code, Minos, Agora, Obsidian and Ghostty all did). Super+drag is the compositor's own move and ends
+  cleanly, so it is the one the sheet answers to.
+- **The panel cannot see the pointer during a drag** (the compositor holds it), so it asks the compositor through
+  yggdrasil-wm (`packages/wm`: the compositor's control socket).
 
 So the panel does it all (`packages/panel/src/zones.rs`):
 
@@ -44,14 +42,13 @@ So the panel does it all (`packages/panel/src/zones.rs`):
    the button comes up. Each tick asks the compositor for the window in front, and the first tick of a press remembers it and
    where it was. Once that window, floating, has moved more than 6 px, each tick also asks for the pointer and the screens. When
    the pointer is at the notch (within 180 px of the middle of its screen, no lower than 30 px under the bar), the panel asks once
-   per drag whether Super is held (on Hyprland `hl.is_key_down('Super_L'/'Super_R')` through an `eval` on its socket, on
-   Yggdrasil's own compositor its control socket's `modifiers`). If so, the sheet opens (unless window zones are off, no layout is
+   per drag whether Super is held (the control socket's `modifiers`). If so, the sheet opens (unless window zones are off, no layout is
    picked, or the window is full screen).
 3. **The drop**: while the sheet is open, a 30 ms timer asks the compositor where the pointer is (the zone under it lights up),
    one question a tick; the sheet is drawn again only when the pointer goes to another zone, not each time it moves. The drop is
    the left button's release and nothing else: its event wakes the panel (the watch of point 1; nothing asks the button in
-   between) and the window goes to the zone under the pointer. The compositor's move ends at that same release (Hyprland's
-   `SUPER + mouse:272` binding, the move grab of Yggdrasil's own compositor), so no other sign is needed; a mouse unplugged
+   between) and the window goes to the zone under the pointer. The compositor's move ends at that same release (its move
+   grab for Super and the left button), so no other sign is needed; a mouse unplugged
    mid-drag counts as let go. A drop off the zones only closes the sheet. The sheet takes no pointer input during a drag, so the
    pointer lands on the dragged app when the button comes up. The window is placed 60 ms after the drop, and Snap Assist opens
    350 ms after it.
@@ -70,10 +67,10 @@ keys again close it); a click on a zone places the window at once, and Snap Assi
 | --- | --- |
 | Layouts, `zones.conf`, the geometry (free area less the bar and dock strips, gaps, scale, rotation) | `packages/yggdrasil-conf/src/zones.rs` |
 | The left button, the drag, the sheet, the drop, placing the window | `packages/panel/src/zones.rs` (hooks in `main.rs`: the buttons' epoll and the `/dev/input` watch in the event loop, `zones.conf` in the settings folder's watch, the `Tick::Spot` and `Tick::Follow` timers, D-Bus `ZonesPick`, `PopupKind::Zones`) |
-| Asking the compositor (the window in front, the pointer, Super held, the screens, placing) | `packages/wm` (yggdrasil-wm: Hyprland or Yggdrasil's own compositor) |
+| Asking the compositor (the window in front, the pointer, Super held, the screens, placing) | `packages/wm` (yggdrasil-wm: the compositor's control socket) |
 | Snap Assist (the other zones offered to the other windows) | `packages/panel/src/assist.rs` (`PopupKind::Assist` in `main.rs`) |
 | Read access to the mice and touchpads | `packages/session/udev/71-yggdrasil-pointer.rules` |
-| The Super+Shift+Z binding | `packages/session/hyprland/yggdrasil.lua`, the "Window zones" block (Hyprland); `packages/compositor/src/shortcuts.rs` (Yggdrasil's own compositor) |
+| The Super+Shift+Z binding | `packages/compositor/src/shortcuts.rs` |
 | `zones` | `packages/panel/src/bin/yggdrasil-panelctl.rs` |
 | Settings > Displays > Window zones | `packages/settings/src/zones_ui.rs` |
 
@@ -84,9 +81,8 @@ and drops an id it does not know.
 
 ## Checked
 
-- 2026-10-25, on Hyprland: a test window sent the same three dispatches the panel sends landed at exactly the computed rectangle
-  (left half of a 3440x1440 screen with a 28 px bar, a 70 px dock and an 8 px gap: 8,36 at 1708x1326); `float enable` with a
-  window address works. Hyprland's socket answers `j/cursorpos` with `{"x": .., "y": ..}`.
+- 2026-10-25, on Hyprland (the compositor then): a test window sent the same three dispatches the panel sent landed at exactly
+  the computed rectangle (left half of a 3440x1440 screen with a 28 px bar, a 70 px dock and an 8 px gap: 8,36 at 1708x1326).
 - 2026-11-24, on a virtual mouse: a mask of the event types in 4 bytes is refused, and `EVIOCGMASK` shows motion (`EV_REL`) and
   `EV_MSC` still passing; in 8 bytes it is taken and only `EV_KEY` passes.
 - 2026-11-25, on Yggdrasil's own compositor, headless: with window zones off, a held button woke the panel 49 times a second (its
@@ -107,10 +103,10 @@ and drops an id it does not know.
   turned off in `zones.conf` close the mouse, and a held button wakes the panel no more than an idle one; on again, the mouse is
   opened again).
 
-## Verified on my machine (2026-10-25)
+## Verified on my machine (2026-10-25, on Hyprland, the compositor then)
 
 - Super+drag to the notch and a drop on a zone: the window is placed and stays (title-bar drags, before they were left out, were
   placed but then followed the pointer again).
 - Snap Assist's window list and placing a window through it (a foot window of the test's own, `cargo test -- --ignored live`).
-- Hyprland's `hl.is_key_down` reports a held Super (zones.log): a drag answered true opened the sheet, the drop was seen as the
+- Hyprland's `hl.is_key_down` reported a held Super (zones.log): a drag answered true opened the sheet, the drop was seen as the
   left button coming up and the window went to its zone; a drag answered false opened nothing.

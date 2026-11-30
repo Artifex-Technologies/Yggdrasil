@@ -6,7 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
 const USAGE: &str = "\
-# yggdrasil-panelctl COMMAND: ask the running panel to do something. For compositor key bindings (Hyprland, Sway, labwc ...) and scripts.
+# yggdrasil-panelctl COMMAND: ask the running panel to do something. For key bindings and scripts.
 #
 #   start            open or close the start menu         (bind to Super)
 #   calendar         open or close the calendar (and the notification pane when it is on)
@@ -19,7 +19,7 @@ const USAGE: &str = "\
 #   zones            the window zones sheet for the window in front, or close it   (bind to Super+Shift+Z)
 #   shortcuts        show or hide the keyboard shortcuts card   (bind to Super+/)
 #   cursor-tap       Ctrl was tapped on its own: two taps in a row put a spotlight on the pointer (Find my mouse)
-# Hyprland example (hyprland.conf):  bind = SUPER, S, exec, yggdrasil-panelctl ask
+# Example (~/.config/yggdrasil/shortcuts.conf):  Super+S = exec yggdrasil-panelctl ask
 ";
 
 fn main() {

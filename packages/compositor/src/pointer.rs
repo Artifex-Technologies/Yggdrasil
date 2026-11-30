@@ -11,8 +11,8 @@
 //! - **What it looks like**: the name a program asks for (cursor-shape-v1; "default" when the pointer is over no program), or the
 //!   program's own picture (wl_pointer.set_cursor, a shared-memory buffer, with its hotspot), or nothing when it hides it.
 //!   Animated cursors show their first picture.
-//! - **Hidden**: after `pointer-timeout` seconds without motion (yggdrasil-idle sets 0.25 while the screen is dimmed, as it sets
-//!   Hyprland's `cursor:inactive_timeout`); the next motion shows it again.
+//! - **Hidden**: after `pointer-timeout` seconds without motion (yggdrasil-idle sets 0.25 while the screen is dimmed); the
+//!   next motion shows it again.
 //! - **Drawn**: headless, over a screen's picture as a hardware cursor plane is: screenshots and screen copies show it only when
 //!   asked (`screenshot NAME FILE pointer`, grim -c, wlr-screencopy's overlay_cursor, ext-image-copy-capture's paint_cursors), so a
 //!   copy of the screen is the same with the pointer anywhere. Nested, the host window draws it (main.rs).

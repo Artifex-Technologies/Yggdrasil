@@ -1745,8 +1745,8 @@ pub fn compare_snapshot(pic: &Picture, name: &str, committed: &[u8]) {
     }
 }
 
-/// Where a maximized window goes in a free room: the session's outer gap (8) and the border (1) inside it all round (Hyprland's
-/// maximize keeps the gaps).
+/// Where a maximized window goes in a free room: the session's outer gap (8) and the border (1) inside it all round (a
+/// maximized window keeps the gaps).
 pub fn maximized_in((x, y, w, h): (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
     (x + 9, y + 9, w - 18, h - 18)
 }

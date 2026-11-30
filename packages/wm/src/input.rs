@@ -252,8 +252,8 @@ pub fn device_name_ok(name: &str) -> bool {
     !name.is_empty() && name.len() <= 128 && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_.:+()".contains(c))
 }
 
-/// The mouse a device belongs to: Hyprland names a device's parts NAME, NAME-1, NAME-2 ... (a mouse is often a pointer and a
-/// keyboard for its extra buttons).
+/// The mouse a device belongs to: the compositor names a device's parts NAME, NAME-1, NAME-2 ... (a mouse is often a pointer
+/// and a keyboard for its extra buttons).
 pub fn group_name(name: &str) -> &str {
     match name.rsplit_once('-') {
         Some((base, n)) if !base.is_empty() && !n.is_empty() && n.len() <= 2 && n.chars().all(|c| c.is_ascii_digit()) => base,

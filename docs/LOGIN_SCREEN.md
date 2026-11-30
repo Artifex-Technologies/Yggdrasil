@@ -1,7 +1,8 @@
 # Login screen (replaced SDDM)
 
-**Status 2026-11-04:** this is the login screen on the owner's PC: greetd is enabled and starts `yggdrasil-greeter` in cage, the
-session it starts is `yggdrasil` (the Yggdrasil session on Hyprland), and SDDM is not installed (KDE is gone since 2026-10-24).
+**Status 2026-11-29:** this is the login screen on the owner's PC: greetd is enabled and starts `yggdrasil-greeter` in cage, the
+session it starts is `yggdrasil-compositor` (the login entry "Yggdrasil": the desktop on its own compositor), and SDDM is not
+installed (KDE is gone since 2026-10-24).
 
 `yggdrasil-greeter` (built from `packages/lock`, next to the lock screen) draws the login screen with the same designs as the lock
 screen (Split by default). It talks to **greetd**, which runs PAM and starts the session; the greeter only passes along what was typed.
@@ -10,7 +11,7 @@ screen (Split by default). It talks to **greetd**, which runs PAM and starts the
 - Keys: type the password and press Enter; **Tab / Down** and **Shift+Tab / Up** switch account (only while nothing is typed); Escape clears.
 - After a wrong password nothing is revealed beyond "Wrong password"; from the fourth in a row the screen makes you wait (2 s doubling to 60 s).
 - Settings: `/etc/yggdrasil/greeter.conf` (`design`, `session`, `wallpaper`). `session` names a file in `/usr/share/wayland-sessions`
-  (e.g. `yggdrasil`); F2 on the login screen picks another when more are installed. The greeter starts its `Exec` and gives greetd the session's environment (`XDG_SESSION_TYPE=wayland`,
+  (e.g. `yggdrasil-compositor`); F2 on the login screen picks another when more are installed. The greeter starts its `Exec` and gives greetd the session's environment (`XDG_SESSION_TYPE=wayland`,
   `XDG_CURRENT_DESKTOP` and `XDG_SESSION_DESKTOP` from `DesktopNames`), as SDDM does.
 - Accounts listed: user ids 1000 and up with a real shell.
 - A second question from PAM (a changed-password prompt, a second factor) is refused with a message; use a terminal for those.

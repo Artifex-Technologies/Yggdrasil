@@ -7,7 +7,7 @@ license = "MPL-2.0"
 
 [dependencies]
 serde_json = "1"
-# whether the browser has windows: the compositor's list (Hyprland or Yggdrasil's own)
+# whether the browser has windows: the compositor's list
 yggdrasil-wm = { path = "../wm" }
 
 [profile.release]

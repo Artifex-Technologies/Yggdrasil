@@ -6,7 +6,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// The largest answer read (Hyprland's client list with a hundred windows is about 100 KB).
+/// The largest answer `request` reads (far more than a compositor's list of windows).
 pub const MAX_REPLY: usize = 4 << 20;
 
 /// Sends `msg` and reads until the other side closes. None when the socket cannot be reached, the time runs out first or the

@@ -1,6 +1,6 @@
 //! Window and screen pictures through the standard capture protocols: ext-image-capture-source (what to capture: a window named
 //! by its ext-foreign-toplevel-list handle, or a screen) and ext-image-copy-capture (the copy into the program's own buffer).
-//! The panel's dock takes its window previews this way (packages/panel/src/capture.rs), on Hyprland and here alike. Smithay ships
+//! The panel's dock takes its window previews this way (packages/panel/src/capture.rs). Smithay ships
 //! the window list (ext-foreign-toplevel-list, toplevels.rs) but not these two, so they are written here.
 //!
 //! The headless backend makes the pictures from memory (headless.rs: a window drawn on its own, at its screen's scale, whether it

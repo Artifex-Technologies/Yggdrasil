@@ -19,7 +19,7 @@ name = "fingerprint"
 path = "src/bin/fingerprint.rs"
 
 [dependencies]
-# the compositor (Hyprland's socket): the built-in screen's turn, its touchscreen and pen
+# the compositor (its control socket): the built-in screen's turn, its touchscreen and pen
 yggdrasil-wm = { path = "../wm" }
 # ~/.config/yggdrasil (tablet.conf)
 yggdrasil-conf = { path = "../yggdrasil-conf" }

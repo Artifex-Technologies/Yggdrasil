@@ -12,7 +12,7 @@ path = "src/main.rs"
 [dependencies]
 yggdrasil-conf = { path = "../yggdrasil-conf" }
 yggdrasil-ui = { path = "../yggdrasil-ui" }
-# the compositor's windows (Hyprland or Yggdrasil's own)
+# the compositor's windows
 yggdrasil-wm = { path = "../wm" }
 eframe = "0.36.2"
 serde_json = "1.0.151"

@@ -99,7 +99,7 @@ impl Vad {
 
 /// What a press of the talk key does. A tap starts a hands-free conversation: she listens until you stop talking (Vad), answers,
 /// and listens again. A tap while she listens, thinks or talks ends it. Only the key going down counts, so it does not matter
-/// which key of Super+S is let go first (Hyprland reports a release only while Super is still held).
+/// which key of Super+S is let go first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tap {
     /// Start a conversation: listen, and send when the speaker stops talking.

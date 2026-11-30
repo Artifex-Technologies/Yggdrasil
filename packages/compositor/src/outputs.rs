@@ -1,20 +1,19 @@
 //! The screens (outputs) and what they are set to: mode, scale, place, turn (transform) and on or off. Four ways set them, all
 //! through `App::configure_outputs`:
-//! - **Settings > Displays' file**, `~/.config/yggdrasil/monitors.lua`, the same file the Hyprland session loads (Settings writes
-//!   it and asks the compositor to reload): `hl.monitor({ output = "DP-1", mode = "2560x1440@143.97", position = "0x0",
-//!   scale = 1.25 })` and `hl.monitor({ output = "HDMI-A-1", disabled = true })` lines. Read at start, when it changes (the
-//!   config files' watch, configs.rs, and `reload`), and for a screen that appears. A screen it does not name gets its own
-//!   size at the fastest rate it has for it (`own_mode`: an ultrawide at 3440x1440@180, not the 60 Hz its EDID names first),
-//!   its own scale (headless: the command line's) and the next place to the right, as the Hyprland session does for a screen
-//!   nothing names (packages/session/hyprland/yggdrasil.lua).
-//! - **wlr-output-management** (outputmgmt.rs), the standard protocol (wlr-randr, kanshi): changes for as long as the session runs,
-//!   as on Hyprland.
+//! - **Settings > Displays' file**, `~/.config/yggdrasil/monitors.lua` (Settings writes it and asks the compositor to reload):
+//!   `hl.monitor({ output = "DP-1", mode = "2560x1440@143.97", position = "0x0", scale = 1.25 })` and
+//!   `hl.monitor({ output = "HDMI-A-1", disabled = true })` lines, the form the file has had since the desktop ran on Hyprland.
+//!   Read at start, when it changes (the config files' watch, configs.rs, and `reload`), and for a screen that appears. A
+//!   screen it does not name gets its own size at the fastest rate it has for it (`own_mode`: an ultrawide at 3440x1440@180,
+//!   not the 60 Hz its EDID names first), its own scale (headless: the command line's) and the next place to the right.
+//! - **wlr-output-management** (outputmgmt.rs), the standard protocol (wlr-randr, kanshi): changes for as long as the session
+//!   runs.
 //! - the headless backend's own commands: `resize` and `scale`, and screens added and removed (`add-output`, `remove-output`).
 //! - the control socket's `transform NAME N` on every backend (the tablet watcher turns a 2-in-1's screen with it).
 //!
-//! A turn is wl_output's numbering, as Hyprland's and Settings' `transform`: 0 upright, 1 to 3 the picture turned 90° counter-
-//! clockwise for each step, 4 to 7 the same mirrored. A screen keeps its turn until something sets another (monitors.lua's
-//! `transform`, when it says one; so reading Settings' file again does not undo the tablet watcher's turn).
+//! A turn is wl_output's numbering, as monitors.lua's and Settings' `transform`: 0 upright, 1 to 3 the picture turned 90°
+//! counter-clockwise for each step, 4 to 7 the same mirrored. A screen keeps its turn until something sets another
+//! (monitors.lua's `transform`, when it says one; so reading Settings' file again does not undo the tablet watcher's turn).
 //!
 //! A screen that goes (removed or switched off) takes its panels with it (they are told `closed`) and its lock surface; the windows
 //! on it move to the first screen, keeping their place on it as far as it fits, and windows on a screen that moves go with it.
@@ -23,7 +22,7 @@
 //! it has not come back by then (`output_unplugged`, `output_back`).
 //!
 //! A mode asked for (monitors.lua, wlr-output-management) is matched to the screen's own modes within half a hertz
-//! (`closest_mode`): Settings and Hyprland write 60 for a panel's 60.003 Hz.
+//! (`closest_mode`): Settings writes 60 for a panel's 60.003 Hz.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -65,7 +64,7 @@ pub struct Rule {
     /// empty: every screen no other rule names
     pub output: String,
     pub mode: Option<Mode>,
-    /// Hyprland's words for a mode ("highrr", "highres"): chosen from the screen's own modes
+    /// a word for a mode ("highrr", "highres"): chosen from the screen's own modes
     pub pick: Option<Pick>,
     pub at: Option<Point<i32, Logical>>,
     pub scale: Option<f64>,
@@ -73,8 +72,8 @@ pub struct Rule {
     pub disabled: bool,
 }
 
-/// Hyprland's words for a mode: the fastest (then the largest), or the largest (then the fastest), both of the screen's own
-/// shape (`pick_mode`).
+/// A word in place of a mode, "highrr" or "highres": the fastest (then the largest), or the largest (then the fastest), both of
+/// the screen's own shape (`pick_mode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
     HighRr,
@@ -88,9 +87,10 @@ fn same_shape(a: Mode, b: Mode) -> bool {
     aw > 0 && ah > 0 && bw > 0 && bh > 0 && (aw * bh - bw * ah).abs() * 100 <= aw * bh
 }
 
-/// The mode of `modes` that `pick` asks for, among the modes of the shape of the screen's own (`preferred`) mode: Hyprland's
-/// `highrr` is the fastest mode of any size and `highres` the largest, which picked a monitor's 800x600 at 60.32 Hz over its
-/// own 2560x2880 at 59.98 and would pick the cinema 4096x2160 a monitor accepts, stretched to its own shape.
+/// The mode of `modes` that `pick` asks for, among the modes of the shape of the screen's own (`preferred`) mode. On
+/// Hyprland, where the words come from, `highrr` is the fastest mode of any size and `highres` the largest, which picked a
+/// monitor's 800x600 at 60.32 Hz over its own 2560x2880 at 59.98 and would pick the cinema 4096x2160 a monitor accepts,
+/// stretched to its own shape.
 pub fn pick_mode(modes: &[Mode], preferred: Mode, pick: Pick) -> Option<Mode> {
     let area = |m: &Mode| i64::from(m.size.w) * i64::from(m.size.h);
     let shaped = modes.iter().copied().filter(|m| same_shape(*m, preferred));
@@ -101,8 +101,7 @@ pub fn pick_mode(modes: &[Mode], preferred: Mode, pick: Pick) -> Option<Mode> {
 }
 
 /// The mode of a screen nothing names: its own (`preferred`) size at the fastest rate it has for it, the preferred mode itself
-/// when nothing at that size is faster. The Hyprland session's rule (yggdrasil.lua's `fastest_own`): a monitor's EDID names
-/// 60 Hz first even when it runs at 144 or 180.
+/// when nothing at that size is faster: a monitor's EDID names 60 Hz first even when it runs at 144 or 180.
 pub fn own_mode(modes: &[Mode], preferred: Mode) -> Mode {
     modes
         .iter()
@@ -140,7 +139,7 @@ pub struct Heads {
 pub const UNPLUG_GRACE: Duration = Duration::from_secs(2);
 
 /// The mode of `modes` that is `want`: the same size and the closest refresh within half a hertz (monitors.lua's 60 for a
-/// panel's 60.003 Hz, as Hyprland matches it). None when the screen has no such mode.
+/// panel's 60.003 Hz). None when the screen has no such mode.
 pub fn closest_mode(modes: &[Mode], want: Mode) -> Option<Mode> {
     modes
         .iter()
@@ -224,7 +223,7 @@ fn parse_at(s: &str) -> Option<Point<i32, Logical>> {
 }
 
 /// The `hl.monitor({ ... })` calls of monitors.lua, in order (the file Settings > Displays writes, or one written by hand in
-/// the same form). Anything else in it is Lua for Hyprland alone and left out.
+/// the same form). Anything else in it is left out.
 pub fn parse_rules(text: &str) -> Vec<Rule> {
     let text: String = text.lines().map(|l| code(l).to_string() + "\n").collect();
     let mut rules = vec![];
@@ -262,8 +261,7 @@ pub fn parse_rules(text: &str) -> Vec<Rule> {
 
 /// What the rules say a screen is to be: the last rule naming it, else the last for every screen, else what it has by itself
 /// (its own size at its fastest rate there, `own_mode`). `modes` are the screen's own (for that and "highrr" and "highres").
-/// A rule without a mode keeps the preferred one, as on Hyprland (whose session works out the fastest rate only for a screen
-/// no rule names), so monitors.lua means the same on both.
+/// A rule without a mode keeps the preferred one: the fastest rate is worked out only for a screen no rule names.
 pub fn want_from_rules(rules: &[Rule], name: &str, preferred: Mode, modes: &[Mode], default_scale: f64) -> Want {
     let rule = rules.iter().rev().find(|r| r.output == name).or_else(|| rules.iter().rev().find(|r| r.output.is_empty()));
     match rule {
@@ -588,8 +586,8 @@ mod tests {
 
     #[test]
     fn settings_monitors_file_is_read() {
-        // as packages/settings (hypr_monitors_lua) writes it
-        let text = "-- Written by Settings > Displays. Loaded by Yggdrasil's Hyprland config.\n\
+        // as packages/settings (monitors_lua) writes it
+        let text = "-- Written by Settings > Displays. Loaded by Yggdrasil's compositor.\n\
             hl.monitor({ output = \"DP-1\", mode = \"3440x1440@174.96\", position = \"0x0\", scale = 1 })\n\
             hl.monitor({ output = \"HDMI-A-1\", disabled = true })\n\
             hl.monitor({ output = \"DP-2\", mode = \"1920x1080@60.00\", position = \"-1920x200\", scale = 1.25 })\n";
@@ -609,7 +607,7 @@ mod tests {
         );
         assert!(r[1].disabled && r[1].output == "HDMI-A-1" && r[1].mode.is_none());
         assert_eq!((r[2].at, r[2].scale), (Some((-1920, 200).into()), Some(1.25)));
-        // the session's own default rule and one written by hand
+        // a rule for every screen and one written by hand
         let r = parse_rules(
             "hl.monitor({ output = \"\", mode = \"highrr\", position = \"auto\", scale = 1 }) -- every screen\n\
             hl.monitor({output='X-1',mode='800x600'}) -- hl.monitor({ output = \"Y\" })\n",
@@ -618,7 +616,7 @@ mod tests {
         assert_eq!((r[0].output.as_str(), r[0].mode, r[0].at, r[0].scale), ("", None, None, Some(1.0)));
         assert_eq!(r[1].mode, Some(mode(800, 600, 60_000)));
         assert!(parse_rules("print('hl.monitor(')").is_empty());
-        // a turn (Settings' and Hyprland's `transform`, wl_output's numbers); anything else is no turn
+        // a turn (Settings' `transform`, wl_output's numbers); anything else is no turn
         let r = parse_rules(
             "hl.monitor({ output = \"eDP-1\", mode = \"1920x1200@60\", position = \"0x0\", scale = 1.25, transform = 1 })\n\
             hl.monitor({ output = \"DP-1\", transform = 7 })\nhl.monitor({ output = \"DP-2\", transform = 9 })\n",
@@ -636,7 +634,7 @@ mod tests {
 
     #[test]
     fn a_mode_asked_for_is_matched_within_half_a_hertz() {
-        // the laptop's panel offers 60.003 Hz; Settings (as Hyprland lists it) writes 60
+        // the laptop's panel offers 60.003 Hz; Settings writes 60
         let modes = [mode(1920, 1200, 60_003), mode(1920, 1200, 48_002), mode(1280, 800, 59_910), mode(1280, 800, 60_000)];
         let want = parse_mode("1920x1200@60").unwrap();
         assert_eq!(closest_mode(&modes, want), Some(mode(1920, 1200, 60_003)));
@@ -667,12 +665,12 @@ mod tests {
         assert_eq!((parse_mode("preferred"), parse_mode("0x10"), parse_mode("10x10@-1")), (None, None, None));
     }
 
-    /// "WxH@Hz" into modes, the first the monitor's own (preferred), as `hyprctl monitors all` lists them
+    /// "WxH@Hz" into modes, the first the monitor's own (preferred)
     fn modes(list: &[&str]) -> Vec<Mode> {
         list.iter().map(|s| parse_mode(s).unwrap()).collect()
     }
 
-    /// An ultrawide's modes (an X34, as Hyprland listed them on 2026-11-13; packages/session/tests/monitor-modes.lua): 60 Hz
+    /// An ultrawide's modes (an X34's, as listed on 2026-11-13): 60 Hz
     /// first, the fast modes at its own size later; and two added for the test, the cinema (DCI) 4096x2160 a TV-minded EDID
     /// lists and a 2560x1080 of the same shape within 1 %.
     fn ultrawide() -> Vec<Mode> {
@@ -711,7 +709,7 @@ mod tests {
 
     #[test]
     fn a_screen_nothing_names_runs_at_its_own_size_at_its_fastest_rate() {
-        // an empty monitors.lua (or none): the Hyprland session's rule, not the 60 Hz the EDID names first
+        // an empty monitors.lua (or none): its own size at its fastest rate, not the 60 Hz the EDID names first
         let (uw, t) = (ultrawide(), tall());
         assert_eq!(want_from_rules(&[], "DP-1", uw[0], &uw, 1.0).mode, mode(3440, 1440, 180_000));
         assert_eq!(want_from_rules(&[], "DP-3", t[0], &t, 1.0).mode, mode(2560, 2880, 59_980), "not 800x600@60.32");
@@ -723,7 +721,7 @@ mod tests {
         assert_eq!(want_from_rules(&[], "eDP-1", panel[0], &panel, 1.25).mode, panel[0]);
         // headless (one mode, or none known): the command line's
         assert_eq!(want_from_rules(&[], "HEADLESS-1", mode(1600, 900, 60_000), &[], 1.0).mode, mode(1600, 900, 60_000));
-        // a rule naming the screen without a mode keeps the preferred one, as Hyprland does with it
+        // a rule naming the screen without a mode keeps the preferred one
         let named = parse_rules("hl.monitor({ output = \"DP-1\", scale = 1.25 })\n");
         assert_eq!(want_from_rules(&named, "DP-1", uw[0], &uw, 1.0).mode, uw[0]);
         let words = parse_rules("hl.monitor({ output = \"DP-1\", mode = \"preferred\" })\n");

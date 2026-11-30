@@ -8,8 +8,8 @@
 //! starts; a command not listed gets no answer) and none is started, every change (`sys::act`) is refused, and the Wi-Fi
 //! scan is `scan` (yggdrasil-wifiscan's fixture lines) instead of the radio's. Settings > Peripherals lists `razer` instead of
 //! asking OpenRazer's daemon (none when it is missing: as if OpenRazer were not installed), takes the programs in `tools` as
-//! the ones installed, and the compositor's devices from `run`'s `hyprctl -j devices`. Release builds never read it.
-//! Examples: packages/settings/tests/fixtures/wifi.json, peripherals.json.
+//! the ones installed, and the compositor's devices from `run`'s `yggdrasil-compositor ctl devices`. Release builds never read
+//! it. Examples: packages/settings/tests/fixtures/wifi.json, peripherals.json.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;

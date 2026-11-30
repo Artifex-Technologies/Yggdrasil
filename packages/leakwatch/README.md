@@ -5,14 +5,14 @@ program, ours and others' (browsers, Sunshine, system services), in any language
 
 ## Why
 
-On 2026-11-09 the panel had left 819 of its old images with Hyprland: about 4 GB after a day and a half. The panel itself
-looked small (121 MB), because the memory was counted in Hyprland, and Hyprland is not ours. So the leak watch looks in two
-places:
+On 2026-11-09 the panel had left 819 of its old images with the compositor (Hyprland then): about 4 GB after a day and a
+half. The panel itself looked small (121 MB), because the memory was counted in the compositor's process. So the leak watch
+looks in two places:
 
 - **Each program**: its memory in RAM plus what of it was pushed out to swap (`VmRSS` + `VmSwap` in `/proc/PID/status`), so a
   leak that is being swapped out still counts.
-- **What each program left with the compositor**: Hyprland's shared memory, grouped by the name the program gave its buffers
-  (`memfd:yggdrasil-panel`, from Hyprland's `/proc/PID/smaps`). A program that drops images without telling the compositor
+- **What each program left with the compositor**: the compositor's shared memory, grouped by the name the program gave its
+  buffers (`memfd:yggdrasil-panel`, from the compositor's `/proc/PID/smaps`). A program that drops images without telling the compositor
   shows up here and nowhere else.
 
 ## How it decides

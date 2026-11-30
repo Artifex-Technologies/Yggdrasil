@@ -21,9 +21,9 @@ const MINIMIZE: Color32 = Color32::from_rgb(0xfe, 0xbc, 0x2e);
 const MAXIMIZE: Color32 = Color32::from_rgb(0x28, 0xc8, 0x40);
 const CLOSE: Color32 = Color32::from_rgb(0xff, 0x5f, 0x57);
 
-/// Whether the window is maximized: the compositor says so and it nearly fills its screen. Hyprland 0.57 also says
-/// "maximized" for a floating window (1280x800 on a 3440x1440 screen: YGG-75), which then read "Restore" and could not be
-/// maximized with a double-click; Daedalus checks the size the same way (`frame::fills`).
+/// Whether the window is maximized: the compositor says so and it nearly fills its screen. The compositor's word alone
+/// is not taken: one said "maximized" for a floating window (1280x800 on a 3440x1440 screen: YGG-75), which then read "Restore"
+/// and could not be maximized with a double-click; Daedalus checks the size the same way (`frame::fills`).
 fn maximized(ctx: &egui::Context) -> bool {
     ctx.input(|i| {
         let v = i.viewport();
@@ -115,7 +115,7 @@ pub fn window_controls(ui: &mut egui::Ui, pal: &Palette) {
     let _ = pal;
 }
 
-/// Minimizes the window: the standard request to the compositor (under Hyprland, Yggdrasil's session plugin acts on it).
+/// Minimizes the window: the standard request to the compositor (xdg_toplevel's set_minimized).
 fn minimize(ctx: &egui::Context) {
     ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
 }
@@ -190,7 +190,7 @@ pub fn outline(ctx: &egui::Context, pal: &Palette) {
 mod tests {
     use super::*;
 
-    /// YGG-75: Hyprland's "maximized" for a floating window is not taken; a window that fills its screen beside a bar
+    /// YGG-75: a compositor's "maximized" for a floating window is not taken; a window that fills its screen beside a bar
     /// is; without sizes the compositor's word stands.
     #[test]
     fn maximized_means_the_window_fills_its_screen() {

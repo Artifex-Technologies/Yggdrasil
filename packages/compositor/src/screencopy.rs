@@ -1,12 +1,12 @@
 //! wlr-screencopy (version 3): a program asks for a copy of an output, or of a part of it, in a shared-memory buffer of its own.
-//! grim (and with it yggdrasil-shot and the colour picker) and Sunshine take screenshots and stream the screen this way on
-//! Hyprland. Smithay does not ship this protocol, so it is written here, like wlr-foreign-toplevel in toplevels.rs.
+//! grim (and with it yggdrasil-shot and the colour picker) and Sunshine take screenshots and stream the screen this way.
+//! Smithay does not ship this protocol, so it is written here, like wlr-foreign-toplevel in toplevels.rs.
 //!
 //! The headless backend fills the copies from its pictures in memory (headless.rs), the hardware backend draws them again on the
 //! GPU (readback.rs); the nested window offers none. While the session is locked the picture is the lock screen's, so a copy
 //! never shows what the lock hides. Copies go in XRGB8888 (ARGB8888 is accepted too) in shared memory, and on the hardware
 //! backend with OpenGL ES also in a GPU buffer (version 3's linux_dmabuf, for a whole screen: `Screencopy::dmabuf`). The pointer
-//! is painted into shared memory when the program asks (overlay_cursor: grim -c), as on Hyprland.
+//! is painted into shared memory when the program asks (overlay_cursor: grim -c).
 
 use std::collections::HashSet;
 use std::sync::Mutex;

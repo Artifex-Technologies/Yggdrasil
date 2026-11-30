@@ -53,7 +53,7 @@ libc = "0.2"
 regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 yggdrasil-pycompat = { path = "../pycompat" }
-# game-fix: the screen's size from the compositor (Hyprland or Yggdrasil's own)
+# game-fix: the screen's size from the compositor
 yggdrasil-wm = { path = "../wm" }
 ureq = "3"
 serde_json = "1"

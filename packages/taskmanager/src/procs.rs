@@ -279,7 +279,7 @@ pub fn descendants(root: u32, kids: &HashMap<u32, Vec<u32>>) -> Vec<u32> {
     out
 }
 
-/// A window on the desktop (from Hyprland).
+/// A window on the desktop (from the compositor).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Window {
     pub address: String,

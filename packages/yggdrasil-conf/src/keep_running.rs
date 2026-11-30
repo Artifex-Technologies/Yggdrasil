@@ -1,5 +1,5 @@
 //! Programs that keep running in the background: closing their window (Super+Q, Alt+F4, Super+W) minimizes it instead, so music
-//! keeps playing and Fylgja keeps showing what plays. `yggdrasil-close` on Hyprland and Yggdrasil's own compositor both ask here.
+//! keeps playing and Fylgja keeps showing what plays. `yggdrasil-close` and the compositor's own close keys both ask here.
 //!
 //! The list: `~/.config/yggdrasil/keep-running`, one window class per line (# comments). Without the file: Spotify.
 

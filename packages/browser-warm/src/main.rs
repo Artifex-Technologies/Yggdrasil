@@ -324,7 +324,7 @@ fn has_windows(pid: u32) -> Option<bool> {
     Some(windows_of(&windows, |w| w == pid || descends_from(w, pid)))
 }
 
-/// Whether any of the compositor's windows (yggdrasil-wm: Hyprland or Yggdrasil's own) belongs to one of these processes.
+/// Whether any of the compositor's windows (through yggdrasil-wm) belongs to one of these processes.
 fn windows_of(windows: &[yggdrasil_wm::Window], ours: impl Fn(u32) -> bool) -> bool {
     windows.iter().filter_map(|w| w.pid).any(ours)
 }

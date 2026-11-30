@@ -76,8 +76,8 @@ pub struct Win {
     pub steam_for: String,
 }
 
-/// A window as the compositor lets the panel handle it, through the standard wlr-foreign-toplevel-management protocol
-/// (Hyprland, Sway, labwc ...). Everything the panel does to a window goes through these methods.
+/// A window as the compositor lets the panel handle it, through the standard wlr-foreign-toplevel-management protocol.
+/// Everything the panel does to a window goes through these methods.
 pub enum WinHandle {
     Wlr(ZwlrForeignToplevelHandleV1),
 }

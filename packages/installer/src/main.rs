@@ -378,9 +378,8 @@ fn keyboard_choices(lst: &str, available: &[String]) -> Vec<KbChoice> {
     out
 }
 
-/// The live session types with this keyboard from now on (the compositor, through yggdrasil-wm: Hyprland's `input` setting, or
-/// Yggdrasil's own compositor's keyboard layout), so the box on the page tries the layout chosen. Asked on a thread of its own, so
-/// the page never waits for it.
+/// The live session types with this keyboard from now on (the compositor's keyboard layout, set through yggdrasil-wm), so the
+/// box on the page tries the layout chosen. Asked on a thread of its own, so the page never waits for it.
 fn try_keyboard(c: &KbChoice) {
     let (layout, variant) = (c.layout.clone(), c.variant.clone());
     std::thread::spawn(move || {

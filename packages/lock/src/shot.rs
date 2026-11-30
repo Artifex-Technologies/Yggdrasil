@@ -407,8 +407,8 @@ fn from_ppm(data: &[u8]) -> Option<Img> {
     Some(Img { w, h, bright, dim })
 }
 
-/// The windows on each screen, from the compositor (yggdrasil-wm: Hyprland or Yggdrasil's own), in each screen's picture's
-/// pixels. Empty when it does not answer: then a click takes the screen.
+/// The windows on each screen, from the compositor (through yggdrasil-wm), in each screen's picture's pixels. Empty when it does
+/// not answer: then a click takes the screen.
 fn compositor_windows() -> std::collections::HashMap<String, Vec<R>> {
     let Some(d) = yggdrasil_wm::Desk::detect() else { return Default::default() };
     let screens = d.screens();

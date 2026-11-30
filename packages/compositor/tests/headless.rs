@@ -390,7 +390,7 @@ fn save_in_steps(file: &std::path::Path, text: &str, pause: Duration) {
 #[test]
 fn a_file_saved_in_steps_is_read_once_it_is_finished() {
     let _l = limit(90, "files saved in steps");
-    let monitors = "-- Written by Settings > Displays. Loaded by Yggdrasil's Hyprland config.\n\
+    let monitors = "-- Written by Settings > Displays. Loaded by Yggdrasil's compositor.\n\
                     hl.monitor({ output = \"HEADLESS-1\", mode = \"1920x1080@60.00\", position = \"0x0\", scale = 1 })\n\
                     hl.monitor({ output = \"HEADLESS-2\", mode = \"1280x720@60.00\", position = \"1920x0\", scale = 1.5 })\n";
     let input =

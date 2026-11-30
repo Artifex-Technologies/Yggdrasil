@@ -20,9 +20,9 @@ accents. It follows the switch without a restart. Still missing: colour filters 
 
 **Status 2026-11-04:** KDE is gone (removed from the owner's PC on 2026-10-24), and with it everything this audit said was still
 KDE's: `kaccess` (sticky, slow and bounce keys, mouse keys), KWin's zoom and high-contrast effects, KDE's Orca hook and
-`qt6-virtualkeyboard` are not installed now. The Yggdrasil session runs on Hyprland 0.57, and **nothing replaces them yet**: there
-are no sticky, slow or bounce keys, no mouse keys, no screen magnifier, no high-contrast mode and no on-screen keyboard. Details in
-the table and in items 7 and 8 below.
+`qt6-virtualkeyboard` are not installed now. The Yggdrasil session ran on Hyprland 0.57 then, and **nothing replaced them at that
+date**: there were no sticky, slow or bounce keys, no mouse keys, no screen magnifier, no high-contrast mode and no on-screen
+keyboard. What is there now: the status of 2026-11-29 above, and items 7 and 8 below.
 
 Why now (2026-10-16): my inventory of what KDE did on this machine (in my private plans) says `kaccess` and the screen reader hook must not be dropped without a plan. Labyrinth's own desktop
 pieces (panel, lock screen, polkit box, Settings, Minos) are replacing KDE's, so each one has to keep, or provide, what KDE gave.
@@ -38,7 +38,7 @@ on one: those results are listed as "unverified".
 | Lock screen | custom (`yggdrasil-lock`) | **No** | Password typing and Enter only | a screen-reader user cannot tell that it is locked or whether a password failed |
 | Calculator | egui | as above | as above | |
 | Boot menu / installer | GRUB / `yggdrasil-installer` (egui, eframe 0.36) | installer: as the egui apps above (AccessKit is in its lock, unverified); GRUB: none | installer: Tab and arrows in egui widgets | the live ISO has no speech boot entry; Calamares is no longer used (removed from Labyrinth's ISO on 2026-11-07) |
-| Compositor features (zoom, high contrast colours, sticky keys) | were KWin and kaccess; today Hyprland | **Missing since KDE left (2026-10-24)** | | Hyprland 0.57 has a zoom around the pointer (`cursor:zoom_factor`) that Yggdrasil does not switch on or offer anywhere, and no sticky, slow or bounce keys setting; no high-contrast mode |
+| Compositor features (zoom, high contrast colours, sticky keys) | were KWin and kaccess; today Yggdrasil's compositor | | Super+Alt+= / - / 0 for the zoom | The compositor zooms around the pointer (also Zoom in Settings > Accessibility). High contrast is a palette of the egui apps, not the compositor's. **Sticky, slow and bounce keys are missing since KDE left (2026-10-24)** |
 
 On this machine (rechecked 2026-11-04): the AT-SPI bus is running (`at-spi2-core` is installed); **Orca and Speech Dispatcher are not
 installed**; eSpeak NG is. `kaccess` is not installed; the file `~/.config/kaccessrc` (KDE's hook that started Orca when asked) is
@@ -72,10 +72,9 @@ is upgraded.
 6. **Orca, Speech Dispatcher and eSpeak NG come as the optional component `accessibility`** (and in the "everything" preset), not
    by default. Super+Alt+S starts or stops Orca (`yggdrasil-screen-reader`) and says how to install it when it is missing. The
    live ISO has no boot entry that starts with speech, and there is no braille support.
-7. **No sticky, slow or bounce keys, no mouse keys and no mono audio:** the keys came from KDE, which is gone, and Hyprland 0.57
-   has no setting for them. The magnifier zooms around the pointer (Super+Alt+= / - / 0, and Zoom in Settings >
-   Accessibility) on Hyprland and on Yggdrasil's own compositor; on the own compositor the window switcher's cards and a full
-   screen game drawn opaque are not magnified.
+7. **No sticky, slow or bounce keys, no mouse keys and no mono audio:** the keys came from KDE, which is gone, and Yggdrasil's
+   compositor has no setting for them. The magnifier zooms around the pointer (Super+Alt+= / - / 0, and Zoom in Settings >
+   Accessibility); the window switcher's cards, a full screen game drawn opaque and the pointer itself are not magnified.
 8. **On-screen keyboard:** wvkbd (Agora's "On-screen keyboard") shows in tablet mode on a 2-in-1 while no keyboard is plugged in
    (DESKTOP.md, "Tablet mode and rotation"). It cannot be opened on demand, and the lock screen and password box, which draw
    their own fields, have none.

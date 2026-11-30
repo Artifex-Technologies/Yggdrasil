@@ -1,9 +1,8 @@
 //! yggdrasil-compositor-session: Yggdrasil's session on its own compositor, started by the login screen
-//! (yggdrasil-compositor.desktop in /usr/share/wayland-sessions). It is the Hyprland session's start without Hyprland: the
-//! compositor drives the screens itself (`--drm`, through logind) and runs `yggdrasil-compositor-session --autostart` as its
-//! first program, which does what yggdrasil.lua's autostart line does: the environment handed to systemd and D-Bus, and
-//! yggdrasil-session.target, which starts the autostart folder (the panel, the idle watch and lock, the password box, the
-//! battery and tablet watches). When the compositor ends, the session's units are stopped.
+//! (yggdrasil-compositor.desktop in /usr/share/wayland-sessions). The compositor drives the screens itself (`--drm`, through
+//! logind) and runs `yggdrasil-compositor-session --autostart` as its first program, which hands the environment to systemd and
+//! D-Bus and starts yggdrasil-session.target, which starts the autostart folder (the panel, the idle watch and lock, the
+//! password box, the battery and tablet watches). When the compositor ends, the session's units are stopped.
 //!
 //! When the compositor does not start, the session ends and the login screen is back: its Safe Mode entries start the desktop
 //! that last worked (safe.rs). Its log: the user journal, `journalctl --user -t yggdrasil-compositor-session -t
@@ -36,7 +35,7 @@ const PROVEN_SECS: u64 = 600;
 pub fn environment(nvidia: bool) -> Vec<(&'static str, &'static str)> {
     let mut v = vec![
         // Yggdrasil-Compositor first: the portal reads its routing from yggdrasil-compositor-portals.conf (screen sharing is
-        // Yggdrasil's own here, Hyprland's on Hyprland); programs still find Yggdrasil in the list
+        // Yggdrasil's own); programs still find Yggdrasil in the list
         ("XDG_CURRENT_DESKTOP", "Yggdrasil-Compositor:Yggdrasil"),
         ("XDG_SESSION_DESKTOP", "yggdrasil"),
         ("XDG_SESSION_TYPE", "wayland"),
@@ -45,13 +44,21 @@ pub fn environment(nvidia: bool) -> Vec<(&'static str, &'static str)> {
         ("MOZ_ENABLE_WAYLAND", "1"),
         ("ELECTRON_OZONE_PLATFORM_HINT", "auto"),
     ];
-    // NVIDIA's driver: video decoding through it (VA-API's nvidia driver, its direct backend) and GLX through NVIDIA's library,
-    // as the Hyprland session sets them (session.rs)
+    // NVIDIA's driver: video decoding through it (VA-API's nvidia driver, its direct backend) and GLX through NVIDIA's library
     if nvidia {
         v.extend([("LIBVA_DRIVER_NAME", "nvidia"), ("__GLX_VENDOR_LIBRARY_NAME", "nvidia"), ("NVD_BACKEND", "direct")]);
     }
     v
 }
+
+/// What the session sets only when the person has not set it themselves (a platform theme of their own choice stays).
+pub const UNLESS_SET: [(&str, &str); 2] = [
+    // Qt programs follow Yggdrasil's dark or light and accent through the desktop portal (Qt's own platform theme, no theme
+    // plugin needed); without it they are plain light grey
+    ("QT_QPA_PLATFORMTHEME", "xdgdesktopportal"),
+    // Java's windows under XWayland stay blank without it on a compositor that does not put windows inside a frame of its own
+    ("_JAVA_AWT_WM_NONREPARENTING", "1"),
+];
 
 /// The autostart, once the compositor's sockets exist, in order: each a command. A session that ended without its cleanup
 /// (killed, or the login screen restarted) can leave graphical-session.target and yggdrasil-session.target active with their
@@ -61,7 +68,7 @@ pub fn environment(nvidia: bool) -> Vec<(&'static str, &'static str)> {
 pub fn autostart_steps(nvidia: bool, own_panel: Option<&Path>) -> Vec<Vec<OsString>> {
     let s = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
     let mut import = s(&["systemctl", "--user", "import-environment", "WAYLAND_DISPLAY", "DISPLAY"]);
-    import.extend(environment(nvidia).into_iter().map(|(k, _)| OsString::from(k)));
+    import.extend(environment(nvidia).into_iter().chain(UNLESS_SET).map(|(k, _)| OsString::from(k)));
     let mut steps = vec![
         s(&["systemctl", "--user", "stop", "graphical-session.target"]),
         s(&["systemctl", "--user", "reset-failed"]),
@@ -149,7 +156,7 @@ fn runtime() -> PathBuf {
 }
 
 /// `yggdrasil-compositor-session --autostart`: run by the compositor as its first program, with WAYLAND_DISPLAY and DISPLAY
-/// set. The sign-in animation first, as Hyprland's session starts it (yggdrasil.lua): yggdrasil-splash covers the screens
+/// set. The sign-in animation first: yggdrasil-splash covers the screens
 /// until the top bar is up or twelve seconds have passed; Settings > Appearance > Boot screen chooses what it shows, or off.
 pub fn autostart() -> i32 {
     let _ = Command::new("systemd-cat").args(["-t", "yggdrasil-splash", "yggdrasil-splash"]).stdin(Stdio::null()).spawn();
@@ -176,6 +183,9 @@ pub fn check_text(nvidia: bool, own_panel: Option<&Path>, compositor: &str) -> S
     for (k, v) in environment(nvidia) {
         out += &format!("  {k}={v}\n");
     }
+    for (k, v) in UNLESS_SET {
+        out += &format!("  {k}={v} (unless it is set already)\n");
+    }
     out += &format!("the compositor:\n  systemd-cat -t yggdrasil-compositor {compositor} --drm --run {ME} --autostart\n");
     out += "its first program (--autostart):\n";
     for step in autostart_steps(nvidia, own_panel) {
@@ -201,6 +211,11 @@ pub fn main() -> ! {
     }
     for (k, v) in environment(nvidia) {
         std::env::set_var(k, v);
+    }
+    for (k, v) in UNLESS_SET {
+        if var(k).is_none() {
+            std::env::set_var(k, v);
+        }
     }
     let test = var("YGGDRASIL_SESSION_TEST").is_some();
     // Restart and Shut down: yggdrasil-logout closes every window, writes "reboot" or "poweroff" here and ends the
@@ -269,6 +284,16 @@ mod tests {
         let n = environment(true);
         assert_eq!(n.len(), e.len() + 3);
         assert!(n.contains(&("LIBVA_DRIVER_NAME", "nvidia")));
+        // Qt programs take the desktop's dark or light and accent from the portal, and Java's windows show under XWayland:
+        // both only where the person has not chosen otherwise
+        assert!(UNLESS_SET.contains(&("QT_QPA_PLATFORMTHEME", "xdgdesktopportal")));
+        assert!(UNLESS_SET.contains(&("_JAVA_AWT_WM_NONREPARENTING", "1")));
+        assert!(e.iter().all(|(k, _)| UNLESS_SET.iter().all(|(u, _)| u != k)), "never both forced and left to the person");
+        let import: Vec<String> = autostart_steps(false, None)[2].iter().map(|w| w.to_string_lossy().into_owned()).collect();
+        assert!(
+            import.contains(&"QT_QPA_PLATFORMTHEME".to_string()) && import.contains(&"_JAVA_AWT_WM_NONREPARENTING".to_string()),
+            "{import:?}"
+        );
     }
 
     #[test]
@@ -278,7 +303,7 @@ mod tests {
         assert_eq!(words[0], "systemctl --user stop graphical-session.target");
         assert_eq!(words[1], "systemctl --user reset-failed");
         assert!(words[2].starts_with("systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP "), "{}", words[2]);
-        assert!(words[2].ends_with(" NVD_BACKEND"), "the NVIDIA variables too: {}", words[2]);
+        assert!(words[2].contains(" NVD_BACKEND "), "the NVIDIA variables too: {}", words[2]);
         assert_eq!(words[3], "dbus-update-activation-environment --systemd --all");
         assert_eq!(words[4], "systemctl --user start yggdrasil-session.target");
         assert_eq!(words.len(), 5, "no panel swap without the own panel");

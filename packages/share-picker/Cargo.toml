@@ -14,7 +14,7 @@ eframe = "0.36.2"
 yggdrasil-ui = { path = "../yggdrasil-ui" }
 # the program's name from its menu entry
 yggdrasil-conf = { path = "../yggdrasil-conf" }
-# the screens, from whichever compositor runs (Hyprland or Yggdrasil's own)
+# the screens, from the compositor
 yggdrasil-wm = { path = "../wm" }
 
 [profile.release]

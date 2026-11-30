@@ -1,5 +1,5 @@
-//! The desktop around the processes: the compositor's windows (yggdrasil-wm: Hyprland's socket or Yggdrasil's own compositor,
-//! no program per question) and the apps' names and icons from their menu entries.
+//! The desktop around the processes: the compositor's windows (yggdrasil-wm: its control socket, no program per
+//! question) and the apps' names and icons from their menu entries.
 
 use crate::procs::Window;
 use std::collections::HashMap;

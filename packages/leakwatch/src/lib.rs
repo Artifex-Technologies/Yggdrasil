@@ -3,9 +3,9 @@
 //! Two kinds of series are kept:
 //! - a **process**: its resident memory plus what of it is in swap (`VmRSS` + `VmSwap` from `/proc/PID/status`, readable for
 //!   every process), so a leak that is pushed out to swap still counts;
-//! - **buffers**: the shared memory a compositor (Hyprland) holds for one program's images, from the compositor's
+//! - **buffers**: the shared memory a compositor holds for one program's images, from the compositor's
 //!   `/proc/PID/smaps`, grouped by the memfd name the program gave (`memfd:yggdrasil-panel`). This is where the panel's leak
-//!   of 2026-11-09 hid: the panel itself stayed small while Hyprland held 819 of its old images, about 4 GB.
+//!   of 2026-11-09 hid: the panel itself stayed small while the compositor held 819 of its old images, about 4 GB.
 //!
 //! A series is suspect when, over at least four hours, its hourly lows climb steadily and the last hour's low is well above
 //! the first one's. Hourly lows ignore short peaks (a program that loads something and lets it go again is not leaking).
@@ -290,7 +290,7 @@ Rss:    19800 kB
 Rss:     4096 kB
 7f20-7f30 rw-s 00000000 00:01 3   /memfd:wayland-shm (deleted)
 Rss:      100 kB
-7f30-7f40 r-xp 00000000 08:01 4   /usr/bin/Hyprland
+7f30-7f40 r-xp 00000000 08:01 4   /usr/bin/yggdrasil-compositor
 Rss:     8000 kB
 7f40-7f50 rw-p 00000000 00:00 0
 Rss:      300 kB
@@ -302,7 +302,7 @@ Rss:      300 kB
     }
 
     fn series(kind: Kind, pts: impl IntoIterator<Item = (u64, u64)>) -> Series {
-        Series { name: "x".into(), kind, pid: 1, holder: "Hyprland".into(), points: pts.into_iter().collect(), warned: None }
+        Series { name: "x".into(), kind, pid: 1, holder: "yggdrasil-compo".into(), points: pts.into_iter().collect(), warned: None }
     }
 
     #[test]
@@ -376,8 +376,8 @@ Rss:      300 kB
             ("100", STATUS, "100 (yggdrasil-panel) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 555 0 0", None),
             (
                 "200",
-                "Name:\tHyprland\nVmRSS:\t500000 kB\n",
-                "200 (Hyprland) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777 0 0",
+                "Name:\tyggdrasil-compo\nVmRSS:\t500000 kB\n",
+                "200 (yggdrasil-compo) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777 0 0",
                 Some("7f-80 rw-s 0 00:01 1 /memfd:yggdrasil-panel (deleted)\nRss:\t9000 kB\n"),
             ),
             ("self", STATUS, "", None),
@@ -394,7 +394,7 @@ Rss:      300 kB
         r.sort_by(|a, b| a.key.cmp(&b.key));
         let keys: Vec<&str> = r.iter().map(|r| r.key.as_str()).collect();
         assert_eq!(keys, vec!["b:200:777:yggdrasil-panel", "p:100:555", "p:200:777"], "non-numeric entries are skipped");
-        assert_eq!(r[0].holder, "Hyprland");
+        assert_eq!(r[0].holder, "yggdrasil-compo");
         assert_eq!(r[0].kb, 9000);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -406,7 +406,7 @@ Rss:      300 kB
         let v = judge(&s).unwrap();
         let (title, body) = warning(&s, &v);
         assert_eq!(title, "yggdrasil-panel is not giving back its images");
-        assert!(body.starts_with("Hyprland holds 900 MB of images from yggdrasil-panel"), "{body}");
+        assert!(body.starts_with("yggdrasil-compo holds 900 MB of images from yggdrasil-panel"), "{body}");
     }
 
     #[test]

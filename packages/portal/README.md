@@ -2,17 +2,17 @@
 
 Yggdrasil's backend for xdg-desktop-portal: what programs (sandboxed or not) ask the desktop for through the portal.
 
-| Interface | What it does | Sessions |
-| --- | --- | --- |
-| `FileChooser` (`src/main.rs`) | Minos as every program's open and save dialog (`minos --pick`), opening where the same program last picked from | both |
-| `Settings` (`src/settings.rs`) | dark or light, and the accent colour, followed live | both |
-| `ScreenCast` (`src/screencast.rs`) | screen sharing: the share picker asks which screens, `yggdrasil-screencast` publishes each as a PipeWire stream ([packages/screencast](../screencast/README.md)) | own compositor |
-| `Screenshot` (`src/screenshot.rs`) | a screenshot of the whole desktop (grim) or, when the program asks for it to be interactive, of what the person chooses (`yggdrasil-shot --portal`); a colour the person picks (`yggdrasil-colorpicker --portal`) | own compositor |
-| `Request` | a program that gives up closes the dialog or tool it opened | both |
+| Interface | What it does |
+| --- | --- |
+| `FileChooser` (`src/main.rs`) | Minos as every program's open and save dialog (`minos --pick`), opening where the same program last picked from |
+| `Settings` (`src/settings.rs`) | dark or light, and the accent colour, followed live |
+| `ScreenCast` (`src/screencast.rs`) | screen sharing: the share picker asks which screens, `yggdrasil-screencast` publishes each as a PipeWire stream ([packages/screencast](../screencast/README.md)) |
+| `Screenshot` (`src/screenshot.rs`) | a screenshot of the whole desktop (grim) or, when the program asks for it to be interactive, of what the person chooses (`yggdrasil-shot --portal`); a colour the person picks (`yggdrasil-colorpicker --portal`) |
+| `Request` | a program that gives up closes the dialog or tool it opened |
 
-Which backend answers what is set per session: `data/yggdrasil-portals.conf` for the session on Hyprland (screen sharing,
-screenshots and global shortcuts: Hyprland's portal) and `data/yggdrasil-compositor-portals.conf` for the session on the own
-compositor (its desktop names are `Yggdrasil-Compositor:Yggdrasil`).
+Which backend answers what is set in `data/yggdrasil-compositor-portals.conf`, which xdg-desktop-portal reads for the
+session (its desktop names are `Yggdrasil-Compositor:Yggdrasil`): the interfaces above are Yggdrasil's, passwords are
+gnome-keyring's, the rest is the GTK backend's, and global shortcuts through the portal have no backend.
 
 While a screen is shared the bar says so: the portal writes `~/.local/state/yggdrasil/screen-sharing.json` whenever sharing
 starts or stops (and "off" when it starts, so a portal that ended leaves no stale pill), and the bar's screen sharing item

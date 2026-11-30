@@ -7,7 +7,7 @@ pub enum Step {
     Screensaver,
     Dim,
     /// The screen covered in black (an OLED's pixels are then off), the pointer hidden. Not the monitor's own power-off, which on
-    /// some monitors and graphics cards looks like unplugging it (Hyprland 0.57 died when such a monitor came back, 2026-11-05).
+    /// some monitors and graphics cards looks like unplugging it (the screen goes, and its windows move to another).
     Blank,
     Lock,
     DisplayOff,

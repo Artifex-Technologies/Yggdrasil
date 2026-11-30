@@ -29,5 +29,6 @@ pinned snippet, Delete removes (with an empty search line; Ctrl+Delete always).
 ## Keys
 
 Arrows move, Enter copies, Tab switches between History and Snippets, Esc closes. **Shift+Enter** also pastes into the window
-underneath, only under Hyprland: the window closes, then Hyprland's own `sendshortcut` presses Ctrl+V there (Ctrl+Shift+V in a
-terminal). Nothing types through a fake keyboard device; elsewhere Shift+Enter just copies.
+underneath: the window closes, then Yggdrasil's compositor presses Ctrl+V there itself (Ctrl+Shift+V in a terminal; its
+control socket's `paste`, through yggdrasil-wm). Nothing types through a fake keyboard device; on another compositor
+Shift+Enter just copies.

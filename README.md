@@ -7,15 +7,16 @@ and is built to be reused by other systems (LykanOS, formerly Chymaera OS, will 
 operating system: what an OS adds (an assistant, a security monitor, an installer's steps) it describes in integration files
 ([docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)), and Yggdrasil shows the matching features.
 
-Status: Yggdrasil runs as its own session on [Hyprland](https://hyprland.org) (`yggdrasil-session`), with Yggdrasil's own top bar,
-dock, Settings, file manager, app store, lock and login screens, password box and installer. KDE is gone: nothing of it is
-started, called or linked. Yggdrasil's own compositor is in progress: it runs nested in a window, headless for tests, and since 2026-11-15 on a real screen through DRM/KMS (the hardware backend's first milestone, tried in a virtual machine) ([docs/COMPOSITOR.md](docs/COMPOSITOR.md)); Hyprland stays the desktop's compositor until it is ready. Every program and helper of the desktop is Rust; the old Python and shell copies kept for a rollback were removed on 2026-11-15. The checklist for a desktop of its own:
+Status: Yggdrasil runs on its own compositor (`packages/compositor`, built on Smithay; [docs/COMPOSITOR.md](docs/COMPOSITOR.md)),
+with Yggdrasil's own top bar, dock, Settings, file manager, app store, lock and login screens, password box and installer. KDE is
+gone: nothing of it is started, called or linked. Hyprland, which the desktop ran on as a session while its own compositor was
+written, was removed on 2026-11-29. The compositor draws on the hardware through DRM/KMS, nested in a window, or headless for
+tests. Every program and helper of the desktop is Rust; the old Python and shell copies kept for a rollback were removed on 2026-11-15. The checklist for a desktop of its own:
 [docs/INDEPENDENCE.md](docs/INDEPENDENCE.md).
 
 **How it is tested.** Every push runs the `checks` workflow in an Arch container: each crate is formatted, linted, tested and
 audited; the panel runs a stress test for leaks on a headless compositor; Yggdrasil's own compositor runs headless with the
-real programs on it, and the login screen runs in cage on three screens; the session's configuration and the package
-recipes are parsed. Every program ported from Python was measured against the Python it replaced, on the same inputs:
+real programs on it, and the login screen runs in cage on three screens; the package recipes are parsed. Every program ported from Python was measured against the Python it replaced, on the same inputs:
 [docs/PORT_NUMBERS.md](docs/PORT_NUMBERS.md).
 
 ![The desktop: the top bar, the dock, and notification pop-ups at the bottom right](assets/screenshots/desktop.png)
@@ -38,10 +39,10 @@ recipes are parsed. Every program ported from Python was measured against the Py
 | `packages/taskmanager` | `yggdrasil-taskmanager` | the Task Manager (Ctrl + Shift + Esc), laid out like Windows 11's: processes with GPU columns, a Performance page for every graphics card (engines, memory, sensors, the AI models Ollama has loaded), startup apps, users, details and services ([README](packages/taskmanager/README.md)) |
 | `packages/idle` | `yggdrasil-idle` | dims, blacks out the screen (pointer hidden), locks, turns the screen off and sleeps when you are away; keyboard and mouse lights off with the screen ([README](packages/idle/README.md)) |
 | `packages/polkit` | `yggdrasil-polkit` | the password box for administrator actions, Wi-Fi and VPN passwords, and Bluetooth pairing |
-| `packages/portal` | `yggdrasil-portal` | the portal backend: Minos as every program's open and save dialog, dark or light and the accent, and on the own compositor screen sharing, screenshots and picked colours ([README](packages/portal/README.md)) |
+| `packages/portal` | `yggdrasil-portal` | the portal backend: Minos as every program's open and save dialog, dark or light and the accent, screen sharing, screenshots and picked colours ([README](packages/portal/README.md)) |
 | `packages/keyring-sync` | `yggdrasil-keyring-sync` | keeps the keyring and the login password in step ([docs/USERS_KEYRING.md](docs/USERS_KEYRING.md)) |
-| `packages/compositor` | `yggdrasil-compositor` | Yggdrasil's own compositor (Smithay), in progress |
-| `packages/screencast` | `yggdrasil-screencast` | screen sharing on the own compositor: a screen published as a PipeWire video stream, started by the portal ([README](packages/screencast/README.md)) |
+| `packages/compositor` | `yggdrasil-compositor` | Yggdrasil's own compositor, on Smithay: what the desktop runs on ([docs/COMPOSITOR.md](docs/COMPOSITOR.md)) |
+| `packages/screencast` | `yggdrasil-screencast` | screen sharing: a screen of the compositor published as a PipeWire video stream, started by the portal ([README](packages/screencast/README.md)) |
 | `packages/share-picker` | `yggdrasil-share-picker` | the question before a screen is shared: which screens a program may see ([README](packages/share-picker/README.md)) |
 | `packages/calculator`, `packages/weather` | | small apps ([docs/WEATHER.md](docs/WEATHER.md)) |
 | `packages/saga-md` | `saga-md` | Saga MD, the Markdown reader: a Markdown or text file formatted, or its source to read and edit; Ctrl + E switches ([README](packages/saga-md/README.md)) |
@@ -51,7 +52,7 @@ recipes are parsed. Every program ported from Python was measured against the Py
 | `packages/authenticator` | `yggdrasil-authenticator` | Proton Authenticator's codes: type to search, Enter copies |
 | `packages/timer` | `yggdrasil-timer` | a countdown timer in the top bar |
 | `packages/health` | `yggdrasil-health` | break reminders (eyes, movement, water, breathing, meals, wind-down) with a top bar pill |
-| `packages/leakwatch` | `yggdrasil-leakwatch` | the leak watch: every 5 minutes (a timer; nothing stays running) each program's memory and the images it left with Hyprland; a warning when one keeps growing for hours |
+| `packages/leakwatch` | `yggdrasil-leakwatch` | the leak watch: every 5 minutes (a timer; nothing stays running) each program's memory and the images it left with the compositor; a warning when one keeps growing for hours |
 | `packages/crashwatch` | `yggdrasil-crashwatch` | the crash watch (off until turned on): a notice when one of your programs crashes, with "Ask ..." when the system has an assistant; about 0.8 MB while it waits ([README](packages/crashwatch/README.md)) |
 | `packages/gametime` | `yggdrasil-gametime` | game time: while a game runs, background updates and chores wait and catch up afterwards; the leak watch, virus scans and Heimdall keep running ([docs/GAME_TIME.md](docs/GAME_TIME.md)) |
 | `packages/controllers` | `yggdrasil-controllers` | game controllers in the top bar: battery, rumble test, light bar colour, notifications |

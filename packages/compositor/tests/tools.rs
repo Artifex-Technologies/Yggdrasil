@@ -1,4 +1,4 @@
-//! Yggdrasil's own tools on this compositor through yggdrasil-wm (packages/wm), the layer they share with the Hyprland session:
+//! Yggdrasil's own tools on this compositor through yggdrasil-wm (packages/wm):
 //! it finds this compositor by its control socket and reads and acts on it as the panel (desktops, zones), yggdrasil-snap,
 //! yggdrasil-close and yggdrasil-idle (the pointer) do. The programs themselves are run in tests/apps.rs.
 //!
@@ -22,8 +22,7 @@ const RED: u32 = 0xffff0000;
 // xdg_toplevel states
 const MAXIMIZED: u32 = 1;
 
-/// The layer as a program inside this compositor finds it. A Hyprland signature is given too, of a Hyprland that is not
-/// there: the compositor's own socket is found first.
+/// The layer as a program inside this compositor finds it.
 fn desk(comp: &Compositor) -> Desk {
     let run = comp.dir.join("run").into_os_string();
     let display: OsString = comp.wayland.file_name().unwrap().into();
@@ -271,7 +270,7 @@ fn the_task_manager_the_clipboard_and_settings_through_the_layer() {
     assert_eq!(keys, [29, 42, 47]);
     assert!(!d.focus_class("no.such.app"));
 
-    // the shortcut lists: the compositor's own bindings with Hyprland's modifier numbers
+    // the shortcut lists: the compositor's own bindings with their modifier masks
     let binds = d.binds().unwrap();
     assert!(
         binds.iter().any(|b| b.modmask == 64 && b.key == "q" && b.desc == "Close the window (programs that keep running: hide it)"),

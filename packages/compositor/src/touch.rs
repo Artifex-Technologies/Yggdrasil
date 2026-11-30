@@ -1,5 +1,5 @@
 //! The touchscreen and the screen's pen, on the laptop's own screen (eDP, LVDS or DSI; the main screen when there is none or it is
-//! off), as the Hyprland session maps them (`hl.device({ output = panel })`): a touch on the glass lands on that screen even when
+//! off): a touch on the glass lands on that screen even when
 //! a monitor is plugged in beside it.
 //! - **Touch** goes to programs as wl_touch (down, motion, up, frame, one slot a finger): the seat gets its touch the first time
 //!   a touchscreen is used. A finger put down on a window gives it the keyboard and raises it, as a click does. With a finger

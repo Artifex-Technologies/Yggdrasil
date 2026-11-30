@@ -1,5 +1,5 @@
-//! `org.freedesktop.impl.portal.Screenshot`: screenshots and picked colours for programs that ask through the portal, on
-//! Yggdrasil's own compositor (the session on Hyprland uses Hyprland's portal for these). A screenshot is the whole desktop
+//! `org.freedesktop.impl.portal.Screenshot`: screenshots and picked colours for programs that ask through the portal. A
+//! screenshot is the whole desktop
 //! (grim) or, when the program asks for it to be interactive, what the person chooses in yggdrasil-shot; a colour is what the
 //! person picks in yggdrasil-colorpicker. Neither touches the person's clipboard, Pictures folder, colour history or
 //! notifications (both tools' `--portal` mode): the program gets the picture as a file of the portal's own, in the runtime

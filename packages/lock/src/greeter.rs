@@ -626,8 +626,8 @@ pub fn session_for(chosen: Option<&str>, dir: &std::path::Path) -> (Vec<String>,
             vec!["yggdrasil-compositor-session".to_string()],
             vec![
                 "XDG_SESSION_TYPE=wayland".to_string(),
-                "XDG_CURRENT_DESKTOP=Yggdrasil".to_string(),
-                "XDG_SESSION_DESKTOP=Yggdrasil".to_string(),
+                "XDG_CURRENT_DESKTOP=Yggdrasil-Compositor:Yggdrasil".to_string(),
+                "XDG_SESSION_DESKTOP=yggdrasil".to_string(),
             ],
         )
     })

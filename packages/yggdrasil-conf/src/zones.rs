@@ -133,8 +133,8 @@ impl ZonesConf {
 /// A rectangle in logical pixels: x, y, width, height.
 pub type Rect = (i32, i32, i32, i32);
 
-/// A screen as Hyprland reports it (`hyprctl -j monitors`): position in the global logical space, mode size in physical pixels,
-/// scale, transform, and the strips other surfaces reserve (left, top, right, bottom, logical pixels).
+/// A screen as the compositor reports it (yggdrasil-wm's `Screen::monitor`): position in the global logical space, mode size in
+/// physical pixels, scale, transform, and the strips other surfaces reserve (left, top, right, bottom, logical pixels).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
     pub name: String,

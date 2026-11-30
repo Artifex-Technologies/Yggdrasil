@@ -78,7 +78,7 @@ check() {
   cd "$_netjoin"
   cargo test --release --locked --target-dir "$srcdir/target"
   # a laptop's tablet mode, rotation and fingerprint reader: a private D-Bus daemon with a pretend iio-sensor-proxy and fprintd,
-  # a pretend Hyprland socket and /sys, a PAM file in a temporary folder; no sensor, screen, reader or PAM file is touched
+  # a pretend compositor socket and /sys, a PAM file in a temporary folder; no sensor, screen, reader or PAM file is touched
   cd "$_laptop"
   cargo test --release --locked --target-dir "$srcdir/target"
 }

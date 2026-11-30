@@ -165,7 +165,7 @@ fn wait_for_sound_server(longest: std::time::Duration) {
 }
 
 /// A child that ends with the thread that starts it (and so with the panel): `pactl subscribe` runs as long as the panel does,
-/// and once outlived it, keeping the panel's unit "active (running)" with no panel (2026-11-13, after Hyprland restarted).
+/// and once outlived it, keeping the panel's unit "active (running)" with no panel (2026-11-13).
 fn ends_with_us(c: &mut Command) -> &mut Command {
     use std::os::unix::process::CommandExt;
     let parent = std::process::id() as libc::pid_t;

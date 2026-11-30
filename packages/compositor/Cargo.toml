@@ -2,7 +2,7 @@
 name = "yggdrasil-compositor"
 version = "0.1.0"
 edition = "2021"
-description = "Yggdrasil's own Wayland compositor (Smithay), in development: the session runs on Hyprland meanwhile. Runs nested in a window, headless for tests, or on the hardware (DRM/KMS) from a text console while it is built."
+description = "Yggdrasil's own Wayland compositor (Smithay): the desktop runs on it. Runs on the hardware (DRM/KMS), nested in a window, or headless for tests."
 license = "MPL-2.0"
 
 [[bin]]

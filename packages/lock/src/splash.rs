@@ -1,6 +1,6 @@
-//! yggdrasil-splash: the screen between signing in and the desktop. Hyprland starts it first thing; it covers every screen with
-//! falling columns of characters in the accent colour (Labyrinth: purple) behind the operating system's logo, and fades out once
-//! the top bar is up (at the latest after twelve seconds), so the start-up is never a black screen or a console.
+//! yggdrasil-splash: the screen between signing in and the desktop. The session starts it first thing; it covers every screen
+//! with falling columns of characters in the accent colour (Labyrinth: purple) behind the operating system's logo, and fades
+//! out once the top bar is up (at the latest after twelve seconds), so the start-up is never a black screen or a console.
 //!
 //! What it shows is chosen in Settings > Appearance > Boot screen (~/.config/yggdrasil/splash.conf):
 //!   mode = animation | messages | picture | off      picture = /path/to/picture
@@ -317,7 +317,7 @@ struct App {
     fading: Option<Instant>,
     /// The screensaver: runs until it is ended, takes the input that wakes it, the logo fades away.
     screensaver: bool,
-    /// Set by a thread of its own once Hyprland lists the top bar (asking it never holds up a frame).
+    /// Set by a thread of its own once the compositor lists the top bar (asking it never holds up a frame).
     ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
     accent: (u8, u8, u8, u8),
     /// YGGDRASIL_SPLASH_STATS=1: the time between frames, printed at the end (for checking the pace).

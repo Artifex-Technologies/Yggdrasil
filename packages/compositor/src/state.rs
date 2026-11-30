@@ -287,7 +287,7 @@ pub struct App {
     pub toplevels: Toplevels,
     /// ext-workspace: the programs that asked for the workspaces
     pub workspaces: crate::workspaces::Workspaces,
-    /// Copies of the screen asked for (wlr-screencopy, screencopy.rs) and outputs switched off (outputpower.rs): headless only.
+    /// Copies of the screen asked for (wlr-screencopy, screencopy.rs) and outputs switched off (outputpower.rs).
     pub screencopy: crate::screencopy::Screencopy,
     pub power: crate::outputpower::OutputPower,
     /// The first tap on the touchscreen while its screen is off (touch.rs, YGG-102): a second within `DOUBLE_TAP` wakes it.
@@ -304,7 +304,7 @@ pub struct App {
     /// The key of a repeating binding held down now (its code and a number of its own: the repeat timer of an older press stops).
     repeating: Option<(u32, u64)>,
     repeat_serial: u64,
-    /// Minimized windows shown over the desktop (Super+Shift+M; Hyprland's special workspace): still minimized, on show.
+    /// Minimized windows shown over the desktop (Super+Shift+M): still minimized, on show.
     peek: Vec<WlSurface>,
     /// Keys whose press was taken by a shortcut: their release is not passed on either.
     taken: Vec<u32>,
@@ -386,7 +386,7 @@ pub struct App {
     /// The shader that draws full screen X11 windows opaque, made the first time one is drawn (None if it failed to build).
     opaque_shader: Option<Option<smithay::backend::renderer::gles::GlesTexProgram>>,
     /// Seconds without pointer motion after which the pointer is hidden (0: never), as Yggdrasil's tools set it (yggdrasil-idle
-    /// while the screen is dimmed; Hyprland's `cursor:inactive_timeout`). Headless the pointer is then left out of the screen's
+    /// while the screen is dimmed). Headless the pointer is then left out of the screen's
     /// picture (pointer.rs); nested, the host window draws the pointer and nothing is hidden.
     pub pointer_timeout: f64,
     /// A timer waits for the moment the resting pointer hides (`arm_pointer_hide`).
@@ -748,8 +748,8 @@ fn xdg_title_app(s: &WlSurface) -> (String, String) {
     })
 }
 
-/// Steam asks at start to have its window un-maximized, and Hyprland maximized it instead: the session ignores Steam's own
-/// maximize requests (`steam-no-self-maximize`; Super+Up still maximizes it). The same here.
+/// Steam's own maximize requests are ignored (Super+Up still maximizes it). The rule is from the desktop's time on Hyprland,
+/// where Steam's request at start to have its window un-maximized maximized it instead.
 pub fn ignores_maximize(w: &Window) -> bool {
     title_app(w).1 == "steam"
 }
@@ -843,7 +843,7 @@ impl App {
     ) -> App {
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(dh, "seat0");
-        // the system's keyboard layout, as the session reads it for Hyprland (keymap.rs); xkb's default when it cannot be loaded
+        // the system's keyboard layout (keymap.rs); xkb's default when it cannot be loaded
         let system_kb = crate::keymap::system();
         // the key repeat from Settings > Peripherals (input.rs)
         let input_conf = yggdrasil_wm::input::InputConf::load();
@@ -1118,8 +1118,8 @@ impl App {
         self.retile();
     }
 
-    /// Maximize a window to the space the panels leave free, less the session's outer gap and the border (Hyprland's maximize
-    /// keeps the gaps and the bar).
+    /// Maximize a window to the space the panels leave free, less the session's outer gap and the border (a maximized
+    /// window keeps the gaps and the bar).
     pub fn maximize(&mut self, window: &Window) {
         let zone = self.free_area(&self.window_output(window));
         let inset = self.look.gaps_out + self.look.border;
@@ -1233,7 +1233,7 @@ impl App {
     }
 
     /// A new window's first picture (now its size is known): centred in the free room of the output it opens on, shortened to
-    /// it when it asked for more (Hyprland's `float, center` and keep-clear in the session's config).
+    /// it when it asked for more (placement.rs's `centred` and `open`).
     /// A program whose window opens with none of its others open comes back where its last one was (the session's
     /// window-places: places.rs), when the middle of that spot is on a screen; kept clear of the bar and the dock as any other.
     fn place_new(&mut self, w: &Window) {
@@ -1307,7 +1307,7 @@ impl App {
     }
 
     /// The bar or the dock appeared, went or changed size: floating windows that now reach under them are moved out (and
-    /// shortened if they must be), as keep-clear does in the Hyprland session. Only when the free room changed.
+    /// shortened if they must be: placement.rs's `fit`). Only when the free room changed.
     pub fn keep_clear(&mut self) {
         let zones: Vec<Rectangle<i32, Logical>> = self.space.outputs().map(|o| self.free_area(o)).collect();
         if self.clear_zones == zones {
@@ -1377,7 +1377,7 @@ impl App {
     }
 
     /// A panel's surface was committed: one that asks for the keyboard exclusively (the start menu) gets it as soon as it shows,
-    /// and gives it back to the window when it hides or stops asking (Hyprland does the first; the session's config the second).
+    /// and gives it back to the window when it hides or stops asking.
     fn layer_keyboard(&mut self, surface: &WlSurface) {
         use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, LayerSurfaceCachedState};
         if self.locked {
@@ -1650,7 +1650,7 @@ impl App {
     }
 
     /// Super+Shift+M: the minimized windows shown over the desktop (still minimized: the dock and the window list say so), and
-    /// again hidden; as Hyprland's special workspace "minimized" that the session's minimize uses. One brought forward from
+    /// again hidden. One brought forward from
     /// there (the dock, activate) stays on the desktop.
     pub fn toggle_peek(&mut self) {
         self.wake();
@@ -1882,8 +1882,8 @@ impl App {
         });
     }
 
-    /// The tablet-mode switch changed (a 2-in-1 folded into a tablet, or opened): the tablet watcher is told, as the Hyprland
-    /// session's switch binds tell it (`/usr/lib/yggdrasil/tablet mode on|off`); it turns the built-in screen with the
+    /// The tablet-mode switch changed (a 2-in-1 folded into a tablet, or opened): the tablet watcher is told
+    /// (`/usr/lib/yggdrasil/tablet mode on|off`); it turns the built-in screen with the
     /// accelerometer (`transform`) and shows the on-screen keyboard while no keyboard is plugged in.
     pub fn tablet_mode(&self, on: bool) {
         const TABLET: &str = "/usr/lib/yggdrasil/tablet";
@@ -1917,7 +1917,7 @@ impl App {
 
     /// The window the window shortcuts (close, maximize, snap ...) act on: the one with the keyboard, or, while a panel has it
     /// (the start menu, a pop-up), the window that was active under it: the compositor's shortcuts come before a panel's
-    /// keyboard, as on Hyprland. Nothing while locked.
+    /// keyboard. Nothing while locked.
     fn focused(&self) -> Option<WlSurface> {
         if self.locked {
             return None;
@@ -2177,7 +2177,7 @@ impl App {
             let (rate, delay) = crate::input::repeat(&self.input);
             self.keyboard.change_repeat_info(rate, delay);
         }
-        // the screens that tile (Settings > Displays); windows opening there from now on tile, as on Hyprland after a reload
+        // the screens that tile (Settings > Displays); windows opening there from now on tile
         let tl_t = stamp(yggdrasil_conf::tiling::path());
         if tl_t != self.tiling_stamp {
             self.tiling_stamp = tl_t;
@@ -2744,7 +2744,7 @@ impl App {
                     }
                 }
             }
-            // drawn at `rect`: its picture stretched there while an animation runs (as Hyprland does), else as it is
+            // drawn at `rect`: its picture stretched there while an animation runs, else as it is
             // (made at the output's scale `s0`, stretched about the corner by the animation and the magnifier together)
             let s0 = cam.scale;
             let (sx, sy) = crate::look::stretch(rect, geo.size);
@@ -3917,7 +3917,7 @@ impl XdgShellHandler for App {
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         self.wake();
-        // New windows open on the screen the pointer is on (Hyprland's focused monitor), one after another, a little offset (until
+        // New windows open on the screen the pointer is on, one after another, a little offset (until
         // their first picture says how big they are: place_new), and take the keyboard.
         let at = self.output_at(self.pointer_location).current_location() + self.cascade();
         let window = Window::new_wayland_window(surface.clone());
@@ -4042,7 +4042,7 @@ impl SessionLockHandler for App {
     fn lock(&mut self, confirmation: SessionLocker) {
         self.wake();
         // A second locker while the first is running is refused (dropping the confirmation tells it "finished"). One whose
-        // locker died may be taken over by a new one, which can then unlock: the session's allow_session_lock_restore on Hyprland.
+        // locker died may be taken over by a new one, which can then unlock.
         if self.locked && self.lock_owner.as_ref().is_some_and(|l| l.is_alive()) {
             return;
         }

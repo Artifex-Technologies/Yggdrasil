@@ -1,4 +1,4 @@
-//! What Yggdrasil relies on from its compositor (on Hyprland today: packages/session/hyprland/yggdrasil.lua), checked on the
+//! What Yggdrasil relies on from its compositor, checked on the
 //! headless backend with the tests' own small clients (tests/common): the bar and the dock as layer-shell surfaces with their
 //! reserved room, windows floating and centred in the free room and kept clear of the bar and the dock, maximize, snapping and
 //! full screen, workspaces, the keyboard's focus, the lock covering every output, screen copies, screens off and on, and idle.
@@ -40,7 +40,7 @@ const KEY_S: u32 = 31;
 const KEY_H: u32 = 35;
 const KEY_I: u32 = 23;
 
-/// Modifier keys: they reach the program with the keyboard, as on Hyprland (a shortcut takes only the key that completes it).
+/// Modifier keys: they reach the program with the keyboard (a shortcut takes only the key that completes it).
 const MODIFIERS: [u32; 8] = [29, 42, 54, 56, 97, 100, 125, 126];
 
 /// The keys a client got, without the modifiers.
@@ -112,7 +112,7 @@ fn the_bar_and_dock_reserve_their_room_and_windows_open_centred_in_the_rest() {
     pop.surface.destroy();
     c.roundtrip();
 
-    // a window opens floating and centred in the free room (0,32 1600x804), as Hyprland's "float, center" and keep-clear do
+    // a window opens floating and centred in the free room (0,32 1600x804)
     let a = c.window("test.a", "A");
     assert_eq!(c.state.wins[a.index].size, (0, 0), "a floating window chooses its own size");
     c.draw(&a, (400, 300), BLUE);
@@ -160,7 +160,7 @@ fn windows_keep_clear_of_a_dock_that_appears_and_come_back_from_maximize_at_a_no
     assert_eq!(settle(&comp, &mut c, &big, "test.big", YELLOW).rect(), (8, 40, 1584, 852));
     let dock = c.layer_with(0, Layer::Top, "test-dock", Anchor::Bottom, DOCK, DOCK.1 as i32, KeyboardInteractivity::None);
     c.draw_layer(&dock, GREEN);
-    // the dock's room is 836..900: the window is moved up and shortened to the 804 rows left (keep-clear.lua's fit)
+    // the dock's room is 836..900: the window is moved up and shortened to the 804 rows left (placement.rs's `fit`)
     let info = settle(&comp, &mut c, &w, "test.tall", BLUE);
     assert_eq!(info.rect(), (400, 32, 800, 804), "{info:?}");
     let info = settle(&comp, &mut c, &big, "test.big", YELLOW);
@@ -177,7 +177,7 @@ fn windows_keep_clear_of_a_dock_that_appears_and_come_back_from_maximize_at_a_no
     c.roundtrip();
     assert!(!c.state.wins[big.index].states.contains(&MAXIMIZED));
     let info = settle(&comp, &mut c, &big, "test.big", YELLOW);
-    assert_eq!(info.rect(), (200, 133, 1200, 603), "a normal size, centred (keep-clear.lua's normal): {info:?}");
+    assert_eq!(info.rect(), (200, 133, 1200, 603), "a normal size, centred (placement.rs's `normal`): {info:?}");
 
     // a small window comes back where it was
     let s = c.window("test.small", "Small");
@@ -677,8 +677,8 @@ fn the_lock_covers_every_output_and_takes_all_input_until_unlocked() {
     c.roundtrip();
     l.roundtrip();
     assert!(c.state.keys.is_empty(), "no key reached the window: {:?}", c.state.keys);
-    // the lock got every key, Super+Ctrl+2 too: no shortcut runs while locked (on Hyprland only binds marked "locked" do: the
-    // media keys)
+    // the lock got every key, Super+Ctrl+2 too: no shortcut runs while locked (only the media keys
+    // do: below)
     assert_eq!(l.state.keys.iter().map(|(_, k)| *k).collect::<Vec<_>>(), [KEY_H, KEY_I, 125, 29, 3]);
     assert_eq!(comp.must("workspace"), ["1"], "Super+Ctrl+2 did nothing while locked");
 
@@ -720,7 +720,7 @@ fn a_locker_that_dies_leaves_the_screen_locked() {
     assert_eq!(pic.count((0, 0, 800, 600), RGB_BLUE), 0, "nothing of the session shows");
     c.roundtrip();
 
-    // a new locker may take over (yggdrasil-idle starts one again; Hyprland's allow_session_lock_restore) and unlock
+    // a new locker may take over (yggdrasil-idle starts one again) and unlock
     let mut l = comp.connect();
     let mgr: ExtSessionLockManagerV1 = l.globals.bind(&l.qh, 1..=1, ()).unwrap();
     let lock = mgr.lock(&l.qh, ());
@@ -765,7 +765,7 @@ fn only_the_media_keys_work_on_the_lock_screen() {
     l.until("locked", |s| s.locked && !s.lock_sizes.is_empty());
 
     comp.must("key XF86AudioMute");
-    assert!(ran("muted"), "the mute key works on the lock screen (Hyprland's locked binds)");
+    assert!(ran("muted"), "the mute key works on the lock screen");
     comp.must("key super+e");
     assert!(!ran("files"), "Super+E does not start anything while locked");
     l.roundtrip();

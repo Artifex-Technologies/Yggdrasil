@@ -277,7 +277,7 @@ fn the_pointer_hides_while_the_screen_is_dimmed() {
     let d = desk(&comp);
     comp.must("pointer 200 200");
     assert!(found(&shot_with_pointer(&comp, "HEADLESS-1"), RGB_RED).is_some());
-    // yggdrasil-idle dims the screen: it sets the pointer timeout to 0.25 s through yggdrasil-wm, as on Hyprland
+    // yggdrasil-idle dims the screen: it sets the pointer timeout to 0.25 s through yggdrasil-wm
     d.set_pointer_timeout(0.25);
     assert_eq!(d.pointer_timeout(), Some(0.25));
     std::thread::sleep(Duration::from_millis(400));

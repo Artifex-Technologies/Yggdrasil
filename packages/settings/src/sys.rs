@@ -1,4 +1,4 @@
-//! Reading and changing the system, through the usual command-line tools (nmcli, bluetoothctl, hyprctl ...). Every
+//! Reading and changing the system, through the usual command-line tools (nmcli, bluetoothctl, pactl ...). Every
 //! parser is a pure function of the tool's output so it can be tested without the tool.
 
 use std::collections::BTreeMap;
@@ -658,7 +658,7 @@ pub fn sound() -> Sound {
     }
 }
 
-// ---------------------------------------------------------------- Displays (Hyprland and Yggdrasil's own compositor)
+// ---------------------------------------------------------------- Displays (through the compositor)
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mode {
@@ -848,8 +848,8 @@ pub fn outputs_from(screens: &[yggdrasil_wm::Screen], main: Option<&yggdrasil_co
         .iter()
         .map(|m| {
             let (w, h, r) = (m.width, m.height, m.refresh.unwrap_or(60.0));
-            let mut modes: Vec<Mode> = m.modes.iter().filter_map(|x| parse_hypr_mode(x)).collect();
-            let current = hypr_mode_id(w, h, r);
+            let mut modes: Vec<Mode> = m.modes.iter().filter_map(|x| parse_mode(x)).collect();
+            let current = mode_id(w, h, r);
             if !modes.iter().any(|x| x.id == current) {
                 modes.push(Mode { id: current.clone(), width: w, height: h, refresh: r });
             }
@@ -892,21 +892,21 @@ pub fn set_main_display(o: &Output) -> Result<(), String> {
     }
 }
 
-fn hypr_mode_id(w: u32, h: u32, r: f64) -> String {
+fn mode_id(w: u32, h: u32, r: f64) -> String {
     format!("{w}x{h}@{r:.2}")
 }
 
 /// "3440x1440@180.00Hz" -> a mode.
-fn parse_hypr_mode(s: &str) -> Option<Mode> {
+fn parse_mode(s: &str) -> Option<Mode> {
     let (size, rate) = s.trim_end_matches("Hz").split_once('@')?;
     let (w, h) = size.split_once('x')?;
     let (w, h, r) = (w.parse().ok()?, h.parse().ok()?, rate.parse::<f64>().ok()?);
-    Some(Mode { id: hypr_mode_id(w, h, r), width: w, height: h, refresh: r })
+    Some(Mode { id: mode_id(w, h, r), width: w, height: h, refresh: r })
 }
 
 /// The monitor lines of `~/.config/yggdrasil/monitors.lua` for these screens (the compositor loads the file; it leaves out
 /// what it cannot do yet: mirror, vrr). The file's form, `hl.monitor({ ... })` lines, is the one it has always had.
-pub fn hypr_monitors_lua(outs: &[Output]) -> String {
+pub fn monitors_lua(outs: &[Output]) -> String {
     let mut t = String::from("-- Written by Settings > Displays. Loaded by Yggdrasil's compositor.\n");
     for o in outs {
         if !o.enabled {
@@ -933,9 +933,8 @@ pub fn hypr_monitors_lua(outs: &[Output]) -> String {
 pub type Snapshot = Option<String>;
 
 /// Changes the screens: `change` gets them as the compositor reports them now (the main display marked) and changes them; the
-/// whole list is written to ~/.config/yggdrasil/monitors.lua and the compositor reads it again. Hyprland's session config and
-/// Yggdrasil's own compositor both load that file on reload, so this is the same on both. The file as it was comes back, for
-/// "Keep these display settings?".
+/// whole list is written to ~/.config/yggdrasil/monitors.lua and the compositor reads it again. The file as it was comes back,
+/// for "Keep these display settings?".
 pub fn set_screens(change: impl FnOnce(&mut Vec<Output>) -> Result<(), String>) -> Result<Snapshot, String> {
     if crate::fixture::get().is_some() {
         return Err("A made-up system (a fixture): nothing is changed.".into());
@@ -944,7 +943,7 @@ pub fn set_screens(change: impl FnOnce(&mut Vec<Output>) -> Result<(), String>) 
     change(&mut outs)?;
     let path = monitors_path();
     let before = std::fs::read_to_string(&path).ok();
-    write_file(&path, &hypr_monitors_lua(&outs))?;
+    write_file(&path, &monitors_lua(&outs))?;
     reload()?;
     Ok(before)
 }
@@ -1755,7 +1754,7 @@ mod tests {
         let own =
             outputs_from(&[yggdrasil_wm::own::parse_screen(0, "HEADLESS-1\t0,0\t1600x900\t1\t0,32,0,64\tfocused", Some(1)).unwrap()], None);
         assert_eq!((own[0].current.as_str(), own[0].modes.len(), own[0].primary), ("1600x900@60.00", 1, true));
-        let lua = hypr_monitors_lua(&o);
+        let lua = monitors_lua(&o);
         assert!(lua.contains(r#"hl.monitor({ output = "DP-3", mode = "2560x2880@59.95", position = "3440x0", scale = 1.25 })"#), "{lua}");
     }
 
@@ -1793,7 +1792,7 @@ mod tests {
         let off = Output { enabled: false, ..screen("HDMI-A-2", (1920, 1080), (0, 0)) };
         // a panel mounted turned, set to no turn here: "none" is written, so its 'panel orientation' does not turn it again
         let upright = Output { turn_kept: true, ..screen("eDP-1", (1920, 1200), (0, 1440)) };
-        let lua = hypr_monitors_lua(&[wide, tall, copy, off, upright]);
+        let lua = monitors_lua(&[wide, tall, copy, off, upright]);
         assert_eq!(
             lua.lines().skip(1).collect::<Vec<_>>(),
             [
@@ -2213,8 +2212,7 @@ fn cursor_in(text: &str) -> Option<String> {
 #[cfg(test)]
 mod screen_tests {
     //! Settings > Displays on Yggdrasil's own compositor: a stand-in for its control socket in a runtime folder of the test's own
-    //! (the desktop's is never named, and Hyprland's variable is taken away), and monitors.lua written in a temporary config
-    //! folder.
+    //! (the desktop's is never named), and monitors.lua written in a temporary config folder.
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
     use std::sync::{Arc, Mutex};
@@ -2282,7 +2280,7 @@ mod screen_tests {
             }
         }
         let _ = std::fs::remove_dir_all(&d);
-        assert_eq!(mode, Ok(None), "no longer refused on our own compositor; there was no file before");
+        assert_eq!(mode, Ok(None), "changed; there was no file before");
         assert_eq!(scale, Ok(before), "the file as it was comes back, to put back");
         assert!(missing.is_err());
         assert_eq!(
@@ -2291,7 +2289,7 @@ mod screen_tests {
                 r#"hl.monitor({ output = "HEADLESS-1", mode = "1280x720@60.00", position = "0x0", scale = 1 })"#,
                 r#"hl.monitor({ output = "HEADLESS-2", mode = "1600x900@59.95", position = "1280x0", scale = 2 })"#,
             ],
-            "the last change holds what the compositor reports now, with the change; the form both compositors read"
+            "the last change holds what the compositor reports now, with the change, in the form the compositor reads"
         );
         assert!(undone.is_ok() && gone, "put back: no file, as before");
         let asked = asked.lock().unwrap().clone();

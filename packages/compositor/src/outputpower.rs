@@ -1,8 +1,8 @@
 //! wlr-output-power-management: yggdrasil-idle turns the screens off after the idle time and on again at the first input
-//! (`packages/idle/src/power.rs`; on Hyprland the same protocol). Smithay does not ship it, so it is written here.
+//! (`packages/idle/src/power.rs`). Smithay does not ship it, so it is written here.
 //!
-//! Only the headless backend offers it today: an output that is off is drawn black and says so in the control socket's `outputs`.
-//! The hardware backend will switch the connector off (DPMS) instead.
+//! Headless, an output that is off is drawn black and says so in the control socket's `outputs`; the hardware backend switches
+//! its CRTC off (udev.rs).
 
 use smithay::output::Output;
 use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New};

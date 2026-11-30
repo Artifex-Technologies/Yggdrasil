@@ -8,7 +8,7 @@
 //! focus on the window. Smithay sets the property only when the focus has moved, and for a "globally active" window (input
 //! hint False with WM_TAKE_FOCUS: every Wine window) it only sends WM_TAKE_FOCUS and waits for the program to take the focus.
 //! Wine waits for the window manager to mark its window active first, so neither moved: Fallout 4 through Proton got no keys
-//! at all (found 2026-11-23). Hyprland and KWin set both themselves.
+//! at all (found 2026-11-23). KWin sets both itself.
 //!
 //! It also keeps each X11 program's own icon (`_NET_WM_ICON`) for the dock, whose windows no desktop entry matches (a Windows
 //! program through Wine, an X11 program that installed none): the best size of it is written as a PNG, one for each window

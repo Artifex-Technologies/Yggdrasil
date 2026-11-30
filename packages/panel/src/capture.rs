@@ -1,9 +1,9 @@
 //! Pictures of windows for the dock's window list, through the standard Wayland capture protocols (ext-foreign-toplevel-list,
-//! ext-image-capture-source, ext-image-copy-capture): Hyprland has them, and other compositors are adding them.
+//! ext-image-capture-source, ext-image-copy-capture): Yggdrasil's compositor has them (packages/compositor/src/capture.rs).
 //!
 //! Each round opens a connection of its own on the calling thread (the panel's event loop is never held up), finds the windows by
 //! app id and title, copies each into shared memory once, and shrinks it to a thumbnail. A window the compositor does not draw
-//! (minimized, on the hidden workspace) may never deliver a frame: every wait has a deadline, and then it simply has no picture.
+//! may never deliver a frame: every wait has a deadline, and then it simply has no picture.
 
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
@@ -373,7 +373,7 @@ mod tests {
         assert!(to_thumb(&data[..10], 4, 2, 16, true, 2, 2).is_none(), "a short buffer is refused");
     }
 
-    /// Run by hand (`cargo test -- --ignored live_capture --nocapture`) in a Hyprland session: pictures every window and writes
+    /// Run by hand (`cargo test -- --ignored live_capture --nocapture`) in a running session: pictures every window and writes
     /// the first to $PREVIEW_OUT (a PNG).
     #[test]
     #[ignore]

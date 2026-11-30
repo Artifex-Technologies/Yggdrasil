@@ -1,7 +1,7 @@
 //! wlr-output-management (version 4), the standard protocol programs use to list the screens with their modes and to change
 //! their mode, scale, place and whether they are on: wlr-randr, kanshi, and Settings > Displays' kind of tool. Smithay does not
 //! ship it, so it is written here. What a program applies goes through `App::configure_outputs` (outputs.rs) like Settings'
-//! file, and lasts while the session runs (as on Hyprland: Settings' file is what is kept).
+//! file, and lasts while the session runs (Settings' file is what is kept).
 //!
 //! A configuration is answered 'succeeded' only once the screens' GPUs have taken its modes in a test commit (the hardware
 //! backend's `mode_check`); one refused is answered 'failed' and nothing changes. Headless, any mode is accepted (a custom mode

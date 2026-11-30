@@ -207,8 +207,6 @@ fn pair<T: std::str::FromStr>(s: &str, sep: char) -> Option<(T, T)> {
     Some((a.parse().ok()?, b.parse().ok()?))
 }
 
-/// A `binds` line: modifier mask (Hyprland's numbers: Shift 1, Ctrl 4, Alt 8, Super 64), key (xkb name), what it does, and its
-/// kind (release, repeat, locked; comma separated, - for none; absent from compositors built before 2026-11-13).
 /// A `devices` line: NAME, then "pointer" or "keyboard".
 pub fn parse_device(line: &str) -> Option<crate::input::InputDevice> {
     use crate::input::{DeviceKind, InputDevice};
@@ -221,6 +219,8 @@ pub fn parse_device(line: &str) -> Option<crate::input::InputDevice> {
     crate::input::device_name_ok(name).then(|| InputDevice { name: name.to_string(), kind })
 }
 
+/// A `binds` line: modifier mask (Shift 1, Ctrl 4, Alt 8, Super 64), key (xkb name), what it does, and its kind (release, repeat,
+/// locked; comma separated, - for none; absent from compositors built before 2026-11-13).
 pub fn parse_bind(line: &str) -> Option<yggdrasil_conf::shortcuts::Bind> {
     let p: Vec<&str> = line.split('\t').collect();
     let (mask, key, desc, kind) = match p.as_slice() {
@@ -260,7 +260,7 @@ pub fn parse_client(line: &str) -> Option<Window> {
     })
 }
 
-/// `workspaces`: number, windows, "shown" or "-". The desktops are those holding a window and the one shown, as on Hyprland.
+/// `workspaces`: number, windows, "shown" or "-". The desktops are those holding a window and the one shown.
 pub fn parse_workspaces(lines: &[String]) -> Desktops {
     let mut ids = vec![];
     let mut current = None;

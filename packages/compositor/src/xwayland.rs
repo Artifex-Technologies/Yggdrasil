@@ -204,7 +204,7 @@ pub fn parse_stretch(text: &str) -> bool {
 
 /// The scale X11 programs draw at (XWayland's client scale): the largest of the screens' that are on, so XWayland is told each
 /// screen's size in pixels and a game offers, and draws, the screen's own resolution (1920x1200 on a 1920x1200 screen at 125%,
-/// not 1536x960 stretched). As KDE's "apply scaling themselves" and Hyprland's force_zero_scaling. Never below 1 (Smithay 0.7
+/// not 1536x960 stretched). As KDE's "apply scaling themselves". Never below 1 (Smithay 0.7
 /// divides by its whole part), and 1 with `stretch`.
 pub fn x11_scale(scales: impl Iterator<Item = f64>, stretch: bool) -> f64 {
     if stretch {

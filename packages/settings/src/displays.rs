@@ -2,8 +2,8 @@
 //! in the arrangement box lands (edge to edge with the others, never apart, never on top of one), what Extend, Duplicate and
 //! Disconnect do to the list, the guard that keeps one screen connected, and the 15 seconds of "Keep these display settings?".
 //!
-//! Places and sizes are in the space of all screens (logical pixels, what Hyprland's `position` takes): a screen's size is its
-//! mode over its scale, turned when it is turned (sys::Output::logical).
+//! Places and sizes are in the space of all screens (logical pixels, what monitors.lua's `position` takes): a screen's size is
+//! its mode over its scale, turned when it is turned (sys::Output::logical).
 
 use std::time::{Duration, Instant};
 
@@ -269,7 +269,8 @@ pub fn duplicate_targets(outs: &[Output], name: &str) -> Vec<String> {
 }
 
 /// Sets what a screen does. The last screen showing the desktop cannot be disconnected or made a copy; the copies of a screen
-/// that goes become screens of their own (Hyprland does not copy a copy), and one switched on goes to the right of the others.
+/// that goes become screens of their own, the copies of one that becomes a copy show what it copies (never a copy of a copy),
+/// and one switched on goes to the right of the others.
 pub fn set_mode(outs: &mut [Output], name: &str, mode: &ScreenMode) -> Result<(), String> {
     let Some(i) = outs.iter().position(|o| o.name == name) else { return Err(format!("{name} is not attached")) };
     if mode_of(&outs[i]) == *mode {
@@ -527,7 +528,7 @@ pub mod tests {
         assert!(outs[2].enabled);
         assert_eq!(at(&outs, "HDMI-A-2"), (6000, -720));
         assert!(all_joined_and_apart(&outs));
-        // a copy of the main one: no place of its own, Hyprland's mirror
+        // a copy of the main one: no place of its own
         set_mode(&mut outs, "HDMI-A-2", &ScreenMode::Duplicate("DP-1".into())).unwrap();
         assert_eq!(outs[2].mirror_of.as_deref(), Some("DP-1"));
         assert_eq!(at(&outs, "HDMI-A-2"), (0, 0), "it sits on what it copies");

@@ -1,9 +1,10 @@
 //! A full screen window and the windows over it: what is drawn in front, what a click lands on, which window has the keyboard
-//! and which one the programs are told is active must always be the same window. On Hyprland a smaller window opened over a full
-//! screen game sometimes stays drawn while clicks pass through it into the game, or switching back is refused; these tests hold
-//! this compositor to one stacking order (src/state/stacking.rs) through opening, clicking, Alt+Tab, the control socket's
-//! `activate`, minimize and restore, closing, leaving full screen, menus and dialogs, a second screen, the lock, the bar and
-//! dock changing, the screen changing size, a decorated window's resize grips, and a finger on the touchscreen.
+//! and which one the programs are told is active must always be the same window. On the compositor the desktop ran on before, a
+//! smaller window opened over a full screen game sometimes stayed drawn while clicks passed through it into the game, or
+//! switching back was refused; these tests hold this compositor to one stacking order (src/state/stacking.rs) through opening,
+//! clicking, Alt+Tab, the control socket's `activate`, minimize and restore, closing, leaving full screen, menus and dialogs, a
+//! second screen, the lock, the bar and dock changing, the screen changing size, a decorated window's resize grips, and a
+//! finger on the touchscreen.
 //!
 //! Every check looks at all four: the screen's pixels at a probe point, the client that gets a click there, the client that
 //! gets a key, and the xdg_toplevel `activated` state the windows were sent.

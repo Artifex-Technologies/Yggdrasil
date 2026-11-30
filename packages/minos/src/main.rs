@@ -2527,9 +2527,10 @@ impl App {
             }
         }
         // Files in hand reaching the window's edge: hand them to the compositor, so they can go to another window (another
-        // Minos too) or program. While still inside: a drag may only start while this window holds the pointer, and on
-        // Hyprland that ends the moment the pointer leaves it (KWin, where this was first built, still allowed it after;
-        // 2026-11-08 dragging between Minos windows did nothing). A drop back on this window arrives as a drop like any other.
+        // Minos too) or program. While still inside: a drag may only start while this window holds the pointer, and a
+        // compositor may end that the moment the pointer leaves it (on 2026-11-08, on Hyprland, dragging between Minos windows
+        // did nothing; KWin, where this was first built, still allowed it after). A drop back on this window arrives as a drop
+        // like any other.
         if !dnd.dragging_out() && egui::DragAndDrop::has_payload_of_type::<DragPaths>(ctx) && dnd.can_start() {
             const EDGE: f32 = 14.0;
             let at_edge = ctx.input(|i| i.pointer.latest_pos()).map(|p| !ctx.content_rect().shrink(EDGE).contains(p)).unwrap_or(true);
