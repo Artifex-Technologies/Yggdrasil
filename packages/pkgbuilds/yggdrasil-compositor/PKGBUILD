@@ -1,9 +1,8 @@
-# Yggdrasil's own compositor (Smithay; built from packages/compositor in this repository) and its login entry "Yggdrasil (own
-# compositor)": the same desktop as the Yggdrasil session on Hyprland (the panel, idle and lock, the password box, the autostart
-# folder through yggdrasil-session.target), drawn by the compositor itself on the hardware (DRM/KMS through logind). When it
-# ends badly within its first seconds, its session start goes on with the Hyprland session instead, if that is installed.
-# It needs no Hyprland: the session's shared part is yggdrasil-session-base, and its start is yggdrasil-compositor-session
-# (Rust, packages/session; the shell script of the same name until 2026-11-29).
+# Yggdrasil's own compositor (Smithay; built from packages/compositor in this repository) and its login entry "Yggdrasil":
+# the desktop (the panel, idle and lock, the password box, the autostart folder through yggdrasil-session.target), drawn by
+# the compositor itself on the hardware (DRM/KMS through logind). The session's shared part is yggdrasil-session-base, its
+# start is yggdrasil-compositor-session (Rust, packages/session), and when an update of it does not start, the login screen's
+# Safe Mode entries (yggdrasil-safe) start the desktop that last worked.
 # On NVIDIA: an application profile for the driver (read only by NVIDIA's driver; nothing on other GPUs) so the compositor's
 # freed GPU memory goes back instead of staying in the driver's pool (about 1 GB otherwise, as other Wayland compositors found).
 pkgname=yggdrasil-compositor

@@ -450,9 +450,10 @@ pub fn signal(pids: &[u32], sig: i32) -> Vec<u32> {
 }
 
 /// Names that end the desktop session or stop the whole system when they end: asked about first.
-pub const CRITICAL: [&str; 12] = [
+pub const CRITICAL: [&str; 10] = [
     "systemd",
-    "Hyprland",
+    // the compositor and the session's start: a process name is at most 15 letters, so both read like this
+    "yggdrasil-compo",
     "Xwayland",
     "dbus-broker",
     "dbus-daemon",
@@ -461,12 +462,10 @@ pub const CRITICAL: [&str; 12] = [
     "wireplumber",
     "greetd",
     "yggdrasil-panel",
-    "start-hyprland",
-    "yggdrasil-sessi",
 ];
 
 pub fn is_critical(p: &Proc) -> bool {
-    p.pid == 1 || CRITICAL.iter().any(|c| p.name == *c || p.name.starts_with("yggdrasil-session"))
+    p.pid == 1 || CRITICAL.contains(&p.name.as_str())
 }
 
 #[cfg(test)]
@@ -585,7 +584,9 @@ mod tests {
     #[test]
     fn critical_ones() {
         assert!(is_critical(&p(1, 0, "systemd", 0, 0.0, 0)));
-        assert!(is_critical(&p(500, 1, "Hyprland", 1000, 0.0, 0)));
+        // the compositor and the session's start (a process name is at most 15 letters: both read "yggdrasil-compo")
+        assert!(is_critical(&p(500, 1, "yggdrasil-compo", 1000, 0.0, 0)));
+        assert!(!is_critical(&p(501, 1, "yggdrasil-calcu", 1000, 0.0, 0)));
         assert!(!is_critical(&p(600, 1, "vivaldi-bin", 1000, 0.0, 0)));
     }
 }

@@ -6,14 +6,9 @@ use yggdrasil_conf::shortcuts::{self, Shortcut, GROUPS};
 
 use crate::paint::{self, Fonts, Rgba};
 
-/// The live shortcuts (the compositor's bindings, through yggdrasil-wm: Hyprland's binds or Yggdrasil's own compositor's), or the
-/// session file's when no compositor answers.
+/// The live shortcuts: the compositor's bindings, through yggdrasil-wm (none when no compositor answers).
 pub fn load() -> Vec<Shortcut> {
-    let live = yggdrasil_wm::Desk::detect().and_then(|d| d.binds()).map(|b| shortcuts::list(&b)).unwrap_or_default();
-    if !live.is_empty() {
-        return live;
-    }
-    std::fs::read_to_string("/usr/share/yggdrasil/hyprland/yggdrasil.lua").map(|t| shortcuts::from_lua(&t)).unwrap_or_default()
+    yggdrasil_wm::Desk::detect().and_then(|d| d.binds()).map(|b| shortcuts::list(&b)).unwrap_or_default()
 }
 
 /// `text` cut to fit `max` pixels, with an ellipsis.

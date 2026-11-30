@@ -1,7 +1,6 @@
 //! yggdrasil-compositor-session with stand-ins for everything it starts: the compositor (it runs its `--run` program with a
 //! display, leaves an after-session note when told to, and ends with the exit code it is told), systemctl, systemd-run,
-//! systemd-cat, dbus-update-activation-environment, the sign-in animation, the Hyprland session (the way back) and the
-//! system's reboot. Each notes how it was called; nothing of the real session or system is touched.
+//! systemd-cat, dbus-update-activation-environment, the sign-in animation and the system's reboot. Each notes how it was called; nothing of the real session or system is touched.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,7 +30,6 @@ impl World {
         w.tool("systemd-run", &note("systemd-run"));
         w.tool("dbus-update-activation-environment", &note("dbus"));
         w.tool("yggdrasil-splash", &note("splash"));
-        w.tool("fake-hyprland-session", &note("fallback"));
         w.tool("fake-power", &note("power"));
         w.tool("fake-panel", "#!/bin/sh\n");
         // systemd-cat -t TAG [PROGRAM ARGS...]: noted, then the program runs (its exit status is systemd-cat's)
@@ -74,7 +72,6 @@ impl World {
             .env("HOME", self.dir.join("home"))
             .env("XDG_RUNTIME_DIR", self.dir.join("run"))
             .env("YGGDRASIL_COMPOSITOR", b("fake-compositor"))
-            .env("YGGDRASIL_SESSION_FALLBACK", b("fake-hyprland-session"))
             .env("YGGDRASIL_SYSTEMCTL", b("fake-power"))
             .env("YGGDRASIL_OWN_PANEL", self.dir.join("no-own-panel"));
         for (k, v) in extra {
@@ -100,32 +97,32 @@ fn a_session_starts_the_compositor_with_its_autostart_and_cleans_up_after() {
     let sc = w.log("systemctl");
     assert_eq!(sc[0], "--user stop graphical-session.target");
     assert_eq!(sc[1], "--user reset-failed");
-    assert_eq!(sc[2], "--user unset-environment HYPRLAND_INSTANCE_SIGNATURE");
-    assert!(sc[3].starts_with("--user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP"), "{}", sc[3]);
-    assert_eq!(sc[4], "--user start yggdrasil-session.target");
+    assert!(sc[2].starts_with("--user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP"), "{}", sc[2]);
+    assert_eq!(sc[3], "--user start yggdrasil-session.target");
     assert_eq!(w.log("dbus"), ["--systemd --all"]);
     assert_eq!(w.log("splash").len(), 1, "the sign-in animation");
     // after the compositor: the session's programs stopped, its display taken back
     // (the own panel's unit in a call of its own: systemctl stops nothing at all when one unit it is given is not loaded, and
     // without an own panel build that unit is not)
-    assert_eq!(sc[5], "--user stop yggdrasil-own-panel.service");
-    assert_eq!(sc[6], "--user stop yggdrasil-session.target graphical-session.target");
-    assert_eq!(sc[7], "--user unset-environment WAYLAND_DISPLAY DISPLAY");
-    assert_eq!(sc.len(), 8);
+    assert_eq!(sc[4], "--user stop yggdrasil-own-panel.service");
+    assert_eq!(sc[5], "--user stop yggdrasil-session.target graphical-session.target");
+    assert_eq!(sc[6], "--user unset-environment WAYLAND_DISPLAY DISPLAY");
+    assert_eq!(sc.len(), 7);
     assert!(w.log("systemd-run").is_empty(), "no own panel installed: none started");
-    assert!(w.log("fallback").is_empty() && w.log("power").is_empty(), "a sign-out is only a sign-out");
+    assert!(w.log("power").is_empty(), "a sign-out is only a sign-out");
     let journal = w.log("systemd-cat").join("\n");
     assert!(journal.contains("autostart started for Yggdrasil-Compositor:Yggdrasil on wayland-test"), "{journal}");
 }
 
 #[test]
-fn a_compositor_that_fails_at_once_gives_way_to_the_hyprland_session() {
-    let w = World::new("fallback");
+fn a_compositor_that_fails_at_once_ends_the_session_and_nothing_else_starts() {
+    let w = World::new("fails");
     w.plan(1, None);
-    w.run(&[]);
-    assert_eq!(w.log("fallback").len(), 1, "the Hyprland session started instead");
+    assert_eq!(w.run(&[]), 0, "the login screen comes back (its Safe Mode entries are the way in)");
+    assert_eq!(w.log("compositor").len(), 1, "no second start, no loop");
+    assert!(w.log("power").is_empty());
     let journal = w.log("systemd-cat").join("\n");
-    assert!(journal.contains("starting the Hyprland session instead"), "{journal}");
+    assert!(journal.contains("the compositor ended after 0 s (status 1)"), "{journal}");
 }
 
 #[test]
@@ -134,7 +131,6 @@ fn restart_from_the_session_happens_once_it_has_ended_and_an_old_note_is_no_orde
     w.plan(0, Some("reboot\n"));
     assert_eq!(w.run(&[]), 0);
     assert_eq!(w.log("power"), ["reboot"]);
-    assert!(w.log("fallback").is_empty());
     assert!(!w.dir.join("run/yggdrasil-after-session").exists(), "the note is used up");
     // a note left from a session that never read it: removed at the start, so this one only signs out
     let w = World::new("stale");
@@ -172,7 +168,6 @@ fn check_lists_what_the_session_would_do_and_starts_nothing() {
         .env("HOME", w.dir.join("home"))
         .env("XDG_RUNTIME_DIR", w.dir.join("run"))
         .env("YGGDRASIL_COMPOSITOR", b("fake-compositor"))
-        .env("YGGDRASIL_SESSION_FALLBACK", b("fake-hyprland-session"))
         .env("YGGDRASIL_OWN_PANEL", w.dir.join("no-own-panel"))
         .output()
         .unwrap();
@@ -181,8 +176,8 @@ fn check_lists_what_the_session_would_do_and_starts_nothing() {
     assert!(out.contains("XDG_CURRENT_DESKTOP=Yggdrasil-Compositor:Yggdrasil"), "{out}");
     assert!(out.contains("fake-compositor --drm --run") && out.contains("--autostart"), "{out}");
     assert!(out.contains("systemctl --user import-environment WAYLAND_DISPLAY DISPLAY"), "{out}");
-    assert!(out.contains("fake-hyprland-session (installed)"), "the way back and whether it is there: {out}");
-    for noted in ["compositor", "systemctl", "systemd-cat", "dbus", "fallback", "splash"] {
+    assert!(!out.to_lowercase().contains("hyprland"), "no way back to a session that is gone: {out}");
+    for noted in ["compositor", "systemctl", "systemd-cat", "dbus", "splash"] {
         assert!(w.log(noted).is_empty(), "{noted} was started");
     }
 }

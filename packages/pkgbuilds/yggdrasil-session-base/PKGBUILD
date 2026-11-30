@@ -3,9 +3,9 @@
 # log-out yggdrasil-logout (Rust, packages/wm: they speak to whichever compositor runs), the magnifier and the screen reader
 # switch (packages/session), and the rule that lets the person at the screen read their own mice and touchpads.
 #
-# It needs no compositor of its own: yggdrasil-compositor (Yggdrasil's own) and yggdrasil-session (the session on Hyprland)
-# each depend on it. Until 2026-11-29 all of this was inside yggdrasil-session, which needs Hyprland, so Hyprland could not be
-# removed from a computer that runs the own compositor.
+# yggdrasil-compositor depends on it. Until 2026-11-29 all of this was inside yggdrasil-session, the session on Hyprland,
+# which is gone (and yggdrasil-xmove with it, a helper only Hyprland needed): this package takes their place, so an update
+# swaps them in one step and the session's target is never missing while a desktop runs.
 pkgname=yggdrasil-session-base
 pkgver=1.0.0
 pkgrel=1
@@ -15,6 +15,8 @@ url="https://github.com/Artifex-Technologies/Yggdrasil"
 license=('MPL-2.0')
 depends=('gcc-libs' 'yggdrasil-panel' 'yggdrasil-idle' 'yggdrasil-lock' 'yggdrasil-polkit' 'yggdrasil-portal'
          'grim' 'slurp' 'wl-clipboard' 'libnotify' 'xdg-user-dirs')
+conflicts=('yggdrasil-session' 'yggdrasil-xmove')
+replaces=('yggdrasil-session' 'yggdrasil-xmove')
 optdepends=('ghostty: the terminal on Super+Return' 'btop: running programs on Ctrl+Shift+Esc')
 makedepends=('cargo')
 options=('!lto')

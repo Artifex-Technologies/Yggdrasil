@@ -1,7 +1,7 @@
 //! yggdrasil-greeter: the login screen. greetd starts it inside a small compositor (cage, or Yggdrasil's own later) and it draws
 //! the same designs as the lock screen; what is typed goes to greetd (greetd.rs), which runs PAM and starts the session.
 //!
-//! Settings: /etc/yggdrasil/greeter.conf (`design = split`, `session = yggdrasil`, `wallpaper = /path/to/picture`). The session is the
+//! Settings: /etc/yggdrasil/greeter.conf (`design = split`, `session = yggdrasil-compositor`, `wallpaper = /path/to/picture`). The session is the
 //! name of a file in /usr/share/wayland-sessions (as other login screens list them), or a command; without one, the first session there.
 //! Tab (or Down) and Shift+Tab (or Up) switch user while nothing is typed; Enter signs in; Escape clears what was typed.
 //! With several screens the sign-in is on the main display only and the others are black (screens.rs); which one is main comes
@@ -623,7 +623,7 @@ pub fn session_for(chosen: Option<&str>, dir: &std::path::Path) -> (Vec<String>,
     // no session files at all: Yggdrasil's own session
     files.into_iter().find_map(from_file).unwrap_or_else(|| {
         (
-            vec!["yggdrasil-session".to_string()],
+            vec!["yggdrasil-compositor-session".to_string()],
             vec![
                 "XDG_SESSION_TYPE=wayland".to_string(),
                 "XDG_CURRENT_DESKTOP=Yggdrasil".to_string(),
@@ -765,7 +765,7 @@ mod session_tests {
             .unwrap();
         std::fs::write(
             d.join("yggdrasil.desktop"),
-            "[Desktop Entry]\nName=Yggdrasil\nExec=/usr/bin/yggdrasil-session\nDesktopNames=Yggdrasil\n",
+            "[Desktop Entry]\nName=Yggdrasil\nExec=/usr/bin/yggdrasil-compositor-session\nDesktopNames=Yggdrasil\n",
         )
         .unwrap();
         std::fs::write(d.join("bakeoff-kwin.desktop"), "[Desktop Entry]\nName=Bake-off\nExec=x\n").unwrap();

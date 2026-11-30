@@ -78,7 +78,6 @@ step "the session's start and the login screen's entry"
 # the Rust start says what it would set and run, starting nothing (its own check)
 if "$BUILD/yggdrasil-compositor-session" --check >/dev/null 2>&1; then echo "   yggdrasil-compositor-session (Rust): it runs and lists its steps"; else echo "   yggdrasil-compositor-session does not run: stopping"; exit 1; fi
 grep -q '^Exec=yggdrasil-compositor-session$' "$HERE/yggdrasil-compositor.desktop" && echo "   yggdrasil-compositor.desktop: Exec as expected (found on PATH: /usr/local/bin before the package's /usr/bin)"
-[ -x /usr/bin/yggdrasil-session ] && echo "   the way back, /usr/bin/yggdrasil-session (Hyprland), is installed" || { echo "   /usr/bin/yggdrasil-session is missing: no way back, stopping"; exit 1; }
 
 [ "$MODE" = --check ] || sudo -v
 
@@ -104,7 +103,7 @@ echo "   $LIB/yggdrasil-panel runs only in the own compositor's session (its sta
 step "the login screen's default session ($GREETER)"
 echo "   now: $(grep '^session' "$GREETER" || echo 'no session line')"
 if [ "$ENTRY_ONLY" = 1 ]; then
-  echo "   left as it is (--entry-only): choose \"Yggdrasil (own compositor)\" with F2 on the login screen"
+  echo "   left as it is (--entry-only): choose \"Yggdrasil\" with F2 on the login screen"
 else
   [ -f "$BACKUP" ] && echo "   a backup is there already: $BACKUP (kept)" || run cp -p "$GREETER" "$BACKUP"
   if grep -q '^session *=' "$GREETER"; then
@@ -124,7 +123,7 @@ else
 
 What to do now:
   1. Save your work, then sign out of Hyprland (the panel's power menu, Sign out). This ends the Claude Code session in it.
-  2. On the login screen press F2 until the line under the password reads "Yggdrasil (own compositor) session", then sign in.
+  2. On the login screen press F2 until the line under the password reads "Yggdrasil session", then sign in.
      If the compositor fails within its first 15 seconds you land in Hyprland's session by itself.
   3. Back: sign out there; the next sign-in is Hyprland's again (the default was not changed).
   4. Taken out again: run this script with --undo.
@@ -134,7 +133,7 @@ EOF
 
 What to do now:
   1. Save your work, then sign out of Hyprland (the panel's power menu, Sign out). This ends the Claude Code session in it.
-  2. On the login screen, the line under the password should read "Yggdrasil (own compositor) session · F2 to change".
+  2. On the login screen, the line under the password should read "Yggdrasil session · F2 to change".
      F2 (Fn+F2 on this laptop) switches to "Yggdrasil" (on Hyprland) for this one sign-in.
   3. Sign in. If the compositor fails within its first 15 seconds you land in Hyprland's session by itself.
   4. Back to Hyprland for good: run this script with --undo and sign out.

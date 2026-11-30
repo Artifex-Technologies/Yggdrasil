@@ -213,7 +213,7 @@ fn exec(cmd: &str) -> Action {
     Action::Exec(cmd.into())
 }
 
-/// The session's table (yggdrasil.lua), in its order and with its words.
+/// The built-in table: the desktop's shortcuts, in the order the lists show them. docs/SHORTCUTS.md is made from it.
 pub fn defaults() -> Vec<Binding> {
     const ASK: &str = "Talk to the assistant (tap to talk hands-free, tap again to end)";
     const CLOSE: &str = "Close the window (programs that keep running: hide it)";
@@ -437,51 +437,55 @@ mod tests {
         assert_eq!(bad, vec!["nonsense".to_string()]);
     }
 
-    /// The built-in table is the Hyprland session's: every bind of yggdrasil.lua (keys, modifiers, words, release) is here and
-    /// nothing else, the mouse's two built in; the same keys repeat.
-    #[test]
-    fn the_table_is_the_sessions() {
-        let lua = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../session/hyprland/yggdrasil.lua")).unwrap();
-        let session = yggdrasil_conf::shortcuts::lua_binds(&lua);
-        let key = |mask: u32, k: &str| (mask, k.to_ascii_lowercase());
-        let mut want: Vec<(u32, String, String, bool)> = vec![];
-        for b in &session {
-            // a second action on keys that already have words (Alt+Tab also raises the window) is the same shortcut
-            if b.desc.is_empty() && session.iter().any(|o| key(o.modmask, &o.key) == key(b.modmask, &b.key) && !o.desc.is_empty()) {
-                continue;
-            }
-            want.push((b.modmask, b.key.to_ascii_lowercase(), b.desc.clone(), b.release));
-        }
-        let mut have: Vec<(u32, String, String, bool)> = defaults()
+    /// The bindings as the shortcut lists read them: the mouse's two, then the built-in table.
+    fn as_listed() -> Vec<yggdrasil_conf::shortcuts::Bind> {
+        use yggdrasil_conf::shortcuts::Bind;
+        let mut v: Vec<Bind> = MOUSE
             .iter()
-            .map(|b| {
-                let (mask, k, desc, kind) = listed(b);
-                (mask, k.to_ascii_lowercase(), desc, kind.split(',').any(|x| x == "release"))
-            })
+            .map(|(mask, key, desc)| Bind { modmask: *mask, key: key.to_string(), desc: desc.to_string(), release: false })
             .collect();
-        have.extend(MOUSE.iter().map(|(mask, k, desc)| (*mask, k.to_string(), desc.to_string(), false)));
-        want.sort();
-        have.sort();
-        let missing: Vec<_> = want.iter().filter(|w| !have.contains(w)).collect();
-        let extra: Vec<_> = have.iter().filter(|h| !want.contains(h)).collect();
-        assert!(missing.is_empty() && extra.is_empty(), "not in the compositor: {missing:?}\nnot in the session: {extra:?}");
-        assert_eq!(have.len(), 72, "{have:?}");
+        v.extend(defaults().iter().map(|b| {
+            let (modmask, key, desc, kind) = listed(b);
+            Bind { modmask, key, desc, release: kind.split(',').any(|x| x == "release") }
+        }));
+        v
+    }
 
-        // repeating: the session's `repeating = true` binds (the magnifier) and the volume and brightness keys of its media table
-        let mut repeating: Vec<(u32, String)> = lua
-            .lines()
-            .filter(|l| l.trim_start().starts_with("cmd(\"") && l.contains("repeating = true"))
-            .filter_map(|l| yggdrasil_conf::shortcuts::lua_binds(l).into_iter().next())
-            .map(|b| key(b.modmask, &b.key))
-            .collect();
-        repeating.extend(
-            ["XF86AudioRaiseVolume", "XF86AudioLowerVolume", "XF86MonBrightnessUp", "XF86MonBrightnessDown"].iter().map(|k| key(0, k)),
-        );
-        let mut ours: Vec<(u32, String)> = defaults().iter().filter(|b| b.repeat).map(listed).map(|(m, k, _, _)| key(m, &k)).collect();
+    /// docs/SHORTCUTS.md's desktop part is made from the built-in table, so the table cannot change without the doc showing
+    /// it; with YGGDRASIL_WRITE_DOCS=1 this writes it (the apps' part after it is kept as it is), otherwise it fails when it
+    /// is stale.
+    #[test]
+    fn the_shortcuts_doc_is_current() {
+        use yggdrasil_conf::shortcuts::{list, markdown, ranges, APPS_HEADING};
+        let doc = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/SHORTCUTS.md");
+        let have = std::fs::read_to_string(&doc).unwrap_or_default();
+        let apps = have.find(APPS_HEADING).map(|i| &have[i..]).expect("docs/SHORTCUTS.md has the apps' part (## In the apps)");
+        let want = format!("{}\n{}", markdown(&ranges(list(&as_listed()))), apps);
+        if std::env::var_os("YGGDRASIL_WRITE_DOCS").is_some() {
+            std::fs::write(&doc, &want).unwrap();
+        }
+        let have = std::fs::read_to_string(&doc).unwrap_or_default();
+        assert!(have == want, "docs/SHORTCUTS.md is out of date: YGGDRASIL_WRITE_DOCS=1 cargo test the_shortcuts_doc_is_current");
+    }
+
+    /// The table's size, and the keys that go on while held: the magnifier's two and the volume and brightness keys.
+    #[test]
+    fn the_table_has_its_size_and_the_keys_that_repeat() {
+        assert_eq!(as_listed().len(), 72);
+        let mut repeating: Vec<(u32, String)> = defaults().iter().filter(|b| b.repeat).map(listed).map(|(m, k, _, _)| (m, k)).collect();
         repeating.sort();
-        ours.sort();
-        assert_eq!(ours, repeating);
-        assert!(lua.contains("local repeating = what:find(\"volume\") ~= nil or what:find(\"brightness\") ~= nil"), "the session's rule");
+        let want: Vec<(u32, String)> = [
+            (0, "XF86AudioLowerVolume"),
+            (0, "XF86AudioRaiseVolume"),
+            (0, "XF86MonBrightnessDown"),
+            (0, "XF86MonBrightnessUp"),
+            (72, "equal"),
+            (72, "minus"),
+        ]
+        .iter()
+        .map(|(m, k)| (*m, k.to_string()))
+        .collect();
+        assert_eq!(repeating, want);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The keyboard shortcuts as people read them ("Win + Shift + S", "Screenshots"), shared by Settings > Peripherals > Keyboard > Shortcuts, the panel's
-//! cheat sheet (Super+/) and docs/SHORTCUTS.md. Live binds come from the compositor (on Hyprland `hyprctl -j binds`, parsed by the
-//! caller into `Bind`); the doc is made from the session's own file (`from_lua`), and a test keeps it current.
+//! cheat sheet (Super+/) and docs/SHORTCUTS.md. The binds come from the compositor (its control socket's `binds`, through yggdrasil-wm,
+//! parsed by the caller into `Bind`); the doc is made from the compositor's built-in table (`markdown`), and a test there keeps it current
+//! (packages/compositor/src/shortcuts.rs).
 
 /// One bind as the compositor reports it: Hyprland's modifier mask (Shift 1, Ctrl 4, Alt 8, Super 64), the key and its description.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,113 +153,56 @@ pub fn list(binds: &[Bind]) -> Vec<Shortcut> {
     out
 }
 
-/// "SUPER + CTRL + LEFT" as Hyprland's mask and key.
-fn parse_combo(s: &str) -> (u32, String) {
-    let mut mask = 0;
-    let mut key = String::new();
-    for part in s.split('+').map(str::trim) {
-        match part.to_ascii_uppercase().as_str() {
-            "SUPER" => mask |= 64,
-            "CTRL" | "CONTROL" => mask |= 4,
-            "ALT" => mask |= 8,
-            "SHIFT" => mask |= 1,
-            _ => key = part.to_string(),
-        }
+/// A run of numbered shortcuts as one line, as a person would write it: "Win + Ctrl + 1" to "Win + Ctrl + 9" with "Desktop 1" to
+/// "Desktop 9" become "Win + Ctrl + 1-9", "Desktop 1-9". A run is three or more shortcuts of a group whose keys and words end in
+/// the same number, counting up by one; it stands where its first one stood. For the doc; the live lists show every key.
+pub fn ranges(list: Vec<Shortcut>) -> Vec<Shortcut> {
+    /// The text before a shortcut's last number, and the number; None when keys and words do not end in the same one.
+    fn numbered(s: &Shortcut) -> Option<(&str, &str, u32)> {
+        let split = |t: &'_ str| {
+            let digits = t.len() - t.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            (digits > 0).then(|| (t[..t.len() - digits].to_string(), t[t.len() - digits..].parse::<u32>().ok()))
+        };
+        let (k, kn) = split(&s.keys)?;
+        let (w, wn) = split(&s.what)?;
+        (kn.is_some() && kn == wn).then(|| (&s.keys[..k.len()], &s.what[..w.len()], kn.unwrap_or(0)))
     }
-    (mask, key)
-}
-
-/// The first two "..." strings on a line (the keys and the description), with `" .. n` filled in by `fill`.
-fn quoted(line: &str, fill: &str) -> Vec<String> {
-    let mut out = vec![];
-    let mut rest = line;
-    while let Some(a) = rest.find('"') {
-        let after = &rest[a + 1..];
-        let Some(b) = after.find('"') else { break };
-        let mut s = after[..b].to_string();
-        let tail = after[b + 1..].trim_start();
-        // "SUPER + CTRL + " .. key   /   "Desktop " .. n
-        if let Some(t) = tail.strip_prefix("..") {
-            let t = t.trim_start();
-            if t.starts_with("key") || t.starts_with('n') {
-                s.push_str(fill);
+    let mut out: Vec<Shortcut> = vec![];
+    let mut used = vec![false; list.len()];
+    for i in 0..list.len() {
+        if used[i] {
+            continue;
+        }
+        if let Some((k, w, first)) = numbered(&list[i]) {
+            // the rest of the run, wherever it is in the group (two runs are often written in turns: desktop 1, move to 1, ...)
+            let mut run = vec![i];
+            while let Some(next) = (i + 1..list.len())
+                .find(|&j| !used[j] && list[j].group == list[i].group && numbered(&list[j]) == Some((k, w, first + run.len() as u32)))
+            {
+                run.push(next);
+            }
+            if run.len() >= 3 {
+                let last = first + run.len() as u32 - 1;
+                out.push(Shortcut { keys: format!("{k}{first}-{last}"), what: format!("{w}{first}-{last}"), group: list[i].group });
+                for j in run {
+                    used[j] = true;
+                }
+                continue;
             }
         }
-        out.push(s);
-        rest = &after[b + 1..];
+        out.push(list[i].clone());
     }
     out
-}
-
-/// The shortcuts a session file (yggdrasil.lua) sets: `cmd("KEYS", ..., { desc = "..." })` and `dsp(...)` lines, the numbered
-/// desktop loop shown once as "1-4", the media keys from their table.
-pub fn from_lua(text: &str) -> Vec<Shortcut> {
-    list(&parse_lua(text, false))
-}
-
-/// Every bind a session file sets, one per key: the numbered desktop loop once per number, the media keys from their table
-/// (Yggdrasil's own compositor checks its table against this: packages/compositor/src/shortcuts.rs).
-pub fn lua_binds(text: &str) -> Vec<Bind> {
-    parse_lua(text, true)
-}
-
-/// The binds of a session file; `expand`: the numbered loop once per number, else once with the range ("1-4").
-fn parse_lua(text: &str, expand: bool) -> Vec<Bind> {
-    let mut binds: Vec<Bind> = vec![];
-    let mut range: Option<(u32, u32)> = None;
-    for line in text.lines() {
-        let t = line.trim();
-        if t.starts_with("--") {
-            continue;
-        }
-        if let Some(r) = t.strip_prefix("for n = ") {
-            // for n = 1, 4 do
-            let nums: Vec<u32> = r.trim_end_matches("do").split(',').filter_map(|n| n.trim().parse().ok()).collect();
-            if let [lo, hi] = nums[..] {
-                range = Some((lo, hi));
-            }
-            continue;
-        }
-        if t == "end" {
-            range = None;
-            continue;
-        }
-        // only binds whose keys are written out (the media keys' loop passes a variable: those come from their table below)
-        if t.starts_with("cmd(\"") || t.starts_with("dsp(\"") || t.starts_with("hl.bind(\"") {
-            let fills: Vec<String> = match range {
-                Some((lo, hi)) if expand => (lo..=hi).map(|n| n.to_string()).collect(),
-                Some((lo, hi)) => vec![format!("{lo}-{hi}")],
-                None => vec![String::new()],
-            };
-            for fill in fills {
-                let q = quoted(t, &fill);
-                let Some(combo) = q.first() else { continue };
-                let desc = t.find("desc = \"").and_then(|i| quoted(&t[i..], &fill).into_iter().next()).unwrap_or_default();
-                let (modmask, key) = parse_combo(combo);
-                binds.push(Bind { modmask, key, desc, release: t.contains("release = true") });
-            }
-            continue;
-        }
-        // the media keys' table: XF86AudioRaiseVolume = "volume-up", ...
-        for part in t.split(',') {
-            if let Some((k, _)) = part.split_once('=') {
-                let k = k.trim();
-                if k.starts_with("XF86") && !k.contains(' ') {
-                    binds.push(Bind { modmask: 0, key: k.to_string(), desc: String::new(), release: false });
-                }
-            }
-        }
-    }
-    binds
 }
 
 /// The desktop's part of docs/SHORTCUTS.md from the shortcuts (the apps' part follows it, written by hand from `APPS_HEADING`).
 pub fn markdown(list: &[Shortcut]) -> String {
     let mut s = String::from(
-        "# Keyboard shortcuts\n\nThe desktop's own (Win is the Super key) as `packages/session/hyprland/yggdrasil.lua` sets them, then each app's. The\n\
-         desktop's part is made from that file (`YGGDRASIL_WRITE_DOCS=1 cargo test -p yggdrasil-conf` in `packages/yggdrasil-conf` writes it\n\
-         again; a test fails while it is out of date); the apps' part, from \"In the apps\" on, is written by hand. Settings > Peripherals >\n\
-         Keyboard > Shortcuts and the cheat sheet (Win + /) show the live list, your own additions included.\n",
+        "# Keyboard shortcuts\n\nThe desktop's own (Win is the Super key) as Yggdrasil's compositor sets them, then each app's. The desktop's part\n\
+         is made from the compositor's built-in table (`YGGDRASIL_WRITE_DOCS=1 cargo test the_shortcuts_doc_is_current` in\n\
+         `packages/compositor` writes it again; a test fails while it is out of date); the apps' part, from \"In the apps\" on, is written\n\
+         by hand. Settings > Peripherals > Keyboard > Shortcuts and the cheat sheet (Win + /) show the live list, your own additions\n\
+         included.\n",
     );
     for g in GROUPS {
         let rows: Vec<&Shortcut> = list.iter().filter(|x| x.group == g).collect();
@@ -327,60 +271,34 @@ mod tests {
     }
 
     #[test]
-    fn the_session_file_is_read() {
-        let lua = r#"
-cmd("SUPER + E", "minos", { desc = "Files (Minos)" })
-dsp("SUPER + F", hl.dsp.window.fullscreen({ mode = "fullscreen" }), { desc = "Full screen" })
--- cmd("SUPER + X", "x", { desc = "commented out" })
-for n = 1, 4 do
-  local key = tostring(n)
-  dsp("SUPER + CTRL + " .. key, hl.dsp.focus({ workspace = tostring(n) }), { desc = "Desktop " .. n })
-end
-for key, what in pairs({
-  XF86AudioRaiseVolume = "volume-up", XF86AudioMute = "mute",
-}) do
-"#;
-        let l = from_lua(lua);
-        let get = |k: &str| l.iter().find(|s| s.keys == k).map(|s| s.what.clone());
-        assert_eq!(get("Win + E").as_deref(), Some("Files (Minos)"));
-        assert_eq!(get("Win + F").as_deref(), Some("Full screen"));
-        assert_eq!(get("Win + Ctrl + 1-4").as_deref(), Some("Desktop 1-4"));
-        assert_eq!(get("Volume up").as_deref(), Some("Volume up"));
-        assert!(get("Win + X").is_none());
-        // one bind per key for a compositor to compare its own table with
-        let binds = lua_binds(lua);
-        assert_eq!(binds.iter().filter(|b| b.modmask == 68).map(|b| b.key.as_str()).collect::<Vec<_>>(), ["1", "2", "3", "4"]);
-        assert!(binds.iter().any(|b| b.modmask == 68 && b.key == "3" && b.desc == "Desktop 3"));
-        assert!(binds.iter().any(|b| b.modmask == 0 && b.key == "XF86AudioMute" && b.desc.is_empty()));
-        assert_eq!(binds.len(), 8);
-    }
-
-    /// docs/SHORTCUTS.md's desktop part is made from the session file; with YGGDRASIL_WRITE_DOCS=1 this writes it (the apps' part
-    /// after it is kept as it is), otherwise it fails when it is stale.
-    #[test]
-    fn the_shortcuts_doc_is_current() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let Ok(lua) = std::fs::read_to_string(root.join("packages/session/hyprland/yggdrasil.lua")) else { return };
-        let doc = root.join("docs/SHORTCUTS.md");
-        let have = std::fs::read_to_string(&doc).unwrap_or_default();
-        let apps = have.find(APPS_HEADING).map(|i| &have[i..]).expect("docs/SHORTCUTS.md has the apps' part (## In the apps)");
-        let want = format!("{}\n{}", markdown(&from_lua(&lua)), apps);
-        if std::env::var_os("YGGDRASIL_WRITE_DOCS").is_some() {
-            std::fs::write(&doc, &want).unwrap();
-        }
-        let have = std::fs::read_to_string(&doc).unwrap_or_default();
-        assert!(have == want, "docs/SHORTCUTS.md is out of date: YGGDRASIL_WRITE_DOCS=1 cargo test in packages/yggdrasil-conf");
-    }
-
-    #[test]
     fn find_my_mouse_reads_as_a_double_tap() {
-        let lua = r#"
-cmd("CTRL + CONTROL_L", "x", { release = true, non_consuming = true, desc = "Find my mouse (press Ctrl twice)" })
-hl.bind("SUPER + SHIFT + Z", hl.dsp.exec_cmd("y"), { desc = "Window zones for the window in front" })
-"#;
-        let list = from_lua(lua);
+        let mut find = b(4, "Control_L", "Find my mouse (press Ctrl twice)");
+        find.release = true;
+        let list = list(&[find, b(65, "Z", "Window zones for the window in front")]);
         let get = |k: &str| list.iter().find(|s| s.keys == k).map(|s| (s.what.clone(), s.group));
         assert_eq!(get("Ctrl twice"), Some(("Find my mouse".into(), "Mouse")));
         assert_eq!(get("Win + Shift + Z"), Some(("Window zones for the window in front".into(), "Windows")));
+    }
+
+    #[test]
+    fn numbered_shortcuts_in_a_row_are_one_line_in_the_doc() {
+        let mut binds = vec![b(68, "LEFT", "Previous desktop")];
+        // written in turns, as the compositor's table has them
+        for n in 1..=9 {
+            binds.push(b(68, &n.to_string(), &format!("Desktop {n}")));
+            binds.push(b(69, &n.to_string(), &format!("Move the window to desktop {n}")));
+        }
+        // two in a row are no range; nor are numbers that do not match their words
+        binds.extend([b(64, "1", "Pinned app 1"), b(64, "2", "Pinned app 2"), b(72, "3", "Something 4")]);
+        let l = ranges(list(&binds));
+        let rows: Vec<(&str, &str)> = l.iter().map(|s| (s.keys.as_str(), s.what.as_str())).collect();
+        assert!(rows.contains(&("Win + Ctrl + 1-9", "Desktop 1-9")), "{rows:?}");
+        assert!(rows.contains(&("Win + Ctrl + Shift + 1-9", "Move the window to desktop 1-9")), "{rows:?}");
+        assert!(rows.contains(&("Win + 1", "Pinned app 1")) && rows.contains(&("Win + 2", "Pinned app 2")), "{rows:?}");
+        assert!(rows.contains(&("Win + Alt + 3", "Something 4")), "{rows:?}");
+        assert_eq!(l.len(), 6, "{rows:?}");
+        assert_eq!(l.iter().find(|s| s.keys == "Win + Ctrl + 1-9").map(|s| s.group), Some("Desktops"));
+        let at = |k: &str| l.iter().position(|s| s.keys == k).unwrap();
+        assert!(at("Win + Ctrl + 1-9") < at("Win + Ctrl + Shift + 1-9"), "each run where its first one stood");
     }
 }

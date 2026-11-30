@@ -326,7 +326,7 @@ fn the_shortcuts_come_before_a_panel_that_has_the_keyboard() {
 }
 
 #[test]
-fn the_bindings_are_listed_with_the_sessions_words() {
+fn the_bindings_are_listed_with_the_docs_words() {
     let _l = limit(30, "the bindings' list");
     let comp = Compositor::start(&["--size", "800x600"]);
     let lines = comp.must("binds");
@@ -334,9 +334,23 @@ fn the_bindings_are_listed_with_the_sessions_words() {
     assert!(lines.contains(&"0\tXF86AudioRaiseVolume\t\trepeat,locked".to_string()));
     assert!(lines.contains(&"72\tequal\tMagnifier: zoom in around the pointer\trepeat".to_string()));
     assert!(lines.contains(&"64\tmouse:272\tMove the window\t-".to_string()));
-    // the lists Settings and the panel's card make from them: the same as from the session's own file
-    let session = include_str!("../../session/hyprland/yggdrasil.lua");
-    let theirs = yggdrasil_conf::shortcuts::list(&yggdrasil_conf::shortcuts::lua_binds(session));
+    // the lists Settings and the panel's card make from them say what docs/SHORTCUTS.md says (its desktop part, where a run of
+    // numbered keys is one line)
+    let doc = include_str!("../../../docs/SHORTCUTS.md");
+    let doc = &doc[..doc.find(yggdrasil_conf::shortcuts::APPS_HEADING).expect("the apps' part")];
+    let mut group = "";
+    let mut theirs: Vec<(String, String, &str)> = vec![];
+    for line in doc.lines() {
+        if let Some(g) = line.strip_prefix("## ") {
+            group = g;
+        } else if let Some(row) = line.strip_prefix("| ").and_then(|r| r.strip_suffix(" |")) {
+            // a `|` inside a cell is written `\|`
+            let cells: Vec<String> = row.replace("\\|", "\u{1}").split(" | ").map(|c| c.replace('\u{1}', "|")).collect();
+            if cells.len() == 2 && cells[0] != "Keys" && cells[0] != "---" {
+                theirs.push((cells[0].clone(), cells[1].clone(), group));
+            }
+        }
+    }
     let run = comp.dir.join("run").into_os_string();
     let display: std::ffi::OsString = comp.wayland.file_name().unwrap().into();
     let desk = yggdrasil_wm::Desk::from_env(|k| match k {
@@ -347,13 +361,13 @@ fn the_bindings_are_listed_with_the_sessions_words() {
     .expect("the compositor is found");
     let binds = desk.binds().expect("the bindings");
     assert!(binds.iter().any(|b| b.key == "Super_L" && b.release));
-    let key = |s: &yggdrasil_conf::shortcuts::Shortcut| (s.keys.clone(), s.what.clone(), s.group);
-    let mut ours: Vec<_> = yggdrasil_conf::shortcuts::list(&binds).iter().map(key).collect();
-    let mut theirs: Vec<_> = theirs.iter().map(key).collect();
+    let live = yggdrasil_conf::shortcuts::list(&binds);
+    assert_eq!(live.len(), 71);
+    let mut ours: Vec<(String, String, &str)> =
+        yggdrasil_conf::shortcuts::ranges(live).iter().map(|s| (s.keys.clone(), s.what.clone(), s.group)).collect();
     ours.sort();
     theirs.sort();
     assert_eq!(ours, theirs);
-    assert_eq!(ours.len(), 71);
 }
 
 // ------------------------------------------------------------------ the window switcher (Alt+Tab)

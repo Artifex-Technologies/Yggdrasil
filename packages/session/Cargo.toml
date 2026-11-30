@@ -2,17 +2,12 @@
 name = "yggdrasil-session-tools"
 version = "0.1.0"
 edition = "2021"
-description = "The session's launcher and small programs in Rust: yggdrasil-session (the environment, MangoHud's look, Hyprland's crash watchdog and safe mode, the monitor log, the restart or shut-down after it), the magnifier (yggdrasil-zoom), the screen reader switch (yggdrasil-screen-reader), the Hyprland plugin loader (yggdrasil-hypr-plugin) and the Hyprland log keeper (yggdrasil-hypr-logkeep), replacing the shell scripts of the same names with the same arguments, output, files, calls and exit codes"
+description = "The session's start and small programs in Rust: yggdrasil-compositor-session (the own compositor's session: the environment, the autostart, the restart or shut-down after it, the mark that the desktop works), Safe Mode (yggdrasil-safe), the magnifier (yggdrasil-zoom) and the screen reader switch (yggdrasil-screen-reader)"
 license = "MPL-2.0"
 
 [lib]
 name = "session_tools"
 path = "src/lib.rs"
-
-# installed in /usr/bin (packages/pkgbuilds/yggdrasil-session)
-[[bin]]
-name = "yggdrasil-session"
-path = "src/bin/yggdrasil-session.rs"
 
 [[bin]]
 name = "yggdrasil-compositor-session"
@@ -31,20 +26,10 @@ path = "src/bin/yggdrasil-zoom.rs"
 name = "yggdrasil-screen-reader"
 path = "src/bin/yggdrasil-screen-reader.rs"
 
-[[bin]]
-name = "yggdrasil-hypr-plugin"
-path = "src/bin/yggdrasil-hypr-plugin.rs"
-
-[[bin]]
-name = "yggdrasil-hypr-logkeep"
-path = "src/bin/yggdrasil-hypr-logkeep.rs"
-
-# libc: setsid, kill, fork, dup2, isatty, localtime_r and access; serde_json: Hyprland's version (hyprctl -j version), which the script read
-# with python3
+# libc: getuid, access, localtime_r and strftime
 [dependencies]
 libc = "0.2"
-serde_json = "1"
-# yggdrasil-zoom on Yggdrasil's own compositor (its control socket); Hyprland is still asked with hyprctl as before
+# yggdrasil-zoom speaks to the compositor through it
 yggdrasil-wm = { path = "../wm" }
 # yggdrasil-safe: the operating system's way to undo an update (a `recovery` integration file)
 yggdrasil-conf = { path = "../yggdrasil-conf" }

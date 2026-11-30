@@ -307,7 +307,7 @@ fn session(network: bool) -> i32 {
     if asked.is_some() {
         let _ = std::fs::remove_file(&after_file);
     }
-    if let After::Systemctl(what) = own_session::after(asked.as_deref(), status, ran, false) {
+    if let After::Systemctl(what) = own_session::after(asked.as_deref()) {
         say(&format!("{what}, now that the session has ended"));
         let systemctl = var("YGGDRASIL_SYSTEMCTL").unwrap_or_else(|| "systemctl".into());
         let _ = Command::new(systemctl).arg(what).status();

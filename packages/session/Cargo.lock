@@ -109,7 +109,6 @@ name = "yggdrasil-session-tools"
 version = "0.1.0"
 dependencies = [
  "libc",
- "serde_json",
  "yggdrasil-conf",
  "yggdrasil-wm",
 ]

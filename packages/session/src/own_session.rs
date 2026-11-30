@@ -5,12 +5,11 @@
 //! yggdrasil-session.target, which starts the autostart folder (the panel, the idle watch and lock, the password box, the
 //! battery and tablet watches). When the compositor ends, the session's units are stopped.
 //!
-//! A way back: when the compositor ends badly within its first 15 seconds (it could not take the screens, it crashed at
-//! start), the Hyprland session starts instead (/usr/bin/yggdrasil-session), so a broken build never leaves the login screen
-//! in a loop. Its log: the user journal, `journalctl --user -t yggdrasil-compositor-session -t yggdrasil-compositor`.
+//! When the compositor does not start, the session ends and the login screen is back: its Safe Mode entries start the desktop
+//! that last worked (safe.rs). Its log: the user journal, `journalctl --user -t yggdrasil-compositor-session -t
+//! yggdrasil-compositor`.
 //!
-//! For a test from inside another desktop: YGGDRASIL_COMPOSITOR (a stand-in for the compositor), YGGDRASIL_SESSION_FALLBACK (a
-//! stand-in for the Hyprland session), YGGDRASIL_SYSTEMCTL (a stand-in for the system's `systemctl reboot|poweroff`),
+//! For a test from inside another desktop: YGGDRASIL_COMPOSITOR (a stand-in for the compositor), YGGDRASIL_SYSTEMCTL (a stand-in for the system's `systemctl reboot|poweroff`),
 //! YGGDRASIL_OWN_PANEL (this session's own panel build) and YGGDRASIL_SESSION_TEST=1 (the user manager is left alone: the
 //! session's units are not stopped at the end).
 //!
@@ -22,7 +21,6 @@
 //! `--check` lists what it would set and start and starts nothing.
 
 use std::ffi::OsString;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
@@ -31,8 +29,6 @@ const ME: &str = "yggdrasil-compositor-session";
 const NVIDIA: &str = "/proc/driver/nvidia/version";
 /// This session's own panel build, when one is installed (install-session.sh puts it here).
 const OWN_PANEL: &str = "/usr/local/lib/yggdrasil-own/yggdrasil-panel";
-/// A compositor that ends badly sooner than this never got going: the Hyprland session starts instead.
-const EARLY_SECS: u64 = 15;
 /// A desktop that has run this long with the installed programs has shown that they work.
 const PROVEN_SECS: u64 = 600;
 
@@ -60,8 +56,8 @@ pub fn environment(nvidia: bool) -> Vec<(&'static str, &'static str)> {
 /// The autostart, once the compositor's sockets exist, in order: each a command. A session that ended without its cleanup
 /// (killed, or the login screen restarted) can leave graphical-session.target and yggdrasil-session.target active with their
 /// programs gone, and starting an active target starts nothing (no panel: a black screen, YGG-91): so whatever is left is
-/// stopped first. A Hyprland session that ran before also leaves its signature behind. With this session's own panel build,
-/// the autostart folder's panel (the packaged one, which the Hyprland session keeps) is stopped and the own one runs.
+/// stopped first. With this session's own panel build (a developer's, in /usr/local), the autostart folder's panel (the
+/// packaged one) is stopped and the own one runs.
 pub fn autostart_steps(nvidia: bool, own_panel: Option<&Path>) -> Vec<Vec<OsString>> {
     let s = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
     let mut import = s(&["systemctl", "--user", "import-environment", "WAYLAND_DISPLAY", "DISPLAY"]);
@@ -69,7 +65,6 @@ pub fn autostart_steps(nvidia: bool, own_panel: Option<&Path>) -> Vec<Vec<OsStri
     let mut steps = vec![
         s(&["systemctl", "--user", "stop", "graphical-session.target"]),
         s(&["systemctl", "--user", "reset-failed"]),
-        s(&["systemctl", "--user", "unset-environment", "HYPRLAND_INSTANCE_SIGNATURE"]),
         import,
         s(&["dbus-update-activation-environment", "--systemd", "--all"]),
         s(&["systemctl", "--user", "start", "yggdrasil-session.target"]),
@@ -92,26 +87,20 @@ pub fn autostart_steps(nvidia: bool, own_panel: Option<&Path>) -> Vec<Vec<OsStri
     steps
 }
 
-/// What comes after the compositor ended: a restart or shut-down asked for from the session, the Hyprland session (it ended
-/// badly and early: it never got going; a sign-out, status 0, is never sent there), or nothing.
+/// What comes after the compositor ended: a restart or shut-down asked for from the session, or nothing.
 #[derive(Debug, PartialEq)]
 pub enum After {
     Systemctl(&'static str),
-    Fallback,
     Nothing,
 }
 
-pub fn after(asked: Option<&[u8]>, status: i32, ran_secs: u64, fallback_there: bool) -> After {
+/// `asked`: the after-session note (yggdrasil-logout writes "reboot" or "poweroff"); anything else is no order.
+pub fn after(asked: Option<&[u8]>) -> After {
     let asked: Option<Vec<u8>> = asked.map(|a| a.iter().copied().filter(|&b| b != 0 && b != b'\n').collect());
     match asked.as_deref() {
-        Some(b"reboot") => return After::Systemctl("reboot"),
-        Some(b"poweroff") => return After::Systemctl("poweroff"),
-        _ => {}
-    }
-    if status != 0 && ran_secs < EARLY_SECS && fallback_there {
-        After::Fallback
-    } else {
-        After::Nothing
+        Some(b"reboot") => After::Systemctl("reboot"),
+        Some(b"poweroff") => After::Systemctl("poweroff"),
+        _ => After::Nothing,
     }
 }
 
@@ -182,7 +171,7 @@ fn is_executable(p: &Path) -> bool {
 
 /// `yggdrasil-compositor-session --check`: what the session would set and start, in order, starting nothing (an installer
 /// runs it before it trusts a build with a login).
-pub fn check_text(nvidia: bool, own_panel: Option<&Path>, compositor: &str, fallback: &str, fallback_there: bool) -> String {
+pub fn check_text(nvidia: bool, own_panel: Option<&Path>, compositor: &str) -> String {
     let mut out = String::from("the environment:\n");
     for (k, v) in environment(nvidia) {
         out += &format!("  {k}={v}\n");
@@ -193,10 +182,6 @@ pub fn check_text(nvidia: bool, own_panel: Option<&Path>, compositor: &str, fall
         let words: Vec<String> = step.iter().map(|w| w.to_string_lossy().into_owned()).collect();
         out += &format!("  {}\n", words.join(" "));
     }
-    out += &format!(
-        "the way back when it ends badly within {EARLY_SECS} s:\n  {fallback} ({})\n",
-        if fallback_there { "installed" } else { "not installed" }
-    );
     out
 }
 
@@ -208,14 +193,10 @@ pub fn main() -> ! {
     }
     let nvidia = Path::new(NVIDIA).exists();
     let compositor = var("YGGDRASIL_COMPOSITOR").unwrap_or_else(|| "yggdrasil-compositor".into());
-    let fallback = var("YGGDRASIL_SESSION_FALLBACK").unwrap_or_else(|| "/usr/bin/yggdrasil-session".into());
     if asked.as_deref() == Some("--check") {
         let own = var("YGGDRASIL_OWN_PANEL").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(OWN_PANEL));
         let own = is_executable(&own).then_some(own.as_path());
-        print!(
-            "{}",
-            check_text(nvidia, own, &compositor.to_string_lossy(), &fallback.to_string_lossy(), is_executable(Path::new(&fallback)))
-        );
+        print!("{}", check_text(nvidia, own, &compositor.to_string_lossy()));
         std::process::exit(0);
     }
     for (k, v) in environment(nvidia) {
@@ -223,7 +204,7 @@ pub fn main() -> ! {
     }
     let test = var("YGGDRASIL_SESSION_TEST").is_some();
     // Restart and Shut down: yggdrasil-logout closes every window, writes "reboot" or "poweroff" here and ends the
-    // compositor; this does it once the compositor has let go of the screen (as yggdrasil-session does for Hyprland). A note
+    // compositor; this does it once the compositor has let go of the screen. A note
     // left from before (a session that never read it) is no order for this one.
     let after_file = runtime().join("yggdrasil-after-session");
     let _ = std::fs::remove_file(&after_file);
@@ -253,7 +234,7 @@ pub fn main() -> ! {
     let ran = start.elapsed().as_secs();
     say(&format!("the compositor ended after {ran} s (status {status})"));
 
-    // the session's programs end with it (as yggdrasil-session does for Hyprland)
+    // the session's programs end with it
     if !test {
         // the own panel's unit in a call of its own: systemctl stops nothing at all when one unit it is given is not loaded,
         // and without an own panel build that unit is not (found 2026-11-29: the targets stayed active after a sign-out)
@@ -268,21 +249,12 @@ pub fn main() -> ! {
     if asked.is_some() {
         let _ = std::fs::remove_file(&after_file);
     }
-    match after(asked.as_deref(), status, ran, is_executable(Path::new(&fallback))) {
-        After::Systemctl(what) => {
-            say(&format!("{what}, now that the session has ended"));
-            let systemctl = var("YGGDRASIL_SYSTEMCTL").unwrap_or_else(|| "systemctl".into());
-            let _ = Command::new(systemctl).arg(what).status();
-            std::process::exit(0)
-        }
-        After::Fallback => {
-            say(&format!("it ended badly within {ran} s: starting the Hyprland session instead"));
-            let e = Command::new(&fallback).exec();
-            say(&format!("the Hyprland session could not start: {e}"));
-            std::process::exit(1)
-        }
-        After::Nothing => std::process::exit(0),
+    if let After::Systemctl(what) = after(asked.as_deref()) {
+        say(&format!("{what}, now that the session has ended"));
+        let systemctl = var("YGGDRASIL_SYSTEMCTL").unwrap_or_else(|| "systemctl".into());
+        let _ = Command::new(systemctl).arg(what).status();
     }
+    std::process::exit(0)
 }
 
 #[cfg(test)]
@@ -305,17 +277,16 @@ mod tests {
         let words: Vec<String> = steps.iter().map(|s| s.iter().map(|w| w.to_string_lossy()).collect::<Vec<_>>().join(" ")).collect();
         assert_eq!(words[0], "systemctl --user stop graphical-session.target");
         assert_eq!(words[1], "systemctl --user reset-failed");
-        assert_eq!(words[2], "systemctl --user unset-environment HYPRLAND_INSTANCE_SIGNATURE");
-        assert!(words[3].starts_with("systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP "), "{}", words[3]);
-        assert!(words[3].ends_with(" NVD_BACKEND"), "the NVIDIA variables too: {}", words[3]);
-        assert_eq!(words[4], "dbus-update-activation-environment --systemd --all");
-        assert_eq!(words[5], "systemctl --user start yggdrasil-session.target");
-        assert_eq!(words.len(), 6, "no panel swap without the own panel");
+        assert!(words[2].starts_with("systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP "), "{}", words[2]);
+        assert!(words[2].ends_with(" NVD_BACKEND"), "the NVIDIA variables too: {}", words[2]);
+        assert_eq!(words[3], "dbus-update-activation-environment --systemd --all");
+        assert_eq!(words[4], "systemctl --user start yggdrasil-session.target");
+        assert_eq!(words.len(), 5, "no panel swap without the own panel");
         let with_panel = autostart_steps(false, Some(Path::new("/opt/panel")));
         let last: Vec<String> = with_panel[with_panel.len() - 1].iter().map(|w| w.to_string_lossy().into_owned()).collect();
         assert_eq!(last.first().map(String::as_str), Some("systemd-run"));
         assert_eq!(last.last().map(String::as_str), Some("/opt/panel"));
-        assert!(!with_panel[3].iter().any(|w| w == "NVD_BACKEND"));
+        assert!(!with_panel[2].iter().any(|w| w == "NVD_BACKEND"));
     }
 
     #[test]
@@ -334,12 +305,9 @@ mod tests {
 
     #[test]
     fn what_comes_after_the_compositor() {
-        assert_eq!(after(Some(b"reboot\n"), 0, 300, true), After::Systemctl("reboot"));
-        assert_eq!(after(Some(b"poweroff\0"), 1, 2, true), After::Systemctl("poweroff"), "asked for wins over a bad end");
-        assert_eq!(after(Some(b"rm -rf /"), 0, 300, true), After::Nothing, "anything else is no order");
-        assert_eq!(after(None, 1, 3, true), After::Fallback, "a bad end in its first seconds");
-        assert_eq!(after(None, 1, 3, false), After::Nothing, "no Hyprland session to go to");
-        assert_eq!(after(None, 1, 600, true), After::Nothing, "a bad end later is no failed start");
-        assert_eq!(after(None, 0, 1, true), After::Nothing, "a quick sign-out is a sign-out");
+        assert_eq!(after(Some(b"reboot\n")), After::Systemctl("reboot"));
+        assert_eq!(after(Some(b"poweroff\0")), After::Systemctl("poweroff"));
+        assert_eq!(after(Some(b"rm -rf /")), After::Nothing, "anything else is no order");
+        assert_eq!(after(None), After::Nothing, "a sign-out, or a compositor that failed: the login screen is back");
     }
 }

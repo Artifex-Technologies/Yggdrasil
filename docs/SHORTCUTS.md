@@ -1,15 +1,15 @@
 # Keyboard shortcuts
 
-The desktop's own (Win is the Super key) as `packages/session/hyprland/yggdrasil.lua` sets them, then each app's. The
-desktop's part is made from that file (`YGGDRASIL_WRITE_DOCS=1 cargo test -p yggdrasil-conf` in `packages/yggdrasil-conf` writes it
-again; a test fails while it is out of date); the apps' part, from "In the apps" on, is written by hand. Settings > Peripherals >
-Keyboard > Shortcuts and the cheat sheet (Win + /) show the live list, your own additions included.
+The desktop's own (Win is the Super key) as Yggdrasil's compositor sets them, then each app's. The desktop's part
+is made from the compositor's built-in table (`YGGDRASIL_WRITE_DOCS=1 cargo test the_shortcuts_doc_is_current` in
+`packages/compositor` writes it again; a test fails while it is out of date); the apps' part, from "In the apps" on, is written
+by hand. Settings > Peripherals > Keyboard > Shortcuts and the cheat sheet (Win + /) show the live list, your own additions
+included.
 
 ## Windows
 
 | Keys | What it does |
 | --- | --- |
-| Win + Shift + Z | Window zones for the window in front |
 | Alt + F4 | Close the window (programs that keep running: hide it) |
 | Win + Q | Close the window (programs that keep running: hide it) |
 | Win + F | Full screen |
@@ -22,6 +22,7 @@ Keyboard > Shortcuts and the cheat sheet (Win + /) show the live list, your own 
 | Win + T | Tile or float the window |
 | Alt + Tab | Next window |
 | Alt + Shift + Tab | Previous window |
+| Win + Shift + Z | Window zones for the window in front |
 
 ## Desktops
 

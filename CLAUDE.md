@@ -5,8 +5,10 @@
 Yggdrasil is a desktop environment written in Rust: the desktop of Labyrinth OS, built to be reused by other systems (LykanOS),
 so nothing here may depend on one operating system (what an OS adds comes through integration files, docs/INTEGRATIONS.md).
 Every program is its own Cargo project under `packages/` (panel, compositor, settings, session, lock and login screens, Minos,
-Agora, installer, and the small apps and helpers); the README's table lists them. It runs today as a session on Hyprland
-(`packages/session`); its own compositor (`packages/compositor`, Smithay) is in progress.
+Agora, installer, and the small apps and helpers); the README's table lists them. It runs on its own compositor
+(`packages/compositor`, on Smithay; the session's start and Safe Mode are `packages/session`). Hyprland is no longer used:
+its session is gone from the code, and what is left of it in the tools (`packages/wm`'s Hyprland side and its callers) is
+being taken out.
 
 ## Build and test
 
@@ -54,9 +56,9 @@ docs/plans/BACKLOG.md and docs/plans/LOG.md (private; ask the owner).
 
 ## Know-how
 
-- **Generated docs.** The desktop part of `docs/SHORTCUTS.md` is generated from `packages/session/hyprland/yggdrasil.lua`;
-  the test `the_shortcuts_doc_is_current` (packages/yggdrasil-conf, src/shortcuts.rs) fails when it is stale.
-  `YGGDRASIL_WRITE_DOCS=1 cargo test --lib the_shortcuts_doc_is_current` in packages/yggdrasil-conf rewrites it. Hand-written
+- **Generated docs.** The desktop part of `docs/SHORTCUTS.md` is generated from the compositor's built-in shortcut table
+  (`packages/compositor/src/shortcuts.rs`, `defaults`); the test `the_shortcuts_doc_is_current` there fails when it is stale.
+  `YGGDRASIL_WRITE_DOCS=1 cargo test the_shortcuts_doc_is_current` in packages/compositor rewrites it. Hand-written
   text lives only after `## In the apps`. The screenshots in the README and docs/ come from `scripts/screenshots.sh` (on the
   headless compositor, about 10 minutes).
 - **The shared look.** `packages/yggdrasil-ui` holds the egui apps' palette, widgets, fonts (`fonts.rs`, the system font from

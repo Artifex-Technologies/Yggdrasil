@@ -24,9 +24,6 @@ jobs:
           cargo install cargo-audit --locked
           # every crate is checked, tested and audited; the job fails at the end, naming each one that did not pass
           failed=""
-          # the session's nested test (packages/session/tests/nested_session.rs) runs the launcher with the compositor that
-          # packages/compositor's tests built just before it (target/debug): it may not skip for want of one
-          export YGGDRASIL_TEST_NESTED_REQUIRED=1
           # likewise yggdrasil-screencast's stream test (packages/screencast/tests/stream.rs): the compositor and PipeWire are here
           export YGGDRASIL_TEST_SCREENCAST_REQUIRED=1
           # and the portal's own (packages/portal/tests/screenshot.rs: dbus-daemon is here). Its `cargo test` builds
@@ -138,20 +135,10 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Tools
-        run: pacman -Syu --noconfirm --needed git base-devel lua
+        run: pacman -Syu --noconfirm --needed git base-devel
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
         with:
           persist-credentials: false
-      - name: Session config parses, keep-clear, input.conf, window-open and monitor-mode checks
-        run: |
-          for f in packages/session/hyprland/*.lua; do luac -p "$f" || exit 1; done
-          lua packages/session/tests/keep-clear.lua
-          lua packages/session/tests/input-conf.lua
-          lua packages/session/tests/window-open.lua
-          lua packages/session/tests/tablet-switch.lua
-          lua packages/session/tests/panel-scale.lua
-          lua packages/session/tests/monitor-modes.lua
-          lua packages/session/tests/color-filter.lua
       - name: Package recipes parse
         run: |
           useradd -m ci && chown -R ci "$GITHUB_WORKSPACE"
