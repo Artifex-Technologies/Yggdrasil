@@ -644,8 +644,14 @@ fn untint(dev: &mut Device) {
     }
 }
 
-/// The commands, for an unknown one's answer.
-const USAGE: &str = "outputs, scale NAME S, power NAME on|off, switches, lid open|closed, tablet-mode on|off, resumed, input, pointer-look, windows, focus, free, workspace, lock, watch, quit; for the tools: clients, active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, place ID X Y W H, cursor, screens, pointer-timeout [S], modifiers";
+/// The commands, for an unknown one's answer: this backend's own (`command`), the common ones (control.rs) and the tools'
+/// (wmctl.rs). `the_usage_names_every_command` holds it complete.
+const USAGE: &str = "outputs, scale NAME S, power NAME on|off, switches, lid open|closed, tablet-mode on|off, resumed, input, main, \
+                     pointer-look, windows, focus, free, workspace, lock, switcher, watch, quit; for the tools: clients, active, \
+                     workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
+                     place ID X Y W H, cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, \
+                     paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, ctm, \
+                     transform [NAME N], exit";
 
 /// Two nodes of the same GPU (its card and its render node).
 fn same_gpu(a: DrmNode, b: DrmNode) -> bool {
@@ -2494,6 +2500,23 @@ mod tests {
     }
 
     use super::*;
+
+    /// An unknown command is answered with every command: each word the control socket takes on hardware is named in USAGE.
+    /// This backend's own, the tools' (wmctl.rs) and the common ones (control.rs) are the first words of the arms of their
+    /// `command`, read from the source (as headless.rs's test does); `watch` is served before any command.
+    #[test]
+    fn the_usage_names_every_command() {
+        let named: Vec<&str> = USAGE.split([',', ';', ':']).filter_map(|c| c.split_whitespace().next()).collect();
+        let arms = |src: &'static str| -> Vec<&'static str> {
+            let body = src.split_once("fn command(").expect("a command function").1;
+            let body = body.split_once("\n}\n").expect("its end").0;
+            body.lines().filter_map(|l| l.trim_start().strip_prefix("[\"")?.split('"').next()).collect()
+        };
+        let (own, tools, common) = (arms(include_str!("udev.rs")), arms(include_str!("wmctl.rs")), arms(include_str!("control.rs")));
+        assert!(own.contains(&"switches") && tools.contains(&"clients") && common.contains(&"quit"), "the arms were read: {own:?}");
+        let missing: Vec<&&str> = own.iter().chain(&tools).chain(&common).chain(&["watch"]).filter(|c| !named.contains(c)).collect();
+        assert!(missing.is_empty(), "not in USAGE: {missing:?}");
+    }
 
     fn v(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()

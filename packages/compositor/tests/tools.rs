@@ -127,6 +127,22 @@ fn the_tools_read_the_windows_screens_and_desktops() {
     assert!(comp.window("test.b").is_some_and(|w| !w.has("minimized")));
 }
 
+/// A screen that is turned is read as turned (Settings > Displays draws and offers it that way): the turn is the control
+/// socket's `transform` answer, not part of a `screens` line.
+#[test]
+fn the_tools_read_a_screens_turn() {
+    let _l = limit(60, "a turned screen through the layer");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let d = desk(&comp);
+    assert_eq!(d.screens().iter().map(|s| s.transform).collect::<Vec<_>>(), [0]);
+    comp.must("transform HEADLESS-1 1");
+    assert_eq!(d.screens().iter().map(|s| s.transform).collect::<Vec<_>>(), [1]);
+    let all = d.screens_all();
+    assert_eq!((all[0].name.as_str(), all[0].transform), ("HEADLESS-1", 1), "the list with every screen too");
+    // the mode's size stays the size before the turn, as the type says
+    assert_eq!((all[0].width, all[0].height), (1600, 900));
+}
+
 #[test]
 fn the_tools_place_maximize_minimize_and_close_windows() {
     let _l = limit(60, "acting through the layer");

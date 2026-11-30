@@ -66,7 +66,16 @@ impl Own {
 
     fn screens_from(&self, command: &str) -> Vec<Screen> {
         let current = self.ask("workspaces").ok().and_then(|l| parse_workspaces(&l).current());
-        self.ask(command).map(|l| l.iter().enumerate().filter_map(|(i, l)| parse_screen(i, l, current)).collect()).unwrap_or_default()
+        let mut screens: Vec<Screen> =
+            self.ask(command).map(|l| l.iter().enumerate().filter_map(|(i, l)| parse_screen(i, l, current)).collect()).unwrap_or_default();
+        // each screen's turn is an answer of its own (`transform`: name, number); a `screens` line has none
+        let turns = self.ask("transform").map(|l| parse_turns(&l)).unwrap_or_default();
+        for s in &mut screens {
+            if let Some((_, t)) = turns.iter().find(|(name, _)| *name == s.name) {
+                s.transform = *t;
+            }
+        }
+        screens
     }
 
     pub fn cursor(&self) -> Option<(f64, f64)> {
@@ -280,9 +289,18 @@ pub fn parse_workspaces(lines: &[String]) -> Desktops {
     Desktops { ids, at }
 }
 
+/// The `transform` answer: each screen's name and its turn (wl_output's numbers, 0 to 7); a line that is not one is skipped.
+pub fn parse_turns(lines: &[String]) -> Vec<(String, u32)> {
+    lines
+        .iter()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(n, t)| Some((n.to_string(), t.parse().ok().filter(|t| *t <= 7)?)))
+        .collect()
+}
+
 /// A `screens` line: name, place, mode size, scale, reserved strips, focused; a `screens all` line then also the refresh rate,
 /// the modes (comma separated) and "on" or "off", and from a newer compositor the monitor's maker and model. `index` is its
-/// number (the output's order).
+/// number (the output's order). The turn is not in the line (`parse_turns`): 0 here.
 pub fn parse_screen(index: usize, line: &str, workspace: Option<i64>) -> Option<Screen> {
     let p: Vec<&str> = line.split('\t').collect();
     let (base, all, (make, model)) = match p.len() {
@@ -319,6 +337,14 @@ pub fn parse_screen(index: usize, line: &str, workspace: Option<i64>) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_turns_are_read() {
+        let lines: Vec<String> =
+            ["DP-1\t0", "HDMI-A-1\t1", "eDP-1\t7", "odd", "DP-2\t8", "DP-3\tx"].iter().map(|l| l.to_string()).collect();
+        assert_eq!(parse_turns(&lines), [("DP-1".to_string(), 0), ("HDMI-A-1".to_string(), 1), ("eDP-1".to_string(), 7)]);
+        assert!(parse_turns(&[]).is_empty());
+    }
 
     #[test]
     fn the_control_sockets_lines_are_read() {
