@@ -55,6 +55,7 @@ declare -A ACTIONS=(
     [settings-software-update-history]="tap 806 567; wait 3; tap 795 300; wait 2"
     [settings-network-heimdall]="tap 1435 364; wait 4; scroll 200; wait 1; scroll 200; wait 1; scroll 200; wait 1; scroll 150; wait 2"
     [agents]="agents-demo; wait 70; tap 1605 14; wait 3"
+    [agents-sarina]="agents-demo; wait 70; tap 1605 14; wait 3; tap 1742 92; wait 2"
     [minos-top]="tap 657 354"
     [minos-top-light]="tap 657 354; tap 1224 251; wait 1; tap 1225 322; wait 1"
     [minos-properties]="tap 657 354; key alt+Return; wait 2"
@@ -156,6 +157,7 @@ shots() {
     shot lock-screen                    desktop lock
     # last: the Agents pill stays in the bar once its made-up agents are written
     shot agents                         desktop panel plain
+    shot agents-sarina                  desktop panel plain
 }
 
 # ------------------------------------------------------------------ the outside: build, then one sandbox per machine
@@ -382,6 +384,9 @@ EOF
             start) panel_call ToggleStart ;;
             calendar) panel_call ToggleCalendar ;;
             fylgja) ctl key escape > /dev/null ;;
+            # a card the picture's own steps opened (an add-on's) is closed again, by a click beside it as a person closes one:
+            # the next picture's click on the bar would otherwise only close it
+            plain) [ -z "${ACTIONS[$name]:-}" ] || { ctl pointer 400 500 > /dev/null && ctl click > /dev/null; } ;;
             esac
             pause 1 ;;
         esac

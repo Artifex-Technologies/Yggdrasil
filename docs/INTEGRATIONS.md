@@ -170,18 +170,22 @@ redrawn by the panel every second, so a countdown needs no program running every
 
 `agents.conf`, the agent-usage add-on's one item, is every AI agent on the computer and Claude's limits: the pill is Claude's
 weekly usage and the time left until it resets, with a ring for the busiest limit (the number of agents running when no limit
-is known); its card lists each agent that runs now (Claude Code's sessions, Sarina, other agents' usage records) with its state
-(working or idle), its usage and reset time where known, and when it last did something, then each of Claude's limits with its
-reset time and pace. An agent that does not run has no row: a conversation that is restarted leaves its old note behind each
+is known). Its card's title says how many agents run ("Agents (3)"), and it has a tab for each AI service: Claude, Sarina, and
+one more for every other service that has an agent here (Codex, say), so the row of tabs grows with the services. A tab lists
+that service's agents that run now with their state (working or idle), usage and reset time where known, and when each last
+did something; Claude's tab also has each of Claude's limits with its reset time and pace. Sarina has her tab while she is
+installed, also when she does not run (it says so). With one service alone there are no tabs. An agent that does not run has no row: a conversation that is restarted leaves its old note behind each
 time, and a list of those said nothing. It runs `yggdrasil-agent-usage --agents`, which reads Claude Code's own session notes,
 its reading of Claude's limits and, when the assistant has one, `sarina fleet-status --json`; it watches the folders those come
 from and is otherwise run every ten minutes. Nothing on it starts or stops an agent.
 
 It also stands in for the Claude desktop app's tray icon (`tray = Claude_status_icon_*`, below): the app's icon, whose menu
-said the same usage again, is left out of the tray, and its entries (Show App, Open Quick Entry, Quit) are buttons on this
-card. While the app does not run the card has one button of its own, Open Claude.
+said the same usage again, is left out of the tray, and its entries (Show App, Open Quick Entry, Quit) are buttons on
+Claude's tab. While the app does not run that tab has one button of its own, Open Claude.
 
-![The Agents item's card, made-up agents](../assets/screenshots/agents.png)
+| | |
+| --- | --- |
+| ![The Agents item's card, Claude's tab, made-up agents](../assets/screenshots/agents.png) | ![The Agents item's card, Sarina's tab](../assets/screenshots/agents-sarina.png) |
 
 #### The screen sharing item (packages/portal)
 
@@ -226,6 +230,12 @@ Blocks (every `id` is letters, digits and `._:+-`, at most 64; text is cut short
 | `{"field": {"id": "search", "hint": "Search accounts", "value": "", "submit": "ID"}}` | a text box. While the card is open, typing goes to it; each change runs `act ID TEXT` (the add-on answers with a new card), Enter presses `submit` |
 | `{"list": [{"id", "title", "note", "value", "on", "close"}]}` | clickable rows: title and note on the left, value (bold) on the right; `on` marks the chosen row (a check) |
 | `{"text": "...", "dim": true}` | a wrapped paragraph |
+
+**A title and tabs.** `"title": "Agents (3)"` (top level) is the card's title in place of the add-on's name. `"tabs":
+[{"label": "Claude", "lines": [...], "card": [...]}, ...]` (at most 8, each with a label) puts a row of tabs under the title:
+the card shows the chosen tab's `lines` and `card`, then the add-on's own top-level ones, which every tab shares. A click on a
+tab is the panel's alone (nothing is run, the add-on is not asked again), and the panel remembers the chosen tab for the next
+time the card opens. `"tray": true` on a tab puts the entries of a tray icon the add-on stands in for on that tab (below).
 
 `"close": true` on a button or row closes the card after the press (copying a code, say). After every press the panel reads the
 add-on again at once (a `file` add-on writes its file; a `command` add-on is run again), so the card shows the new state. The panel

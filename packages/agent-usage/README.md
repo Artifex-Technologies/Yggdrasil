@@ -21,8 +21,11 @@ Answers are cached for four minutes.
 
 ![The Agents item's card, made-up agents](../../assets/screenshots/agents.png)
 
-`agents.conf` is the item. Its card lists every agent that runs now with its state (working or idle), its usage and reset
-time where known, and when it last did something. An agent that does not run has no row (since 2026-11-30): a conversation
+`agents.conf` is the item. Its card's title says how many agents run ("Agents (3)") and it has a tab for each AI service:
+Claude, Sarina, and one for every other service with an agent here, so the more services are added the more tabs there are
+(one service alone needs none). A tab lists that service's agents that run now with their state (working or idle), usage
+and reset time where known, and when each last did something; Claude's tab also has Claude's limits, and Sarina has her tab
+while she is installed, also when she does not run. An agent that does not run has no row (since 2026-11-30): a conversation
 that is restarted leaves its old note behind each time, still looking active through the transcript it shares with the new
 one, and the list filled with "stopped" agents that were all the same conversation. Where the rows come from:
 
@@ -36,8 +39,8 @@ one, and the list filled with "stopped" agents that were all the same conversati
 
 **The Claude desktop app.** Its tray icon had a menu of its own with the same usage again, so the Agents item stands in for it
 (`tray = Claude_status_icon_*` in agents.conf; docs/INTEGRATIONS.md, "Standing in for an app's tray icon"): the panel leaves the
-icon out of the tray and puts its entries, Show App, Open Quick Entry and Quit, as buttons on this card. They are the app's own
-menu, read by the panel and pressed through it; this program has no part in them. While the app does not run, the card has
+icon out of the tray and puts its entries, Show App, Open Quick Entry and Quit, as buttons on Claude's tab. They are the app's own
+menu, read by the panel and pressed through it; this program has no part in them. While the app does not run, Claude's tab has
 one button of this add-on's own, Open Claude, which starts it. Nothing is written under the card any more.
 
 It is run when something it reads changes (the folders are watched: Claude Code's notes, the usage records, this add-on's cache,

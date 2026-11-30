@@ -46,6 +46,8 @@ impl State {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Agent {
+    /// The AI service it belongs to (the card has a tab for each): "Claude", "Sarina", another agent's own name.
+    pub service: String,
     pub name: String,
     pub state: State,
     /// When it last did something (seconds since 1970).
@@ -138,7 +140,7 @@ pub fn claude_sessions(dir: &Path, proc_root: &Path, now: i64) -> Vec<Agent> {
         }
         let session = clean(v["name"].as_str().unwrap_or(""), 28);
         let name = if session.is_empty() { "Claude Code".to_string() } else { format!("Claude Code · {session}") };
-        out.push(Agent { name, state, last, percent: None, usage: String::new() });
+        out.push(Agent { service: CLAUDE.into(), name, state, last, percent: None, usage: String::new() });
     }
     out
 }
@@ -176,6 +178,7 @@ pub fn fleet(doc: &Value, now: i64, claude_known: bool) -> Vec<Agent> {
         if running {
             let name = clean(me["name"].as_str().unwrap_or("Sarina"), 28);
             out.push(Agent {
+                service: SARINA.into(),
                 name: if name.is_empty() { "Sarina".into() } else { name },
                 state,
                 last,
@@ -216,7 +219,7 @@ pub fn fleet(doc: &Value, now: i64, claude_known: bool) -> Vec<Agent> {
             }
             None => (None, clean(a["statusText"].as_str().unwrap_or(""), 40)),
         };
-        out.push(Agent { name, state: State::Idle, last, percent, usage });
+        out.push(Agent { service: name.clone(), name, state: State::Idle, last, percent, usage });
     }
     out
 }
@@ -231,13 +234,32 @@ fn pill(usage: &Value, running: usize) -> String {
     }
 }
 
-/// The bar's record: the pill (usage and time left, a ring for the busiest limit) and the card: the agents that run now,
-/// then Claude's limits. `app`: the Claude desktop app, Some(running) when it is installed.
-pub fn record(mut agents: Vec<Agent>, usage: &Value, app: Option<bool>, now: i64) -> Value {
+/// The services' names, as their tabs are labelled.
+pub const CLAUDE: &str = "Claude";
+pub const SARINA: &str = "Sarina";
+
+/// One agent's line on the card.
+fn agent_line(a: &Agent, now: i64) -> Value {
+    let mut note = a.last.map(|t| format!("active {}", ago(t, now))).unwrap_or_default();
+    if !a.usage.is_empty() {
+        note = if note.is_empty() { a.usage.clone() } else { format!("{note} · {}", a.usage) };
+    }
+    let mut l = json!({"title": a.name, "value": a.state.word(), "note": note, "alert": a.percent.is_some_and(|p| p >= 90.0)});
+    if let Some(p) = a.percent {
+        l["percent"] = json!(p);
+    }
+    l
+}
+
+/// The bar's record: the pill (usage and time left, a ring for the busiest limit) and the card. The card's title says how many
+/// agents run; it has a tab for each AI service (Claude first, then Sarina, then the others by name), each with that
+/// service's agents that run now, Claude's also with Claude's limits. One service alone needs no tabs. `app`: the Claude
+/// desktop app, Some(running) when it is installed; `sarina`: Sarina is installed (she has a tab also while she does not run).
+pub fn record(mut agents: Vec<Agent>, usage: &Value, app: Option<bool>, sarina: bool, now: i64) -> Value {
     agents.retain(|a| a.state != State::Stopped);
     let claude = claude_busiest(usage);
     // every Claude Code session draws from the same account's limits
-    for a in agents.iter_mut().filter(|a| a.name.starts_with("Claude Code")) {
+    for a in agents.iter_mut().filter(|a| a.service == CLAUDE) {
         if let Some((p, text)) = &claude {
             a.percent = Some(*p);
             a.usage = text.clone();
@@ -260,48 +282,77 @@ pub fn record(mut agents: Vec<Agent>, usage: &Value, app: Option<bool>, now: i64
         Some(p) if p >= 75.0 => "warn",
         _ => "ok",
     };
-    let shown = agents.len().min(12);
-    let mut lines: Vec<Value> = agents
-        .iter()
-        .take(shown)
-        .map(|a| {
-            let mut note = a.last.map(|t| format!("active {}", ago(t, now))).unwrap_or_default();
-            if !a.usage.is_empty() {
-                note = if note.is_empty() { a.usage.clone() } else { format!("{note} · {}", a.usage) };
-            }
-            let mut l = json!({"title": a.name, "value": a.state.word(), "note": note, "alert": a.percent.is_some_and(|p| p >= 90.0)});
-            if let Some(p) = a.percent {
-                l["percent"] = json!(p);
-            }
-            l
-        })
-        .collect();
-    if agents.len() > shown {
-        lines.push(json!({"title": format!("{} more running", agents.len() - shown), "value": "", "note": ""}));
+    // the services, in the tabs' order: Claude (its limits or its app are reason enough), Sarina, then the others by name
+    let mut services: Vec<String> = vec![];
+    if agents.iter().any(|a| a.service == CLAUDE) || claude.is_some() || app.is_some() {
+        services.push(CLAUDE.into());
     }
-    // then every limit as its own line (the value, when it resets, the pace)
-    for limit in usage["lines"].as_array().into_iter().flatten() {
-        let mut l = limit.clone();
-        if let Some(t) = limit["title"].as_str() {
-            l["title"] = json!(format!("Limit · {t}"));
+    if sarina || agents.iter().any(|a| a.service == SARINA) {
+        services.push(SARINA.into());
+    }
+    let mut others: Vec<String> = agents.iter().map(|a| a.service.clone()).filter(|s| s != CLAUDE && s != SARINA).collect();
+    others.sort();
+    others.dedup();
+    services.extend(others.into_iter().take(6));
+    // one service's lines and controls
+    let face = |service: &str| -> (Vec<Value>, Vec<Value>) {
+        let mine: Vec<&Agent> = agents.iter().filter(|a| a.service == service).collect();
+        let shown = mine.len().min(12);
+        let mut lines: Vec<Value> = mine.iter().take(shown).map(|a| agent_line(a, now)).collect();
+        if mine.len() > shown {
+            lines.push(json!({"title": format!("{} more running", mine.len() - shown), "value": "", "note": ""}));
         }
-        lines.push(l);
-    }
-    // the Claude app, when it does not run: one button opens it. While it runs, its own entries come from its tray icon,
-    // which this item stands in for (agents.conf's `tray`; the panel puts them on the card)
-    let card = match app {
-        Some(false) => json!([{"buttons": [{"id": OPEN_APP, "label": "Open Claude", "close": true}]}]),
-        _ => json!([]),
+        let mut card = vec![];
+        if service == CLAUDE {
+            // every limit as its own line (the value, when it resets, the pace)
+            for limit in usage["lines"].as_array().into_iter().flatten() {
+                let mut l = limit.clone();
+                if let Some(t) = limit["title"].as_str() {
+                    l["title"] = json!(format!("Limit · {t}"));
+                }
+                lines.push(l);
+            }
+            // the Claude app, when it does not run: one button opens it. While it runs, its own entries come from its tray
+            // icon, which this item stands in for (agents.conf's `tray`; the panel puts them on the card)
+            if app == Some(false) {
+                card.push(json!({"buttons": [{"id": OPEN_APP, "label": "Open Claude", "close": true}]}));
+            }
+        } else if mine.is_empty() {
+            card.push(json!({"text": format!("{service} is not running."), "dim": true}));
+        }
+        (lines, card)
     };
     let mut rec = json!({
         "text": pill(usage, running),
         "state": state,
-        "lines": lines,
-        "card": card,
+        "title": format!("Agents ({running})"),
+        "lines": [],
+        "card": [],
         "help": "",
         // while the card is open it is read again every half minute
         "refresh_at": now + 30,
     });
+    if services.len() >= 2 {
+        let tabs: Vec<Value> = services
+            .iter()
+            .map(|s| {
+                let (lines, card) = face(s);
+                let mut tab = json!({"label": s, "lines": lines, "card": card});
+                // the tab the Claude app's own entries belong on
+                if s == CLAUDE {
+                    tab["tray"] = json!(true);
+                }
+                tab
+            })
+            .collect();
+        rec["tabs"] = json!(tabs);
+    } else if let Some(only) = services.first() {
+        let (lines, card) = face(only);
+        rec["lines"] = json!(lines);
+        rec["card"] = json!(card);
+    } else {
+        // (agents of no known service cannot be: every agent has one)
+    }
     if let Some(p) = busiest {
         rec["ring"] = json!(p);
     }
@@ -372,10 +423,13 @@ pub fn collect(now: i64) -> Value {
     let usage = crate::collect();
     let mut agents = claude_sessions(&crate::claude_dir().join("sessions"), Path::new("/proc"), now);
     let claude_known = claude_busiest(&usage).is_some();
+    // Sarina is installed when her fleet-status answers about herself: she has a tab also while she does not run
+    let mut sarina = false;
     if let Ok(doc) = fleet_status() {
+        sarina = doc["self"].is_object();
         agents.extend(fleet(&doc, now, claude_known));
     }
-    record(agents, &usage, claude_app(Path::new(APP_ENTRY), Path::new("/proc")), now)
+    record(agents, &usage, claude_app(Path::new(APP_ENTRY), Path::new("/proc")), sarina, now)
 }
 
 /// A press on the card (`act ID`): only "Open Claude", which starts the Claude desktop app (the entries of the running app
@@ -389,6 +443,16 @@ pub fn act(id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The service an agent of a test belongs to, from its name: Claude Code's sessions are Claude's, any other its own.
+    fn service_of(name: impl AsRef<str>) -> String {
+        let n = name.as_ref();
+        if n.starts_with("Claude Code") {
+            CLAUDE.into()
+        } else {
+            n.to_string()
+        }
+    }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("agents-{name}-{}", std::process::id()));
@@ -409,13 +473,17 @@ mod tests {
     fn the_limits_follow_the_agents_in_the_one_card() {
         // one pill for both: the agents first, then every limit as the usage pill showed it (reset time, pace), named as limits
         let now = 1_800_000_000;
-        let agents =
-            vec![Agent {
-                name: "Claude Code · a".into(), state: State::Working, last: Some(now - 5), percent: None, usage: String::new()
-            }];
+        let agents = vec![Agent {
+            service: service_of("Claude Code · a"),
+            name: "Claude Code · a".into(),
+            state: State::Working,
+            last: Some(now - 5),
+            percent: None,
+            usage: String::new(),
+        }];
         let mut u = usage(now);
         u["help"] = json!("From Claude Code's own sign-in.");
-        let rec = record(agents, &u, None, now);
+        let rec = record(agents, &u, None, false, now);
         let lines = rec["lines"].as_array().unwrap();
         let limits = u["lines"].as_array().unwrap();
         assert_eq!(lines.len(), 1 + limits.len(), "{lines:?}");
@@ -428,9 +496,17 @@ mod tests {
         assert_eq!(rec["help"], "", "no sentence under the card");
         // no limit known: only the agents
         let rec = record(
-            vec![Agent { name: "Codex".into(), state: State::Idle, last: Some(now), percent: None, usage: String::new() }],
+            vec![Agent {
+                service: service_of("Codex"),
+                name: "Codex".into(),
+                state: State::Idle,
+                last: Some(now),
+                percent: None,
+                usage: String::new(),
+            }],
             &json!({}),
             None,
+            false,
             now,
         );
         assert_eq!(rec["lines"].as_array().unwrap().len(), 1);
@@ -558,11 +634,32 @@ mod tests {
     fn the_pill_is_the_usage_and_the_time_left_and_rings_the_busiest_limit() {
         let now = 1_800_000_000;
         let agents = vec![
-            Agent { name: "Claude Code · a".into(), state: State::Idle, last: Some(now - 600), percent: None, usage: String::new() },
-            Agent { name: "Claude Code · b".into(), state: State::Working, last: Some(now - 5), percent: None, usage: String::new() },
-            Agent { name: "Codex".into(), state: State::Stopped, last: Some(now - 7200), percent: None, usage: "prepaid".into() },
+            Agent {
+                service: service_of("Claude Code · a"),
+                name: "Claude Code · a".into(),
+                state: State::Idle,
+                last: Some(now - 600),
+                percent: None,
+                usage: String::new(),
+            },
+            Agent {
+                service: service_of("Claude Code · b"),
+                name: "Claude Code · b".into(),
+                state: State::Working,
+                last: Some(now - 5),
+                percent: None,
+                usage: String::new(),
+            },
+            Agent {
+                service: service_of("Codex"),
+                name: "Codex".into(),
+                state: State::Stopped,
+                last: Some(now - 7200),
+                percent: None,
+                usage: "prepaid".into(),
+            },
         ];
-        let rec = record(agents, &usage(now), None, now);
+        let rec = record(agents, &usage(now), None, false, now);
         assert_eq!(rec["text"], "31% · 2d", "the weekly limit and when it resets, as the limits' reading words them");
         assert_eq!(rec["ring"], 55.0);
         assert_eq!(rec["state"], "ok");
@@ -578,19 +675,40 @@ mod tests {
         assert_eq!(rec["card"], json!([]));
         assert_eq!(rec["refresh_at"], now + 30);
 
-        let busy = vec![Agent { name: "Codex".into(), state: State::Idle, last: None, percent: Some(93.0), usage: String::new() }];
+        let busy = vec![Agent {
+            service: service_of("Codex"),
+            name: "Codex".into(),
+            state: State::Idle,
+            last: None,
+            percent: Some(93.0),
+            usage: String::new(),
+        }];
         let off = json!({"text": "", "state": "off"});
-        let rec = record(busy, &off, None, now);
+        let rec = record(busy, &off, None, false, now);
         assert_eq!(rec["text"], "Agents 1", "no reading of Claude's limits: the number of agents running");
         assert_eq!((rec["state"].as_str(), rec["ring"].as_f64()), (Some("alert"), Some(93.0)));
         // a reading that could not be made ("Claude ?") is no usage to show
         let unknown = json!({"text": "Claude ?", "state": "warn", "lines": []});
-        let one = vec![Agent { name: "Codex".into(), state: State::Idle, last: None, percent: None, usage: String::new() }];
-        assert_eq!(record(one, &unknown, None, now)["text"], "Agents 1");
+        let one = vec![Agent {
+            service: service_of("Codex"),
+            name: "Codex".into(),
+            state: State::Idle,
+            last: None,
+            percent: None,
+            usage: String::new(),
+        }];
+        assert_eq!(record(one, &unknown, None, false, now)["text"], "Agents 1");
         let many: Vec<Agent> = (0..15)
-            .map(|i| Agent { name: format!("A{i}"), state: State::Idle, last: Some(now - i), percent: None, usage: String::new() })
+            .map(|i| Agent {
+                service: "Fleet".into(),
+                name: format!("A{i}"),
+                state: State::Idle,
+                last: Some(now - i),
+                percent: None,
+                usage: String::new(),
+            })
             .collect();
-        let rec = record(many, &off, None, now);
+        let rec = record(many, &off, None, false, now);
         let lines = rec["lines"].as_array().unwrap();
         assert_eq!(lines.len(), 13);
         assert_eq!((lines[12]["title"].as_str(), lines[12]["value"].as_str()), (Some("3 more running"), Some("")));
@@ -600,13 +718,20 @@ mod tests {
     #[test]
     fn with_only_claudes_limits_it_still_shows_and_with_nothing_it_hides() {
         let now = 1_800_000_000;
-        let rec = record(vec![], &usage(now), None, now);
+        let rec = record(vec![], &usage(now), None, false, now);
         assert_eq!(rec["text"], "31% · 2d");
         assert_eq!(rec["lines"][0]["title"], "Limit · Weekly (7-day)", "no agent runs: the limits alone");
         // only agents that do not run, and no limit known: nothing to show
-        let stopped = vec![Agent { name: "Codex".into(), state: State::Stopped, last: Some(now), percent: None, usage: String::new() }];
-        assert_eq!(record(stopped, &json!({"state": "off", "text": ""}), None, now)["state"], "off");
-        let none = record(vec![], &json!({"state": "off", "text": ""}), None, now);
+        let stopped = vec![Agent {
+            service: service_of("Codex"),
+            name: "Codex".into(),
+            state: State::Stopped,
+            last: Some(now),
+            percent: None,
+            usage: String::new(),
+        }];
+        assert_eq!(record(stopped, &json!({"state": "off", "text": ""}), None, false, now)["state"], "off");
+        let none = record(vec![], &json!({"state": "off", "text": ""}), None, false, now);
         assert_eq!(none["state"], "off");
     }
 
@@ -615,12 +740,16 @@ mod tests {
     #[test]
     fn the_claude_app_is_opened_from_the_card_when_it_does_not_run() {
         let now = 1_800_000_000;
-        let rec = record(vec![], &usage(now), Some(false), now);
+        let rec = record(vec![], &usage(now), Some(false), false, now);
         assert_eq!(rec["card"], json!([{"buttons": [{"id": "open-app", "label": "Open Claude", "close": true}]}]));
-        assert_eq!(record(vec![], &usage(now), Some(true), now)["card"], json!([]), "it runs: its own entries come from its tray icon");
-        assert_eq!(record(vec![], &usage(now), None, now)["card"], json!([]), "not installed");
+        assert_eq!(
+            record(vec![], &usage(now), Some(true), false, now)["card"],
+            json!([]),
+            "it runs: its own entries come from its tray icon"
+        );
+        assert_eq!(record(vec![], &usage(now), None, false, now)["card"], json!([]), "not installed");
         // the app alone (no limit known, no agent) is no reason for a pill
-        assert_eq!(record(vec![], &json!({"state": "off", "text": ""}), Some(false), now)["state"], "off");
+        assert_eq!(record(vec![], &json!({"state": "off", "text": ""}), Some(false), false, now)["state"], "off");
 
         let (root, proc_root) = (scratch("app"), scratch("app-proc"));
         assert_eq!(claude_app(&root.join("missing.desktop"), &proc_root), None);
@@ -634,5 +763,57 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&proc_root);
+    }
+
+    /// A tab for each AI service, and the title says how many agents run.
+    #[test]
+    fn each_service_has_a_tab_and_the_title_counts_the_agents_that_run() {
+        let now = 1_800_000_000;
+        let agent = |service: &str, name: &str, state| Agent {
+            service: service.into(),
+            name: name.into(),
+            state,
+            last: Some(now - 5),
+            percent: None,
+            usage: String::new(),
+        };
+        let agents = vec![
+            agent(CLAUDE, "Claude Code · a", State::Working),
+            agent(CLAUDE, "Claude Code · b", State::Idle),
+            agent(SARINA, "Sarina", State::Idle),
+            agent("Codex", "Codex", State::Idle),
+        ];
+        let rec = record(agents, &usage(now), Some(false), true, now);
+        assert_eq!(rec["title"], "Agents (4)");
+        let tabs = rec["tabs"].as_array().unwrap();
+        let labels: Vec<&str> = tabs.iter().map(|t| t["label"].as_str().unwrap()).collect();
+        assert_eq!(labels, ["Claude", "Sarina", "Codex"], "Claude first, Sarina next, then the others by name");
+        // Claude's tab: its sessions, then its limits; the Claude app's entries go there (and its one button when it is closed)
+        let titles = |t: &Value| -> Vec<String> {
+            t["lines"].as_array().unwrap().iter().map(|l| l["title"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(titles(&tabs[0]), ["Claude Code · a", "Claude Code · b", "Limit · Weekly (7-day)", "Limit · Session (5-hour)"]);
+        assert_eq!((&tabs[0]["tray"], &tabs[0]["card"][0]["buttons"][0]["id"]), (&json!(true), &json!("open-app")));
+        assert_eq!(titles(&tabs[1]), ["Sarina"]);
+        assert_eq!(titles(&tabs[2]), ["Codex"]);
+        assert!(tabs[1].get("tray").is_none() && tabs[2].get("tray").is_none());
+        // nothing outside the tabs
+        assert_eq!((&rec["lines"], &rec["card"]), (&json!([]), &json!([])));
+
+        // Sarina is installed and does not run: her tab says so, and she is not counted
+        let rec = record(vec![agent(CLAUDE, "Claude Code · a", State::Working)], &usage(now), None, true, now);
+        assert_eq!(rec["title"], "Agents (1)");
+        let tabs = rec["tabs"].as_array().unwrap();
+        assert_eq!(tabs.len(), 2);
+        assert_eq!((&tabs[1]["label"], &tabs[1]["lines"]), (&json!("Sarina"), &json!([])));
+        assert_eq!(tabs[1]["card"], json!([{"text": "Sarina is not running.", "dim": true}]));
+
+        // one service alone needs no tabs: its lines are the card
+        let rec = record(vec![agent(CLAUDE, "Claude Code · a", State::Working)], &usage(now), None, false, now);
+        assert_eq!(rec["title"], "Agents (1)");
+        assert!(rec.get("tabs").is_none());
+        assert_eq!(rec["lines"].as_array().unwrap().len(), 3);
+        // nobody runs: the title says so plainly
+        assert_eq!(record(vec![], &usage(now), None, true, now)["title"], "Agents (0)");
     }
 }

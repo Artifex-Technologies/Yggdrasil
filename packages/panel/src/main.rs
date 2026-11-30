@@ -492,6 +492,8 @@ struct State {
     /// The menu entries of the tray icons a bar add-on stands in for, as its card's buttons, by the icon's key (an empty
     /// list: asked for and not read yet).
     tray_menus: HashMap<String, Vec<addons::Button>>,
+    /// The tab chosen on each add-on's card that has tabs, by the add-on's id (the first one until one is chosen).
+    addon_tabs: HashMap<String, usize>,
     /// Wallpaper pictures already scaled to a screen's size.
     wall_cache: Vec<((String, u32, u32), Pixmap)>,
     toast_hide_tx: calloop::channel::Sender<u32>,
@@ -3083,7 +3085,10 @@ impl State {
     /// The add-ons as their thread last read them, with the menu entries of the tray icons they stand in for on their cards.
     fn show_addons(&mut self) {
         let Ok(raw) = self.addons_shared.lock().map(|v| v.clone()) else { return };
-        let merged = addons::with_tray(raw, &self.model.tray, &self.tray_menus);
+        let mut merged = addons::with_tray(raw, &self.model.tray, &self.tray_menus);
+        for v in &mut merged {
+            v.tab = self.addon_tabs.get(&v.id).copied().unwrap_or(0);
+        }
         if merged != self.model.addons {
             self.model.addons = merged;
             self.dirty = true;
@@ -3142,7 +3147,7 @@ impl State {
             .addons
             .get(i)
             .and_then(|a| {
-                a.card.iter().find_map(|b| match b {
+                a.face().1.into_iter().find_map(|b| match b {
                     addons::Block::Field { id: f, value, .. } if f == id => Some(value.clone()),
                     _ => None,
                 })
@@ -3154,7 +3159,7 @@ impl State {
     /// to the add-on, Enter presses the field's `submit`.
     fn addon_key(&mut self, i: usize, key: u32) {
         let Some(first) = self.model.addons.get(i).and_then(|a| {
-            a.card.iter().find_map(|b| match b {
+            a.face().1.into_iter().find_map(|b| match b {
                 addons::Block::Field { id, .. } => Some(id.clone()),
                 _ => None,
             })
@@ -3170,7 +3175,7 @@ impl State {
         match key {
             28 | 96 => {
                 let submit = self.model.addons.get(i).and_then(|a| {
-                    a.card.iter().find_map(|b| match b {
+                    a.face().1.into_iter().find_map(|b| match b {
                         addons::Block::Field { id: f, submit, .. } if *f == id && !submit.is_empty() => Some(submit.clone()),
                         _ => None,
                     })
@@ -3180,7 +3185,7 @@ impl State {
                         .model
                         .addons
                         .get(i)
-                        .map(|a| a.card.iter().any(|b| matches!(b, addons::Block::List(rows) if rows.iter().any(|r| r.close))))
+                        .map(|a| a.face().1.into_iter().any(|b| matches!(b, addons::Block::List(rows) if rows.iter().any(|r| r.close))))
                         .unwrap_or(false);
                     self.addon_press(i, &sub, None, close);
                 }
@@ -3758,7 +3763,8 @@ impl State {
             Action::Clock => self.toggle_calendar(),
             Action::Addon(i) => {
                 // an add-on with no card but a window of its own opens it; the others show their card (read again, so it is fresh)
-                if let Some(cmd) = self.model.addons.get(i).filter(|a| a.card.is_empty()).and_then(|a| a.open.clone()) {
+                if let Some(cmd) = self.model.addons.get(i).filter(|a| a.card.is_empty() && a.tabs.is_empty()).and_then(|a| a.open.clone())
+                {
                     let _ = std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).spawn();
                 } else {
                     self.addons_now.ask();
@@ -4568,6 +4574,15 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                                     }
                                     state.dirty = true;
                                 }
+                                Some(shell::CardHit::Tab(t)) => {
+                                    // the card shows that tab from now on (also the next time it opens)
+                                    if let Some(id) = state.model.addons.get(i).map(|a| a.id.clone()) {
+                                        state.addon_tabs.insert(id, t);
+                                        state.addon_field = None;
+                                        state.show_addons();
+                                        state.dirty = true;
+                                    }
+                                }
                                 Some(shell::CardHit::Settings) => {
                                     if let Some(cmd) = state.model.addons.get(i).and_then(|a| a.settings.clone()) {
                                         let _ =
@@ -4941,6 +4956,7 @@ fn main() {
         tray_hits: vec![],
         tray_tx: None,
         tray_menus: HashMap::new(),
+        addon_tabs: HashMap::new(),
         wall_cache: vec![],
         toast_hide_tx,
         icon_stamp: None,

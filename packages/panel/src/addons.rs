@@ -143,6 +143,16 @@ pub enum Block {
 }
 
 /// What one add-on last printed.
+/// One tab of a card: its label, and what the card shows while it is chosen (before the add-on's own lines and controls).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tab {
+    pub label: String,
+    pub lines: Vec<Line>,
+    pub card: Vec<Block>,
+    /// The entries of a tray icon the add-on stands in for go onto this tab.
+    pub tray: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
     pub id: String,
@@ -169,6 +179,11 @@ pub struct View {
     pub ring: Option<f32>,
     /// The tray icons this add-on stands in for (its conf's `tray`).
     pub tray: Vec<String>,
+    /// The card's title, when the add-on gives one ("Agents (3)"); its name otherwise.
+    pub title: String,
+    /// The card's tabs, and the one chosen (the panel remembers it; one past the end is the last).
+    pub tabs: Vec<Tab>,
+    pub tab: usize,
 }
 
 impl View {
@@ -190,9 +205,31 @@ impl View {
         }
     }
 
-    /// Whether the card lists this id (only those are ever passed to `act`).
+    /// The card's title: the add-on's own, else its name.
+    pub fn card_title(&self) -> &str {
+        if self.title.is_empty() {
+            &self.name
+        } else {
+            &self.title
+        }
+    }
+
+    /// The tab chosen, when the card has tabs.
+    pub fn chosen(&self) -> Option<&Tab> {
+        self.tabs.get(self.tab.min(self.tabs.len().saturating_sub(1)))
+    }
+
+    /// What the card shows now: the chosen tab's lines and controls, then the add-on's own.
+    pub fn face(&self) -> (Vec<&Line>, Vec<&Block>) {
+        let tab = self.chosen();
+        let lines = tab.into_iter().flat_map(|t| t.lines.iter()).chain(self.lines.iter()).collect();
+        let card = tab.into_iter().flat_map(|t| t.card.iter()).chain(self.card.iter()).collect();
+        (lines, card)
+    }
+
+    /// Whether the card lists this id, on any of its tabs (only those are ever passed to `act`).
     pub fn lists(&self, id: &str) -> bool {
-        self.card.iter().any(|b| match b {
+        self.card.iter().chain(self.tabs.iter().flat_map(|t| t.card.iter())).any(|b| match b {
             Block::Buttons { items, .. } => items.iter().any(|x| x.id == id),
             Block::Stepper { minus, plus, .. } => minus == id || plus == id,
             Block::Field { id: f, submit, .. } => f == id || submit == id,
@@ -297,8 +334,14 @@ pub fn with_tray(
     for item in tray {
         let Some(buttons) = menus.get(&item.key).filter(|b| !b.is_empty()) else { continue };
         if let Some(i) = stands_for(&views, &item.id) {
-            if !views[i].card.iter().any(|b| matches!(b, Block::Buttons { items, .. } if items.iter().any(|x| x.id.starts_with(TRAY_ID)))) {
-                views[i].card.insert(0, Block::Buttons { items: buttons.clone(), columns: buttons.len().min(3) });
+            // onto the tab that asks for them, else the part every tab shares; once
+            let v = &mut views[i];
+            let card = match v.tabs.iter_mut().find(|t| t.tray) {
+                Some(tab) => &mut tab.card,
+                None => &mut v.card,
+            };
+            if !card.iter().any(|b| matches!(b, Block::Buttons { items, .. } if items.iter().any(|x| x.id.starts_with(TRAY_ID)))) {
+                card.insert(0, Block::Buttons { items: buttons.clone(), columns: buttons.len().min(3) });
             }
         }
     }
@@ -314,20 +357,13 @@ fn clip(s: &str, n: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(n).collect()
 }
 
-/// Reads what an add-on printed. Text is cut short and stripped of control characters: it is drawn as it is.
-pub fn parse(id: &str, name: &str, out: &str) -> View {
-    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap_or(serde_json::Value::Null);
-    let level = match v["state"].as_str() {
-        Some("warn") => Level::Warn,
-        Some("alert") => Level::Alert,
-        _ => Level::Ok,
-    };
-    let text = if v["state"].as_str() == Some("off") { String::new() } else { clip(v["text"].as_str().unwrap_or(""), 40) };
-    let lines = v["lines"]
+/// The `lines` of an add-on's JSON, or of one of its tabs (at most 16).
+fn lines_of(v: &serde_json::Value) -> Vec<Line> {
+    v["lines"]
         .as_array()
         .map(|a| {
             a.iter()
-                .take(12)
+                .take(16)
                 .map(|l| Line {
                     title: clip(l["title"].as_str().unwrap_or(""), 40),
                     value: clip(l["value"].as_str().unwrap_or(""), 24),
@@ -337,19 +373,51 @@ pub fn parse(id: &str, name: &str, out: &str) -> View {
                 })
                 .collect()
         })
+        .unwrap_or_default()
+}
+
+/// The `card` (its controls) of an add-on's JSON, or of one of its tabs.
+fn card_of(v: &serde_json::Value) -> Vec<Block> {
+    v["card"].as_array().map(|a| a.iter().take(24).filter_map(block).collect()).unwrap_or_default()
+}
+
+/// Reads what an add-on printed. Text is cut short and stripped of control characters: it is drawn as it is.
+pub fn parse(id: &str, name: &str, out: &str) -> View {
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap_or(serde_json::Value::Null);
+    let level = match v["state"].as_str() {
+        Some("warn") => Level::Warn,
+        Some("alert") => Level::Alert,
+        _ => Level::Ok,
+    };
+    let text = if v["state"].as_str() == Some("off") { String::new() } else { clip(v["text"].as_str().unwrap_or(""), 40) };
+    let tabs = v["tabs"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .take(8)
+                .map(|t| Tab {
+                    label: clip(t["label"].as_str().unwrap_or(""), 16),
+                    lines: lines_of(t),
+                    card: card_of(t),
+                    tray: t["tray"].as_bool().unwrap_or(false),
+                })
+                .filter(|t| !t.label.is_empty())
+                .collect()
+        })
         .unwrap_or_default();
-    let card = v["card"].as_array().map(|a| a.iter().take(24).filter_map(block).collect()).unwrap_or_default();
     View {
         id: id.into(),
         name: name.into(),
         text,
         level,
-        lines,
+        lines: lines_of(&v),
+        title: clip(v["title"].as_str().unwrap_or(""), 40),
+        tabs,
         help: clip(v["help"].as_str().unwrap_or(""), 240),
         until: v["until"].as_i64(),
         off: v["state"].as_str() == Some("off"),
         icon: icon_name(v["icon"].as_str().unwrap_or("")),
-        card,
+        card: card_of(&v),
         refresh_at: v["refresh_at"].as_i64(),
         ring: v["ring"].as_f64().filter(|p| p.is_finite()).map(|p| p.clamp(0.0, 100.0) as f32),
         ..Default::default()
@@ -838,6 +906,51 @@ mod tests {
         // an add-on cannot name such an id itself: `tray:` ids are the panel's
         let forged = parse("x", "X", r#"{"text":"x","card":[{"buttons":[{"id":"tray:7","label":"Quit"},{"id":"ok","label":"Fine"}]}]}"#);
         assert!(!forged.lists("tray:7") && forged.lists("ok"));
+    }
+
+    /// A card with tabs: a title of the add-on's own, a tab for each part, and the chosen tab's lines and controls shown.
+    #[test]
+    fn a_card_has_tabs_and_a_title_of_its_own() {
+        let v = parse(
+            "agents",
+            "Agents",
+            r#"{"text":"85%","title":"Agents (3)","lines":[{"title":"Common","value":"x"}],
+               "tabs":[{"label":"Claude","tray":true,"lines":[{"title":"Claude Code","value":"Working"}],
+                        "card":[{"buttons":[{"id":"open-app","label":"Open Claude"}]}]},
+                       {"label":"Sarina","lines":[{"title":"Sarina","value":"Idle"}],"card":[{"buttons":[{"id":"wake","label":"Wake"}]}]},
+                       {"label":""},{"nothing":1}]}"#,
+        );
+        assert_eq!(v.card_title(), "Agents (3)");
+        assert_eq!(parse("x", "Timer", r#"{"text":"x"}"#).card_title(), "Timer", "without one, the add-on's name");
+        let labels: Vec<&str> = v.tabs.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(labels, ["Claude", "Sarina"], "a tab needs a label");
+        assert!(v.tabs[0].tray && !v.tabs[1].tray);
+        // the first tab at first: its lines, then the add-on's own
+        let titles = |v: &View| -> Vec<String> { v.face().0.iter().map(|l| l.title.clone()).collect() };
+        assert_eq!(titles(&v), ["Claude Code", "Common"]);
+        assert!(matches!(&v.face().1[..], [Block::Buttons { items, .. }] if items[0].id == "open-app"));
+        let second = View { tab: 1, ..v.clone() };
+        assert_eq!(titles(&second), ["Sarina", "Common"]);
+        // a tab that is no longer there: the last one
+        assert_eq!(titles(&View { tab: 9, ..v.clone() }), ["Sarina", "Common"]);
+        // a press may name a control of any tab (the card shows one, the others are a click away)
+        assert!(v.lists("open-app") && v.lists("wake") && !v.lists("other"));
+
+        // the entries of a tray icon the add-on stands in for go onto the tab that asks for them
+        let mut agents = View { tray: tray_ids("Claude_status_icon_*"), ..v.clone() };
+        let item = tray_item("Claude_status_icon_1");
+        let mut menus = std::collections::HashMap::new();
+        let buttons = vec![Button { id: "tray:1".into(), label: "Show App".into(), close: true, ..Default::default() }];
+        menus.insert(item.key.clone(), buttons.clone());
+        let merged = with_tray(vec![agents.clone()], std::slice::from_ref(&item), &menus);
+        assert!(merged[0].card.is_empty(), "not on the part every tab shares");
+        assert!(matches!(&merged[0].tabs[0].card[0], Block::Buttons { items, .. } if items == &buttons));
+        assert_eq!(merged[0].tabs[1].card, agents.tabs[1].card);
+        assert_eq!(with_tray(merged.clone(), std::slice::from_ref(&item), &menus), merged, "once");
+        // no tab asks: the shared part, as for a card without tabs
+        agents.tabs[0].tray = false;
+        let merged = with_tray(vec![agents], std::slice::from_ref(&item), &menus);
+        assert!(matches!(&merged[0].card[0], Block::Buttons { items, .. } if items == &buttons));
     }
 
     #[test]

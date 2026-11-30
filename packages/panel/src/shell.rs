@@ -810,6 +810,8 @@ pub enum CardHit {
     Field(String),
     /// The old-style Settings button (`settings =`).
     Settings,
+    /// Show this tab of the card.
+    Tab(usize),
 }
 
 pub type Rect = (f32, f32, f32, f32);
@@ -886,8 +888,8 @@ fn draw_clock(pix: &mut Pixmap, font: &ab_glyph::FontVec, size: f32, cx: f32, cy
     }
 }
 
-/// A bar add-on's card, at the top right under the bar: its name (left out when the card opens with a big clock), each line (title,
-/// value, a meter when it has a percent, a note), the card's controls, then its help sentence. Returns the card's rectangle in
+/// A bar add-on's card, at the top right under the bar: its title (left out when the card opens with a big clock), its tabs when
+/// it has some, each line (title, value, a meter when it has a percent, a note), the card's controls, then its help sentence. Returns the card's rectangle in
 /// logical pixels and what each control does.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_addon(
@@ -907,15 +909,19 @@ pub fn paint_addon(
     let Some(a) = m.addons.get(idx) else { return ((0.0, 0.0, 0.0, 0.0), hits) };
     let cw = 340.0;
     let pad = 16.0;
-    let titled = !matches!(a.card.first(), Some(Block::Big { .. })) || !a.lines.is_empty();
+    // with tabs: the chosen tab's lines and controls, then the add-on's own
+    let (lines, card) = a.face();
+    let titled = !matches!(card.first(), Some(Block::Big { .. })) || !lines.is_empty() || !a.tabs.is_empty();
+    let tabs_h = if a.tabs.is_empty() { 0.0 } else { 38.0 };
     let line_h =
         |l: &crate::addons::Line| 22.0 + if l.percent.is_some() { 12.0 } else { 0.0 } + if l.note.is_empty() { 0.0 } else { 16.0 } + 8.0;
     let help = wrap(&a.help, 46);
     let button_h = if a.settings.is_some() { 42.0 } else { 0.0 };
-    let blocks_h: f32 = a.card.iter().enumerate().map(|(i, b)| block_height(b, i == 0 && a.lines.is_empty())).sum();
+    let blocks_h: f32 = card.iter().enumerate().map(|(i, b)| block_height(b, i == 0 && lines.is_empty())).sum();
     let ch = pad
         + if titled { 26.0 } else { 0.0 }
-        + a.lines.iter().map(line_h).sum::<f32>()
+        + tabs_h
+        + lines.iter().map(|l| line_h(l)).sum::<f32>()
         + blocks_h
         + help.len() as f32 * 16.0
         + button_h
@@ -934,10 +940,32 @@ pub fn paint_addon(
     let (x0, iw) = (cx + pad, cw - 2.0 * pad);
     let mut y = cy + pad;
     if titled {
-        paint::draw_text(pix, &fonts.bold, 13.5 * s, x0 * s, (y + 8.0) * s, text, &a.name);
+        paint::draw_text(pix, &fonts.bold, 13.5 * s, x0 * s, (y + 8.0) * s, text, a.card_title());
         y += 26.0;
     }
-    for l in &a.lines {
+    // the tabs: one row of equal parts, the chosen one filled in the accent colour
+    if !a.tabs.is_empty() {
+        let (n, chosen) = (a.tabs.len() as f32, a.tab.min(a.tabs.len() - 1));
+        let row = (x0, y, iw, 28.0);
+        paint::fill_rounded(pix, row.0 * s, row.1 * s, row.2 * s, row.3 * s, 9.0 * s, soft);
+        let part = (iw - 6.0) / n;
+        for (i, t) in a.tabs.iter().enumerate() {
+            let r = (x0 + 3.0 + i as f32 * part, y + 3.0, part, 22.0);
+            let on = i == chosen;
+            if on {
+                paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 7.0 * s, paint::accent(255));
+            } else if over(r) {
+                paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 7.0 * s, hover_fill);
+            }
+            let font = if on { &fonts.bold } else { &fonts.regular };
+            let tw = paint::text_width(font, 12.0 * s, &t.label) / s;
+            let fg = if on { paint::on_accent() } else { text };
+            paint::draw_text(pix, font, 12.0 * s, (r.0 + (r.2 - tw) / 2.0) * s, (r.1 + r.3 / 2.0) * s, fg, &t.label);
+            hits.push((r, CardHit::Tab(i)));
+        }
+        y += tabs_h;
+    }
+    for l in &lines {
         let col = if l.alert { (240, 96, 96, 255) } else { text };
         paint::draw_text(pix, &fonts.regular, 12.5 * s, x0 * s, (y + 6.0) * s, text, &l.title);
         let vw = paint::text_width(&fonts.bold, 12.5 * s, &l.value);
@@ -992,8 +1020,8 @@ pub fn paint_addon(
         }
         paint::draw_text(pix, &fonts.regular, 12.5 * s, (start + iw_) * s, (r.1 + r.3 / 2.0) * s, fg, label);
     };
-    for (bi, b) in a.card.iter().enumerate() {
-        let first = bi == 0 && a.lines.is_empty();
+    for (bi, b) in card.iter().copied().enumerate() {
+        let first = bi == 0 && lines.is_empty();
         match b {
             Block::Big { text: t, caption, progress } => {
                 let r = (x0, y, iw, 98.0);
