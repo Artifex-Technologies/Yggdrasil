@@ -1,5 +1,6 @@
-//! `yggdrasil-agent-usage --agents`: the Agents bar item (agents.conf). The pill is the number of agents running now and a ring
-//! for the busiest limit any of them is near; its card lists every agent with its state (working, idle, stopped), its usage and
+//! `yggdrasil-agent-usage --agents`: the Agents bar item (agents.conf). The pill is Claude's weekly usage and the time left
+//! until it resets ("81% · 48h"; the number of agents running when no limit is known) and a ring for the busiest limit any
+//! agent is near; its card says how many agents run and lists every agent with its state (working, idle, stopped), its usage and
 //! reset time where known, and when it last did something. Read-only: nothing here starts, stops or signals an agent (launching
 //! one stays `sarina fleet-launch` in a terminal, which asks first).
 //!
@@ -212,7 +213,17 @@ pub fn fleet(doc: &Value, now: i64, claude_known: bool) -> Vec<Agent> {
     out
 }
 
-/// The bar's record: the pill (agents running now, a ring for the busiest limit) and the card.
+/// The pill's words: the usage and the time left until it resets, as the limits' reading words them for the weekly limit
+/// ("Claude 81% · 48h", shown without the name: the item is named already); the number of agents running when there is no
+/// such reading (not signed in, or the reading failed: "Claude ?").
+fn pill(usage: &Value, running: usize) -> String {
+    match usage["text"].as_str().and_then(|t| t.strip_prefix("Claude ")).filter(|t| t.contains('%')) {
+        Some(t) => t.to_string(),
+        None => format!("Agents {running}"),
+    }
+}
+
+/// The bar's record: the pill (usage and time left, a ring for the busiest limit) and the card.
 pub fn record(mut agents: Vec<Agent>, usage: &Value, fleet_note: &str, now: i64) -> Value {
     let claude = claude_busiest(usage);
     // every Claude Code session draws from the same account's limits
@@ -269,7 +280,12 @@ pub fn record(mut agents: Vec<Agent>, usage: &Value, fleet_note: &str, now: i64)
         }
         lines.push(l);
     }
-    let mut help = String::from("Read-only: nothing here starts or stops an agent.");
+    let mut help = match running {
+        0 => "No agent running.".to_string(),
+        1 => "1 agent running.".to_string(),
+        n => format!("{n} agents running."),
+    };
+    help += " Read-only: nothing here starts or stops an agent.";
     if let Some(h) = usage["help"].as_str().filter(|h| !h.is_empty()) {
         help += &format!(" Limits: {h}");
     }
@@ -280,7 +296,7 @@ pub fn record(mut agents: Vec<Agent>, usage: &Value, fleet_note: &str, now: i64)
         help += &format!(" {fleet_note}");
     }
     let mut rec = json!({
-        "text": format!("Agents {running}"),
+        "text": pill(usage, running),
         "state": state,
         "lines": lines,
         "card": [{"buttons": [{"id": "howto", "label": "How to start one", "close": true}]}],
@@ -400,7 +416,7 @@ mod tests {
             assert_eq!(shown["title"], format!("Limit · {}", limit["title"].as_str().unwrap()));
             assert_eq!((&shown["value"], &shown["note"], &shown["percent"]), (&limit["value"], &limit["note"], &limit["percent"]));
         }
-        assert_eq!(rec["text"], "Agents 1", "the pill stays short; its ring is the busiest limit");
+        assert_eq!(rec["text"], "31% · 2d", "the pill is the usage and the time left; its ring is the busiest limit");
         assert!(rec["help"].as_str().unwrap().contains(u["help"].as_str().unwrap()), "where the limits come from is said too");
         // no limit known: only the agents
         let rec = record(
@@ -410,6 +426,7 @@ mod tests {
             now,
         );
         assert_eq!(rec["lines"].as_array().unwrap().len(), 1);
+        assert_eq!(rec["text"], "Agents 1", "no limit known: the number of agents running");
     }
 
     #[test]
@@ -534,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pill_counts_running_agents_and_rings_the_busiest_limit() {
+    fn the_pill_is_the_usage_and_the_time_left_and_rings_the_busiest_limit() {
         let now = 1_800_000_000;
         let agents = vec![
             Agent { name: "Claude Code · a".into(), state: State::Idle, last: Some(now - 600), percent: None, usage: String::new() },
@@ -542,7 +559,8 @@ mod tests {
             Agent { name: "Codex".into(), state: State::Stopped, last: Some(now - 7200), percent: None, usage: "prepaid".into() },
         ];
         let rec = record(agents, &usage(now), "", now);
-        assert_eq!(rec["text"], "Agents 2");
+        assert_eq!(rec["text"], "31% · 2d", "the weekly limit and when it resets, as the limits' reading words them");
+        assert!(rec["help"].as_str().unwrap().starts_with("2 agents running. "), "the count moved to the card: {}", rec["help"]);
         assert_eq!(rec["ring"], 55.0);
         assert_eq!(rec["state"], "ok");
         let lines = rec["lines"].as_array().unwrap();
@@ -558,7 +576,12 @@ mod tests {
         let busy = vec![Agent { name: "Codex".into(), state: State::Idle, last: None, percent: Some(93.0), usage: String::new() }];
         let off = json!({"text": "", "state": "off"});
         let rec = record(busy, &off, "note", now);
+        assert_eq!(rec["text"], "Agents 1", "no reading of Claude's limits: the number of agents running");
         assert_eq!((rec["state"].as_str(), rec["ring"].as_f64()), (Some("alert"), Some(93.0)));
+        // a reading that could not be made ("Claude ?") is no usage to show
+        let unknown = json!({"text": "Claude ?", "state": "warn", "lines": []});
+        let one = vec![Agent { name: "Codex".into(), state: State::Idle, last: None, percent: None, usage: String::new() }];
+        assert_eq!(record(one, &unknown, "", now)["text"], "Agents 1");
         assert!(rec["help"].as_str().unwrap().ends_with(" note"));
         let many: Vec<Agent> = (0..15)
             .map(|i| Agent { name: format!("A{i}"), state: State::Idle, last: Some(now - i), percent: None, usage: String::new() })
@@ -573,7 +596,8 @@ mod tests {
     fn with_only_claudes_limits_it_still_shows_and_with_nothing_it_hides() {
         let now = 1_800_000_000;
         let rec = record(vec![], &usage(now), "", now);
-        assert_eq!(rec["text"], "Agents 0");
+        assert_eq!(rec["text"], "31% · 2d");
+        assert!(rec["help"].as_str().unwrap().starts_with("No agent running. "), "{}", rec["help"]);
         assert_eq!(rec["lines"][0]["title"], "Claude");
         assert_eq!(rec["lines"][0]["note"].as_str().unwrap().split(" · ").next(), Some("no Claude Code session open"));
         let none = record(vec![], &json!({"state": "off", "text": ""}), "", now);

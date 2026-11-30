@@ -7,6 +7,10 @@ Until 2026-11-28 the limits had a pill of their own beside it ("Claude 27% · 2d
 much of a laptop's bar, so the limits are lines of the Agents card now: each window (weekly, 5-hour, model-scoped) with its
 value, when it resets, and for the week how far an even pace would be.
 
+The pill itself says what I look at most: the week's usage and the time left until it resets ("81% · 48h"), with a ring for the
+busiest limit. How many agents run is the card's first line. When no limit is known (not signed in to Claude Code, or the
+reading failed) the pill is the number of agents running ("Agents 2").
+
 The numbers come from Anthropic's usage address, asked with Claude Code's own sign-in (`~/.claude/.credentials.json`): the token
 goes only to api.anthropic.com, through curl's standard input (not on a command line), and is never stored or refreshed here.
 Answers are cached for four minutes.
