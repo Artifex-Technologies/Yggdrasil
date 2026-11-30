@@ -21,6 +21,11 @@ fn id(w: &str) -> Option<&str> {
     (w == "active" || (!w.is_empty() && w.len() <= 20 && w.chars().all(|c| c.is_ascii_digit()))).then_some(w)
 }
 
+/// A name that may go into a request line as it is: letters, digits and `._-+`, not empty, at most 128.
+pub fn plain_word(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c))
+}
+
 impl Own {
     /// One command; its lines, or what went wrong.
     pub fn ask(&self, command: &str) -> Result<Vec<String>, String> {
@@ -136,7 +141,7 @@ impl Own {
 
     /// Turns a screen (`transform NAME N`): its picture, the layout, and where a touch or the pen lands on it.
     pub fn set_transform(&self, name: &str, transform: u32) -> Result<(), String> {
-        if !crate::hyprland::plain_word(name) || transform > 7 {
+        if !plain_word(name) || transform > 7 {
             return Err(format!("{name} {transform}: a screen's name and a turn from 0 to 7"));
         }
         self.ask(&format!("transform {name} {transform}")).map(|_| ())
@@ -147,8 +152,7 @@ impl Own {
     }
 
     pub fn focus_class(&self, class: &str) -> bool {
-        crate::hyprland::plain_word(class)
-            && self.windows().into_iter().find(|w| w.class == class).is_some_and(|w| self.focus_window(&w.id))
+        plain_word(class) && self.windows().into_iter().find(|w| w.class == class).is_some_and(|w| self.focus_window(&w.id))
     }
 
     pub fn paste(&self, shift: bool) -> bool {
@@ -169,7 +173,7 @@ impl Own {
     }
 
     pub fn set_cursor(&self, theme: &str, size: u32) -> bool {
-        crate::hyprland::plain_word(theme) && self.act(&format!("cursor-theme {theme} {size}"))
+        plain_word(theme) && self.act(&format!("cursor-theme {theme} {size}"))
     }
 
     pub fn has_layer(&self, namespace: &str) -> Option<bool> {

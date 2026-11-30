@@ -1,7 +1,6 @@
 //! The mouse and keyboard settings (Settings > Peripherals): pointer speed, acceleration, scrolling, which side the main button
-//! is on, and key repeat; for every mouse, and per mouse. They are kept in `~/.config/yggdrasil/input.conf`, which the session
-//! reads at every start and reload (packages/session/hyprland/yggdrasil.lua), so they survive restarts; `Desk::apply_input`
-//! gives them to the running compositor at once.
+//! is on, and key repeat; for every mouse, and per mouse. They are kept in `~/.config/yggdrasil/input.conf`, which the
+//! compositor reads at every start and on `reload` (`Desk::reload`, which Settings asks for after it saved the file).
 //!
 //! The file, `key = value` lines (a value that is not understood is left out, so a hand-edited file never breaks the session):
 //!
@@ -27,18 +26,13 @@
 //! ```
 //!
 //! The touchpad keys go in any section; a touchpad does not take the natural scrolling and scroll factor of every mouse (the
-//! top), only its own and [touchpad]'s, as on Hyprland (`input:touchpad`). Only Yggdrasil's own compositor reads the touchpad
-//! keys; the Hyprland session keeps Hyprland's touchpad defaults, which are the compositor's defaults too (input.rs there).
+//! top), only its own and [touchpad]'s.
 //!
-//! Yggdrasil's own compositor (packages/compositor) reads the same file with `parse` here, at start and on `reload` (which
-//! `apply_input` asks it for), and lists its devices on its control socket's `devices`.
+//! The compositor (packages/compositor) reads the file with `parse` here and lists its devices on its control socket's
+//! `devices`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-
-/// Settings > Peripherals' note on Yggdrasil's own compositor, from before it took these settings (2026-11-12); `apply_input`
-/// no longer answers it. Goes once Settings no longer shows it.
-pub const NOT_YET: &str = "Kept. Yggdrasil's own compositor does not take mouse and keyboard settings yet; Hyprland does.";
 
 pub const DEFAULT_REPEAT_RATE: u32 = 25;
 pub const DEFAULT_REPEAT_DELAY: u32 = 600;
@@ -239,28 +233,6 @@ impl Pointer {
             out.push_str(&format!("scroll_button = {b}\n"));
         }
     }
-
-    /// The Lua table fields Hyprland takes (`input = { ... }`, `hl.device({ ... })`); with `defaults`, a setting that is not
-    /// given is put back to Hyprland's default (a change made earlier in the running session is undone).
-    fn lua_fields(&self, defaults: bool, out: &mut Vec<String>) {
-        let num = |v: Option<f64>, d: f64| v.or(defaults.then_some(d)).map(short);
-        if let Some(v) = num(self.sensitivity, 0.0) {
-            out.push(format!("sensitivity = {v}"));
-        }
-        match (self.accel, defaults) {
-            (Some(a), _) => out.push(format!("accel_profile = \"{}\"", a.word())),
-            (None, true) => out.push("accel_profile = \"\"".into()),
-            (None, false) => {}
-        }
-        if let Some(v) = num(self.scroll_factor, 1.0) {
-            out.push(format!("scroll_factor = {v}"));
-        }
-        for (name, v) in [("natural_scroll", self.natural_scroll), ("left_handed", self.left_handed)] {
-            if let Some(b) = v.or(defaults.then_some(false)) {
-                out.push(format!("{name} = {b}"));
-            }
-        }
-    }
 }
 
 /// Everything in input.conf.
@@ -274,7 +246,7 @@ pub struct InputConf {
     pub devices: BTreeMap<String, Pointer>,
 }
 
-/// A name the compositor gives an input device that may go into the file and into Lua text as it is: lower-case letters,
+/// A name the compositor gives an input device that may go into the file as it is: lower-case letters,
 /// digits and `-_.:+()`, at most 128.
 pub fn device_name_ok(name: &str) -> bool {
     !name.is_empty() && name.len() <= 128 && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_.:+()".contains(c))
@@ -409,33 +381,6 @@ impl InputConf {
         std::fs::write(&tmp, self.text()).map_err(err)?;
         std::fs::rename(&tmp, path).map_err(err)
     }
-
-    /// The settings for every device, as Hyprland's Lua takes them at run time: what is not set goes back to Hyprland's default.
-    pub fn hyprland_lua(&self) -> String {
-        let mut f = vec![];
-        self.all.lua_fields(true, &mut f);
-        f.push(format!("repeat_rate = {}", self.repeat_rate.unwrap_or(DEFAULT_REPEAT_RATE)));
-        f.push(format!("repeat_delay = {}", self.repeat_delay.unwrap_or(DEFAULT_REPEAT_DELAY)));
-        format!("hl.config({{ input = {{ {} }} }})", f.join(", "))
-    }
-
-    /// One mouse's settings as `hl.device` calls, for it and its other parts (NAME-1 ... NAME-9); empty for a name that may not
-    /// go into Lua.
-    pub fn hyprland_device_lua(name: &str, p: &Pointer) -> Vec<String> {
-        if !device_name_ok(name) || p.is_empty() {
-            return vec![];
-        }
-        let mut f = vec![];
-        p.lua_fields(false, &mut f);
-        // only touchpad keys (which Hyprland is not given): nothing to say
-        if f.is_empty() {
-            return vec![];
-        }
-        std::iter::once(name.to_string())
-            .chain((1..=PARTS).map(|n| format!("{name}-{n}")))
-            .map(|n| format!("hl.device({{ name = \"{n}\", {} }})", f.join(", ")))
-            .collect()
-    }
 }
 
 /// An input device the compositor has.
@@ -511,10 +456,6 @@ mod tests {
             Pointer { sensitivity: Some(0.5), ..Default::default() },
             "a mouse's scrolling is not a touchpad's"
         );
-        assert!(
-            InputConf::hyprland_device_lua("my-pad", &c.devices[TOUCHPADS].touchpad_part()).is_empty(),
-            "Hyprland is given none of them"
-        );
     }
 
     #[test]
@@ -527,24 +468,6 @@ mod tests {
         assert_eq!((c.all.scroll_factor, c.all.accel, c.all.left_handed), (None, None, None));
         assert_eq!((c.repeat_rate, c.repeat_delay), (Some(1), Some(2000)));
         assert!(c.devices.is_empty(), "a refused name's lines are skipped; key repeat is for every keyboard; empty sections go");
-    }
-
-    #[test]
-    fn hyprland_is_given_every_setting_or_its_default() {
-        let mut c = InputConf::default();
-        assert_eq!(
-            c.hyprland_lua(),
-            "hl.config({ input = { sensitivity = 0, accel_profile = \"\", scroll_factor = 1, natural_scroll = false, \
-             left_handed = false, repeat_rate = 25, repeat_delay = 600 } })"
-        );
-        c.all = Pointer { sensitivity: Some(0.333), accel: Some(Accel::Flat), ..Default::default() };
-        assert!(c.hyprland_lua().starts_with("hl.config({ input = { sensitivity = 0.33, accel_profile = \"flat\", "));
-        let p = Pointer { left_handed: Some(true), ..Default::default() };
-        let lua = InputConf::hyprland_device_lua("my-mouse", &p);
-        assert_eq!(lua.len(), 1 + PARTS as usize);
-        assert_eq!(lua[0], "hl.device({ name = \"my-mouse\", left_handed = true })");
-        assert_eq!(lua[2], "hl.device({ name = \"my-mouse-2\", left_handed = true })");
-        assert!(InputConf::hyprland_device_lua("x\" }) os.exit() --", &p).is_empty(), "only a plain name reaches the Lua");
     }
 
     #[test]

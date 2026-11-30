@@ -4267,7 +4267,6 @@ dependencies = [
 name = "yggdrasil-wm"
 version = "0.1.0"
 dependencies = [
- "serde_json",
  "yggdrasil-conf",
 ]
 

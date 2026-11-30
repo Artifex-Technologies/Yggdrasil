@@ -123,19 +123,15 @@ enum Msg {
 /// The compositor the session runs on, as far as these pages care.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Comp {
-    Hyprland,
     Own,
     Other,
 }
 
 fn compositor() -> Comp {
-    if crate::fixture::get().is_some() {
-        return Comp::Hyprland;
-    }
-    match sys::desk() {
-        Some(yggdrasil_wm::Desk::Hyprland(_)) => Comp::Hyprland,
-        Some(yggdrasil_wm::Desk::Own(_)) => Comp::Own,
-        None => Comp::Other,
+    if crate::fixture::get().is_some() || sys::desk().is_some() {
+        Comp::Own
+    } else {
+        Comp::Other
     }
 }
 
@@ -290,7 +286,8 @@ impl State {
                 Err("A made-up system (a fixture): nothing is changed.".to_string())
             } else {
                 now.save().and_then(|_| match sys::desk() {
-                    Some(d) => d.apply_input(&before, &now),
+                    // the compositor reads input.conf again
+                    Some(d) => d.reload(),
                     // no compositor of ours: kept for the next sign-in
                     None => Ok(()),
                 })
@@ -298,7 +295,6 @@ impl State {
             *before = now;
             let _ = tx.send(match r {
                 Ok(()) => Msg::Note(String::new(), false),
-                Err(e) if e == input::NOT_YET => Msg::Note(e, false),
                 Err(e) => Msg::Note(e, true),
             });
             c.request_repaint();
@@ -483,7 +479,7 @@ impl State {
         names.extend(conf.devices.keys().cloned());
         names.sort();
         names.dedup();
-        if !names.is_empty() && self.comp != Comp::Own {
+        if !names.is_empty() {
             ui::group(ui, pal, Some("Each mouse"), |ui| {
                 for (i, name) in names.iter().enumerate() {
                     let connected = self.mice.as_ref().is_some_and(|m| m.contains(name));
@@ -522,16 +518,9 @@ impl State {
                 }
             });
         }
-        match self.comp {
-            Comp::Own => {
-                ui.add_space(6.0);
-                ui.label(RichText::new(input::NOT_YET).size(12.0).color(pal.dim));
-            }
-            Comp::Other => {
-                ui.add_space(6.0);
-                ui.label(RichText::new("Kept, and used from your next sign-in to Yggdrasil.").size(12.0).color(pal.dim));
-            }
-            Comp::Hyprland => {}
+        if self.comp == Comp::Other {
+            ui.add_space(6.0);
+            ui.label(RichText::new("Kept, and used from your next sign-in to Yggdrasil.").size(12.0).color(pal.dim));
         }
         if commit {
             self.apply_input(conf, ctx);
@@ -906,7 +895,8 @@ fn pointer_rows(ui: &mut egui::Ui, pal: &Palette, p: &mut Pointer, base: &Pointe
 /// The compositor's mice, one per mouse.
 fn read_mice() -> Option<Vec<String>> {
     let devices = match crate::fixture::get() {
-        Some(f) => yggdrasil_wm::hyprland::parse_devices(&f.answer("hyprctl", &["-j", "devices"])?)?,
+        // a made-up system (a fixture) answers as the compositor's `devices`
+        Some(f) => f.answer("yggdrasil-compositor", &["ctl", "devices"])?.lines().filter_map(yggdrasil_wm::own::parse_device).collect(),
         None => sys::desk()?.input_devices()?,
     };
     Some(input::mice(&devices))

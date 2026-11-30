@@ -30,11 +30,10 @@ fn desk(comp: &Compositor) -> Desk {
     let d = Desk::from_env(|k| match k {
         "XDG_RUNTIME_DIR" => Some(run.clone()),
         "WAYLAND_DISPLAY" => Some(display.clone()),
-        "HYPRLAND_INSTANCE_SIGNATURE" => Some("no-hyprland-here".into()),
         _ => None,
     })
     .expect("the compositor is found");
-    assert!(matches!(d, Desk::Own(_)), "{d:?}");
+    assert!(d.0.ctl.exists(), "{d:?}");
     d
 }
 
@@ -85,7 +84,7 @@ fn the_tools_read_the_windows_screens_and_desktops() {
     assert_eq!((wins[0].workspace, wins[0].floating, wins[0].minimized), (Some(1), Some(true), false));
     assert_eq!(wins[0].monitor, Some(MonitorRef::Name("HEADLESS-1".into())));
     assert_ne!(wins[0].id, wins[1].id);
-    assert_eq!(d.active_window(true).map(|w| w.class), Some("test.b".into()), "the newest window has the keyboard");
+    assert_eq!(d.active_window().map(|w| w.class), Some("test.b".into()), "the newest window has the keyboard");
     assert_eq!(d.find("test.a", "renamed").map(|w| w.id), Some(wins[0].id.clone()), "the only window of its app");
 
     let screens = d.screens();
@@ -107,7 +106,7 @@ fn the_tools_read_the_windows_screens_and_desktops() {
 
     // the desktops: the one shown, and those holding a window
     assert_eq!(d.desktops(), Desktops { ids: vec![1], at: 0 });
-    assert_eq!(d.max_desktops(), Some(9));
+    assert_eq!(d.max_desktops(), 9);
     d.show_desktop("2");
     assert_eq!(comp.must("workspace"), ["2"]);
     assert_eq!(d.desktops(), Desktops { ids: vec![1, 2], at: 1 }, "an empty desktop exists while it is shown");
@@ -126,8 +125,6 @@ fn the_tools_read_the_windows_screens_and_desktops() {
     assert_eq!(comp.must("workspaces").len(), 4, "the empty fifth went when it was left");
 
     // the dock's own minimize and restore are wlr-foreign-toplevel's here: the layer leaves them to it
-    assert!(!d.minimize_app("test.b", "B window") && !d.restore_app("test.b", "B window"));
-    assert!(!d.focus_direction('l'), "no tiling screens of Hyprland's here");
     assert!(comp.window("test.b").is_some_and(|w| !w.has("minimized")));
 }
 
@@ -140,17 +137,17 @@ fn the_tools_place_maximize_minimize_and_close_windows() {
     let a = c.window("test.a", "A");
     c.draw(&a, (400, 300), BLUE);
     let d = desk(&comp);
-    let id = d.active_window(false).unwrap().id;
+    let id = d.active_window().unwrap().id;
 
     // a zone (the panel's window zones), and a half (yggdrasil-snap)
-    let answers = d.place(&id, true, (8, 40, 784, 788));
+    let answers = d.place(&id, (8, 40, 784, 788));
     assert_eq!(answers.iter().map(|(_, a)| a.as_deref()).collect::<Vec<_>>(), [Some("ok")]);
     assert_eq!(settle(&comp, &mut c, &a, "test.a", BLUE).rect(), (8, 40, 784, 788));
     assert!(d.snap_active((800, 32, 800, 804)));
     assert_eq!(settle(&comp, &mut c, &a, "test.a", BLUE).rect(), (800, 32, 800, 804));
     // a place far outside every screen is refused
-    assert_eq!(d.place(&id, true, (0, 0, 0, 10))[0].1.as_deref().map(|a| a.contains("size")), Some(true));
-    assert!(d.place("not-a-number", true, (0, 0, 10, 10)).is_empty());
+    assert_eq!(d.place(&id, (0, 0, 0, 10))[0].1.as_deref().map(|a| a.contains("size")), Some(true));
+    assert!(d.place("not-a-number", (0, 0, 10, 10)).is_empty());
 
     // Super+Up twice (yggdrasil-snap up): maximized to the free room (less the session's gap), then back
     assert!(d.maximize_active());
@@ -171,7 +168,7 @@ fn the_tools_place_maximize_minimize_and_close_windows() {
     assert!(d.minimize_active());
     comp.wait(10, "A minimized", |c| c.window("test.a").is_some_and(|w| w.has("minimized")));
     assert!(d.windows()[0].minimized);
-    assert_eq!(d.active_window(false), None, "a minimized window does not have the keyboard");
+    assert_eq!(d.active_window(), None, "a minimized window does not have the keyboard");
     assert!(!d.close_active(), "nothing in front to close");
 
     // yggdrasil-close: the window is asked to close (the program may still ask to save first)
@@ -215,9 +212,9 @@ fn a_tiled_window_is_floated_where_it_is_put() {
     let info = settle(&comp, &mut c, &a, "test.a", BLUE);
     assert!(info.has("tiled"), "the workspace tiles: {info:?}");
     let d = desk(&comp);
-    let w = d.active_window(false).unwrap();
+    let w = d.active_window().unwrap();
     assert_eq!(w.floating, Some(false));
-    d.place(&w.id, false, (100, 100, 600, 400));
+    d.place(&w.id, (100, 100, 600, 400));
     let info = settle(&comp, &mut c, &a, "test.a", BLUE);
     assert!(info.has("floating") && info.rect() == (100, 100, 600, 400), "{info:?}");
 }
@@ -281,7 +278,6 @@ fn the_task_manager_the_clipboard_and_settings_through_the_layer() {
         "{binds:?}"
     );
     assert!(!yggdrasil_conf::shortcuts::list(&binds).is_empty());
-    assert_eq!(d.config_errors().as_deref(), Some(""));
     assert_eq!(d.reload(), Ok(()));
 
     // the screens for Settings > Displays; the pointer's theme (ygg-theme); the installer's keyboard try-out; the lock's splash

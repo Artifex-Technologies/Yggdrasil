@@ -7,8 +7,7 @@ so nothing here may depend on one operating system (what an OS adds comes throug
 Every program is its own Cargo project under `packages/` (panel, compositor, settings, session, lock and login screens, Minos,
 Agora, installer, and the small apps and helpers); the README's table lists them. It runs on its own compositor
 (`packages/compositor`, on Smithay; the session's start and Safe Mode are `packages/session`). Hyprland is no longer used:
-its session is gone from the code, and what is left of it in the tools (`packages/wm`'s Hyprland side and its callers) is
-being taken out.
+its session and the tools' Hyprland side are gone from the code (2026-11-29); what is left are words in docs and comments.
 
 ## Build and test
 
@@ -67,8 +66,9 @@ docs/plans/BACKLOG.md and docs/plans/LOG.md (private; ask the owner).
 - **The compositor.** `packages/compositor/README.md` has the headless mode (`--headless`, `ctl` commands), its tests, the gap
   to Hyprland item by item, and the hardware backend (`--drm`, tried in a virtual machine: `tests/drm-vm.sh`).
   `YGGDRASIL_COMPOSITOR_DEBUG=1` prints input and move requests.
-- **Tools talk to the compositor through `packages/wm`** (yggdrasil-wm: Hyprland's socket or the own compositor's control
-  socket, whichever runs); do not call `hyprctl` from a new tool.
+- **Tools talk to the compositor through `packages/wm`** (yggdrasil-wm: the compositor's control socket); do not speak to
+  the socket yourself from a new tool. In tests, build windows and screens from the socket's own lines
+  (`yggdrasil_wm::own::parse_client`, `parse_screen`, `parse_bind`).
 - **Settings fixtures.** A debug build of Settings reads made-up systems from `packages/settings/tests/fixtures`
   (`system.json`, `laptop.json`, `wifi.json`, `peripherals.json`).
 - **Bar add-ons** are `bar-item` integration files (docs/INTEGRATIONS.md), not code in the panel.

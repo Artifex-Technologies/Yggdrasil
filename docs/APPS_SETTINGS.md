@@ -285,7 +285,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     says installing needs a newer Heimdall privacy package and takes nothing.
 
 - **Accessibility** (`src/accessibility.rs`, near the top of the sidebar; Appearance keeps a row to it): text and control
-  size, high contrast, pointer size, zoom, colour filters, reduce motion, and rows to key repeat and the on-screen keyboard. What each does
+  size, high contrast, pointer size, zoom, reduce motion, and rows to key repeat and the on-screen keyboard. What each does
   and what is still missing: docs/ACCESSIBILITY.md.
 
 ## The pages
@@ -410,7 +410,7 @@ About only when switched on, have no picture.
 
 | Page | |
 | --- | --- |
-| **Accessibility**: text and pointer size, zoom, colour filters, reduce motion. | ![Settings > Accessibility](../assets/screenshots/settings-accessibility.png) |
+| **Accessibility**: text and pointer size, zoom, reduce motion. | ![Settings > Accessibility](../assets/screenshots/settings-accessibility.png) |
 | **General**: the page Settings opens on. | ![Settings > General](../assets/screenshots/settings-general.png) |
 | **General > Software Update**: 6 made-up updates, More options (`system.json`). | ![Settings > General > Software Update](../assets/screenshots/settings-software-update.png) |
 | **General > Software Update > Available Updates**: grouped, with versions, sizes and repositories. | ![Settings > Software Update > Available Updates](../assets/screenshots/settings-software-update-available.png) |

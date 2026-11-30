@@ -1,9 +1,9 @@
 //! The watcher and the fingerprint calls against stand-ins: a private D-Bus daemon of the test's own (never the system's or the
-//! session's bus) carrying a pretend iio-sensor-proxy and a pretend fprintd, a pretend Hyprland socket in a temporary folder,
+//! session's bus) carrying a pretend iio-sensor-proxy and a pretend fprintd, a pretend compositor control socket in a temporary folder,
 //! a pretend /sys, and /usr/bin/sleep standing in for the on-screen keyboard. No screen, sensor, reader or PAM file is touched.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -103,54 +103,49 @@ impl Sensor {
     }
 }
 
-/// A Hyprland control socket that answers `monitors all` and `devices` and keeps every `eval`.
-fn hyprland(dir: &Path) -> (yggdrasil_wm::hyprland::Hyprland, Arc<Mutex<Vec<String>>>) {
-    let socket = dir.join(".socket.sock");
-    let l = UnixListener::bind(&socket).unwrap();
-    let evals: Arc<Mutex<Vec<String>>> = Arc::default();
-    let log = evals.clone();
+/// The compositor's control socket: it answers `screens all` (the laptop's own screen and a monitor) and `transform`, and
+/// keeps every turn it is asked for.
+fn compositor(dir: &Path) -> (yggdrasil_wm::own::Own, Arc<Mutex<Vec<String>>>) {
+    let ctl = dir.join("yggdrasil-compositor-test.ctl");
+    let l = UnixListener::bind(&ctl).unwrap();
+    let turns: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = turns.clone();
     std::thread::spawn(move || {
+        let mut turn = 0u32;
         for c in l.incoming() {
             let Ok(mut c) = c else { return };
-            let mut buf = [0u8; 8192];
-            let n = c.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
-            let answer = if req == "j/monitors all" {
-                r#"[{"id":0,"name":"eDP-1","width":2880,"height":1800,"refreshRate":60.0,"x":0,"y":0,"scale":1.75,"transform":0,
-                    "focused":true,"disabled":false,"reserved":[0,0,0,0],"activeWorkspace":{"id":1,"name":"1"},"specialWorkspace":{"id":0,"name":""}},
-                   {"id":1,"name":"DP-2","width":3440,"height":1440,"refreshRate":100.0,"x":1646,"y":0,"scale":1,"transform":0,
-                    "focused":false,"disabled":false,"reserved":[0,0,0,0],"activeWorkspace":{"id":2,"name":"2"},"specialWorkspace":{"id":0,"name":""}}]"#
-                    .to_string()
-            } else if req == "j/devices" {
-                r#"{"mice":[],"keyboards":[],"touch":[{"address":"0x1","name":"wacom-hid-5349-finger"}],
-                    "tablets":[{"address":"0x2","name":"wacom-hid-5349-pen"}],"switches":[{"address":"0x3","name":"thinkpad-extra-buttons"}]}"#
-                    .to_string()
-            } else if let Some(lua) = req.strip_prefix("/eval ") {
-                log.lock().unwrap().push(lua.to_string());
-                "ok".to_string()
-            } else {
-                "unknown request".to_string()
+            let mut line = String::new();
+            if BufReader::new(&c).read_line(&mut line).is_err() {
+                continue;
+            }
+            let answer = match line.trim().split(' ').collect::<Vec<_>>().as_slice() {
+                ["screens", "all"] => "eDP-1\t0,0\t2880x1800\t1.75\t0,0,0,0\tfocused\t60.00\t2880x1800@60.00Hz\ton\tAUO\tpanel\n\
+                                       DP-2\t1646,0\t3440x1440\t1\t0,0,0,0\t-\t100.00\t3440x1440@100.00Hz\ton\tACR\tX34\nok\n"
+                    .to_string(),
+                ["transform"] => format!("eDP-1\t{turn}\nDP-2\t0\nok\n"),
+                ["transform", "eDP-1", n] => match n.parse::<u32>() {
+                    Ok(n) if n < 8 => {
+                        turn = n;
+                        log.lock().unwrap().push(n.to_string());
+                        "ok\n".to_string()
+                    }
+                    _ => "error: not a turn\n".to_string(),
+                },
+                // (a turn of any other screen would be a fault: it is kept so the test sees it)
+                ["transform", other, n] => {
+                    log.lock().unwrap().push(format!("{other} {n}"));
+                    "ok\n".to_string()
+                }
+                _ => "error: unknown\n".to_string(),
             };
             let _ = c.write_all(answer.as_bytes());
         }
     });
-    (yggdrasil_wm::hyprland::Hyprland { socket, runtime: dir.to_path_buf() }, evals)
+    (yggdrasil_wm::own::Own { ctl }, turns)
 }
 
-fn transforms(evals: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
-    evals
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|l| {
-            assert!(l.starts_with("hl.monitor({ output = \"eDP-1\", mode = \"2880x1800@60\", position = \"0x0\", scale = 1.75"), "{l}");
-            assert!(
-                l.contains("hl.device({ name = \"wacom-hid-5349-finger\"") && l.contains("hl.device({ name = \"wacom-hid-5349-pen\""),
-                "{l}"
-            );
-            l.split("transform = ").nth(1).unwrap_or("").chars().take(1).collect()
-        })
-        .collect()
+fn transforms(turns: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    turns.lock().unwrap().clone()
 }
 
 #[test]
@@ -172,14 +167,14 @@ fn folding_into_a_tablet_turns_the_screen_with_the_sensor_and_shows_the_keyboard
     accel.watch(tx.clone());
 
     let dir = temp("tablet-files");
-    let (h, evals) = hyprland(&dir);
+    let (own, evals) = compositor(&dir);
     let root = dir.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let conf_path = dir.join("config/tablet.conf");
     let state = State { has_switch: true, tablet: false, orientation: None, conf: Conf::default(), plugged_keyboard: false, rotation: 0 };
     let osk = Osk::new(vec!["/usr/bin/sleep".into(), "60".into()]);
-    let mut w = Watcher::new(state, Some(h), None, Some(accel), osk, root.clone(), conf_path.clone());
-    assert_eq!(w.applied, Some(0), "the screen's turn, as Hyprland reports it");
+    let mut w = Watcher::new(state, Some(own), Some(accel), osk, root.clone(), conf_path.clone());
+    assert_eq!(w.applied, Some(0), "the screen's turn, as the compositor reports it");
 
     w.step();
     assert!(evals.lock().unwrap().is_empty() && calls.lock().unwrap().is_empty(), "a laptop: nothing to do, the sensor left asleep");
@@ -188,7 +183,7 @@ fn folding_into_a_tablet_turns_the_screen_with_the_sensor_and_shows_the_keyboard
     w.handle(Event::Mode(true));
     w.step();
     assert_eq!(*calls.lock().unwrap(), ["claim"]);
-    assert_eq!(transforms(&evals), ["1"], "folded: turned as the sensor reads, touch and pen with it");
+    assert_eq!(transforms(&evals), ["1"], "folded: the laptop's own screen turned as the sensor reads (never the monitor)");
     assert!(w.osk.shown(), "folded with no keyboard plugged in: the on-screen keyboard");
 
     // the sensor reads another way up and says so as iio-sensor-proxy does (PropertiesChanged)
@@ -236,9 +231,8 @@ fn folding_into_a_tablet_turns_the_screen_with_the_sensor_and_shows_the_keyboard
     w.handle(Event::Mode(false));
     w.step();
     assert_eq!(transforms(&evals), ["1", "2", "0"], "opened as a laptop: upright again, lock or not");
-    w.handle(Event::Reapply);
     w.step();
-    assert_eq!(transforms(&evals), ["1", "2", "0", "0"], "Hyprland reread its config: turned again");
+    assert_eq!(transforms(&evals), ["1", "2", "0"], "nothing changed: nothing asked again");
     drop(w);
     let _ = std::fs::remove_dir_all(&dir);
 }

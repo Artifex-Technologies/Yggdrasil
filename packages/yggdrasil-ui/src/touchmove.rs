@@ -87,7 +87,7 @@ pub fn end() {
 
 /// The window under the finger: the one in front (a touch focuses the window it lands on).
 fn own_window(desk: &yggdrasil_wm::Desk) -> Option<(String, (i32, i32, i32, i32))> {
-    let w = desk.active_window(true)?;
+    let w = desk.active_window()?;
     if w.fullscreen {
         return None;
     }
@@ -121,7 +121,7 @@ fn follow(s: Arc<Mutex<Option<Grab>>>) {
         let d = ((finger.0 - finger0.0).round() as i32, (finger.1 - finger0.1).round() as i32);
         let t = target(start_rect, kind, d);
         if t != last {
-            desk.place(&id, true, t);
+            desk.place(&id, t);
             last = t;
         }
     }

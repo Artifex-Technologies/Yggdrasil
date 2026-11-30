@@ -208,13 +208,7 @@ fn summary(req: &Request, m: &Machine, support: Option<&Support>) -> String {
     let os = os_release(m);
     let get = |k: &str| os.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone()).unwrap_or_default();
     let env = |k: &str| (m.env)(k).unwrap_or_default();
-    let session = if (m.env)("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
-        "Hyprland".to_string()
-    } else if !env("XDG_CURRENT_DESKTOP").is_empty() {
-        env("XDG_CURRENT_DESKTOP")
-    } else {
-        "not known".to_string()
-    };
+    let session = if env("XDG_CURRENT_DESKTOP").is_empty() { "not known".to_string() } else { env("XDG_CURRENT_DESKTOP") };
     format!(
         "Problem report{for_whom}\nMade: {now}\nAbout: {area}\n\nWhat happened:\n{text}\n\nSystem: {name} {version}{build}\nDesktop: Yggdrasil, session: {session} ({kind})\nKernel: {kernel}\nUp for: {up}\n",
         for_whom = support.filter(|s| !s.name.is_empty()).map(|s| format!(" for {}", s.name)).unwrap_or_default(),
@@ -426,7 +420,7 @@ fn edid_name(e: &[u8]) -> String {
     format!("{maker} {name}").trim().to_string()
 }
 
-/// The ends of the session's own logs: Yggdrasil's state folder's *.log files and Hyprland's log while it runs.
+/// The ends of the session's own logs: Yggdrasil's state folder's *.log files.
 fn session_logs(m: &Machine) -> Vec<(String, String)> {
     let mut out = vec![];
     let state = (m.env)("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| m.home.join(".local/state")).join("yggdrasil");
@@ -434,9 +428,6 @@ fn session_logs(m: &Machine) -> Vec<(String, String)> {
         .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "log")).collect())
         .unwrap_or_default();
     logs.sort();
-    if let (Some(run), Some(sig)) = ((m.env)("XDG_RUNTIME_DIR"), (m.env)("HYPRLAND_INSTANCE_SIGNATURE")) {
-        logs.push(m.under(&Path::new(&run).join("hypr").join(sig).join("hyprland.log")));
-    }
     for l in logs {
         if let Ok(data) = std::fs::read(&l) {
             let name = l.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

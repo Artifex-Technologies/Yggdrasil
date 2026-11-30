@@ -42,7 +42,7 @@ fn desk(comp: &Compositor) -> Desk {
         _ => None,
     })
     .expect("the compositor is found");
-    assert!(matches!(d, Desk::Own(_)), "{d:?}");
+    assert!(d.0.ctl.exists(), "{d:?}");
     d
 }
 

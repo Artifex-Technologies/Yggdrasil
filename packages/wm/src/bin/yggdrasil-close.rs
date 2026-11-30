@@ -10,7 +10,7 @@ use yggdrasil_wm::Desk;
 
 fn main() {
     let Some(desk) = Desk::detect() else { std::process::exit(1) };
-    let class = desk.active_window(false).map(|w| w.class).unwrap_or_default();
+    let class = desk.active_window().map(|w| w.class).unwrap_or_default();
     let done = if keep_running::keeps(&keep_running::load(), &class) { desk.minimize_active() } else { desk.close_active() };
     std::process::exit(if done { 0 } else { 1 });
 }

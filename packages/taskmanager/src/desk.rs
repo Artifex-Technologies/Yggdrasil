@@ -159,13 +159,11 @@ mod tests {
 
     #[test]
     fn clients() {
-        let j = r#"[{"address":"0x55d9","mapped":true,"pid":1234,"class":"code","title":"main.rs"},
-                    {"address":"0x77","mapped":false,"pid":5,"class":"x","title":""},
-                    {"address":"0x88","pid":-1,"class":"y","title":""}]"#;
-        let w = from_wm(yggdrasil_wm::hyprland::parse_clients(j));
-        assert_eq!(w.len(), 1);
-        assert_eq!((w[0].pid, w[0].class.as_str(), w[0].address.as_str()), (1234, "code", "0x55d9"));
-        assert!(from_wm(yggdrasil_wm::hyprland::parse_clients("nope")).is_empty());
+        // the compositor's `clients` lines: id, app id, title, place, size, workspace, states, output, process id (0: not known)
+        let lines = ["21\tcode\tmain.rs\t0,0\t800x600\t1\t-\tDP-1\t1234", "22\ty\t\t0,0\t800x600\t1\t-\tDP-1\t0", "nope"];
+        let w = from_wm(lines.iter().filter_map(|l| yggdrasil_wm::own::parse_client(l)).collect());
+        assert_eq!(w.len(), 1, "a window whose process is not known is none of a process's");
+        assert_eq!((w[0].pid, w[0].class.as_str(), w[0].address.as_str()), (1234, "code", "21"));
     }
 
     #[test]

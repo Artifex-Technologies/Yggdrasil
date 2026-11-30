@@ -3039,8 +3039,8 @@ impl State {
     /// Snap Assist: window `w` goes into the zone whose turn it is; the overlay closes when nothing is left to offer.
     fn assist_take(&mut self, w: usize) {
         let Some(Popup { kind: PopupKind::Assist(a), .. }) = &mut self.popup else { return };
-        let Some(((address, floating, rect), more)) = a.take(w) else { return };
-        std::thread::spawn(move || zones::place(&address, floating, rect));
+        let Some(((address, rect), more)) = a.take(w) else { return };
+        std::thread::spawn(move || zones::place(&address, rect));
         if !more {
             self.close_popup();
         }
@@ -3744,7 +3744,7 @@ impl State {
                 if let Some(d) = yggdrasil_wm::Desk::detect() {
                     let (desktops, _) = status::desktops(Some(&d));
                     let last = desktops.iter().filter_map(|d| d.id.parse::<usize>().ok()).max().unwrap_or(0);
-                    if last < d.max_desktops().unwrap_or(status::MAX_DESKTOPS).min(status::MAX_DESKTOPS) {
+                    if last < d.max_desktops().min(status::MAX_DESKTOPS) {
                         d.show_desktop(&(last + 1).to_string());
                     }
                 }
@@ -5038,7 +5038,6 @@ fn main() {
     notify::spawn_server(note_tx.clone());
     notify::spawn_security_alerts(note_tx.clone());
     notify::spawn_disk_watch(note_tx.clone());
-    notify::spawn_hypr_watch(note_tx.clone());
     devices::spawn(note_tx);
     event_loop
         .handle()
@@ -5665,9 +5664,17 @@ mod layout_tests {
     }
 
     #[test]
-    fn hyprland_screens_become_the_layout() {
-        let j = r#"[{"name":"DP-3","width":2560,"height":2880,"x":3440,"y":0,"scale":1.0,"transform":0,"disabled":false},{"name":"DP-1","width":3440,"height":1440,"x":0,"y":0,"scale":1.0,"transform":0,"disabled":false},{"name":"HDMI-A-1","width":1920,"height":1080,"x":-1920,"y":0,"disabled":true}]"#;
-        let l = super::screens_layout(&yggdrasil_wm::hyprland::parse_monitors(j));
+    fn the_compositors_screens_become_the_layout() {
+        // the compositor's `screens all` lines; the third is switched off
+        let lines = [
+            "DP-3\t3440,0\t2560x2880\t1\t0,0,0,0\t-\t60.00\t2560x2880@60.00Hz\ton",
+            "DP-1\t0,0\t3440x1440\t1\t0,28,0,70\tfocused\t144.00\t3440x1440@144.00Hz\ton",
+            "HDMI-A-1\t6000,0\t1920x1080\t1\t0,0,0,0\t-\t60.00\t1920x1080@60.00Hz\toff",
+        ];
+        let screens: Vec<yggdrasil_wm::Screen> =
+            lines.iter().enumerate().filter_map(|(i, l)| yggdrasil_wm::own::parse_screen(i, l, Some(1))).collect();
+        assert_eq!(screens.len(), 3);
+        let l = super::screens_layout(&screens);
         assert_eq!(l.sizes[0].0, "DP-1", "left to right");
         assert_eq!(l.sizes[1], ("DP-3".to_string(), 3440, 0, 2560, 2880));
         assert_eq!(l.sizes.len(), 2, "a screen switched off is not laid out");

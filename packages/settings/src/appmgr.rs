@@ -552,10 +552,10 @@ fn protected_with(pkg: &str, os_list: &str) -> bool {
     listed
         || pkg.starts_with("yggdrasil-")
         || pkg.starts_with("liki-")
-        || pkg.starts_with("hypr")
         || pkg.starts_with("greetd")
         || pkg.starts_with("xdg-desktop-portal")
-        || matches!(pkg, "aquamarine" | "pipewire" | "wireplumber" | "pacman" | "systemd" | "networkmanager" | "polkit" | "bash")
+        // hyprsunset: Night Light's helper (it speaks to Yggdrasil's compositor); nothing else of Hyprland's is needed
+        || matches!(pkg, "hyprsunset" | "pipewire" | "wireplumber" | "pacman" | "systemd" | "networkmanager" | "polkit" | "bash")
 }
 
 #[cfg(test)]
@@ -674,11 +674,13 @@ mod tests {
         assert!(
             protected("yggdrasil-minos")
                 && protected("liki-icon-theme")
-                && protected("hyprland")
+                && protected("yggdrasil-compositor")
+                && protected("hyprsunset")
                 && protected("greetd")
                 && !protected("firefox")
         );
-        assert!(super::protected_with("xdg-desktop-portal-hyprland", "") && super::protected_with("pipewire", ""));
+        assert!(super::protected_with("xdg-desktop-portal-gtk", "") && super::protected_with("pipewire", ""));
+        assert!(!protected("hyprland") && !protected("hyprpolkitagent"), "Hyprland is gone: what is left of it can be removed");
         assert!(
             !super::protected_with("plasma-desktop", "") && !super::protected_with("kwin", ""),
             "KDE is gone: its packages are ordinary ones"

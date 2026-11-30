@@ -347,9 +347,7 @@ fn start_command(t: &Target, slice: Option<&str>, flags: &[String]) -> Vec<Strin
     c.push(format!("--description=Background {} (yggdrasil-browser-warm)", app_id(&t.desktop_id)));
     c.extend(["--property=KillMode=mixed", "--property=Restart=on-failure"].map(String::from));
     // the user manager may lack the session's display variables
-    for k in
-        ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "HYPRLAND_INSTANCE_SIGNATURE", "DBUS_SESSION_BUS_ADDRESS"]
-    {
+    for k in ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS"] {
         if let Ok(v) = std::env::var(k) {
             c.push(format!("--setenv={k}={v}"));
         }
@@ -728,9 +726,16 @@ mod tests {
 
     #[test]
     fn windows_are_matched_by_process() {
-        let w = yggdrasil_wm::hyprland::parse_clients(
-            r#"[{"address":"0x1","class":"vivaldi-stable","pid":1965},{"address":"0x2","class":"foot","pid":42},{"address":"0x3","pid":-1}]"#,
-        );
+        // the compositor's `clients` lines: id, app id, title, place, size, workspace, states, output, process id (0: not known)
+        let w: Vec<yggdrasil_wm::Window> = [
+            "1\tvivaldi-stable\t\t0,0\t800x600\t1\t-\tDP-1\t1965",
+            "2\tfoot\t\t0,0\t800x600\t1\t-\tDP-1\t42",
+            "3\t\t\t0,0\t1x1\t1\t-\tDP-1\t0",
+        ]
+        .iter()
+        .filter_map(|l| yggdrasil_wm::own::parse_client(l))
+        .collect();
+        assert_eq!(w.len(), 3);
         assert!(windows_of(&w, |p| p == 1965));
         assert!(!windows_of(&w, |p| p == 7));
         assert!(!windows_of(&[], |_| true));

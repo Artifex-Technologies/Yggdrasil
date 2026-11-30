@@ -1,16 +1,13 @@
-//! What Yggdrasil's own tools ask of the compositor and tell it to do, whichever compositor runs: the windows, the workspaces
-//! (the panel's desktops), the screens, the pointer, and moving, minimizing, placing and closing windows.
+//! What Yggdrasil's own tools ask of the compositor and tell it to do: the windows, the workspaces (the panel's desktops), the
+//! screens, the pointer, and moving, minimizing, placing and closing windows.
 //!
-//! Two backends, chosen at run time by what is running (`Desk::detect`):
-//! - **Yggdrasil's own compositor** (packages/compositor): its control socket, `$XDG_RUNTIME_DIR/yggdrasil-compositor-
-//!   $WAYLAND_DISPLAY.ctl`, the one that belongs to the display this program is on. Its window list for the panel is the standard
-//!   wlr-foreign-toplevel protocol (the panel's own code); the rest goes through the socket.
-//! - **Hyprland**: its socket, `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock`, with the requests hyprctl sends
-//!   and the answers read as before (hyprland.rs).
+//! The compositor is Yggdrasil's own (packages/compositor), found by `Desk::detect`: its control socket,
+//! `$XDG_RUNTIME_DIR/yggdrasil-compositor-$WAYLAND_DISPLAY.ctl`, the one that belongs to the display this program is on. Its
+//! window list for the panel is the standard wlr-foreign-toplevel protocol (the panel's own code); the rest goes through the
+//! socket (own.rs). Until 2026-11-29 there was a second backend, for Hyprland.
 //!
 //! Every exchange is bounded in time and size (sock.rs), and a socket is only spoken to when it is this user's own.
 
-pub mod hyprland;
 pub mod input;
 pub mod own;
 pub mod sock;
@@ -18,7 +15,6 @@ pub mod sock;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-pub use hyprland::Hyprland;
 pub use own::Own;
 
 /// Whether a line from `Desk::events` can change the desktops the panel shows (which numbered workspaces hold a window or are
@@ -48,12 +44,9 @@ pub fn moves_desktops(line: &str) -> bool {
 /// A rectangle in logical pixels: x, y, width, height.
 pub type Rect = (i32, i32, i32, i32);
 
-/// The compositor that runs.
+/// The compositor that runs: Yggdrasil's own, through its control socket.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Desk {
-    Hyprland(Hyprland),
-    Own(Own),
-}
+pub struct Desk(pub Own);
 
 /// Which screen a window is on: Hyprland numbers them, Yggdrasil's compositor names them.
 #[derive(Clone, Debug, PartialEq)]
@@ -166,66 +159,36 @@ fn plain(name: &OsString) -> Option<String> {
 }
 
 impl Desk {
-    /// The compositor this program runs on, from its environment; None when neither is found (another desktop, or none).
+    /// The compositor this program runs on, from its environment; None when it is not Yggdrasil's (another desktop, or none).
     pub fn detect() -> Option<Desk> {
         Desk::from_env(|k| std::env::var_os(k))
     }
 
-    /// As `detect`, from the variables `var` gives. Yggdrasil's compositor first: its control socket belongs to the Wayland
-    /// display this program is on, so a program inside it never acts on a Hyprland it was started from.
+    /// As `detect`, from the variables `var` gives: the control socket that belongs to the Wayland display this program is
+    /// on, so a program inside a compositor never acts on another one it was started from.
     pub fn from_env(var: impl Fn(&str) -> Option<OsString>) -> Option<Desk> {
         let run = PathBuf::from(var("XDG_RUNTIME_DIR")?);
-        if let Some(display) = var("WAYLAND_DISPLAY").as_ref().and_then(plain) {
-            let ctl = run.join(format!("yggdrasil-compositor-{display}.ctl"));
-            if sock::ours(&ctl) {
-                return Some(Desk::Own(Own { ctl }));
-            }
-        }
-        let sig = var("HYPRLAND_INSTANCE_SIGNATURE").as_ref().and_then(plain)?;
-        let socket = run.join("hypr").join(sig).join(".socket.sock");
-        sock::ours(&socket).then_some(Desk::Hyprland(Hyprland { socket, runtime: run }))
-    }
-
-    pub fn is_hyprland(&self) -> bool {
-        matches!(self, Desk::Hyprland(_))
+        let display = var("WAYLAND_DISPLAY").as_ref().and_then(plain)?;
+        let ctl = run.join(format!("yggdrasil-compositor-{display}.ctl"));
+        sock::ours(&ctl).then_some(Desk(Own { ctl }))
     }
 
     pub fn windows(&self) -> Vec<Window> {
-        match self {
-            Desk::Hyprland(h) => h.windows(),
-            Desk::Own(o) => o.windows(),
-        }
+        self.0.windows()
     }
 
     /// The windows, or None when that cannot be told (the compositor did not answer, or not readably).
     pub fn try_windows(&self) -> Option<Vec<Window>> {
-        match self {
-            Desk::Hyprland(h) => h.try_windows(),
-            Desk::Own(o) => o.try_windows(),
-        }
+        self.0.try_windows()
     }
 
-    /// The window in front. `quick`: asked while a window is dragged, so the answer must come at once.
-    pub fn active_window(&self, quick: bool) -> Option<Window> {
-        match self {
-            Desk::Hyprland(h) => h.active_window(quick),
-            Desk::Own(o) => o.active_window(),
-        }
+    /// The window in front.
+    pub fn active_window(&self) -> Option<Window> {
+        self.0.active_window()
     }
 
     pub fn screens(&self) -> Vec<Screen> {
-        match self {
-            Desk::Hyprland(h) => h.screens(false),
-            Desk::Own(o) => o.screens(),
-        }
-    }
-
-    /// The screens, asked while a window is dragged: the answer must come at once.
-    pub fn screens_quick(&self) -> Vec<Screen> {
-        match self {
-            Desk::Hyprland(h) => h.screens(true),
-            Desk::Own(o) => o.screens(),
-        }
+        self.0.screens()
     }
 
     /// The screen that has the focus.
@@ -235,60 +198,36 @@ impl Desk {
 
     /// Where the pointer is (global logical pixels).
     pub fn cursor(&self) -> Option<(f64, f64)> {
-        match self {
-            Desk::Hyprland(h) => h.cursor(),
-            Desk::Own(o) => o.cursor(),
-        }
+        self.0.cursor()
     }
 
     pub fn desktops(&self) -> Desktops {
-        match self {
-            Desk::Hyprland(h) => h.desktops(),
-            Desk::Own(o) => o.desktops(),
-        }
+        self.0.desktops()
     }
 
-    /// A connection that gets a line whenever something happens that can change the desktops: Hyprland's event socket (one
-    /// line per event; `moves_desktops` tells which matter), or Yggdrasil's compositor's `watch` (a line "desktops" when they
-    /// changed, and one at once). Read it and wait: nothing comes while nothing happens. None when it cannot be opened.
+    /// A connection that gets a line whenever something happens that can change the desktops: the compositor's `watch` (a
+    /// line "desktops" when they changed, and one at once; `moves_desktops` tells which lines matter). Read it and wait:
+    /// nothing comes while nothing happens. None when it cannot be opened.
     pub fn events(&self) -> Option<std::os::unix::net::UnixStream> {
         use std::io::Write;
-        match self {
-            Desk::Hyprland(h) => {
-                let path = h.events_socket();
-                sock::ours(&path).then(|| std::os::unix::net::UnixStream::connect(&path).ok()).flatten()
-            }
-            Desk::Own(o) => {
-                let mut s = std::os::unix::net::UnixStream::connect(&o.ctl).ok()?;
-                s.write_all(b"watch\n").ok()?;
-                Some(s)
-            }
-        }
+        let mut s = std::os::unix::net::UnixStream::connect(&self.0.ctl).ok()?;
+        s.write_all(b"watch\n").ok()?;
+        Some(s)
     }
 
-    /// The most desktops there can be (None: no limit of the compositor's own).
-    pub fn max_desktops(&self) -> Option<usize> {
-        match self {
-            Desk::Hyprland(_) => None,
-            // yggdrasil-compositor's `tiling::WORKSPACES`: 1 to 4 always, up to 9 made when shown
-            Desk::Own(_) => Some(9),
-        }
+    /// The most desktops there can be (yggdrasil-compositor's `tiling::WORKSPACES`: 1 to 4 always, up to 9 made when shown).
+    pub fn max_desktops(&self) -> usize {
+        9
     }
 
     /// Shows desktop `id` (a number).
     pub fn show_desktop(&self, id: &str) {
-        match self {
-            Desk::Hyprland(h) => h.show_desktop(id),
-            Desk::Own(o) => o.show_desktop(id),
-        }
+        self.0.show_desktop(id)
     }
 
     /// Moves a window to desktop `to`, staying where one is.
     pub fn send_to_desktop(&self, window: &str, to: &str) {
-        match self {
-            Desk::Hyprland(h) => h.send_to_desktop(window, to),
-            Desk::Own(o) => o.send_to_desktop(window, to),
-        }
+        self.0.send_to_desktop(window, to)
     }
 
     /// The window the panel's window list means (wlr-foreign-toplevel gives an app id and a title): the same class and title, or
@@ -297,229 +236,112 @@ impl Desk {
         find_in(self.windows(), app_id, title)
     }
 
-    /// The dock's minimize where the compositor needs one of its own: true when done here. False on a compositor whose
-    /// wlr-foreign-toplevel minimize works (Yggdrasil's): the caller asks that way.
-    pub fn minimize_app(&self, app_id: &str, title: &str) -> bool {
-        match self {
-            Desk::Hyprland(h) => self.find(app_id, title).is_some_and(|w| h.minimize(&w)),
-            Desk::Own(_) => false,
-        }
-    }
-
-    /// The dock's activate where the compositor needs one of its own (Hyprland: back from the hidden "minimized" workspace, and
-    /// raised); false where wlr-foreign-toplevel's activate does it all.
-    pub fn restore_app(&self, app_id: &str, title: &str) -> bool {
-        match self {
-            Desk::Hyprland(h) => self.find(app_id, title).is_some_and(|w| h.restore(&w)),
-            Desk::Own(_) => false,
-        }
-    }
-
     /// Puts a window at a rectangle (global logical pixels) as a floating window. Each request with the compositor's answer.
-    pub fn place(&self, window: &str, floating: bool, rect: Rect) -> Vec<(String, Option<String>)> {
-        match self {
-            Desk::Hyprland(h) => h.place(window, floating, rect),
-            Desk::Own(o) => o.place(window, rect),
-        }
+    pub fn place(&self, window: &str, rect: Rect) -> Vec<(String, Option<String>)> {
+        self.0.place(window, rect)
     }
 
     /// Whether a Super key is held now.
     pub fn super_held(&self) -> Option<bool> {
-        match self {
-            Desk::Hyprland(h) => h.keys_down(&["Super_L", "Super_R"], "yggdrasil-zones-super"),
-            Desk::Own(o) => o.super_held(),
-        }
+        self.0.super_held()
     }
 
     /// How long the pointer may rest before it is hidden (seconds; 0 = never).
     pub fn pointer_timeout(&self) -> Option<f32> {
-        match self {
-            Desk::Hyprland(h) => h.pointer_timeout(),
-            Desk::Own(o) => o.pointer_timeout(),
-        }
+        self.0.pointer_timeout()
     }
 
     pub fn set_pointer_timeout(&self, secs: f32) {
-        match self {
-            Desk::Hyprland(h) => h.set_pointer_timeout(secs),
-            Desk::Own(o) => o.set_pointer_timeout(secs),
-        }
+        self.0.set_pointer_timeout(secs)
     }
 
     /// The magnifier: how many times larger the screen is drawn about the pointer (1: off).
     pub fn zoom(&self) -> Option<f32> {
-        match self {
-            Desk::Hyprland(h) => h.zoom(),
-            Desk::Own(o) => o.zoom(),
-        }
+        self.0.zoom()
     }
 
     /// Sets the magnifier's zoom (1 to 8; 1 is off).
     pub fn set_zoom(&self, z: f32) {
-        match self {
-            Desk::Hyprland(h) => h.set_zoom(z),
-            Desk::Own(o) => o.set_zoom(z),
-        }
+        self.0.set_zoom(z)
     }
 
-    /// The Task Manager's close: the window is asked, as its close button would (the program may ask to save first).
+    /// The window is asked to close, as its close button would (the program may ask to save first): the Task Manager's close
+    /// and yggdrasil-logout's of each window.
     pub fn close_window(&self, window: &str) -> bool {
-        match self {
-            Desk::Hyprland(h) => h.close_window(window),
-            Desk::Own(o) => o.close_window(window),
-        }
+        self.0.close_window(window)
     }
 
     /// Brings a window to the front.
     pub fn focus_window(&self, window: &str) -> bool {
-        match self {
-            Desk::Hyprland(h) => h.focus_window(window),
-            Desk::Own(o) => o.focus_window(window),
-        }
-    }
-
-    /// yggdrasil-logout's close of each window.
-    pub fn ask_to_close(&self, window: &str) -> bool {
-        match self {
-            Desk::Hyprland(h) => h.ask_to_close(window),
-            Desk::Own(o) => o.close_window(window),
-        }
+        self.0.focus_window(window)
     }
 
     /// Ends the session: the compositor exits.
     pub fn exit(&self) -> bool {
-        match self {
-            Desk::Hyprland(h) => h.exit(),
-            Desk::Own(o) => o.exit(),
-        }
+        self.0.exit()
     }
 
     /// Focuses the open window of a program by its class (app id).
     pub fn focus_class(&self, class: &str) -> bool {
-        match self {
-            Desk::Hyprland(h) => h.focus_class(class),
-            Desk::Own(o) => o.focus_class(class),
-        }
+        self.0.focus_class(class)
     }
 
     /// Paste into the window in front: the compositor presses Ctrl+V there (Ctrl+Shift+V with `shift`, for terminals).
     pub fn paste(&self, shift: bool) -> bool {
-        match self {
-            Desk::Hyprland(h) => h.paste(shift),
-            Desk::Own(o) => o.paste(shift),
-        }
+        self.0.paste(shift)
     }
 
     /// Every screen, switched-off ones too, with the modes they offer where the compositor says.
     pub fn screens_all(&self) -> Vec<Screen> {
-        match self {
-            Desk::Hyprland(h) => h.screens_all(),
-            Desk::Own(o) => o.screens_all(),
-        }
+        self.0.screens_all()
     }
 
     /// The compositor reads its settings files again.
     pub fn reload(&self) -> Result<(), String> {
-        match self {
-            Desk::Hyprland(h) => h.reload(),
-            Desk::Own(o) => o.reload(),
-        }
+        self.0.reload()
     }
 
     /// The key bindings the compositor has now (None: it did not answer).
     pub fn binds(&self) -> Option<Vec<yggdrasil_conf::shortcuts::Bind>> {
-        match self {
-            Desk::Hyprland(h) => h.binds(),
-            Desk::Own(o) => o.binds(),
-        }
-    }
-
-    /// The mistakes in the compositor's config, one per line (empty: none). Yggdrasil's compositor has none to report: its
-    /// files skip what they do not understand.
-    pub fn config_errors(&self) -> Option<String> {
-        match self {
-            Desk::Hyprland(h) => h.config_errors(),
-            Desk::Own(_) => Some(String::new()),
-        }
+        self.0.binds()
     }
 
     /// The pointer's theme and size, from now on.
     pub fn set_cursor(&self, theme: &str, size: u32) -> bool {
-        match self {
-            Desk::Hyprland(h) => h.set_cursor(theme, size),
-            Desk::Own(o) => o.set_cursor(theme, size),
-        }
+        self.0.set_cursor(theme, size)
     }
 
     /// Whether a panel or background of this namespace is shown (None: the compositor did not answer).
     pub fn has_layer(&self, namespace: &str) -> Option<bool> {
-        match self {
-            Desk::Hyprland(h) => h.has_layer(namespace),
-            Desk::Own(o) => o.has_layer(namespace),
-        }
+        self.0.has_layer(namespace)
     }
 
     /// The keyboard layout (and variant) the session types with from now on.
     pub fn set_keyboard(&self, layout: &str, variant: &str) -> bool {
-        match self {
-            Desk::Hyprland(h) => h.set_keyboard(layout, variant),
-            Desk::Own(o) => o.set_keyboard(layout, variant),
-        }
+        self.0.set_keyboard(layout, variant)
     }
 
     /// The mice and keyboards the compositor has (None: it did not answer).
     pub fn input_devices(&self) -> Option<Vec<input::InputDevice>> {
-        match self {
-            Desk::Hyprland(h) => h.input_devices(),
-            Desk::Own(o) => o.input_devices(),
-        }
-    }
-
-    /// The mouse and keyboard settings from now on (Settings > Peripherals), after `now` was saved to input.conf; `before` is
-    /// what was in force until then. Yggdrasil's own compositor reads input.conf again on `reload`.
-    pub fn apply_input(&self, before: &input::InputConf, now: &input::InputConf) -> Result<(), String> {
-        match self {
-            Desk::Hyprland(h) => h.apply_input(before, now),
-            Desk::Own(o) => o.reload(),
-        }
-    }
-
-    /// Moves the focus to the window that way ('l', 'r', 'u', 'd'): tiling screens on Hyprland. False where it cannot.
-    pub fn focus_direction(&self, d: char) -> bool {
-        match self {
-            Desk::Hyprland(h) => h.focus_direction(d),
-            Desk::Own(_) => false,
-        }
+        self.0.input_devices()
     }
 
     /// Maximize the window in front, or bring it back from maximized.
     pub fn maximize_active(&self) -> bool {
-        match self {
-            Desk::Hyprland(h) => h.maximize_active(),
-            Desk::Own(o) => o.maximize_active(),
-        }
+        self.0.maximize_active()
     }
 
     pub fn minimize_active(&self) -> bool {
-        match self {
-            Desk::Hyprland(h) => h.minimize_active(),
-            Desk::Own(o) => o.minimize_active(),
-        }
+        self.0.minimize_active()
     }
 
     pub fn close_active(&self) -> bool {
-        match self {
-            Desk::Hyprland(h) => h.close_active(),
-            Desk::Own(o) => o.close_active(),
-        }
+        self.0.close_active()
     }
 
     /// Puts the window in front at a rectangle (a half of its screen).
     pub fn snap_active(&self, rect: Rect) -> bool {
-        match self {
-            Desk::Hyprland(h) => h.snap_active(rect),
-            Desk::Own(o) => o.snap_active(rect),
-        }
+        self.0.snap_active(rect)
     }
 }
 
@@ -591,29 +413,26 @@ mod tests {
     fn nothing_is_found_without_a_socket_of_this_users() {
         let d = std::env::temp_dir().join(format!("ygg-wm-detect-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(d.join("hypr/sig")).unwrap();
-        let env = |hypr: Option<&str>, wl: Option<&str>| {
+        std::fs::create_dir_all(&d).unwrap();
+        let env = |wl: Option<&str>| {
             let d = d.clone();
-            let (hypr, wl) = (hypr.map(OsString::from), wl.map(OsString::from));
+            let wl = wl.map(OsString::from);
             move |k: &str| match k {
                 "XDG_RUNTIME_DIR" => Some(d.clone().into_os_string()),
-                "HYPRLAND_INSTANCE_SIGNATURE" => hypr.clone(),
                 "WAYLAND_DISPLAY" => wl.clone(),
                 _ => None,
             }
         };
-        assert_eq!(Desk::from_env(env(Some("sig"), Some("wayland-1"))), None, "no socket");
+        assert_eq!(Desk::from_env(env(Some("wayland-1"))), None, "no socket");
+        assert_eq!(Desk::from_env(env(None)), None, "no display");
         // a plain file where the socket should be is not spoken to
-        std::fs::write(d.join("hypr/sig/.socket.sock"), "").unwrap();
-        assert_eq!(Desk::from_env(env(Some("sig"), None)), None);
-        std::fs::remove_file(d.join("hypr/sig/.socket.sock")).unwrap();
-        let _h = std::os::unix::net::UnixListener::bind(d.join("hypr/sig/.socket.sock")).unwrap();
-        assert!(Desk::from_env(env(Some("sig"), Some("wayland-1"))).is_some_and(|d| d.is_hyprland()));
-        assert_eq!(Desk::from_env(env(Some("../sig"), None)), None, "a signature is a name, not a path");
-        // the own compositor's socket for this display wins over Hyprland's
+        std::fs::write(d.join("yggdrasil-compositor-wayland-1.ctl"), "").unwrap();
+        assert_eq!(Desk::from_env(env(Some("wayland-1"))), None);
+        std::fs::remove_file(d.join("yggdrasil-compositor-wayland-1.ctl")).unwrap();
         let _o = std::os::unix::net::UnixListener::bind(d.join("yggdrasil-compositor-wayland-1.ctl")).unwrap();
-        assert!(matches!(Desk::from_env(env(Some("sig"), Some("wayland-1"))), Some(Desk::Own(_))));
-        assert!(Desk::from_env(env(Some("sig"), Some("wayland-2"))).is_some_and(|d| d.is_hyprland()), "another display's is not ours");
+        assert!(Desk::from_env(env(Some("wayland-1"))).is_some());
+        assert_eq!(Desk::from_env(env(Some("wayland-2"))), None, "another display's is not ours");
+        assert_eq!(Desk::from_env(env(Some("../wayland-1"))), None, "a display is a name, not a path");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

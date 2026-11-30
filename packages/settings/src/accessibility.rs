@@ -1,103 +1,24 @@
-//! Settings > Accessibility: what Yggdrasil can really do today, on Hyprland and in its own apps.
+//! Settings > Accessibility: what Yggdrasil can really do today, in its compositor and in its own apps.
 //!
-//! - Text and control size, and Reduce motion (panel.conf: the egui apps within a second; Reduce motion also turns Hyprland's
-//!   animations off, through the session's config, and Yggdrasil's compositor's).
-//! - Zoom: the magnifier around the pointer (Hyprland's cursor:zoom_factor, or Yggdrasil's own compositor's `zoom`, through
-//!   yggdrasil-wm), the same one Super+Alt+= / - / 0 change.
+//! - Text and control size, High contrast (a black-and-white palette for the egui apps) and Reduce motion (panel.conf: the
+//!   egui apps within a second; Reduce motion also turns the compositor's window animations off).
+//! - Zoom: the magnifier around the pointer (the compositor's `zoom`, through yggdrasil-wm), the same one Super+Alt+= / - / 0
+//!   change.
 //! - Pointer size (`ygg-theme cursor-size`: the compositor at once, programs as they start, everything at the next sign-in).
-//! - Colour filters: a screen shader Settings writes (~/.config/yggdrasil/shaders/NAME.frag), named in accessibility.conf, which
-//!   the session gives Hyprland at every start (decoration:screen_shader); Settings also sets it at once.
 //! - Links to key repeat (Keyboard) and the on-screen keyboard (tablet mode, Displays).
 //!
-//! Left out because nothing can do them yet: sticky, slow and bounce keys (Hyprland has no such setting), high contrast
-//! (Yggdrasil's palette has no high-contrast variant yet), mono audio (PipeWire needs a filter chain set up for it).
-
-use std::path::PathBuf;
+//! Left out because nothing can do them yet: colour filters (the compositor has none; they were Hyprland's screen shaders
+//! until 2026-11-29), sticky, slow and bounce keys, mono audio (PipeWire needs a filter chain set up for it).
 
 use eframe::egui;
 use yggdrasil_ui::theme::Palette;
 
 use crate::{loading, peripherals, sys, ui, App, Page};
 
-/// The colour filters: (name in accessibility.conf, title, what it is for).
-pub const FILTERS: [(&str, &str, &str); 5] = [
-    ("none", "Off", ""),
-    ("greyscale", "Greyscale", "Shades of grey only"),
-    ("protanopia", "Red-green (protanopia)", "Reds made easier to tell from greens"),
-    ("deuteranopia", "Green-red (deuteranopia)", "Greens made easier to tell from reds"),
-    ("tritanopia", "Blue-yellow (tritanopia)", "Blues made easier to tell from yellows"),
-];
-
 /// The pointer sizes ygg-theme takes.
 pub const CURSOR_SIZES: [u32; 5] = [24, 32, 48, 64, 96];
 
-/// The GLSL for a filter (Hyprland's screen shaders: GLSL ES 3.0, the screen as `tex`). Colour-blind filters move what a
-/// person with that kind of colour blindness would lose into colours they see (Daltonize: simulate in LMS, then shift the
-/// difference).
-pub fn shader(name: &str) -> Option<String> {
-    let body = match name {
-        "greyscale" => "    float g = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));\n    vec3 o = vec3(g);\n".to_string(),
-        "protanopia" | "deuteranopia" | "tritanopia" => {
-            let sim = match name {
-                "protanopia" => "mat3(0.0, 0.0, 0.0, 2.02344, 1.0, 0.0, -2.52581, 0.0, 1.0)",
-                "deuteranopia" => "mat3(1.0, 0.494207, 0.0, 0.0, 0.0, 0.0, 0.0, 1.24827, 1.0)",
-                _ => "mat3(1.0, 0.0, -0.395913, 0.0, 1.0, 0.801109, 0.0, 0.0, 0.0)",
-            };
-            format!(
-                "    mat3 toLms = mat3(17.8824, 3.45565, 0.0299566, 43.5161, 27.1554, 0.184309, 4.11935, 3.86714, 1.46709);\n\
-                 \x20   mat3 toRgb = mat3(0.0809444479, -0.0102485335, -0.000365296938, -0.130504409, 0.0540193266, -0.00412161469, 0.116721066, -0.113614708, 0.693511405);\n\
-                 \x20   vec3 sim = toRgb * ({sim} * (toLms * c.rgb));\n\
-                 \x20   vec3 err = c.rgb - sim;\n\
-                 \x20   vec3 shift = vec3(0.0, 0.7 * err.r + err.g, 0.7 * err.r + err.b);\n\
-                 \x20   vec3 o = clamp(c.rgb + shift, 0.0, 1.0);\n"
-            )
-        }
-        _ => return None,
-    };
-    Some(format!(
-        "#version 300 es\n// Settings > Accessibility > Colour filters: {name} (written by Settings; changed there)\nprecision highp float;\nin vec2 v_texcoord;\nuniform sampler2D tex;\nout vec4 fragColor;\n\nvoid main() {{\n    vec4 c = texture(tex, v_texcoord);\n{body}    fragColor = vec4(o, c.a);\n}}\n"
-    ))
-}
-
-fn conf_path() -> PathBuf {
-    yggdrasil_conf::dirs::config().join("accessibility.conf")
-}
-
-/// accessibility.conf's `color_filter` ("none" when unset or unknown).
-pub fn filter_in(text: &str) -> String {
-    text.lines()
-        .filter_map(|l| l.split_once('='))
-        .find(|(k, _)| k.trim() == "color_filter")
-        .map(|(_, v)| v.split('#').next().unwrap_or("").trim().to_string())
-        .filter(|v| FILTERS.iter().any(|f| f.0 == v))
-        .unwrap_or_else(|| "none".into())
-}
-
-/// Chooses a filter: its shader written (when it has one), then accessibility.conf, then Hyprland told at once.
-pub fn set_filter(name: &str) -> Result<(), String> {
-    if crate::fixture::get().is_some() {
-        return Err("A made-up system (a fixture): nothing is changed.".into());
-    }
-    let dir = yggdrasil_conf::dirs::config();
-    let path = dir.join("shaders").join(format!("{name}.frag"));
-    if let Some(text) = shader(name) {
-        std::fs::create_dir_all(dir.join("shaders")).map_err(|e| e.to_string())?;
-        std::fs::write(&path, text).map_err(|e| e.to_string())?;
-    } else if name != "none" {
-        return Err(format!("no colour filter called {name}"));
-    }
-    let tmp = conf_path().with_extension("tmp");
-    std::fs::write(&tmp, format!("# Settings > Accessibility (the session reads it when Hyprland starts)\ncolor_filter = {name}\n"))
-        .and_then(|_| std::fs::rename(&tmp, conf_path()))
-        .map_err(|e| e.to_string())?;
-    if let Some(yggdrasil_wm::Desk::Hyprland(h)) = sys::desk() {
-        let shown = if name == "none" { String::new() } else { path.display().to_string() };
-        h.eval(&format!("hl.config({{ decoration = {{ screen_shader = {shown:?} }} }})"));
-    }
-    Ok(())
-}
-
-/// The magnifier's zoom around the pointer, now (Hyprland's or Yggdrasil's own compositor's, through yggdrasil-wm).
+/// The magnifier's zoom around the pointer, now (the compositor's, through yggdrasil-wm).
 pub fn set_zoom(z: f32) -> Result<(), String> {
     match sys::desk() {
         Some(d) => {
@@ -111,29 +32,24 @@ pub fn set_zoom(z: f32) -> Result<(), String> {
 /// What the page reads when it opens.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
-    /// Hyprland is the compositor (colour filters work there; with a fixture: as if it were).
-    pub hyprland: bool,
-    /// The magnifier works: Hyprland or Yggdrasil's own compositor (with a fixture: as if it did).
+    /// The magnifier works: Yggdrasil's compositor runs (with a fixture: as if it did).
     pub zoom_works: bool,
     pub zoom: f32,
     pub cursor_size: u32,
-    pub filter: String,
     /// The on-screen keyboard (wvkbd) is installed.
     pub osk: bool,
 }
 
 pub fn load() -> State {
     let fixture = crate::fixture::get().is_some();
-    let (hyprland, zoom_works, zoom) = match sys::desk() {
-        Some(d) => (d.is_hyprland(), true, d.zoom().unwrap_or(1.0)),
-        None => (fixture, fixture, 1.0),
+    let (zoom_works, zoom) = match sys::desk() {
+        Some(d) => (true, d.zoom().unwrap_or(1.0)),
+        None => (fixture, 1.0),
     };
     State {
-        hyprland,
         zoom_works,
         zoom,
         cursor_size: sys::run("ygg-theme", &["cursor-size"]).and_then(|s| s.trim().parse().ok()).unwrap_or(24),
-        filter: filter_in(&std::fs::read_to_string(conf_path()).unwrap_or_default()),
         osk: std::path::Path::new("/usr/bin/wvkbd-mobintl").exists(),
     }
 }
@@ -146,7 +62,6 @@ impl App {
         let mut motion_changed = false;
         let mut zoom: Option<f32> = None;
         let mut size: Option<u32> = None;
-        let mut filter: Option<String> = None;
         ui::group(ui, pal, Some("Vision"), |ui| {
             let sizes = ["100%", "125%", "150%", "200%"];
             let cur = match conf.text_scale {
@@ -216,29 +131,7 @@ impl App {
                     },
                 );
             }
-            if st.hyprland {
-                let cur = FILTERS.iter().find(|f| f.0 == st.filter).unwrap_or(&FILTERS[0]);
-                ui::row(
-                    ui,
-                    pal,
-                    false,
-                    "Colour filters",
-                    Some(if cur.2.is_empty() { "For colour blindness, or to see the screen in grey" } else { cur.2 }),
-                    |ui| {
-                        egui::ComboBox::from_id_salt("colour-filter").selected_text(cur.1).width(220.0).show_ui(ui, |ui| {
-                            for (id, title, _) in FILTERS {
-                                if ui.selectable_label(id == st.filter, title).clicked() && id != st.filter {
-                                    filter = Some(id.to_string());
-                                }
-                            }
-                        });
-                    },
-                );
-            }
         });
-        if !st.hyprland {
-            ui::footnote(ui, pal, "Colour filters work on Hyprland; Yggdrasil's own compositor does not offer them yet.");
-        }
         ui::group(ui, pal, Some("Motion"), |ui| {
             ui::row(ui, pal, true, "Reduce motion", Some("No fades or slides in the desktop's own apps, and no window animations"), |ui| {
                 if ui::switch(ui, pal, &mut conf.reduce_motion).changed() {
@@ -268,13 +161,13 @@ impl App {
         ui::footnote(
             ui,
             pal,
-            "Not here yet: sticky, slow and bounce keys (Hyprland has no such setting), and mono audio. \
+            "Not here yet: colour filters, sticky, slow and bounce keys, and mono audio. \
              Super+Alt+S starts or stops the screen reader (Orca) when it is installed.",
         );
         if conf_changed {
             self.change(ctx, move || {
                 conf.save()?;
-                // window animations come from the session's config: read again (Hyprland) so they follow
+                // the compositor reads the setting again, so its window animations follow
                 if motion_changed {
                     if let Some(d) = sys::desk() {
                         d.reload()?;
@@ -291,9 +184,6 @@ impl App {
             self.zoom_drag = None;
             self.change(ctx, move || set_zoom(z));
         }
-        if let Some(f) = filter {
-            self.change(ctx, move || set_filter(&f));
-        }
         match open {
             Some(Page::Peripherals) => {
                 self.rewind(Page::Peripherals);
@@ -303,32 +193,5 @@ impl App {
             Some(p) => self.open_page(p, ctx),
             None => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_filter_is_read_from_accessibility_conf() {
-        assert_eq!(filter_in(""), "none");
-        assert_eq!(filter_in("# Settings\ncolor_filter = deuteranopia\n"), "deuteranopia");
-        assert_eq!(filter_in("color_filter = greyscale # chosen\n"), "greyscale");
-        assert_eq!(filter_in("color_filter = ../../x\n"), "none", "only the filters Settings knows");
-    }
-
-    #[test]
-    fn every_filter_has_a_shader_for_hyprland() {
-        assert_eq!(shader("none"), None);
-        let mut seen = std::collections::HashSet::new();
-        for (id, ..) in FILTERS.iter().skip(1) {
-            let s = shader(id).unwrap();
-            assert!(s.starts_with("#version 300 es\n"), "{id}: Hyprland's shaders are GLSL ES 3.0");
-            assert!(s.contains("uniform sampler2D tex;") && s.contains("in vec2 v_texcoord;") && s.contains("fragColor = vec4(o, c.a);"));
-            assert_eq!(s.matches('{').count(), s.matches('}').count(), "{id}");
-            assert!(seen.insert(s), "{id} differs from the others");
-        }
-        assert_eq!(shader("../x"), None);
     }
 }

@@ -25,7 +25,7 @@ fn desk(comp: &Compositor) -> Desk {
         _ => None,
     })
     .expect("the compositor is found");
-    assert!(matches!(d, Desk::Own(_)), "{d:?}");
+    assert!(d.0.ctl.exists(), "{d:?}");
     d
 }
 
@@ -79,7 +79,7 @@ fn input_conf_is_taken_at_start_and_when_settings_applies_it() {
     assert_eq!(yggdrasil_wm::input::mice(&devices), ["yggdrasil-headless-mouse"], "Settings offers the mouse");
     let now = InputConf::parse("repeat_rate = 30\nrepeat_delay = 500\n");
     now.save_to(&comp.dir.join("home/.config/yggdrasil/input.conf")).unwrap();
-    d.apply_input(&conf, &now).expect("applied at once");
+    d.reload().expect("applied at once");
     c.until("the new key repeat", |s| s.repeats.last() == Some(&(30, 500)));
     assert_eq!(
         comp.must("input")[1],
@@ -89,9 +89,9 @@ fn input_conf_is_taken_at_start_and_when_settings_applies_it() {
     comp.must("click left");
     c.until("a third click", |s| s.buttons.len() == 3);
     assert_eq!(c.state.buttons[2], LEFT, "right-handed again");
-    // no file: the defaults (Hyprland's)
+    // no file: the defaults
     std::fs::remove_file(comp.dir.join("home/.config/yggdrasil/input.conf")).unwrap();
-    d.apply_input(&now, &InputConf::default()).unwrap();
+    d.reload().unwrap();
     c.until("the default key repeat", |s| s.repeats.last() == Some(&(25, 600)));
 }
 

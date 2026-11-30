@@ -16,7 +16,6 @@ pub struct Win {
     pub address: String,
     pub class: String,
     pub title: String,
-    pub floating: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -40,7 +39,7 @@ pub fn offer(windows: Vec<yggdrasil_wm::Window>, screen: &yggdrasil_wm::Screen, 
         .into_iter()
         .filter(|c| c.monitor.as_ref().is_some_and(|m| screen.is(m)) && c.workspace == Some(workspace))
         .filter(|c| c.mapped && !c.hidden && !c.fullscreen && !c.special && c.id != placed)
-        .map(|c| (c.focus_order, Win { address: c.id, class: c.class, title: c.title, floating: c.floating.unwrap_or(true) }))
+        .map(|c| (c.focus_order, Win { address: c.id, class: c.class, title: c.title }))
         .collect();
     wins.sort_by_key(|(o, _)| *o);
     wins.into_iter().map(|(_, w)| w).collect()
@@ -69,16 +68,16 @@ impl Assist {
         Some(zones::place(*self.layout.zones.get(z)?, self.monitor.free_area(), self.gap))
     }
 
-    /// Window `w` goes into the zone whose turn it is: returns where (address, floating, rectangle) and whether anything is left to
+    /// Window `w` goes into the zone whose turn it is: returns where (address, rectangle) and whether anything is left to
     /// offer. The window leaves the choices; the next empty zone takes its turn.
-    pub fn take(&mut self, w: usize) -> Option<((String, bool, Rect), bool)> {
+    pub fn take(&mut self, w: usize) -> Option<((String, Rect), bool)> {
         let z = *self.empty.first()?;
         let rect = self.zone_rect(z)?;
         let win = (w < self.wins.len()).then(|| self.wins.remove(w))?;
         self.empty.remove(0);
         self.sel = 0;
         self.scroll = 0;
-        Some(((win.address, win.floating, rect), !self.empty.is_empty() && !self.wins.is_empty()))
+        Some(((win.address, rect), !self.empty.is_empty() && !self.wins.is_empty()))
     }
 
     /// Arrow keys and Tab: the next or previous tile (wrapping).
@@ -215,33 +214,40 @@ mod tests {
         let monitor =
             Monitor { name: "DP-1".into(), x: 0, y: 0, width: 3440, height: 1440, scale: 1.0, transform: 0, reserved: [0, 28, 0, 70] };
         let layout = zones::builtin().into_iter().find(|l| l.zones.len() == 3).unwrap();
-        let wins =
-            (0..n).map(|i| Win { address: format!("0x{i}"), class: "foot".into(), title: format!("w{i}"), floating: i % 2 == 0 }).collect();
+        let wins = (0..n).map(|i| Win { address: format!("0x{i}"), class: "foot".into(), title: format!("w{i}") }).collect();
         Assist { monitor, layout, gap: 8, empty: vec![1, 2], wins, sel: 0, scroll: 0 }
     }
 
     #[test]
     fn the_clients_on_this_desktop_are_offered() {
-        let j = r#"[
-            {"address":"0x1","class":"vivaldi","title":"Mail","monitor":0,"workspace":{"id":1,"name":"1"},"floating":true,"fullscreen":0,"mapped":true,"hidden":false,"focusHistoryID":2},
-            {"address":"0x2","class":"foot","title":"Shell","monitor":0,"workspace":{"id":1,"name":"1"},"floating":false,"fullscreen":0,"mapped":true,"hidden":false,"focusHistoryID":1},
-            {"address":"0x3","class":"x","title":"placed","monitor":0,"workspace":{"id":1,"name":"1"},"floating":true,"fullscreen":0,"mapped":true,"hidden":false,"focusHistoryID":0},
-            {"address":"0x4","class":"y","title":"other desk","monitor":0,"workspace":{"id":2,"name":"2"},"floating":true,"fullscreen":0,"mapped":true,"hidden":false,"focusHistoryID":3},
-            {"address":"0x5","class":"z","title":"min","monitor":0,"workspace":{"id":1,"name":"1"},"floating":true,"fullscreen":0,"mapped":true,"hidden":true,"focusHistoryID":4},
-            {"address":"0x6","class":"z","title":"full","monitor":0,"workspace":{"id":1,"name":"1"},"floating":true,"fullscreen":2,"mapped":true,"hidden":false,"focusHistoryID":5},
-            {"address":"0x7","class":"z","title":"other screen","monitor":1,"workspace":{"id":1,"name":"1"},"floating":true,"fullscreen":0,"mapped":true,"hidden":false,"focusHistoryID":6}]"#;
-        let screens = yggdrasil_wm::hyprland::parse_monitors(r#"[{"id":0,"name":"DP-1","x":0,"y":0,"width":3440,"height":1440}]"#);
-        let w = offer(yggdrasil_wm::hyprland::parse_clients(j), &screens[0], 1, "0x3");
-        assert_eq!(w.iter().map(|w| w.address.as_str()).collect::<Vec<_>>(), vec!["0x2", "0x1"], "most recently used first");
-        assert!(!w[0].floating);
+        // the compositor's `clients` lines (id, app id, title, place, size, workspace, states, output, process id), each with
+        // how recently it was used (a compositor that says: lower is more recent)
+        let win = |id: u32, class: &str, title: &str, ws: i64, states: &str, output: &str, used: i64| {
+            let mut w =
+                yggdrasil_wm::own::parse_client(&format!("{id}\t{class}\t{title}\t0,0\t800x600\t{ws}\t{states}\t{output}\t0")).unwrap();
+            w.focus_order = used;
+            w
+        };
+        let windows = vec![
+            win(1, "vivaldi", "Mail", 1, "floating", "DP-1", 2),
+            win(2, "foot", "Shell", 1, "tiled", "DP-1", 1),
+            win(3, "x", "placed", 1, "floating", "DP-1", 0),
+            win(4, "y", "other desk", 2, "floating", "DP-1", 3),
+            win(5, "z", "min", 1, "floating,minimized", "DP-1", 4),
+            win(6, "z", "full", 1, "floating,fullscreen", "DP-1", 5),
+            win(7, "z", "other screen", 1, "floating", "HDMI-A-1", 6),
+        ];
+        let screen = yggdrasil_wm::own::parse_screen(0, "DP-1\t0,0\t3440x1440\t1\t0,28,0,70\tfocused", Some(1)).unwrap();
+        let w = offer(windows, &screen, 1, "3");
+        assert_eq!(w.iter().map(|w| w.address.as_str()).collect::<Vec<_>>(), vec!["2", "1"], "most recently used first");
     }
 
     #[test]
     fn zones_fill_in_turn_until_none_or_no_window_is_left() {
         let mut a = assist(3);
         let first = a.zone_rect(1).unwrap();
-        let ((addr, floating, rect), more) = a.take(1).unwrap();
-        assert_eq!((addr.as_str(), floating, rect, more), ("0x1", false, first, true));
+        let ((addr, rect), more) = a.take(1).unwrap();
+        assert_eq!((addr.as_str(), rect, more), ("0x1", first, true));
         assert_eq!(a.empty, vec![2]);
         assert_eq!(a.wins.len(), 2);
         let (_, more) = a.take(0).unwrap();
@@ -285,8 +291,8 @@ mod tests {
         let mut a = assist(0);
         a.monitor = screen.monitor();
         a.wins = vec![w.clone()];
-        let ((addr, floating, rect), more) = a.take(0).unwrap();
-        crate::zones::place(&addr, floating, rect);
+        let ((addr, rect), more) = a.take(0).unwrap();
+        crate::zones::place(&addr, rect);
         std::thread::sleep(std::time::Duration::from_millis(600));
         let got = desk.windows().into_iter().find(|c| c.id == addr).unwrap();
         let _ = foot.kill();

@@ -625,19 +625,30 @@ mod tests {
 
     #[test]
     fn each_screens_windows_in_its_pictures_pixels() {
-        let screens = yggdrasil_wm::hyprland::parse_monitors(
-            r#"[{"name":"DP-1","x":0,"y":0,"width":2560,"height":1440,"scale":1,"activeWorkspace":{"id":2},"specialWorkspace":{"name":""}},
-                {"name":"HDMI-A-1","x":2560,"y":0,"width":1920,"height":1080,"scale":1.25,"activeWorkspace":{"id":3}}]"#,
-        );
-        let windows = yggdrasil_wm::hyprland::parse_clients(
-            r#"[{"address":"0x1","at":[40,128],"size":[1200,800],"workspace":{"id":2,"name":"2"}},
-                {"address":"0x2","at":[300,200],"size":[900,600],"workspace":{"id":-98,"name":"special:minimized"}},
-                {"address":"0x3","at":[2600,60],"size":[900,700],"workspace":{"id":3,"name":"3"}},
-                {"address":"0x4","at":[0,0],"size":[10,10],"workspace":{"id":2},"hidden":true}]"#,
-        );
+        // the compositor's `screens` and `clients` lines; desktop 2 is the one showing
+        let screens: Vec<yggdrasil_wm::Screen> =
+            ["DP-1\t0,0\t2560x1440\t1\t0,0,0,0\tfocused", "HDMI-A-1\t2560,0\t1920x1080\t1.25\t0,0,0,0\t-"]
+                .iter()
+                .enumerate()
+                .filter_map(|(i, l)| yggdrasil_wm::own::parse_screen(i, l, Some(2)))
+                .collect();
+        let windows: Vec<yggdrasil_wm::Window> = [
+            "1\ta\t\t40,128\t1200x800\t2\tactive,floating\tDP-1\t0",
+            "2\tb\t\t300,200\t900x600\t2\tfloating,minimized\tDP-1\t0",
+            "3\tc\t\t2600,60\t900x700\t2\tfloating\tHDMI-A-1\t0",
+            "4\td\t\t0,0\t10x10\t3\tfloating\tDP-1\t0",
+        ]
+        .iter()
+        .filter_map(|l| yggdrasil_wm::own::parse_client(l))
+        .collect();
+        assert_eq!((screens.len(), windows.len()), (2, 4));
         let w = windows_on_screens(&screens, &windows);
-        assert_eq!(w["DP-1"].iter().map(|r| (r.x, r.y, r.w, r.h)).collect::<Vec<_>>(), [(40, 128, 1200, 800)]);
-        assert_eq!(w["HDMI-A-1"].iter().map(|r| (r.x, r.y, r.w, r.h)).collect::<Vec<_>>(), [(50, 75, 1125, 875)], "at the screen's scale");
+        let rects = |name: &str| w[name].iter().map(|r| (r.x, r.y, r.w, r.h)).collect::<Vec<_>>();
+        assert!(rects("DP-1").contains(&(40, 128, 1200, 800)));
+        assert!(rects("HDMI-A-1").contains(&(50, 75, 1125, 875)), "at the screen's scale: {:?}", rects("HDMI-A-1"));
+        for name in ["DP-1", "HDMI-A-1"] {
+            assert_eq!(w[name].len(), 2, "the minimized window and the one on another desktop are on no screen: {:?}", rects(name));
+        }
     }
 
     #[test]

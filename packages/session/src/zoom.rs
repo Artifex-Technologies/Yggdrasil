@@ -1,46 +1,23 @@
-//! yggdrasil-zoom in|out|off: the magnifier. Hyprland's zoom around the pointer (cursor:zoom_factor), or Yggdrasil's own
-//! compositor's (`zoom`, through yggdrasil-wm), in steps of half a time, from 1 (off) to 8. Super+Alt+= zooms in, Super+Alt+- out, Super+Alt+0 turns it off (docs/ACCESSIBILITY.md).
+//! yggdrasil-zoom in|out|off: the magnifier, the compositor's zoom around the pointer (through yggdrasil-wm), in steps of half
+//! a time, from 1 (off) to 8. Super+Alt+= zooms in, Super+Alt+- out, Super+Alt+0 turns it off (docs/ACCESSIBILITY.md).
 //!
-//! As the script: the factor now from `hyprctl getoption cursor:zoom_factor` (its "float:" line), the next one worked out as awk
-//! did (a number read from the front of the text, nothing readable being 0; printed with one decimal, rounded as C's printf
-//! rounds), then `hyprctl eval` with Hyprland's Lua, its output to /dev/null.
-
-use crate::run;
-use std::process::{Command, Stdio};
+//! The steps are worked out as the script it replaced did with awk (a number read from the front of the text, nothing readable
+//! being 0; one decimal, rounded as C's printf rounds).
 
 const ME: &str = "yggdrasil-zoom";
 
 pub fn main() {
     let a = std::env::args().nth(1).unwrap_or_default();
     if !matches!(a.as_str(), "in" | "out" | "off") {
-        eprintln!("usage: yggdrasil-zoom in|out|off");
+        eprintln!("usage: {ME} in|out|off");
         std::process::exit(2);
     }
-    // Yggdrasil's own compositor: the same steps through its control socket (yggdrasil-wm)
-    if let Some(d) = yggdrasil_wm::Desk::detect().filter(|d| !d.is_hyprland()) {
-        let cur = d.zoom().unwrap_or(1.0);
-        let next = next_factor(&cur.to_string(), &a).parse::<f32>().unwrap_or(1.0);
-        d.set_zoom(next);
-        return;
-    }
-    let out = run::output(Command::new("hyprctl").args(["getoption", "cursor:zoom_factor"]));
-    let cur = current(&String::from_utf8_lossy(&out));
-    let next = next_factor(if cur.is_empty() { "1" } else { &cur }, &a);
-    let mut c = Command::new("hyprctl");
-    c.arg("eval").arg(format!("hl.config({{ cursor = {{ zoom_factor = {next} }} }})")).stdout(Stdio::null());
-    run::exec(ME, c)
-}
-
-/// awk '$1 == "float:" { print $2; exit }': the second field of the first line whose first field is "float:" (fields are
-/// separated by spaces and tabs).
-pub fn current(out: &str) -> String {
-    for line in out.split('\n') {
-        let mut f = line.split([' ', '\t']).filter(|w| !w.is_empty());
-        if f.next() == Some("float:") {
-            return f.next().unwrap_or("").to_string();
-        }
-    }
-    String::new()
+    let Some(d) = yggdrasil_wm::Desk::detect() else {
+        eprintln!("{ME}: Yggdrasil's compositor is not running here");
+        std::process::exit(1)
+    };
+    let cur = d.zoom().unwrap_or(1.0);
+    d.set_zoom(next_factor(&cur.to_string(), &a).parse::<f32>().unwrap_or(1.0));
 }
 
 /// The next factor, as the script's awk program worked it out and printed it ("%.1f").
@@ -106,14 +83,6 @@ pub fn awk_number(s: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_factor_hyprland_reports() {
-        assert_eq!(current("float: 1.500000\nset: true\n"), "1.500000");
-        assert_eq!(current("int: 3\n  float:\t2.0 x\n"), "2.0");
-        assert_eq!(current("float:\n"), "");
-        assert_eq!(current("no such option\n"), "");
-    }
 
     // each answer is what gawk 5.4 printed for the same input (the script's awk program, run by hand)
     #[test]

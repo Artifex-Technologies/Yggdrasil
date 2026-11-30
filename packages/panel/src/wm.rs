@@ -1,22 +1,11 @@
-//! The compositor for the panel, through yggdrasil-wm (packages/wm): Hyprland or Yggdrasil's own, whichever runs. The bar's
-//! desktops, the dock's minimize and restore where the compositor needs its own (Hyprland ignores wlr-foreign-toplevel's minimize:
-//! Yggdrasil's session keeps minimized windows on the hidden "minimized" workspace), the focused screen.
+//! The compositor for the panel, through yggdrasil-wm (packages/wm): the bar's desktops, the focused screen, and the program
+//! behind a window. The dock's minimize and activate are wlr-foreign-toplevel's (shell.rs).
 
 use yggdrasil_wm::{Desk, Window};
 
 /// The screen that has the focus: its name.
 pub fn focused_monitor() -> Option<String> {
     Desk::detect()?.focused_screen().map(|s| s.name)
-}
-
-/// The dock's minimize: true when the compositor's own way was taken (else the caller asks through wlr-foreign-toplevel).
-pub fn minimize(app_id: &str, title: &str) -> bool {
-    Desk::detect().is_some_and(|d| d.minimize_app(app_id, title))
-}
-
-/// The dock's activate, from minimized too: true when the compositor's own way was taken.
-pub fn restore(app_id: &str, title: &str) -> bool {
-    Desk::detect().is_some_and(|d| d.restore_app(app_id, title))
 }
 
 /// The Steam game number of the program behind a window with this app id (from the compositor's window list, which has the
@@ -60,9 +49,11 @@ fn windows_on(windows: &[Window], id: &str) -> Vec<String> {
 mod tests {
     #[test]
     fn the_windows_of_a_desktop_are_found() {
-        let c = yggdrasil_wm::hyprland::parse_clients(
-            r#"[{"address":"0xa","workspace":{"id":2}},{"address":"0xb","workspace":{"id":1}},{"address":"0xc","workspace":{"id":2}}]"#,
-        );
-        assert_eq!(super::windows_on(&c, "2"), ["0xa", "0xc"]);
+        // the compositor's `clients` lines: id, app id, title, place, size, workspace, states, output, process id
+        let c: Vec<yggdrasil_wm::Window> = [("11", 2), ("12", 1), ("13", 2)]
+            .iter()
+            .filter_map(|(id, ws)| yggdrasil_wm::own::parse_client(&format!("{id}\ta\t\t0,0\t800x600\t{ws}\tfloating\tDP-1\t0")))
+            .collect();
+        assert_eq!(super::windows_on(&c, "2"), ["11", "13"]);
     }
 }

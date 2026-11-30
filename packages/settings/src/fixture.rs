@@ -95,7 +95,8 @@ mod tests {
         let mouse = razer.iter().find(|d| d.is_mouse_side()).unwrap();
         assert_eq!(mouse.zones.iter().map(|z| z.kind).collect::<Vec<_>>(), [crate::razer::ZoneKind::Logo, crate::razer::ZoneKind::Scroll]);
         assert!(mouse.dpi.is_some() && mouse.poll.is_some());
-        let devices = yggdrasil_wm::hyprland::parse_devices(&f.answer("hyprctl", &["-j", "devices"]).unwrap()).unwrap();
+        let devices: Vec<_> =
+            f.answer("yggdrasil-compositor", &["ctl", "devices"]).unwrap().lines().filter_map(yggdrasil_wm::own::parse_device).collect();
         assert_eq!(yggdrasil_wm::input::mice(&devices).len(), 2);
         assert!(f.tools.iter().any(|t| t == "solaar"));
     }

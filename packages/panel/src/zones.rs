@@ -31,9 +31,8 @@ pub enum Mode {
 #[derive(Clone, Debug)]
 pub struct Session {
     pub mode: Mode,
-    /// The window to place (the compositor's name for it: Hyprland's address, or our compositor's number).
+    /// The window to place (the compositor's number for it).
     pub address: String,
-    pub floating: bool,
     pub monitor: Monitor,
     pub layouts: Vec<Layout>,
     pub gap: u32,
@@ -288,7 +287,7 @@ impl Spotter {
             return false;
         }
         let Some(desk) = Desk::detect() else { return false };
-        let Some(win) = desk.active_window(true) else { return false };
+        let Some(win) = desk.active_window() else { return false };
         let Some(at) = win.at else { return false };
         let (address, floating) = (win.id, win.floating.unwrap_or(false));
         match &self.start {
@@ -297,7 +296,7 @@ impl Spotter {
                     return false;
                 }
                 let Some(c) = desk.cursor() else { return false };
-                let monitors: Vec<Monitor> = desk.screens_quick().iter().map(|s| s.monitor()).collect();
+                let monitors: Vec<Monitor> = desk.screens().iter().map(|s| s.monitor()).collect();
                 if near_notch(&monitors, c) {
                     // once per drag: only a Super+drag opens the sheet. A title-bar drag is the app's own move, and such an app
                     // never hears the button come up once its window is placed away from the pointer: it picks the window up
@@ -369,7 +368,7 @@ pub fn begin(mode: Mode) -> Option<Session> {
         return None;
     }
     let desk = Desk::detect()?;
-    let win = desk.active_window(false).filter(|w| !w.id.is_empty())?;
+    let win = desk.active_window().filter(|w| !w.id.is_empty())?;
     if win.fullscreen {
         return None;
     }
@@ -383,7 +382,6 @@ pub fn begin(mode: Mode) -> Option<Session> {
     Some(Session {
         mode,
         address: win.id,
-        floating: win.floating.unwrap_or(true),
         monitor,
         layouts: conf.shown(),
         gap: conf.gap,
@@ -399,18 +397,16 @@ pub fn target(s: &Session, (li, zi): (usize, usize)) -> Option<Rect> {
     Some(zones::place(z, s.monitor.free_area(), s.gap))
 }
 
-/// Puts the window there: floating first (a tiled window cannot be placed), then its size, then its place (a resize keeps a
-/// window centred, so the other order would undo the move).
+/// Puts the window there, as a floating window.
 pub fn apply(s: &Session, hit: (usize, usize)) {
     let Some(r) = target(s, hit) else { return };
-    place(&s.address, s.floating, r);
+    place(&s.address, r);
 }
 
-/// Puts a window (the compositor's name for it) at a rectangle (global logical pixels): floating first (a tiled window cannot be
-/// placed), then its size, then its place (yggdrasil-wm).
-pub fn place(address: &str, floating: bool, rect: Rect) {
+/// Puts a window (the compositor's name for it) at a rectangle (global logical pixels), as a floating window (yggdrasil-wm).
+pub fn place(address: &str, rect: Rect) {
     let Some(desk) = Desk::detect() else { return };
-    for (c, answer) in desk.place(address, floating, rect) {
+    for (c, answer) in desk.place(address, rect) {
         note(&format!("{c} -> {answer:?}"));
     }
 }
@@ -623,7 +619,6 @@ mod tests {
         Session {
             mode: Mode::Drag,
             address: "0xabc".into(),
-            floating: true,
             monitor,
             layouts: zones::builtin(),
             gap: 8,

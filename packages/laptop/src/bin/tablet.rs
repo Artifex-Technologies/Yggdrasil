@@ -2,7 +2,7 @@
 //!
 //!   tablet watch            the session's watcher (autostart); says "off" and stops on a computer without an accelerometer
 //!                           or a tablet-mode switch
-//!   tablet mode on|off      the switch (run by the session's Hyprland binds)
+//!   tablet mode on|off      the switch (run by the compositor when it turns)
 //!   tablet lock on|off      Settings > Displays > Lock rotation
 //!   tablet keyboard on|off  the on-screen keyboard in tablet mode
 //!   tablet json             what Settings shows
@@ -35,14 +35,7 @@ fn watch() -> Result<(), String> {
     let run = runtime()?;
     let (tx, rx) = mpsc::channel();
     tablet::listen(&tablet::socket_path(&run), tx.clone()).map_err(|e| e.to_string())?;
-    let (hypr, own) = match yggdrasil_wm::Desk::detect() {
-        Some(yggdrasil_wm::Desk::Hyprland(h)) => {
-            tablet::watch_hyprland(&h, tx.clone());
-            (Some(h), None)
-        }
-        Some(yggdrasil_wm::Desk::Own(o)) => (None, Some(o)),
-        None => (None, None),
-    };
+    let own = yggdrasil_wm::Desk::detect().map(|d| d.0);
     let accel =
         if accel_here { zbus::blocking::Connection::system().ok().and_then(|c| Accel::new(&c).ok()).filter(|a| a.present()) } else { None };
     if let Some(a) = &accel {
@@ -58,7 +51,7 @@ fn watch() -> Result<(), String> {
         plugged_keyboard: sysfs::plugged_keyboard(root),
         rotation: 0,
     };
-    let mut w = Watcher::new(state, hypr, own, accel, Osk::new(vec![tablet::OSK.into()]), root.to_path_buf(), conf_path);
+    let mut w = Watcher::new(state, own, accel, Osk::new(vec![tablet::OSK.into()]), root.to_path_buf(), conf_path);
     drop(tx);
     loop {
         w.step();

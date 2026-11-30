@@ -1,29 +1,24 @@
 //! Tablet mode and screen rotation on a 2-in-1 (`/usr/lib/yggdrasil/tablet watch`, started with the session).
 //!
-//! - Tablet mode comes from the laptop's switch (SW_TABLET_MODE). Hyprland gets the switch's events and the session's binds
-//!   (yggdrasil.lua) run `tablet mode on` / `tablet mode off`, which tell the watcher over its socket; at start a ThinkPad's
-//!   thinkpad_acpi says where it is. Folded into a tablet, the built-in screen follows the accelerometer; opened as a laptop it
-//!   goes back upright. A screen with an accelerometer and no switch (a tablet) always follows it.
+//! - Tablet mode comes from the laptop's switch (SW_TABLET_MODE). The compositor gets the switch's events and runs `tablet
+//!   mode on` / `tablet mode off`, which tell the watcher over its socket; at start a ThinkPad's thinkpad_acpi says where it
+//!   is. Folded into a tablet, the built-in screen follows the accelerometer; opened as a laptop it goes back upright. A
+//!   screen with an accelerometer and no switch (a tablet) always follows it.
 //! - Rotation: the accelerometer through iio-sensor-proxy, claimed only while it is followed (so the sensor sleeps otherwise);
-//!   the turn is given to Hyprland for the built-in screen (eDP/DSI) with its mode, place and scale as they are, and the same
-//!   turn to its touchscreen and its built-in pen, so a touch lands under the finger. Hyprland rereads its config on a reload
-//!   (the turn would be lost), so the watcher turns it again after `configreloaded` and `monitoradded`.
+//!   the turn is given to the compositor for the built-in screen (eDP/DSI) through its control socket (`transform NAME N`).
+//!   The compositor turns the touchscreen and the built-in pen with the screen itself, so a touch lands under the finger,
+//!   and keeps the turn when Settings' file is read again: nothing needs turning twice.
 //! - The lock (Settings > Displays, `tablet lock on`): the screen stays as it is now. Kept in ~/.config/yggdrasil/tablet.conf.
 //! - The on-screen keyboard (wvkbd, an online component in Agora: "On-screen keyboard"): shown in tablet mode while no keyboard
 //!   is plugged in by USB or Bluetooth, closed otherwise. `keyboard = off` in tablet.conf never shows it.
-//!
-//! On Yggdrasil's own compositor the turn goes through its control socket (`transform NAME N`): the compositor turns the
-//! touchscreen and pen with the screen itself, and keeps the turn when Settings' file is read again, so nothing needs turning
-//! again. Its tablet-mode switch reaches the watcher as Hyprland's binds do (`tablet mode on|off`, run by the compositor).
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use yggdrasil_wm::hyprland::{plain_word, Hyprland};
 use yggdrasil_wm::own::Own;
 use yggdrasil_wm::Screen;
 
@@ -51,7 +46,7 @@ impl Orientation {
         }
     }
 
-    /// The screen's transform (wl_output's numbering, which Hyprland uses): the picture turned 90° counter-clockwise for each
+    /// The screen's transform (wl_output's numbering): the picture turned 90° counter-clockwise for each
     /// step, as GNOME does for the same readings.
     pub fn transform(self) -> u32 {
         match self {
@@ -172,76 +167,15 @@ pub fn panel(screens: &[Screen]) -> Option<&Screen> {
     screens.iter().find(|s| !s.disabled && (s.name.starts_with("eDP") || s.name.starts_with("DSI")))
 }
 
-/// The touchscreens and the pens built into a screen, from Hyprland's `devices` answer: the same ones yggdrasil.lua maps to the
-/// built-in screen (Wacom's HID digitisers, ELAN, Goodix, stylus panels; never a drawing tablet on a cable).
-pub fn panel_inputs(devices_json: &str) -> Vec<String> {
-    let v: serde_json::Value = serde_json::from_str(devices_json).unwrap_or_default();
-    let names = |k: &str| -> Vec<String> {
-        v[k].as_array().map(|a| a.iter().filter_map(|d| d["name"].as_str().map(str::to_string)).collect()).unwrap_or_default()
-    };
-    let builtin_pen = |n: &String| n.starts_with("wacom-hid-") || ["elan", "goodix", "stylus"].iter().any(|w| n.contains(w));
-    let mut out: Vec<String> = names("touch");
-    out.extend(names("tablets").into_iter().filter(builtin_pen));
-    out.retain(|n| plain_word(n));
-    out.dedup();
-    out
-}
-
-/// A number as Lua reads it ("1.5", "2").
-fn num(x: f64) -> String {
-    let s = format!("{x:.4}");
-    s.trim_end_matches('0').trim_end_matches('.').to_string()
-}
-
-/// The Lua that turns the built-in screen (mode, place and scale as they are) and its touchscreen and pen with it. None for a
-/// screen whose name could not go into Lua as it is.
-pub fn rotate_lua(s: &Screen, transform: u32, inputs: &[String]) -> Option<String> {
-    if !plain_word(&s.name) || transform > 7 {
-        return None;
-    }
-    let mut lua = format!(
-        "hl.monitor({{ output = \"{}\", mode = \"{}x{}@{}\", position = \"{}x{}\", scale = {}, transform = {transform} }})",
-        s.name,
-        s.width,
-        s.height,
-        num(s.refresh.unwrap_or(60.0)),
-        s.x,
-        s.y,
-        num(s.scale.unwrap_or(1.0)),
-    );
-    for i in inputs.iter().filter(|i| plain_word(i)) {
-        lua.push_str(&format!("; hl.device({{ name = \"{i}\", transform = {transform} }})"));
-    }
-    Some(lua)
-}
-
-/// Turns the built-in screen in Hyprland. Ok when Hyprland took it.
-pub fn rotate(h: &Hyprland, transform: u32) -> Result<(), String> {
-    let screens = h.screens_all();
-    let s = panel(&screens).ok_or("no built-in screen")?;
-    let inputs = h.query("devices").map(|j| panel_inputs(&j)).unwrap_or_default();
-    let lua = rotate_lua(s, transform, &inputs).ok_or("the screen's name is not plain")?;
-    match h.eval(&lua).map(|a| a.trim().to_string()) {
-        Some(a) if a.is_empty() || a == "ok" => Ok(()),
-        Some(a) => Err(a),
-        None => Err("Hyprland did not answer".into()),
-    }
-}
-
-/// The built-in screen's turn in Hyprland now.
-pub fn current(h: &Hyprland) -> Option<u32> {
-    panel(&h.screens_all()).map(|s| s.transform)
-}
-
-/// Turns the built-in screen in Yggdrasil's own compositor (its touchscreen and pen turn with it there).
-pub fn rotate_own(o: &Own, transform: u32) -> Result<(), String> {
+/// Turns the built-in screen (its touchscreen and pen turn with it in the compositor).
+pub fn rotate(o: &Own, transform: u32) -> Result<(), String> {
     let screens = o.screens_all();
     let s = panel(&screens).ok_or("no built-in screen")?;
     o.set_transform(&s.name, transform)
 }
 
-/// The built-in screen's turn in Yggdrasil's own compositor now.
-pub fn current_own(o: &Own) -> Option<u32> {
+/// The built-in screen's turn now.
+pub fn current(o: &Own) -> Option<u32> {
     let name = panel(&o.screens_all())?.name.clone();
     o.transforms().into_iter().find(|(n, _)| *n == name).map(|(_, t)| t)
 }
@@ -257,8 +191,6 @@ pub enum Event {
     Conf,
     /// A device came or went in /dev/input (a keyboard plugged in?).
     Inputs,
-    /// Hyprland read its config again or a screen came: turn the screen again.
-    Reapply,
 }
 
 /// A line on the watcher's socket.
@@ -269,11 +201,6 @@ pub fn parse_command(line: &str) -> Option<Event> {
         "conf" => Some(Event::Conf),
         _ => None,
     }
-}
-
-/// A line of Hyprland's event socket that undoes or needs the turn.
-pub fn needs_reapply(line: &str) -> bool {
-    line.starts_with("configreloaded>>") || line.starts_with("monitoradded>>") || line.starts_with("monitoraddedv2>>")
 }
 
 /// The watcher's socket in the runtime folder.
@@ -317,20 +244,6 @@ pub fn listen(path: &Path, tx: Sender<Event>) -> std::io::Result<()> {
         }
     });
     Ok(())
-}
-
-/// Hyprland's events: a turn is needed again after `configreloaded` and `monitoradded`.
-pub fn watch_hyprland(h: &Hyprland, tx: Sender<Event>) {
-    let path = h.events_socket();
-    std::thread::spawn(move || {
-        let Ok(s) = UnixStream::connect(&path) else { return };
-        for line in BufReader::new(s).lines() {
-            let Ok(line) = line else { return };
-            if needs_reapply(&line) && tx.send(Event::Reapply).is_err() {
-                return;
-            }
-        }
-    });
 }
 
 /// Devices coming and going in /dev/input (inotify: no polling).
@@ -441,8 +354,7 @@ impl Drop for Osk {
 /// The watcher: the state, and the compositor, accelerometer and keyboard it acts through.
 pub struct Watcher {
     pub state: State,
-    pub hypr: Option<Hyprland>,
-    /// Yggdrasil's own compositor, when it is the one running
+    /// The compositor, when one is found
     pub own: Option<Own>,
     pub accel: Option<Accel>,
     pub osk: Osk,
@@ -456,21 +368,13 @@ pub struct Watcher {
 }
 
 impl Watcher {
-    pub fn new(
-        state: State,
-        hypr: Option<Hyprland>,
-        own: Option<Own>,
-        accel: Option<Accel>,
-        osk: Osk,
-        root: PathBuf,
-        conf_path: PathBuf,
-    ) -> Watcher {
-        let applied = hypr.as_ref().and_then(current).or_else(|| own.as_ref().and_then(current_own));
+    pub fn new(state: State, own: Option<Own>, accel: Option<Accel>, osk: Osk, root: PathBuf, conf_path: PathBuf) -> Watcher {
+        let applied = own.as_ref().and_then(current);
         let mut state = state;
         if let Some(a) = applied {
             state.rotation = a;
         }
-        Watcher { state, hypr, own, accel, osk, root, conf_path, applied, last_error: None }
+        Watcher { state, own, accel, osk, root, conf_path, applied, last_error: None }
     }
 
     fn note(&mut self, r: Result<(), String>) {
@@ -491,7 +395,6 @@ impl Watcher {
             Event::Orientation(o) => self.state.orientation = o,
             Event::Conf => self.state.conf = Conf::load(&self.conf_path),
             Event::Inputs => self.state.plugged_keyboard = crate::sysfs::plugged_keyboard(&self.root),
-            Event::Reapply => self.applied = None,
         }
     }
 
@@ -511,12 +414,7 @@ impl Watcher {
         let want = self.state.wanted();
         self.state.rotation = want;
         if self.applied != Some(want) {
-            let r = match (&self.hypr, &self.own) {
-                (Some(h), _) => Some(rotate(h, want)),
-                (None, Some(o)) => Some(rotate_own(o, want)),
-                (None, None) => None,
-            };
-            if let Some(r) = r {
+            if let Some(r) = self.own.as_ref().map(|o| rotate(o, want)) {
                 if r.is_ok() {
                     self.applied = Some(want);
                 }
@@ -561,7 +459,7 @@ mod tests {
         State { has_switch: true, tablet: false, orientation: None, conf: Conf::default(), plugged_keyboard: false, rotation: 0 }
     }
 
-    /// A stand-in for the own compositor's control socket: the laptop's screen (eDP-1, upright at first) and its turn; every
+    /// A stand-in for the compositor's control socket: the laptop's screen (eDP-1, upright at first) and its turn; every
     /// command asked is kept.
     fn fake_own(dir: &Path) -> (Own, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use std::sync::{Arc, Mutex};
@@ -599,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn on_the_own_compositor_the_screen_is_turned_through_its_control_socket() {
+    fn the_screen_is_turned_through_the_compositors_control_socket() {
         let dir = std::env::temp_dir().join(format!("yggdrasil-tablet-own-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -611,7 +509,7 @@ mod tests {
         let mut state = yoga();
         state.tablet = true;
         state.orientation = Some(Orientation::LeftUp);
-        let mut w = Watcher::new(state, None, Some(own), None, Osk::new(vec!["true".into()]), dir.clone(), dir.join("tablet.conf"));
+        let mut w = Watcher::new(state, Some(own), None, Osk::new(vec!["true".into()]), dir.clone(), dir.join("tablet.conf"));
         assert_eq!(w.applied, Some(0), "the turn the compositor has at the start");
         w.step();
         assert_eq!(turns(&asked), ["transform eDP-1 1"]);
@@ -675,34 +573,20 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_screen_and_its_touch_and_pen_are_turned_together() {
+    fn the_built_in_screen_is_the_one_turned() {
         let screens = vec![Screen { name: "DP-1".into(), ..screen("DP-1", 0) }, screen("eDP-1", 0)];
         assert_eq!(panel(&screens).map(|s| s.name.as_str()), Some("eDP-1"));
+        assert_eq!(panel(&[screen("DSI-1", 0)]).map(|s| s.name.as_str()), Some("DSI-1"), "a tablet's own screen");
         assert!(panel(&[Screen { disabled: true, ..screen("eDP-1", 0) }]).is_none(), "lid closed and the panel off: nothing to turn");
-        let devices = r#"{"mice":[{"name":"tpps/2-elan-trackpoint"}],"keyboards":[],"touch":[{"address":"0x1","name":"wacom-hid-5349-finger"}],
-            "tablets":[{"address":"0x2","name":"wacom-hid-5349-pen"},{"address":"0x3","type":"tabletTool"},{"name":"wacom-intuos-pro-m-pen"},{"name":"odd name"}],
-            "switches":[{"name":"lid-switch"}]}"#;
-        let inputs = panel_inputs(devices);
-        assert_eq!(inputs, ["wacom-hid-5349-finger", "wacom-hid-5349-pen"], "a drawing tablet on a cable is not turned");
-        let lua = rotate_lua(&screen("eDP-1", 0), 1, &inputs).unwrap();
-        assert_eq!(
-            lua,
-            "hl.monitor({ output = \"eDP-1\", mode = \"2880x1800@60.001\", position = \"0x0\", scale = 1.75, transform = 1 }); \
-             hl.device({ name = \"wacom-hid-5349-finger\", transform = 1 }); hl.device({ name = \"wacom-hid-5349-pen\", transform = 1 })"
-        );
-        assert!(rotate_lua(&screen("eDP-1\"); os.exit(", 0), 1, &[]).is_none(), "nothing odd goes into Lua");
-        assert!(rotate_lua(&screen("eDP-1", 0), 9, &[]).is_none());
-        assert_eq!(num(2.0), "2");
-        assert_eq!(num(1.25), "1.25");
+        assert!(panel(&[screen("DP-1", 0)]).is_none());
     }
 
     #[test]
-    fn socket_lines_and_hyprland_events() {
+    fn socket_lines() {
         assert_eq!(parse_command("mode on\n"), Some(Event::Mode(true)));
         assert_eq!(parse_command("mode off"), Some(Event::Mode(false)));
         assert_eq!(parse_command("conf"), Some(Event::Conf));
         assert_eq!(parse_command("rm -rf"), None);
-        assert!(needs_reapply("configreloaded>>") && needs_reapply("monitoraddedv2>>1,eDP-1,x") && !needs_reapply("activewindow>>a,b"));
     }
 
     #[test]

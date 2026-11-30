@@ -119,18 +119,12 @@ impl Drop for WinHandle {
 }
 
 impl Win {
-    /// Bring the window forward; in Hyprland, from the hidden "minimized" workspace too.
+    /// Bring the window forward, from minimized too.
     pub fn activate(&self, seat: Option<&WlSeat>) {
-        if crate::wm::restore(&self.app_id, &self.title) {
-            return;
-        }
         self.proxy.activate(seat);
     }
 
     pub fn minimize(&self) {
-        if crate::wm::minimize(&self.app_id, &self.title) {
-            return;
-        }
         self.proxy.minimize();
     }
 

@@ -176,20 +176,6 @@ fn run_timeout(argv: &[&str], secs: u64) -> Option<String> {
     String::from_utf8(out).ok().map(|t| py::universal(&t))
 }
 
-/// int(x) of a JSON value (None where int() raised).
-fn int_of(v: &Value) -> Option<i128> {
-    match v {
-        Value::Bool(b) => Some(*b as i128),
-        Value::Number(n) => n
-            .as_i64()
-            .map(|i| i as i128)
-            .or_else(|| n.as_u64().map(|u| u as i128))
-            .or_else(|| n.as_f64().filter(|f| f.is_finite()).map(|f| f.trunc() as i128)),
-        Value::String(s) => pycompat::int(s),
-        _ => None,
-    }
-}
-
 /// (width, height) of the largest monitor: YGGDRASIL_SCREEN=WxH, else the compositor's, else xrandr.
 pub fn screen() -> Option<(i128, i128)> {
     let forced = py::env_or("YGGDRASIL_SCREEN", "");
@@ -199,12 +185,9 @@ pub fn screen() -> Option<(i128, i128)> {
             return Some((pycompat::int(&c[1])?, pycompat::int(&c[2])?));
         }
     }
-    // the compositor (yggdrasil-wm): Hyprland's `monitors` answer read as the script read hyprctl's, or Yggdrasil's own screens
+    // the compositor's screens (yggdrasil-wm)
     let from_compositor = || -> Option<(i128, i128)> {
-        let screens = match yggdrasil_wm::Desk::detect()? {
-            yggdrasil_wm::Desk::Hyprland(h) => return largest_in(&h.query("monitors")?),
-            yggdrasil_wm::Desk::Own(o) => o.screens(),
-        };
+        let screens = yggdrasil_wm::Desk::detect()?.screens();
         let mut best: Option<&yggdrasil_wm::Screen> = None;
         for m in &screens {
             if best.map(|b| m.width as u64 * m.height as u64 > b.width as u64 * b.height as u64).unwrap_or(true) {
@@ -225,36 +208,6 @@ pub fn screen() -> Option<(i128, i128)> {
         }
     }
     best
-}
-
-/// The largest monitor in Hyprland's `monitors` answer, as the script's max() found it: the first of the largest; one without a
-/// size stops it (the script's except caught that).
-fn largest_in(text: &str) -> Option<(i128, i128)> {
-    let mons = json::loads(text).ok()?;
-    let mons = mons.as_array()?;
-    let area = |m: &Value| -> Option<f64> {
-        let w = m.get("width")?;
-        let h = m.get("height")?;
-        Some(num(w)? * num(h)?)
-    };
-    let mut best: Option<(&Value, f64)> = None;
-    for m in mons {
-        let a = area(m)?;
-        if best.map(|(_, b)| a > b).unwrap_or(true) {
-            best = Some((m, a));
-        }
-    }
-    let (b, _) = best?;
-    Some((int_of(&b["width"])?, int_of(&b["height"])?))
-}
-
-/// A number for the comparison max() made (width * height); text and other values made it fail.
-fn num(v: &Value) -> Option<f64> {
-    match v {
-        Value::Bool(b) => Some(*b as i32 as f64),
-        Value::Number(n) => n.as_f64(),
-        _ => None,
-    }
 }
 
 // --- files -------------------------------------------------------------------------------------------------------------

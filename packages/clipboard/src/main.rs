@@ -91,7 +91,7 @@ fn paste_after_close() {
 fn paste_now() {
     std::thread::sleep(std::time::Duration::from_millis(250));
     if let Some(d) = yggdrasil_wm::Desk::detect() {
-        let shift = d.active_window(false).is_some_and(|w| pastes_with_shift(&w.class));
+        let shift = d.active_window().is_some_and(|w| pastes_with_shift(&w.class));
         d.paste(shift);
     }
 }

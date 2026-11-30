@@ -99,14 +99,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hyprlands_list_is_read() {
-        let v = serde_json::json!([
-            {"modmask": 64, "key": "SLASH", "keycode": 0, "description": "Keyboard shortcuts", "release": false},
-            {"modmask": 68, "key": "", "keycode": 10, "description": "Desktop 1", "release": false},
-            {"modmask": 4, "key": "CONTROL_L", "keycode": 0, "description": "Find my mouse (press Ctrl twice)", "release": true},
-        ]);
-        let l = shortcuts::list(&yggdrasil_wm::hyprland::parse_binds(&v));
-        assert!(l.iter().any(|s| s.keys == "Win + /" && s.group == "System"));
+    fn the_compositors_list_is_read() {
+        // the compositor's `binds` lines: modifier mask, key, what it does, kind
+        let binds: Vec<_> =
+            ["64\tslash\tKeyboard shortcuts\t-", "68\t1\tDesktop 1\t-", "4\tControl_L\tFind my mouse (press Ctrl twice)\trelease"]
+                .iter()
+                .filter_map(|l| yggdrasil_wm::own::parse_bind(l))
+                .collect();
+        let l = shortcuts::list(&binds);
+        assert!(l.iter().any(|s| s.keys == "Win + /" && s.group == "System"), "{l:?}");
         assert!(l.iter().any(|s| s.keys == "Win + Ctrl + 1" && s.group == "Desktops"));
         assert!(l.iter().any(|s| s.keys == "Ctrl twice" && s.group == "Mouse"));
     }
@@ -114,9 +115,8 @@ mod tests {
     #[test]
     fn the_card_draws_on_a_small_screen_too() {
         let Some(fonts) = Fonts::load() else { return };
-        let list = shortcuts::list(&yggdrasil_wm::hyprland::parse_binds(
-            &serde_json::json!([{"modmask": 64, "key": "E", "description": "Files (Minos) with a very long description that has to be cut", "release": false}]),
-        ));
+        let bind = yggdrasil_wm::own::parse_bind("64\tE\tFiles (Minos) with a very long description that has to be cut\t-");
+        let list = shortcuts::list(&bind.into_iter().collect::<Vec<_>>());
         for (w, h) in [(1280, 720), (3440, 1440)] {
             let mut pix = Pixmap::new(w, h).unwrap();
             paint(&mut pix, 1.0, &list, true, &fonts);

@@ -8,18 +8,15 @@ all six reading fonts and the theme on the two defaults, so a system installed b
 (and Mono), chosen in the installer's Font page and in Settings > Appearance > Fonts, for the whole system through fontconfig
 (the login screen too). Details: APPS_SETTINGS.md, INSTALLER.md.
 
-**Status 2026-11-13:** Settings has an Accessibility page (`packages/settings/src/accessibility.rs`, near the top of the
-sidebar): text and control size and reduce motion (moved from Appearance; reduce motion now also reloads Hyprland so its window
-animations follow), the pointer's size (`ygg-theme cursor-size 24|32|48|64|96`: Hyprland at once, programs as they start,
-`cursor_size` in appearance.conf), Hyprland's zoom around the pointer with the Super+Alt+= / - / 0 keys beside it, and colour
-filters (greyscale, protanopia, deuteranopia, tritanopia: a screen shader Settings writes to ~/.config/yggdrasil/shaders, named
-in accessibility.conf, which the session's yggdrasil.lua gives Hyprland at every start; `packages/session/tests/color-filter.lua`).
-Colour filters are Hyprland's: Yggdrasil's own compositor does not offer them yet; since 2026-11-24 it zooms (the same keys
-and Settings' Zoom, through yggdrasil-wm; packages/compositor/README.md, "The magnifier"). Since 2026-11-24 a High contrast
+**Status 2026-11-29:** Settings has an Accessibility page (`packages/settings/src/accessibility.rs`, near the top of the
+sidebar): text and control size and reduce motion (reduce motion also has the compositor read its settings again, so its
+window animations follow), the pointer's size (`ygg-theme cursor-size 24|32|48|64|96`: the compositor at once, programs as
+they start, `cursor_size` in appearance.conf), and the compositor's zoom around the pointer with the Super+Alt+= / - / 0 keys
+beside it (through yggdrasil-wm; packages/compositor/README.md, "The magnifier"). Since 2026-11-24 a High contrast
 switch there gives the egui apps a black-and-white palette (`yggdrasil_ui::theme::palette_with`): text and dim text at least
 7:1 on every background, lines 3:1, status colours 4.5:1, the chosen accent moved toward white or black until it reads at 7:1,
 buttons and fields outlined; `the_high_contrast_palettes_meet_the_contrast_levels` checks every pair on both styles with six
-accents. It follows the switch without a restart. Still missing: sticky, slow and bounce keys, mono audio. The shaders and the live zoom were not tried on a screen yet.
+accents. It follows the switch without a restart. Still missing: colour filters (they were Hyprland's screen shaders and went with it on 2026-11-29; Yggdrasil's compositor has none yet), sticky, slow and bounce keys, mono audio.
 
 **Status 2026-11-04:** KDE is gone (removed from the owner's PC on 2026-10-24), and with it everything this audit said was still
 KDE's: `kaccess` (sticky, slow and bounce keys, mouse keys), KWin's zoom and high-contrast effects, KDE's Orca hook and

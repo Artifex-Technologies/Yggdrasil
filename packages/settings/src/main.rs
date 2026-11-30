@@ -1497,7 +1497,13 @@ impl App {
         let mut c = self.ws_conf.clone();
         ui::group(ui, pal, None, |ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new("Standard: windows float and you move and size them. Tiling: windows are laid out on their own, side by side, like Hyprland. This is used by Yggdrasil's own compositor (it takes effect once that replaces KWin); the choice is kept until then.").size(12.5).color(pal.dim));
+            ui.label(
+                RichText::new(
+                    "Standard: windows float and you move and size them. Tiling: windows are laid out on their own, side by side.",
+                )
+                .size(12.5)
+                .color(pal.dim),
+            );
             ui.add_space(6.0);
         });
         ui::group(ui, pal, Some("Default"), |ui| {
@@ -2309,7 +2315,7 @@ impl App {
 
     fn page_displays(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         let Some(d) = self.data.displays.clone() else { return loading(ui) };
-        let hypr = sys::hyprland();
+        let session = sys::session();
         match displays_ui::page(ui, pal, &d, &mut self.displays_ui) {
             Some(displays_ui::Act::Change(c)) => self.display_change(ctx, c),
             Some(displays_ui::Act::MakeMain(o)) => self.change(ctx, move || sys::set_main_display(&o)),
@@ -2323,7 +2329,7 @@ impl App {
                 self.change(ctx, move || a.run());
             }
         }
-        if hypr {
+        if session {
             self.night_light(ui, pal);
             zones_ui::group(ui, pal);
         }
@@ -4956,12 +4962,11 @@ fn live_shortcuts() -> Vec<yggdrasil_conf::shortcuts::Shortcut> {
             return v.clone();
         }
     }
-    // a made-up system (a fixture) answers as `hyprctl -j binds`
+    // a made-up system (a fixture) answers as the compositor's `binds`
     let binds: Vec<Bind> = match crate::fixture::get() {
         Some(f) => f
-            .answer("hyprctl", &["-j", "binds"])
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .map(|v| yggdrasil_wm::hyprland::parse_binds(&v))
+            .answer("yggdrasil-compositor", &["ctl", "binds"])
+            .map(|t| t.lines().filter_map(yggdrasil_wm::own::parse_bind).collect())
             .unwrap_or_default(),
         None => yggdrasil_wm::Desk::detect().and_then(|d| d.binds()).unwrap_or_default(),
     };
@@ -4973,13 +4978,25 @@ fn live_shortcuts() -> Vec<yggdrasil_conf::shortcuts::Shortcut> {
 /// Opens the user's own Hyprland additions (made with a short example the first time).
 fn open_own_shortcuts() {
     let dir = sys::config_dir().join("yggdrasil");
-    let file = dir.join("hyprland.lua");
+    let file = dir.join("shortcuts.conf");
     if !file.exists() {
         let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(&file, "-- Your own additions to Yggdrasil's session (read last, so they win). After a change: hyprctl reload\n--\n-- A shortcut that starts a program:\n--   hl.bind(\"SUPER + B\", hl.dsp.exec_cmd(\"vivaldi\"), { desc = \"Browser\" })\n");
+        let _ = std::fs::write(&file, OWN_SHORTCUTS);
     }
     sys::spawn("xdg-open", &[file.to_string_lossy().as_ref()]);
 }
+
+/// What a new shortcuts.conf starts with: how to write a line (the compositor's own words, packages/compositor/src/shortcuts.rs).
+const OWN_SHORTCUTS: &str =
+    "# Your own keyboard shortcuts, one per line (they change Yggdrasil's built-in ones). Lines that make no sense are skipped.\n\
+#\n\
+#   Super+E = exec minos          a program\n\
+#   Alt+Tab = next-window         one of the actions below\n\
+#   Super+Q = none                removes a built-in shortcut\n\
+#\n\
+# Actions: start, clipboard, assistant, calendar, close, maximize, restore, fullscreen, minimize, minimized, snap-left,\n\
+# snap-right, next-window, prev-window, toggle-float, workspace N, move-to-workspace N, next-workspace, prev-workspace,\n\
+# lock, quit, exec COMMAND, none. Modifiers: Super (or Win), Ctrl, Alt, Shift.\n";
 
 /// Color Picker (packages/colorpicker, Win + Shift + C): the format a pick is copied in, and the last picks, each copied again by a
 /// click. The format is `color_format` in ~/.config/yggdrasil/tools.conf; the history ~/.local/state/yggdrasil/colors.txt.
@@ -5090,7 +5107,7 @@ impl App {
 
 fn page_shortcuts(ui: &mut egui::Ui, pal: &Palette) {
     // Yggdrasil's session: the shortcuts as the compositor has them right now, with their own descriptions, grouped, with a search
-    if sys::hyprland() || matches!(sys::desk(), Some(yggdrasil_wm::Desk::Own(_))) {
+    if sys::session() {
         let list = live_shortcuts();
         let qid = egui::Id::new("shortcut-search");
         let mut query = ui.data_mut(|d| d.get_temp::<String>(qid)).unwrap_or_default();
@@ -5126,11 +5143,11 @@ fn page_shortcuts(ui: &mut egui::Ui, pal: &Palette) {
             ui.label(RichText::new("No shortcut matches").color(pal.dim));
         }
         ui.add_space(8.0);
-        // the user's own file is Hyprland's (Yggdrasil's own compositor reads shortcuts.conf)
-        if sys::hyprland()
-            && ui::quiet(ui, pal, "Add your own shortcuts…")
-                .on_hover_text("Opens your own settings file for the session (~/.config/yggdrasil/hyprland.lua)")
-                .clicked()
+        if ui::quiet(ui, pal, "Add your own shortcuts…")
+            .on_hover_text(
+                "Opens your own shortcuts file (~/.config/yggdrasil/shortcuts.conf); the compositor reads it at the next sign-in or reload",
+            )
+            .clicked()
         {
             open_own_shortcuts();
         }

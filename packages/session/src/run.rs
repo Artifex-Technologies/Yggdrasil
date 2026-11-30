@@ -1,9 +1,7 @@
-//! Starting other programs as the scripts did, by argv and never through a shell: `command -v`, `exec`, a command's exit status
-//! and its output.
+//! Starting other programs by argv and never through a shell: `command -v`, a command's exit status and its output.
 
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -19,19 +17,6 @@ fn runnable(p: &Path) -> bool {
     let Ok(c) = CString::new(p.as_os_str().as_bytes()) else { return false };
     // SAFETY: c is a NUL-terminated path that lives across the call
     p.is_file() && unsafe { libc::access(c.as_ptr(), libc::X_OK) } == 0
-}
-
-/// `exec PROGRAM ARGS...`: this process becomes the program. When it cannot be started, the shell's exit codes: 127 when it is
-/// not there, 126 otherwise, with one line on standard error.
-pub fn exec(me: &str, mut c: Command) -> ! {
-    let e = c.exec();
-    let prog = c.get_program().to_string_lossy().into_owned();
-    if e.kind() == std::io::ErrorKind::NotFound {
-        eprintln!("{me}: {prog}: not found");
-        std::process::exit(127)
-    }
-    eprintln!("{me}: {prog}: {e}");
-    std::process::exit(126)
 }
 
 /// A command's exit status as the shell gives it: its code, 128 + the signal that ended it, 127 when it is not there (said on

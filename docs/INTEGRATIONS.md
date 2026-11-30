@@ -275,7 +275,7 @@ Settings > About > Report a problem makes one zip (`packages/report`): what the 
 screenshots they tick), `device.txt` (make and model, board, firmware, processor, memory, each graphics card with its driver,
 memory windows and PCIe link, the connected screens' makers, names and modes, disks, sound, the network devices' kinds and
 states), the warnings of this start and the errors of the last one, the week's crashes, the session's own logs (the ends of the
-state folder's `*.log` and Hyprland's), and each `include.ID` command's output as `system/TITLE.txt`, in the IDs' order. Every
+state folder's `*.log`), and each `include.ID` command's output as `system/TITLE.txt`, in the IDs' order. Every
 text is scrubbed first: the computer's name, the accounts' names and full names, saved networks' and paired Bluetooth devices'
 names, the names of files in the person's own folders (Documents, Pictures ...: `<file>`), web links' paths (the site stays:
 `https://drive-api.proton.me/…`), IPv4, IPv6 and hardware addresses, e-mail addresses and serial numbers become `<computer>`,

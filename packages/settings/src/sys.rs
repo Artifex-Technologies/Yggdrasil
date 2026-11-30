@@ -764,16 +764,15 @@ pub struct Caps {
     pub vrr: bool,
 }
 
-/// Hyprland does all of it (a fixture stands in for Hyprland). Yggdrasil's own compositor turns a screen (it reads
-/// monitors.lua's `transform`) and reads no `mirror` or `vrr` key yet, so only turning is offered there.
+/// What Yggdrasil's compositor applies (a fixture stands in for it): it turns a screen (monitors.lua's `transform`) and reads
+/// no `mirror` or `vrr` key yet, so only turning is offered. Without the compositor nothing of it is.
 fn caps() -> Caps {
-    let own = matches!(desk(), Some(yggdrasil_wm::Desk::Own(_)));
-    caps_for(crate::fixture::get().is_some() || hyprland() && !own, own)
+    caps_for(session())
 }
 
-/// What is offered on Hyprland (`hypr`), on Yggdrasil's own compositor (`own`), or on neither.
-fn caps_for(hypr: bool, own: bool) -> Caps {
-    Caps { transform: hypr || own, mirror: hypr, vrr: hypr }
+/// What is offered with Yggdrasil's compositor (`compositor`), or without it.
+fn caps_for(compositor: bool) -> Caps {
+    Caps { transform: compositor, mirror: false, vrr: false }
 }
 
 pub fn displays() -> Displays {
@@ -785,8 +784,6 @@ pub fn displays() -> Displays {
 fn current_outputs() -> Option<Vec<Output>> {
     let main = yggdrasil_conf::display::load();
     let screens = screens_all()?;
-    // on Yggdrasil's own compositor every screen is a real one (its headless outputs are the test screens)
-    let screens = if hyprland() && !matches!(desk(), Some(yggdrasil_wm::Desk::Own(_))) { real_screens(screens) } else { screens };
     let mut outs = outputs_from(&screens, main.as_ref());
     let lua = std::fs::read_to_string(monitors_path()).unwrap_or_default();
     for o in &mut outs {
@@ -808,7 +805,7 @@ fn lua_value(lua: &str, output: &str, key: &str) -> Option<String> {
     inside.split(',').filter_map(|p| p.split_once('=')).find(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().trim_matches('"').to_string())
 }
 
-/// The compositor (yggdrasil-wm: Hyprland or Yggdrasil's own), unless a made-up system (a fixture) stands in for the real one.
+/// The compositor (yggdrasil-wm), unless a made-up system (a fixture) stands in for the real one.
 pub fn desk() -> Option<yggdrasil_wm::Desk> {
     if crate::fixture::get().is_some() {
         return None;
@@ -816,11 +813,11 @@ pub fn desk() -> Option<yggdrasil_wm::Desk> {
     yggdrasil_wm::Desk::detect()
 }
 
-/// Every screen, switched-off ones too, with the modes it offers: from the compositor (a fixture answers it as `hyprctl -j
-/// monitors all`).
+/// Every screen, switched-off ones too, with the modes it offers: from the compositor (a fixture answers as its `screens
+/// all`).
 fn screens_all() -> Option<Vec<yggdrasil_wm::Screen>> {
     if let Some(f) = crate::fixture::get() {
-        return f.answer("hyprctl", &["-j", "monitors", "all"]).map(|j| yggdrasil_wm::hyprland::parse_monitors(&j));
+        return f.answer("yggdrasil-compositor", &["ctl", "screens", "all"]).map(|t| screens_of(&t));
     }
     yggdrasil_wm::Desk::detect().map(|d| d.screens_all())
 }
@@ -833,25 +830,17 @@ pub fn reload() -> Result<(), String> {
     desk().ok_or("No compositor answered")?.reload()
 }
 
-/// The session's compositor is Hyprland (Yggdrasil's own session).
-pub fn hyprland() -> bool {
-    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+/// The compositor's `screens all` lines as screens.
+pub fn screens_of(lines: &str) -> Vec<yggdrasil_wm::Screen> {
+    lines.lines().enumerate().filter_map(|(i, l)| yggdrasil_wm::own::parse_screen(i, l, None)).collect()
 }
 
-/// Leaves out the screens Hyprland makes itself (`hyprctl output create headless`, such as the one the iPad streams from): they
-/// have no maker or model, and their names are not a connector's. They are not displays to arrange or keep in monitors.lua: saved
-/// there next to the others, a streaming screen got placed beside a real monitor and the pointer could wander onto it. A real
-/// monitor without EDID still has its connector's name, so it stays.
-pub fn real_screens(screens: Vec<yggdrasil_wm::Screen>) -> Vec<yggdrasil_wm::Screen> {
-    const CONNECTORS: [&str; 12] =
-        ["DP-", "eDP-", "HDMI-", "DVI-", "VGA-", "LVDS-", "DSI-", "Virtual-", "Unknown-", "USB-", "SPI-", "Composite-"];
-    screens
-        .into_iter()
-        .filter(|s| !(s.make.is_empty() && s.model.is_empty() && !CONNECTORS.iter().any(|c| s.name.starts_with(c))))
-        .collect()
+/// This is Yggdrasil's session: its compositor answers (or a fixture stands in for one).
+pub fn session() -> bool {
+    crate::fixture::get().is_some() || desk().is_some()
 }
 
-/// The screens as the compositor lists them. Neither compositor has a "main" screen of its own: it is the one chosen here
+/// The screens as the compositor lists them. It has no "main" screen of its own: it is the one chosen here
 /// (`main`, when that monitor is on), else the one at the top left of the space. A screen that does not say its refresh rate is
 /// taken as 60 Hz, and its mode now is always among its modes.
 pub fn outputs_from(screens: &[yggdrasil_wm::Screen], main: Option<&yggdrasil_conf::display::MainDisplay>) -> Vec<Output> {
@@ -898,8 +887,8 @@ pub fn set_main_display(o: &Output) -> Result<(), String> {
     }
     yggdrasil_conf::display::save(&yggdrasil_conf::display::MainDisplay::of(&o.seen())).map_err(|e| e.to_string())?;
     match desk() {
-        Some(d @ yggdrasil_wm::Desk::Own(_)) => d.reload(),
-        _ => Ok(()),
+        Some(d) => d.reload(),
+        None => Ok(()),
     }
 }
 
@@ -915,10 +904,10 @@ fn parse_hypr_mode(s: &str) -> Option<Mode> {
     Some(Mode { id: hypr_mode_id(w, h, r), width: w, height: h, refresh: r })
 }
 
-/// The monitor lines of `~/.config/yggdrasil/monitors.lua` for these screens (what Yggdrasil's Hyprland config and its own
-/// compositor load; the compositor leaves out what it cannot do yet: mirror, transform, vrr).
+/// The monitor lines of `~/.config/yggdrasil/monitors.lua` for these screens (the compositor loads the file; it leaves out
+/// what it cannot do yet: mirror, vrr). The file's form, `hl.monitor({ ... })` lines, is the one it has always had.
 pub fn hypr_monitors_lua(outs: &[Output]) -> String {
-    let mut t = String::from("-- Written by Settings > Displays. Loaded by Yggdrasil's Hyprland config and its own compositor.\n");
+    let mut t = String::from("-- Written by Settings > Displays. Loaded by Yggdrasil's compositor.\n");
     for o in outs {
         if !o.enabled {
             t.push_str(&format!("hl.monitor({{ output = \"{}\", disabled = true }})\n", o.name));
@@ -1749,16 +1738,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hyprland_screens_and_their_settings_file() {
-        let j = r#"[{"name":"DP-3","width":2560,"height":2880,"refreshRate":59.95,"x":3440,"y":0,"scale":1.25,"disabled":false,"availableModes":["2560x2880@59.95Hz","1920x1080@60.00Hz"]},
-                   {"name":"DP-1","width":3440,"height":1440,"refreshRate":180.0,"x":0,"y":0,"scale":1.0,"disabled":false,"availableModes":["3440x1440@180.00Hz","3440x1440@60.00Hz"]}]"#;
-        let o = outputs_from(&yggdrasil_wm::hyprland::parse_monitors(j), None);
+    fn the_compositors_screens_and_their_settings_file() {
+        let o = outputs_from(
+            &screens_of(
+                "DP-3\t3440,0\t2560x2880\t1.25\t0,0,0,0\t-\t59.95\t2560x2880@59.95Hz,1920x1080@60.00Hz\ton\n\
+                 DP-1\t0,0\t3440x1440\t1\t0,28,0,70\tfocused\t180.00\t3440x1440@180.00Hz,3440x1440@60.00Hz\ton\n",
+            ),
+            None,
+        );
         let dp1 = o.iter().find(|x| x.name == "DP-1").unwrap();
         assert!(dp1.primary, "the screen at the top left is the main one");
         assert_eq!(dp1.current, "3440x1440@180.00");
         assert_eq!(dp1.current_mode().unwrap().refresh, 180.0);
         assert_eq!(dp1.rates(3440, 1440).len(), 2);
-        // a screen of Yggdrasil's own compositor says no rate and no modes: 60 Hz, its one mode
+        // a screen that says no rate and no modes (the plain `screens` answer): 60 Hz, its one mode
         let own =
             outputs_from(&[yggdrasil_wm::own::parse_screen(0, "HEADLESS-1\t0,0\t1600x900\t1\t0,32,0,64\tfocused", Some(1)).unwrap()], None);
         assert_eq!((own[0].current.as_str(), own[0].modes.len(), own[0].primary), ("1600x900@60.00", 1, true));
@@ -1767,38 +1760,27 @@ mod tests {
     }
 
     #[test]
-    fn a_virtual_screen_on_hyprland_is_not_a_display() {
-        let j = r#"[{"name":"DP-1","make":"Example","model":"UW34","width":3440,"height":1440,"refreshRate":144.0,"x":0,"y":0,"scale":1.0,"disabled":false,"availableModes":["3440x1440@144.00Hz"]},
-                    {"name":"IPAD","make":"","model":"","width":2420,"height":1668,"refreshRate":60.0,"x":8000,"y":0,"scale":2.0,"disabled":false,"availableModes":[]},
-                    {"name":"HEADLESS-2","make":"","model":"","width":1920,"height":1080,"refreshRate":60.0,"x":9000,"y":0,"scale":1.0,"disabled":false,"availableModes":[]},
-                    {"name":"HDMI-A-1","make":"","model":"","width":1920,"height":1080,"refreshRate":60.0,"x":3440,"y":0,"scale":1.0,"disabled":false,"availableModes":[]}]"#;
-        let screens = yggdrasil_wm::hyprland::parse_monitors(j);
-        let kept: Vec<String> = real_screens(screens).into_iter().map(|s| s.name).collect();
-        assert_eq!(kept, ["DP-1", "HDMI-A-1"], "a streaming screen made by the compositor is left out; a cable without EDID stays");
-    }
-
-    #[test]
     fn the_main_display_is_the_chosen_monitor_when_it_is_on() {
         use yggdrasil_conf::display::MainDisplay;
         // made-up monitors: a wide one at the left, a tall one at its right
         let j = |tall_port: &str, tall_on: bool| {
-            format!(
-                r#"[{{"name":"DP-1","make":"Example Display","model":"UW34","width":3440,"height":1440,"x":0,"y":0,"disabled":false}},
-                   {{"name":"{tall_port}","make":"Sample Screens","model":"Tall27","width":2560,"height":2880,"x":3440,"y":0,"disabled":{}}}]"#,
-                !tall_on
-            )
+            screens_of(&format!(
+                "DP-1\t0,0\t3440x1440\t1\t0,0,0,0\tfocused\t60.00\t3440x1440@60.00Hz\ton\tExample Display\tUW34\n\
+                 {tall_port}\t3440,0\t2560x2880\t1\t0,0,0,0\t-\t60.00\t2560x2880@60.00Hz\t{}\tSample Screens\tTall27\n",
+                if tall_on { "on" } else { "off" }
+            ))
         };
         let main = |o: &[Output]| o.iter().find(|x| x.primary).map(|x| x.name.clone());
-        let screens = yggdrasil_wm::hyprland::parse_monitors(&j("DP-3", true));
+        let screens = j("DP-3", true);
         let o = outputs_from(&screens, None);
         assert_eq!(main(&o).as_deref(), Some("DP-1"), "no choice: the top left");
         let tall = o.iter().find(|x| x.name == "DP-3").unwrap();
         assert_eq!((tall.make.as_str(), tall.model.as_str()), ("Sample Screens", "Tall27"));
         let c = MainDisplay::of(&tall.seen());
         assert_eq!(main(&outputs_from(&screens, Some(&c))).as_deref(), Some("DP-3"), "the choice is kept");
-        let moved = yggdrasil_wm::hyprland::parse_monitors(&j("HDMI-A-1", true));
+        let moved = j("HDMI-A-1", true);
         assert_eq!(main(&outputs_from(&moved, Some(&c))).as_deref(), Some("HDMI-A-1"), "and moves with the monitor");
-        let off = yggdrasil_wm::hyprland::parse_monitors(&j("DP-3", false));
+        let off = j("DP-3", false);
         assert_eq!(main(&outputs_from(&off, Some(&c))).as_deref(), Some("DP-1"), "switched off: the top left again");
     }
 
@@ -1837,7 +1819,7 @@ mod tests {
     fn the_screenshot_fixtures_have_three_displays_and_one() {
         let monitors = |fixture: &str| {
             let v: serde_json::Value = serde_json::from_str(fixture).unwrap();
-            outputs_from(&yggdrasil_wm::hyprland::parse_monitors(v["run"]["hyprctl -j monitors all"].as_str().unwrap()), None)
+            outputs_from(&screens_of(v["run"]["yggdrasil-compositor ctl screens all"].as_str().unwrap()), None)
         };
         let three = monitors(include_str!("../tests/fixtures/system.json"));
         assert_eq!(three.len(), 3);
@@ -2238,7 +2220,7 @@ mod screen_tests {
     use std::sync::{Arc, Mutex};
 
     #[test]
-    fn a_screen_is_changed_on_our_own_compositor_as_on_hyprland() {
+    fn a_screen_is_changed_through_the_compositor() {
         let _g = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("ygg-settings-screens-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -2267,15 +2249,11 @@ mod screen_tests {
             }
         });
         let saved: Vec<(&str, Option<std::ffi::OsString>)> =
-            ["XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "XDG_CONFIG_HOME"]
-                .iter()
-                .map(|k| (*k, std::env::var_os(k)))
-                .collect();
+            ["XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "XDG_CONFIG_HOME"].iter().map(|k| (*k, std::env::var_os(k))).collect();
         std::env::set_var("XDG_RUNTIME_DIR", d.join("run"));
         std::env::set_var("WAYLAND_DISPLAY", "wayland-test");
-        std::env::remove_var("HYPRLAND_INSTANCE_SIGNATURE");
         std::env::set_var("XDG_CONFIG_HOME", d.join("config"));
-        assert!(matches!(super::desk(), Some(yggdrasil_wm::Desk::Own(_))), "the stand-in is the compositor found");
+        assert!(super::desk().is_some(), "the stand-in is the compositor found");
         let set = |name: &str, mode: Option<&str>, scale: Option<f64>| {
             let (name, mode) = (name.to_string(), mode.map(str::to_string));
             super::set_screens(move |outs| {
@@ -2540,12 +2518,11 @@ mod icon_tests {
     use super::*;
 
     #[test]
-    fn each_compositor_is_offered_what_it_applies() {
-        // Hyprland: all three. Yggdrasil's own compositor reads a screen's turn from monitors.lua, so turning is offered there;
-        // it reads no mirror or vrr key yet, so those are not shown as if they worked
-        assert_eq!(caps_for(true, false), Caps { transform: true, mirror: true, vrr: true });
-        assert_eq!(caps_for(false, true), Caps { transform: true, mirror: false, vrr: false });
-        assert_eq!(caps_for(false, false), Caps::default(), "another compositor: only what every one does");
+    fn only_what_the_compositor_applies_is_offered() {
+        // the compositor reads a screen's turn from monitors.lua, so turning is offered; it reads no mirror or vrr key yet, so
+        // those are not shown as if they worked
+        assert_eq!(caps_for(true), Caps { transform: true, mirror: false, vrr: false });
+        assert_eq!(caps_for(false), Caps::default(), "another desktop: only what every one does");
     }
 
     #[test]

@@ -1,12 +1,11 @@
 //! yggdrasil-snap left|right|up|down|top|bottom: put the focused window on that half of its screen, leaving room for the panel
 //! and dock (their reserved space). Windows float in Yggdrasil's session, so this is how Super+Left/Right work, as on Windows.
 //!
-//!   yggdrasil-snap left|right     a half of the screen; on a tiling screen (Settings > Displays), move the focus that way instead
-//!   yggdrasil-snap up|down        maximize (again: restore) / minimize; on a tiling screen, move the focus
+//!   yggdrasil-snap left|right     a half of the screen
+//!   yggdrasil-snap up|down        maximize (again: restore) / minimize
 //!   yggdrasil-snap top|bottom     the top or bottom half
 //!
-//! On whichever compositor runs (yggdrasil-wm). Tiling screens are Hyprland's (the `tiling` file); Yggdrasil's own compositor
-//! tiles by workspace (workspaces.conf) and snaps there as on a floating screen.
+//! Through yggdrasil-wm. The compositor tiles by workspace (workspaces.conf) and snaps there as on a floating one.
 
 use yggdrasil_wm::{Desk, Rect, Screen};
 
@@ -42,14 +41,6 @@ fn main() {
 fn run(side: &str) -> i32 {
     let Some(desk) = Desk::detect() else { return 1 };
     let focused = desk.focused_screen();
-    if desk.is_hyprland() && ["left", "right", "up", "down"].contains(&side) {
-        if let Some(m) = &focused {
-            if yggdrasil_conf::tiling::outputs().contains(&m.name) {
-                desk.focus_direction(side.chars().next().unwrap_or('l'));
-                return 0;
-            }
-        }
-    }
     let done = match side {
         "up" => desk.maximize_active(),
         "down" => desk.minimize_active(),

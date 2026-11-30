@@ -121,10 +121,14 @@ mod tests {
 
     #[test]
     fn the_pointer_is_found_on_its_screen() {
-        let mons = yggdrasil_wm::hyprland::parse_monitors(
-            r#"[{"name": "DP-1", "x": 0, "y": 0, "width": 3440, "height": 1440, "scale": 1.0, "transform": 0},
-                {"name": "HDMI-A-1", "x": 3440, "y": 0, "width": 3840, "height": 2160, "scale": 2.0, "transform": 1}]"#,
-        );
+        // the compositor's `screens` lines; the second screen is turned on its side
+        let mut mons: Vec<yggdrasil_wm::Screen> =
+            ["DP-1\t0,0\t3440x1440\t1\t0,0,0,0\tfocused", "HDMI-A-1\t3440,0\t3840x2160\t2\t0,0,0,0\t-"]
+                .iter()
+                .enumerate()
+                .filter_map(|(i, l)| yggdrasil_wm::own::parse_screen(i, l, Some(1)))
+                .collect();
+        mons[1].transform = 1;
         assert_eq!(on_monitor((100.0, 50.0), &mons), Some(("DP-1".into(), 100.0, 50.0)));
         // the second screen: 1080 x 1920 logical once turned
         assert_eq!(on_monitor((3440.0 + 500.0, 1500.0), &mons), Some(("HDMI-A-1".into(), 500.0, 1500.0)));

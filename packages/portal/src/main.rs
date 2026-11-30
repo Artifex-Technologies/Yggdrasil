@@ -151,7 +151,7 @@ fn program_key(app_id: &str, title: &str) -> String {
     if !app_id.is_empty() {
         return format!("app:{app_id}");
     }
-    let class = yggdrasil_wm::Desk::detect().and_then(|d| d.active_window(false)).map(|w| w.class).filter(|c| !c.is_empty());
+    let class = yggdrasil_wm::Desk::detect().and_then(|d| d.active_window()).map(|w| w.class).filter(|c| !c.is_empty());
     match class {
         Some(class) => format!("window:{class}"),
         None => format!("title:{title}"),

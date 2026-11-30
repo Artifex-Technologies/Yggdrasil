@@ -51,7 +51,7 @@ fn main() {
     let windows = || desk.as_ref().map(|d| d.windows()).unwrap_or_default();
     if let Some(d) = &desk {
         for w in windows() {
-            d.ask_to_close(&w.id);
+            d.close_window(&w.id);
         }
     }
     for _ in 0..40 {
@@ -82,13 +82,9 @@ fn main() {
         std::process::exit(1);
     }
     run("systemd-cat", &["-t", "yggdrasil-session", "echo", &format!("{what}: every window closed")]);
-    // the compositor ends first, cleanly; yggdrasil-session then restarts or shuts down (it reads what to do from this file)
+    // the compositor ends first, cleanly; the session's start then restarts or shuts down (it reads what to do from this file)
     if what != "logout" {
         let _ = std::fs::write(runtime_dir().join("yggdrasil-after-session"), format!("{what}\n"));
-    }
-    // Hyprland's screen-sharing portal crashes when Hyprland goes away under it: it stops first
-    if !matches!(desk, Some(Desk::Own(_))) {
-        run("systemctl", &["--user", "stop", "xdg-desktop-portal-hyprland.service"]);
     }
     std::process::exit(if desk.is_some_and(|d| d.exit()) { 0 } else { 1 });
 }
@@ -100,10 +96,7 @@ mod tests {
     #[test]
     fn the_programs_still_open_are_named() {
         let w = |title: &str, class: &str| {
-            let mut w = yggdrasil_wm::hyprland::parse_clients(r#"[{"address":"0x1"}]"#).remove(0);
-            w.title = title.into();
-            w.class = class.into();
-            w
+            yggdrasil_wm::own::parse_client(&format!("1\t{class}\t{title}\t0,0\t100x100\t1\t-\tDP-1\t0")).unwrap()
         };
         assert_eq!(names(&[]), "");
         assert_eq!(
