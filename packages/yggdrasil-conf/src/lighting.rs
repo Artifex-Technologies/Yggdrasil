@@ -1,0 +1,379 @@
+//! Lighting: what the lights of RGB equipment show (Settings > Peripherals > Lighting), kept in
+//! `~/.config/yggdrasil/lighting.conf`. The lighting service (`yggdrasil-lights`, packages/lights) applies it at sign-in, when a
+//! device is plugged in and when the file or the desktop's accent colour changes.
+//!
+//! The file, `key = value` lines (a value that is not understood is left out, so a hand-edited file never breaks anything):
+//!
+//! ```text
+//! match_accent = 1           the lights take the desktop's accent colour (Appearance); 0: the colour below
+//! together = 1               one choice for every device; 0: a device with a section of its own shows that
+//! effect = static            off, static, spectrum, breathing or wave
+//! colour = #7c54d6           any form `parse_colour` reads
+//! brightness = 100           0 to 100
+//! recent = #7c54d6 #ff8800   the colours chosen last, newest first (the picker's "Currently used")
+//! [Example Keyboard]         one device, by its name
+//! effect = wave              what that device shows instead (the three keys above)
+//! ```
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// The colours remembered for the picker.
+pub const RECENT: usize = 8;
+
+/// What a light does. A device shows only the ones it can (the driver says which).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Off,
+    Static,
+    Spectrum,
+    Breathing,
+    Wave,
+}
+
+impl Effect {
+    pub const ALL: [Effect; 5] = [Effect::Off, Effect::Static, Effect::Spectrum, Effect::Breathing, Effect::Wave];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Effect::Off => "off",
+            Effect::Static => "static",
+            Effect::Spectrum => "spectrum",
+            Effect::Breathing => "breathing",
+            Effect::Wave => "wave",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Effect> {
+        Effect::ALL.into_iter().find(|e| e.word() == s)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Effect::Off => "Off",
+            Effect::Static => "One colour",
+            Effect::Spectrum => "Spectrum",
+            Effect::Breathing => "Breathing",
+            Effect::Wave => "Wave",
+        }
+    }
+
+    /// Takes a colour (the others run through all of them).
+    pub fn coloured(self) -> bool {
+        matches!(self, Effect::Static | Effect::Breathing)
+    }
+}
+
+/// What one device, or every device, shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Light {
+    pub effect: Effect,
+    pub colour: [u8; 3],
+    /// 0 to 100.
+    pub brightness: u8,
+}
+
+impl Light {
+    pub fn of(colour: [u8; 3]) -> Light {
+        Light { effect: Effect::Static, colour, brightness: 100 }
+    }
+}
+
+/// Everything in lighting.conf.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LightingConf {
+    pub match_accent: bool,
+    pub together: bool,
+    /// Every device (and a device without a section of its own).
+    pub all: Light,
+    /// One device's own, by its name.
+    pub devices: BTreeMap<String, Light>,
+    /// The colours chosen last, newest first.
+    pub recent: Vec<[u8; 3]>,
+}
+
+impl Default for LightingConf {
+    fn default() -> LightingConf {
+        LightingConf {
+            match_accent: true,
+            together: true,
+            all: Light::of(crate::integrations::FALLBACK_ACCENT),
+            devices: BTreeMap::new(),
+            recent: vec![],
+        }
+    }
+}
+
+/// `#7c54d6`.
+pub fn hex(c: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+/// A colour as people write one: `#7C54D6`, `7C54D6`, `#75d` (each digit doubled), `124,84,214`, `124 84 214`,
+/// `rgb(124 84 214)`, `rgb(124, 84, 214)`, `hsl(258 62% 59%)` or `hsl(258, 62%, 59%)`. None for anything else.
+pub fn parse_colour(text: &str) -> Option<[u8; 3]> {
+    let t = text.trim().to_ascii_lowercase();
+    let inside = |name: &str| t.strip_prefix(name)?.trim_start().strip_prefix('(')?.strip_suffix(')').map(str::to_string);
+    let numbers = |s: &str| -> Option<Vec<f64>> {
+        let parts: Vec<&str> = s.split([',', ' ', '/']).filter(|p| !p.is_empty()).collect();
+        parts.iter().map(|p| p.trim_end_matches(['%', '°']).trim_end_matches("deg").parse::<f64>().ok().filter(|v| v.is_finite())).collect()
+    };
+    if let Some(s) = inside("hsl") {
+        let n = numbers(&s)?;
+        let [h, sat, l] = n.as_slice() else { return None };
+        if !(0.0..=100.0).contains(sat) || !(0.0..=100.0).contains(l) {
+            return None;
+        }
+        return Some(hsl(*h, sat / 100.0, l / 100.0));
+    }
+    let triple = |s: &str| -> Option<[u8; 3]> {
+        let n = numbers(s)?;
+        let [r, g, b] = n.as_slice() else { return None };
+        let part = |v: f64| ((0.0..=255.0).contains(&v) && v.fract() == 0.0).then_some(v as u8);
+        Some([part(*r)?, part(*g)?, part(*b)?])
+    };
+    if let Some(s) = inside("rgb") {
+        return triple(&s);
+    }
+    let digits = t.strip_prefix('#').unwrap_or(&t);
+    if digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        let d: Vec<u8> = digits.chars().filter_map(|c| c.to_digit(16).map(|v| v as u8)).collect();
+        return match d.len() {
+            6 => Some([d[0] * 16 + d[1], d[2] * 16 + d[3], d[4] * 16 + d[5]]),
+            3 if t.starts_with('#') => Some([d[0] * 17, d[1] * 17, d[2] * 17]),
+            _ => None,
+        };
+    }
+    if t.contains([',', ' ']) {
+        return triple(&t);
+    }
+    None
+}
+
+/// A colour from its hue (degrees, any turn), saturation and lightness (0 to 1).
+pub fn hsl(h: f64, s: f64, l: f64) -> [u8; 3] {
+    let h = h.rem_euclid(360.0) / 60.0;
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c / 2.0;
+    let part = |v: f64| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    [part(r), part(g), part(b)]
+}
+
+/// A device's name as a section's: one line, no brackets, at most 80 characters.
+pub fn device_name_ok(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 80 && !name.chars().any(|c| c.is_control() || c == '[' || c == ']') && name.trim() == name
+}
+
+impl LightingConf {
+    pub fn parse(text: &str) -> LightingConf {
+        let mut c = LightingConf::default();
+        // None: the top (every device); Some(None): a section with a name that is refused, its lines skipped
+        let mut section: Option<Option<String>> = None;
+        for raw in text.lines() {
+            // a comment is a line of its own, or what follows " # " (a colour's `#` starts none)
+            let mut line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(i) = line.find(" # ") {
+                line = line[..i].trim_end();
+            }
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                section = Some(device_name_ok(name).then(|| name.to_string()));
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) else { continue };
+            let light = match &section {
+                None => &mut c.all,
+                Some(Some(name)) => {
+                    let base = c.all;
+                    c.devices.entry(name.clone()).or_insert(base)
+                }
+                Some(None) => continue,
+            };
+            match k {
+                "effect" => {
+                    if let Some(e) = Effect::parse(v) {
+                        light.effect = e;
+                    }
+                }
+                "colour" | "color" => {
+                    if let Some(col) = parse_colour(v) {
+                        light.colour = col;
+                    }
+                }
+                "brightness" => {
+                    if let Ok(b) = v.parse::<f64>() {
+                        if b.is_finite() {
+                            light.brightness = b.round().clamp(0.0, 100.0) as u8;
+                        }
+                    }
+                }
+                "match_accent" if section.is_none() => c.match_accent = v != "0",
+                "together" if section.is_none() => c.together = v != "0",
+                "recent" if section.is_none() => {
+                    c.recent = v.split_whitespace().filter_map(parse_colour).take(RECENT).collect();
+                }
+                _ => {}
+            }
+        }
+        c
+    }
+
+    pub fn text(&self) -> String {
+        let light = |l: &Light| format!("effect = {}\ncolour = {}\nbrightness = {}\n", l.effect.word(), hex(l.colour), l.brightness);
+        let mut out = String::from("# Settings > Peripherals > Lighting\n");
+        out += &format!("match_accent = {}\ntogether = {}\n", self.match_accent as u8, self.together as u8);
+        out += &light(&self.all);
+        if !self.recent.is_empty() {
+            out += &format!("recent = {}\n", self.recent.iter().map(|c| hex(*c)).collect::<Vec<_>>().join(" "));
+        }
+        for (name, l) in self.devices.iter().filter(|(n, _)| device_name_ok(n)) {
+            out += &format!("[{name}]\n{}", light(l));
+        }
+        out
+    }
+
+    pub fn path() -> PathBuf {
+        crate::dirs::config().join("lighting.conf")
+    }
+
+    pub fn load() -> LightingConf {
+        LightingConf::load_from(&LightingConf::path())
+    }
+
+    pub fn load_from(path: &Path) -> LightingConf {
+        LightingConf::parse(&std::fs::read_to_string(path).unwrap_or_default())
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        self.save_to(&LightingConf::path())
+    }
+
+    /// Written beside and renamed, so a reader never sees half a file.
+    pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        let err = |e: std::io::Error| format!("{}: {e}", path.display());
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(err)?;
+        }
+        let tmp = path.with_extension("conf.new");
+        std::fs::write(&tmp, self.text()).map_err(err)?;
+        std::fs::rename(&tmp, path).map_err(err)
+    }
+
+    /// What a device shows: its own section when devices are set one by one, else what every device shows; in the desktop's
+    /// accent colour (`accent`) while the lights follow it.
+    pub fn light_for(&self, device: &str, accent: [u8; 3]) -> Light {
+        let mut l = if self.together { self.all } else { self.devices.get(device).copied().unwrap_or(self.all) };
+        if self.match_accent {
+            l.colour = accent;
+        }
+        l
+    }
+
+    /// A colour was chosen: it leads the remembered ones (each once).
+    pub fn remember(&mut self, colour: [u8; 3]) {
+        self.recent.retain(|c| *c != colour);
+        self.recent.insert(0, colour);
+        self.recent.truncate(RECENT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_are_read_as_people_write_them() {
+        let purple = Some([0x7c, 0x54, 0xd6]);
+        for s in ["#7C54D6", "7c54d6", " #7c54d6 ", "124,84,214", "124, 84, 214", "124 84 214", "rgb(124 84 214)", "RGB(124, 84, 214)"] {
+            assert_eq!(parse_colour(s), purple, "{s}");
+        }
+        assert_eq!(parse_colour("hsl(258 62% 59%)"), Some([125, 86, 215]), "hsl, to the nearest step (worked out by hand)");
+        assert_eq!(parse_colour("hsl(258, 62%, 59%)"), Some([125, 86, 215]));
+        assert_eq!(parse_colour("hsl(0 100% 50%)"), Some([255, 0, 0]));
+        assert_eq!(parse_colour("hsl(120deg 100% 25%)"), Some([0, 128, 0]));
+        assert_eq!(parse_colour("hsl(-120 100% 50%)"), Some([0, 0, 255]), "a hue may go round");
+        assert_eq!(parse_colour("#fff"), Some([255, 255, 255]));
+        assert_eq!(parse_colour("#f80"), Some([255, 136, 0]));
+        assert_eq!(parse_colour("000000"), Some([0, 0, 0]));
+        assert_eq!(parse_colour("123456"), Some([0x12, 0x34, 0x56]), "six digits are a hex colour");
+        for bad in [
+            "",
+            "purple",
+            "#12345",
+            "#1234567",
+            "256,0,0",
+            "1,2",
+            "1,2,3,4",
+            "rgb(1 2)",
+            "hsl(10 120% 50%)",
+            "12.5,0,0",
+            "#gg0000",
+            "fff",
+            "rgb(-1 0 0)",
+        ] {
+            assert_eq!(parse_colour(bad), None, "{bad}");
+        }
+        assert_eq!(hex([0x7c, 0x54, 0xd6]), "#7c54d6");
+    }
+
+    #[test]
+    fn the_file_is_read_and_written_and_bad_values_are_left_out() {
+        let c = LightingConf::parse("");
+        assert_eq!(c, LightingConf::default());
+        assert!(c.match_accent && c.together && c.all.effect == Effect::Static && c.all.brightness == 100);
+        let c = LightingConf::parse(
+            "# mine\nmatch_accent = 0\ntogether = 0\neffect = wave # as on the old keyboard\ncolour = #ff8800\nbrightness = 40\nrecent = #ff8800 nonsense #7c54d6\n\
+             [Example Keyboard]\neffect = breathing\ncolour = rgb(0 128 255)\n[Bad]Name]\neffect = off\n[Example Mouse]\nbrightness = 250\neffect = disco\n",
+        );
+        assert!(!c.match_accent && !c.together);
+        assert_eq!(c.all, Light { effect: Effect::Wave, colour: [255, 136, 0], brightness: 40 });
+        assert_eq!(c.recent, [[255, 136, 0], [0x7c, 0x54, 0xd6]]);
+        assert_eq!(c.devices["Example Keyboard"], Light { effect: Effect::Breathing, colour: [0, 128, 255], brightness: 40 });
+        assert_eq!(
+            c.devices["Example Mouse"],
+            Light { effect: Effect::Wave, colour: [255, 136, 0], brightness: 100 },
+            "clamped; the unknown effect skipped"
+        );
+        assert_eq!(c.devices.len(), 2, "a name that is no name is skipped with its lines");
+        assert_eq!(LightingConf::parse(&c.text()), c, "Settings writing the file back keeps it");
+    }
+
+    #[test]
+    fn what_a_device_shows() {
+        let accent = [1, 2, 3];
+        let mut c = LightingConf { all: Light { effect: Effect::Breathing, colour: [9, 9, 9], brightness: 60 }, ..Default::default() };
+        c.devices.insert("Example Mouse".into(), Light { effect: Effect::Wave, colour: [7, 7, 7], brightness: 20 });
+        // together, following the desktop: every device the same, in the accent colour
+        assert_eq!(c.light_for("Example Mouse", accent), Light { effect: Effect::Breathing, colour: accent, brightness: 60 });
+        c.match_accent = false;
+        assert_eq!(c.light_for("Example Mouse", accent).colour, [9, 9, 9], "a colour of my own");
+        c.together = false;
+        assert_eq!(c.light_for("Example Mouse", accent), Light { effect: Effect::Wave, colour: [7, 7, 7], brightness: 20 });
+        assert_eq!(c.light_for("Example Keyboard", accent), c.all, "a device without a choice of its own");
+        c.match_accent = true;
+        assert_eq!(c.light_for("Example Mouse", accent).colour, accent);
+    }
+
+    #[test]
+    fn the_last_colours_are_remembered_once_each_newest_first() {
+        let mut c = LightingConf::default();
+        for i in 0..10u8 {
+            c.remember([i, 0, 0]);
+        }
+        c.remember([5, 0, 0]);
+        assert_eq!(c.recent.len(), RECENT);
+        assert_eq!(c.recent[0], [5, 0, 0]);
+        assert_eq!(c.recent.iter().filter(|x| **x == [5, 0, 0]).count(), 1);
+    }
+}

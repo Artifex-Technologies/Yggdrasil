@@ -1,6 +1,40 @@
 # Lighting (Rust): the colours and effects of RGB equipment
 
-The first part of Yggdrasil's lighting: a Corsair Commander Pro's two LED channels.
+Two programs: the lighting service, which makes keyboard and mouse lights show what Settings chose, and a tool for a
+Corsair Commander Pro's two LED channels.
+
+## `yggdrasil-lights`: the lighting service
+
+    yggdrasil-lights apply   once: every attached device is told what it should show, where that differs from what it shows
+    yggdrasil-lights plan    what `apply` would send now, one line each; nothing is sent
+    yggdrasil-lights watch   apply, then again when a device is plugged in, OpenRazer's daemon starts, or the choice or the
+                             desktop's accent colour changes (started with the session: /etc/xdg/autostart)
+
+What to show is Settings > Peripherals > Lighting's file, `~/.config/yggdrasil/lighting.conf` (read and written by
+`yggdrasil_conf::lighting`). Without a file the lights take the desktop's accent colour (`appearance.conf`; Labyrinth's
+purple until it is changed), one colour, full brightness, every device together:
+
+    match_accent = 1          the accent colour from Appearance; 0: the colours below
+    together = 1              one choice for every device; 0: the sections below, by device name
+    effect = static           off | static | spectrum | breathing | wave
+    colour = #7c54d6
+    brightness = 100
+    recent = #7c54d6 #ff8800  the colours chosen last (Settings' swatches)
+    [Razer Example Keyboard]
+    effect = wave
+    colour = #00ff00
+    brightness = 60
+
+- **Devices run their effects themselves**, so the service sends a change once and nothing runs until the next one: `watch`
+  waits on the session bus (OpenRazer's `device_added`, and the daemon's name appearing) and on the settings folder
+  (inotify), and polls nothing. Changes that follow each other within 1.2 s are one.
+- **Only differences are sent** (`plan::razer_changes`): a zone that already shows the effect, colour and brightness is left
+  alone, so starting the service changes nothing on a device that is already right.
+- **A device shows only what it can**: for an effect a zone does not offer it gets the nearest it has (one colour for
+  breathing, the spectrum for a wave, then one colour).
+- Razer devices are reached through OpenRazer's daemon on the session bus (`razer.rs`, the same code Settings uses for
+  battery, DPI and polling rate). The daemon is never started from here; without it there is nothing to do.
+- Safe Mode starts no start-up programs, so the lights are left as they are there.
 
 ## `yggdrasil-lights-cpro`: a built-in effect for a Commander Pro channel
 
@@ -37,7 +71,10 @@ every command is sent exactly once (an answer that never comes went to the fan d
 
 ## Tests
 
-`cargo test`: each command byte by byte and their order, every effect's number, name and colour count, the request's checks
+`cargo test`: which changes a choice makes for made-up devices (the accent colour or my own, together or each device, an
+effect a zone lacks, nothing sent to a device that is already right; `plan.rs`), OpenRazer's answers read and its calls made
+against a stand-in daemon on a private bus (`razer.rs`); the lighting file's reading, writing and the colour codes are tested
+in `packages/yggdrasil-conf` (`cargo test lighting`). For the Commander Pro: each command byte by byte and their order, every effect's number, name and colour count, the request's checks
 (channels, LED counts, colours, options, anything else refused), finding the device by its USB ids in a made-up `/sys`, and
 the exchange against a stand-in device (an answer taken by the fan driver, a refused command, each command sent once). No
 test opens a real device.

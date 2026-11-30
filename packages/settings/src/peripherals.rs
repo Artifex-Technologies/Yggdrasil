@@ -19,10 +19,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
+use yggdrasil_conf::lighting::{self, Effect as LightEffect, Light, LightingConf};
 use yggdrasil_ui::theme::Palette;
 use yggdrasil_wm::input::{self, Accel, InputConf, Pointer};
 
-use crate::razer::{self, Change, Effect, ZoneKind};
+use crate::razer::{self, Change};
 use crate::{sys, ui};
 
 /// Programs that set up devices of other makers: (program, title, what it is). A row opens each one installed.
@@ -44,6 +45,7 @@ pub enum Sub {
     Main,
     Mouse,
     Keyboard,
+    Lighting,
 }
 
 /// OpenRazer's state.
@@ -157,7 +159,11 @@ pub struct State {
     razer_read: Instant,
     /// A worker that makes the Razer changes in the order asked (started at the first one).
     razer_tx: Option<Sender<(String, Change)>>,
-    pending_colour: Option<(String, ZoneKind, Effect, [u8; 3], Instant)>,
+    /// Lighting: the choice as the page shows it, the text in each colour field (by device name; "" is every device), and
+    /// since when a change waits to be saved and sent (a colour being picked settles first).
+    lighting: Option<LightingConf>,
+    light_text: std::collections::HashMap<String, String>,
+    light_dirty: Option<Instant>,
     layout: Option<Layout>,
     lights_off: bool,
     tools: Vec<usize>,
@@ -186,7 +192,9 @@ impl Default for State {
             razer: Razer::Loading(Instant::now()),
             razer_read: Instant::now(),
             razer_tx: None,
-            pending_colour: None,
+            lighting: None,
+            light_text: Default::default(),
+            light_dirty: None,
             layout: None,
             lights_off: true,
             tools: vec![],
@@ -251,17 +259,17 @@ impl State {
                 Msg::Note(n, error) => self.note = (!n.is_empty()).then_some((n, error)),
             }
         }
-        if let Some((id, z, e, c, at)) = self.pending_colour.clone() {
-            if at.elapsed() >= COLOUR_SETTLE {
-                self.pending_colour = None;
-                self.razer_change(ctx, &id, Change::Effect(z, e, c));
+        if let Some(at) = self.light_dirty {
+            if at.elapsed() >= COLOUR_SETTLE && !ctx.input(|i| i.pointer.any_down()) {
+                self.light_dirty = None;
+                self.apply_lighting(ctx);
             } else {
                 ctx.request_repaint_after(COLOUR_SETTLE);
             }
         }
         // the Razer devices are read again now and then while a page that shows them is open (not while a colour is picked)
-        let showing = matches!(self.sub, Sub::Mouse | Sub::Keyboard);
-        if showing && self.pending_colour.is_none() && self.razer_read.elapsed() >= REREAD && matches!(self.razer, Razer::Devices(_)) {
+        let showing = matches!(self.sub, Sub::Mouse | Sub::Keyboard | Sub::Lighting);
+        if showing && self.light_dirty.is_none() && self.razer_read.elapsed() >= REREAD && matches!(self.razer, Razer::Devices(_)) {
             let idle = !ctx.input(|i| i.pointer.any_down()) && ctx.input(|i| i.viewport().focused != Some(false));
             if idle {
                 self.read_razer(ctx);
@@ -362,7 +370,7 @@ impl State {
         let mut go = None;
         ui::group(ui, pal, None, |ui| {
             let mouse = if razer_mice {
-                "Pointer speed, acceleration, scrolling and buttons; lights, DPI and polling rate"
+                "Pointer speed, acceleration, scrolling and buttons; DPI and polling rate"
             } else {
                 "Pointer speed, acceleration, scrolling and buttons"
             };
@@ -370,12 +378,15 @@ impl State {
                 go = Some(Sub::Mouse);
             }
             let keys = if razer_keys {
-                "Key repeat, layout and lights; shortcuts, spelling and languages"
+                "Key repeat and layout; shortcuts, spelling and languages"
             } else {
                 "Key repeat, layout, lights off while dimmed; shortcuts, spelling and languages"
             };
             if ui::nav_row(ui, pal, false, "Keyboard", Some(keys), |_| {}) {
                 go = Some(Sub::Keyboard);
+            }
+            if ui::nav_row(ui, pal, false, "Lighting", Some("The colour and effect of keyboard, mouse and other lights"), |_| {}) {
+                go = Some(Sub::Lighting);
             }
         });
         // Razer devices that are neither (a headset, a dock, a chroma stand): their lights here
@@ -675,10 +686,9 @@ impl State {
         }
     }
 
-    /// One Razer device: its battery, a mouse's DPI and polling rate, and each lighting zone.
+    /// One Razer device: its battery, and a mouse's DPI and polling rate (its lights are the Lighting page's).
     fn razer_device(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context, d: &razer::Device) {
         let mut todo: Vec<Change> = vec![];
-        let mut colour: Option<(ZoneKind, Effect, [u8; 3])> = None;
         ui::group(ui, pal, Some(d.name.as_str()), |ui| {
             let mut first = true;
             let mut next_first = || std::mem::replace(&mut first, false);
@@ -722,49 +732,106 @@ impl State {
                     },
                 );
             }
-            for z in &d.zones {
-                let sub = match z.effect {
-                    Some(e) => e.label(),
-                    None if z.effects.is_empty() => "Brightness",
-                    None => "Another effect (set by a game or another program)",
-                };
-                ui::row(ui, pal, next_first(), z.kind.label(), Some(sub), |ui| {
-                    // right to left: the colour, the effect, the brightness
-                    if let Some(e) = z.effect.filter(|e| e.coloured()) {
-                        let mut c = self.pending_colour.as_ref().filter(|p| p.0 == d.id && p.1 == z.kind).map(|p| p.3).unwrap_or(z.color);
-                        if egui::color_picker::color_edit_button_srgb(ui, &mut c).on_hover_text("Colour").changed() {
-                            colour = Some((z.kind, e, c));
-                        }
-                    }
-                    if !z.effects.is_empty() {
-                        let text = z.effect.map(|e| e.label()).unwrap_or("Other");
-                        egui::ComboBox::from_id_salt(("razer-fx", d.id.as_str(), z.kind)).width(120.0).selected_text(text).show_ui(
-                            ui,
-                            |ui| {
-                                for e in &z.effects {
-                                    if ui.selectable_label(z.effect == Some(*e), e.label()).clicked() && z.effect != Some(*e) {
-                                        todo.push(Change::Effect(z.kind, *e, z.color));
-                                    }
-                                }
-                            },
-                        );
-                    }
-                    if let Some(b) = z.brightness {
-                        let mut v = b as f32;
-                        let r = ui::slider_range(ui, pal, &mut v, 0.0..=100.0, " %");
-                        if released(&r) {
-                            todo.push(Change::Brightness(z.kind, v.round() as f64));
-                        }
-                    }
-                });
-            }
         });
-        if let Some((z, e, c)) = colour {
-            self.pending_colour = Some((d.id.clone(), z, e, c, Instant::now()));
-            ctx.request_repaint_after(COLOUR_SETTLE);
-        }
         for t in todo {
             self.razer_change(ctx, &d.id, t);
+        }
+    }
+
+    /// Lighting: one choice for every device or each on its own; the desktop's accent colour or one of my own; an effect and
+    /// a brightness. What is chosen is saved (lighting.conf: the lighting service shows it again at every sign-in and on a
+    /// device plugged in) and sent to the devices at once.
+    pub fn lighting_page(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
+        self.note(ui, pal);
+        let mut conf = self.lighting.take().unwrap_or_else(LightingConf::load);
+        let before = conf.clone();
+        let devices: Vec<razer::Device> = self.razer_devices(|d| !d.zones.is_empty()).cloned().collect();
+        let accent = accent();
+        ui::group(ui, pal, None, |ui| {
+            ui::row(
+                ui,
+                pal,
+                true,
+                "Match the desktop's colour",
+                Some("The lights take the accent colour chosen in Appearance. Off: a colour of your own"),
+                |ui| {
+                    ui::switch(ui, pal, &mut conf.match_accent);
+                },
+            );
+            ui::row(ui, pal, false, "All devices together", Some("One choice for every light. Off: each device has its own"), |ui| {
+                ui::switch(ui, pal, &mut conf.together);
+            });
+        });
+        // the colours in use: the last few chosen, then what the devices show now
+        let mut recent = conf.recent.clone();
+        for c in devices.iter().flat_map(|d| d.zones.iter()).filter(|z| z.effect.is_some_and(|e| e != razer::Effect::Off)).map(|z| z.color)
+        {
+            if !recent.contains(&c) {
+                recent.push(c);
+            }
+        }
+        let own_colour = !conf.match_accent;
+        if conf.together {
+            let mut l = conf.all;
+            let text = self.light_text.entry(String::new()).or_default();
+            light_rows(ui, pal, "", "Every device", &mut l, own_colour, accent, &recent, text);
+            conf.all = l;
+        } else {
+            for d in &devices {
+                let mut l = conf.devices.get(&d.name).copied().unwrap_or(conf.all);
+                let text = self.light_text.entry(d.name.clone()).or_default();
+                light_rows(ui, pal, &d.name, &d.name, &mut l, own_colour, accent, &recent, text);
+                if conf.devices.contains_key(&d.name) || l != conf.all {
+                    conf.devices.insert(d.name.clone(), l);
+                }
+            }
+        }
+        if devices.is_empty() {
+            ui::footnote(
+                ui,
+                pal,
+                if matches!(self.razer, Razer::Devices(_)) {
+                    "No device with lights is attached. What you choose is kept and shown when one is."
+                } else {
+                    "No lighting driver answers (Razer devices need OpenRazer, in Agora). What you choose is kept."
+                },
+            );
+        }
+        self.razer_status(ui, pal, ctx);
+        if conf != before {
+            self.light_dirty = Some(Instant::now());
+            ctx.request_repaint_after(COLOUR_SETTLE);
+        }
+        self.lighting = Some(conf);
+    }
+
+    /// The choice saved, and every attached device told what it should show now.
+    fn apply_lighting(&mut self, ctx: &egui::Context) {
+        let Some(mut conf) = self.lighting.clone() else { return };
+        // a colour of my own that is shown now leads the colours in use (only here, once the picker has come to rest)
+        if !conf.match_accent {
+            let shown: Vec<[u8; 3]> = if conf.together { vec![conf.all] } else { conf.devices.values().copied().collect() }
+                .into_iter()
+                .filter(|l| l.effect.coloured())
+                .map(|l| l.colour)
+                .collect();
+            for c in shown {
+                conf.remember(c);
+            }
+            self.lighting = Some(conf.clone());
+        }
+        if crate::fixture::get().is_none() {
+            let (tx, c, saved) = (self.tx.clone(), ctx.clone(), conf.clone());
+            std::thread::spawn(move || {
+                if let Err(e) = saved.save() {
+                    let _ = tx.send(Msg::Note(e, true));
+                    c.request_repaint();
+                }
+            });
+        }
+        let devices: Vec<razer::Device> = self.razer_devices(|_| true).cloned().collect();
+        for (id, change) in lights::plan::razer_changes(&conf, accent(), &devices) {
+            self.razer_change(ctx, &id, change);
         }
     }
 
@@ -890,6 +957,85 @@ fn pointer_rows(ui: &mut egui::Ui, pal: &Palette, p: &mut Pointer, base: &Pointe
         }
     });
     changed
+}
+
+/// The desktop's accent colour: the one chosen in Appearance, else the operating system's.
+fn accent() -> [u8; 3] {
+    yggdrasil_conf::appearance::load().accent.unwrap_or_else(yggdrasil_conf::integrations::default_accent)
+}
+
+/// One light's rows: effect, colour (a picker, a field for a colour code, the colours in use) and brightness.
+#[allow(clippy::too_many_arguments)]
+fn light_rows(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    salt: &str,
+    title: &str,
+    l: &mut Light,
+    own_colour: bool,
+    accent: [u8; 3],
+    recent: &[[u8; 3]],
+    text: &mut String,
+) {
+    ui::group(ui, pal, Some(title), |ui| {
+        ui::row(ui, pal, true, "Effect", None, |ui| {
+            egui::ComboBox::from_id_salt(("light-fx", salt)).width(140.0).selected_text(l.effect.label()).show_ui(ui, |ui| {
+                for e in LightEffect::ALL {
+                    ui.selectable_value(&mut l.effect, e, e.label());
+                }
+            });
+        });
+        if l.effect.coloured() {
+            let sub = if own_colour {
+                "A code works too: #7c54d6, 124,84,214, rgb(124 84 214), hsl(258 62% 59%)"
+            } else {
+                "The desktop's accent colour"
+            };
+            ui::row(ui, pal, false, "Colour", Some(sub), |ui| {
+                if !own_colour {
+                    swatch(ui, accent, 22.0);
+                    ui.label(lighting::hex(accent));
+                    return;
+                }
+                // right to left: the picker, the code, the colours used last
+                if egui::color_picker::color_edit_button_srgb(ui, &mut l.colour).on_hover_text("Pick a colour").changed() {
+                    *text = lighting::hex(l.colour);
+                }
+                if text.is_empty() {
+                    *text = lighting::hex(l.colour);
+                }
+                let field = ui.add(egui::TextEdit::singleline(text).desired_width(150.0).hint_text("#7c54d6"));
+                if field.changed() {
+                    if let Some(c) = lighting::parse_colour(text) {
+                        l.colour = c;
+                    }
+                }
+                if field.lost_focus() && lighting::parse_colour(text).is_none() {
+                    *text = lighting::hex(l.colour);
+                }
+                for c in recent.iter().rev() {
+                    if swatch(ui, *c, 18.0).on_hover_text(lighting::hex(*c)).clicked() {
+                        l.colour = *c;
+                        *text = lighting::hex(*c);
+                    }
+                }
+            });
+        }
+        if l.effect != LightEffect::Off {
+            ui::row(ui, pal, false, "Brightness", None, |ui| {
+                let mut v = l.brightness as f32;
+                ui::slider_range(ui, pal, &mut v, 0.0..=100.0, " %");
+                l.brightness = v.round().clamp(0.0, 100.0) as u8;
+            });
+        }
+    });
+}
+
+/// A small square of a colour, to click.
+fn swatch(ui: &mut egui::Ui, c: [u8; 3], side: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+    ui.painter().rect_filled(rect, 4.0, egui::Color32::from_rgb(c[0], c[1], c[2]));
+    resp
 }
 
 /// The compositor's mice, one per mouse.

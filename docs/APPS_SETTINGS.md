@@ -359,9 +359,10 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
 
   ![Settings > Games](../assets/screenshots/settings-games.png)
 
-- **Peripherals** (`yggdrasil-settings peripherals`, `mouse`, `keyboard`; 2026-11-12): the mouse and the keyboard, each on its own
-  page, with the lights, DPI and polling rate of the devices that have them. It took the old Keyboard page's place in the
-  sidebar; `yggdrasil-settings keyboard:shortcuts` and `shortcuts` still open the shortcut list.
+- **Peripherals** (`yggdrasil-settings peripherals`, `mouse`, `keyboard`, `lighting`; 2026-11-12): the mouse and the keyboard,
+  each on its own page, with the DPI and polling rate of the devices that have them, and Lighting for their lights. It took
+  the old Keyboard page's place in the sidebar; `yggdrasil-settings keyboard:shortcuts` and `shortcuts` still open the
+  shortcut list.
   - **Device software** (2026-11-24): what this computer's devices ask for that is not installed, as the sign-in offer
     finds it (`/usr/lib/yggdrasil/device-offers --json`, packages/device-offers, in Agora's package), with Install, and Ask again for the ones answered
     "Don't ask again". Shown only when there is something; nothing is installed without the click.
@@ -372,6 +373,16 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     the sign-in screen: `localectl set-x11-keymap`, which asks for the password, then the running session at once), and
     "Keyboard and mouse lights off while dimmed", moved here from Power (the same `lights_off` in
     `~/.config/yggdrasil/idle.conf`). Below them Shortcuts, Spelling and languages, and the Color Picker, as before.
+  - **Lighting** (2026-11-30): the colour and effect of keyboard and mouse lights, which took the lighting rows off each
+    Razer device's card. **Match the desktop's colour** (on by default) gives the lights the accent colour from Appearance,
+    and they follow it when it changes; off, a colour of my own: a picker (a saturation and brightness square with a hue
+    slider), a field that takes a code as people write them (`#7c54d6`, `7c54d6`, `#f80`, `124,84,214`, `rgb(124 84 214)`,
+    `hsl(258 62% 59%)`) and the colours in use (the last few chosen and what the devices show now) to click. **Effect**: off,
+    one colour, spectrum, breathing or wave, and a brightness. **All devices together** (on by default) is one choice for
+    every light; off, each device has its own. A change is sent to the devices once the picker has come to rest, and saved
+    in `~/.config/yggdrasil/lighting.conf` (its form: `packages/yggdrasil-conf/src/lighting.rs`), which the lighting service
+    ([packages/lights](../packages/lights/README.md)) shows again at every sign-in and on a device that is plugged in. With no
+    device attached the page says so and keeps the choice.
   - **Where the settings go:** `~/.config/yggdrasil/input.conf` (its form is in `packages/wm/src/input.rs`), which the
     compositor reads at every start, when the file changes and on a reload (`packages/compositor/src/input.rs`), so they
     survive restarts. Settings saves the file and asks the running compositor through yggdrasil-wm to read it again, so a
@@ -425,8 +436,10 @@ About only when switched on, have no picture.
 | **Displays, one display** (`displays-single.json`): its settings at once, no box, no Disconnect. | ![Settings > Displays, one display](../assets/screenshots/settings-displays-single.png) |
 | **Sound**: the output with its volume, and a row to Microphone. | ![Settings > Sound](../assets/screenshots/settings-sound.png) |
 | **Peripherals > Mouse**: every mouse, or one by one (`peripherals.json`). | ![Settings > Peripherals > Mouse](../assets/screenshots/settings-peripherals-mouse.png) |
-| **Peripherals > Mouse, a Razer mouse**: OpenRazer's battery, DPI, polling rate and lights. | ![Settings > Peripherals > Mouse, a Razer mouse](../assets/screenshots/settings-peripherals-razer.png) |
+| **Peripherals > Mouse, a Razer mouse**: OpenRazer's battery, DPI and polling rate. | ![Settings > Peripherals > Mouse, a Razer mouse](../assets/screenshots/settings-peripherals-razer.png) |
 | **Peripherals > Keyboard**: key repeat, the layout, the lights while dimmed. | ![Settings > Peripherals > Keyboard](../assets/screenshots/settings-peripherals-keyboard.png) |
+| **Peripherals > Lighting**: the lights follow the desktop's colour, one choice for every device. | ![Settings > Peripherals > Lighting](../assets/screenshots/settings-peripherals-lighting.png) |
+| **Peripherals > Lighting, a colour of my own**: each device by itself, with the picker, the code field and the colours in use (the red line is the fixture's: nothing is sent). | ![Settings > Peripherals > Lighting, a colour of my own](../assets/screenshots/settings-peripherals-lighting-colour.png) |
 | **Peripherals > Camera**: the default camera and its preview (`system.json`; ffmpeg's test picture stands in for a camera). | ![Settings > Peripherals > Camera](../assets/screenshots/settings-camera.png) |
 | **Peripherals > Microphone**: the input device, its level, volume and mute (a made-up level). | ![Settings > Peripherals > Microphone](../assets/screenshots/settings-microphone.png) |
 | **Printers**: two printers, their ink and toner. | ![Settings > Printers](../assets/screenshots/settings-printers.png) |

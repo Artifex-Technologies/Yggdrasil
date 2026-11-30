@@ -54,6 +54,8 @@ tiny-skia = "0.12"
 yggdrasil-tzpicker = { path = "../tzpicker" }
 # Cloud Storage: the drives Minos lists under Cloud Storage, their rclone remotes and mount units (shared with Minos)
 yggdrasil-clouddrives = { path = "../clouddrives" }
+# Lighting: OpenRazer's devices and what each should show (packages/lights; the lighting service applies the same)
+yggdrasil-lights = { path = "../lights" }
 
 [dev-dependencies]
 # the Razer tests talk to a made-up daemon over a socket pair (peer to peer: no bus)

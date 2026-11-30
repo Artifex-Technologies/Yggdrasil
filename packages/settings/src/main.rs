@@ -39,7 +39,7 @@ mod printers;
 mod privmic;
 mod privpack;
 mod quit;
-mod razer;
+use lights::razer;
 mod readout;
 mod refresh;
 mod report_ui;
@@ -267,6 +267,15 @@ pub(crate) mod testkit {
 #[cfg(test)]
 mod visibility_tests {
     use super::*;
+
+    #[test]
+    fn the_lighting_page_opens_by_its_name() {
+        for arg in ["lighting", "lights", "rgb", "peripherals:lighting", "Lighting"] {
+            assert_eq!(page_from(arg), Page::Peripherals, "{arg}");
+            assert_eq!(peripheral_from(arg), peripherals::Sub::Lighting, "{arg}");
+        }
+        assert_eq!(peripheral_from("peripherals"), peripherals::Sub::Main);
+    }
 
     #[test]
     fn a_trusted_network_that_is_not_home_says_how_to_list_its_devices() {
@@ -1097,6 +1106,7 @@ fn peripheral_from(arg: &str) -> peripherals::Sub {
     let (page, sub) = arg.split_once(':').unwrap_or((arg.as_str(), ""));
     match (page, sub) {
         ("mouse", _) | ("peripherals", "mouse") => peripherals::Sub::Mouse,
+        ("lighting" | "lights" | "rgb", _) | ("peripherals", "lighting") => peripherals::Sub::Lighting,
         ("keyboard" | "shortcuts", _) | ("peripherals", "keyboard" | "shortcuts" | "spelling") => peripherals::Sub::Keyboard,
         _ => peripherals::Sub::Main,
     }
@@ -1111,8 +1121,8 @@ fn start_page() -> Page {
 fn page_from(arg: &str) -> Page {
     let arg = arg.to_lowercase();
     let arg = arg.split(':').next().unwrap_or_default().to_string();
-    // the old page names: Keyboard Shortcuts became Keyboard, and Keyboard went into Peripherals with Mouse
-    if matches!(arg.as_str(), "shortcuts" | "keyboard" | "mouse") {
+    // the old page names (Keyboard Shortcuts became Keyboard, and Keyboard went into Peripherals with Mouse), and Lighting
+    if matches!(arg.as_str(), "shortcuts" | "keyboard" | "mouse" | "lighting" | "lights" | "rgb") {
         return Page::Peripherals;
     }
     PAGES
@@ -5058,6 +5068,7 @@ impl App {
                 self.media_rows(ui, pal);
             }
             peripherals::Sub::Mouse => self.peri.mouse_page(ui, pal, ctx),
+            peripherals::Sub::Lighting => self.peri.lighting_page(ui, pal, ctx),
             peripherals::Sub::Keyboard => self.page_keyboard(ui, pal, ctx),
         }
     }

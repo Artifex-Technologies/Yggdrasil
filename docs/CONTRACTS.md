@@ -27,7 +27,8 @@ Used by: the Argus app (`argus-tools/crates/argus-app/src/theme.rs`), every Yggd
 
 ### The desktop's other settings files (`~/.config/yggdrasil/*.conf`, `/etc/yggdrasil/*`)
 
-Read through the `yggdrasil-conf` crate: `idle.conf` (the idle manager), `/etc/yggdrasil/greeter.conf` (the login screen's
+Read through the `yggdrasil-conf` crate: `idle.conf` (the idle manager), `lighting.conf` (the lights of keyboards and mice,
+[packages/lights](../packages/lights/README.md)), `/etc/yggdrasil/greeter.conf` (the login screen's
 design, session and wallpaper, [LOGIN_SCREEN.md](LOGIN_SCREEN.md)), and the power services' `/etc/yggdrasil/tuning.json`,
 `case-fans.json`, `gpu-fan.json` ([packages/power-helpers](../packages/power-helpers/README.md)).
 Used by: Labyrinth OS (its ISO profile ships defaults), LykanOS (`greeter.conf`, `idle.conf`).

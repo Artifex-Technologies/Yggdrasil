@@ -122,6 +122,7 @@ impl App {
                     None => {}
                 },
                 peripherals::Sub::Mouse => l.push("Mouse".into()),
+                peripherals::Sub::Lighting => l.push("Lighting".into()),
                 peripherals::Sub::Keyboard => {
                     l.push("Keyboard".into());
                     match self.key_sub {

@@ -1,0 +1,42 @@
+# Yggdrasil lighting service: keyboard and mouse lights show what Settings > Peripherals > Lighting chose (Rust): built from
+# packages/lights in this repository.
+pkgname=yggdrasil-lights
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Yggdrasil lighting service: keyboard and mouse lights show the colour and effect chosen in Settings"
+arch=('x86_64')
+url="https://github.com/Artifex-Technologies/Yggdrasil"
+license=('MPL-2.0')
+depends=('gcc-libs' 'dbus')
+optdepends=('openrazer-daemon: the lights of Razer keyboards and mice')
+makedepends=('cargo')
+options=('!lto')
+
+_src="$startdir/../../lights"
+# The version is the system's (VERSION at the top of this repository); the build number counts the commits since that release
+# which touch the folders above, the crates they use and this recipe (scripts/package-version.sh, Labyrinth_OS docs/VERSIONING.md)
+. "$startdir/../../../scripts/package-version.sh"
+_version "$startdir" "$_src"
+
+build() {
+  cd "$_src"
+  cargo build --release --locked --bin yggdrasil-lights --target-dir "$srcdir/target"
+}
+
+check() {
+  cd "$_src"
+  cargo test --release --locked --target-dir "$srcdir/target"
+}
+
+package() {
+  install -Dm755 "$srcdir/target/release/yggdrasil-lights" "$pkgdir/usr/bin/yggdrasil-lights"
+  # started with the session; it waits on the session bus and the settings folder and looks at nothing meanwhile
+  install -Dm644 /dev/stdin "$pkgdir/etc/xdg/autostart/yggdrasil-lights.desktop" <<'EOT'
+[Desktop Entry]
+Type=Application
+Name=Yggdrasil lighting
+Comment=Keyboard and mouse lights show what Settings > Peripherals > Lighting chose
+Exec=/usr/bin/yggdrasil-lights watch
+NoDisplay=true
+EOT
+}

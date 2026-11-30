@@ -2,7 +2,7 @@
 name = "yggdrasil-lights"
 version = "0.1.0"
 edition = "2021"
-description = "Lighting: the colours and effects of RGB equipment. First part: a Corsair Commander Pro's two LED channels, set through a root helper that accepts lighting commands only"
+description = "Lighting: the colours and effects of RGB equipment. The lighting service (yggdrasil-lights) applies what Settings saved to Razer devices through OpenRazer; a Corsair Commander Pro's two LED channels are set through a root helper that accepts lighting commands only"
 license = "MPL-2.0"
 
 # The Commander Pro's lighting commands and the exchange with the device (no other part of the device is ever addressed).
@@ -16,8 +16,25 @@ path = "src/lib.rs"
 name = "yggdrasil-lights-cpro"
 path = "src/bin/cpro.rs"
 
+# the lighting service: applies what Settings saved at sign-in, when a device comes, and when the choice or the accent changes
+[[bin]]
+name = "yggdrasil-lights"
+path = "src/bin/lights.rs"
+
 [dependencies]
 libc = "0.2"
+# lighting.conf and the desktop's accent colour
+yggdrasil-conf = { path = "../yggdrasil-conf" }
+# OpenRazer's daemon on the session bus (razer.rs; the same versions as Settings, which uses this crate)
+zbus = "5"
+serde = { version = "1", features = ["derive"] }
+# lighting.conf and appearance.conf watched without polling
+inotify = { version = "0.11", default-features = false }
+
+# razer.rs's tests: a stand-in for OpenRazer's daemon on a private connection (no bus, no device)
+[dev-dependencies]
+zbus = { version = "5", features = ["p2p"] }
+serde_json = "1"
 
 [profile.release]
 opt-level = "s"

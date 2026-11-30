@@ -18,6 +18,7 @@ pub mod dock;
 pub mod fonts;
 pub mod integrations;
 pub mod keep_running;
+pub mod lighting;
 pub mod nightlight;
 pub mod notifyrules;
 pub mod shortcuts;
