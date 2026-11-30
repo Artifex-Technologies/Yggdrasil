@@ -252,14 +252,12 @@ write-once-and-reload. **Not tested, because it needs the real machine:**
   the volume and the brightness wait for theirs. Measured headless (our compositor `--headless`, a private D-Bus, voluntary
   context switches from /proc): the event loop woke 2255 times a minute before and 4 after; all its threads 3345 before and
   about 200 after (about 100 with the screen-reader support off). `the_panel_ticks_only_while_something_goes_on`
-  (packages/compositor/tests/apps.rs) holds it there. Left to do elsewhere:
+  (packages/compositor/tests/apps.rs) holds it there. What still wakes it (known limitations):
   - **The `blocking` crate's thread pool** (blocking 1.7, through zbus) keeps its idle threads and wakes each twice a second
     for as long as the program runs. The panel's own D-Bus connections are made on sockets it opens itself, so they never
-    start it; AccessKit's (the screen-reader support) still does: 120 wake-ups a minute. A fix belongs upstream
-    (smol-rs/blocking: let idle threads end, or wait without a timeout).
-  - **Heimdall's alerts are polled** every 5 s over its local API (24-30 wake-ups a minute), since the API has no stream. A
-    long poll or a stream in Heimdall would let the panel wait instead.
-  - The Night Light keeper (yggdrasil-conf, shared with Settings) still looks at hyprsunset every 30 s.
+    start it; AccessKit's (the screen-reader support) does: 120 wake-ups a minute.
+  - **Heimdall's alerts are polled** every 5 s over its local API (24-30 wake-ups a minute): the API has no stream.
+  - The Night Light keeper (yggdrasil-conf, shared with Settings) looks at hyprsunset every 30 s.
 - Which monitor games use when fullscreen, and workspace assignment per monitor.
 
 ## Optional software

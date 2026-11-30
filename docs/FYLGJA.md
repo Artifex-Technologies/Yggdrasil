@@ -49,13 +49,6 @@ stops (checked every 30 seconds).
 - A new temperature shows at once while the light is on; the restart hyprsunset needs to take it into its profiles waits until
   the light is off, so the screen does not flash.
 
-## Still to do
-
-- Wallpaper: a "current" marker, adding a folder of your own, slideshow.
-- Keyboard use inside the notch (arrows between sections).
-- Sarina speaking her answer; Sarina's ask-box for typing.
-- A weather section.
-
 ## Not verified yet
 
 - Wi-Fi and Bluetooth toggles with a real adapter (the VM has none), Night Light against a running hyprsunset (the file it writes, the fade steps and the drop-down's drawing are tested, and Settings' rows were seen in the session; hyprsunset itself was not installed on the machine it was built on), Dark mode from the tile, choosing another sound output (the VM has one), seeking by clicking the progress bar (not built: it is display only)
