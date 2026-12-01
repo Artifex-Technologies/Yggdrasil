@@ -207,18 +207,12 @@ pub fn duration(secs: u64) -> String {
 const ROW_H: f32 = 44.0;
 const PANEL_W: f32 = 440.0;
 
-/// The transfers, their panel and their part of the bottom bar.
+/// The transfers, their panel and their part of the bottom bar. They start collapsed.
+#[derive(Default)]
 pub struct Transfers {
     q: Queue<Job>,
     /// The panel is open; collapsed, only the bottom bar's line shows.
     pub expanded: bool,
-}
-
-impl Default for Transfers {
-    fn default() -> Self {
-        // the first transfer opens the panel, as Proton Drive's does; after that it stays as it was left
-        Self { q: Queue::default(), expanded: true }
-    }
 }
 
 impl Transfers {
@@ -737,7 +731,7 @@ fn bar_colour(pal: &Palette, t: &Totals) -> Color32 {
     }
 }
 
-fn slim_bar(p: &egui::Painter, rect: Rect, frac: f32, color: Color32, pal: &Palette) {
+pub fn slim_bar(p: &egui::Painter, rect: Rect, frac: f32, color: Color32, pal: &Palette) {
     let r = CornerRadius::same((rect.height() / 2.0) as u8);
     p.rect_filled(rect, r, pal.border);
     if frac > 0.0 {
@@ -831,6 +825,12 @@ mod tests {
             assert!(Instant::now() < deadline, "the transfers did not end");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// The panel is there to be opened; on its own it stays a line and a slim bar in the bottom bar.
+    #[test]
+    fn the_transfers_start_collapsed() {
+        assert!(!Transfers::default().expanded);
     }
 
     #[test]

@@ -50,6 +50,25 @@ struct ScrubJob {
     stopped: bool,
 }
 
+/// A "Compress to" running on a thread of its own: the archive's name and the percentage for the bottom bar, and what to
+/// say when it is done.
+struct Compressing {
+    name: String,
+    percent: Arc<std::sync::atomic::AtomicU8>,
+    done: Receiver<String>,
+}
+
+/// The bottom bar's line for the archives being made: the name, the percentage and a slim bar, as the transfers have.
+fn compress_bar(ui: &mut egui::Ui, pal: &Palette, jobs: &[Compressing]) {
+    for j in jobs {
+        let n = j.percent.load(std::sync::atomic::Ordering::Relaxed);
+        ui.add(egui::Label::new(RichText::new(format!("Compressing {} · {n}%", j.name)).color(pal.text)).truncate());
+        let (rect, _) = ui.allocate_exact_size(vec2(120.0, 14.0), Sense::hover());
+        let bar = Rect::from_center_size(rect.center(), vec2(120.0, 4.0));
+        transfers::slim_bar(ui.painter(), bar, f32::from(n) / 100.0, pal.accent, pal);
+    }
+}
+
 /// One archive to extract: everything (`inner` empty) or one entry, into `dest`; `here` for Extract Here's wording.
 struct ExtractJob {
     archive: PathBuf,
@@ -2301,6 +2320,8 @@ struct App {
     /// Extract Here / Extract To running on threads of their own (Heimdall's file guard checks each file, which takes a
     /// few seconds): each sends what happened when it is done.
     extracts: Vec<Receiver<String>>,
+    /// Compress to ZIP / 7z running on threads of their own (`start_compress`).
+    compressing: Vec<Compressing>,
     status: String,
     drives: Vec<places::Drive>,
     /// Recently closed tabs (pane, folder), newest last, for Ctrl+Shift+T.
@@ -2458,6 +2479,7 @@ impl App {
             scrub_next: 0,
             strips: Vec::new(),
             extracts: Vec::new(),
+            compressing: Vec::new(),
             status: String::new(),
             drives,
             closed_tabs: Vec::new(),
@@ -2732,6 +2754,55 @@ impl App {
         self.scrub_next += 1;
         self.status = format!("Removing hidden info from {name}...");
         self.strips.push(StripJob { id: self.scrub_next, name, out, pid, rx, result: None, stopped: false });
+    }
+
+    /// Compresses on a thread of its own, so the window keeps answering: the bottom bar shows how far it is
+    /// (`compress_bar`), the status what became of it (`poll_compress`).
+    fn start_compress(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, format: Format) {
+        let Some(first) = paths.first() else { return };
+        let parent = first.parent().map(Path::to_path_buf).unwrap_or_default();
+        let base = if paths.len() == 1 {
+            first.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            "Archive".into()
+        };
+        let dest = fileops::unique_path(&parent, &format!("{base}.{}", format.ext()));
+        let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let percent = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let (tx, rx) = channel();
+        let (c, p, n) = (ctx.clone(), percent.clone(), name.clone());
+        std::thread::spawn(move || {
+            let made = archive::create(&dest, &paths, format, &mut |v| {
+                p.store(v, std::sync::atomic::Ordering::Relaxed);
+                c.request_repaint();
+            });
+            let _ = tx.send(match made {
+                Ok(()) => format!("Created {n}"),
+                Err(e) => {
+                    // the name was free before, so what is there now is this run's unfinished archive
+                    let _ = std::fs::remove_file(&dest);
+                    format!("Compress failed: {e}")
+                }
+            });
+            c.request_repaint();
+        });
+        self.compressing.push(Compressing { name, percent, done: rx });
+    }
+
+    fn poll_compress(&mut self) {
+        let mut done = vec![];
+        self.compressing.retain(|j| match j.done.try_recv() {
+            Ok(m) => {
+                done.push(m);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+        });
+        if !done.is_empty() {
+            self.status = done.join("; ");
+            self.reload_all();
+        }
     }
 
     /// Extracts on a thread of its own; the status says what happened when it is done (`poll_extracts`).
@@ -3450,21 +3521,7 @@ impl App {
                     }
                     self.start_extract(ctx, jobs);
                 }
-                Action::Compress(paths, format) => {
-                    let Some(first) = paths.first() else { continue };
-                    let parent = first.parent().map(Path::to_path_buf).unwrap_or_default();
-                    let base = if paths.len() == 1 {
-                        first.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
-                    } else {
-                        "Archive".into()
-                    };
-                    let dest = fileops::unique_path(&parent, &format!("{base}.{}", format.ext()));
-                    self.status = match archive::create(&dest, &paths, format) {
-                        Ok(()) => format!("Created {}", dest.file_name().unwrap_or_default().to_string_lossy()),
-                        Err(e) => format!("Compress failed: {e}"),
-                    };
-                    self.reload_all();
-                }
+                Action::Compress(paths, format) => self.start_compress(ctx, paths, format),
                 Action::Cut(v) if v.iter().any(|p| archive::inside(p)) => {
                     self.status = "Items inside an archive cannot be cut; copy them out instead".into();
                 }
@@ -4503,8 +4560,8 @@ impl eframe::App for App {
         // file-type filter hides files the counts would include)
         self.bar.say(std::mem::take(&mut self.status));
         let picking = self.picker.is_some();
-        if !picking || self.bar.has_message() || !self.transfers.is_empty() {
-            let (bar, tr, pane) = (&mut self.bar, &mut self.transfers, &self.panes[self.focus]);
+        if !picking || self.bar.has_message() || !self.transfers.is_empty() || !self.compressing.is_empty() {
+            let (bar, tr, pane, packing) = (&mut self.bar, &mut self.transfers, &self.panes[self.focus], &self.compressing);
             let t = &pane.tabs[pane.active];
             let view = statusbar::View {
                 dir: t.tab.history.current(),
@@ -4521,7 +4578,12 @@ impl eframe::App for App {
                 .exact_size(statusbar::HEIGHT)
                 .frame(egui::Frame::new().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(8, 0)))
                 .show(ui, |ui| {
-                    ui.horizontal_centered(|ui| bar.show(ui, &pal, &view, |ui| tr.bar(ui, &pal)));
+                    ui.horizontal_centered(|ui| {
+                        bar.show(ui, &pal, &view, |ui| {
+                            tr.bar(ui, &pal);
+                            compress_bar(ui, &pal, packing);
+                        })
+                    });
                 });
             if let Some(dir) = self.transfers.panel(&ctx, &pal, statusbar::HEIGHT) {
                 actions.push(Action::Go(self.focus, dir));
@@ -4825,6 +4887,7 @@ impl eframe::App for App {
         self.poll_scrubs(&ctx);
         self.poll_strips(&ctx);
         self.poll_extracts();
+        self.poll_compress();
         self.pump_dnd(&ctx, _frame);
         if let Some(p) = egui::DragAndDrop::payload::<DragPaths>(&ctx) {
             if let Some(pos) = ctx.pointer_latest_pos() {

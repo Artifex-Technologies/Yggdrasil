@@ -190,25 +190,99 @@ pub fn top_level_names(entries: &[ArcEntry]) -> std::collections::BTreeSet<Strin
     entries.iter().filter_map(|e| e.path.split('/').next()).filter(|s| !s.is_empty()).map(String::from).collect()
 }
 
-fn run(args: Vec<std::ffi::OsString>, cwd: Option<&Path>) -> Result<String, String> {
+fn command(args: Vec<std::ffi::OsString>, cwd: Option<&Path>) -> Result<Command, String> {
     let exe = find_7z().ok_or("7-Zip is not installed (Arch: pacman -S 7zip)")?;
     let mut c = Command::new(exe);
     c.args(args);
     if let Some(d) = cwd {
         c.current_dir(d);
     }
-    let out = c.output().map_err(|e| format!("cannot run 7-Zip: {e}"))?;
+    Ok(c)
+}
+
+/// What to tell the user when 7-Zip failed, from what it printed.
+fn failure(text: &str, err: &str) -> String {
+    let all = format!("{text}\n{err}");
+    if all.contains("Wrong password") || all.contains("Enter password") {
+        return "This archive needs a password (not supported yet)".into();
+    }
+    all.lines().find(|l| l.contains("ERROR") || l.contains("Error")).unwrap_or("7-Zip failed").trim().to_string()
+}
+
+fn run(args: Vec<std::ffi::OsString>, cwd: Option<&Path>) -> Result<String, String> {
+    let out = command(args, cwd)?.output().map_err(|e| format!("cannot run 7-Zip: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     if out.status.success() {
         return Ok(text);
     }
-    let err = String::from_utf8_lossy(&out.stderr);
-    let all = format!("{text}\n{err}");
-    if all.contains("Wrong password") || all.contains("Enter password") {
-        return Err("This archive needs a password (not supported yet)".into());
+    Err(failure(&text, &String::from_utf8_lossy(&out.stderr)))
+}
+
+/// The percentage in 7-Zip's progress output (`-bsp1`): one line it keeps rewriting with backspaces and carriage
+/// returns, " 26% 3 + folder/file". Each new value is passed on once.
+#[derive(Default)]
+struct Percent {
+    /// The piece the last read ended in.
+    tail: Vec<u8>,
+    last: Option<u8>,
+}
+
+impl Percent {
+    fn feed(&mut self, chunk: &[u8], on: &mut dyn FnMut(u8)) {
+        for &b in chunk {
+            if matches!(b, 0x08 | b'\r' | b'\n') {
+                self.tail.clear();
+            } else {
+                self.tail.push(b);
+                if b == b'%' {
+                    self.take(on);
+                }
+            }
+        }
     }
-    let msg = all.lines().find(|l| l.contains("ERROR") || l.contains("Error")).unwrap_or("7-Zip failed").trim().to_string();
-    Err(msg)
+
+    /// The piece so far is spaces, digits and the sign just read: a percentage (a "%" later in the piece is a file name).
+    fn take(&mut self, on: &mut dyn FnMut(u8)) {
+        let digits = &self.tail[..self.tail.len() - 1];
+        let Some(n) = std::str::from_utf8(digits).ok().and_then(|t| t.trim_start().parse::<u8>().ok()) else { return };
+        if n <= 100 && self.last != Some(n) {
+            self.last = Some(n);
+            on(n);
+        }
+    }
+}
+
+/// `run` for a long job: `on` hears the percentage while 7-Zip works, and 100 when it finished well.
+fn run_watched(mut args: Vec<std::ffi::OsString>, cwd: Option<&Path>, on: &mut dyn FnMut(u8)) -> Result<(), String> {
+    use std::io::Read;
+    args.insert(1, os("-bsp1"));
+    let mut c = command(args, cwd)?;
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = c.spawn().map_err(|e| format!("cannot run 7-Zip: {e}"))?;
+    let (mut out, mut err) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
+    // its errors are read beside its output, so a full pipe never stalls it
+    let errs = std::thread::spawn(move || {
+        let mut t = String::new();
+        let _ = err.read_to_string(&mut t);
+        t
+    });
+    let (mut text, mut percent, mut buf) = (Vec::new(), Percent::default(), [0u8; 4096]);
+    while let Ok(n) = out.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        text.extend_from_slice(&buf[..n]);
+        percent.feed(&buf[..n], on);
+    }
+    let status = child.wait().map_err(|e| format!("cannot run 7-Zip: {e}"))?;
+    let err = errs.join().unwrap_or_default();
+    if !status.success() {
+        return Err(failure(&String::from_utf8_lossy(&text), &err));
+    }
+    if percent.last != Some(100) {
+        on(100);
+    }
+    Ok(())
 }
 
 fn os(s: &str) -> std::ffi::OsString {
@@ -439,8 +513,8 @@ impl Format {
 }
 
 /// Compress `sources` (which must share one parent folder) into `dest_archive`. Names inside the
-/// archive are relative to that parent, so no absolute paths leak into it.
-pub fn create(dest_archive: &Path, sources: &[PathBuf], format: Format) -> Result<(), String> {
+/// archive are relative to that parent, so no absolute paths leak into it. `on` hears the percentage done as it rises.
+pub fn create(dest_archive: &Path, sources: &[PathBuf], format: Format, on: &mut dyn FnMut(u8)) -> Result<(), String> {
     let first = sources.first().ok_or("nothing to compress")?;
     let parent = first.parent().ok_or("cannot compress a drive root")?;
     let mut args = vec![os("a"), os(&format!("-t{}", format.ext())), os("-y"), os("--"), dest_archive.into()];
@@ -450,7 +524,7 @@ pub fn create(dest_archive: &Path, sources: &[PathBuf], format: Format) -> Resul
         }
         args.push(s.file_name().ok_or("bad name")?.into());
     }
-    run(args, Some(parent)).map(|_| ())
+    run_watched(args, Some(parent), on)
 }
 
 #[cfg(test)]
@@ -723,6 +797,23 @@ mod tests {
         assert!(parse_time("").is_none());
     }
 
+    /// 7-Zip rewrites one line with backspaces; the percentage is read from it as it comes, also when a read ends in
+    /// the middle of it.
+    #[test]
+    fn progress_is_read_from_the_line_7zip_keeps_rewriting() {
+        let mut p = Percent::default();
+        let mut seen = vec![];
+        p.feed(b"Creating archive: out.zip\n\n  0%\x08\x08\x08\x08    \x08\x08\x08\x08 26% 3 + src/f3", &mut |n| seen.push(n));
+        p.feed(b".bin\x08\x08\x08 5", &mut |n| seen.push(n));
+        p.feed(b"3% 3 + src/f3.bin\r", &mut |n| seen.push(n));
+        p.feed(b" 53% 3 + src/f3.bin\r\nFiles read from disk: 3\nEverything is Ok\n", &mut |n| seen.push(n));
+        assert_eq!(seen, [0, 26, 53], "each new percentage once, none from other text");
+        // a file name that looks like a percentage is not one
+        let mut q = Percent::default();
+        q.feed(b" 10% 1 + 99% done.txt\r", &mut |n| seen.push(n));
+        assert_eq!(seen.last(), Some(&10));
+    }
+
     /// Real 7-Zip round trip. Skipped (with a message) when 7-Zip is not installed.
     #[test]
     fn real_7zip_round_trip() {
@@ -738,7 +829,10 @@ mod tests {
         let sources = vec![d.join("src")];
         for (fmt, name) in [(Format::Zip, "t.zip"), (Format::SevenZ, "t.7z")] {
             let arc = d.join(name);
-            create(&arc, &sources, fmt).unwrap();
+            let mut seen = vec![];
+            create(&arc, &sources, fmt, &mut |n| seen.push(n)).unwrap();
+            assert_eq!(seen.last(), Some(&100), "{name}: a finished archive reports 100%: {seen:?}");
+            assert!(seen.windows(2).all(|w| w[0] < w[1]), "{name}: progress only goes up: {seen:?}");
             let l = list(&arc).unwrap();
             assert!(l.iter().any(|e| e.path == "src/a.txt"), "{name}: {l:?}");
             assert!(l.iter().any(|e| e.path == "src/sub dir/b.txt"));
@@ -752,7 +846,7 @@ mod tests {
         }
         // a file whose name looks like an option must not be treated as one
         std::fs::write(d.join("-x"), "dash").unwrap();
-        create(&d.join("dash.zip"), &[d.join("-x")], Format::Zip).unwrap();
+        create(&d.join("dash.zip"), &[d.join("-x")], Format::Zip, &mut |_| {}).unwrap();
         assert!(list(&d.join("dash.zip")).unwrap().iter().any(|e| e.path == "-x"));
         assert!(list(&d.join("missing.zip")).is_err());
     }

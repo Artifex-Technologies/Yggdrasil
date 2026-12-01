@@ -578,7 +578,7 @@ mod tests {
         let d = tmp("arcpv");
         std::fs::create_dir_all(d.join("src/inner")).unwrap();
         std::fs::write(d.join("src/a.txt"), "alpha").unwrap();
-        archive::create(&d.join("t.zip"), &[d.join("src")], archive::Format::Zip).unwrap();
+        archive::create(&d.join("t.zip"), &[d.join("src")], archive::Format::Zip, &mut |_| {}).unwrap();
         let p = build(&d.join("t.zip"), 128);
         assert_eq!(p.body, Body::Lines(vec!["src".into()]));
         assert!(p.details.iter().any(|(k, _)| k == "Contains"));
