@@ -16,16 +16,23 @@ import dbus
 ACCESSIBLE = "org.a11y.atspi.Accessible"
 ACTION = "org.a11y.atspi.Action"
 DESKTOP = ("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root")
-# libatspi's names for the roles of the panel's and the lock's nodes; over D-Bus a role is only its number
+# libatspi's names for the roles of the panel's, the lock's and the egui apps' nodes; over D-Bus a role is only its number
 ROLES = {
+    7: "check box",
     23: "frame",
+    29: "label",
     31: "list",
     32: "list item",
     39: "panel",
     40: "password text",
     43: "button",
+    48: "scroll bar",
+    62: "toggle button",
     63: "tool bar",
+    67: "unknown",
     75: "application",
+    79: "entry",
+    83: "heading",
     111: "log",
 }
 
@@ -81,9 +88,11 @@ def main():
         or (len(sys.argv) == 4 and sys.argv[2] == "--press")
     ):
         sys.exit(__doc__)
-    app = next((ref for ref in children(DESKTOP) if name_of(ref) == sys.argv[1]), None)
+    apps = children(DESKTOP)
+    app = next((ref for ref in apps if name_of(ref) == sys.argv[1]), None)
     if app is None:
-        print("walk_atspi: the registry knows no application called %r" % sys.argv[1], file=sys.stderr)
+        known = ", ".join(repr(name_of(ref)) for ref in apps) or "none"
+        print("walk_atspi: the registry knows no application called %r (it knows: %s)" % (sys.argv[1], known), file=sys.stderr)
         sys.exit(1)
     if len(sys.argv) == 4:
         for _, ref, _, name, _, acts in nodes(app):

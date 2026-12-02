@@ -1,0 +1,153 @@
+#!/bin/bash
+# Settings for screen readers (YGG-229): its accessibility tree read over AT-SPI the way Orca finds it.
+#
+# Settings is an egui app: eframe describes its window to screen readers through AccessKit over AT-SPI, as every egui app of
+# Yggdrasil does (Minos, Agora, the installer, ...). AccessKit switches itself on when the accessibility bus's
+# org.a11y.Status IsEnabled says a screen reader runs. This runs Settings' debug build (its made-up systems,
+# packages/settings/tests/fixtures) on Yggdrasil's compositor in its headless mode, drawn in software, with an accessibility
+# bus of its own switched on before Settings starts, as when Orca already runs; then the tree is read from the registry's
+# desktop down (walk_atspi.py). It checks that the registry lists Settings with its window named after its title, the search
+# field by its name, the sidebar's pages as toggle buttons (General, the page shown first, and Wi-Fi & Network), the first page's
+# title and its rows, the window's own buttons, and that a reader's click on Wi-Fi & Network opens that page.
+#
+#   tests/a11y/settings_a11y.sh [path/to/yggdrasil-settings]
+#       default: target/debug/yggdrasil-settings (cargo build in packages/settings; a debug build: a release build reads the
+#       computer itself); Yggdrasil's compositor: $YGGDRASIL_COMPOSITOR, else target/debug/yggdrasil-compositor
+#
+# It never touches the running desktop: every program starts from an empty environment with the test's own runtime folder,
+# Wayland socket, home folder, session bus and accessibility bus, no system bus (as panel_a11y.sh).
+# Needs dbus-daemon, busctl, at-spi2-core, python-dbus and Mesa (Settings draws through EGL in software, llvmpipe).
+# Exit status: 0 passed, 1 failed, 2 something needed is missing.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+settings=$(realpath -m "${1:-$repo/target/debug/yggdrasil-settings}")
+comp=$(realpath -m "${YGGDRASIL_COMPOSITOR:-$repo/target/debug/yggdrasil-compositor}")
+for b in "$settings" "$comp"; do [ -x "$b" ] || { echo "settings_a11y.sh: missing $b (cargo build it first)"; exit 2; }; done
+libexec() { local d; for d in /usr/lib /usr/libexec /usr/lib/at-spi2-core; do [ -x "$d/$1" ] && { echo "$d/$1"; return; }; done; }
+launcher=$(libexec at-spi-bus-launcher)
+registry=$(libexec at-spi2-registryd)
+[ -n "$launcher" ] && [ -n "$registry" ] || { echo "settings_a11y.sh: needs at-spi2-core (at-spi-bus-launcher, at-spi2-registryd)"; exit 2; }
+for t in dbus-daemon busctl python3; do command -v "$t" > /dev/null || { echo "settings_a11y.sh: needs $t"; exit 2; }; done
+python3 -I -c 'import dbus' 2> /dev/null || { echo "settings_a11y.sh: needs python-dbus"; exit 2; }
+mesa=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+[ -f "$mesa" ] || { echo "settings_a11y.sh: needs Mesa's EGL ($mesa)"; exit 2; }
+
+# short: a socket's path must fit in 108 bytes
+W=$(mktemp -d "${TMPDIR:-/tmp}/ygg-a11y.XXXXXX")
+mkdir -p "$W/run" "$W/home/.config/yggdrasil" "$W/input"
+chmod 0700 "$W/run"
+S=unix:path=$W/bus
+# an array, not a function: a program started in the background with it has its own pid in $! (a function would run in a
+# subshell of its own, and killing that subshell would leave the program running)
+in_test=(env -i PATH=/usr/bin LANG=C.UTF-8 HOME="$W/home" XDG_RUNTIME_DIR="$W/run" DBUS_SESSION_BUS_ADDRESS="$S"
+    DBUS_SYSTEM_BUS_ADDRESS="unix:path=$W/no-system-bus" GSETTINGS_BACKEND=memory)
+bus() { "${in_test[@]}" busctl --address="$S" "$@"; }
+# the test's processes still running: they carry its runtime folder
+ours() {
+    local p
+    for p in /proc/[0-9]*; do grep -qzxF "XDG_RUNTIME_DIR=$W/run" "$p/environ" 2> /dev/null && echo "${p#/proc/}"; done
+}
+pids=()
+cleanup() {
+    local i left
+    for ((i = ${#pids[@]} - 1; i >= 0; i--)); do kill "${pids[i]}" 2> /dev/null; wait "${pids[i]}" 2> /dev/null; done
+    left=$(ours)
+    if [ -n "$left" ]; then
+        echo "note  ended what was left running: $(for p in $left; do cat "/proc/$p/comm"; done 2> /dev/null | tr '\n' ' ')"
+        kill $left 2> /dev/null
+        for _ in $(seq 20); do [ -z "$(ours)" ] && break; sleep 0.1; done
+    fi
+    rm -rf "$W"
+}
+trap cleanup EXIT
+
+cat > "$W/bus.conf" << EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type><listen>$S</listen>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
+EOF
+"${in_test[@]}" dbus-daemon --config-file="$W/bus.conf" --nofork > /dev/null 2>&1 &
+pids+=($!)
+for _ in $(seq 50); do [ -S "$W/bus" ] && break; sleep 0.1; done
+[ -S "$W/bus" ] || { echo "settings_a11y.sh: the session bus did not start"; exit 1; }
+
+# the accessibility bus, as a desktop session has it: the launcher owns org.a11y.Bus (GetAddress, IsEnabled) and starts the
+# bus itself (a plain dbus-daemon, its socket in the runtime folder); the registry is the desktop that screen readers start from
+"${in_test[@]}" ATSPI_DBUS_IMPLEMENTATION=dbus-daemon "$launcher" --launch-immediately > "$W/launcher.log" 2>&1 &
+pids+=($!)
+for _ in $(seq 50); do bus status org.a11y.Bus > /dev/null 2>&1 && break; sleep 0.1; done
+A=$(bus call org.a11y.Bus /org/a11y/bus org.a11y.Bus GetAddress 2> /dev/null | sed -n 's/^s "\(.*\)"$/\1/p')
+case "$A" in
+    "unix:path=$W/"*) ;;
+    *) echo "settings_a11y.sh: no accessibility bus of the test's own (got '$A')"; cat "$W/launcher.log"; exit 1 ;;
+esac
+a11y() { "${in_test[@]}" busctl --address="$A" "$@"; }
+"${in_test[@]}" AT_SPI_BUS_ADDRESS="$A" "$registry" > "$W/registry.log" 2>&1 &
+pids+=($!)
+for _ in $(seq 50); do a11y status org.a11y.atspi.Registry > /dev/null 2>&1 && break; sleep 0.1; done
+a11y status org.a11y.atspi.Registry > /dev/null 2>&1 || { echo "settings_a11y.sh: the registry did not start"; cat "$W/registry.log"; exit 1; }
+
+"${in_test[@]}" YGGDRASIL_COMPOSITOR_XWAYLAND=0 "$comp" --headless --size 1600x900 > "$W/compositor.log" 2>&1 &
+pids+=($!)
+up=""
+for _ in $(seq 100); do
+    sock=$(sed -n 's/^WAYLAND_DISPLAY=//p' "$W/compositor.log" | head -1)
+    ctl_sock=$(sed -n 's/^YGGDRASIL_COMPOSITOR_CTL=//p' "$W/compositor.log" | head -1)
+    [ -n "$sock" ] && [ -S "$W/run/$sock" ] && [[ $ctl_sock == "$W/run/"* ]] && [ -S "$ctl_sock" ] && { up=1; break; }
+    sleep 0.1
+done
+[ -n "$up" ] || { echo "settings_a11y.sh: the compositor did not start"; cat "$W/compositor.log"; exit 1; }
+ctl() { "${in_test[@]}" "$comp" ctl --socket "$ctl_sock" "$@"; }
+
+# a screen reader is running: accessibility is on before Settings starts
+bus set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
+# drawn in software: Mesa's llvmpipe through EGL, no GPU (as the compositor's own Settings test)
+"${in_test[@]}" USER=example WAYLAND_DISPLAY="$sock" LIBGL_ALWAYS_SOFTWARE=1 __EGL_VENDOR_LIBRARY_FILENAMES="$mesa" \
+    WGPU_BACKEND=gl "$settings" > "$W/settings.log" 2>&1 &
+settings_pid=$!
+pids+=($!)
+drawn=""
+for _ in $(seq 1200); do
+    ctl windows 2> /dev/null | awk -F'\t' '$1 == "yggdrasil-settings" && $4 != "0x0" { f = 1 } END { exit !f }' &&
+        { drawn=1; break; }
+    kill -0 "$settings_pid" 2> /dev/null || break
+    sleep 0.1
+done
+[ -n "$drawn" ] || { echo "settings_a11y.sh: Settings' window did not show"; tail -20 "$W/settings.log"; exit 1; }
+# AccessKit names the application after the program's file
+walk() { "${in_test[@]}" AT_SPI_BUS_ADDRESS="$A" python3 -I "$here/walk_atspi.py" "$(basename "$settings")" "$@"; }
+for _ in $(seq 100); do
+    walk > "$W/tree" 2> "$W/walk.log" && grep -q '"Wi-Fi & Network"' "$W/tree" && break
+    sleep 0.2
+done
+echo "What a screen reader finds of Settings (the first 40 lines):"
+head -40 "$W/tree"
+[ -s "$W/walk.log" ] && tail -5 "$W/walk.log"
+
+fails=0
+check() { # check WHAT COMMAND...: "ok" when the command succeeds, else "FAIL"
+    local what=$1
+    shift
+    if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; fails=$((fails + 1)); fi
+}
+check "the registry lists Settings, with its window named after its title" grep -qxF '  frame "Settings"' "$W/tree"
+check "the search field, by its name" grep -qE '^ +entry "Search settings"' "$W/tree"
+check "the sidebar's first page, shown first" grep -qxE ' +toggle button "General" actions=click' "$W/tree"
+check "the sidebar's Wi-Fi & Network page" grep -qxE ' +toggle button "Wi-Fi & Network" actions=click' "$W/tree"
+check "the first page's title" grep -qxE ' +label "General"' "$W/tree"
+check "the first page's rows" grep -qxE ' +label "Software Update"' "$W/tree"
+check "the window's close button" grep -qxE ' +button "Close"( - Close)? actions=click' "$W/tree"
+# a reader's click on a sidebar row is the same as one with the mouse: the page opens
+walk --press "Wi-Fi & Network" 2>> "$W/walk.log"
+for _ in $(seq 50); do
+    walk > "$W/tree2" 2>> "$W/walk.log" && grep -qxE ' +label "Wi-Fi & Network"' "$W/tree2" && break
+    sleep 0.2
+done
+check "a reader's click on Wi-Fi & Network opens that page" grep -qxE ' +label "Wi-Fi & Network"' "$W/tree2"
+running() { kill -0 "$settings_pid" 2> /dev/null; }
+check "Settings is still running" running
+[ "$fails" = 0 ] && { echo "settings_a11y.sh: passed"; exit 0; }
+echo "settings_a11y.sh: $fails failed; Settings' log:"
+tail -20 "$W/settings.log"
+exit 1

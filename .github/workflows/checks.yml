@@ -154,11 +154,13 @@ jobs:
           YGGDRASIL_TEST_CURSORS="$GITHUB_WORKSPACE/target/test-cursors" \
           YGGDRASIL_TEST_APPS_REQUIRED=1 \
             cargo test --locked --test apps --test behaviour --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input -- --test-threads=2
-      - name: Screen readers, the panel and the lock screen (tests/a11y, AT-SPI on an accessibility bus of the test's own)
-        timeout-minutes: 5
+      - name: Screen readers, the panel, the lock screen and Settings (tests/a11y, AT-SPI on an accessibility bus of the test's own)
+        timeout-minutes: 8
         run: |
           tests/a11y/panel_a11y.sh target/debug/yggdrasil-panel
           tests/a11y/lock_a11y.sh target/test-auth/debug/yggdrasil-lock
+          # an egui app (eframe's AccessKit), drawn in software as in the headless tests above
+          tests/a11y/settings_a11y.sh target/debug/yggdrasil-settings
       - name: The login screen on three screens in cage (the sign-in on the main display only, the others black; power buttons, the default picture, its accessibility copy)
         timeout-minutes: 10
         run: |
