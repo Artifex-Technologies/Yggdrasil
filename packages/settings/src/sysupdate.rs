@@ -39,6 +39,8 @@ pub enum Sub {
     Main,
     Available,
     History,
+    /// Firmware for the computer's devices, through fwupd (firmware.rs).
+    Firmware,
 }
 
 /// What the page shows.

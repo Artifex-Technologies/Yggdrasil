@@ -349,13 +349,16 @@ impl App {
 
     /// General > Software Update: the big update icon with its badge, the state and when it was checked, Check for updates
     /// (Install updates once the assistant approved exactly these updates); then More options (Available Updates, Pause
-    /// updates, Update history, App Updates) and Help with updates.
+    /// updates, Update history, App Updates, Firmware) and Help with updates.
     pub(crate) fn page_software_update(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         match self.upd_sub {
             sysupdate::Sub::Available => return self.page_available_updates(ui, pal),
             sysupdate::Sub::History => return self.page_update_history(ui, pal),
+            sysupdate::Sub::Firmware => return self.firmware.page(ui, pal, ctx, self.sys_clock24),
             sysupdate::Sub::Main => {}
         }
+        // a firmware update that ended meanwhile: its count for the row below
+        self.firmware.poll();
         let Some(s) = self.data.sys_updates.clone() else { return loading(ui) };
         let now = yggdrasil_updates::pause::now();
         let approved = matches!(s.validation, sysupdate::Validation::Approved(_)) && !s.updates.is_empty();
@@ -448,6 +451,11 @@ impl App {
             if option_row(ui, pal, false, Icon::Apps, "App Updates", Some("Apps, Flatpaks and the system's own apps, in Agora"), "") {
                 open_updates();
             }
+            let count = self.firmware.count().map(|n| n.to_string()).unwrap_or_default();
+            let sub = "BIOS, Thunderbolt, docks, fingerprint readers and disks, through fwupd";
+            if option_row(ui, pal, false, Icon::Gear, "Firmware", Some(sub), &count) {
+                go = Some(sysupdate::Sub::Firmware);
+            }
         });
         ui.add_space(12.0);
         ui::group(ui, pal, Some("Related support"), |ui| {
@@ -456,6 +464,7 @@ impl App {
                     "Check for updates asks the update servers what is new, without changing anything; it never needs a password.",
                     "Installing is Agora's: its Updates page installs the system's and the apps' updates with one administrator password, and shows its progress.",
                     "Update history lists every update and install, including those made with pacman in a terminal.",
+                    "Firmware lists the devices fwupd can update (BIOS, Thunderbolt, docks, fingerprint readers, disks) from LVFS; its list is fetched only when you press Refresh there.",
                     "More in the Yggdrasil documentation: docs/APPS_SETTINGS.md, Software Update.",
                 ] {
                     ui.add(egui::Label::new(RichText::new(line).color(pal.dim)).wrap());
@@ -475,6 +484,9 @@ impl App {
         }
         if let Some(g) = go {
             self.upd_sub = g;
+            if g == sysupdate::Sub::Firmware {
+                self.firmware.open(ctx);
+            }
             if g == sysupdate::Sub::History {
                 self.sys_history = None;
                 let (tx, ctx) = (self.tx.clone(), ctx.clone());

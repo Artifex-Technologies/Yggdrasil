@@ -10,7 +10,7 @@
 //! asking OpenRazer's daemon (none when it is missing: as if OpenRazer were not installed), takes the programs in `tools` as
 //! the ones installed, and the compositor's devices from `run`'s `yggdrasil-compositor ctl devices`. `files` stands in for the
 //! files a page reads where it says so. Release builds never read it. Examples: packages/settings/tests/fixtures/wifi.json,
-//! peripherals.json, holds.json.
+//! peripherals.json, holds.json, firmware.json.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;

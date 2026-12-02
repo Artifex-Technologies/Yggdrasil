@@ -75,6 +75,7 @@ impl App {
                 crate::sysupdate::Sub::Main => {}
                 crate::sysupdate::Sub::Available => l.push("Available Updates".into()),
                 crate::sysupdate::Sub::History => l.push("Update History".into()),
+                crate::sysupdate::Sub::Firmware => l.push("Firmware".into()),
             },
             Page::Bluetooth => {
                 if let Some(mac) = &self.bt_open {

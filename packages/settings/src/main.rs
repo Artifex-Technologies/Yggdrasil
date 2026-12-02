@@ -20,6 +20,7 @@ mod displays;
 mod displays_ui;
 mod distress;
 mod fans;
+mod firmware;
 mod fixture;
 mod fontlib;
 mod fonts_ui;
@@ -229,7 +230,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 27] = [
     (Page::About, "About", Icon::Info, "General", "version system information hardware"),
     (Page::DateTime, "Date & Time", Icon::Clock, "General", "clock timezone"),
     (Page::Storage, "Storage", Icon::Gear, "General", "disk space free used"),
-    (Page::SoftwareUpdate, "Software Update", Icon::Gear, "General", "updates upgrade packages pacman version"),
+    (Page::SoftwareUpdate, "Software Update", Icon::Gear, "General", "updates upgrade packages pacman version firmware bios fwupd lvfs"),
     (Page::Language, "Language & Region", Icon::Keyboard, "General", "locale formats country"),
 ];
 
@@ -547,6 +548,8 @@ struct App {
     /// History's transactions (read when it opens) and the clock's format for "Checked 10:42".
     sys_checking: bool,
     upd_sub: sysupdate::Sub,
+    /// Software Update > Firmware (fwupd): its own state, read when it is opened.
+    firmware: firmware::State,
     sys_history: Option<Vec<yggdrasil_updates::history::Transaction>>,
     sys_clock24: bool,
     /// Until when automatic checks are paused (yggdrasil_updates::pause), read when the page opens.
@@ -760,7 +763,8 @@ impl App {
             multilink: None,
             wifi_check_running: false,
             sys_checking: false,
-            upd_sub: sysupdate::Sub::Main,
+            upd_sub: if start_sub() == "firmware" { sysupdate::Sub::Firmware } else { sysupdate::Sub::Main },
+            firmware: Default::default(),
             sys_history: None,
             sys_clock24: true,
             sys_paused: None,
@@ -912,6 +916,9 @@ impl App {
     fn load(&mut self, page: Page, ctx: &egui::Context) {
         if page == Page::Peripherals {
             self.peri.open(ctx);
+        }
+        if page == Page::SoftwareUpdate && self.upd_sub == sysupdate::Sub::Firmware {
+            self.firmware.open(ctx);
         }
         if page == Page::Apps {
             self.lookalike_warn = privpack::pref(yggdrasil_ui::privacy_prefs::LOOKALIKE_WARNINGS);
@@ -1212,6 +1219,10 @@ fn page_from(arg: &str) -> Page {
     // the old page names (Keyboard Shortcuts became Keyboard, and Keyboard went into Peripherals with Mouse), and Lighting
     if matches!(arg.as_str(), "shortcuts" | "keyboard" | "mouse" | "lighting" | "lights" | "rgb") {
         return Page::Peripherals;
+    }
+    // Software Update > Firmware: `firmware`, or `softwareupdate:firmware`
+    if arg == "firmware" {
+        return Page::SoftwareUpdate;
     }
     PAGES
         .iter()

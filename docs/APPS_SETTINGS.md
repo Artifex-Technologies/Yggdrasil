@@ -49,6 +49,40 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     problem (the hook for Sarina's update follow-up).
   - **App Updates** opens Agora's Updates (apps, Flatpaks, our own packages). No count: Agora works it out live (yay and
     Flatpak over the network), which is not cheap enough for this page.
+  - **Firmware** (`src/firmware.rs`, since 2026-12-02; `yggdrasil-settings firmware` opens it): firmware for the BIOS,
+    Thunderbolt, docks, fingerprint readers, disks and other devices, through fwupd, from the Linux Vendor Firmware Service
+    (LVFS, fwupd.org), where Lenovo, Dell, HP and other makers publish it; no account. I put it here, next to the system's
+    updates, because it is an update like them (Windows and macOS keep firmware in their update page too); About only
+    describes the computer, and the Devices pages set devices up. The row shows how many updates wait, once the page was
+    opened.
+    - **Reading** is `fwupdmgr get-updates --json` (every device LVFS has firmware for, with its newer releases) and
+      `fwupdmgr get-remotes --json` (when LVFS's list was last fetched): what fwupd already knows, on this computer; neither
+      contacts LVFS, neither needs a password. Read when the page opens and after a refresh or an update; nothing is read on a
+      timer.
+    - Each **update** shows the device, its maker, the firmware on it now -> the new one, the download size, the urgency when
+      it is high or critical, and the release notes' summary (their first paragraph; "Release notes" opens all of them). A
+      device fwupd cannot update right now says why ("Plug in the charger first", "Open the lid first") and has no Update.
+      Devices updated already that wait for a restart are listed under **Waiting for a restart**; the ones with LVFS's newest
+      firmware are named in a line.
+    - **Update** asks first ("Update System Firmware to 0.1.32?", with what to mind: the charger, not unplugging the device,
+      the TPM's recovery key when the firmware is measured by the TPM, and that some firmware is written at the next
+      restart), then runs `fwupdmgr update --no-reboot-check --no-metadata-check DEVICE-ID` as me: it never restarts the
+      computer and never fetches the list by itself. fwupd asks polkit with its own actions: an active local user may
+      install firmware LVFS signed without a password (`update-internal-trusted`, `update-hotplug-trusted`); anything else asks
+      for an administrator's password through the desktop's password box. Without a terminal fwupdmgr asks nothing and writes
+      its progress ("Downloading…: 45.0%"), which the page shows as a bar; then it says how it ended (installed; written at
+      the next restart; or fwupd's own reason) and reads the list again.
+    - **Refresh** runs `fwupdmgr refresh`, which downloads the list from LVFS, and only when pressed; the page says so under
+      the button. fwupd itself does not fetch a list that is less than a day old ("already fetched within the last day").
+    - Without fwupd (no `/usr/bin/fwupdmgr`), one line points to Agora's "Firmware updates" component (Open in Agora), with
+      **Install** when this computer's device offers list it (the same install as Peripherals > Device software:
+      `/usr/lib/yggdrasil/device-offers --install ID`).
+    - Fixture: `tests/fixtures/firmware.json`, a made-up laptop with two updates (its system firmware and its fingerprint
+      sensor) and a disk that is current, in fwupdmgr's own JSON (fwupd 2.1). The JSON shape comes from fwupd's source
+      (libfwupd's `fwupd_device_add_json`, `fwupd_release_add_json`; `fu-util.c`'s get-updates and progress output), since
+      fwupd is not installed on the computer I built this on. Tests: parsing it, errors and device problems, release notes,
+      the command lines, an update run against a stand-in for fwupdmgr (never the real one) with its progress and outcome,
+      and the page drawn headless (it asks before an update; without fwupd it points to Agora).
   - **Related support > Help with updates**: a few lines on what each part does.
   **Validated before installing**: Sarina (optional) is to try updates in a Limbo guest before they are installed (her
   limbo-validate, with a profile I write). Not built yet; the hook is `sysupdate::validation`: with no assistant nothing is
@@ -877,5 +911,8 @@ namespace); `sudo bash tests/appnet_ask/kernel_log_check.sh` (the real kernel lo
 - No network usage per app (the running time is counted).
 - Software Update: the updates count as validated only when an assistant writes the `update_verdict` file (docs/INTEGRATIONS.md);
   there are no advanced options (check automatically, update source, AUR updates).
+- Firmware: one device at a time, always its newest release (fwupd's choice); no downgrades, no other branches, no LVFS
+  testing remote and no reports to LVFS from the page (fwupdmgr in a terminal does those). Not yet tried against a real fwupd:
+  the page was built from fwupd's source and tested with fixtures.
 - The network kind ("This network is") is your choice only: Heimdall's suggestion is not shown, and a new network that cannot
   be classified is not asked about.
