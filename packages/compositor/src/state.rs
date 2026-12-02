@@ -63,7 +63,9 @@ use smithay::xwayland::X11Surface;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod bar;
 mod stacking;
+pub use bar::STRIP_H;
 use stacking::Under;
 
 smithay::render_elements! {
@@ -314,6 +316,10 @@ pub struct App {
     pub socket: String,
     fonts: Option<Fonts>,
     bars: HashMap<WlSurface, Bar>,
+    /// Where each decorated window's controls go and when its top strip is looked at next (corners.rs, state/bar.rs).
+    corners: HashMap<WlSurface, crate::corners::Corner>,
+    /// When the compositor is woken next to look at a window's top strip (one timer for all of them).
+    corner_timer: Option<std::time::Instant>,
     /// Windows that have a title bar drawn by the compositor (they asked for server-side decoration).
     decorated: Vec<WlSurface>,
     decorate_all: bool,
@@ -760,7 +766,8 @@ pub fn ignores_maximize(w: &Window) -> bool {
 pub fn asked_size(w: &Window) -> Option<smithay::utils::Size<i32, Logical>> {
     let t = w.toplevel()?;
     let pending = t.with_pending_state(|p| p.size);
-    pending.filter(|p| p.w > 0 && p.h > 0 && Some(*p) != t.with_committed_state(|c| c.and_then(|c| c.size)))
+    let b = bar_height(w);
+    pending.filter(|p| p.w > 0 && p.h > 0 && Some(*p) != t.with_committed_state(|c| c.and_then(|c| c.size))).map(|p| (p.w, p.h + b).into())
 }
 
 /// A window's size as it will be: the one asked for while the program has not drawn it yet, else its own.
@@ -773,7 +780,7 @@ fn size_to_be(w: &Window) -> smithay::utils::Size<i32, Logical> {
 pub fn window_size(w: &Window) -> smithay::utils::Size<i32, Logical> {
     match w.x11_surface() {
         Some(x) => x11_rect(x).size,
-        None => w.geometry().size,
+        None => with_bar(w.geometry(), bar_height(w)).size,
     }
 }
 
@@ -790,11 +797,10 @@ pub fn shadow(x: &X11Surface) -> FrameExtents<i32, Logical> {
     let s = x.frame_extents();
     let size = x.last_configure().size;
     let sides = [s.left, s.right, s.top, s.bottom].iter().all(|v| (0..=MAX_SHADOW).contains(v));
-    if sides && s.left + s.right < size.w && s.top + s.bottom < size.h {
-        s
-    } else {
-        FrameExtents::default()
-    }
+    let mut s = if sides && s.left + s.right < size.w && s.top + s.bottom < size.h { s } else { FrameExtents::default() };
+    // the compositor's bar above it: its X window starts that far below the window's top
+    s.top -= x11_bar(x);
+    s
 }
 
 /// A window's geometry: the part of its surface that is the window, without a client-side shadow, from the surface's origin.
@@ -803,11 +809,61 @@ pub fn shadow(x: &X11Surface) -> FrameExtents<i32, Logical> {
 /// size, so both take the one decided when it was placed. Smithay's own geometry takes any _GTK_FRAME_EXTENTS: a window whose
 /// shadow was not believed was listed as all of its X window, but drawn and clicked as nothing of it or a strip. Smithay's
 /// `Space` still uses its own to work out which outputs a window is on.
+///
+/// A window with the compositor's bar above its picture (corners.rs: its controls had no free corner) is the bar and the
+/// picture together, from here and everywhere that places, sizes or hits it: its geometry starts `bar_height` above the
+/// program's own (for an X11 window the bar is part of `shadow`, a top edge less than none, so its X window sits below it).
 pub fn window_geometry(w: &Window) -> Rectangle<i32, Logical> {
     match w.x11_surface() {
         Some(x) => x.bbox() - placed_shadow(x),
-        None => w.geometry(),
+        None => with_bar(w.geometry(), bar_height(w)),
     }
+}
+
+/// The compositor's bar above a window's picture: its height (0: none), kept with the window and its X11 surface.
+pub struct BarHeight(pub std::cell::Cell<i32>);
+
+/// The height of the bar a window has now (0: none).
+pub fn bar_height(w: &Window) -> i32 {
+    match w.x11_surface() {
+        Some(x) => x11_bar(x),
+        None => w.user_data().get::<BarHeight>().map(|b| b.0.get()).unwrap_or(0),
+    }
+}
+
+fn x11_bar(x: &X11Surface) -> i32 {
+    x.user_data().get::<BarHeight>().map(|b| b.0.get()).unwrap_or(0)
+}
+
+/// Give a window a bar of `h` (0: none). Only the record: the caller places the window anew (state/bar.rs, `apply_bar`).
+pub fn set_bar_height(w: &Window, h: i32) {
+    match w.x11_surface() {
+        Some(x) => x.user_data().get_or_insert(|| BarHeight(std::cell::Cell::new(0))).0.set(h),
+        None => w.user_data().get_or_insert(|| BarHeight(std::cell::Cell::new(0))).0.set(h),
+    }
+}
+
+/// A Wayland window's own geometry with a bar of `b` above it; one that has drawn nothing yet stays nothing.
+fn with_bar(g: Rectangle<i32, Logical>, b: i32) -> Rectangle<i32, Logical> {
+    if b <= 0 || g.size.w <= 0 || g.size.h <= 0 {
+        return g;
+    }
+    Rectangle::new((g.loc.x, g.loc.y - b).into(), (g.size.w, g.size.h + b).into())
+}
+
+/// The size to ask a Wayland program for, for a window of `size` (its bar comes off the height).
+pub fn sent_size(w: &Window, size: smithay::utils::Size<i32, Logical>) -> smithay::utils::Size<i32, Logical> {
+    (size.w, (size.h - bar_height(w)).max(1)).into()
+}
+
+/// The program's own part of a window: its geometry without the compositor's bar (what the program draws).
+pub fn picture_geometry(w: &Window) -> Rectangle<i32, Logical> {
+    let g = window_geometry(w);
+    let b = bar_height(w);
+    if b <= 0 || g.size.h <= b {
+        return g;
+    }
+    Rectangle::new((g.loc.x, g.loc.y + b).into(), (g.size.w, g.size.h - b).into())
 }
 
 /// The shadow `x11_place` last placed an X11 window's X window around.
@@ -927,6 +983,8 @@ impl App {
             socket: String::new(),
             fonts: Fonts::load(),
             bars: HashMap::new(),
+            corners: HashMap::new(),
+            corner_timer: None,
             decorated: vec![],
             decorate_all: std::env::var("YGGDRASIL_COMPOSITOR_DECORATE").map(|v| v == "all").unwrap_or(false),
             bar_hover: None,
@@ -1019,6 +1077,7 @@ impl App {
         } else if !on {
             self.decorated.retain(|s| s != surface);
             self.bars.remove(surface);
+            self.no_more_controls(surface);
         }
         self.wake();
     }
@@ -1053,10 +1112,12 @@ impl App {
                 self.saved.push((s.clone(), Rectangle::new(loc, window_size(window))));
             }
         }
+        // a full screen window has no bar; any other keeps its own (state/bar.rs)
+        set_bar_height(window, self.wanted_bar(window, state == xdg_toplevel::State::Fullscreen));
         if let Some(t) = window.toplevel() {
             t.with_pending_state(|s| {
                 s.states.set(state);
-                s.size = Some(area.size);
+                s.size = Some(sent_size(window, area.size));
             });
             t.send_configure();
         } else if let Some(x) = window.x11_surface() {
@@ -1086,6 +1147,8 @@ impl App {
             return;
         }
         let surface = surface_of(window);
+        // back from full screen: its bar again, if it has one
+        set_bar_height(window, self.wanted_bar(window, false));
         let back = surface.as_ref().and_then(|surface| self.saved.iter().position(|(s, _)| s == surface)).map(|i| self.saved.remove(i).1);
         // as the session's keep-clear does: a window that comes back nearly as big as the free room gets a normal size, and none
         // comes back under the bar or the dock
@@ -1105,7 +1168,7 @@ impl App {
                 ] {
                     s.states.unset(st);
                 }
-                s.size = back.map(|r| r.size);
+                s.size = back.map(|r| sent_size(window, r.size));
             });
             t.send_configure();
         } else if let Some(x) = window.x11_surface() {
@@ -1158,7 +1221,7 @@ impl App {
                 ] {
                     s.states.unset(st);
                 }
-                s.size = Some(rect.size);
+                s.size = Some(sent_size(window, rect.size));
             });
             t.send_configure();
         } else if let Some(x) = window.x11_surface() {
@@ -1227,7 +1290,7 @@ impl App {
     fn place_at(&mut self, w: &Window, r: Rectangle<i32, Logical>) {
         if let Some(t) = w.toplevel() {
             if r.size != size_to_be(w) {
-                t.with_pending_state(|s| s.size = Some(r.size));
+                t.with_pending_state(|s| s.size = Some(sent_size(w, r.size)));
                 t.send_pending_configure();
             }
         } else {
@@ -1517,6 +1580,7 @@ impl App {
             self.foreign_removed(s);
             self.capture_source_gone(|src| matches!(src, crate::capture::Source::Window(w) if w == s));
             self.decorated.retain(|x| x != s);
+            self.corners.remove(s);
             self.focus_order.retain(|x| x != s);
             self.close_frames.retain(|(x, _)| x != s);
             self.opened_at.retain(|x| x != s);
@@ -2074,7 +2138,7 @@ impl App {
             .map(|r| Rectangle::new((r.loc.x + b, r.loc.y + b).into(), ((r.size.w - 2 * b).max(1), (r.size.h - 2 * b).max(1)).into()));
         for (w, r) in tiled.iter().zip(boxes) {
             if let Some(t) = w.toplevel() {
-                t.with_pending_state(|s| s.size = Some(r.size));
+                t.with_pending_state(|s| s.size = Some(sent_size(w, r.size)));
                 t.send_pending_configure();
             } else if w.x11_surface().is_some() {
                 x11_place(w, r.loc, r.size);
@@ -2508,17 +2572,21 @@ impl App {
         self.decorated.contains(&s) && !win_has(w, xdg_toplevel::State::Fullscreen)
     }
 
-    /// The window controls (the pill at the top right inside the window), in screen coordinates.
+    /// The window controls (the pill), in screen coordinates: in the window's top right corner, its top left (corners.rs: the
+    /// right one held the program's own buttons), or at the right end of its bar.
     fn bar_rect(&self, w: &Window) -> Option<Rectangle<i32, Logical>> {
         if !self.bar_visible(w) {
             return None;
         }
         let loc = self.space.element_location(w)?;
         let size = window_geometry(w).size;
-        Some(Rectangle::new(
-            (loc.x + size.w - deco::PILL_W - deco::MARGIN_X, loc.y + deco::MARGIN_Y).into(),
-            (deco::PILL_W, deco::PILL_H).into(),
-        ))
+        let right = loc.x + size.w - deco::PILL_W - deco::MARGIN_X;
+        let at = match self.controls_place(w) {
+            crate::corners::Place::Right => (right, loc.y + deco::MARGIN_Y),
+            crate::corners::Place::Left => (loc.x + deco::MARGIN_X, loc.y + deco::MARGIN_Y),
+            crate::corners::Place::Bar => (right, loc.y + (bar_height(w) - deco::PILL_H) / 2),
+        };
+        Some(Rectangle::new(at.into(), (deco::PILL_W, deco::PILL_H).into()))
     }
 
     /// Super and the left button move the window under the pointer, Super and the right button resize it (from the nearest corner).
@@ -2759,6 +2827,12 @@ impl App {
                         out.push(R::Elem::from(el));
                     }
                 }
+                // the bar under the pill, above the program's picture, in the colour of the program's own top strip
+                if let Some((strip, id, rgb)) = self.bar_strip(&w) {
+                    let corner = at(strip.loc).to_i32_round();
+                    let size = strip.size.to_f64().upscale(cam.zoom).to_physical_precise_round(cam.scale);
+                    out.push(R::Elem::from(crate::look::Strip::new(id, Rectangle::new(corner, size), [rgb[0], rgb[1], rgb[2], 255])));
+                }
             }
             // drawn at `rect`: its picture stretched there while an animation runs, else as it is
             // (made at the output's scale `s0`, stretched about the corner by the animation and the magnifier together)
@@ -2951,7 +3025,7 @@ impl App {
             self.parked[i].2 = n.loc;
             if n.size != r.size {
                 if let Some(t) = w.toplevel() {
-                    t.with_pending_state(|s| s.size = Some(n.size));
+                    t.with_pending_state(|s| s.size = Some(sent_size(&w, n.size)));
                     t.send_pending_configure();
                 }
             }
@@ -4130,6 +4204,7 @@ impl XdgDecorationHandler for App {
     fn decoration_destroyed(&mut self, toplevel: ToplevelSurface) {
         self.decorated.retain(|s| s != toplevel.wl_surface());
         self.bars.remove(toplevel.wl_surface());
+        self.no_more_controls(toplevel.wl_surface());
         self.retile();
     }
 }
@@ -4139,6 +4214,7 @@ impl App {
         t.with_pending_state(|s| s.decoration_mode = Some(DecoMode::ClientSide));
         self.decorated.retain(|s| s != t.wl_surface());
         self.bars.remove(t.wl_surface());
+        self.no_more_controls(t.wl_surface());
         t.send_pending_configure();
         self.retile();
     }

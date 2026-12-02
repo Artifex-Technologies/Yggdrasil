@@ -934,6 +934,29 @@ impl Client {
         self.state.frames.get(&w.index).copied().unwrap_or(0)
     }
 
+    /// Draw `w` in `argb` with boxes of other colours on it ((x, y, width, height, argb), in the buffer's pixels), at the size
+    /// the compositor gave it, else `size`.
+    pub fn draw_marked(&mut self, w: &Window, size: (i32, i32), argb: u32, marks: &[(i32, i32, i32, i32, u32)]) -> (i32, i32) {
+        let given = self.state.wins[w.index].size;
+        let (bw, bh) = if given.0 > 0 && given.1 > 0 { given } else { size };
+        let (pool, f) = self.pool(bw * bh * 4);
+        let mut data = Vec::with_capacity((bw * bh * 4) as usize);
+        for y in 0..bh {
+            for x in 0..bw {
+                let c = marks.iter().rev().find(|m| x >= m.0 && x < m.0 + m.2 && y >= m.1 && y < m.1 + m.3).map_or(argb, |m| m.4);
+                data.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        (&f).write_all(&data).unwrap();
+        let b = pool.create_buffer(0, bw, bh, bw * 4, wl_shm::Format::Argb8888, &self.qh, ());
+        pool.destroy();
+        w.surface.attach(Some(&b), 0, 0);
+        w.surface.damage_buffer(0, 0, bw, bh);
+        w.surface.commit();
+        self.roundtrip();
+        (bw, bh)
+    }
+
     pub fn draw(&mut self, w: &Window, size: (i32, i32), argb: u32) -> (i32, i32) {
         let given = self.state.wins[w.index].size;
         let (bw, bh) = if given.0 > 0 && given.1 > 0 { given } else { size };

@@ -84,7 +84,7 @@ impl Follow for Resize {
         w = w.max(MIN_W);
         h = h.max(MIN_H);
         if let Some(t) = self.window.toplevel() {
-            t.with_pending_state(|s| s.size = Some((w, h).into()));
+            t.with_pending_state(|s| s.size = Some(crate::state::sent_size(&self.window, (w, h).into())));
             t.send_pending_configure();
         }
         // dragging the left or top edge also moves the window's corner, so the opposite edge stays where it was

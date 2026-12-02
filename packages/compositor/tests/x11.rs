@@ -1387,3 +1387,57 @@ fn an_x11_shadow_that_leaves_no_window_is_not_believed() {
     let room = maximized_in((0, 0, 800, 600));
     settled(room, room, "the window maximized");
 }
+
+/// An X11 program that leaves the window's controls to the compositor but has buttons of its own in both top corners (as
+/// Spotify does) gets the compositor's bar above its picture (src/corners.rs): the window keeps its outer rectangle, its X
+/// window moves down by the bar's height and is that much shorter, and the close button is in the bar.
+#[test]
+fn an_x11_window_with_buttons_in_both_top_corners_gets_a_bar_and_its_x_window_moves_below_it() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "an X11 window's bar");
+    let (comp, display) = with_xwayland_on(&["--size", "1600x900"], |_| {});
+    let (conn, screen) = x11rb::connect(Some(&display)).expect("connect to XWayland");
+    let root = conn.setup().roots[screen].root;
+    let win = conn.generate_id().unwrap();
+    let aux = CreateWindowAux::new().background_pixel(0x141418);
+    conn.create_window(0, win, root, 0, 0, 800, 500, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"x11bar\0X11bar\0").unwrap();
+    // its own buttons: light child windows, two at the left end of its top strip and one (an avatar) at the right end
+    for (x, y, w, h) in [(12, 6, 18, 18), (40, 6, 18, 18), (764, 4, 24, 24)] {
+        let b = conn.generate_id().unwrap();
+        conn.create_window(0, b, win, x, y, w, h, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new().background_pixel(0xe6e6e6))
+            .unwrap();
+        conn.map_window(b).unwrap();
+    }
+    conn.map_window(win).unwrap();
+    conn.flush().unwrap();
+    comp.wait(10, "the window shown", |c| c.window("X11bar").is_some());
+    let (x, y, w, h) = comp.window("X11bar").unwrap().rect();
+    let x_window = || {
+        let at = conn.translate_coordinates(win, root, 0, 0).unwrap().reply().unwrap();
+        let size = conn.get_geometry(win).unwrap().reply().unwrap();
+        (at.dst_x as i32, at.dst_y as i32, size.width as i32, size.height as i32)
+    };
+    let start = Instant::now();
+    while x_window() != (x, y + 30, w, h - 30) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the X window at {:?}, the window at {:?}\n{}",
+            x_window(),
+            (x, y, w, h),
+            comp.log_tail(20)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(comp.window("X11bar").unwrap().rect(), (x, y, w, h), "listed as before: the bar and the picture together");
+    let red = |c: &Compositor| {
+        let p = c.screenshot("HEADLESS-1").at((x + w - 4 - 14) as usize, (y + 15) as usize);
+        (p.0 as i32 - 255).abs() < 9 && (p.1 as i32 - 95).abs() < 9 && (p.2 as i32 - 87).abs() < 9
+    };
+    comp.wait(5, "the close button in the bar", red);
+    let p = comp.screenshot("HEADLESS-1").at((x + 20) as usize, (y + 30 + 14) as usize);
+    assert!(p.0 > 200 && p.1 > 200, "the program's own first button, below the bar: {p:?}");
+}

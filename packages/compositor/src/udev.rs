@@ -1667,6 +1667,7 @@ fn draw_all(udev: &Rc<RefCell<Udev>>, app: &mut App) {
         }
     }
     serve_copies(udev, app);
+    look_at_corners(udev, app);
     if drew {
         after_frame(udev, app);
     }
@@ -1897,6 +1898,23 @@ macro_rules! follow_mode {
 /// the laptop's own behind the closed lid (`lid_dark`).
 fn dark(app: &App, o: &Output, lid_dark: bool) -> bool {
     lid_dark || !app.power.is_on(o) || !app.space.outputs().any(|x| x == o)
+}
+
+/// The decorated windows' top strips due to be looked at (readback.rs `corners`), drawn with the boot GPU's renderer.
+fn look_at_corners(udev: &Rc<RefCell<Udev>>, app: &mut App) {
+    let mut guard = udev.borrow_mut();
+    let b = &mut *guard;
+    let primary = b.primary;
+    let Some(key) = b.devices.keys().find(|n| same_gpu(**n, primary)).or_else(|| b.devices.keys().next()).copied() else { return };
+    let Some(dev) = b.devices.get_mut(&key) else { return };
+    match &mut dev.gpu {
+        Gpu::Gles { renderer, .. } => crate::readback::corners::<GlesRenderer, GlesRenderbuffer>(&mut **renderer, Fourcc::Abgr8888, app),
+        Gpu::Pixman { renderer, .. } => crate::readback::corners::<PixmanRenderer, smithay::reexports::pixman::Image<'static, 'static>>(
+            &mut **renderer,
+            Fourcc::Argb8888,
+            app,
+        ),
+    }
 }
 
 /// The screen copies asked for (readback.rs), drawn with the boot GPU's renderer.

@@ -88,6 +88,37 @@ where
     Ok(Picture { data: to_xrgb(bytes, w, h, rgba), stride: w * 4 })
 }
 
+/// The top strips of the decorated windows due to be looked at (corners.rs: where their controls go), each drawn on its own
+/// at its screen's scale from the program's own picture (without the compositor's bar) and read back.
+pub fn corners<R, T>(renderer: &mut R, format: Fourcc, app: &mut App)
+where
+    R: Draw + Offscreen<T> + Bind<T> + ExportMem,
+    R::TextureId: Texture + Send + Clone + 'static,
+{
+    let now = std::time::Instant::now();
+    for w in app.corner_jobs(now) {
+        let scale = app.window_output(&w).current_scale().fractional_scale();
+        let g = crate::state::picture_geometry(&w);
+        let (width, height) = strip_size(g.size, scale);
+        let at = smithay::utils::Point::<i32, Physical>::from((
+            -(g.loc.x as f64 * scale).round() as i32,
+            -(g.loc.y as f64 * scale).round() as i32,
+        ));
+        let els: Vec<WaylandSurfaceRenderElement<R>> = w.render_elements(renderer, at, smithay::utils::Scale::from(scale), 1.0);
+        let size = Size::<i32, Physical>::from((width as i32, height as i32));
+        match draw_and_read::<R, T, _>(renderer, format, size, scale, Transform::Normal, &els, [0.0, 0.0, 0.0, 0.0]) {
+            Ok(pic) => app.corner_found(&w, &pic.data, pic.stride, (width, height), scale, now),
+            Err(e) => eprintln!("yggdrasil-compositor: a window's top strip: {e}"),
+        }
+    }
+}
+
+/// The pixel size of a window's top strip at `scale` (its whole width, `STRIP_H` or less).
+pub fn strip_size(size: smithay::utils::Size<i32, smithay::utils::Logical>, scale: f64) -> (usize, usize) {
+    let h = crate::state::STRIP_H.min(size.h).max(1);
+    (((size.w.max(1) as f64) * scale).round() as usize, ((h as f64) * scale).round() as usize)
+}
+
 /// Draw `elements` straight into a program's GPU buffer, and wait until the GPU is done with it.
 fn draw_into<R, E>(
     renderer: &mut R,

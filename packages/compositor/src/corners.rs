@@ -1,0 +1,215 @@
+//! Where a decorated window's controls go (YGG-225). The round buttons sit in the window's top right corner, over the program's
+//! own picture, which suits a program with a menu or tool bar whose right end is empty (most Qt programs). A program with its
+//! own buttons there (Spotify's bell, friends and profile; pdfcraft's tools) had them covered. So the compositor looks at the
+//! window's top strip: the top right corner when it is calm (one colour, nothing drawn on it), else the top left when that is,
+//! else a bar of its own above the program's picture, in the colour of the program's top strip, with the buttons at its right
+//! end (the owner's choice, 2026-12-01: never a "free spot" somewhere along the edge).
+//!
+//! The strip is looked at a moment after the window first shows, twice more while its program fills it in, and again after its
+//! size changes. A window only ever moves on (top right, then top left, then the bar), so its controls never jump back and
+//! forth while its program redraws. The bar is part of the window from then on: placing, maximizing and snapping work on the
+//! bar and the picture together, and the program is given the height less the bar (state.rs: `window_geometry`, `sent_size`).
+
+use std::time::{Duration, Instant};
+
+use crate::deco::{MARGIN_X, MARGIN_Y, PILL_H, PILL_W};
+
+/// The bar's height: the pill and a pixel of room above and below it.
+pub const BAR_H: i32 = PILL_H + 2;
+
+/// How much of a corner may differ from its main colour and still count as calm (anti-aliasing, a faint gradient).
+const CALM_SHARE: f64 = 0.985;
+/// How far (per channel, 0-255) a pixel may be from the main colour and still count as it.
+const NEAR: i32 = 14;
+/// Room kept around the pill when its corner is looked at, so a button just beside it counts too.
+const AROUND: i32 = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Place {
+    Right,
+    Left,
+    Bar,
+}
+
+/// One window's controls: where they are, the colour of its top strip (the bar's), and when it is looked at next.
+#[derive(Clone, Debug)]
+pub struct Corner {
+    pub place: Place,
+    pub color: [u8; 3],
+    /// the window's size when it was last looked at
+    checked: Option<(i32, i32)>,
+    due: Option<Instant>,
+    looks: u8,
+}
+
+/// After the first look, the ones that follow while the program fills its window in.
+const AGAIN: [Duration; 2] = [Duration::from_millis(1500), Duration::from_secs(5)];
+/// The first look, after the window shows or its size changes.
+const FIRST: Duration = Duration::from_millis(400);
+
+impl Corner {
+    pub fn new(now: Instant) -> Corner {
+        Corner { place: Place::Right, color: [0, 0, 0], checked: None, due: Some(now + FIRST), looks: 0 }
+    }
+
+    /// Whether the window (now `size`) should be looked at now: when it is due, or its size changed since the last look (a
+    /// look is then due a moment later, once the program has drawn at the new size).
+    pub fn due(&mut self, size: (i32, i32), now: Instant) -> bool {
+        if self.checked.is_some_and(|c| c != size) && self.due.is_none() {
+            self.due = Some(now + FIRST);
+            self.looks = 0;
+        }
+        self.due.is_some_and(|d| now >= d)
+    }
+
+    /// When the next look is due (None: not until the window's size changes).
+    pub fn next(&self) -> Option<Instant> {
+        self.due
+    }
+
+    /// What one look found (`found`: where the controls can go, and the top strip's colour) for the window at `size`; true
+    /// when the place changed. The place only moves on, never back.
+    pub fn seen(&mut self, found: (Place, [u8; 3]), size: (i32, i32), now: Instant) -> bool {
+        self.checked = Some(size);
+        self.due = AGAIN.get(self.looks as usize).map(|d| now + *d);
+        self.looks = self.looks.saturating_add(1);
+        let before = self.place;
+        if found.0 > self.place {
+            self.place = found.0;
+            self.color = found.1;
+        } else if self.place != Place::Bar {
+            self.color = found.1;
+        }
+        self.place != before
+    }
+}
+
+/// The main colour of a rectangle of a picture (B G R X bytes, `stride` bytes a row), when the rectangle is calm: nearly all of
+/// it within `NEAR` of that colour. None when anything is drawn on it, or the rectangle is not in the picture.
+pub fn calm(px: &[u8], stride: usize, (x, y, w, h): (usize, usize, usize, usize)) -> Option<[u8; 3]> {
+    if w == 0 || h == 0 || (x + w) * 4 > stride || px.len() < (y + h - 1) * stride + (x + w) * 4 {
+        return None;
+    }
+    let at = |cx: usize, cy: usize| {
+        let i = cy * stride + cx * 4;
+        [px[i + 2], px[i + 1], px[i]]
+    };
+    // the main colour: the most common one, counted in coarse steps so anti-aliasing does not split it
+    let mut counts: std::collections::HashMap<[u8; 3], (u32, [u8; 3])> = std::collections::HashMap::new();
+    for cy in y..y + h {
+        for cx in x..x + w {
+            let c = at(cx, cy);
+            let e = counts.entry([c[0] >> 3, c[1] >> 3, c[2] >> 3]).or_insert((0, c));
+            e.0 += 1;
+        }
+    }
+    let main = counts.values().max_by_key(|(n, _)| *n)?.1;
+    let near = |c: [u8; 3]| (0..3).all(|k| (c[k] as i32 - main[k] as i32).abs() <= NEAR);
+    let mut ok = 0usize;
+    for cy in y..y + h {
+        for cx in x..x + w {
+            ok += near(at(cx, cy)) as usize;
+        }
+    }
+    (ok as f64 >= CALM_SHARE * (w * h) as f64).then_some(main)
+}
+
+/// Where the controls of a window can go, from its top strip (`px`, `width` x `height` pixels at `scale`, B G R X): the top
+/// right corner when it is calm, else the top left, else a bar; with the calm corner's main colour, or for a bar the colour of
+/// the strip's first pixel (its top left, the program's own background there).
+pub fn decide(px: &[u8], stride: usize, width: usize, height: usize, scale: f64) -> (Place, [u8; 3]) {
+    let p = |v: i32| ((v as f64) * scale).round() as usize;
+    // the pill's own rectangle with AROUND pixels of room on its sides and below it
+    let (w, around) = (p(PILL_W + 2 * AROUND), p(AROUND));
+    let (top, h) = (p(MARGIN_Y), p(MARGIN_Y + PILL_H + AROUND).min(height).saturating_sub(p(MARGIN_Y)));
+    let first = if px.len() >= 4 { [px[2], px[1], px[0]] } else { [0, 0, 0] };
+    if width < p(MARGIN_X + PILL_W) || h == 0 {
+        return (Place::Bar, first);
+    }
+    let rx = (width + around).saturating_sub(p(MARGIN_X) + p(PILL_W) + around);
+    let right = (rx, top, w.min(width - rx), h);
+    let left = (p(MARGIN_X).saturating_sub(around), top, w.min(width), h);
+    if let Some(c) = calm(px, stride, right) {
+        return (Place::Right, c);
+    }
+    if let Some(c) = calm(px, stride, left) {
+        return (Place::Left, c);
+    }
+    (Place::Bar, first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A strip `w` x `h` (scale 1) of one colour, with boxes of another drawn on it.
+    fn strip(w: usize, h: usize, bg: [u8; 3], boxes: &[(usize, usize, usize, usize)]) -> Vec<u8> {
+        let mut px = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let inside = boxes.iter().any(|&(bx, by, bw, bh)| x >= bx && x < bx + bw && y >= by && y < by + bh);
+                let c = if inside { [230, 230, 230] } else { bg };
+                let i = (y * w + x) * 4;
+                px[i..i + 4].copy_from_slice(&[c[2], c[1], c[0], 255]);
+            }
+        }
+        px
+    }
+
+    #[test]
+    fn a_calm_corner_keeps_the_controls_top_right() {
+        let px = strip(800, 40, [18, 18, 18], &[(20, 10, 16, 16)]);
+        assert_eq!(decide(&px, 800 * 4, 800, 40, 1.0), (Place::Right, [18, 18, 18]));
+    }
+
+    #[test]
+    fn buttons_in_the_top_right_send_them_top_left_when_that_is_calm() {
+        // Spotify-like: a bell, a friends button and an avatar at the right end
+        let px = strip(800, 40, [0, 0, 0], &[(700, 8, 18, 18), (730, 8, 18, 18), (764, 6, 24, 24)]);
+        assert_eq!(decide(&px, 800 * 4, 800, 40, 1.0).0, Place::Left);
+    }
+
+    #[test]
+    fn buttons_in_both_corners_give_a_bar_in_the_strips_colour() {
+        let px = strip(800, 40, [12, 12, 12], &[(12, 8, 18, 18), (40, 8, 18, 18), (740, 8, 20, 20)]);
+        assert_eq!(decide(&px, 800 * 4, 800, 40, 1.0), (Place::Bar, [12, 12, 12]));
+    }
+
+    #[test]
+    fn at_a_larger_scale_the_corners_are_scaled_too() {
+        // a button 1.5 times as far in, at 1.5 times the size: still in the corner looked at
+        let px = strip(1200, 60, [250, 250, 250], &[(1110, 12, 27, 27)]);
+        assert_eq!(decide(&px, 1200 * 4, 1200, 60, 1.5).0, Place::Left);
+        let calm_px = strip(1200, 60, [250, 250, 250], &[(500, 12, 27, 27)]);
+        assert_eq!(decide(&calm_px, 1200 * 4, 1200, 60, 1.5).0, Place::Right);
+    }
+
+    #[test]
+    fn a_strip_too_small_is_never_calm_and_a_rectangle_outside_it_is_refused() {
+        let px = strip(60, 10, [0, 0, 0], &[]);
+        assert_eq!(decide(&px, 60 * 4, 60, 10, 1.0).0, Place::Bar, "narrower than the pill");
+        assert_eq!(calm(&px, 60 * 4, (50, 0, 20, 5)), None);
+        assert_eq!(calm(&px, 60 * 4, (0, 0, 0, 5)), None);
+    }
+
+    #[test]
+    fn a_window_only_moves_on_and_is_looked_at_again_after_a_size_change() {
+        let t0 = Instant::now();
+        let mut c = Corner::new(t0);
+        assert!(!c.due((800, 600), t0), "not at once: the program has not drawn yet");
+        assert!(c.due((800, 600), t0 + FIRST));
+        // the first look: still empty, so top right; then the program draws its buttons
+        assert!(!c.seen((Place::Right, [0, 0, 0]), (800, 600), t0 + FIRST));
+        assert!(c.due((800, 600), t0 + FIRST + AGAIN[0]));
+        assert!(c.seen((Place::Bar, [9, 9, 9]), (800, 600), t0 + FIRST + AGAIN[0]));
+        assert_eq!((c.place, c.color), (Place::Bar, [9, 9, 9]));
+        // a later look that finds a calm corner does not move it back, nor change the bar's colour
+        assert!(!c.seen((Place::Right, [200, 200, 200]), (800, 600), t0 + FIRST + AGAIN[1]));
+        assert_eq!((c.place, c.color), (Place::Bar, [9, 9, 9]));
+        // three looks, then none until the size changes
+        assert!(!c.due((800, 600), t0 + Duration::from_secs(60)));
+        let later = t0 + Duration::from_secs(60);
+        assert!(!c.due((800, 570), later), "a size change: a look a moment later");
+        assert!(c.due((800, 570), later + FIRST));
+    }
+}

@@ -22,6 +22,7 @@ mod capture;
 mod configs;
 mod constraints;
 mod control;
+mod corners;
 mod ctm;
 mod deco;
 mod draw;

@@ -130,6 +130,12 @@ impl App {
                 return Some(Under::Controls(w.clone(), deco::hit(pos.x - r.loc.x as f64)));
             }
         }
+        // the rest of the compositor's bar above its picture: held to move the window, as the pill's grip
+        if let Some((strip, ..)) = self.bar_strip(w) {
+            if strip.to_f64().contains(pos) {
+                return Some(Under::Controls(w.clone(), Hit::Drag));
+            }
+        }
         let inner = Rectangle::new(loc, geo.size).to_f64();
         let around = |by: f64| inner + FrameExtents::new(by, by, by, by);
         let decorated = self.bar_visible(w);

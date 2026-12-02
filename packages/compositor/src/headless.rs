@@ -408,6 +408,7 @@ impl Headless {
         }
         self.serve_copies(app);
         self.serve_captures(app);
+        self.look_at_corners(app);
         self.last = Instant::now();
         // an animation running: the next frame (at most one every 16 ms)
         if app.animating() {
@@ -526,14 +527,38 @@ impl Headless {
         }
     }
 
+    /// The decorated windows' top strips due to be looked at (corners.rs), each drawn on its own from the program's picture.
+    fn look_at_corners(&mut self, app: &mut App) {
+        let now = Instant::now();
+        for w in app.corner_jobs(now) {
+            let scale = app.window_output(&w).current_scale().fractional_scale();
+            let g = state::picture_geometry(&w);
+            let (width, height) = crate::readback::strip_size(g.size, scale);
+            if let Some(image) = self.picture_from(&w, g, (width as u32, height as u32), scale) {
+                let (bytes, stride) = pixels(&image);
+                app.corner_found(&w, bytes, stride, (width, height), scale, now);
+            }
+        }
+    }
+
     /// A window drawn on its own, `size` pixels at `scale` (its own picture and its menus, without the compositor's border and
     /// shadow; transparent where it draws nothing): its copy, whether it is covered, on another desktop or minimized. (Drawn into
     /// a picture of its own and then copied: Smithay cannot draw into a program's shared memory while it reads the window's.)
     fn window_picture(&mut self, w: &smithay::desktop::Window, size: (u32, u32), scale: f64) -> Option<Image<'static, 'static>> {
+        self.picture_from(w, state::window_geometry(w), size, scale)
+    }
+
+    /// A window drawn on its own with `geo` (from its surface's origin) at the picture's top left corner.
+    fn picture_from(
+        &mut self,
+        w: &smithay::desktop::Window,
+        geo: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+        size: (u32, u32),
+        scale: f64,
+    ) -> Option<Image<'static, 'static>> {
         use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
         use smithay::backend::renderer::element::AsRenderElements;
         let mut image = self.renderer.create_buffer(Fourcc::Argb8888, (size.0 as i32, size.1 as i32).into()).ok()?;
-        let geo = state::window_geometry(w);
         let at = smithay::utils::Point::<i32, smithay::utils::Physical>::from((
             -(geo.loc.x as f64 * scale).round() as i32,
             -(geo.loc.y as f64 * scale).round() as i32,
