@@ -23,6 +23,8 @@ use yggdrasil_ui::theme::Palette;
 pub const HEIGHT: f32 = 28.0;
 /// How long a status message stays.
 const MESSAGE_FOR: Duration = Duration::from_secs(8);
+/// How many recently counted folders keep their walk's result (YGG-173: a folder visited again shows its size at once).
+const RECENT: usize = 24;
 /// A folder whose listing keeps changing (a copy into it) is walked again at most this often.
 const REWALK_AFTER: Duration = Duration::from_secs(2);
 
@@ -109,6 +111,8 @@ pub struct StatusBar {
     rewalk_at: Option<Instant>,
     /// The folder's total, once the walk is in.
     total: Option<u64>,
+    /// Recent walks' results: the folder, the hidden-items setting, the folders walked and what they held (newest last).
+    recent: Vec<(PathBuf, bool, Vec<PathBuf>, Counted)>,
     /// The selection's fingerprint (how many, and their paths hashed together) and sums.
     sel_key: (usize, u64, u64),
     sel: SelSum,
@@ -139,6 +143,7 @@ impl StatusBar {
         }
         if let Some(c) = self.counter.as_ref().and_then(|c| c.poll()) {
             self.counter = None;
+            self.remember(&c);
             self.counted = Some(c);
             self.sum_folders(v);
             self.generation += 1;
@@ -239,7 +244,26 @@ impl StatusBar {
         if self.counted.as_ref().is_some_and(|c| c.bytes.len() != self.walk_dirs.len()) {
             self.counted = None;
         }
+        // a folder counted recently, with the same folders in it: its size at once, while the walk counts it again
+        if self.counted.is_none() {
+            self.counted = self
+                .recent
+                .iter()
+                .rev()
+                .find(|(d, h, dirs, _)| d == v.dir && *h == v.hidden && *dirs == self.walk_dirs)
+                .map(|(.., c)| c.clone());
+        }
         self.sum_folders(v);
+    }
+
+    /// Keeps a walk's result for the folder it was for (the newest RECENT only).
+    fn remember(&mut self, c: &Counted) {
+        let Some((dir, hidden)) = self.walk_for.clone() else { return };
+        self.recent.retain(|(d, h, ..)| !(d == &dir && *h == hidden));
+        self.recent.push((dir, hidden, self.walk_dirs.clone(), c.clone()));
+        if self.recent.len() > RECENT {
+            self.recent.remove(0);
+        }
     }
 
     /// The folder's total from the walk: the files shown plus the folders shown (the filter applies).
@@ -433,6 +457,55 @@ mod tests {
             assert!(Instant::now() < deadline, "the walk did not end");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// YGG-173: a folder counted before shows its size at once when visited again (the walk runs again behind it); one whose
+    /// folders changed waits for the new walk.
+    #[test]
+    fn a_folder_visited_again_shows_its_size_at_once() {
+        let a = tmp("again-a");
+        let b = tmp("again-b");
+        std::fs::create_dir_all(a.join("sub")).unwrap();
+        std::fs::write(a.join("sub/x.bin"), vec![0u8; 500]).unwrap();
+        std::fs::create_dir_all(b.join("other")).unwrap();
+        let (ea, eb) = (listing::read_dir(&a).unwrap(), listing::read_dir(&b).unwrap());
+        let ctx = egui::Context::default();
+        let none = BTreeSet::new();
+        let mut bar = StatusBar::default();
+        let va = View {
+            dir: &a,
+            entries: &ea,
+            results: None,
+            query: "",
+            filter: "",
+            hidden: false,
+            selected: &none,
+            loading: false,
+            counts: true,
+        };
+        bar.update(&ctx, &va);
+        assert_eq!(bar.total, None, "the first visit waits for the walk");
+        wait_for(&mut bar, &ctx, &va);
+        assert_eq!(bar.total, Some(500));
+        let vb = View { dir: &b, entries: &eb, ..va };
+        bar.update(&ctx, &vb);
+        wait_for(&mut bar, &ctx, &vb);
+        // back to a: at once, from what was counted
+        bar.update(&ctx, &va);
+        assert!(bar.counter.is_some(), "counted again behind it");
+        assert_eq!(bar.total, Some(500), "shown at once");
+        wait_for(&mut bar, &ctx, &va);
+        // a's folders changed: no old figure for the new list
+        std::fs::create_dir_all(a.join("new")).unwrap();
+        let ea2 = listing::read_dir(&a).unwrap();
+        let vb2 = View { dir: &b, entries: &eb, ..va };
+        bar.update(&ctx, &vb2);
+        wait_for(&mut bar, &ctx, &vb2);
+        let va2 = View { entries: &ea2, ..va };
+        bar.update(&ctx, &va2);
+        assert_eq!(bar.total, None);
+        wait_for(&mut bar, &ctx, &va2);
+        assert_eq!(bar.total, Some(500));
     }
 
     #[test]
