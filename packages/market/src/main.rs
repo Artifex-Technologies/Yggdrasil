@@ -87,6 +87,12 @@ struct App {
     /// The operating system's catalog as it was when the list of apps was last built (`catalog::os_catalog_mark`).
     catalog_mark: u64,
     show_log: HashSet<String>,
+    /// What each entry's last job ran (its name, what it did, the program and arguments, what a cancel removes), for Retry;
+    /// the entries whose stalled job is being cancelled to run again (YGG-194); a kept output being read (its first line and
+    /// its text).
+    last_cmd: HashMap<String, LastCmd>,
+    retry: HashSet<String>,
+    reading: Option<(String, String)>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     // the "add a repository" form
@@ -158,6 +164,9 @@ impl App {
             last_check: None,
             catalog_mark: 0,
             show_log: HashSet::new(),
+            last_cmd: HashMap::new(),
+            retry: HashSet::new(),
+            reading: None,
             tx,
             rx,
             add_name: String::new(),
@@ -298,6 +307,12 @@ impl App {
                 }
                 Msg::Finished(id) => {
                     self.busy.remove(&id);
+                    // a stalled job cancelled to run again (YGG-194)
+                    if self.retry.remove(&id) {
+                        if let Some((name, op, prog, args, undo)) = self.last_cmd.get(&id).cloned() {
+                            self.start_job(ctx, &id, &name, op, prog, args, undo);
+                        }
+                    }
                     // the next waiting package operation's turn
                     if let Some(p) = self.queue.next(&self.jobs) {
                         self.launch(ctx, p);
@@ -563,6 +578,7 @@ impl App {
         args: Vec<String>,
         undo: install::Undo,
     ) {
+        self.last_cmd.insert(id.to_string(), (name.to_string(), op, prog.clone(), args.clone(), undo.clone()));
         // one package operation at a time: a new one waits its turn (the package database has one lock)
         let job = install::queued(id, name, op);
         let pending = install::Pending { job: job.clone(), prog, args, undo };
@@ -634,7 +650,22 @@ impl App {
                     install::Status::Cancelled => format!("{} was cancelled", j.title),
                 };
                 ui.label(RichText::new(head).strong());
+                let stalled = j.stalled(Instant::now());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // a stalled step: run it again (it is cancelled, what it had is removed, and it starts anew)
+                    if stalled.is_some() && !j.cancel_requested && j.op != install::Op::UpdateAll && self.last_cmd.contains_key(&j.id) {
+                        if ui
+                            .add(egui::Label::new(RichText::new("Retry").size(12.5).color(self.pal.accent)).sense(Sense::click()))
+                            .clicked()
+                        {
+                            if let Some(h) = self.jobs.iter().find(|h| h.lock().map(|g| g.id == j.id && g.status.active()).unwrap_or(false))
+                            {
+                                self.retry.insert(j.id.clone());
+                                install::request_cancel(h);
+                            }
+                        }
+                        ui.add_space(10.0);
+                    }
                     if j.status.active() && !j.cancel_requested && j.op != install::Op::UpdateAll {
                         if ui.add(egui::Label::new(RichText::new("Cancel").size(12.5).color(self.pal.red)).sense(Sense::click())).clicked()
                         {
@@ -663,9 +694,16 @@ impl App {
                     }
                 });
             });
-            match &j.status {
-                install::Status::Failed(why) => {
+            // while it runs, look again now and then: a step that stops printing shows as stalled
+            if j.status == install::Status::Running {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(20));
+            }
+            match (&j.status, j.stalled(Instant::now())) {
+                (install::Status::Failed(why), _) => {
                     ui.label(RichText::new(why).color(self.pal.red));
+                }
+                (_, Some(quiet)) => {
+                    ui.label(RichText::new(stalled_text(quiet, j.op)).size(12.5).color(self.pal.amber));
                 }
                 _ => {
                     ui.label(RichText::new(&j.phase).size(12.5).color(self.pal.dim));
@@ -793,7 +831,6 @@ impl App {
         let jobs: Vec<install::Job> = self.jobs.iter().rev().filter_map(|j| j.lock().ok().map(|g| g.clone())).collect();
         if jobs.is_empty() {
             ui.label(RichText::new("Nothing running. Installs, removals and updates show up here while they work.").color(self.pal.dim));
-            return;
         }
         for j in &jobs {
             self.progress_card(ui, j);
@@ -801,6 +838,35 @@ impl App {
         }
         if jobs.iter().any(|j| !j.status.active()) && ui.button("Clear finished").clicked() {
             self.jobs.retain(|j| j.lock().map(|g| g.status.active()).unwrap_or(false));
+        }
+        // what earlier jobs printed, kept after Agora closed (YGG-194)
+        let kept = install::kept_outputs(&install::jobs_dir());
+        if !kept.is_empty() {
+            self.section(ui, "Earlier jobs", None);
+            for k in &kept {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&k.title).size(13.0));
+                    ui.label(RichText::new(ago(k.at)).size(12.0).color(self.pal.dim));
+                    if ui
+                        .add(egui::Label::new(RichText::new("Show output").size(12.5).color(self.pal.accent)).sense(Sense::click()))
+                        .clicked()
+                    {
+                        let text = std::fs::read_to_string(&k.path).unwrap_or_default();
+                        self.reading = Some((k.title.clone(), text));
+                    }
+                });
+            }
+        }
+        if let Some((title, text)) = self.reading.clone() {
+            let mut open = true;
+            egui::Window::new(title).open(&mut open).default_size(vec2(720.0, 420.0)).collapsible(false).show(ui.ctx(), |ui| {
+                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0)).selectable(true));
+                });
+            });
+            if !open {
+                self.reading = None;
+            }
         }
     }
 
@@ -1975,6 +2041,33 @@ impl eframe::App for App {
     }
 }
 
+/// An entry's last job: its name, what it did, the program and arguments, what a cancel removes.
+type LastCmd = (String, install::Op, String, Vec<String>, install::Undo);
+
+/// What a stalled step's card says: how long it has printed nothing, and what can be done.
+fn stalled_text(quiet: std::time::Duration, op: install::Op) -> String {
+    let min = quiet.as_secs() / 60;
+    let what = if op == install::Op::UpdateAll {
+        "it may still be working; if the internet dropped, it may never go on"
+    } else {
+        "Retry runs it again, Cancel stops it"
+    };
+    format!("Stalled: nothing new for {min} minutes; {what}")
+}
+
+/// "just now", "5 minutes ago", "3 hours ago", "2 days ago" for a time in seconds since 1970.
+fn ago(at: i64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(at);
+    let s = (now - at).max(0);
+    let (n, unit) = match s {
+        0..=59 => return "just now".into(),
+        60..=3599 => (s / 60, "minute"),
+        3600..=86_399 => (s / 3600, "hour"),
+        _ => (s / 86_400, "day"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
 /// The line at the top of Updates: what a full update takes, and how many it holds back (listed below the rest, YGG-224).
 fn updates_line(n: usize, held: usize) -> String {
     let s = |k: usize| if k == 1 { "" } else { "s" };
@@ -2023,6 +2116,21 @@ fn desktop_id(e: &Entry) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stalled_step_and_an_earlier_job_are_said_in_plain_words() {
+        let q = std::time::Duration::from_secs(5 * 60 + 10);
+        assert_eq!(
+            super::stalled_text(q, super::install::Op::Install),
+            "Stalled: nothing new for 5 minutes; Retry runs it again, Cancel stops it"
+        );
+        assert!(super::stalled_text(q, super::install::Op::UpdateAll).contains("may still be working"));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        assert_eq!(super::ago(now), "just now");
+        assert_eq!(super::ago(now - 60), "1 minute ago");
+        assert_eq!(super::ago(now - 3 * 3600), "3 hours ago");
+        assert_eq!(super::ago(now - 2 * 86_400), "2 days ago");
+    }
+
     #[test]
     fn the_updates_line_counts_what_is_held_back_apart() {
         assert_eq!(super::updates_line(0, 0), "Everything is up to date.");

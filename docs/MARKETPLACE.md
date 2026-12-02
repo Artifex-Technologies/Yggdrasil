@@ -117,3 +117,13 @@ Agora's pipes alone. A repository install, reinstall or removal goes the same wa
 pkg-root too old to serve, each request is plain pkexec, and polkit keeps the password about five minutes for Agora. Before, each install had a new program asking (a new stand-in or a broker of its own), and an
 AUR install asked a second time for marking the package as installed on purpose (`pacman -D --asexplicit`). Without a runtime
 folder Agora cannot listen, and each install asks for itself as before.
+
+### A step that stalls, and what jobs printed (2026-12-01, YGG-194)
+
+A running job that prints nothing for four minutes says so on its card: "Stalled: nothing new for N minutes". The case that
+prompted it: `waydroid init` stopped mid-download when the internet dropped and ran on for ever. An install or a removal
+then has **Retry** beside Cancel. Retry cancels the job (removing what it had, as Cancel does) and starts the same job
+again. Update all has no Cancel, so its card only says it may still be working. Every job's output is kept when it ends, in
+`~/.local/state/yggdrasil/agora/jobs/` (the newest 20; its first line says what it was and how it ended). Activity lists
+them under **Earlier jobs**, and **Show output** opens one in a window, also after Agora was closed. Tested: the stall
+check (silence, a new line, a job that waits or ended), and the kept files and their pruning.

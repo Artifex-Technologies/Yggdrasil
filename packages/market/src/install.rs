@@ -9,7 +9,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use pkg_root::{broker, sudo};
 
@@ -86,6 +86,8 @@ pub struct Job {
     pub started: Instant,
     /// When the progress last moved (the bar creeps on slowly while a build gives no numbers).
     pub moved: Instant,
+    /// When it last printed anything (YGG-194: a step that stops printing for STALL is shown as stalled).
+    pub heard: Instant,
     pub cancel_requested: bool,
     pub cancel_file: PathBuf,
     pub pid: Option<i32>,
@@ -593,6 +595,7 @@ pub fn read_line(job: &mut Job, raw: &str) {
 }
 
 fn push_log(job: &mut Job, line: &str) {
+    job.heard = Instant::now();
     if job.log.last().map(|l| l.as_str()) != Some(line) {
         job.log.push(line.chars().take(300).collect());
         if job.log.len() > 400 {
@@ -633,7 +636,7 @@ fn cancel_dir() -> PathBuf {
 
 /// What to undo when a job is cancelled, beyond what the administrator helper removes: folders the build left in the user's cache, and
 /// a Flatpak that was not installed before.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Undo {
     pub dirs: Vec<PathBuf>,
     pub flatpak: Option<String>,
@@ -664,6 +667,7 @@ pub fn queued(id: &str, title: &str, op: Op) -> Shared {
         aur_current: String::new(),
         started: now,
         moved: now,
+        heard: now,
         cancel_requested: false,
         cancel_file,
         pid: None,
@@ -685,6 +689,7 @@ pub fn run(
         g.phase = format!("{}...", g.op.verb());
         g.started = Instant::now();
         g.moved = g.started;
+        g.heard = g.started;
         g.cancel_file.clone()
     };
     let j = job;
@@ -772,9 +777,90 @@ pub fn run(
                 _ => {}
             }
         }
+        // what it printed, kept for Activity after Agora closes (YGG-194)
+        if let Ok(g) = j.lock() {
+            keep_output(&g, &jobs_dir(), unix_now());
+        }
         repaint();
         done(status);
     });
+}
+
+/// How long a running step may print nothing before it is shown as stalled (YGG-194: a download that stopped when the
+/// internet dropped printed nothing and ran on for ever).
+pub const STALL: Duration = Duration::from_secs(4 * 60);
+
+impl Job {
+    /// How long it has printed nothing, when that is past STALL while it runs.
+    pub fn stalled(&self, now: Instant) -> Option<Duration> {
+        let quiet = now.saturating_duration_since(self.heard);
+        (self.status == Status::Running && quiet >= STALL).then_some(quiet)
+    }
+}
+
+/// How many jobs' output is kept.
+pub const KEEP_JOBS: usize = 20;
+
+/// Where each job's output is kept: ~/.local/state/yggdrasil/agora/jobs.
+pub fn jobs_dir() -> PathBuf {
+    yggdrasil_conf::dirs::state().join("agora/jobs")
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Writes a finished job's output into `dir` as `<seconds>-<id>.log` (its title, what it did and how it ended first), and
+/// keeps only the newest KEEP_JOBS files there.
+pub fn keep_output(job: &Job, dir: &Path, at: i64) {
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let safe: String = job.id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    let how = match &job.status {
+        Status::Done => "finished".to_string(),
+        Status::Failed(why) => format!("failed: {why}"),
+        Status::Cancelled => "cancelled".to_string(),
+        Status::Running | Status::Queued => "stopped".to_string(),
+    };
+    let mut text = format!("{} ({}), {how}\n\n", job.title, job.op.verb().to_lowercase());
+    for l in &job.log {
+        text.push_str(l);
+        text.push('\n');
+    }
+    let _ = std::fs::write(dir.join(format!("{at}-{safe}.log")), text);
+    let mut kept = kept_outputs(dir);
+    while kept.len() > KEEP_JOBS {
+        if let Some(old) = kept.pop() {
+            let _ = std::fs::remove_file(old.path);
+        }
+    }
+}
+
+/// A job's kept output: the file, when it ended (seconds since 1970) and its first line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kept {
+    pub path: PathBuf,
+    pub at: i64,
+    pub title: String,
+}
+
+/// The kept outputs in `dir`, newest first.
+pub fn kept_outputs(dir: &Path) -> Vec<Kept> {
+    let mut v: Vec<Kept> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    let at: i64 = name.strip_suffix(".log")?.split('-').next()?.parse().ok()?;
+                    let title = std::fs::read_to_string(e.path()).ok()?.lines().next().unwrap_or("").to_string();
+                    Some(Kept { path: e.path(), at, title })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by(|a, b| b.at.cmp(&a.at).then(b.path.cmp(&a.path)));
+    v
 }
 
 /// A job waiting to run, with what it runs.
@@ -862,6 +948,7 @@ mod tests {
             aur_current: String::new(),
             started: now,
             moved: now,
+            heard: now,
             cancel_requested: false,
             cancel_file: PathBuf::new(),
             pid: None,
@@ -1167,5 +1254,49 @@ mod tests {
             command(&find("krita"), Op::Remove).unwrap().1.join(" "),
             format!("{ROOT_HELPER} {CANCEL} pacman -Rs --noconfirm krita")
         );
+    }
+
+    /// YGG-194: a running step that prints nothing for STALL is stalled; a line makes it heard again; a job that waits or
+    /// has ended is never stalled.
+    #[test]
+    fn a_step_that_prints_nothing_for_minutes_is_stalled() {
+        let j = queued("stall-test", "Waydroid", Op::Install);
+        let mut g = j.lock().unwrap();
+        g.status = Status::Running;
+        let now = g.heard;
+        assert_eq!(g.stalled(now + Duration::from_secs(60)), None);
+        assert_eq!(g.stalled(now + STALL), Some(STALL));
+        push_log(&mut g, "Downloading vendor image 41%");
+        assert_eq!(g.stalled(now + STALL), None, "heard again");
+        let later = g.heard + STALL;
+        g.status = Status::Done;
+        assert_eq!(g.stalled(later), None);
+        let _ = std::fs::remove_file(&g.cancel_file);
+    }
+
+    /// YGG-194: each finished job's output is kept, newest first, the newest KEEP_JOBS only.
+    #[test]
+    fn a_finished_jobs_output_is_kept_and_old_ones_go() {
+        let d = std::env::temp_dir().join(format!("agora-jobs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let j = queued("waydroid", "Waydroid", Op::Install);
+        let mut g = j.lock().unwrap().clone();
+        g.status = Status::Failed("it stopped with an error (code 1)".into());
+        g.log = vec!["Downloading vendor image".into(), "error: no network".into()];
+        keep_output(&g, &d, 1000);
+        let k = kept_outputs(&d);
+        assert_eq!(k.len(), 1);
+        assert_eq!(k[0].title, "Waydroid (installing), failed: it stopped with an error (code 1)");
+        assert_eq!(std::fs::read_to_string(&k[0].path).unwrap().lines().last(), Some("error: no network"));
+        g.status = Status::Done;
+        for at in 1001..1001 + KEEP_JOBS as i64 {
+            keep_output(&g, &d, at);
+        }
+        let k = kept_outputs(&d);
+        assert_eq!(k.len(), KEEP_JOBS);
+        assert_eq!(k[0].at, 1000 + KEEP_JOBS as i64, "newest first");
+        assert!(k.iter().all(|x| x.at > 1000), "the oldest went");
+        let _ = std::fs::remove_file(&g.cancel_file);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
