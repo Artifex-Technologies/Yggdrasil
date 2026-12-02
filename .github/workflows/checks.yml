@@ -9,7 +9,10 @@ permissions:
 jobs:
   rust:
     runs-on: ubuntu-latest
-    container: archlinux:latest
+    container:
+      image: archlinux:latest
+      # RLIMIT_NICE 20, as Labyrinth OS gives every session: the Task Manager's Efficiency mode test turns it off back to nice 0
+      options: --ulimit nice=20:20
     steps:
       - name: Tools
         # pixman: the compositor's software renderer (its headless tests run a compositor in the container); seatd: libseat, which
@@ -29,6 +32,8 @@ jobs:
           # and the portal's own (packages/portal/tests/screenshot.rs: dbus-daemon is here). Its `cargo test` builds
           # target/debug/yggdrasil-portal, which screencast's portal test runs afterwards (the loop goes in name order)
           export YGGDRASIL_TEST_PORTAL_REQUIRED=1
+          # and the Task Manager's under Labyrinth's nice limit (the container's --ulimit above)
+          export YGGDRASIL_TEST_NICE_LIMIT_REQUIRED=1
           for d in packages/*/; do
             [ -f "$d/Cargo.toml" ] || continue
             # formatting (rustfmt.toml at the top) and lints: the debt cleared on 2026-11-11 must not come back

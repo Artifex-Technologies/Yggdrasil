@@ -769,10 +769,10 @@ impl App {
         if let Act::Efficiency { procs: list, on, name } = &act {
             let alive: HashSet<(u32, u64)> = procs.iter().map(|p| (p.pid, p.started.to_bits())).collect();
             self.efficient.retain(|k, _| alive.contains(k));
-            // Linux may not let the processor priority come back up: said before, not after
+            // Linux may not let the processor priority come back up (its limit): said before it is turned on, too
             let first = list.first().and_then(|k| procs.iter().find(|p| p.pid == k.0));
             if let (true, Some(p)) = (*on, first) {
-                if !efficiency::can_go_back_for(p.pid, p.nice as i32) {
+                if efficiency::stays_low_for(p.pid, p.nice as i32) {
                     self.confirm = Some(Confirm {
                         title: format!("Efficiency mode for {name}?"),
                         text: "It gets the lowest processor priority and uses the disk only when nothing else does.\n\n\
@@ -908,21 +908,15 @@ impl App {
                 // a helper the app started since it went in has no record of its own: it goes back to what the app had; one
                 // put in before this Task Manager opened, to the defaults (nice 0, the disk class that follows the nice)
                 let app = list.first().and_then(|k| self.efficient.get(k)).map(|s| s.for_child());
-                let (mut stays_low, mut failed) = (false, false);
+                let (mut back, mut failed) = (efficiency::Back::default(), false);
                 for k in list {
                     let saved = self.efficient.remove(&k).or_else(|| app.clone()).unwrap_or_default();
                     match efficiency::turn_off(k.0, &saved) {
-                        Ok(back) => stays_low |= back.nice_refused,
+                        Ok(b) => back = back.and(b),
                         Err(_) => failed = true,
                     }
                 }
-                self.say(if stays_low {
-                    format!("Efficiency mode off for {name}: its processor priority stays low until it restarts (Linux does not raise it again)")
-                } else if failed {
-                    format!("Efficiency mode off for {name}: not every process could be changed back")
-                } else {
-                    format!("Efficiency mode off for {name}")
-                });
+                self.say(efficiency::off_note(&name, back, failed));
                 self.refresh();
             }
         }

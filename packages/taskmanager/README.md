@@ -72,9 +72,12 @@ which would slow everything down.
 
 Turning it off puts back each thread's earlier priority and disk class (kept in the Task Manager's memory per process, its
 pid and start time; a helper started since gets its app's). Linux lets an ordinary account lower a priority but raise it again
-only as far as the program's "Max nice priority" limit (RLIMIT_NICE, in /proc/PID/limits) allows, and that is 0, not at all,
-unless the system raises it. Then the disk class comes back but the processor priority stays at nice 19 until the program
-restarts; the Task Manager reads the limit and asks before turning it on, and says so again when it is turned off.
+only as far as the program's "Max nice priority" limit (RLIMIT_NICE, in /proc/PID/limits) allows. Labyrinth OS gives every
+session 20 (`/etc/security/limits.d/20-labyrinth-nice.conf`: back down to nice 0, never below), so there turning it off is
+complete; a program that had a higher priority than normal before (a renice by root) comes back to normal, and the Task
+Manager says so. Elsewhere the limit is usually 0, not at all: then the disk class comes back but the processor priority stays
+at nice 19 until the program restarts; the Task Manager reads the limit and asks before turning it on, and says why when it is
+turned off.
 
 The leaf is read from the program itself (nice 19 and the idle class, asked only of your processes at nice 19), so it also
 shows for one put in Efficiency mode before the Task Manager opened or by something else (`nice -n 19 ionice -c 3`).
@@ -85,9 +88,13 @@ follows the nice). Nice orders a program against the others in its processor cgr
 services in other slices are not affected by it), and the idle disk class counts where the disk's I/O scheduler honours
 classes (mq-deadline, BFQ; not "none").
 
-Tested (`cargo test`, efficiency.rs): a stand-in `sleep` started by the test goes into Efficiency mode (/proc/PID/stat shows
-nice 19, `ioprio_get` the idle class) and back (the disk class as before; the nice as before where the limit allows, else still
-19 and the refusal reported), and a stand-in started at nice 19 comes all the way back; the limit and capability checks.
+Tested (`cargo test`, efficiency.rs) with stand-in `sleep`s the test starts, each given its own limit before it runs (lowering
+a limit needs no privilege): under Labyrinth's 20 one goes into Efficiency mode (/proc/PID/stat shows nice 19, `ioprio_get`
+the idle class) and all the way back to nice 0 and its disk class, and one that had nice -5 comes back to 0, reported as such.
+That one needs a hard limit of at least 20 (`ulimit -Hr`): elsewhere it is skipped with a line, and CI's container has it
+(`--ulimit nice=20:20`; `YGGDRASIL_TEST_NICE_LIMIT_REQUIRED=1` turns the skip into a failure). Under 0 the disk class comes
+back, the priority stays at 19 and the line says why. A stand-in started at nice 19 comes all the way back under any limit;
+the limit, capability and message checks.
 
 ## Graphics cards
 
