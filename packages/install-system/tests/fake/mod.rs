@@ -153,6 +153,11 @@ pub struct Fake {
     pub archive: Vec<String>,
     /// the program put itself at the lowest priority
     pub lowered: bool,
+    /// the firmware's boot entries (its NVRAM), as `efibootmgr` lists them: written by `efibootmgr -c` and by a grub-install
+    /// that registers itself (neither --no-nvram nor --removable), as GRUB does
+    pub nvram: Vec<String>,
+    /// when READY was said: the calls made until then and the firmware's boot entries then
+    pub at_ready: Option<(usize, Vec<String>)>,
 }
 
 /// How long each made-up program takes, and the copy.
@@ -237,7 +242,20 @@ impl Fake {
             slept_ms: 0,
             archive: vec!["C.utf8".into(), "en_US.utf8".into()],
             lowered: false,
+            nvram: vec!["Boot0000* Windows Boot Manager\tHD(1,GPT,0000-made-up)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi".into()],
+            at_ready: None,
         }
+    }
+
+    /// A boot entry added as efibootmgr -c adds it (the next free number).
+    fn add_boot_entry(&mut self, disk: &str, part: &str, label: &str, file: &str) {
+        let n = self.nvram.len();
+        self.nvram.push(format!("Boot{n:04X}* {label}\tHD({part},GPT,{disk})/{file}"));
+    }
+
+    /// The `efibootmgr -c` calls (each adds a firmware boot entry).
+    pub fn nvram_writes(&self) -> Vec<&(Vec<String>, Option<String>)> {
+        self.program_calls("efibootmgr").into_iter().filter(|(a, _)| a.iter().any(|x| x == "-c")).collect()
     }
 
     /// pacman as --prefetch runs it (after `nice -n 19 ionice -c 3`): -Sp/-Sup list what would be downloaded (each target and
@@ -457,6 +475,24 @@ impl Fake {
                 out(0, "", "")
             }
             ["localedef", "--list-archive"] => out(0, &self.archive.iter().map(|l| format!("{l}\n")).collect::<String>(), ""),
+            ["efibootmgr"] => {
+                let order: Vec<&str> = self.nvram.iter().map(|e| &e[4..8]).collect();
+                let list: String = self.nvram.iter().map(|e| format!("{e}\n")).collect();
+                out(0, &format!("BootCurrent: 0000\nTimeout: 1 seconds\nBootOrder: {}\n{list}", order.join(",")), "")
+            }
+            ["efibootmgr", "-q", "-c", "-d", disk, "-p", part, "-w", "-L", label, "-l", file] => {
+                self.add_boot_entry(disk, part, label, file);
+                out(0, "", "")
+            }
+            // GRUB registers itself unless told not to (--no-nvram) or installing the fallback copy (--removable)
+            ["grub-install", rest @ ..] if !rest.iter().any(|x| *x == "--no-nvram" || *x == "--removable") => {
+                let label = rest.iter().find_map(|x| x.strip_prefix("--bootloader-id=")).unwrap_or("grub");
+                let file = format!("\\EFI\\{label}\\grubx64.efi");
+                if !self.nvram.iter().any(|e| e.to_lowercase().contains(&file.to_lowercase())) {
+                    self.add_boot_entry("(grub-install's)", "?", label, &file);
+                }
+                out(0, "", "")
+            }
             ["getent", "group", g] => {
                 if self.groups.iter().any(|x| x == g) {
                     out(0, "", "")
@@ -621,6 +657,7 @@ impl System for Fake {
     fn out(&mut self, line: &str) -> R<()> {
         self.out.push(line.to_string());
         if line == "READY" {
+            self.at_ready = Some((self.calls.len(), self.nvram.clone()));
             if let Some(tx) = &self.on_ready {
                 let _ = tx.send(());
             }

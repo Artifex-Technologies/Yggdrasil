@@ -234,7 +234,8 @@ page with made-up networks and joins nothing.
 - A two-part plan: the window sends a first line at the Disk page's confirmation, the plan so far (no `user`, `hostname`,
   browsers or extras) with `"stage": "disk"`, checked without the account. Steps 1 to 7 run on it (partitions, encryption with
   both key slots, formatting, the copy, the system's language, keyboard, font and time zone, the start-up images, and GRUB on
-  the EFI partition with its firmware boot entry, so an install stopped after step 7 leaves that entry too); then the
+  the EFI partition, but not its firmware boot entry: that is written in step 9, so an install stopped before the Install
+  click leaves the firmware's boot entries as they were); then the
   program says `READY` and reads the second line, the whole plan, checked in full, every value of the first line unchanged
   (otherwise it stops: "the disk's choices changed after it was prepared"). Standard input ending first (the window closed)
   stops it there, unmounted. Without `"stage"`, the plan is the whole of standard input, as before, and the same ten steps run
@@ -283,8 +284,12 @@ with sudo; root stays locked; greetd as the login screen), builds the start-up i
 system's mkinitcpio uses; every kernel's at the same time, one `mkinitcpio -p` for each preset in `/etc/mkinitcpio.d`, each exit
 code checked, `mkinitcpio -P` where there is no preset; first every kernel's `vmlinuz` is put back in `/boot` as its package has
 it), installs GRUB and the firmware's fallback copy of it while the images build (its settings written first, since grub-install
-reads `GRUB_ENABLE_CRYPTODISK`; its two calls one after the other, as they share `/boot/grub/x86_64-efi`), writes the boot menu
-once both are done (`grub-mkconfig`, then the OS's `boot_menu_theme` if it names one), and runs its `finish` program. Labyrinth's integration file names `labyrinth-install-cleanup` and `labyrinth-install-bootfinish` for those,
+reads `GRUB_ENABLE_CRYPTODISK`; its two calls one after the other, as they share `/boot/grub/x86_64-efi`; GRUB's own with
+`--no-nvram`, since in a two-part plan this comes before the Install click), writes the boot menu once both are done
+(`grub-mkconfig`, then the OS's `boot_menu_theme` if it names one), then GRUB's firmware boot entry as grub-install 2.16 would
+have written it (`efibootmgr -q -c -d DISK -p N -w -L ID -l \EFI\ID\grubx64.efi`: the OS's name with `_` for spaces as the
+label and folder, N the EFI partition's number; none when an entry the firmware lists already names that file, as GRUB does),
+and runs its `finish` program. Labyrinth's integration file names `labyrinth-install-cleanup` and `labyrinth-install-bootfinish` for those,
 and no `boot_menu_theme`: its finishing program installs the menu's look itself, after its own GRUB settings and with other
 systems found (os-prober), so the menu is written twice (the plain one here, then the themed one) and os-prober runs once.
 

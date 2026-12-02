@@ -979,7 +979,7 @@ fn grub_is_installed_while_the_images_build() {
             vec!["mkinitcpio -p linux".to_string()],
             vec!["mkinitcpio -p linux-lts".to_string()],
             vec![
-                "grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Example --recheck".to_string(),
+                "grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Example --recheck --no-nvram".to_string(),
                 "grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable".to_string()
             ],
         ]
@@ -1014,4 +1014,127 @@ fn a_failed_grub_install_stops_but_its_fallback_never_does() {
     f.fail.push(["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable"].map(String::from).to_vec());
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
     assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+}
+
+/// LAB-66: grub-install runs in step 7, before the Install click, so it leaves the firmware's boot entries alone
+/// (--no-nvram); GRUB's entry is written once, in step 9, after the click. The made-up firmware keeps its entries, and a
+/// grub-install without --no-nvram would add one there as GRUB does.
+#[test]
+fn the_firmware_boot_entry_waits_for_the_install_click() {
+    use std::io::Write;
+    let live = Live::new();
+    let mut f = live.fake();
+    let before = f.nvram.clone();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    f.on_ready = Some(ready_tx);
+    let (ours, mut window) = std::os::unix::net::UnixStream::pair().unwrap();
+    let full = plan().dumps();
+    let first = first_part(&full);
+    let sender = std::thread::spawn(move || {
+        window.write_all(format!("{first}\n").as_bytes()).unwrap();
+        ready_rx.recv().unwrap();
+        // the person answers the later pages, then clicks Install
+        window.write_all(format!("{full}\n").as_bytes()).unwrap();
+    });
+    assert_eq!(live.run_from(&mut f, Box::new(ours)), 0, "{:?}", f.out);
+    sender.join().unwrap();
+    let (click, at_ready) = f.at_ready.clone().expect("READY");
+    assert_eq!(at_ready, before, "nothing written to the firmware before the Install click");
+    let early: Vec<&Vec<String>> =
+        f.calls[..click].iter().map(|(a, _)| a).filter(|a| a.get(4).map(String::as_str) == Some("grub-install")).collect();
+    assert_eq!(early.len(), 2, "GRUB and its fallback copy, both before the click");
+    for a in early {
+        assert!(a.iter().any(|x| x == "--no-nvram" || x == "--removable"), "{a:?}");
+    }
+    assert!(!f.calls[..click].iter().any(|(a, _)| a.get(4).map(String::as_str) == Some("efibootmgr")), "efibootmgr only after the click");
+    let writes = f.nvram_writes();
+    assert_eq!(writes.len(), 1, "exactly one entry written");
+    assert_eq!(
+        &writes[0].0[4..],
+        ["efibootmgr", "-q", "-c", "-d", "/dev/vdz", "-p", "1", "-w", "-L", "Example", "-l", "\\EFI\\Example\\grubx64.efi"],
+        "the label and file grub-install itself used, on the new EFI partition"
+    );
+    let write =
+        f.calls.iter().position(|(a, _)| a.get(4).map(String::as_str) == Some("efibootmgr") && a.contains(&"-c".to_string())).unwrap();
+    assert!(write > click, "after the click");
+    let menu = f.calls.iter().position(|(a, _)| a.get(4).map(String::as_str) == Some("grub-mkconfig")).unwrap();
+    assert!(menu < write, "after the menu, in step 9");
+    assert_eq!(f.nvram.len(), before.len() + 1);
+    assert_eq!(f.nvram[..before.len()], before[..], "the other entries as they were");
+    assert!(f.nvram.last().unwrap().ends_with("/\\EFI\\Example\\grubx64.efi"));
+    let t = timing_of(&live, &f);
+    let parts: Vec<&str> = t.at("parts").as_list().unwrap().iter().map(|p| p.at("name").as_str().unwrap()).collect();
+    assert!(parts.contains(&"firmware boot entry (efibootmgr)"), "{parts:?}");
+}
+
+/// An install stopped at READY (the window closed before Install) leaves the firmware's boot entries as they were.
+#[test]
+fn an_install_stopped_before_the_click_leaves_the_firmware_alone() {
+    let live = Live::new();
+    let mut f = live.fake();
+    let before = f.nvram.clone();
+    let full = plan().dumps();
+    assert_eq!(live.run(&mut f, &[], &format!("{}\n", first_part(&full))), 1, "{:?}", f.out);
+    assert!(f.out.iter().any(|l| l.starts_with("ERROR stopped before the rest of the choices came")), "{:?}", f.out);
+    assert!(!f.program_calls("grub-install").is_empty(), "GRUB itself went onto the EFI partition");
+    assert!(f.program_calls("efibootmgr").is_empty());
+    assert_eq!(f.nvram, before);
+}
+
+/// As grub-install 2.16 does: no second entry when one already names GRUB's file (compared without case, as the firmware may
+/// have changed it), and the entries stay as they are.
+#[test]
+fn an_entry_already_naming_grubs_file_is_left_as_it_is() {
+    let live = Live::new();
+    let mut f = live.fake();
+    f.nvram.push("Boot0001* Example\tHD(1,GPT,an-old-one)/\\EFI\\EXAMPLE\\GRUBX64.EFI".into());
+    let before = f.nvram.clone();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert!(f.nvram_writes().is_empty());
+    assert_eq!(f.nvram, before);
+    assert!(
+        f.out.contains(&"INFO the firmware already has a boot entry for \\EFI\\Example\\grubx64.efi: left as it is".to_string()),
+        "{:?}",
+        f.out
+    );
+    // "Boot" with no number after it is not an entry, and another system's file is not GRUB's
+    let live = Live::new();
+    let mut f = live.fake();
+    f.nvram.push("BootNext-ish \\EFI\\Example\\grubx64.efi".into());
+    f.nvram.push("Boot0002* Other\tHD(1,GPT,x)/\\EFI\\Example\\shimx64.efi".into());
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert_eq!(f.nvram_writes().len(), 1);
+}
+
+/// A manual plan's EFI partition: the entry names its disk and partition number (here a new one, partition 4 beside Windows'
+/// three).
+#[test]
+fn the_entry_names_a_manual_plans_efi_partition() {
+    let live = Live::new();
+    let mut f = live.fake();
+    f.disks[0] = Disk::windows("/dev/vdz");
+    let p = manual_plan(&[
+        (
+            "create",
+            r#"[{"id": "e", "start": 322122547200, "size": 1073741824, "kind": "efi"},
+                {"id": "r", "start": 323196289024, "size": 161061273600, "kind": "linux"}]"#,
+        ),
+        ("use", r#"[{"part": "new:e", "mount": "/boot/efi", "format": "vfat"}, {"part": "new:r", "mount": "/", "format": "btrfs"}]"#),
+    ]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let writes = f.nvram_writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].0[4..10], ["efibootmgr", "-q", "-c", "-d", "/dev/vdz", "-p"]);
+    assert_eq!(writes[0].0[10], "4");
+}
+
+/// The entry that cannot be written stops the install, as grub-install's own failure to register did.
+#[test]
+fn a_boot_entry_that_cannot_be_written_stops_the_install() {
+    let live = Live::new();
+    let mut f = live.fake();
+    f.fail.push(["efibootmgr", "-q", "-c"].map(String::from).to_vec());
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    assert_eq!(f.out.last().unwrap(), "ERROR efibootmgr -q -c failed: failed (made up)");
+    assert!(f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"]), "unmounted");
 }

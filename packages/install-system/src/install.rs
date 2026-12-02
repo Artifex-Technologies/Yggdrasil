@@ -14,7 +14,7 @@ use crate::timing::{self, Timing};
 
 /// Steps 1 to 7 need only what the pages up to the Disk page chose, so a two-part plan runs them while the person answers
 /// the rest (`READY` between them); the account and the apps come in step 8. Step 7 also puts GRUB on the EFI partition, while
-/// the images build; step 9 writes the menu.
+/// the images build (without its firmware boot entry); step 9 writes the menu and then that entry.
 pub const STEPS: [&str; 10] = [
     "Checking the computer",
     "Preparing the disk",
@@ -1468,14 +1468,49 @@ FILES+=(/crypto_keyfile.bin)
             text = grub_set(&text, k, &format!("{k}={v}"));
         }
         write_text(&path, &text)?;
-        let id = format!("--bootloader-id={}", self.os.name.replace(' ', "_"));
-        let mut loader = vec![strings(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", &id, "--recheck"])];
+        let id = format!("--bootloader-id={}", self.loader_id());
+        // --no-nvram: this runs before the Install click, so the firmware's boot entries are left as they are; boot_entry writes
+        // GRUB's in step 9, once the person clicked Install (Labyrinth LAB-66)
+        let mut loader =
+            vec![strings(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", &id, "--recheck", "--no-nvram"])];
         // a second copy at the firmware's fallback path, for computers that forget boot entries; not on an EFI partition that
         // was there before (Windows' own): its fallback is another system's
         if fallback {
             loader.push(strings(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable"]));
         }
         Ok(loader)
+    }
+
+    /// GRUB's bootloader id: its folder on the EFI partition (`EFI/<id>`) and its firmware boot entry's label.
+    fn loader_id(&self) -> String {
+        self.os.name.replace(' ', "_")
+    }
+
+    /// GRUB's firmware boot entry (step 9, after the Install click; grub-install ran in step 7 with --no-nvram), the one
+    /// grub-install 2.16 itself writes (grub_install_register_efi): none when a boot entry the firmware lists already names
+    /// GRUB's file (efibootmgr's list, compared without case: GRUB then leaves the entries as they are), else `efibootmgr -q -c
+    /// -d DISK -p N -w -L ID -l \EFI\ID\grubx64.efi`, N the EFI partition's number on the chosen disk (its device's last
+    /// digits: the kernel's number for it, GPT's slot), the same label and file as before.
+    fn boot_entry(&mut self, disk: &str, esp: &str) -> R<()> {
+        let id = self.loader_id();
+        let file = format!("\\EFI\\{id}\\grubx64.efi");
+        let listed = self.inside(&strings(&["efibootmgr"]), None, false)?.stdout;
+        let wanted = file.to_ascii_lowercase();
+        let named = listed.lines().any(|l| {
+            l.strip_prefix("Boot").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())) && l.to_ascii_lowercase().contains(&wanted)
+        });
+        if named {
+            return self.say("INFO", &format!("the firmware already has a boot entry for {file}: left as it is"));
+        }
+        let number: String = {
+            let rev: Vec<char> = esp.chars().rev().take_while(char::is_ascii_digit).collect();
+            rev.into_iter().rev().collect()
+        };
+        if number.is_empty() {
+            return stop(format!("the EFI partition {esp} has no partition number in its name"));
+        }
+        self.inside(&strings(&["efibootmgr", "-q", "-c", "-d", disk, "-p", &number, "-w", "-L", &id, "-l", &file]), None, true)?;
+        Ok(())
     }
 
     /// The boot menu, once GRUB and the start-up images are in place.
@@ -1582,6 +1617,9 @@ FILES+=(/crypto_keyfile.bin)
         self.timed("optional parts", |me| me.set_up_extras(p))?;
         self.step(9)?;
         self.boot_menu()?;
+        // the firmware's boot entry only now: an install stopped before the Install click (or before this) changed nothing there
+        let esp = plan.iter().find(|u| u.1 == "/boot/efi").map(|u| arg(&u.0)).transpose()?.unwrap_or_default();
+        self.timed("firmware boot entry (efibootmgr)", |me| me.boot_entry(&disk, &esp))?;
         self.step(10)?;
         if let Some(finish) = self.os.finish.clone().filter(|f| py::exists(&self.t(f))) {
             let r = self.timed("the system's last checks", |me| me.inside(&[finish], None, false))?;
