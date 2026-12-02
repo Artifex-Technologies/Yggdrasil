@@ -145,12 +145,14 @@ mod own {
             return 0;
         }
         let Some(cur) = CURRENT.lock().unwrap().clone() else { return broker::REFUSED };
-        let child = Command::new(pkexec)
-            .args(sudo::asked(rest, Some(cur.cancel.clone().into_os_string()), pid))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
+        let argv = sudo::asked(rest, Some(cur.cancel.clone().into_os_string()), pid);
+        // pkg-root's requests go to the helper Agora keeps for a while (YGG-95): one password for every install in that time
+        if argv.first().is_some_and(|a| a == sudo::PKG_ROOT) {
+            if let Some(code) = held::run(pkexec, &argv[1..], &cur) {
+                return code;
+            }
+        }
+        let child = Command::new(pkexec).args(&argv).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return 127,
@@ -168,6 +170,113 @@ mod own {
             let _ = r.join();
         }
         code
+    }
+}
+
+/// The helper Agora keeps for a while (`pkg-root --serve`, packages/agora-helpers/src/serve.rs; YGG-95): started once through
+/// pkexec (the one password), it runs every pkg-root request of Agora's installs until 15 minutes after the last one, 30 at
+/// most, and ends with Agora. Its standard input and output are Agora's alone.
+mod held {
+    use super::*;
+    use std::io::Write;
+    use std::process::{Child, ChildStdin, ChildStdout};
+
+    struct Held {
+        child: Child,
+        to: ChildStdin,
+        from: BufReader<ChildStdout>,
+    }
+
+    static HELD: Mutex<Option<Held>> = Mutex::new(None);
+
+    /// The kept helper let go (its input closed, so it ends): tests start from none.
+    #[cfg(test)]
+    pub(super) fn forget() {
+        *HELD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// One pkg-root request (its own arguments) through the kept helper, what it prints read into the running install: its
+    /// exit code; also when starting the helper was refused (the password box dismissed: 126). None when no helper can be
+    /// had (one without --serve, from an older package): the caller asks as before.
+    pub(super) fn run(pkexec: &str, args: &[OsString], cur: &own::Current) -> Option<i32> {
+        let mut g = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        // a helper whose time was up (or that the request below found ended) is started again, once
+        for _ in 0..2 {
+            if g.as_mut().is_some_and(|h| h.child.try_wait().ok().flatten().is_some()) {
+                *g = None;
+            }
+            if g.is_none() {
+                match start(pkexec) {
+                    Ok(h) => *g = Some(h),
+                    Err(code) => return code,
+                }
+            }
+            let h = g.as_mut()?;
+            match ask(h, args, cur) {
+                Some(code) => return Some(code),
+                None => *g = None,
+            }
+        }
+        None
+    }
+
+    /// The helper started and past its READY; Err(Some(code)) when pkexec refused (126, 127), Err(None) when it is no
+    /// helper that serves.
+    fn start(pkexec: &str) -> Result<Held, Option<i32>> {
+        let mut child = Command::new(pkexec)
+            .arg(sudo::PKG_ROOT)
+            .arg("--serve")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| None)?;
+        let (Some(to), Some(out)) = (child.stdin.take(), child.stdout.take()) else { return Err(None) };
+        let mut from = BufReader::new(out);
+        let mut line = String::new();
+        if from.read_line(&mut line).is_ok() && line == "READY\n" {
+            return Ok(Held { child, to, from });
+        }
+        drop(to);
+        let code = child.wait().map(sudo::exit_code).unwrap_or(1);
+        Err(matches!(code, 126 | 127).then_some(code))
+    }
+
+    /// One request and its frames; None when the helper ended before its answer.
+    fn ask(h: &mut Held, args: &[OsString], cur: &own::Current) -> Option<i32> {
+        let body = broker::encode(args);
+        h.to.write_all(format!("R {}\n", body.len()).as_bytes()).ok()?;
+        h.to.write_all(&body).ok()?;
+        h.to.flush().ok()?;
+        let mut pending: Vec<u8> = Vec::new();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if h.from.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            if let Some(n) = line.strip_prefix("O ").and_then(|n| n.trim().parse::<usize>().ok()) {
+                let mut chunk = vec![0u8; n];
+                h.from.read_exact(&mut chunk).ok()?;
+                pending.extend_from_slice(&chunk);
+                // whole lines go to the install's reader as they come (programs redraw with carriage returns too)
+                while let Some(i) = pending.iter().position(|b| *b == b'\n') {
+                    let l: Vec<u8> = pending.drain(..=i).collect();
+                    for part in String::from_utf8_lossy(&l).split('\r') {
+                        read_line(&mut cur.job.lock().unwrap(), part);
+                    }
+                    (cur.repaint)();
+                }
+            } else {
+                // the answer, or anything else (the helper is not well): None
+                let code = line.strip_prefix("X ").and_then(|c| c.trim().parse::<i32>().ok())?;
+                if !pending.is_empty() {
+                    read_line(&mut cur.job.lock().unwrap(), &String::from_utf8_lossy(&pending));
+                    (cur.repaint)();
+                }
+                return Some(code);
+            }
+        }
     }
 }
 
@@ -197,6 +306,11 @@ fn read_into(st: Box<dyn Read + Send>, j: Shared, repaint: Arc<dyn Fn() + Send +
 fn through_own_broker(prog: String, args: Vec<String>, own: bool) -> (String, Vec<String>) {
     if own && prog == SUDO_WRAPPER && args.len() > 2 && args[0] == "--broker" && args[1] == "--" {
         return (args[2].clone(), args[3..].to_vec());
+    }
+    // a repository install, reinstall or removal (`pkexec pkg-root CANCELFILE pacman ...`) runs as the sudo stand-in's pacman,
+    // which asks Agora with the same cancel file (AGORA_CANCEL_FILE): every root step then comes through one place
+    if own && prog == "pkexec" && args.len() > 2 && args[0] == ROOT_HELPER && args[2] == "pacman" {
+        return (SUDO_WRAPPER.into(), args[2..].to_vec());
     }
     (prog, args)
 }
@@ -767,6 +881,62 @@ mod tests {
         assert_eq!(through_own_broker(prog.clone(), args.clone(), false), (prog, args), "without it, a broker of its own");
         let yay = ("yay".to_string(), ["-S", "x"].map(String::from).to_vec());
         assert_eq!(through_own_broker(yay.0.clone(), yay.1.clone(), true), yay, "anything else as it is");
+        // a repository install goes to the stand-in's pacman, so it reaches Agora's kept helper too
+        let pac = ["/usr/lib/agora/pkg-root", "/run/user/1000/agora/x.cancel", "pacman", "-S", "--needed", "--noconfirm", "krita"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(through_own_broker("pkexec".into(), pac.clone(), true), (SUDO_WRAPPER.to_string(), pac[2..].to_vec()));
+        assert_eq!(through_own_broker("pkexec".into(), pac.clone(), false), ("pkexec".to_string(), pac));
+    }
+
+    /// The tests of Agora's broker share its running install and its kept helper (process-wide): one at a time.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    /// YGG-95: pkg-root's requests go to one kept helper: started once (the one password), asked again without a new start,
+    /// what it prints read into the install; a refused start is the install's refusal, a helper that cannot serve (an older
+    /// package) leaves the request to plain pkexec.
+    #[test]
+    fn the_kept_helper_is_started_once_and_answers_every_request() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        held::forget();
+        let d = std::env::temp_dir().join(format!("agora-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let script = |name: &str, body: &str| {
+            let text = d.join(format!("{name}.txt"));
+            std::fs::write(&text, body).unwrap();
+            let p = d.join(name);
+            assert!(Command::new("install").args(["-m", "755"]).arg(&text).arg(&p).status().unwrap().success());
+            p.to_string_lossy().into_owned()
+        };
+        // a stand-in for `pkexec pkg-root --serve`: counts its starts, answers each request with its arguments and code 7
+        let serve = script(
+            "pkexec",
+            &format!(
+                "#!/bin/sh\necho start >> '{0}/starts'\necho READY\nwhile IFS= read -r line; do\n  n=${{line#R }}\n  \
+                 args=$(dd bs=1 count=\"$n\" 2>/dev/null | tr '\\000' ' ')\n  msg=\"asked: $args\"\n  \
+                 printf 'O %d\\n%s\\n' $((${{#msg}} + 1)) \"$msg\"\n  printf 'X 7\\n'\ndone\n",
+                d.display()
+            ),
+        );
+        let job = queued("x", "X", Op::Install);
+        let cur = own::Current { job: job.clone(), cancel: PathBuf::from("/run/user/1000/agora/x-1.cancel"), repaint: Arc::new(|| {}) };
+        let args: Vec<OsString> =
+            ["/run/user/1000/agora/x-1.cancel", "pacman", "-U", "--", "/tmp/a.pkg.tar.zst"].iter().map(OsString::from).collect();
+        assert_eq!(held::run(&serve, &args, &cur), Some(7));
+        assert_eq!(held::run(&serve, &args[..3], &cur), Some(7), "asked again");
+        assert_eq!(std::fs::read_to_string(d.join("starts")).unwrap(), "start\n", "started once");
+        let log = job.lock().unwrap().log.join("\n");
+        assert!(log.contains("asked: /run/user/1000/agora/x-1.cancel pacman -U -- /tmp/a.pkg.tar.zst"), "{log}");
+        assert!(log.contains("asked: /run/user/1000/agora/x-1.cancel pacman -U "), "{log}");
+        held::forget();
+        // the password box dismissed: the install's refusal, no second box
+        let refused = script("refused", "#!/bin/sh\nexit 126\n");
+        assert_eq!(held::run(&refused, &args, &cur), Some(126));
+        // an older pkg-root without --serve takes it for a cancel file and refuses: plain pkexec asks instead
+        let old = script("old", "#!/bin/sh\necho 'agora pkg-root: the cancel file must be in ...' >&2\nexit 2\n");
+        assert_eq!(held::run(&old, &args, &cur), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Agora answers a stand-in's request itself: pkexec (here a stand-in that prints what it was given) is started by this
@@ -774,6 +944,8 @@ mod tests {
     /// goes back. With no install running, nothing is started.
     #[test]
     fn agora_answers_its_installs_requests_for_administrator_rights() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        held::forget();
         let d = std::env::temp_dir().join(format!("agora-own-broker-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();

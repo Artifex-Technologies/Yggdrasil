@@ -14,7 +14,10 @@ Agora's cancel file, and a device offer's Razer install asked for the password a
 
 Agora answers its own installs' requests itself (2026-12-01): the request handling (`command`, `asked`, `pkexec_args`) is in
 the library (`src/sudo.rs`), shared by the stand-in and Agora, whose own broker serves every job, so polkit remembers one
-password for all of Agora's installs (docs/MARKETPLACE.md).
+password for all of Agora's installs (docs/MARKETPLACE.md). And `pkexec /usr/lib/agora/pkg-root --serve` is the helper Agora
+keeps (src/serve.rs): requests on its standard input (`R N` and the arguments, each ended by a zero byte), each run as a fresh
+pkg-root, what it prints back as `O N` frames and the exit code as `X CODE`; it ends 15 minutes after the last request, 30
+after it started, or when its input closes.
 
     pkexec /usr/lib/agora/pkg-root CANCELFILE component setup|teardown ID...
 

@@ -97,8 +97,11 @@ One password for every install while Agora is open (2026-12-01): Agora itself is
 `/run/user/UID/agora/broker-PID.sock` (its own process id; the folder 0700, the socket 0600) and gives every job
 `AGORA_SUDO_BROKER`, so each request of yay's or the component command's sudo stand-in comes to Agora, which starts pkexec
 itself (with pkg-root and the job's cancel file, as the stand-in would) and reads what it prints into the job. Only programs
-started by Agora, of the same user, are answered (`pkg_root::broker::serve`). polkit remembers the password a few minutes
-(about five; polkit fixes the time) for the program that asked, which is now always Agora, so the next installs and updates
-in those minutes ask nothing. Before, each install had a new program asking (a new stand-in or a broker of its own), and an
+started by Agora, of the same user, are answered (`pkg_root::broker::serve`). Those requests go to one helper Agora keeps for
+a while (`pkexec /usr/lib/agora/pkg-root --serve`, my wish of 2026-11-20, YGG-95): the password is asked when it starts, and it
+runs every pkg-root request of Agora's installs and updates until 15 minutes after the last one, 30 minutes at most, and
+ends at once when Agora closes. Each request is a fresh run of pkg-root with all its rules; the helper's input and output are
+Agora's pipes alone. A repository install, reinstall or removal goes the same way (as the stand-in's `pacman`). With a
+pkg-root too old to serve, each request is plain pkexec, and polkit keeps the password about five minutes for Agora. Before, each install had a new program asking (a new stand-in or a broker of its own), and an
 AUR install asked a second time for marking the package as installed on purpose (`pacman -D --asexplicit`). Without a runtime
 folder Agora cannot listen, and each install asks for itself as before.

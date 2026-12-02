@@ -19,10 +19,15 @@
 //! It runs with nothing of the caller's environment but SUDO_USER (the invoking user), no standard input, in a session of its
 //! own; a cancel stops it (exit code 130), with nothing to undo.
 //!
+//!   pkexec /usr/lib/agora/pkg-root --serve
+//!
+//! is the same helper kept by Agora for a while (serve.rs): one password for every install in that time.
+//!
 //! One check is stricter than the script's: its patterns ended in `$`, which in Python also matches before a final newline,
 //! so a package name or --ignore list ending in a newline passed them. Here a newline is never part of either.
 
 pub mod broker;
+pub mod serve;
 pub mod sudo;
 
 use std::collections::BTreeSet;
@@ -357,6 +362,11 @@ pub fn run(plan: &Plan, cancel_file: &str) -> Result<i32, String> {
 
 /// The helper: `argv` without the program's name.
 pub fn main(argv: &[String]) -> i32 {
+    // Agora's one helper for a while (serve.rs): every request a fresh run of this program, with every rule below
+    if argv == ["--serve"] {
+        let Ok(me) = std::env::current_exe() else { return 1 };
+        return serve::serve(&me, std::io::stdin(), std::io::stdout().lock(), serve::IDLE, serve::AT_MOST);
+    }
     let uid = std::env::var("PKEXEC_UID").unwrap_or_default();
     if argv.get(1).is_some_and(|a| a == "component") {
         let dirs: Vec<PathBuf> = INTEGRATIONS.iter().map(PathBuf::from).collect();
