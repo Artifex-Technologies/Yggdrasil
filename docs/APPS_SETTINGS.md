@@ -582,7 +582,7 @@ About only when switched on, have no picture.
 
 | Page | |
 | --- | --- |
-| **Accessibility**: text and pointer size, zoom, reduce motion. | ![Settings > Accessibility](../assets/screenshots/settings-accessibility.png) |
+| **Accessibility**: text and pointer size, high contrast, colour filters, zoom, reduce motion. | ![Settings > Accessibility](../assets/screenshots/settings-accessibility.png) |
 | **General**: the page Settings opens on. | ![Settings > General](../assets/screenshots/settings-general.png) |
 | **General > Software Update**: 6 made-up updates, More options (`system.json`). | ![Settings > General > Software Update](../assets/screenshots/settings-software-update.png) |
 | **General > Software Update > Available Updates**: grouped, with versions, sizes and repositories. | ![Settings > Software Update > Available Updates](../assets/screenshots/settings-software-update-available.png) |
