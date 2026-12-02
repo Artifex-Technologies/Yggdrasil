@@ -1092,9 +1092,11 @@ fn light_rows(
         if row.colours.len() > 1 {
             let sub = match shown {
                 Colours::One => None,
-                Colours::Two => {
-                    Some(if l.effect == LightEffect::Breathing { "A breath in each by turns" } else { "Each light in one of them" })
-                }
+                Colours::Two => Some(match l.effect {
+                    LightEffect::Breathing => "A breath in each by turns",
+                    LightEffect::Flame => "The first in the flames' core, the second at their tips",
+                    _ => "Each light in one of them",
+                }),
                 Colours::Random => Some("A new colour each time"),
             };
             ui::row(ui, pal, false, "Colours", sub, |ui| {
@@ -1314,6 +1316,11 @@ mod tests {
         l.colours = Colours::Two;
         let texts = rows(&row(&[Colours::One], true), &mut l);
         assert!(!texts.iter().any(|t| t == "Colours" || t == "Second colour") && texts.iter().any(|t| t == "Colour"), "{texts:?}");
+        // a flame's two colours: its core and its tips
+        l.effect = LightEffect::Flame;
+        let texts = rows(&row(LightEffect::Flame.colours(), true), &mut l);
+        assert!(texts.iter().any(|t| t == "The first in the flames' core, the second at their tips"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "Random"), "a flame has no random colours");
         // reactive has one colour: no such row
         l.effect = LightEffect::Reactive;
         let texts = rows(&row(LightEffect::Reactive.colours(), true), &mut l);
