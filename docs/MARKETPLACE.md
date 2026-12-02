@@ -127,3 +127,11 @@ again. Update all has no Cancel, so its card only says it may still be working. 
 `~/.local/state/yggdrasil/agora/jobs/` (the newest 20; its first line says what it was and how it ended). Activity lists
 them under **Earlier jobs**, and **Show output** opens one in a window, also after Agora was closed. Tested: the stall
 check (silence, a new line, a job that waits or ended), and the kept files and their pruning.
+
+Downloads in Agora's AUR builds give up on a dead server. A download that stopped mid-way (the case: pdfcraft-bin's source,
+64 MB in, on 2026-11-26) used to hold Update all for ever, because makepkg's curl has no low-speed limit. Every yay run
+of Agora's now gets `--makepkgconf ~/.cache/yggdrasil/agora/makepkg.conf`. That file reads the system's settings in
+makepkg's own order (`/etc/makepkg.conf`, `/etc/makepkg.conf.d/*.conf`, then the account's own `makepkg.conf`) and adds
+`--speed-limit 1024 --speed-time 60` to curl's http and https agents. A download that sends under 1 KB/s for a minute then
+ends with an error, after curl's own retries. A test sources the file with bash and checks every agent and the system's
+settings.

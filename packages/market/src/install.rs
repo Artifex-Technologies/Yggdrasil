@@ -695,6 +695,7 @@ pub fn run(
     let j = job;
     let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
     let args: Vec<String> = args.into_iter().map(|a| if a == CANCEL { cancel_file.to_string_lossy().into_owned() } else { a }).collect();
+    let args = if prog == "yay" { with_download_limit(args) } else { args };
     let socket = own::socket();
     let (prog, args) = through_own_broker(prog, args, socket.is_some());
     std::thread::spawn(move || {
@@ -784,6 +785,42 @@ pub fn run(
         repaint();
         done(status);
     });
+}
+
+/// makepkg's settings for Agora's yay runs (YGG-194): the system's, read in makepkg's own order (with `--config` it reads
+/// only the file it is given), then curl told to give up on a download that sends under 1 KB/s for a minute, so a dead server
+/// ends the step with an error (curl's own retries first) instead of a step that never ends.
+pub const MAKEPKG_CONF: &str = r#"# Written by Agora for its yay runs: the system's makepkg settings and a low-speed limit on downloads.
+source /etc/makepkg.conf
+if [[ -d /etc/makepkg.conf.d ]]; then
+    for c in /etc/makepkg.conf.d/*.conf; do [[ -r $c ]] && source "$c"; done
+fi
+if [[ -r "${XDG_CONFIG_HOME:-$HOME/.config}/pacman/makepkg.conf" ]]; then
+    source "${XDG_CONFIG_HOME:-$HOME/.config}/pacman/makepkg.conf"
+elif [[ -r "$HOME/.makepkg.conf" ]]; then
+    source "$HOME/.makepkg.conf"
+fi
+for i in "${!DLAGENTS[@]}"; do
+    case ${DLAGENTS[i]} in
+        http::*curl*|https::*curl*)
+            [[ ${DLAGENTS[i]} == *--speed-limit* ]] || DLAGENTS[i]=${DLAGENTS[i]/ -o %o %u/ --speed-limit 1024 --speed-time 60 -o %o %u} ;;
+    esac
+done
+# makepkg stops when sourcing its settings returns an error: this file always ends well
+true
+"#;
+
+/// yay's arguments with Agora's makepkg settings (MAKEPKG_CONF, written to the cache folder); as they were when the file
+/// cannot be written.
+fn with_download_limit(args: Vec<String>) -> Vec<String> {
+    let path = yggdrasil_conf::dirs::cache().join("agora/makepkg.conf");
+    let written = path.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&path, MAKEPKG_CONF).is_ok();
+    if !written {
+        return args;
+    }
+    let mut a = vec!["--makepkgconf".to_string(), path.to_string_lossy().into_owned()];
+    a.extend(args);
+    a
 }
 
 /// How long a running step may print nothing before it is shown as stalled (YGG-194: a download that stopped when the
@@ -1297,6 +1334,37 @@ mod tests {
         assert_eq!(k[0].at, 1000 + KEEP_JOBS as i64, "newest first");
         assert!(k.iter().all(|x| x.at > 1000), "the oldest went");
         let _ = std::fs::remove_file(&g.cancel_file);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// YGG-194: Agora's makepkg settings keep the system's and add the low-speed limit to curl's http and https agents only
+    /// (sourced by bash here as makepkg does; where there is no /etc/makepkg.conf, nothing to check).
+    #[test]
+    fn yays_downloads_give_up_on_a_dead_server() {
+        if !Path::new("/etc/makepkg.conf").exists() {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("agora-makepkg-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("makepkg.conf");
+        std::fs::write(&f, MAKEPKG_CONF).unwrap();
+        // an empty home: no account's own makepkg.conf is read into the test
+        let out = Command::new("bash")
+            .args(["-c", "source \"$1\"; printf '%s\\n' \"${DLAGENTS[@]}\"; printf 'CARCH=%s\\n' \"$CARCH\"", "sh"])
+            .arg(&f)
+            .env("HOME", &d)
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "sourcing it ends well (makepkg stops otherwise)");
+        let text = String::from_utf8_lossy(&out.stdout);
+        let agents: Vec<&str> = text.lines().filter(|l| l.contains("::")).collect();
+        assert!(agents.iter().any(|a| a.starts_with("https::")), "{text}");
+        for a in &agents {
+            let limited = a.contains("--speed-limit 1024 --speed-time 60 -o %o %u");
+            assert_eq!(limited, (a.starts_with("http::") || a.starts_with("https::")) && a.contains("curl"), "{a}");
+        }
+        assert!(text.lines().any(|l| l.starts_with("CARCH=") && l.len() > 6), "the system's settings are there: {text}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
