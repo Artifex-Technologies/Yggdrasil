@@ -19,6 +19,7 @@ mod devices;
 mod displays;
 mod displays_ui;
 mod distress;
+mod dnsnames_ui;
 mod fans;
 mod firmware;
 mod fixture;
@@ -802,6 +803,8 @@ struct App {
     limbo_panel: Option<limbo_ui::Panel>,
     /// Security's Remote-access holds group (Heimdall's): read when the page opens, dropped when it is left.
     holds_panel: Option<holds_ui::Panel>,
+    /// The monitor's Names beside addresses (Heimdall's switch): read when the page opens, dropped when it is left.
+    dns_names_panel: Option<dnsnames_ui::Panel>,
     /// Cloud Storage (`yggdrasil-settings cloud`, Minos's sidebar opens it): dropped when the page is left.
     cloud_panel: Option<clouddrives_ui::Panel>,
     /// Power > Graphics card: the unlock's confirmation while open (with the date of Sarina's last backup), and its checkbox.
@@ -1012,6 +1015,7 @@ impl App {
             fans_panel: None,
             limbo_panel: None,
             holds_panel: None,
+            dns_names_panel: None,
             cloud_panel: None,
             unlock_confirm: None,
             unlock_read: false,
@@ -1415,6 +1419,9 @@ impl eframe::App for App {
         }
         if !(self.page == Page::Security && self.sec_sub == SecSub::Main) {
             self.holds_panel = None;
+        }
+        if !(self.page == Page::Security && self.sec_sub == SecSub::Monitor) {
+            self.dns_names_panel = None;
         }
         if self.page != Page::CloudStorage {
             self.cloud_panel = None;
@@ -3853,6 +3860,11 @@ impl App {
                 ui::row(ui, pal, i == 0, &a.process, Some(&format!("{} · {}", a.remote, security::ago(a.time, now))), |_| {});
             }
         });
+        // Heimdall's names beside addresses (dnsnames_ui.rs): only with a Heimdall that has the switch
+        if dnsnames_ui::available() {
+            ui.add_space(8.0);
+            self.dns_names_panel.get_or_insert_with(dnsnames_ui::Panel::new).show(ui, pal, ctx);
+        }
         ui.add_space(8.0);
         if !o.controls.is_empty() {
             ui.add_space(8.0);

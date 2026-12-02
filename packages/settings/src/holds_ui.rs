@@ -474,7 +474,7 @@ fn first_line(err: &str) -> String {
 }
 
 /// Why a root step failed: its first error line, else its exit code.
-fn why(r: &Ran) -> String {
+pub(crate) fn why(r: &Ran) -> String {
     match (first_line(&r.err), r.code) {
         (l, _) if !l.is_empty() => l,
         (_, Some(c)) => format!("exit code {c}"),
@@ -489,7 +489,7 @@ fn safe_lines(out: &str) -> Vec<String> {
 
 /// pkexec's own answers: 126 when the password box was closed (nothing to explain: nothing is said), 127 when no password
 /// was accepted.
-fn not_allowed(code: Option<i32>) -> Option<Outcome> {
+pub(crate) fn not_allowed(code: Option<i32>) -> Option<Outcome> {
     match code {
         Some(126) => Some(Outcome::default()),
         Some(127) => {
@@ -586,7 +586,7 @@ pub fn release(root: &Root, which: &str) -> Outcome {
 }
 
 /// A made-up system changes nothing.
-fn refused() -> Option<Outcome> {
+pub(crate) fn refused() -> Option<Outcome> {
     crate::fixture::get().map(|_| Outcome { ok: false, text: "A made-up system (a fixture): nothing is changed.".into(), lines: vec![] })
 }
 

@@ -289,6 +289,22 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     Release against a stand-in pkexec that writes down each command line and what it read, so the command lines are
     checked against Heimdall's contract; pkexec and sudo are never run.
 
+- **Names beside addresses** (`src/dnsnames_ui.rs`, 2026-12-02): a group on the security monitor's page, below "Who
+  connected where", for Heimdall's switch (Heimdall's docs/ARCHITECTURE.md, "Names beside addresses"). On, Heimdall reads
+  the names programs look up from the DNS cache's log and keeps each beside the address it gave, in memory only, for its
+  checks of new connections; the names are never saved or shown in the alerts. Off by default. The row says the risk in
+  one sentence: while it is on, every name lookup waits for Heimdall, and if Heimdall stops reading, lookups stall until it
+  reads again.
+  - **The switch** runs `pkexec /usr/bin/heimdalld dns-names on` or `off` (argv, no shell, on a thread of its own): one
+    password box with Heimdall's own message (`org.heimdall.dns-names`). Heimdall checks that NetworkManager's DNS is its
+    dnsmasq cache and refuses otherwise; its first error line is said under the group. Closing the password box says
+    nothing.
+  - **Read** when the page opens and after each change, never on a timer: on while Heimdall's drop-in
+    `/etc/systemd/system/NetworkManager.service.d/heimdall-dns-names.conf` is there.
+  - **Shown** only with a Heimdall that has the switch (its polkit action file); without one there is no group at all. A
+    made-up system reads both files from its fixture and changes nothing. The tests run the switch against a stand-in
+    pkexec that writes down its command line; pkexec and sudo are never run.
+
 - **Appearance > Accent color** (`src/main.rs`, `accent_own_row`): the ten colours to click, and since 2026-12-01 **A color of
   your own**, the same picker as Peripherals > Lighting (`ui::colour_picker`: the saturation and brightness square with a hue
   slider, and a field that takes `#7c54d6`, `7c54d6`, `124,84,214`, `rgb(124 84 214)` or `hsl(258 62% 59%)`). Applying an
