@@ -18,7 +18,9 @@ The installer integration's `extras` file (its optional parts, also the device l
 `chosen_if_machine`. Since 2026-12-02 `chosen_if_machine` may be a list of rules of which any one will do, and a rule may say
 `present` (a path that must exist) beside `absent`; one rule as an object works as before. An older Yggdrasil ticks nothing
 by a list. Used by: Labyrinth OS's `installer-extras.json` (its `firmware-updates` entry: a laptop, or a Thunderbolt
-controller).
+controller). Since 2026-12-02 an entry may also say `chosen_if_cmdline`, a word on the live system's kernel command line
+(`/proc/cmdline`, whole words) that ticks it in the installer; the installed system's device offers ignore it. An older
+Yggdrasil ticks nothing by it. Used by: Labyrinth OS's `accessibility` entry (`accessibility=on`, its boot entry with speech).
 
 ### The assistant's update verdict (`update_verdict` in an `assistant` integration file)
 

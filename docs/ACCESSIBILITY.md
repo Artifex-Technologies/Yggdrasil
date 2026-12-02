@@ -59,7 +59,7 @@ on one: those results are listed as "unverified".
 | Lock screen | custom (`yggdrasil-lock`) | **Yes** since 2026-12-01: its window, the password field and what it says (AccessKit over AT-SPI); its on-screen keyboard's button and keys since 2026-12-02 | Password typing and Enter only | the account's own text size and high contrast since 2026-12-02; an on-screen keyboard of its own (item 8) |
 | Login screen | custom (`yggdrasil-greeter`, the lock's code) | **Yes** since 2026-12-02: the window "Sign in", the password field, the power buttons with their labels, the session and the account as combo boxes with their names (YGG-92) and what it says (the lock's a11y.rs) | Typing, Enter, Up/Down for the account, F2 for the session, Tab to the power buttons and Enter on them; by touch, drop-downs for the session and the account (item 8) | text size and high contrast when an account shares them (item 4); the lock screen's on-screen keyboard (item 8) |
 | Calculator | egui | as above | as above | |
-| Boot menu / installer | GRUB / `yggdrasil-installer` (egui, eframe 0.36) | installer: as the egui apps above (AccessKit is in its lock, unverified); GRUB: none | installer: Tab and arrows in egui widgets | the live ISO has no speech boot entry; Calamares is no longer used (removed from Labyrinth's ISO on 2026-11-07) |
+| Boot menu / installer | GRUB / `yggdrasil-installer` (egui, eframe 0.36) | installer: as the egui apps above (AccessKit is in its lock, unverified); GRUB: none | installer: Tab and arrows in egui widgets | Labyrinth's live medium has a boot entry with speech (the console read aloud by espeakup; item 6); Calamares is no longer used (removed from Labyrinth's ISO on 2026-11-07) |
 | Compositor features (zoom, high contrast colours, sticky keys) | were KWin and kaccess; today Yggdrasil's compositor | | Super+Alt+= / - / 0 for the zoom | The compositor zooms around the pointer (also Zoom in Settings > Accessibility). High contrast is a palette of the egui apps, the panel and the lock and login screens, not the compositor's. **Sticky, slow and bounce keys are missing since KDE left (2026-10-24)** |
 
 On this machine (rechecked 2026-11-04): the AT-SPI bus is running (`at-spi2-core` is installed); **Orca and Speech Dispatcher are not
@@ -108,8 +108,11 @@ is upgraded.
    white whatever the style (the light style too). GTK and Qt programs keep their own themes. The pointer's size is in
    Settings > Accessibility.
 6. **Orca, Speech Dispatcher and eSpeak NG come as the optional component `accessibility`** (and in the "everything" preset), not
-   by default. Super+Alt+S starts or stops Orca (`yggdrasil-screen-reader`) and says how to install it when it is missing. The
-   live ISO has no boot entry that starts with speech, and there is no braille support.
+   by default. Super+Alt+S starts or stops Orca (`yggdrasil-screen-reader`) and says how to install it when it is missing.
+   Labyrinth's installer offers the component under "Accessibility", ticked by itself when the live medium was started with its
+   boot entry with speech (`accessibility=on` on the kernel command line: the installer's `chosen_if_cmdline`, INSTALLER.md);
+   it can be unticked. That boot entry reads the text console aloud (archiso's units with espeakup, on the live medium only);
+   it has not been tried by booting an ISO yet. There is no braille support.
 7. **No sticky, slow or bounce keys, no mouse keys and no mono audio:** the keys came from KDE, which is gone, and Yggdrasil's
    compositor has no setting for them. The magnifier zooms around the pointer (Super+Alt+= / - / 0, and Zoom in Settings >
    Accessibility); the window switcher's cards, a full screen game drawn opaque and the pointer itself are not magnified.

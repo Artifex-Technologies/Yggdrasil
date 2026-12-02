@@ -252,9 +252,11 @@ page with made-up networks and joins nothing.
 - Optional parts (Labyrinth: "Optional software", with the groups "AI and security" (Sarina, Heimdall), "Devices" (Logitech,
   gaming mice, Razer, Corsair, Xbox controllers, HP printers, firmware updates) and "This laptop"): the integration may name `extras = /usr/share/OS/installer-extras.json`,
   holding `{"title", "intro", "extras": [{"id", "name", "note", "group", "chosen" | "chosen_if_exists": "/absolute/path" |
-  "chosen_if_usb": ["1532", ...] (+ "usb_kind") | "chosen_if_machine": {...}}, ...]}`. One page, titled by the file, shows each with a
-  switch, under its group's heading (entries of a group listed together, in the file's order); an entry starts switched on when
-  `chosen` is true, its `chosen_if_exists` file is on the live system (the medium carries it), or this computer asks for it: a USB
+  "chosen_if_usb": ["1532", ...] (+ "usb_kind") | "chosen_if_machine": {...} | "chosen_if_cmdline": "word"}, ...]}`. One page, titled by
+  the file, shows each with a switch, under its group's heading (entries of a group listed together, in the file's order); an entry
+  starts switched on when `chosen` is true, its `chosen_if_exists` file is on the live system (the medium carries it), its
+  `chosen_if_cmdline` word is on the live system's kernel command line (`/proc/cmdline`, whole words: Labyrinth's screen reader
+  after the medium's boot entry with speech, `accessibility=on`), or this computer asks for it: a USB
   device plugged in from one of its `chosen_if_usb` vendors (hex ids from /sys/bus/usb/devices/*/idVendor, compared without case) or
   exactly one of its `vendor:product` ids, or the computer is what `chosen_if_machine` says (one rule, or a list of rules of which
   any one will do; a rule's keys all hold: `cpu_vendor`, `battery`, `tablet_switch`, `absent` (a path that must not exist) and

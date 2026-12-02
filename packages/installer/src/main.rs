@@ -73,15 +73,17 @@ struct Extra {
     group: String,
     /// Chosen to start with (`chosen`; `chosen_if_exists`: a file on the live system, i.e. this medium carries it;
     /// `chosen_if_usb`: a plugged-in USB device from one of these vendors, hex ids such as "1532", of the entry's `usb_kind` when it
-    /// gives one, or this exact device, "06cb:00fc"; or `chosen_if_machine`: what the computer is, one rule or a list of which any
-    /// one will do; see device_offers::wanted).
+    /// gives one, or this exact device, "06cb:00fc"; `chosen_if_machine`: what the computer is, one rule or a list of which any
+    /// one will do; see device_offers::wanted; or `chosen_if_cmdline`: a word on the live system's kernel command line, such as
+    /// "accessibility=on" from the medium's boot entry with speech).
     chosen: bool,
 }
 
 /// The OS's optional parts: `{"title", "intro", "extras": [{"id", "name", "note", "group", "chosen" | "chosen_if_exists" |
-/// "chosen_if_usb" (+ "usb_kind") | "chosen_if_machine"}, ...]}`; what else each entry says is the OS's business. `exists` answers for
-/// paths (the file system, outside tests); `hw` is the computer (Hardware::read, outside tests).
-fn parse_extras(text: &str, exists: &dyn Fn(&str) -> bool, hw: &Hardware) -> (String, String, Vec<Extra>) {
+/// "chosen_if_usb" (+ "usb_kind") | "chosen_if_machine" | "chosen_if_cmdline"}, ...]}`; what else each entry says is the OS's
+/// business. `exists` answers for paths (the file system, outside tests); `hw` is the computer (Hardware::read, outside tests);
+/// `cmdline` is the live system's kernel command line (/proc/cmdline, outside tests).
+fn parse_extras(text: &str, exists: &dyn Fn(&str) -> bool, hw: &Hardware, cmdline: &str) -> (String, String, Vec<Extra>) {
     let v: serde_json::Value = serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
     let list = v["extras"]
         .as_array()
@@ -91,7 +93,8 @@ fn parse_extras(text: &str, exists: &dyn Fn(&str) -> bool, hw: &Hardware) -> (St
                     let id = e["id"].as_str()?.to_string();
                     let chosen = e["chosen"].as_bool().unwrap_or(false)
                         || e["chosen_if_exists"].as_str().is_some_and(|p| p.starts_with('/') && exists(p))
-                        || device_offers::wanted(e, hw, exists);
+                        || device_offers::wanted(e, hw, exists)
+                        || e["chosen_if_cmdline"].as_str().is_some_and(|w| cmdline.split_whitespace().any(|x| x == w));
                     Some(Extra {
                         name: e["name"].as_str().unwrap_or(&id).to_string(),
                         note: e["note"].as_str().unwrap_or("").to_string(),
@@ -562,7 +565,7 @@ impl App {
             self.manual_mode = true;
         }
         if self.extras.is_empty() {
-            self.set_extras(parse_extras(r#"{"title":"AI and security","intro":"Optional. Both can be added or removed later in Agora.","extras":[{"id":"sarina","name":"Sarina","note":"Your local AI assistant","chosen":true},{"id":"heimdall","name":"Heimdall","note":"Watches this computer for attacks"}]}"#, &|_| false, &Hardware::default()));
+            self.set_extras(parse_extras(r#"{"title":"AI and security","intro":"Optional. Both can be added or removed later in Agora.","extras":[{"id":"sarina","name":"Sarina","note":"Your local AI assistant","chosen":true},{"id":"heimdall","name":"Heimdall","note":"Watches this computer for attacks"}]}"#, &|_| false, &Hardware::default(), ""));
         }
         if self.browsers.is_empty() {
             self.set_browsers(parse_browsers(r#"{"browsers":[{"id":"vivaldi","name":"Vivaldi","note":"Chromium-based, very customisable","chosen":true},{"id":"firefox","name":"Firefox","note":"Mozilla's browser"},{"id":"librewolf","name":"LibreWolf","note":"Firefox, hardened for privacy"}]}"#));
@@ -656,7 +659,9 @@ impl App {
         app.set_browsers(list.and_then(|f| std::fs::read_to_string(f).ok()).map(|t| parse_browsers(&t)).unwrap_or_default());
         let extras = yggdrasil_conf::integrations::first("installer").and_then(|i| i.get("extras").map(str::to_string));
         if let Some(t) = extras.and_then(|f| std::fs::read_to_string(f).ok()) {
-            app.set_extras(parse_extras(&t, &|p| std::path::Path::new(p).exists(), &Hardware::read(std::path::Path::new("/"))));
+            // the kernel command line: the medium's boot entry with speech says accessibility=on
+            let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+            app.set_extras(parse_extras(&t, &|p| std::path::Path::new(p).exists(), &Hardware::read(std::path::Path::new("/")), &cmdline));
         }
         let args: Vec<String> = std::env::args().collect();
         if let Some(i) = args.iter().position(|a| a == "--demo") {
@@ -1777,7 +1782,7 @@ mod tests {
     #[test]
     fn optional_parts_come_from_the_os_and_start_chosen_when_the_medium_has_them() {
         let text = r#"{"title":"AI and security","intro":"Optional.","extras":[{"id":"sarina","name":"Sarina","note":"n","chosen_if_exists":"/usr/bin/sarina","components":["sarina"]},{"id":"heimdall","name":"Heimdall","chosen_if_exists":"/usr/bin/heimdalld"},{"name":"no id"},{"id":"x","chosen_if_exists":"relative/path"}]}"#;
-        let (title, intro, list) = parse_extras(text, &|p| p == "/usr/bin/heimdalld" || p == "relative/path", &Hardware::default());
+        let (title, intro, list) = parse_extras(text, &|p| p == "/usr/bin/heimdalld" || p == "relative/path", &Hardware::default(), "");
         assert_eq!((title.as_str(), intro.as_str()), ("AI and security", "Optional."));
         assert_eq!(
             list.iter().map(|e| (e.id.as_str(), e.chosen)).collect::<Vec<_>>(),
@@ -1801,14 +1806,14 @@ mod tests {
     fn device_software_starts_chosen_when_such_a_device_is_plugged_in() {
         let text = r#"{"extras":[{"id":"razer","group":"Devices","name":"Razer","chosen_if_usb":["1532"]},{"id":"logitech","group":"Devices","name":"Logitech","chosen_if_usb":["046D"]},{"id":"hp","group":"Devices","name":"HP","chosen_if_usb":["03f0"]}]}"#;
         let hw = Hardware { usb: vec![Usb::new("1532", "0084", &[]), Usb::new("046d", "c548", &["mouse"])], ..Default::default() };
-        let (_, _, list) = parse_extras(text, &|_| false, &hw);
+        let (_, _, list) = parse_extras(text, &|_| false, &hw, "");
         assert_eq!(
             list.iter().map(|e| (e.id.as_str(), e.chosen)).collect::<Vec<_>>(),
             [("razer", true), ("logitech", true), ("hp", false)],
             "vendor ids compare without case"
         );
         assert!(list.iter().all(|e| e.group == "Devices"));
-        let (_, _, none) = parse_extras(text, &|_| false, &Hardware::default());
+        let (_, _, none) = parse_extras(text, &|_| false, &Hardware::default(), "");
         assert!(none.iter().all(|e| !e.chosen), "nothing plugged in: nothing ticked");
     }
 
@@ -1821,7 +1826,7 @@ mod tests {
             {"id":"odd","chosen_if_machine":{"tablet_switch":true,"colour":"red"}},
             {"id":"empty","chosen_if_machine":{}}]}"#;
         let chosen = |hw: &Hardware, exists: &dyn Fn(&str) -> bool| {
-            parse_extras(text, exists, hw).2.into_iter().filter(|e| e.chosen).map(|e| e.id).collect::<Vec<_>>()
+            parse_extras(text, exists, hw, "").2.into_iter().filter(|e| e.chosen).map(|e| e.id).collect::<Vec<_>>()
         };
         let yoga =
             Hardware { usb: vec![Usb::new("06cb", "00fc", &[])], cpu_vendor: "GenuineIntel".into(), battery: true, tablet_switch: true };
@@ -1843,9 +1848,36 @@ mod tests {
         // a list of machine rules: any one of them ticks it (a laptop, or a Thunderbolt controller)
         let text =
             r#"{"extras":[{"id":"fwupd","chosen_if_machine":[{"battery":true},{"present":"/sys/bus/thunderbolt/devices/domain0"}]}]}"#;
-        let ticked = |hw: &Hardware, exists: &dyn Fn(&str) -> bool| parse_extras(text, exists, hw).2[0].chosen;
+        let ticked = |hw: &Hardware, exists: &dyn Fn(&str) -> bool| parse_extras(text, exists, hw, "").2[0].chosen;
         assert!(ticked(&amd_laptop, &|_| false) && !ticked(&desktop, &|_| false));
         assert!(ticked(&desktop, &|p| p == "/sys/bus/thunderbolt/devices/domain0"), "a desktop with a Thunderbolt controller");
+    }
+
+    #[test]
+    fn the_screen_reader_is_ticked_when_the_medium_was_started_with_speech() {
+        let text = r#"{"extras":[{"id":"accessibility","group":"Accessibility","name":"Screen reader and speech","components":["accessibility"],"chosen_if_cmdline":"accessibility=on"},{"id":"razer","chosen_if_usb":["1532"]}]}"#;
+        let chosen = |cmdline: &str| {
+            parse_extras(text, &|_| false, &Hardware::default(), cmdline)
+                .2
+                .into_iter()
+                .filter(|e| e.chosen)
+                .map(|e| e.id)
+                .collect::<Vec<_>>()
+        };
+        // /proc/cmdline after the medium's boot entry with speech (Labyrinth's 02-archiso-speech-linux.conf)
+        let speech = "BOOT_IMAGE=/labyrinth/boot/x86_64/vmlinuz-linux-cachyos archisobasedir=labyrinth archisosearchuuid=2026-12-02-10-00-00-00 usbcore.autosuspend=-1 copytoram=n accessibility=on\n";
+        assert_eq!(chosen(speech), ["accessibility"]);
+        assert!(chosen(&speech.replace(" accessibility=on", "")).is_empty(), "the other boot entries");
+        assert_eq!(chosen("accessibility=on quiet"), ["accessibility"], "anywhere on the line");
+        for other in ["accessibility=off", "accessibility=onx", "xaccessibility=on", "accessibility", "\"accessibility=on\"", ""] {
+            assert!(chosen(other).is_empty(), "{other:?}: the word itself only");
+        }
+        // ticked, it can still be unticked: the plan then names no optional part
+        let mut app = App::new();
+        app.set_extras(parse_extras(text, &|_| false, &Hardware::default(), speech));
+        assert_eq!(app.plan()["extras"], serde_json::json!(["accessibility"]));
+        app.toggle_extra("accessibility");
+        assert_eq!(app.plan()["extras"], serde_json::json!([]));
     }
 
     #[test]
@@ -1999,7 +2031,7 @@ mod tests {
         app.set_browsers(parse_browsers(r#"{"browsers":[{"id":"vivaldi","chosen":true},{"id":"librewolf"}]}"#));
         assert_eq!(app.choices(), r#"{"browsers":["vivaldi"]}"#, "no optional parts offered: none named");
         app.toggle_browser("librewolf");
-        app.set_extras(parse_extras(r#"{"extras":[{"id":"razer","chosen":true}]}"#, &|_| false, &Hardware::default()));
+        app.set_extras(parse_extras(r#"{"extras":[{"id":"razer","chosen":true}]}"#, &|_| false, &Hardware::default(), ""));
         assert_eq!(app.choices(), r#"{"browsers":["vivaldi","librewolf"],"extras":["razer"]}"#);
         // the demo never starts it
         app.demo("summary");
