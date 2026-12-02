@@ -96,8 +96,12 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   data cap in MB per day or month. While the feature is on, each connection's line shows its speed now and its share of new
   connections, and the top line shows the combined speed. Notes under the cards say when it helps and when it does not: the
   connections must reach the internet by different ways (Wi-Fi and Ethernet from one router do not), one download over one
-  connection is never faster, sites may ask for a login again, and it pauses with a VPN on. Changes run `pkexec
-  /usr/bin/heimdall-multilink on|off|set ...` (the administrator's password, remembered for a few minutes). The figures come
+  connection is never faster, sites may ask for a login again, and it pauses with a VPN on. Since 2026-12-01 (Heimdall's best
+  mode, HEI-88) a **How** row chooses **The better one** (one connection at a time: the Wi-Fi or Ethernet while it is good,
+  a phone while the Wi-Fi drops, loses checks or lags; connections stuck on the poor one are closed so programs reconnect) or
+  **Spread**; in best mode the top line says which connection new ones take and why, and a poor connection's line says why
+  and when it counts as good again. Changes run `pkexec /usr/bin/heimdall-multilink on|off|mode|set ...` (the administrator's
+  password, remembered for a few minutes). The figures come
   from the service's status file once a second, and from `heimdall-multilink status --json` every 5 seconds while it is off.
   They are read only while the page is open and the window is in front, and the window is woken only when they changed.
   Since 2026-11-30, **Connect before sign-in** (`src/netgate.rs`, shown when Heimdall has its `heimdall-net-gate`;

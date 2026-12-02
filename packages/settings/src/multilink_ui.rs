@@ -39,6 +39,9 @@ pub struct Link {
     pub period: String,
     pub used_bytes: u64,
     pub over_cap: bool,
+    /// Best mode (HEI-88): why this link counts as poor now (None: it does not), and in how many seconds it is good again.
+    pub poor_why: Option<String>,
+    pub good_in: Option<u64>,
     /// A Wi-Fi link's network as Heimdall trusts it (YGG-74; looked up from its active profile); None for other links.
     pub trust: Option<crate::wifitrust::Level>,
 }
@@ -53,6 +56,11 @@ pub struct Status {
     /// The health checks' servers, IPv4 and IPv6 ("IP:port"); empty from a Heimdall before they were shown.
     pub probe4: Vec<String>,
     pub probe6: Vec<String>,
+    /// "best" (the better link, one at a time) or "spread"; empty from a Heimdall before best mode (HEI-88).
+    pub mode: String,
+    /// Best mode: the link new connections take (IPv4, else IPv6), and why, in Heimdall's words.
+    pub in_use: Option<String>,
+    pub why: String,
 }
 
 /// The service's status file, or `heimdall-multilink status --json` (the same shape, `state` "off").
@@ -79,6 +87,8 @@ pub fn parse(json: &str) -> Option<Status> {
             period: s(l, "period"),
             used_bytes: l["used_bytes"].as_u64().unwrap_or(0),
             over_cap: l["over_cap"].as_bool().unwrap_or(false),
+            poor_why: l["poor_why"].as_str().filter(|_| l["poor"].as_bool().unwrap_or(false)).map(String::from),
+            good_in: l["good_in"].as_u64(),
             trust: None,
         })
         .collect();
@@ -92,6 +102,9 @@ pub fn parse(json: &str) -> Option<Status> {
         links,
         probe4: list("probe4"),
         probe6: list("probe6"),
+        mode: s(&v, "mode"),
+        in_use: v["in_use"].as_str().or(v["in_use6"].as_str()).map(String::from),
+        why: s(&v, "why"),
     })
 }
 
@@ -148,6 +161,11 @@ pub fn describe(l: &Link, state: &str) -> String {
     }
     if !l.up {
         parts.push("not connected".into());
+    } else if let Some(why) = &l.poor_why {
+        parts.push(match l.good_in {
+            Some(s) if s > 0 => format!("{why}: not used, good again in {} min if it stays so", s.div_ceil(60)),
+            _ => format!("{why}: not used"),
+        });
     } else if state == "active" && l.role != "off" {
         match l.healthy {
             Some(false) => parts.push("no internet through it now".into()),
@@ -299,7 +317,13 @@ impl Panel {
         let on = st.state != "off";
         let mut want: Option<Vec<String>> = None;
         ui::group(ui, pal, None, |ui| {
+            let best = st.mode == "best";
             let sub = match st.state.as_str() {
+                "active" if best => match &st.in_use {
+                    Some(l) if st.why.is_empty() => format!("New connections go through {l}, the better one now"),
+                    Some(_) => st.why.clone(),
+                    None => "No connection reaches the internet now".into(),
+                },
                 "active" => {
                     let n = st.links.iter().filter(|l| l.weight.is_some()).count();
                     format!(
@@ -312,7 +336,8 @@ impl Panel {
                 "waiting" => "Waiting for a second connection (Wi-Fi, Ethernet, or a phone over USB)".into(),
                 _ => "Off: each connection works as usual, one at a time".into(),
             };
-            ui::row(ui, pal, true, "Use several connections at once", Some(&sub), |ui| {
+            let title = if best { "Use the better connection" } else { "Use several connections at once" };
+            ui::row(ui, pal, true, title, Some(&sub), |ui| {
                 let mut v = on;
                 ui.add_enabled_ui(!self.busy, |ui| {
                     if ui::switch(ui, pal, &mut v).changed() {
@@ -320,6 +345,27 @@ impl Panel {
                     }
                 });
             });
+            // a Heimdall with best mode (HEI-88) says which one it is in
+            if !st.mode.is_empty() {
+                ui::row(
+                    ui,
+                    pal,
+                    false,
+                    "How",
+                    Some(if best {
+                        "The better one: the Wi-Fi or Ethernet while it is good, the phone while it drops, loses or lags"
+                    } else {
+                        "Spread: new connections over all of them, for many downloads at once"
+                    }),
+                    |ui| {
+                        ui.add_enabled_ui(!self.busy, |ui| {
+                            if let Some(k) = ui::segmented(ui, pal, &["The better one", "Spread"], usize::from(!best)) {
+                                want = Some(vec!["mode".into(), ["best", "spread"][k].into()]);
+                            }
+                        });
+                    },
+                );
+            }
         });
         if st.links.is_empty() {
             ui::footnote(ui, pal, "No connection to the internet is on right now.");
@@ -530,6 +576,24 @@ mod tests {
         let off = parse(r#"{"state":"off","reason":"","combined_rate":0,"links":[{"name":"wlan0","role":"use","up":true,"ipv4":true,"ipv6":true,"share_limit":null,"data_cap_mb":null,"period":"month"}]}"#).unwrap();
         assert_eq!(describe(&off.links[0], &off.state), "Wi-Fi");
         assert!(parse("not json").is_none());
+    }
+
+    /// HEI-88: best mode's status: the mode, the link in use and why, and a poor link's reason and time to be good again.
+    #[test]
+    fn best_mode_is_read() {
+        let best = r#"{"state":"active","reason":"","combined_rate":0,"mode":"best","in_use":"usb0","in_use6":null,
+            "why":"the Wi-Fi (wlan0) lost 4 of the last 15 checks: on the phone (usb0) now",
+            "links":[{"name":"wlan0","role":"use","up":true,"healthy4":true,"weight4":null,"rate":0,"poor":true,
+                      "poor_why":"lost 4 of the last 15 checks","good_in":150,"kind":"wifi"},
+                     {"name":"usb0","role":"use","up":true,"healthy4":true,"weight4":100,"rate":0,"poor":false,"poor_why":null,"kind":"phone"}]}"#;
+        let s = parse(best).unwrap();
+        assert_eq!((s.mode.as_str(), s.in_use.as_deref()), ("best", Some("usb0")));
+        assert!(s.why.contains("on the phone"));
+        assert_eq!(describe(&s.links[0], &s.state), "Wi-Fi · lost 4 of the last 15 checks: not used, good again in 3 min if it stays so");
+        assert_eq!(s.links[1].poor_why, None);
+        // an older Heimdall: no mode, nothing of best mode shown
+        let old = parse(ACTIVE).unwrap();
+        assert_eq!((old.mode.as_str(), old.in_use.as_deref()), ("", None));
     }
 
     #[test]
