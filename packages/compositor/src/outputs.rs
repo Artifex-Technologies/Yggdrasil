@@ -117,6 +117,10 @@ pub fn transform_from(n: u32) -> Option<Transform> {
     [Normal, _90, _180, _270, Flipped, Flipped90, Flipped180, Flipped270].get(n as usize).copied()
 }
 
+/// The turn a screen's panel is mounted with in its case (its connector's "panel orientation"), kept on its `Output` by the
+/// hardware backend (udev.rs) for `mounted`; a screen without one sits upright.
+pub struct Mounted(pub Transform);
+
 /// A turn's wl_output number.
 pub fn transform_number(t: Transform) -> u32 {
     (0..8).find(|&n| transform_from(n) == Some(t)).unwrap_or(0)
@@ -573,6 +577,15 @@ impl App {
     /// Each screen's name and turn (`transform`).
     pub fn transforms(&self) -> Vec<String> {
         self.heads.list.iter().map(|h| format!("{}\t{}", h.output.name(), transform_number(h.output.current_transform()))).collect()
+    }
+
+    /// Each built-in panel mounted turned in its case and that turn (`mounted`; the tablet watcher adds its readings to it).
+    pub fn mounted(&self) -> Vec<String> {
+        self.heads
+            .list
+            .iter()
+            .filter_map(|h| h.output.user_data().get::<Mounted>().map(|m| format!("{}\t{}", h.output.name(), transform_number(m.0))))
+            .collect()
     }
 }
 

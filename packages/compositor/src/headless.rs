@@ -283,7 +283,7 @@ const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, 
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, \
                      paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, ctm, \
-                     transform [NAME N], exit";
+                     transform [NAME N], mounted, exit";
 
 /// This backend's own commands (`own_command`; the touch ones are `touch_command`'s).
 const OWN: [&str; 20] = [

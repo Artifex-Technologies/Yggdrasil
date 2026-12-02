@@ -167,17 +167,35 @@ pub fn panel(screens: &[Screen]) -> Option<&Screen> {
     screens.iter().find(|s| !s.disabled && (s.name.starts_with("eDP") || s.name.starts_with("DSI")))
 }
 
-/// Turns the built-in screen (its touchscreen and pen turn with it in the compositor).
-pub fn rotate(o: &Own, transform: u32) -> Result<(), String> {
-    let screens = o.screens_all();
-    let s = panel(&screens).ok_or("no built-in screen")?;
-    o.set_transform(&s.name, transform)
+/// A turn the watcher works with (as the device is held: the accelerometer's, 0 upright) as the screen's own turn: added to
+/// the turn the panel is mounted with in its case (YGG-160: a tablet's or handheld's panel sits turned, and the compositor
+/// turns it upright by default), as Mutter combines its logical and panel transforms. Rotations only (0 to 3).
+pub fn on_screen(mounted: u32, held: u32) -> u32 {
+    (mounted % 4 + held % 4) % 4
 }
 
-/// The built-in screen's turn now.
-pub fn current(o: &Own) -> Option<u32> {
+/// The other way: the turn as the device is held, from the screen's own.
+pub fn held(mounted: u32, on_screen: u32) -> u32 {
+    (on_screen % 4 + 4 - mounted % 4) % 4
+}
+
+/// The built-in screen's name and the turn its panel is mounted with.
+fn panel_and_mount(o: &Own) -> Option<(String, u32)> {
     let name = panel(&o.screens_all())?.name.clone();
-    o.transforms().into_iter().find(|(n, _)| *n == name).map(|(_, t)| t)
+    let mounted = o.mounted().into_iter().find(|(n, _)| *n == name).map_or(0, |(_, t)| t);
+    Some((name, mounted))
+}
+
+/// Turns the built-in screen to `transform` as the device is held (its touchscreen and pen turn with it in the compositor).
+pub fn rotate(o: &Own, transform: u32) -> Result<(), String> {
+    let (name, mounted) = panel_and_mount(o).ok_or("no built-in screen")?;
+    o.set_transform(&name, on_screen(mounted, transform))
+}
+
+/// The built-in screen's turn now, as the device is held.
+pub fn current(o: &Own) -> Option<u32> {
+    let (name, mounted) = panel_and_mount(o)?;
+    o.transforms().into_iter().find(|(n, _)| *n == name).map(|(_, t)| held(mounted, t))
 }
 
 /// What the watcher hears.
@@ -459,13 +477,19 @@ mod tests {
     /// A stand-in for the compositor's control socket: the laptop's screen (eDP-1, upright at first) and its turn; every
     /// command asked is kept.
     fn fake_own(dir: &Path) -> (Own, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        fake_own_mounted(dir, None)
+    }
+
+    /// The same with a panel mounted turned in its case (`mounted`: the compositor's answer, and the screen's turn at the start);
+    /// None: a compositor that does not know the command.
+    fn fake_own_mounted(dir: &Path, mounted: Option<u32>) -> (Own, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use std::sync::{Arc, Mutex};
         let ctl = dir.join("yggdrasil-compositor-test.ctl");
         let listener = UnixListener::bind(&ctl).unwrap();
         let asked = Arc::new(Mutex::new(vec![]));
         let seen = asked.clone();
         std::thread::spawn(move || {
-            let mut turn = 0u32;
+            let mut turn = mounted.unwrap_or(0);
             for mut s in listener.incoming().map_while(Result::ok) {
                 let mut line = String::new();
                 if BufReader::new(&s).read_line(&mut line).is_err() {
@@ -477,6 +501,10 @@ mod tests {
                         "eDP-1\t0,0\t1920x1200\t1.25\t0,28,0,76\tfocused\t60.00\t1920x1200@60.00Hz\ton\tAUO\tpanel\nok\n".to_string()
                     }
                     ["transform"] => format!("eDP-1\t{turn}\nok\n"),
+                    ["mounted"] => match mounted {
+                        Some(m) => format!("eDP-1\t{m}\nok\n"),
+                        None => "error: unknown command\n".to_string(),
+                    },
                     ["transform", "eDP-1", n] => match n.parse::<u32>() {
                         Ok(n) if n < 8 => {
                             turn = n;
@@ -518,6 +546,35 @@ mod tests {
         w.handle(Event::Mode(false));
         w.step();
         assert_eq!(turns(&asked), ["transform eDP-1 1", "transform eDP-1 0"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// YGG-160: a panel mounted turned in its case keeps its turn under the accelerometer's: each reading is added to it.
+    #[test]
+    fn a_panel_mounted_turned_is_turned_from_its_own_upright() {
+        // every mount with every reading: the screen gets their sum, and reads back as the reading
+        for mounted in 0..4 {
+            for reading in 0..4 {
+                assert_eq!(on_screen(mounted, reading), (mounted + reading) % 4);
+                assert_eq!(held(mounted, on_screen(mounted, reading)), reading, "mount {mounted}, reading {reading}");
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("yggdrasil-tablet-mounted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // a panel mounted with its right side up (3): the compositor starts it at 3, upright as the device is held
+        let (own, asked) = fake_own_mounted(&dir, Some(3));
+        let turns = || -> Vec<String> { asked.lock().unwrap().iter().filter(|l| l.starts_with("transform ")).cloned().collect() };
+        let mut state = yoga();
+        state.tablet = true;
+        state.orientation = Some(Orientation::LeftUp);
+        let mut w = Watcher::new(state, Some(own), None, Osk::new(vec!["true".into()]), dir.clone(), dir.join("tablet.conf"));
+        assert_eq!(w.applied, Some(0), "upright as held, though the screen's own turn is 3");
+        w.step();
+        assert_eq!(turns(), ["transform eDP-1 0"], "the reading (1) on the mount (3)");
+        w.handle(Event::Mode(false));
+        w.step();
+        assert_eq!(turns(), ["transform eDP-1 0", "transform eDP-1 3"], "opened as a laptop: back to the mount's upright, not 0");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

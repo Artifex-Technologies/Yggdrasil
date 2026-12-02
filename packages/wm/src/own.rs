@@ -139,6 +139,13 @@ impl Own {
         id(window).is_some_and(|w| self.act(&format!("activate {w}")))
     }
 
+    /// The turn each built-in panel is mounted with in its case (its connector's "panel orientation": a tablet's or a
+    /// handheld's panel sits turned), as wl_output numbers; screens not listed are mounted upright. Empty from a compositor
+    /// that does not know the command.
+    pub fn mounted(&self) -> Vec<(String, u32)> {
+        self.ask("mounted").map(|l| parse_turns(&l)).unwrap_or_default()
+    }
+
     /// Each screen's turn, by name (wl_output's numbers: 0 upright, 1 to 3 turned 90° counter-clockwise each step, 4 to 7
     /// mirrored): `transform`.
     pub fn transforms(&self) -> Vec<(String, u32)> {

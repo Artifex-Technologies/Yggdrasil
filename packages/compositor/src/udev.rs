@@ -651,7 +651,7 @@ const USAGE: &str = "outputs, scale NAME S, power NAME on|off, switches, lid ope
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, \
                      paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, ctm, \
-                     transform [NAME N], exit";
+                     transform [NAME N], mounted, exit";
 
 /// Two nodes of the same GPU (its card and its render node).
 fn same_gpu(a: DrmNode, b: DrmNode) -> bool {
@@ -1168,6 +1168,7 @@ fn scan(
                             crate::outputs::transform_number(t)
                         );
                         o.change_current_state(None, Some(t), None, None);
+                        o.user_data().insert_if_missing(|| crate::outputs::Mounted(t));
                     }
                 }
                 o

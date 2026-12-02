@@ -46,6 +46,8 @@
 //!   ctm set M0 .. M8 | clear    the desktop's tint for every screen, those plugged in later too (Night Light; YGG-219)
 //!   transform [NAME N]          a screen's turn (wl_output's numbers: 0 upright, 1 to 3 turned 90° counter-clockwise each
 //!                               step, 4 to 7 mirrored); without them each screen's name and turn (tab separated)
+//!   mounted                     each built-in panel mounted turned in its case (a tablet's, a handheld's: its connector's
+//!                               "panel orientation") and that turn (tab separated); none headless
 //!   exit                        end the session (yggdrasil-logout, once every window has closed)
 //! ID is a number from `clients`, or `active` for the window with the keyboard.
 
@@ -112,6 +114,7 @@ pub fn command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, Stri
         }),
         ["pointer-held"] => Ok(vec![app.pointer_held().unwrap_or("free").to_string()]),
         ["transform"] => Ok(app.transforms()),
+        ["mounted"] => Ok(app.mounted()),
         ["transform", name, n] => n
             .parse::<u32>()
             .ok()
