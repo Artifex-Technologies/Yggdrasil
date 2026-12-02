@@ -179,7 +179,7 @@ pub fn demo_snapshot() -> Snapshot {
         state: s.into(),
         connection: String::new(),
     };
-    let net = |n: &str, signal: u8, secured: bool| Wifi { in_use: false, ssid: n.into(), signal, secured };
+    let net = |n: &str, signal: u8, secured: bool| Wifi { in_use: false, ssid: n.into(), signal, secured, bssids: vec![] };
     // made-up, locally administered addresses
     let adapter = |d: &str, kind: &str, a: &str| Adapter {
         device: d.into(),
@@ -789,7 +789,7 @@ mod tests {
         );
         let wifi = snap(
             vec![dev("ethernet", "unavailable", ""), dev("wifi", "connected", "Example-5G")],
-            vec![Wifi { in_use: true, ssid: "Example-5G".into(), signal: 80, secured: true }],
+            vec![Wifi { in_use: true, ssid: "Example-5G".into(), signal: 80, secured: true, bssids: vec![] }],
         );
         assert_eq!(state(Some(&wifi)), State::Wifi("Example-5G".into()));
         assert_eq!(state(Some(&snap(vec![dev("wifi", "disconnected", "")], vec![]))), State::Offline);
@@ -877,7 +877,7 @@ mod tests {
     static PLUG_CALLS: AtomicUsize = AtomicUsize::new(0);
     /// The built-in adapter alone for the first look; then a USB adapter beside it, hearing a network of its own.
     fn usb_adapter_plugged_in() -> Snapshot {
-        let net = |n: &str, signal: u8| Wifi { in_use: false, ssid: n.into(), signal, secured: true };
+        let net = |n: &str, signal: u8| Wifi { in_use: false, ssid: n.into(), signal, secured: true, bssids: vec![] };
         if PLUG_CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
             snap(vec![dev("wifi", "disconnected", "")], vec![net("Example-5G", 40)])
         } else {
@@ -906,7 +906,10 @@ mod tests {
     // ---- joining, with a made-up NetworkManager behind the page (never the real one)
 
     fn fake_read() -> Snapshot {
-        snap(vec![dev("wifi", "disconnected", "")], vec![Wifi { in_use: false, ssid: "Example-5G".into(), signal: 70, secured: true }])
+        snap(
+            vec![dev("wifi", "disconnected", "")],
+            vec![Wifi { in_use: false, ssid: "Example-5G".into(), signal: 70, secured: true, bssids: vec![] }],
+        )
     }
     fn fake_join(r: &Request) -> Result<(), String> {
         let (ssid, pw) = (r.ssid.as_str(), r.password.as_str());
@@ -982,7 +985,7 @@ mod tests {
     fn the_later_pages_notice_an_adapter_or_a_cable() {
         let ctx = egui::Context::default();
         let mut net = Net::new(Backend { adapters: later_on, ..FAKE });
-        let known = Wifi { in_use: false, ssid: "Example-5G".into(), signal: 70, secured: true };
+        let known = Wifi { in_use: false, ssid: "Example-5G".into(), signal: 70, secured: true, bssids: vec![] };
         net.snap = Some(Snapshot { networks: vec![known.clone()], private_wifi: true, ..later_on() });
         net.watch(&ctx, Duration::ZERO);
         wait(&mut net);
