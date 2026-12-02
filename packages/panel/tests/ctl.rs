@@ -116,6 +116,17 @@ fn mediakey_volume_and_mute() {
     }
 }
 
+/// Quick settings' brightness slider: the brightness at a percentage, through brightnessctl when it is installed.
+#[test]
+fn mediakey_sets_the_brightness_at_a_percentage() {
+    let w = World::new("brightness");
+    w.stub("brightnessctl", "");
+    assert_eq!(w.run(MEDIAKEY, &["brightness-set", "40"]).1, ["brightnessctl set 40%"]);
+    assert_eq!(w.run(MEDIAKEY, &["brightness-set", "250"]).1, ["brightnessctl set 40%", "brightnessctl set 100%"], "at most all");
+    let (rc, _, err) = w.run(MEDIAKEY, &["brightness-set", "bright"]);
+    assert_eq!(rc, 2, "a percentage or nothing: {err}");
+}
+
 #[test]
 fn mediakey_player_keys_go_to_the_running_player() {
     let w = World::new("player");

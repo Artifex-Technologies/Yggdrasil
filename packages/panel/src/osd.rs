@@ -203,6 +203,13 @@ fn backlight() -> Option<std::path::PathBuf> {
     all.into_iter().next()
 }
 
+/// The built-in screen's brightness in percent; None without a backlight (quick settings then has no brightness slider).
+pub fn brightness_now() -> Option<u32> {
+    let b = backlight()?;
+    let read = |f: &str| std::fs::read_to_string(b.join(f)).ok()?.trim().parse::<u32>().ok();
+    Some(brightness_percent(read("brightness")?, read("max_brightness")?))
+}
+
 fn brightness_percent(now: u32, max: u32) -> u32 {
     ((now.min(max) as f32 / max.max(1) as f32) * 100.0).round() as u32
 }

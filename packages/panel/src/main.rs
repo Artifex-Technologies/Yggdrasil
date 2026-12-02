@@ -29,6 +29,7 @@ mod notify;
 mod osd;
 mod paint;
 mod previews;
+mod quick;
 mod shell;
 mod slideshow;
 mod snwatcher;
@@ -147,6 +148,8 @@ enum BusMsg {
     ZonesPick,
     /// Settings > Displays > Identify: each screen (connector) and the number to show on it.
     Identify(Vec<(String, u32)>),
+    /// The taskbar's quick settings (the Windows-style layout), opened or closed.
+    ToggleQuick,
 }
 
 /// "DP-1=1,DP-3=2" from Settings: screen names and the numbers to show (a few, small numbers; anything else is left out).
@@ -218,6 +221,11 @@ impl PanelBus {
     fn identify(&self, screens: &str) {
         let _ = self.0.send(BusMsg::Identify(identify_list(screens)));
     }
+
+    /// Open quick settings beside the taskbar (the Windows-style layout), or close it.
+    fn toggle_quick_settings(&self) {
+        let _ = self.0.send(BusMsg::ToggleQuick);
+    }
 }
 
 /// The talk key, as `yggdrasil-panelctl ask-press` (and the older `ask-release`) report it; the compositor binds Super+S and
@@ -249,6 +257,8 @@ enum PopupKind {
     Zones(zones::Session),
     /// Snap Assist: the layout's other zones offered to the other windows (assist.rs).
     Assist(assist::Assist),
+    /// Quick settings beside the taskbar (the Windows-style layout; quick.rs).
+    Quick(quick::QState),
 }
 
 /// The start menu's state: what was typed, how far its lists are scrolled, and (Folders theme) which
@@ -463,6 +473,11 @@ struct State {
     assist_area: zones::Rect4,
     fy_active: Arc<AtomicBool>,
     fy_shared: Arc<std::sync::Mutex<fylgja::Snapshot>>,
+    /// What quick settings reads besides Fylgja's snapshot, the page it shows (its poller reads the networks or the devices only
+    /// on theirs) and a fresh look for networks asked for.
+    quick_shared: Arc<std::sync::Mutex<quick::QSnap>>,
+    quick_page: Arc<std::sync::atomic::AtomicU8>,
+    quick_rescan: Arc<AtomicBool>,
     /// The Wi-Fi and Bluetooth switches turned on the card, held until a reading agrees (fylgja::hold).
     fy_wishes: (Option<fylgja::Wish>, Option<fylgja::Wish>),
     /// A volume slider being dragged: which one, its rectangle, and the last level and time sent.
@@ -1423,7 +1438,7 @@ impl State {
         if self.windows_layout()
             && self.model.conf.taskbar_autohide
             && self.dock_peek.is_none()
-            && matches!(kind, PopupKind::Start(_) | PopupKind::Calendar { .. })
+            && matches!(kind, PopupKind::Start(_) | PopupKind::Calendar { .. } | PopupKind::Quick(_))
         {
             if let Some(out) = self.dock_output().filter(|o| !self.covered.contains(o)) {
                 self.dock_peek = Some((out, None));
@@ -1466,7 +1481,9 @@ impl State {
         layer.set_exclusive_zone(0);
         // The start menu takes the keyboard at once, so you can type as soon as it opens.
         layer.set_keyboard_interactivity(
-            if matches!(&kind, PopupKind::Start(_) | PopupKind::Assist(_)) || matches!(&kind, PopupKind::Fylgja(f) if f.pinned) {
+            if matches!(&kind, PopupKind::Start(_) | PopupKind::Assist(_) | PopupKind::Quick(_))
+                || matches!(&kind, PopupKind::Fylgja(f) if f.pinned)
+            {
                 KeyboardInteractivity::Exclusive
             } else {
                 KeyboardInteractivity::OnDemand
@@ -1491,6 +1508,14 @@ impl State {
             fscale: 0.0,
             stamp: None,
         });
+        if matches!(kind, PopupKind::Quick(_)) {
+            // Fylgja's Controls readings, and quick settings' own, while it is open
+            self.fy_active.store(true, Ordering::Relaxed);
+            self.quick_page.store(quick::page_code(quick::Page::Main), Ordering::Relaxed);
+            fylgja::spawn_poller(self.fy_active.clone(), self.fy_shared.clone());
+            quick::spawn_poller(self.fy_active.clone(), self.quick_page.clone(), self.quick_rescan.clone(), self.quick_shared.clone());
+            self.dirty = true;
+        }
         if matches!(kind, PopupKind::Fylgja(_)) {
             self.fy_active.store(true, Ordering::Relaxed);
             fylgja::spawn_poller(self.fy_active.clone(), self.fy_shared.clone());
@@ -1533,6 +1558,7 @@ impl State {
             let opener = match kind {
                 PopupKind::Start(_) => Some(Action::Logo),
                 PopupKind::Calendar { .. } => Some(Action::Clock),
+                PopupKind::Quick(_) => Some(Action::QuickSettings),
                 _ => None,
             };
             opener
@@ -1542,6 +1568,87 @@ impl State {
                 .unwrap_or(len)
         };
         Some(taskbar::Hang { edge, along, inset })
+    }
+
+    /// Quick settings beside the taskbar, or closed (the Windows-style layout only: the macOS-style one has Fylgja's Controls).
+    fn toggle_quick(&mut self) {
+        if !self.windows_layout() {
+            return;
+        }
+        if matches!(self.popup, Some(Popup { kind: PopupKind::Quick(_), .. })) {
+            self.close_popup();
+            return;
+        }
+        if self.popup.is_some() {
+            self.close_popup();
+        }
+        if self.click_output.is_none() {
+            self.click_output = self.dock_output();
+        }
+        self.toggle_popup(PopupKind::Quick(quick::QState::default()));
+    }
+
+    /// Something in quick settings that Fylgja's Controls do not have.
+    fn quick_act(&mut self, act: quick::QAct) {
+        use quick::QAct;
+        let settings = |page: &str| run(&["setsid", "-f", "yggdrasil-settings", page]);
+        match act {
+            QAct::Page(p) => {
+                if let Some(Popup { kind: PopupKind::Quick(st), .. }) = &mut self.popup {
+                    st.page = p;
+                }
+                self.quick_page.store(quick::page_code(p), Ordering::Relaxed);
+                if p == quick::Page::Wifi {
+                    self.quick_rescan.store(true, Ordering::Relaxed);
+                }
+            }
+            QAct::Tiles(n) => {
+                if let Some(Popup { kind: PopupKind::Quick(st), .. }) = &mut self.popup {
+                    st.tiles = n;
+                }
+            }
+            QAct::Airplane => {
+                run(&["yggdrasil-mediakey", "airplane"]);
+                let q = &mut self.model.fylgja.quick;
+                q.airplane = q.airplane.map(|on| !on);
+            }
+            QAct::Saver => {
+                let q = &mut self.model.fylgja.quick;
+                let on = !q.saver.unwrap_or(false);
+                q.saver = Some(on);
+                let [dest, path, iface] = quick::PPD;
+                let profile = if on { "power-saver" } else { "balanced" };
+                run(&["busctl", "--system", "set-property", dest, path, iface, "ActiveProfile", "s", profile]);
+            }
+            QAct::Refresh => self.quick_rescan.store(true, Ordering::Relaxed),
+            QAct::Network(ssid) => {
+                // a network joined before joins again; any other asks in Settings (a password, a sign-in page)
+                let known = self.model.fylgja.quick.networks.iter().any(|n| n.ssid == ssid && n.known);
+                if known {
+                    run(&["nmcli", "connection", "up", "id", &ssid]);
+                } else {
+                    settings(&format!("network:wifi={ssid}"));
+                    self.close_popup();
+                }
+            }
+            QAct::Device(mac) => {
+                if let Some(d) = self.model.fylgja.quick.devices.iter_mut().find(|d| d.mac == mac) {
+                    run(&["bluetoothctl", if d.connected { "disconnect" } else { "connect" }, &mac]);
+                    d.connected = !d.connected;
+                }
+            }
+            QAct::Accessibility | QAct::Settings | QAct::MoreWifi | QAct::MoreBluetooth | QAct::MoreSound | QAct::AddDevice => {
+                settings(match act {
+                    QAct::Accessibility => "accessibility",
+                    QAct::MoreWifi => "network",
+                    QAct::MoreBluetooth | QAct::AddDevice => "bluetooth",
+                    QAct::MoreSound => "sound",
+                    _ => "general",
+                });
+                self.close_popup();
+            }
+        }
+        self.dirty = true;
     }
 
     /// The pointer has rested on the notch's tab: open Fylgja (the small card) on that screen.
@@ -2184,8 +2291,16 @@ impl State {
 
     /// Shows the volume or brightness pop-up (or updates it) and starts its hide timer.
     fn show_osd(&mut self, st: osd::OsdState) {
-        // Fylgja shows the value itself while it is open, and a slider being dragged would flicker it
-        if self.drag.is_some() || matches!(&self.popup, Some(Popup { kind: PopupKind::Fylgja(f), .. }) if f.open) {
+        // the taskbar's sound icon follows the volume (read from PipeWire when it changes, never looked at otherwise)
+        if st.kind == osd::OsdKind::Volume && self.model.fylgja.snap.master != Some((st.percent, st.muted)) {
+            self.model.fylgja.snap.master = Some((st.percent, st.muted));
+            self.dirty = true;
+        }
+        // Fylgja and quick settings show the value themselves while open, and a slider being dragged would flicker it
+        if self.drag.is_some()
+            || matches!(&self.popup, Some(Popup { kind: PopupKind::Fylgja(f), .. }) if f.open)
+            || matches!(&self.popup, Some(Popup { kind: PopupKind::Quick(_), .. }))
+        {
             return;
         }
         self.osd = Some(st);
@@ -3337,6 +3452,10 @@ impl State {
                 }
             }
             Some(PopupKind::Assist(a)) => assist::scroll(a, by, self.assist_area),
+            // the wheel turns quick settings' pages of tiles
+            Some(PopupKind::Quick(st)) => {
+                st.tiles = (st.tiles as i32 + by).clamp(0, quick::tile_pages(&self.model) as i32 - 1) as usize;
+            }
             Some(PopupKind::Tray(_)) | Some(PopupKind::Addon(_)) | Some(PopupKind::Zones(_)) | None => return,
         }
         self.dirty = true;
@@ -3401,6 +3520,7 @@ impl State {
         let snap = &mut self.model.fylgja.snap;
         match *who {
             fylgja::Slider::Night => {}
+            fylgja::Slider::Brightness => self.model.fylgja.quick.brightness = Some(percent),
             fylgja::Slider::Master => snap.master = snap.master.map(|(_, m)| (percent, m)),
             fylgja::Slider::App(id) => {
                 if let Some(a) = snap.apps.iter_mut().find(|a| a.id == id) {
@@ -3574,6 +3694,7 @@ impl State {
                 self.dirty = true;
             }
             FAct::Start(a) => self.start_act(a),
+            FAct::Quick(q) => self.quick_act(q),
         }
     }
 
@@ -4326,6 +4447,12 @@ impl State {
                         self.popup_card = card;
                         self.fy_hits = hits;
                     }
+                    Some(Popup { kind: PopupKind::Quick(st), .. }) => {
+                        let (card, hits) =
+                            quick::paint(&mut pix, s, &self.model, st, self.pointer_pos, &self.assets.fonts, &mut self.assets.icons);
+                        self.popup_card = card;
+                        self.fy_hits = hits;
+                    }
                     Some(Popup { kind: PopupKind::Tray(pop), .. }) => {
                         let pop = pop.clone();
                         let (card, hits) = trayui::paint(
@@ -4518,6 +4645,7 @@ impl State {
             Action::ConfirmNow => self.end_confirm(true),
             Action::ConfirmCancel => self.end_confirm(false),
             Action::Logo => self.toggle_start(),
+            Action::QuickSettings | Action::QuickBattery(_) => self.toggle_quick(),
             Action::Clock => self.toggle_calendar(),
             Action::Addon(i) => {
                 // an add-on with no card but a window of its own opens it; the others show their card (read again, so it is fresh)
@@ -5302,8 +5430,8 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                 if !state.addon_hits.is_empty() && matches!(state.popup, Some(Popup { kind: PopupKind::Addon(_), .. })) {
                     state.dirty = true; // the card's buttons light up
                 }
-                if matches!(state.popup, Some(Popup { kind: PopupKind::Assist(_), .. })) {
-                    state.dirty = true; // the tile under the pointer lights up
+                if matches!(state.popup, Some(Popup { kind: PopupKind::Assist(_) | PopupKind::Quick(_), .. })) {
+                    state.dirty = true; // the tile or the row under the pointer lights up
                 }
                 state.hover_at(state.pointer_pos.0, state.pointer_pos.1)
             }
@@ -5387,6 +5515,18 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                             if let Some(hit) = hit {
                                 if let fylgja::FAct::Slide(who) = &hit.act {
                                     // pressing on a slider sets the level at once and then follows the pointer
+                                    state.drag = Some((who.clone(), hit.rect));
+                                    state.drag_sent.1 = 101;
+                                    state.drag_apply(true);
+                                } else {
+                                    state.fylgja_act(hit, px);
+                                }
+                            }
+                        } else if matches!(state.popup, Some(Popup { kind: PopupKind::Quick(_), .. })) {
+                            let hit = state.fy_hits.iter().rev().find(|h| fylgja::over((px, py), h.rect)).cloned();
+                            if let Some(hit) = hit {
+                                if let fylgja::FAct::Slide(who) = &hit.act {
+                                    // a slider: the level at once, then it follows the pointer
                                     state.drag = Some((who.clone(), hit.rect));
                                     state.drag_sent.1 = 101;
                                     state.drag_apply(true);
@@ -5522,6 +5662,17 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                         }
                     }
                 } else if button == 273 {
+                    // on the status button's battery: the battery's card (its power mode, its charge limit)
+                    if let Some(Hit { action: Action::QuickBattery(i), .. }) =
+                        state.pointer_surface.and_then(|i| state.surfs.get(i)).and_then(|s| s.hover.and_then(|h| s.hits.get(h)))
+                    {
+                        let i = *i;
+                        if state.popup.is_some() {
+                            state.close_popup();
+                        }
+                        state.click(Action::Addon(i));
+                        return;
+                    }
                     // on the taskbar's empty part: its menu (the Task Manager, its settings, its edges, the lock)
                     if let Some(i) = state.pointer_surface {
                         if state.surfs.get(i).is_some_and(|s| s.kind == Kind::Taskbar && s.hover.is_none()) {
@@ -5858,6 +6009,9 @@ fn main() {
         assist_area: (0.0, 0.0, 0.0, 0.0),
         fy_active: Arc::new(AtomicBool::new(false)),
         fy_shared: Arc::new(std::sync::Mutex::new(Default::default())),
+        quick_shared: Arc::new(std::sync::Mutex::new(Default::default())),
+        quick_page: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+        quick_rescan: Arc::new(AtomicBool::new(false)),
         fy_wishes: (None, None),
         drag: None,
         drag_sent: (std::time::Instant::now(), 101),
@@ -5986,6 +6140,7 @@ fn main() {
                     BusMsg::FylgjaSection(n) => st.show_fylgja_section(n as usize),
                     BusMsg::CursorTap => st.cursor_tap(),
                     BusMsg::Identify(list) => st.show_identify(&list),
+                    BusMsg::ToggleQuick => st.toggle_quick(),
                     BusMsg::ToggleShortcuts => st.toggle_shortcuts(),
                     BusMsg::ZonesPick => st.zones_open(zones::Mode::Pick),
                 }
@@ -6487,6 +6642,7 @@ impl State {
                 self.popup,
                 Some(Popup { kind: PopupKind::Calendar { .. }, .. })
                     | Some(Popup { kind: PopupKind::Fylgja(_), .. })
+                    | Some(Popup { kind: PopupKind::Quick(_), .. })
                     | Some(Popup { kind: PopupKind::Addon(_), .. })
             )
             || self.model.addons.iter().any(|a| a.until.is_some() && a.text.contains("{countdown}"))
@@ -6609,7 +6765,14 @@ impl State {
             }
             self.dirty = true;
         }
-        if matches!(self.popup, Some(Popup { kind: PopupKind::Fylgja(_), .. })) {
+        if matches!(self.popup, Some(Popup { kind: PopupKind::Quick(_), .. })) {
+            let q = self.quick_shared.lock().map(|g| g.clone()).unwrap_or_default();
+            if q != self.model.fylgja.quick && self.drag.is_none() {
+                self.model.fylgja.quick = q;
+                self.dirty = true;
+            }
+        }
+        if matches!(self.popup, Some(Popup { kind: PopupKind::Fylgja(_) | PopupKind::Quick(_), .. })) {
             let mut snap = self.fy_shared.lock().map(|g| g.clone()).unwrap_or_default();
             let now = std::time::Instant::now();
             fylgja::hold(&mut self.fy_wishes.0, &mut snap.wifi, now);

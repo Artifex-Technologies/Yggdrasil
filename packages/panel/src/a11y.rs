@@ -106,6 +106,16 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
             button(if t.title.is_empty() { t.id.clone() } else { t.title.clone() })
         }
         Action::TrayMore(_) => button("More notification area icons".into()),
+        Action::QuickSettings => {
+            let (vol, muted) = m.fylgja.snap.master.unwrap_or((100, false));
+            let sound = if muted { "sound muted".to_string() } else { format!("volume {vol}%") };
+            Some((Role::Button, "Quick settings".into(), format!("{}, {sound}", m.status.net.words())))
+        }
+        Action::QuickBattery(_) => {
+            let (pct, charging, _) = crate::quick::battery(m)?;
+            let state = if charging { ", charging" } else { "" };
+            Some((Role::Button, format!("Battery, {}%{state}", pct.round() as u32), "Opens quick settings".into()))
+        }
         // listed from the model (`wallpaper_list`) and the open menu (`menu_entries`), not from a surface's areas
         Action::Wallpaper(_) | Action::MenuEntry(..) => None,
     }

@@ -33,6 +33,16 @@ impl Net {
             Net::Wifi(_) => "network-wireless-signal-weak-symbolic",
         }
     }
+
+    /// What a screen reader says for it.
+    pub fn words(self) -> String {
+        match self {
+            Net::Off => "no network".into(),
+            Net::Wired => "wired network".into(),
+            Net::Phone => "phone's network".into(),
+            Net::Wifi(sig) => format!("Wi-Fi, signal {sig}%"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

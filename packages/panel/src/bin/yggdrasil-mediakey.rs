@@ -13,6 +13,7 @@ const USAGE: &str = "\
 #   play-pause | next | previous | stop        the music player that is running (MPRIS)
 #   brightness-up | brightness-down            the screen brightness, 5 % a press (brightnessctl when installed, else
 #                                              the backlight through logind, which the person at the computer may set)
+#   brightness-set PERCENT                     the screen brightness at that percentage (the same way; quick settings' slider)
 #   display                                    the screens' settings (Settings > Displays)
 #   airplane                                   every radio off (Wi-Fi, Bluetooth), or all back on (rfkill), and says which
 #   notifications                              the notification list
@@ -32,8 +33,15 @@ fn main() {
         "next" => mpris("Next"),
         "previous" => mpris("Previous"),
         "stop" => mpris("Stop"),
-        "brightness-up" => brightness(5),
-        "brightness-down" => brightness(-5),
+        "brightness-up" => brightness(Change::Step(5)),
+        "brightness-down" => brightness(Change::Step(-5)),
+        "brightness-set" => match std::env::args().nth(2).and_then(|p| p.trim_end_matches('%').parse::<u32>().ok()) {
+            Some(p) => brightness(Change::To(p.min(100))),
+            None => {
+                eprint!("{USAGE}");
+                2
+            }
+        },
         "display" => run(&["yggdrasil-settings", "displays"]),
         "airplane" => airplane(),
         "notifications" => run(&["yggdrasil-panelctl", "notifications"]),
@@ -46,13 +54,22 @@ fn main() {
     std::process::exit(code)
 }
 
-/// The screen brightness, `step` percent up or down. brightnessctl when it is installed; otherwise the built-in screen's
-/// backlight (/sys/class/backlight) set through logind's Session.SetBrightness, which lets the person at the computer change it
-/// without a password and needs nothing installed (a laptop had no brightnessctl, so its brightness keys did nothing,
-/// 2026-11-13).
-fn brightness(step: i32) -> i32 {
-    let sign = if step >= 0 { "+" } else { "-" };
-    match Command::new("brightnessctl").args(["set", &format!("{}%{sign}", step.abs())]).stdout(Stdio::null()).status() {
+/// A change of the screen brightness: some percent up or down, or to a percentage.
+#[derive(Clone, Copy)]
+enum Change {
+    Step(i32),
+    To(u32),
+}
+
+/// The screen brightness changed. brightnessctl when it is installed; otherwise the built-in screen's backlight
+/// (/sys/class/backlight) set through logind's Session.SetBrightness, which lets the person at the computer change it without a
+/// password and needs nothing installed (a laptop had no brightnessctl, so its brightness keys did nothing, 2026-11-13).
+fn brightness(change: Change) -> i32 {
+    let arg = match change {
+        Change::Step(step) => format!("{}%{}", step.abs(), if step >= 0 { "+" } else { "-" }),
+        Change::To(p) => format!("{p}%"),
+    };
+    match Command::new("brightnessctl").args(["set", &arg]).stdout(Stdio::null()).status() {
         Ok(s) if s.success() => return 0,
         Ok(_) | Err(_) => {}
     }
@@ -60,7 +77,10 @@ fn brightness(step: i32) -> i32 {
         eprintln!("yggdrasil-mediakey: no screen backlight to change");
         return 1;
     };
-    let value = stepped(now, max, step);
+    let value = match change {
+        Change::Step(step) => stepped(now, max, step),
+        Change::To(p) => at_percent(max, p),
+    };
     let mut c = Command::new("busctl");
     c.args([
         "call",
@@ -98,6 +118,11 @@ fn backlight(root: &std::path::Path) -> Option<(String, u32, u32)> {
         .collect();
     found.sort();
     found.into_iter().next().map(|(_, n, now, max)| (n, now, max))
+}
+
+/// `percent` of `max`, never quite off (1 % at least, as `stepped`).
+fn at_percent(max: u32, percent: u32) -> u32 {
+    ((max as u64 * percent.min(100) as u64 / 100) as u32).max((max / 100).max(1)).min(max)
 }
 
 /// `step` percent of `max` up or down from `now`, never quite off (1 % at least, so a dark screen can be found again).
@@ -236,6 +261,9 @@ mod tests {
         assert_eq!(stepped(96000, 96000, 5), 96000);
         assert_eq!(stepped(2000, 96000, -5), 960, "1 % at least");
         assert_eq!(stepped(0, 7, 5), 1);
+        assert_eq!(at_percent(96000, 40), 38400, "quick settings' slider");
+        assert_eq!(at_percent(96000, 0), 960, "1 % at least");
+        assert_eq!(at_percent(7, 100), 7);
     }
 
     #[test]

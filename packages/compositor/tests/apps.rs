@@ -2049,3 +2049,72 @@ fn the_windows_layout_has_one_taskbar_that_moves_to_any_edge() {
     });
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
+
+/// Quick settings (the Windows-style layout): the taskbar's status button opens it beside the taskbar with the made-up readings
+/// of tests/screenshots/panel-fixture.json (what plays, Wi-Fi, Bluetooth, the brightness, the volume); the Wi-Fi tile's arrow
+/// opens the Wi-Fi page (its switch on, in the accent), the back arrow the main page again, and Escape closes it. Its readings
+/// tick only while it is open. The panel has no system bus and a PATH of fc-match alone: nothing it runs reaches this computer.
+#[test]
+fn quick_settings_opens_beside_the_taskbar_with_its_pages() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "quick settings");
+    let comp = Compositor::start_with(&["--size", "1600x900"], |dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), "reduce_motion = yes\nlayout = windows\n").unwrap();
+        std::fs::write(dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    });
+    let bus = Bus::start(&comp.dir);
+    let bin = comp.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    if let Some(fc) = ["/usr/bin/fc-match", "/bin/fc-match"].iter().map(Path::new).find(|p| p.is_file()) {
+        std::os::unix::fs::symlink(fc, bin.join("fc-match")).unwrap();
+    }
+    let path = bin.display().to_string();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/screenshots/panel-fixture.json");
+    let fixture = fixture.display().to_string();
+    let no_system_bus = format!("unix:path={}/no-system-bus", comp.dir.display());
+    let env = [
+        ("YGGDRASIL_A11Y", "off"),
+        ("XDG_CURRENT_DESKTOP", "Yggdrasil"),
+        ("PATH", path.as_str()),
+        ("YGGDRASIL_PANEL_FIXTURE", fixture.as_str()),
+        ("DBUS_SYSTEM_BUS_ADDRESS", no_system_bus.as_str()),
+    ];
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, 60, "the taskbar", |c| taskbar(c).is_some());
+    std::thread::sleep(Duration::from_secs(1));
+    let quick_open = |c: &Compositor| layer(&c.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0 && l.keyboard == "exclusive");
+
+    // the status button, left of the clock at the right end
+    comp.must("pointer 1490 876");
+    comp.must("click left");
+    wait_for(&comp, &mut p, 5, "quick settings, with the keyboard", quick_open);
+    std::thread::sleep(Duration::from_millis(1500));
+    // beside the right end of the taskbar: the card of what plays, then the flyout (tiles from 16 px in, the Wi-Fi tile first)
+    let main = comp.screenshot("HEADLESS-1");
+    let accent = main.at(1262, 552);
+    assert!(accent.2 > accent.1 + 60, "the Wi-Fi tile is on, in the accent: {accent:?}");
+    assert_ne!(main.at(1540, 584), accent, "no switch there on the main page");
+    let open = wakeups(&p, 3000);
+    assert!(open >= 3, "its readings while open: {open} wake-ups in 3 s");
+
+    // the Wi-Fi tile's arrow: the Wi-Fi page, its switch on at the top right
+    comp.must("pointer 1329 570");
+    comp.must("click left");
+    std::thread::sleep(Duration::from_millis(1500));
+    let wifi = comp.screenshot("HEADLESS-1");
+    assert_eq!(wifi.at(1540, 584), accent, "the Wi-Fi page's switch, on");
+    // back
+    comp.must("pointer 1254 584");
+    comp.must("click left");
+    // off the tile (the pointer on it lights it)
+    comp.must("pointer 900 300");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(comp.screenshot("HEADLESS-1").at(1262, 552), accent, "the main page again");
+
+    comp.must("key Escape");
+    wait_for(&comp, &mut p, 3, "quick settings closed", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
+    std::thread::sleep(Duration::from_millis(1500));
+    let closed = wakeups(&p, 3000);
+    assert!(closed <= 6, "closed: {closed} wake-ups in 3 s");
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}

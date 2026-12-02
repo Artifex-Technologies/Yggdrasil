@@ -300,8 +300,9 @@ colour and opacity, rounded buttons, the accent), 48 px tall at the bottom or to
 size.
 
 - **What it holds.** The start button and the apps (the dock's: pinned first, then the running ones), at its start or in its
-  middle; at the far end the bar add-ons, the tray's icons (the ones with no room and the hidden ones behind a chevron) and the
-  clock with the date in two lines (the short date on a side). The focused app has a lit button and a long accent line on the
+  middle; at the far end the bar add-ons, the tray's icons (the ones with no room and the hidden ones behind a chevron), the
+  status button (the network's and the sound's icons, and a laptop's battery) and the clock with the date in two lines (the
+  short date on a side). The focused app has a lit button and a long accent line on the
   side toward the screen's edge, a running one a short line. Clicks are the dock's: focus, minimize, the next window; resting on
   an app lists its windows; a right click opens its menu ("Pin to taskbar" or "Unpin from taskbar"); a pinned app is dragged
   along the taskbar to another place. The clock opens the calendar.
@@ -323,6 +324,23 @@ size.
   key brings it out with them. This is the dock's way back over a full-screen window (`check_dock_peek` in the panel, the same
   code): the pointer is looked at, every 100 ms through the compositor, only while the taskbar is out. While it is away nothing
   ticks: the strip waits for the pointer.
+- **Quick settings** (`packages/panel/src/quick.rs`): a click anywhere on the status button opens it beside the taskbar; a
+  right click on its battery opens the battery's card instead (the power mode and the charge limit, as the top bar's battery
+  pill has them). Over it, while something plays, the card of what is playing (cover, title, artist, previous, play or pause,
+  next). In it the tiles, six to a page and more behind the dots at the right (the wheel turns them too): Wi-Fi and Bluetooth
+  (a click switches them, the arrow opens their page; the Wi-Fi tile is named after the network joined), Airplane mode (every
+  radio, as the airplane key does), Accessibility (Settings > Accessibility), Energy saver (power-profiles-daemon's power
+  saver), Night light and Dark mode; then the brightness (a laptop's own screen) and the volume (its speaker mutes, its arrow
+  opens the Sound output page), and at its foot the battery's level and a gear for Settings. Anything this computer does not
+  have is left out, never greyed out: no Wi-Fi or Bluetooth adapter, no radio switch, no power profiles, no backlight, no sound
+  server, no battery. **Wi-Fi page**: the switch, the networks in reach (strength, a lock on a secured one, the one joined
+  first); a click joins a network joined before at once and opens Settings to join any other (its password, its sign-in page);
+  More Wi-Fi settings and a fresh look for networks. **Bluetooth page**: the switch, the paired devices (a click connects or
+  disconnects one), Add a new device and More Bluetooth settings. **Sound output page**: the outputs (a click makes one the one in
+  use), the volume mixer (each app that plays, with its own volume) and More volume settings. Each page has a back arrow;
+  Escape closes it. It reads Fylgja's Controls (the same readings, every second while it is open) and the brightness, the
+  radios, the power profile, and the networks or the devices while their page shows; nothing is read while it is closed. The
+  status button's sound icon follows the volume as the volume pop-up hears it change, without looking.
 - **Screen readers**: the taskbar is a tool bar, "Taskbar", with the buttons the bar and the dock have (the start menu, each app
   and its state, the add-ons, the tray, the clock); an open menu (the taskbar's, an app's, a tray icon's) is a menu of its
   entries, the edges radio buttons with the current one checked and "Lock the taskbar" a check box with its state, each a reader
@@ -332,22 +350,33 @@ size.
 
 ![The taskbar on the left with the start menu](../assets/screenshots/taskbar-left-start.png)
 
+![Quick settings](../assets/screenshots/quick-settings.png)
+
+![Quick settings' Wi-Fi page](../assets/screenshots/quick-settings-wifi.png)
+
+The pictures' Wi-Fi, Bluetooth, sound and what plays are made up (`tests/screenshots/panel-fixture.json`, read by a debug build
+of the panel named in `YGGDRASIL_PANEL_FIXTURE`; a release build never reads it).
+
 Tested: `packages/panel/src/taskbar.rs` (the edge a drag points at, where the cards go on each edge, where the apps go, the menu
-locked and unlocked), `a11y.rs` (the taskbar and its menu for a reader), and on the headless compositor
-`the_windows_layout_has_one_taskbar_that_moves_to_any_edge` in `packages/compositor/tests/apps.rs`: no bar and no dock, the
+locked and unlocked), `a11y.rs` (the taskbar and its menu for a reader), `quick.rs` (the networks, devices, radios and power profile read, the tiles
+and sliders only for what there is, the pages' heights), and on the headless compositor
+`quick_settings_opens_beside_the_taskbar_with_its_pages` (the status button, the Wi-Fi page and back, Escape, its readings
+only while open) and `the_windows_layout_has_one_taskbar_that_moves_to_any_edge` in `packages/compositor/tests/apps.rs`: no bar and no dock, the
 taskbar at the bottom and the room it reserves, a drag to the left with its preview, the menu's Top, the lock from the menu and
 a drag that then does nothing, an app's window list, a full-screen window, auto-hide, and the layouts switched both ways. The
-leak test (`packages/panel/tests/leak-stress.sh`, `LEAK_LAYOUT=windows`: the taskbar's menu and the taskbar moved to every edge
-each round) and the churn test (`packages/compositor/tests/churn.rs`, `YGGDRASIL_CHURN_LAYOUT=windows`: the taskbar's app
+leak test (`packages/panel/tests/leak-stress.sh`, `LEAK_LAYOUT=windows`: the taskbar's menu, quick settings and the taskbar moved to
+every edge each round) and the churn test (`packages/compositor/tests/churn.rs`, `YGGDRASIL_CHURN_LAYOUT=windows`: the taskbar's app
 buttons clicked and rested on) run in CI in both layouts. Measured on this PC (debug builds, 20 rounds each): the leak test kept
 6 mappings and 2280 kB (macOS-style: 9 and 2304 kB, as before); the churn test grew the compositor by 1.1 MB and the panel by
 0.25 MB (allowed 6 and 3 MB), the longest control request waited 61 ms and the longest gap between frames was 95 ms, and the
 window list showed 377-549 ms after resting on an app (the panel waits 400 ms).
 Idle, nothing more is drawn or woken: the panel's main thread woke 0 times in 10 s with the taskbar shown, 0 auto-hidden and 0
 in the macOS-style layout (the build before: 2 and 3, the clock's minute; headless at 1600x900, debug builds, two runs each).
+With quick settings open, 19 in 10 s (its readings and the clock's seconds, as Fylgja's open card); closed again, 0 and 1.
 
-Known limitations: the taskbar has no network, sound or battery icons (the battery add-on's pill is not on it), and Settings does
-not offer the layout: it is set in panel.conf.
+Known limitations: Settings does not offer the layout: it is set in panel.conf. Quick settings has no spatial sound and no
+brightness for external monitors (DDC), and its Wi-Fi page lists seven networks at most. Fylgja, opened by its keys, hangs from
+the screen's top edge without its section titles (the top bar draws them).
 
 ## Known limitations and laptop notes
 

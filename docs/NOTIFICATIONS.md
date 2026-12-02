@@ -76,7 +76,8 @@ GetCapabilities, which is how such an app knows it may.
   sending nothing; the panel not waking while the field waits.
 
 ## Known limitations
-- One layout only: the macOS-style top bar and dock (no Windows-style taskbar).
+- The Windows-style layout (docs/DESKTOP.md) has no notification centre of its own: its clock opens the calendar (with the pane
+  when that is on), Super+N opens Fylgja's Notifications section, and the taskbar shows no unread count.
 - A reply is typed on the pop-up only: the kept list (Fylgja's section and the pane) shows no reply field, as it shows no
   buttons either.
 - Heimdall's alerts can show twice when Heimdall replays its session's alerts after a restart.

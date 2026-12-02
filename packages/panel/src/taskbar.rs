@@ -1,6 +1,7 @@
 //! The Windows-style layout's taskbar (Settings > Appearance > Layout): one strip along any edge of the main display instead of
 //! the top bar and the dock. The start button and the apps (the dock's items: pinned first, then the running ones) sit at its
-//! start or in its middle; the bar add-ons, the tray and the clock at its far end. Pure layout and drawing, no Wayland.
+//! start or in its middle; the bar add-ons, the tray, the status button (network, sound and a laptop's battery: quick settings,
+//! quick.rs) and the clock at its far end. Pure layout and drawing, no Wayland.
 //!
 //! A right click on an empty part opens its menu (`menu_items`): the Task Manager, Taskbar settings, the four edges and "Lock
 //! the taskbar", as Windows 10 has it. Locked (the default) it cannot be moved at all: the menu has no edges and a drag does
@@ -174,15 +175,22 @@ fn short_date(date: &str) -> &str {
 
 /// One of the far end's pieces before it is placed: what it does, how long it is along the taskbar, and how it is drawn.
 enum Tail {
-    Clock { time: String, date: String },
+    Clock {
+        time: String,
+        date: String,
+    },
+    /// The status button: the network's and the sound's icons, and the battery (its add-on's index) on a laptop.
+    Status {
+        battery: Option<usize>,
+    },
     Tray(usize),
     More(Vec<String>),
     Addon(usize),
 }
 
-/// The far end's pieces, from the end inwards, and their lengths: the clock, the tray's icons (as many as `room` leaves place
-/// for, the rest behind the chevron with the ones the apps keep hidden) and the bar add-ons. The battery's add-on is not among
-/// them: the status button shows the battery.
+/// The far end's pieces, from the end inwards, and their lengths: the clock, the status button, the tray's icons (as many as
+/// `room` leaves place for, the rest behind the chevron with the ones the apps keep hidden) and the bar add-ons. The battery's
+/// add-on is not among them: the status button shows the battery.
 fn tail(m: &Model, edge: TaskbarEdge, fonts: &Fonts, room: f32) -> Vec<(Tail, f32)> {
     let vertical = edge.vertical();
     let mut out: Vec<(Tail, f32)> = vec![];
@@ -193,7 +201,10 @@ fn tail(m: &Model, edge: TaskbarEdge, fonts: &Fonts, room: f32) -> Vec<(Tail, f3
         paint::text_width(&fonts.regular, 12.0, &time).max(paint::text_width(&fonts.regular, 11.5, &date)) + 20.0
     };
     out.push((Tail::Clock { time, date }, clock_len));
-    let used = clock_len + GAP;
+    let battery = m.addons.iter().position(|a| a.id == shell::BATTERY_ADDON && shell::battery_pill(a).is_some());
+    let status_len = status_len(vertical, battery.is_some());
+    out.push((Tail::Status { battery }, status_len));
+    let used = clock_len + GAP + status_len + GAP;
     // the add-ons go nearest the middle, but their room is set aside before the tray's icons are counted
     let addons: Vec<(usize, f32)> = m
         .addons
@@ -231,6 +242,20 @@ fn tail(m: &Model, edge: TaskbarEdge, fonts: &Fonts, room: f32) -> Vec<(Tail, f3
         out.push((Tail::Addon(i), len));
     }
     out
+}
+
+/// The status button's icons: their size, and the room for each along a bottom or top taskbar (the battery is wider).
+const STATUS_ICON: f32 = 16.0;
+const STATUS_SLOT: f32 = 22.0;
+const BATTERY_SLOT: f32 = 30.0;
+
+/// The status button's length along the taskbar: its icons in a row, or (a side taskbar) one under the other.
+fn status_len(vertical: bool, battery: bool) -> f32 {
+    if vertical {
+        12.0 + 2.0 * STATUS_SLOT + if battery { STATUS_SLOT } else { 0.0 }
+    } else {
+        12.0 + 2.0 * STATUS_SLOT + if battery { BATTERY_SLOT } else { 0.0 }
+    }
 }
 
 /// The taskbar on a surface of `pix`'s size (`s` pixels to its units) along `edge`. Returns its click areas in pixels.
@@ -273,14 +298,15 @@ pub fn paint(pix: &mut Pixmap, s: f32, m: &Model, edge: TaskbarEdge, fonts: &Fon
     for (p, l) in &pieces {
         at -= l;
         let across = match p {
-            Tail::Clock { .. } if vertical => thick - 8.0,
-            Tail::Clock { .. } => BTN,
+            Tail::Clock { .. } | Tail::Status { .. } if vertical => thick - 8.0,
+            Tail::Clock { .. } | Tail::Status { .. } => BTN,
             // its text across a side taskbar when it has no icon
             Tail::Addon(i) if vertical && m.addons[*i].icon.is_empty() => thick - 8.0,
             _ => TRAY,
         };
         let r = piece(edge, at, *l, thick, across);
-        let hot = lit(&hits);
+        // the status button is two areas (its battery and the rest): pointing at either lights it whole
+        let hot = lit(&hits) || matches!(p, Tail::Status { battery: Some(_) }) && hover == Some(hits.len() + 1);
         button(pix, r, false, hot);
         let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
         match p {
@@ -289,6 +315,31 @@ pub fn paint(pix: &mut Pixmap, s: f32, m: &Model, edge: TaskbarEdge, fonts: &Fon
                 paint::draw_text(pix, &fonts.regular, 12.0 * s, cx * s - tw / 2.0, (cy - 7.5) * s, lk.text, time);
                 paint::draw_text(pix, &fonts.regular, 11.5 * s, cx * s - dw / 2.0, (cy + 8.0) * s, lk.dim, date);
                 hits.push(Hit { rect: px(r), action: Action::Clock });
+            }
+            Tail::Status { battery } => {
+                let (vol, muted) = m.fylgja.snap.master.unwrap_or((100, false));
+                let names = [m.status.net.icon(), crate::quick::volume_icon(vol, muted)];
+                let isz = (STATUS_ICON * s) as u32;
+                // along the button: its icons one after the other, then the battery
+                let mut a = if vertical { r.1 } else { r.0 } + 6.0;
+                for name in names {
+                    let (ix, iy) = if vertical { (cx, a + STATUS_SLOT / 2.0) } else { (a + STATUS_SLOT / 2.0, cy) };
+                    if let Some(ic) = icons.get_tinted(name, isz, lk.text) {
+                        let half = STATUS_ICON / 2.0;
+                        paint::draw_pixmap(pix, ic, ((ix - half) * s).round() as i32, ((iy - half) * s).round() as i32);
+                    }
+                    a += STATUS_SLOT;
+                }
+                if let Some(i) = *battery {
+                    if let Some((pct, charging, level)) = crate::quick::battery(m) {
+                        let slot = if vertical { STATUS_SLOT } else { BATTERY_SLOT };
+                        let (bx, by) = if vertical { (cx - 12.5, a + slot / 2.0) } else { (a + (slot - 25.0) / 2.0, cy) };
+                        shell::draw_battery(pix, s, bx, by, pct, charging, level, lk.text);
+                        let br = if vertical { (r.0, a, r.2, slot) } else { (a, r.1, slot, r.3) };
+                        hits.push(Hit { rect: px(br), action: Action::QuickBattery(i) });
+                    }
+                }
+                hits.push(Hit { rect: px(r), action: Action::QuickSettings });
             }
             Tail::Tray(i) => {
                 let it = &m.tray[*i];
@@ -403,6 +454,8 @@ pub fn paint(pix: &mut Pixmap, s: f32, m: &Model, edge: TaskbarEdge, fonts: &Fon
 pub const MENU: &str = "taskbar";
 const M_TASK_MANAGER: i32 = 1;
 const M_SETTINGS: i32 = 2;
+/// The gear `paint_menu_glyph` draws (quick settings' way to Settings, where the icon theme has none).
+pub const GEAR: i32 = M_SETTINGS;
 const M_LOCK: i32 = 7;
 /// The menu's edges in its order, with their entries' ids.
 const M_EDGES: [(i32, TaskbarEdge); 4] = [(3, TaskbarEdge::Left), (4, TaskbarEdge::Top), (5, TaskbarEdge::Right), (6, TaskbarEdge::Bottom)];
@@ -621,6 +674,39 @@ mod tests {
         }
         assert_eq!(menu_choice(4), Some(MenuChoice::Edge(TaskbarEdge::Top)));
         assert_eq!(menu_choice(0), None);
+    }
+
+    /// The status button is one button to the pointer, with its battery an area of its own first (a right click there opens the
+    /// battery's card); on a computer without a battery it has none.
+    #[test]
+    fn the_status_buttons_battery_is_its_own_area_inside_it() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        for edge in TaskbarEdge::ALL {
+            let conf = PanelConf { layout: yggdrasil_conf::DesktopLayout::Windows, taskbar_edge: edge, ..PanelConf::default() };
+            let mut m = crate::quick::tests_model();
+            m.conf = conf;
+            let size = if edge.vertical() { (64, 900) } else { (1600, 48) };
+            let paint_with = |m: &Model, icons: &mut Icons| {
+                let mut pix = Pixmap::new(size.0, size.1).unwrap();
+                paint(&mut pix, 1.0, m, edge, &fonts, icons, None)
+            };
+            let hits = paint_with(&m, &mut icons);
+            assert!(
+                hits.iter().any(|h| h.action == Action::QuickSettings) && !hits.iter().any(|h| matches!(h.action, Action::QuickBattery(_)))
+            );
+            m.addons.push(crate::addons::View {
+                id: shell::BATTERY_ADDON.into(),
+                lines: vec![crate::addons::Line { percent: Some(72.0), ..Default::default() }],
+                ..Default::default()
+            });
+            let hits = paint_with(&m, &mut icons);
+            let at = |a: &Action| hits.iter().position(|h| &h.action == a).unwrap_or_else(|| panic!("{a:?} on {edge:?}"));
+            let (b, q) = (at(&Action::QuickBattery(0)), at(&Action::QuickSettings));
+            assert_eq!(b + 1, q, "the battery first, then the whole button");
+            let (br, qr) = (hits[b].rect, hits[q].rect);
+            assert!(br.0 >= qr.0 && br.1 >= qr.1 && br.0 + br.2 <= qr.0 + qr.2 + 0.01 && br.1 + br.3 <= qr.1 + qr.3 + 0.01, "{edge:?}");
+        }
     }
 
     #[test]

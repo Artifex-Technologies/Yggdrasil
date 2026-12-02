@@ -19,7 +19,8 @@
 #                          for a machine without sway. The container gets no network, no display and no runtime folder of yours.
 #   LEAK_CYCLES=40 ...     more rounds (default 20)
 #   LEAK_LAYOUT=windows ...  the Windows-style layout (the taskbar instead of the bar and the dock); every round also opens and
-#                          closes the taskbar's menu and moves the taskbar to another edge (default: the macOS-style layout)
+#                          closes the taskbar's menu and quick settings and moves the taskbar to another edge (default: the
+#                          macOS-style layout)
 #
 # Needs busctl (systemd), dbus-run-session (dbus) and a sans-serif font, and sway for the sway variant. It never touches the
 # running desktop: it has its own runtime folder, Wayland socket, session bus and home folder, an empty folder in place of
@@ -245,6 +246,11 @@ round() {
                 sleep 0.3
             fi
         fi
+        # quick settings opened and closed
+        panel_call ToggleQuickSettings
+        sleep 0.4
+        panel_call ToggleQuickSettings
+        sleep 0.3
         sed -i "/^taskbar_edge/d" "$conf"
         echo "taskbar_edge = ${edges[$((i % 4))]}" >> "$conf"
         sleep 0.6

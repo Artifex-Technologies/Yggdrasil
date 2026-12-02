@@ -187,6 +187,8 @@ pub struct FyData {
     pub speed: Arc<Mutex<crate::stats::Speed>>,
     /// Night Light's settings, as the Controls show them (yggdrasil_conf::nightlight keeps them in nightlight.conf).
     pub night: nightlight::Settings,
+    /// What quick settings reads besides the snapshot (the Windows-style layout).
+    pub quick: crate::quick::QSnap,
 }
 
 // ---------------------------------------------------------------- parsing
@@ -464,6 +466,7 @@ pub fn spawn_poller(active: Arc<AtomicBool>, shared: Arc<Mutex<Snapshot>>) {
             snap.mem = std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| parse_meminfo(&m)).unwrap_or_default();
             snap.disk = disk();
             snap.temp = temperature();
+            crate::quick::fixture_snapshot(&mut snap);
             snap.ready = true;
             if let Ok(mut g) = shared.lock() {
                 *g = snap.clone();
@@ -485,6 +488,7 @@ pub fn spawn_poller(active: Arc<AtomicBool>, shared: Arc<Mutex<Snapshot>>) {
                 snap.night = nightlight::is_on();
                 snap.sinks = parse_sinks(&out("pactl", &["-f", "json", "list", "sinks"]));
                 snap.default_sink = out("pactl", &["get-default-sink"]).trim().to_string();
+                crate::quick::fixture_snapshot(&mut snap);
                 snap.slow_ready = true;
                 if let Ok(mut g) = shared.lock() {
                     *g = snap.clone();
@@ -904,6 +908,8 @@ pub enum Slider {
     App(u32),
     /// Night Light's temperature.
     Night,
+    /// The built-in screen's brightness (quick settings).
+    Brightness,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -959,6 +965,8 @@ pub enum FAct {
     /// Stats: show the apps using the most RAM instead of CPU, or the other way.
     TopToggle,
     SpeedTest,
+    /// The Windows-style layout's quick settings (quick.rs).
+    Quick(crate::quick::QAct),
 }
 
 #[derive(Clone, Debug)]
@@ -1014,6 +1022,12 @@ pub fn set_volume(target: &Slider, percent: u32) {
                             .status(),
                         Slider::App(id) => Command::new("pactl")
                             .args(["set-sink-input-volume", &id.to_string(), &format!("{p}%")])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status(),
+                        Slider::Brightness => Command::new("yggdrasil-mediakey")
+                            .args(["brightness-set", &p.to_string()])
                             .stdin(Stdio::null())
                             .stdout(Stdio::null())
                             .stderr(Stdio::null())

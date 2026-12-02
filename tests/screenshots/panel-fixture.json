@@ -1,0 +1,14 @@
+{
+  "wifi": [true, "Example Home"],
+  "bt": [true, ""],
+  "volume": [64, false],
+  "sinks": [["alsa_output.speakers", "Speakers"], ["bluez_output.headphones", "Wireless headphones"], ["alsa_output.hdmi", "Monitor (HDMI)"]],
+  "default_sink": "alsa_output.speakers",
+  "apps": [[11, "Music", 80], [12, "Browser", 45]],
+  "media": {"title": "Northern Lights", "artist": "Example Band", "playing": true},
+  "brightness": 70,
+  "airplane": false,
+  "saver": false,
+  "networks": [["Example Home", 86, true, true, true], ["Library Guest", 64, false, false, false], ["Cafe Corner", 52, true, false, true], ["Neighbour 5G", 30, true, false, false]],
+  "devices": [["00:00:5E:00:53:01", "Wireless headphones", true], ["00:00:5E:00:53:02", "Keyboard", false], ["00:00:5E:00:53:03", "Phone", false]]
+}

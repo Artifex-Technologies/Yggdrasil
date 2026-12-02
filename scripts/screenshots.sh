@@ -35,7 +35,8 @@ SIZE=1920x1080
 #   app PROGRAM [ARGS...]            one of target/debug's programs as a window
 #   panel desktop|plain|start|calendar|fylgja N   the panel alone (with or without made-up notifications), its start menu,
 #                                    calendar, or Fylgja on section N
-#   panel taskbar EDGE [start]       the Windows-style layout: the taskbar on EDGE (unlocked), with its start menu open
+#   panel taskbar EDGE [start|quick] the Windows-style layout: the taskbar on EDGE (unlocked), with its start menu or quick
+#                                    settings open (quick settings' Wi-Fi, sound and the rest: tests/screenshots/panel-fixture.json)
 #   lock                             the lock screen (its test-auth build)
 # and what to do in the window before the picture, ";" between the steps: `tap X Y` (a click there), `wait S` (seconds) or any
 # compositor control command (`yggdrasil-compositor ctl`, e.g. `type TEXT`); `agents-demo` writes the Agents item's made-up agents
@@ -66,6 +67,7 @@ declare -A ACTIONS=(
     [settings-cloud-drive-page]="tap 1435 371; wait 2"
     [settings-report-problem]="wait 2; pointer 1100 600; scroll 400; wait 1; scroll 400; wait 2; tap 1394 748; wait 2; type No sound after the computer wakes up from sleep.; wait 1; tap 773 709; wait 12"
     [taskbar-menu]="pointer 1320 1056; click right; wait 1"
+    [quick-settings-wifi]="tap 1649 750; wait 2"
 )
 shots() {
     shot desktop                        desktop panel desktop
@@ -75,6 +77,8 @@ shots() {
     shot fylgja-notifications           desktop panel fylgja 3
     shot taskbar-menu                   desktop panel taskbar bottom
     shot taskbar-left-start             desktop panel taskbar left start
+    shot quick-settings                 desktop panel taskbar bottom quick
+    shot quick-settings-wifi            desktop panel taskbar bottom quick
     shot settings-general               desktop settings general system
     shot settings-accessibility         desktop settings accessibility system
     shot settings-storage               desktop settings storage system
@@ -304,7 +308,8 @@ EOF
     # the idle pointer is never in the picture: screenshots without `pointer` leave it out
 
     # an empty folder in place of /dev/input (YGGDRASIL_PANEL_INPUT): the panel never reads the computer's mice
-    YGGDRASIL_PANEL_INPUT=$work/input "$target/debug/yggdrasil-panel" > "$work/panel.log" 2>&1 &
+    # made-up readings for quick settings (a debug build reads them: what plays, Wi-Fi networks, Bluetooth devices, sound)
+    YGGDRASIL_PANEL_INPUT=$work/input YGGDRASIL_PANEL_FIXTURE=$data/panel-fixture.json "$target/debug/yggdrasil-panel" > "$work/panel.log" 2>&1 &
     pids+=($!)
     for i in $(seq 300); do ctl layers | grep -q yggdrasil-dock && break; pause 0.1; done
     ctl layers | grep -q yggdrasil-dock || { echo "the panel did not start:"; tail -20 "$work/panel.log"; exit 1; }
@@ -348,7 +353,10 @@ EOF
                 printf 'layout = windows\ntaskbar_edge = %s\ntaskbar_locked = no\n' "$2" >> "$HOME/.config/yggdrasil/panel.conf"
                 for i in $(seq 100); do ctl layers | grep -q yggdrasil-taskbar && break; pause 0.1; done
                 pause 2
-                [ "${3:-}" != start ] || panel_call ToggleStart ;;
+                case "${3:-}" in
+                start) panel_call ToggleStart ;;
+                quick) panel_call ToggleQuickSettings; pause 2 ;;
+                esac ;;
             esac ;;
         lock)
             # only the test-auth build checks the password against this variable (any other asks PAM): refuse anything else
