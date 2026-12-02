@@ -77,7 +77,9 @@ drop-downs (`packages/yggdrasil-ui`). Programs outside this repository depend on
 to its public functions reaches them only when they move their pin. Its functions take eframe's and egui's types: since
 2026-12-02 those of eframe/egui 0.38 (0.36 before), so a program moving its pin past that change moves to eframe 0.38 with it
 (and leaves eframe's `system_fonts` off as this repository's apps do, or gets the font scan they avoid:
-`packages/yggdrasil-ui/Cargo.toml`).
+`packages/yggdrasil-ui/Cargo.toml`). `fonts::install` and every reload of the fonts set the context's font providers to
+yggdrasil-ui's own (Chinese, Japanese, Korean and Arabic from the installed Noto fonts, looked up only when such a letter is
+drawn), in place of eframe's.
 Used by: Icarus (`crates/icarus-app`), and every egui app here.
 
 ### The compositor's headless mode and control socket (`yggdrasil-compositor --headless`)

@@ -4262,6 +4262,7 @@ dependencies = [
  "eframe",
  "egui",
  "libc",
+ "memmap2",
  "raw-window-handle",
  "resvg",
  "serde_json",

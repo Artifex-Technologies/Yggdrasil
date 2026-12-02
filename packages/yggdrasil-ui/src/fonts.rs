@@ -8,13 +8,17 @@
 //! - `FontFamily::Proportional` is the regular face, `FontFamily::Monospace` the monospace one, and `bold()` a bold family that
 //!   always exists: the regular face until an app asks for the real bold one with `want_bold` (no app does yet; loading a bold
 //!   face it never draws would cost every app about 1.4 MB);
-//! - an app with families of its own (Saga MD's page, Settings' previews) adds them with `set_extra`, kept through every reload.
+//! - an app with families of its own (Saga MD's page, Settings' previews) adds them with `set_extra`, kept through every reload;
+//! - Chinese, Japanese, Korean and Arabic letters, which neither the system font nor egui's have, come from Noto's fonts for
+//!   them when those are installed (`Fallback`): looked up through fontconfig the first time such a letter is drawn, and
+//!   mapped from their files, not read, so an app that never draws one never touches them, and one that does pages in only
+//!   what it draws. eframe's `system_fonts` would scan every installed font at each start instead.
 //!
 //! A variable font (one file for every weight, like Atkinson Hyperlegible Next or Lexend) is set to weight 400, and 700 for
 //! bold: its file's default weight need not be the regular one (Atkinson Hyperlegible Mono's is ExtraLight).
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use eframe::epaint::text::VariationCoords;
 // egui named directly, not through eframe: its emoji fonts are a feature of its own (Cargo.toml)
@@ -80,7 +84,11 @@ impl Faces {
 
 /// A face for egui: the file's bytes, a variable font set to `weight` (100 to 900).
 pub fn face(bytes: Vec<u8>, weight: f32) -> FontData {
-    let data = FontData::from_owned(bytes);
+    weighted(FontData::from_owned(bytes), weight)
+}
+
+/// `data`, set to `weight` when it is a variable font.
+fn weighted(data: FontData, weight: f32) -> FontData {
     if data.variation_axes().iter().any(|a| a.tag == *b"wght") {
         data.tweak(FontTweak { coords: VariationCoords::new([(b"wght", weight)]), ..Default::default() })
     } else {
@@ -141,6 +149,7 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 }
 
 fn load(ctx: &egui::Context, st: &mut State) {
+    use_fallback(ctx);
     st.seen = Some(yggdrasil_conf::fonts::signature());
     let faces = Faces::find(st.families.as_ref().map(|(a, b)| (a.as_str(), b.as_str())), st.bold, fc_files);
     let mut defs = definitions(&faces);
@@ -260,6 +269,145 @@ pub fn show_previews(ctx: &egui::Context, found: &[Found]) {
     set_extra(ctx, add_previews);
 }
 
+/// The scripts whose fonts are looked for only when a letter of theirs is drawn (`Fallback`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Script {
+    /// Chinese, Japanese and Korean: Han, kana, hangul, bopomofo, and their punctuation and full-width forms.
+    Cjk,
+    Arabic,
+}
+
+impl Script {
+    /// The script of `c`, when it is one of these.
+    fn of(c: char) -> Option<Script> {
+        match c as u32 {
+            0x1100..=0x11FF
+            | 0x2E80..=0x2FDF
+            | 0x2FF0..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA960..=0xA97F
+            | 0xAC00..=0xD7FF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFFEF
+            | 0x20000..=0x3134F => Some(Script::Cjk),
+            0x0600..=0x06FF | 0x0750..=0x077F | 0x0870..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => Some(Script::Arabic),
+            _ => None,
+        }
+    }
+
+    /// Its font's name in egui.
+    fn font_name(self) -> &'static str {
+        match self {
+            Script::Cjk => "fallback-cjk",
+            Script::Arabic => "fallback-arabic",
+        }
+    }
+
+    /// The families to look for, the first one installed taken. Every Noto CJK face has all of Chinese, Japanese and Korean;
+    /// they differ in how some Han characters are written, so the one of `lang` (the language in use, `ja_JP.UTF-8`) comes
+    /// first, Simplified Chinese's for every other language.
+    fn families(self, lang: &str) -> Vec<String> {
+        match self {
+            Script::Arabic => vec!["Noto Sans Arabic".into(), "Noto Naskh Arabic".into()],
+            Script::Cjk => {
+                let first = match lang.split(['.', '@']).next().unwrap_or_default() {
+                    l if l.starts_with("ja") => "JP",
+                    l if l.starts_with("ko") => "KR",
+                    "zh_TW" | "zh_MO" => "TC",
+                    "zh_HK" => "HK",
+                    _ => "SC",
+                };
+                let regions = std::iter::once(first).chain(["SC", "JP", "KR", "TC", "HK"].into_iter().filter(|r| *r != first));
+                let regions: Vec<&str> = regions.collect();
+                ["Sans", "Serif"].iter().flat_map(|k| regions.iter().map(move |r| format!("Noto {k} CJK {r}"))).collect()
+            }
+        }
+    }
+}
+
+/// The language the person reads, as the locale names it.
+fn language() -> String {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty()).unwrap_or_default()
+}
+
+/// fc-match's `%{family}\t%{file}\t%{index}` for `families` asked for at once: the file and the face in it when the family
+/// found is one of them (for a family it lacks, fontconfig names another font).
+fn match_any(out: &str, families: &[String]) -> Option<(PathBuf, u32)> {
+    let mut parts = out.trim().split('\t');
+    let (found, file, index) = (parts.next()?, parts.next()?, parts.next()?);
+    if !found.split(',').any(|f| families.iter().any(|w| w == f.trim())) {
+        return None;
+    }
+    let file = PathBuf::from(file.trim());
+    let ext = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    (file.is_file() && matches!(ext.as_str(), "ttf" | "otf" | "ttc" | "otc")).then_some((file, index.trim().parse().ok()?))
+}
+
+/// The installed font for `script`: one fc-match, run the first time a letter of it is drawn.
+fn find(script: Script) -> Option<(PathBuf, u32)> {
+    let families = script.families(&language());
+    let out = std::process::Command::new("fc-match")
+        .args(["-f", "%{family}\t%{file}\t%{index}", &format!("{}:weight=regular", families.join(","))])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    match_any(&String::from_utf8_lossy(&out.stdout), &families)
+}
+
+/// The face `index` of `file`, mapped into memory rather than read: only what is drawn (the character map, the glyphs used)
+/// is ever read from the disk, and those pages are the page cache's, shared with every program that uses the font.
+fn map(file: &Path, index: u32) -> Option<FontData> {
+    let f = std::fs::File::open(file).ok()?;
+    // SAFETY: a font file mapped read only. A package update puts a new file under the name, which leaves this mapping as it
+    // was; only a file cut short in place would make a read of it fault, as for every program that maps its fonts.
+    let m = unsafe { memmap2::Mmap::map(&f) }.ok()?;
+    Some(weighted(FontData::from_blob(Arc::new(m), index), 400.0))
+}
+
+/// The CJK and Arabic fonts for egui (an `egui::FontProvider`). egui asks it only for a letter that no font it has can draw,
+/// once per family and letter. The first letter of a script looks its font up (`find`) and maps it, kept for every later one
+/// and every reload; a script without a font is not looked up again. egui then shapes the text with it (harfrust), so Arabic
+/// letters join.
+struct Fallback {
+    find: fn(Script) -> Option<(PathBuf, u32)>,
+    /// Per script (`Script as usize`): not looked up yet, or what was found.
+    fonts: Mutex<[Option<Option<FontData>>; 2]>,
+}
+
+impl Fallback {
+    fn new(find: fn(Script) -> Option<(PathBuf, u32)>) -> Self {
+        Fallback { find, fonts: Mutex::new([None, None]) }
+    }
+}
+
+impl egui::FontProvider for Fallback {
+    fn font_for(&self, request: &egui::FallbackRequest<'_>) -> Option<egui::FontInsert> {
+        let script = Script::of(request.cluster.chars().next()?)?;
+        let mut fonts = self.fonts.lock().unwrap_or_else(|e| e.into_inner());
+        let data = fonts[script as usize].get_or_insert_with(|| (self.find)(script).and_then(|(file, index)| map(&file, index)));
+        // no families named: egui puts it last in the family that asked
+        Some(egui::FontInsert::new(script.font_name(), data.clone()?, Vec::new()))
+    }
+}
+
+/// One for the app: what it found is kept through every reload of the fonts.
+static FALLBACK: LazyLock<Arc<Fallback>> = LazyLock::new(|| Arc::new(Fallback::new(find)));
+
+/// `ctx` asks `FALLBACK` for a letter none of its fonts has, in place of eframe's stand-in for `system_fonts` (which finds
+/// nothing and says so once in the log). Set once per context: egui keeps its providers through `set_fonts`, and setting
+/// them again would make it build its fonts once more.
+fn use_fallback(ctx: &egui::Context) {
+    let id = egui::Id::unique("yggdrasil-ui-font-fallback");
+    if !ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
+        ctx.data_mut(|d| d.insert_temp(id, true));
+        let fallback: Arc<dyn egui::FontProvider> = FALLBACK.clone();
+        ctx.set_font_providers(vec![fallback]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,6 +508,159 @@ mod tests {
         assert_eq!(l[0], "preview-x");
         assert!(l.contains(&"NotoEmoji-Regular".to_string()));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The fixtures: a few letters of Noto Sans CJK SC and Noto Sans Arabic (tests/fixtures, their licence beside them), standing
+    /// in for the installed fonts.
+    fn fixtures(script: Script) -> Option<(PathBuf, u32)> {
+        let name = match script {
+            Script::Cjk => "noto-sans-cjk-sc-subset.otf",
+            Script::Arabic => "noto-sans-arabic-subset.ttf",
+        };
+        Some((Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name), 0))
+    }
+
+    type Glyphs = Vec<egui::epaint::text::Glyph>;
+
+    /// `texts` laid out one after the other as an app with egui's own fonts lays them out, with `providers` behind them; and
+    /// the fonts those gave. One atlas for them all, and one place in it per glyph (no sub-pixel copies): the same place is the
+    /// same glyph.
+    fn lay_out_all(texts: &[&str], providers: Vec<Arc<dyn egui::FontProvider>>) -> (Vec<Glyphs>, Vec<String>) {
+        let options = egui::epaint::text::TextOptions { subpixel_binning: false, ..Default::default() };
+        let mut fonts = egui::epaint::text::Fonts::new(options, definitions(&Faces::default())).with_font_providers(providers);
+        let laid = texts
+            .iter()
+            .map(|t| {
+                let font = egui::FontId::proportional(20.0);
+                let galley = fonts.with_pixels_per_point(1.0).layout_no_wrap(t.to_string(), font, egui::Color32::WHITE);
+                galley.rows.iter().flat_map(|r| r.row.glyphs.clone()).collect()
+            })
+            .collect();
+        (laid, fonts.discovered_fonts().iter().map(|f| f.name.clone()).collect())
+    }
+
+    fn lay_out(text: &str, providers: Vec<Arc<dyn egui::FontProvider>>) -> (Glyphs, Vec<String>) {
+        let (mut laid, found) = lay_out_all(&[text], providers);
+        (laid.remove(0), found)
+    }
+
+    fn uv(glyphs: &[egui::epaint::text::Glyph], c: char) -> egui::epaint::text::UvRect {
+        glyphs.iter().find(|g| g.chr == c).unwrap_or_else(|| panic!("no glyph for {c}")).uv_rect
+    }
+
+    /// Where every glyph drawn for `c` is in the atlas (a letter may be drawn as several: Noto's Arabic puts the dots on as
+    /// glyphs of their own).
+    fn uvs(glyphs: &[egui::epaint::text::Glyph], c: char) -> Vec<egui::epaint::text::UvRect> {
+        glyphs.iter().filter(|g| g.chr == c).map(|g| g.uv_rect).collect()
+    }
+
+    #[test]
+    fn cjk_and_arabic_letters_draw_with_the_installed_fonts() {
+        let text = "报告 한국어 写真.txt صورة";
+        let (without, found) = lay_out(text, vec![]);
+        assert!(found.is_empty());
+        // egui's own fonts have none of them: one and the same box ("tofu") for each
+        let tofu = uv(&without, '报');
+        assert!(['告', '한', '写', 'ص'].iter().all(|c| uv(&without, *c) == tofu), "drawn as boxes without the fonts");
+        let (with, found) = lay_out(text, vec![Arc::new(Fallback::new(fixtures))]);
+        assert_eq!(found, ["fallback-cjk", "fallback-arabic"], "each font once, in the order needed");
+        // each letter a shape of its own: none is the one box any more
+        let letters: Vec<char> = text.chars().filter(|c| Script::of(*c).is_some()).collect();
+        let shapes: Vec<_> = letters.iter().map(|c| uvs(&with, *c)).collect();
+        for (i, a) in shapes.iter().enumerate() {
+            for (j, b) in shapes.iter().enumerate().skip(i + 1) {
+                assert!(a != b, "{} and {} drawn alike", letters[i], letters[j]);
+            }
+        }
+        // from the fallback's faces, and the Latin letters still from egui's own (the system font's, in an app)
+        let face = |g: &[egui::epaint::text::Glyph], c: char| g.iter().find(|g| g.chr == c).map(|g| g.font_face_ascent);
+        assert_eq!(face(&with, 't'), face(&without, 't'));
+        assert_ne!(face(&with, '报'), face(&with, 't'));
+        assert_ne!(face(&with, 'ص'), face(&with, '报'));
+    }
+
+    /// Arabic is shaped (egui 0.38 shapes with harfrust): in a word its letters take their joined forms, and the word reads
+    /// right to left.
+    #[test]
+    fn arabic_letters_join_and_read_right_to_left() {
+        let (laid, _) = lay_out_all(&["بيت", "ب", "ي", "ت"], vec![Arc::new(Fallback::new(fixtures))]);
+        let word = &laid[0];
+        for (c, alone) in ['ب', 'ي', 'ت'].into_iter().zip(&laid[1..]) {
+            let joined = uvs(word, c);
+            assert!(uvs(alone, c).iter().any(|g| !joined.contains(g)), "{c} joined in the word, not as it stands alone");
+        }
+        let x = |c: char| word.iter().filter(|g| g.chr == c).map(|g| g.pos.x).fold(f32::MAX, f32::min);
+        assert!(x('ب') > x('ي') && x('ي') > x('ت'), "the first letter on the right");
+    }
+
+    static CJK_ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static ARABIC_ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// fontconfig as on a computer without the fonts, counting what it is asked.
+    fn none_installed(script: Script) -> Option<(PathBuf, u32)> {
+        match script {
+            Script::Cjk => CJK_ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+            Script::Arabic => ARABIC_ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        };
+        None
+    }
+
+    #[test]
+    fn nothing_is_looked_up_until_needed_nor_twice() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let provider: Arc<dyn egui::FontProvider> = Arc::new(Fallback::new(none_installed));
+        lay_out("Settings, Minos: 123 é ß € → ✓ 🙂", vec![provider.clone()]);
+        assert_eq!((CJK_ASKED.load(SeqCst), ARABIC_ASKED.load(SeqCst)), (0, 0), "other text asks nothing");
+        let (glyphs, found) = lay_out("报告文件写真 日本語 한국어 사진", vec![provider.clone()]);
+        lay_out("文件", vec![provider.clone()]);
+        assert_eq!(CJK_ASKED.load(SeqCst), 1, "looked up once, for the first letter");
+        assert!(found.is_empty());
+        assert_eq!(uv(&glyphs, '报'), uv(&glyphs, '사'), "boxes, as before");
+        lay_out("ملاحظات", vec![provider]);
+        assert_eq!(ARABIC_ASKED.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn the_letters_of_each_script() {
+        for c in ['报', '語', 'あ', 'カ', '한', 'ㄅ', '。', 'Ａ', '𠀀'] {
+            assert_eq!(Script::of(c), Some(Script::Cjk), "{c}");
+        }
+        for c in ['ب', 'ة', '\u{FEFB}', '\u{0660}'] {
+            assert_eq!(Script::of(c), Some(Script::Arabic), "{c}");
+        }
+        for c in ['A', 'é', 'Ж', 'א', '€', '✓', '🙂', 'ก'] {
+            assert_eq!(Script::of(c), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn the_cjk_face_of_the_language_comes_first() {
+        let first = |lang: &str| Script::Cjk.families(lang)[0].clone();
+        assert_eq!(first("ja_JP.UTF-8"), "Noto Sans CJK JP");
+        assert_eq!(first("ko_KR.UTF-8"), "Noto Sans CJK KR");
+        assert_eq!(first("zh_TW.UTF-8"), "Noto Sans CJK TC");
+        assert_eq!(first("zh_HK.UTF-8"), "Noto Sans CJK HK");
+        assert_eq!(first("zh_CN.UTF-8"), "Noto Sans CJK SC");
+        assert_eq!(first("de_DE.UTF-8@euro"), "Noto Sans CJK SC");
+        assert_eq!(first(""), "Noto Sans CJK SC");
+        let all = Script::Cjk.families("ja_JP.UTF-8");
+        assert_eq!(all.len(), 10, "five regions, Sans then Serif");
+        assert_eq!(all[5], "Noto Serif CJK JP");
+        assert!(all.iter().all(|f| all.iter().filter(|g| *g == f).count() == 1), "each once");
+        assert_eq!(Script::Arabic.families("ar_EG.UTF-8"), ["Noto Sans Arabic", "Noto Naskh Arabic"]);
+    }
+
+    #[test]
+    fn a_font_is_taken_only_when_fontconfig_found_one_of_them() {
+        let (cjk, _) = fixtures(Script::Cjk).unwrap();
+        let f = cjk.display().to_string();
+        let want = Script::Cjk.families("");
+        assert_eq!(match_any(&format!("Noto Sans CJK SC\t{f}\t2"), &want), Some((cjk.clone(), 2)), "the face in a collection");
+        assert_eq!(match_any(&format!("Noto Sans CJK JP,Noto Sans CJK JP Regular\t{f}\t0\n"), &want), Some((cjk.clone(), 0)));
+        assert_eq!(match_any(&format!("DejaVu Sans\t{f}\t0"), &want), None, "fontconfig's stand-in");
+        assert_eq!(match_any("Noto Sans CJK SC\t/nonexistent/NotoSansCJK-Regular.ttc\t2", &want), None);
+        assert_eq!(match_any(&format!("Noto Sans CJK SC\t{f}"), &want), None, "no face index");
+        assert_eq!(match_any("", &want), None);
     }
 
     #[test]

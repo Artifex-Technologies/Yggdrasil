@@ -412,6 +412,27 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     and +4.7 MB; with the system's Noto Sans and Noto Sans Mono 13 ms (6 to 9 ms of it the fc-match calls, run side by side)
     and +7.1 MB; with Atkinson Hyperlegible Next and Mono 7.5 ms and +5.2 MB. The real bold face is loaded only by an app that
     asks for it (`fonts::want_bold`, the installer's headings): it would add about 1.4 MB to every app that never draws it.
+  - **Chinese, Japanese, Korean and Arabic** (YGG-235): neither the system font nor egui's own fonts have these letters
+    (until 2026-12-02 the egui apps drew them as boxes). They come from Noto's fonts when those are installed: Noto Sans CJK
+    (Noto Serif CJK when only that is), its Simplified Chinese face first and the language's own for Japanese, Korean and
+    Traditional Chinese (they write some Han characters differently), and Noto Sans Arabic or Noto Naskh Arabic
+    (`yggdrasil-ui/src/fonts.rs`, `Fallback`). Nothing is done for them at start: egui asks for a font only when a letter no
+    font it has can draw comes up; the first letter of each script then makes one fc-match and maps the font file into memory,
+    so only the pages drawn are read, and they are the page cache's, shared with other programs. eframe's `system_fonts` would
+    scan every installed font at each start instead (16 ms and 12 MB here). Without the fonts the letters stay boxes.
+    Cost (measured 2026-12-02, release builds on the headless compositor drawing in software, eight starts each, the first two
+    left out): Calculator, which draws none of these letters, shows its window in 72 to 76 ms and holds 37.2 MB of memory of
+    its own before and after, with the fonts installed or not. Minos showing Chinese, Japanese, Korean and Arabic file names
+    shows its window about 13 ms later (two fc-match calls of about 7 ms, once per run; the same without the fonts installed)
+    and holds 2.8 MB more, all of it font pages (2.5 MB of Noto Sans CJK's 19.5 MB collection, 0.2 MB of Noto Sans Arabic),
+    its own memory 0.1 MB more. Read rather than mapped, the CJK collection alone would cost every app that shows one such
+    letter 19.5 MB.
+  - **Arabic** is shaped (egui 0.38 shapes text with harfrust): the letters join, and a word reads right to left, alone or
+    beside Latin text (a file name like ملف.txt). Two or more Arabic words in a row show in the wrong order (each word right,
+    the words left to right): egui lays a line out left to right, without the Unicode bidirectional algorithm. Typing and
+    selecting Arabic text were not checked. Proof for both: `fonts.rs`'s tests with a few letters of each font
+    (`yggdrasil-ui/tests/fixtures`): the letters come from these fonts and are no boxes, Arabic letters take their joined
+    forms and the first one is on the right, and nothing is looked up for other text, nor twice.
   - **Adding and removing fonts**, like Windows 11's Fonts page (`src/fontlib.rs`): at the top a drop area ("Drag and
     drop to install": .ttf, .otf, .ttc, .woff2, or a .zip of them) and "Browse and install fonts" (the desktop's file
     chooser, the FileChooser portal); below the system font the installed fonts as cards, each with a sample line drawn in it (on a thread of its

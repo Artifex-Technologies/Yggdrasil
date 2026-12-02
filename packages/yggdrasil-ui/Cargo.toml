@@ -29,3 +29,5 @@ wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 raw-window-handle = "0.6"
 libc = "0.2"
+# fonts.rs: the CJK and Arabic fonts mapped from their files, not read (already in the tree through winit's Wayland side)
+memmap2 = "0.9"
