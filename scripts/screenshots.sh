@@ -109,6 +109,7 @@ shots() {
     shot settings-lock-screen-designs   desktop settings appearance:lock system
     shot settings-wallpaper             desktop settings appearance:wallpaper system
     shot settings-assistant             desktop settings assistant system
+    shot settings-tools                 desktop settings tools system
     shot settings-apps-list             desktop settings apps system
     shot settings-cloud-drives          desktop settings cloudstorage system
     shot settings-cloud-drives-light    desktop settings cloudstorage system

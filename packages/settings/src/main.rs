@@ -54,6 +54,7 @@ mod spelling;
 mod starkey;
 mod sys;
 mod sysupdate;
+mod tools_ui;
 mod tune;
 mod ui;
 mod users;
@@ -122,6 +123,8 @@ enum Page {
     Developer,
     /// Graphics cards for games, and frame generation (games.rs).
     Games,
+    /// The system's tools gathered, as Windows Tools: Task Manager, Event Viewer (tools_ui.rs).
+    Tools,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -166,7 +169,7 @@ enum AppSub {
 // top. Settings opens on General all the same. The words after the name are
 // what the search also finds the page by: what is inside it, not only its title. A page with a parent (`parent`) is a row on
 // that page instead of in the sidebar; the search still finds it.
-const PAGES: [(Page, &str, Icon, &str, &str); 27] = [
+const PAGES: [(Page, &str, Icon, &str, &str); 28] = [
     (Page::Network, "Wi-Fi & Network", Icon::Wifi, "Connections", "internet ethernet proxy"),
     (Page::Bluetooth, "Bluetooth", Icon::Bluetooth, "Connections", "headphones controller pair"),
     (Page::Vpn, "VPN", Icon::Key, "Connections", "vpn wireguard openvpn ikev2 tailscale tunnel"),
@@ -225,6 +228,14 @@ const PAGES: [(Page, &str, Icon, &str, &str); 27] = [
     (Page::Restore, "Restore points", Icon::Restart, "Privacy & security", "snapshot backup rollback undo"),
     (Page::Users, "Users", Icon::User, "System", "account people"),
     (Page::Assistant, "Assistant", Icon::Sound, "System", "voice"),
+    (
+        Page::Tools,
+        "Tools",
+        Icon::Tools,
+        "System",
+        "tools event viewer task manager windows tools administrative tools system tools logs journal events errors warnings \
+         processes performance services",
+    ),
     (Page::Developer, "Developer Mode", Icon::Keyboard, "System", "developer options"),
     (Page::DefaultApps, "Default Apps", Icon::Apps, "Apps", "browser mail music video open with"),
     (Page::About, "About", Icon::Info, "General", "version system information hardware"),
@@ -244,6 +255,11 @@ impl Hardware {
     fn here() -> Hardware {
         Hardware { battery: battery::present() }
     }
+}
+
+/// Whether the sidebar's search `q` (lower case) finds a page: in its name, or in the words it is also found by.
+fn search_finds(name: &str, words: &str, q: &str) -> bool {
+    name.to_lowercase().contains(q) || words.contains(q)
 }
 
 /// Whether a page has a place on this computer (Battery only with a battery of its own).
@@ -341,6 +357,19 @@ mod visibility_tests {
         let note = lan_note(&l).unwrap();
         assert!(note.contains("only on your home network") && note.contains("trust --home"), "{note}");
         assert!(note.contains(wifitrust::WIRED_HOME_TITLE), "{note}");
+    }
+
+    #[test]
+    fn the_search_finds_tools_by_what_is_on_it() {
+        let (_, name, _, group, words) = PAGES.iter().find(|(p, ..)| *p == Page::Tools).copied().unwrap();
+        assert_eq!(group, "System");
+        for q in ["tools", "event viewer", "task manager", "tools event viewer task manager", "journal", "logs"] {
+            assert!(search_finds(name, words, q), "{q}");
+        }
+        let found: Vec<Page> = PAGES.iter().filter(|(_, n, _, _, w)| search_finds(n, w, "event viewer")).map(|(p, ..)| *p).collect();
+        assert_eq!(found, [Page::Tools], "the Event Viewer is found on Tools alone");
+        assert!(!search_finds(name, words, "bluetooth"));
+        assert_eq!(page_from("tools"), Page::Tools, "yggdrasil-settings tools opens it");
     }
 
     #[test]
@@ -1392,7 +1421,7 @@ impl eframe::App for App {
                         if q.is_empty() && parent(p).is_some() || !shown(p, hw) {
                             continue;
                         }
-                        if !q.is_empty() && !name.to_lowercase().contains(&q) && !words.contains(&q) {
+                        if !q.is_empty() && !search_finds(name, words, &q) {
                             continue;
                         }
                         if q.is_empty() && group != last_group {
@@ -1501,6 +1530,11 @@ impl eframe::App for App {
                         Page::Peripherals => self.page_peripherals(ui, &pal, &ctx),
                         Page::Developer => self.page_developer(ui, &pal, &ctx),
                         Page::Games => self.games.page(ui, &pal, &ctx),
+                        Page::Tools => {
+                            if let Err(e) = tools_ui::page(ui, &pal) {
+                                self.status = e;
+                            }
+                        }
                     }
                 });
             });
@@ -1571,7 +1605,7 @@ fn read_page(page: Page, tx: &Sender<Msg>) -> Vec<Msg> {
             Msg::Assistant(controls::load(yggdrasil_conf::integrations::first("assistant").map(|i| i.controls()).unwrap_or_default()))
         }
         Page::Printers => Msg::Printers(printers::load()),
-        Page::Developer | Page::Games | Page::General | Page::CloudStorage => return vec![],
+        Page::Developer | Page::Games | Page::General | Page::CloudStorage | Page::Tools => return vec![],
     };
     ahead.push(msg);
     ahead

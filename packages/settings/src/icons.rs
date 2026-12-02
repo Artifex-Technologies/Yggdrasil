@@ -42,6 +42,8 @@ pub enum Icon {
     Accessibility,
     /// Cloud Storage: a cloud's outline.
     Cloud,
+    /// System > Tools: a wrench (an open jaw at the top right, the handle down to the bottom left).
+    Tools,
 }
 
 fn arc(c: Pos2, r: f32, from: f32, to: f32) -> Vec<Pos2> {
@@ -116,6 +118,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pts.extend(arc(at(0.7, 0.6), 0.16 * w, -90.0, 90.0));
             pts.extend(arc(at(0.5, 0.48), 0.22 * w, 20.0, 160.0));
             p.add(Shape::closed_line(pts, s));
+        }
+        Icon::Tools => {
+            // the jaw: most of a ring, open towards the top right, then the handle from its lower left
+            p.add(Shape::line(arc(at(0.66, 0.34), 0.2 * w, 80.0, 370.0), s));
+            p.line_segment([at(0.52, 0.48), at(0.16, 0.84)], Stroke::new(2.6, color));
         }
         Icon::Shield => {
             p.add(Shape::closed_line(vec![at(0.5, 0.1), at(0.84, 0.24), at(0.8, 0.56), at(0.5, 0.9), at(0.2, 0.56), at(0.16, 0.24)], s));

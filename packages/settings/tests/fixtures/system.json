@@ -75,7 +75,9 @@
     "heimdall-strip",
     "heimdalld",
     "labyrinth-appnet",
-    "rclone"
+    "rclone",
+    "yggdrasil-taskmanager",
+    "yggdrasil-events"
   ],
   "cameras": [
     "Example Webcam"
