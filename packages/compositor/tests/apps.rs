@@ -566,6 +566,94 @@ fn the_lock_screen_follows_the_accounts_high_contrast() {
     assert_eq!(l.wait_exit(20), Some(0), "the lock ends after the right password: {}", l.log());
 }
 
+/// The lock screen's own on-screen keyboard (YGG-32): its button beside the field shows it, and the password is typed with its
+/// keys alone, by clicks and by taps (Shift, a digit, Space, the symbols page), a wrong one first. The test build writes down
+/// where the button and the keys are drawn (YGGDRASIL_LOCK_TEST_KEYMAP).
+#[test]
+fn the_lock_screens_own_keyboard_types_the_password_with_clicks_and_taps() {
+    let Some(lock) = program("YGGDRASIL_TEST_LOCK") else { return };
+    let bytes = std::fs::read(&lock).unwrap();
+    assert!(
+        bytes.windows(28).any(|w| w == b"YGGDRASIL_LOCK_TEST_PASSWORD"),
+        "{} is not a test-auth build (cargo build --features test-auth): refused",
+        lock.display()
+    );
+    let _l = limit(90, "the lock screen's keyboard");
+    let comp = Compositor::start(&["--output", "1280x720"]);
+    let map = comp.dir.join("keymap");
+    let mut l = App::start(
+        &comp,
+        &lock,
+        None,
+        &[("YGGDRASIL_LOCK_TEST_PASSWORD", "Ex4 m!"), ("YGGDRASIL_LOCK_TEST_KEYMAP", map.to_str().unwrap())],
+    );
+    wait_for(&comp, &mut l, 60, "locked and drawn", |c| {
+        let s = c.must("lock");
+        s.len() == 2 && s[0] == "locked" && !s[1].ends_with("\t0x0")
+    });
+    // where the button and the keys are now, by name
+    let place = |name: &str, l: &mut App| -> (i32, i32) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = std::fs::read_to_string(&map).unwrap_or_default();
+            let found = text.lines().find_map(|line| {
+                let p: Vec<&str> = line.split('\t').collect();
+                (p.len() == 3 && p[0] == name).then(|| (p[1].parse().unwrap(), p[2].parse().unwrap()))
+            });
+            if let Some(at) = found {
+                return at;
+            }
+            assert!(Instant::now() < deadline, "no {name:?} drawn: {text}\n{}", l.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let click = |name: &str, l: &mut App| {
+        let (x, y) = place(name, l);
+        comp.must(&format!("pointer {x} {y}"));
+        comp.must("click");
+        std::thread::sleep(Duration::from_millis(150));
+    };
+    let tap = |name: &str, l: &mut App| {
+        let (x, y) = place(name, l);
+        comp.must(&format!("touch-down 0 {x} {y}"));
+        comp.must("touch-up 0");
+        std::thread::sleep(Duration::from_millis(150));
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    let before = comp.screenshot("HEADLESS-1");
+    assert!(!std::fs::read_to_string(&map).unwrap_or_default().contains("\nq\t"), "no keys before the button is pressed");
+    click("button", &mut l);
+    place("q", &mut l);
+    std::thread::sleep(Duration::from_millis(300));
+    // the keyboard is drawn along the bottom, where the picture was the design's before
+    let after = comp.screenshot("HEADLESS-1");
+    let strip = (300, 560, 680, 140);
+    let changed = (strip.0..strip.0 + strip.2)
+        .step_by(4)
+        .flat_map(|x| (strip.1..strip.1 + strip.3).step_by(4).map(move |y| (x, y)))
+        .filter(|&(x, y)| before.at(x, y) != after.at(x, y))
+        .count();
+    assert!(changed > 500, "the keyboard is drawn at the bottom ({changed} points changed)");
+
+    // a wrong password, typed by clicks: still locked
+    click("x", &mut l);
+    click("Enter", &mut l);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(l.running(), "still locked after a wrong password: {}", l.log());
+    // the first touch gives the seat its touchscreen (the lock then takes it): a tap away from the keys
+    comp.must("touch-down 0 40 40");
+    comp.must("touch-up 0");
+    std::thread::sleep(Duration::from_millis(300));
+    // the right one: Shift, E (in capitals), then taps: x, 4, Space, m, the symbols page, !, Enter
+    click("Shift", &mut l);
+    click("E", &mut l);
+    for k in ["x", "4", "Space", "m", "Symbols", "!", "Enter"] {
+        tap(k, &mut l);
+    }
+    assert_eq!(l.wait_exit(20), Some(0), "typed on the lock's own keyboard, the password unlocks: {}", l.log());
+    assert_eq!(comp.must("lock"), ["unlocked"]);
+}
+
 /// A bar (32, reserved) and a dock (64, reserved) of the test's own, as the panel makes them.
 fn bar_and_dock(c: &mut Client) -> (LayerSurf, LayerSurf) {
     let bar = c.layer_with(0, Layer::Top, "test-bar", Anchor::Top | Anchor::Left | Anchor::Right, (0, 32), 32, KeyboardInteractivity::None);

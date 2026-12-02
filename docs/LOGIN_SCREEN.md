@@ -76,6 +76,17 @@ screen (Split by default). It talks to **greetd**, which runs PAM and starts the
   made writable by others is ignored (the test build reads `YGGDRASIL_GREETER_ACCESSIBILITY`, owned by the test, instead
   of the system's copy).
 
+## On-screen keyboard (2026-12-02, YGG-32)
+
+The login screen has the lock screen's own keyboard ([LOCKSCREEN.md](LOCKSCREEN.md), "On-screen keyboard";
+`packages/lock/src/osk.rs`): the round button with the keyboard sign beside the password field shows or hides it, on the main
+display, and its keys are pressed with a click or a finger's tap (the greeter takes the touchscreen for this and the power
+buttons). The power buttons move up above it while it shows. The login screen cannot tell whether a 2-in-1 is folded into a
+tablet (the tablet watcher runs in a signed-in session), so here the button is the only way to show it. Screen readers get the
+button and the keys as on the lock screen. Test: `the_on_screen_keyboard_shows_on_the_main_display` in
+`tests/greeter_screens.rs` (the test build in cage: Ctrl+O in `YGGDRASIL_GREETER_TEST_KEYS` clicks the button where it was
+drawn; the keyboard drawn along the bottom of the main display, the other screens still black, no power button pressed).
+
 ## Several screens (2026-11-13)
 
 The sign-in (clock, account, password) is on the **main display** only; every other screen is plain black, in the same frame.
@@ -123,5 +134,5 @@ The sign-in (clock, account, password) is on the **main display** only; every ot
   sign-in like with SDDM) and `/etc/labyrinth/greeter.conf` (now `/etc/yggdrasil/greeter.conf`).
 - To try it in a virtual machine (Limbo): `pacman -S greetd cage`, `systemctl disable sddm`, `systemctl enable greetd`, restart.
   A way back: `systemctl disable greetd; systemctl enable sddm` from a text console (Ctrl+Alt+F3).
-- Known limitations: no on-screen keyboard (the power buttons, the picture for accounts without one, and the text size and
-  high contrast of [ACCESSIBILITY.md](ACCESSIBILITY.md) came on 2026-12-02, above).
+- Known limitations: none of the ones listed here then are left (the power buttons, the picture for accounts without one, the
+  text size and high contrast of [ACCESSIBILITY.md](ACCESSIBILITY.md) and the on-screen keyboard came on 2026-12-02, above).

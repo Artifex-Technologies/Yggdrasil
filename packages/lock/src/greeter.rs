@@ -11,6 +11,8 @@
 //! for tests), read strictly and only when root owns it. The text size and high contrast come from
 //! /var/lib/yggdrasil/greeter/accessibility.conf (yggdrasil_conf::greeter: written by Settings > Accessibility's "Use these at
 //! the login screen too"), read as strictly.
+//! The on-screen keyboard (osk.rs, YGG-32): the button beside the field shows or hides a keyboard drawn here, whose keys a click
+//! or a tap presses (the login screen cannot know whether a 2-in-1 is folded: the button only).
 //! Exit status: 0 the session was started (greetd takes over), 2 setup problem.
 
 // shared with the lock screen, which also reads its own lock.conf, wallpaper and avatar
@@ -19,6 +21,7 @@ mod a11y;
 mod design;
 mod draw;
 mod greetd;
+mod osk;
 mod power;
 mod screens;
 mod state;
@@ -46,6 +49,7 @@ use wayland_client::protocol::{
     wl_subcompositor::WlSubcompositor,
     wl_subsurface::WlSubsurface,
     wl_surface::WlSurface,
+    wl_touch::{self, WlTouch},
 };
 use wayland_client::{delegate_noop, Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
@@ -130,6 +134,10 @@ struct App {
     xkb: Option<xkb::State>,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
+    touch: Option<WlTouch>,
+    /// The on-screen keyboard (osk.rs), and where its button and keys were last drawn (in the sign-in's pixels).
+    kb: osk::Keyboard,
+    hits: design::Hits,
     /// The pointer is over the sign-in (not the black around it), and where.
     pointer_on_ui: bool,
     pointer_at: (f64, f64),
@@ -162,7 +170,7 @@ struct App {
     tx: Sender<Msg>,
     done: Option<i32>,
     /// Tests only (feature `test-auth`): keys typed by themselves, one every half second, from YGGDRASIL_GREETER_TEST_KEYS
-    /// (`\n` Enter, `\t` Tab, ESC Escape, anything else as typed).
+    /// (`\n` Enter, `\t` Tab, ESC Escape, Ctrl+O (U+000F) a click on the on-screen keyboard's button, anything else as typed).
     #[cfg(feature = "test-auth")]
     test_keys: std::collections::VecDeque<char>,
 }
@@ -281,7 +289,17 @@ impl Dispatch<XdgToplevel, ()> for App {
 impl Dispatch<WlSeat, ()> for App {
     fn event(app: &mut Self, seat: &WlSeat, e: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(c) } = e {
-            // the pointer: only for the power buttons
+            // the touchscreen: taps on the on-screen keyboard and the power buttons
+            if c.contains(wl_seat::Capability::Touch) {
+                if app.touch.is_none() {
+                    app.touch = Some(seat.get_touch(qh, ()));
+                }
+            } else if let Some(t) = app.touch.take() {
+                if seat.version() >= 3 {
+                    t.release();
+                }
+            }
+            // the pointer: for the power buttons and the on-screen keyboard
             if c.contains(wl_seat::Capability::Pointer) {
                 if app.pointer.is_none() {
                     app.pointer = Some(seat.get_pointer(qh, ()));
@@ -317,8 +335,21 @@ impl Dispatch<WlPointer, ()> for App {
             wl_pointer::Event::Leave { .. } => app.pointer_on_ui = false,
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => app.pointer_at = (surface_x, surface_y),
             // the left button
-            wl_pointer::Event::Button { button: 0x110, state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => app.click(),
+            wl_pointer::Event::Button { button: 0x110, state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } if app.pointer_on_ui => {
+                app.click(app.pointer_at.0 as f32, app.pointer_at.1 as f32)
+            }
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlTouch, ()> for App {
+    fn event(app: &mut Self, _: &WlTouch, e: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        // a tap on the sign-in: the finger down presses what is under it (moves and lifts do nothing)
+        if let wl_touch::Event::Down { surface, x, y, .. } = e {
+            if surface == app.ui {
+                app.click(x as f32, y as f32);
+            }
         }
     }
 }
@@ -439,12 +470,21 @@ impl App {
         self.draw();
     }
 
-    /// A click with the pointer: a power button presses it; anywhere else on the sign-in takes a question back.
-    fn click(&mut self) {
-        if !self.pointer_on_ui || self.busy {
+    /// A click or a tap on the sign-in at (x, y): the keyboard's button shows or hides it, a key is pressed, a power button
+    /// presses it; anywhere else takes a question back.
+    fn click(&mut self, x: f32, y: f32) {
+        if self.busy {
             return;
         }
-        let (x, y) = (self.pointer_at.0 as f32, self.pointer_at.1 as f32);
+        let (bx, by, bw, bh) = self.hits.osk_button;
+        if x >= bx && x < bx + bw && y >= by && y < by + bh {
+            self.toggle_keyboard();
+            return;
+        }
+        if let Some(cap) = self.kb.hit(&self.hits.keys, x, y) {
+            self.press_cap(cap);
+            return;
+        }
         match self.power_hits.iter().position(|&(bx, by, bw, bh)| x >= bx && x < bx + bw && y >= by && y < by + bh) {
             Some(i) => self.activate(i),
             None => {
@@ -452,6 +492,23 @@ impl App {
                     self.draw();
                 }
             }
+        }
+    }
+
+    fn toggle_keyboard(&mut self) {
+        if self.kb.shown {
+            self.kb.hide();
+        } else {
+            self.kb.shown = true;
+        }
+        self.draw();
+    }
+
+    /// A key of the on-screen keyboard: what it types goes where a typed key goes (the field), as `press` sends it.
+    fn press_cap(&mut self, cap: osk::Cap) {
+        match self.kb.press(cap) {
+            Some(k) => self.press(Press::Key(k)),
+            None => self.draw(),
         }
     }
 
@@ -581,13 +638,6 @@ impl App {
             .enumerate()
             .map(|(i, (&a, label))| design::PowerButton { label, focused: self.focus == Some(i), asking: asking == Some(a) })
             .collect();
-        self.power_hits = design::power_layout(&self.fonts, w as f32, h as f32, &labels, design::power_scale(&self.look));
-        self.a11y.show(a11y::Shown {
-            window: "Sign in".into(),
-            user: user.name.clone(),
-            buttons: labels.iter().map(|l| l.to_string()).collect(),
-            focus: self.focus,
-        });
         let scene = design::Scene {
             fonts: &self.fonts,
             user: &user.name,
@@ -607,7 +657,17 @@ impl App {
             field_focus: self.focus.is_none(),
             look: self.look,
         };
-        design::paint(self.design, &mut pix, &scene);
+        self.hits = design::paint_all(self.design, &mut pix, &scene, &self.kb);
+        // the power buttons are drawn above the keyboard while it shows
+        self.power_hits = design::power_layout(&self.fonts, w as f32, self.hits.design_h, &labels, design::power_scale(&self.look));
+        self.a11y.show(a11y::Shown {
+            window: "Sign in".into(),
+            user: user.name.clone(),
+            buttons: labels.iter().map(|l| l.to_string()).collect(),
+            focus: self.focus,
+            osk: self.kb.shown,
+            keys: self.hits.keys.iter().map(|p| self.kb.name(p.cap)).collect(),
+        });
         let stride = w * 4;
         let size = (stride * h) as usize;
         let Ok(fd) = rustix::fs::memfd_create(c"yggdrasil-greeter", rustix::fs::MemfdFlags::CLOEXEC) else { return };
@@ -885,7 +945,7 @@ fn main() {
     std::thread::spawn(move || {
         let _ = offer.send(Msg::Offered(power::available()));
     });
-    let (click_tx, clicks) = channel::<usize>();
+    let (click_tx, clicks) = channel::<a11y::Clicked>();
     let a11y = a11y::A11y::new(a11y::Shown { window: "Sign in".into(), user: users[0].name.clone(), ..Default::default() }, Some(click_tx));
     let mut app = App {
         qh: qh.clone(),
@@ -904,6 +964,9 @@ fn main() {
         xkb: None,
         keyboard: None,
         pointer: None,
+        touch: None,
+        kb: osk::Keyboard::default(),
+        hits: design::Hits::default(),
         pointer_on_ui: false,
         pointer_at: (0.0, 0.0),
         power: vec![],
@@ -959,13 +1022,18 @@ fn main() {
             ChanEvent::Closed => {}
         })
         .unwrap_or_else(|_| die("no channel"));
-    // a screen reader's click on a power button
+    // a screen reader's click on a power button, the keyboard's button or a key
     event_loop
         .handle()
-        .insert_source(clicks, |e, _, app| {
-            if let ChanEvent::Msg(i) = e {
-                app.activate(i)
+        .insert_source(clicks, |e, _, app| match e {
+            ChanEvent::Msg(a11y::Clicked::Button(i)) => app.activate(i),
+            ChanEvent::Msg(a11y::Clicked::Osk) if !app.busy => app.toggle_keyboard(),
+            ChanEvent::Msg(a11y::Clicked::Key(i)) if !app.busy => {
+                if let Some(cap) = app.hits.keys.get(i).map(|p| p.cap) {
+                    app.press_cap(cap);
+                }
             }
+            _ => {}
         })
         .unwrap_or_else(|_| die("no channel"));
     event_loop
@@ -981,13 +1049,19 @@ fn main() {
         .handle()
         .insert_source(Timer::from_duration(Duration::from_millis(500)), |_, _, app| {
             if app.configured && app.power_known && !app.busy {
-                if let Some(c) = app.test_keys.pop_front() {
-                    app.press(match c {
+                match app.test_keys.pop_front() {
+                    // a click in the middle of the keyboard's button, where it was drawn
+                    Some('\u{f}') => {
+                        let (x, y, w, h) = app.hits.osk_button;
+                        app.click(x + w / 2.0, y + h / 2.0);
+                    }
+                    Some(c) => app.press(match c {
                         '\n' => Press::Key(Key::Enter),
                         '\t' => Press::Focus(1),
                         '\u{1b}' => Press::Key(Key::Escape),
                         c => Press::Key(Key::Char(c)),
-                    });
+                    }),
+                    None => {}
                 }
             }
             TimeoutAction::ToDuration(Duration::from_millis(500))

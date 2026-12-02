@@ -8,6 +8,10 @@
 //! (YGG-34): each a button with its label ("Shut down", or the question it asks), the reader's focus on the one the keyboard
 //! is on, and a reader's click on one doing what a click with the pointer does.
 //!
+//! Both have the on-screen keyboard's button beside the field (YGG-32, osk.rs: "Show the on-screen keyboard", "Hide ...") and,
+//! while the keyboard shows, its keys as buttons named after the key ("q", "Shift", "Backspace"): a reader's click on one
+//! presses it. Never what was typed: the keys' names are all the tree says, and nothing is announced when one is pressed.
+//!
 //! Nothing here can keep the lock from working: without an accessibility bus the adapter has nobody to talk to, and the sound
 //! is a program started and not waited for.
 
@@ -21,6 +25,11 @@ use accesskit::{
 const ROOT: NodeId = NodeId(1);
 const FIELD: NodeId = NodeId(2);
 const LOG: NodeId = NodeId(3);
+/// The on-screen keyboard's button, and the group of its keys.
+const OSK: NodeId = NodeId(4);
+const KEYBOARD: NodeId = NodeId(5);
+/// The keys' ids: KEYS + their place.
+const KEYS: u64 = 0x300;
 /// The buttons' ids: BUTTONS + their place.
 const BUTTONS: u64 = 0x200;
 /// The announcements kept in the log (the newest last).
@@ -38,10 +47,24 @@ pub struct Shown {
     pub user: String,
     pub buttons: Vec<String>,
     pub focus: Option<usize>,
+    /// The on-screen keyboard shows, and its keys' names (osk.rs, `Keyboard::name`) while it does.
+    pub osk: bool,
+    pub keys: Vec<String>,
+}
+
+/// What a reader's click pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clicked {
+    /// A power button (its place).
+    Button(usize),
+    /// The on-screen keyboard's button.
+    Osk,
+    /// A key of the on-screen keyboard (its place in `Shown::keys`).
+    Key(usize),
 }
 
 impl Shown {
-    /// The lock screen: no buttons.
+    /// The lock screen: no power buttons.
     #[allow(dead_code)] // the lock's
     pub fn locked(user: &str) -> Shown {
         Shown { window: "Screen locked".into(), user: user.into(), ..Default::default() }
@@ -68,7 +91,27 @@ pub fn tree(shown: &Shown, said: &[String]) -> TreeUpdate {
     let mut field = Node::new(Role::PasswordInput);
     field.set_label(if user.is_empty() { "Password".to_string() } else { format!("Password for {user}") });
     nodes.push((FIELD, field));
-    let mut kids = vec![FIELD];
+    let mut osk = Node::new(Role::Button);
+    osk.set_label(if shown.osk { "Hide the on-screen keyboard" } else { "Show the on-screen keyboard" });
+    osk.add_action(Action::Click);
+    nodes.push((OSK, osk));
+    let mut kids = vec![FIELD, OSK];
+    if !shown.keys.is_empty() {
+        let mut keys = vec![];
+        for (i, name) in shown.keys.iter().enumerate() {
+            let mut k = Node::new(Role::Button);
+            k.set_label(name.clone());
+            k.add_action(Action::Click);
+            let id = NodeId(KEYS + i as u64);
+            nodes.push((id, k));
+            keys.push(id);
+        }
+        let mut group = Node::new(Role::Group);
+        group.set_label("On-screen keyboard");
+        group.set_children(keys);
+        nodes.push((KEYBOARD, group));
+        kids.push(KEYBOARD);
+    }
     for (i, label) in shown.buttons.iter().enumerate() {
         let mut b = Node::new(Role::Button);
         b.set_label(label.clone());
@@ -100,16 +143,23 @@ impl ActivationHandler for Activation {
     }
 }
 
-/// A reader's click on a button goes to `clicks` (its place); the lock has none (the password is typed on the keyboard).
-struct Clicks(Option<calloop::channel::Sender<usize>>);
+/// A reader's click on a button or a key goes to `clicks`.
+struct Clicks(Option<calloop::channel::Sender<Clicked>>);
 
 impl ActionHandler for Clicks {
     fn do_action(&mut self, req: ActionRequest) {
         if req.action != Action::Click {
             return;
         }
-        if let (Some(tx), Some(i)) = (&self.0, req.target_node.0.checked_sub(BUTTONS)) {
-            let _ = tx.send(i as usize);
+        let id = req.target_node.0;
+        let clicked = match id {
+            _ if req.target_node == OSK => Clicked::Osk,
+            _ if (BUTTONS..KEYS).contains(&id) => Clicked::Button((id - BUTTONS) as usize),
+            _ if (KEYS..KEYS + 0x100).contains(&id) => Clicked::Key((id - KEYS) as usize),
+            _ => return,
+        };
+        if let Some(tx) = &self.0 {
+            let _ = tx.send(clicked);
         }
     }
 }
@@ -132,8 +182,8 @@ pub struct A11y {
 }
 
 impl A11y {
-    /// `clicks` gets a reader's clicks on the buttons (their place in `shown.buttons`).
-    pub fn new(shown: Shown, clicks: Option<calloop::channel::Sender<usize>>) -> A11y {
+    /// `clicks` gets a reader's clicks on the buttons and keys.
+    pub fn new(shown: Shown, clicks: Option<calloop::channel::Sender<Clicked>>) -> A11y {
         let latest = Arc::new(Mutex::new(Some(tree(&shown, &[]))));
         let listening = Arc::new(AtomicBool::new(false));
         let adapter = accesskit_unix::Adapter::new(
@@ -164,8 +214,7 @@ impl A11y {
         }
     }
 
-    /// Shows the window's parts as they are now (the account, the buttons, the focus), when that changed.
-    #[allow(dead_code)] // the login screen's
+    /// Shows the window's parts as they are now (the account, the buttons, the keyboard, the focus), when that changed.
     pub fn show(&mut self, shown: Shown) {
         if shown != self.shown {
             let focus_was = self.shown.focus;
@@ -224,12 +273,13 @@ mod tests {
             user: "example".into(),
             buttons: vec!["Restart".into(), "Shut down now?".into()],
             focus: None,
+            ..Default::default()
         };
         let t = tree(&shown, &[]);
         let node = |t: &TreeUpdate, id: NodeId| t.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone()).unwrap();
         assert_eq!(node(&t, ROOT).label(), Some("Sign in"));
         let kids = node(&t, ROOT).children().to_vec();
-        assert_eq!(kids, [FIELD, NodeId(BUTTONS), NodeId(BUTTONS + 1), LOG], "the field, the buttons left to right, the log");
+        assert_eq!(kids, [FIELD, OSK, NodeId(BUTTONS), NodeId(BUTTONS + 1), LOG], "the field, the keyboard's button, the buttons, the log");
         for (id, label) in [(NodeId(BUTTONS), "Restart"), (NodeId(BUTTONS + 1), "Shut down now?")] {
             let b = node(&t, id);
             assert_eq!((b.role(), b.label()), (Role::Button, Some(label)));
@@ -244,13 +294,40 @@ mod tests {
 
     #[test]
     fn a_readers_click_on_a_button_names_its_place() {
-        let (tx, rx) = calloop::channel::channel::<usize>();
+        let (tx, rx) = calloop::channel::channel::<Clicked>();
         let mut c = Clicks(Some(tx));
         let req = |action, id| ActionRequest { action, target_tree: TreeId::ROOT, target_node: NodeId(id), data: None };
         c.do_action(req(Action::Click, BUTTONS + 2));
         c.do_action(req(Action::Focus, BUTTONS + 1));
         c.do_action(req(Action::Click, 2));
-        let got: Vec<usize> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
-        assert_eq!(got, [2], "only clicks, only on buttons");
+        c.do_action(req(Action::Click, OSK.0));
+        c.do_action(req(Action::Click, KEYS + 7));
+        c.do_action(req(Action::Click, KEYBOARD.0));
+        let got: Vec<Clicked> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert_eq!(got, [Clicked::Button(2), Clicked::Osk, Clicked::Key(7)], "only clicks, only on buttons and keys");
+    }
+
+    #[test]
+    fn the_keyboard_is_a_button_and_its_keys_are_buttons_named_after_the_key_never_what_was_typed() {
+        let mut shown = Shown::locked("example");
+        let t = tree(&shown, &[]);
+        let node = |t: &TreeUpdate, id: NodeId| t.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone());
+        let b = node(&t, OSK).unwrap();
+        assert_eq!((b.role(), b.label()), (Role::Button, Some("Show the on-screen keyboard")));
+        assert!(node(&t, KEYBOARD).is_none(), "no keys while it is hidden");
+        shown.osk = true;
+        shown.keys = vec!["q".into(), "Shift".into(), "Enter".into()];
+        let t = tree(&shown, &[]);
+        assert_eq!(node(&t, OSK).unwrap().label(), Some("Hide the on-screen keyboard"));
+        let group = node(&t, KEYBOARD).unwrap();
+        assert_eq!(group.children(), [NodeId(KEYS), NodeId(KEYS + 1), NodeId(KEYS + 2)]);
+        for (i, name) in ["q", "Shift", "Enter"].iter().enumerate() {
+            let k = node(&t, NodeId(KEYS + i as u64)).unwrap();
+            assert_eq!((k.role(), k.label()), (Role::Button, Some(*name)));
+            assert!(k.supports_action(Action::Click));
+            assert!(k.value().is_none() && k.description().is_none(), "a key says only its name");
+        }
+        // nothing in the tree carries a value (what was typed): the field neither
+        assert!(t.nodes.iter().all(|(_, n)| n.value().is_none()));
     }
 }

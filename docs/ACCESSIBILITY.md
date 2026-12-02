@@ -56,8 +56,8 @@ on one: those results are listed as "unverified".
 | --- | --- | --- | --- | --- |
 | Settings, Minos, admin password box (polkit), keyring-sync | egui/eframe 0.36 | **Yes in principle, but probably not active on this system (see below)**: eframe builds with AccessKit, and `accesskit_unix` / `accesskit_atspi_common` are in their Cargo.lock | Tab and arrows work in egui widgets; some custom-drawn rows (Settings rows, Minos grid) may be skipped | unverified with Orca (not installed here) |
 | Top bar, dock, start menu, notification toasts, notification pane, tray | custom tiny-skia on layer-shell (`yggdrasil-panel`) | Bar, dock, pop-ups and kept notifications: yes (item 1); start menu, calendar and Fylgja's cards: no | Start menu: Super, typing, Tab/arrows/Enter/Escape. Dock, bar, tray and toast buttons: no keyboard path | text size (up to 1.75 times), high contrast and reduce motion since 2026-12-02 (status above); the dock's icons keep their own size |
-| Lock screen | custom (`yggdrasil-lock`) | **Yes** since 2026-12-01: its window, the password field and what it says (AccessKit over AT-SPI) | Password typing and Enter only | the account's own text size and high contrast since 2026-12-02 |
-| Login screen | custom (`yggdrasil-greeter`, the lock's code) | **Yes** since 2026-12-02: the window "Sign in", the password field, the power buttons with their labels and what it says (the lock's a11y.rs) | Typing, Enter, Up/Down for the account, F2 for the session, Tab to the power buttons and Enter on them | text size and high contrast when an account shares them (item 4); no on-screen keyboard |
+| Lock screen | custom (`yggdrasil-lock`) | **Yes** since 2026-12-01: its window, the password field and what it says (AccessKit over AT-SPI); its on-screen keyboard's button and keys since 2026-12-02 | Password typing and Enter only | the account's own text size and high contrast since 2026-12-02; an on-screen keyboard of its own (item 8) |
+| Login screen | custom (`yggdrasil-greeter`, the lock's code) | **Yes** since 2026-12-02: the window "Sign in", the password field, the power buttons with their labels and what it says (the lock's a11y.rs) | Typing, Enter, Up/Down for the account, F2 for the session, Tab to the power buttons and Enter on them | text size and high contrast when an account shares them (item 4); the lock screen's on-screen keyboard (item 8) |
 | Calculator | egui | as above | as above | |
 | Boot menu / installer | GRUB / `yggdrasil-installer` (egui, eframe 0.36) | installer: as the egui apps above (AccessKit is in its lock, unverified); GRUB: none | installer: Tab and arrows in egui widgets | the live ISO has no speech boot entry; Calamares is no longer used (removed from Labyrinth's ISO on 2026-11-07) |
 | Compositor features (zoom, high contrast colours, sticky keys) | were KWin and kaccess; today Yggdrasil's compositor | | Super+Alt+= / - / 0 for the zoom | The compositor zooms around the pointer (also Zoom in Settings > Accessibility). High contrast is a palette of the egui apps, the panel and the lock and login screens, not the compositor's. **Sticky, slow and bounce keys are missing since KDE left (2026-10-24)** |
@@ -114,8 +114,12 @@ is upgraded.
    compositor has no setting for them. The magnifier zooms around the pointer (Super+Alt+= / - / 0, and Zoom in Settings >
    Accessibility); the window switcher's cards, a full screen game drawn opaque and the pointer itself are not magnified.
 8. **On-screen keyboard:** wvkbd (Agora's "On-screen keyboard") shows in tablet mode on a 2-in-1 while no keyboard is plugged in
-   (DESKTOP.md, "Tablet mode and rotation"). It cannot be opened on demand, and the lock screen and password box, which draw
-   their own fields, have none.
+   (DESKTOP.md, "Tablet mode and rotation"). The lock and login screens draw their own field, which wvkbd cannot type into, so
+   since 2026-12-02 (YGG-32) they draw a keyboard of their own, shown by the button beside the field (and, on the lock screen,
+   at once in tablet mode with no keyboard plugged in): digits, letters, Shift, a page of symbols, Backspace, Space and Enter,
+   pressed with a click or a tap, with the account's text size and high contrast; no key shows that it was pressed, and screen
+   readers get the keys as buttons by name, never what was typed (LOCKSCREEN.md, LOGIN_SCREEN.md, "On-screen keyboard").
+   wvkbd cannot be opened on demand yet, and the password box has no keyboard.
 
 ## Already fine
 

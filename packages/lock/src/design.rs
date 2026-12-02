@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use tiny_skia::{Color, FilterQuality, GradientStop, LinearGradient, Paint, Pixmap, PixmapPaint, Point, Rect, SpreadMode, Transform};
 
 use crate::draw::{self, fill_circle, fill_rounded, Fonts, Rgba};
+use crate::osk;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Design {
@@ -370,14 +371,55 @@ fn message(pix: &mut Pixmap, s: &Scene, x: f32, y: f32, size: f32) {
     }
 }
 
-pub fn paint(d: Design, pix: &mut Pixmap, s: &Scene) {
-    match d {
+/// Draws a design; where its password field is (x, y, w, h), for the on-screen keyboard's button beside it (osk.rs).
+pub fn paint(d: Design, pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
+    let field = match d {
         Design::Split => split(pix, s),
         Design::Classic => classic(pix, s),
         Design::Zen => zen(pix, s),
         Design::Poster => poster(pix, s),
-    }
+    };
     power_buttons(pix, s);
+    field
+}
+
+/// Where the parts a pointer or a finger can press were drawn (in the picture's pixels).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hits {
+    /// The button beside the field that shows or hides the on-screen keyboard.
+    pub osk_button: (f32, f32, f32, f32),
+    /// The keyboard's keys, while it shows.
+    pub keys: Vec<osk::Placed>,
+    /// The height the design was drawn in: the picture's, less the keyboard while it shows (the power buttons go above it).
+    pub design_h: f32,
+}
+
+/// A design with the on-screen keyboard's button beside its field and, while `kb` shows, the keyboard: the design is drawn in
+/// the room above it (the field stays in sight, whatever the design), the keyboard on a dark strip at the bottom.
+pub fn paint_all(d: Design, pix: &mut Pixmap, s: &Scene, kb: &osk::Keyboard) -> Hits {
+    let (w, h) = (pix.width(), pix.height());
+    let k = s.look.text;
+    let ink = ink(s);
+    let colours = osk::Colours { high_contrast: ink.hc, accent: ink.accent, on_accent: ink.on_accent };
+    let mut hits = Hits { design_h: h as f32, ..Default::default() };
+    let field = match kb.shown.then(|| kb.area(w as f32, h as f32, k)) {
+        Some((_, top, _, _)) => {
+            let top_h = (top.floor() as u32).clamp(1, h);
+            let Some(mut upper) = Pixmap::new(w, top_h) else { return hits };
+            let field = paint(d, &mut upper, s);
+            let bg = ink.or((12, 9, 22, 255), BLACK);
+            pix.fill(Color::from_rgba8(bg.0, bg.1, bg.2, 255));
+            pix.draw_pixmap(0, 0, upper.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            hits.keys = kb.layout(w as f32, h as f32, k);
+            hits.design_h = top_h as f32;
+            osk::draw(pix, s.fonts, kb, &hits.keys, k, &colours);
+            field
+        }
+        None => paint(d, pix, s),
+    };
+    hits.osk_button = osk::button_rect(field, w as f32, k);
+    osk::draw_button(pix, hits.osk_button, kb.shown, &colours);
+    hits
 }
 
 /// The power buttons' height, the room around them and between them, and their text size.
@@ -438,7 +480,7 @@ fn power_buttons(pix: &mut Pixmap, s: &Scene) {
     }
 }
 
-fn split(pix: &mut Pixmap, s: &Scene) {
+fn split(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     let ink = ink(s);
     let t = text_scale(s, h);
@@ -483,8 +525,10 @@ fn split(pix: &mut Pixmap, s: &Scene) {
     avatar(pix, s, left + 42.0 * t, h / 2.0 - 130.0 * t, 42.0 * t);
     draw::draw_text(pix, &s.fonts.regular, 17.0 * t, left, h / 2.0 - 52.0 * t, ink.dim, &s.greeting);
     draw::draw_text(pix, &s.fonts.bold, 30.0 * t, left, h / 2.0 - 18.0 * t, ink.text, s.user);
-    field(pix, s, left, h / 2.0 + 26.0 * t, pw - margin * 2.0, 54.0 * t);
+    let at = (left, h / 2.0 + 26.0 * t, pw - margin * 2.0, 54.0 * t);
+    field(pix, s, at.0, at.1, at.2, at.3);
     message(pix, s, left, h / 2.0 + 110.0 * t, 16.0 * t);
+    at
 }
 
 fn panel_mask(w: u32, h: u32, from_x: f32) -> tiny_skia::Mask {
@@ -497,7 +541,7 @@ fn panel_mask(w: u32, h: u32, from_x: f32) -> tiny_skia::Mask {
     m
 }
 
-fn classic(pix: &mut Pixmap, s: &Scene) {
+fn classic(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     let ink = ink(s);
     let t = text_scale(s, h);
@@ -516,9 +560,10 @@ fn classic(pix: &mut Pixmap, s: &Scene) {
     field(pix, s, fx, fy, fw, fh);
     let mw = draw::text_width(&f.regular, 16.0 * t, s.message);
     message(pix, s, (w - mw) / 2.0, fy + fh + 34.0 * k * t, 16.0 * t);
+    (fx, fy, fw, fh)
 }
 
-fn zen(pix: &mut Pixmap, s: &Scene) {
+fn zen(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     let ink = ink(s);
     let t = text_scale(s, h);
@@ -529,12 +574,14 @@ fn zen(pix: &mut Pixmap, s: &Scene) {
     let dw = draw::text_width(&s.fonts.regular, (h * 0.024).max(15.0), &s.date);
     draw::draw_text(pix, &s.fonts.regular, (h * 0.024).max(15.0), (w - dw) / 2.0, h * 0.38 + h * 0.07, ink.dim, &s.date);
     let fw = (300.0 * t).min(w - 40.0);
-    field(pix, s, (w - fw) / 2.0, h * 0.58, fw, 44.0 * t);
+    let at = ((w - fw) / 2.0, h * 0.58, fw, 44.0 * t);
+    field(pix, s, at.0, at.1, at.2, at.3);
     let mw = draw::text_width(&s.fonts.regular, 16.0 * t, s.message);
     message(pix, s, (w - mw) / 2.0, h * 0.58 + 76.0 * t, 16.0 * t);
+    at
 }
 
-fn poster(pix: &mut Pixmap, s: &Scene) {
+fn poster(pix: &mut Pixmap, s: &Scene) -> (f32, f32, f32, f32) {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     let ink = ink(s);
     let t = text_scale(s, h);
@@ -547,8 +594,10 @@ fn poster(pix: &mut Pixmap, s: &Scene) {
     draw::draw_text(pix, &s.fonts.bold, size, w - 90.0 - hw.max(mwid) + (hw.max(mwid) - hw), h * 0.30, ink.text, hh);
     draw::draw_text(pix, &s.fonts.bold, size, w - 90.0 - hw.max(mwid) + (hw.max(mwid) - mwid), h * 0.30 + size * 0.95, ink.accent, mm);
     draw::draw_text(pix, &s.fonts.regular, (h * 0.022).max(14.0) * t, 72.0, h - 150.0 * t, ink.dim, &s.date);
-    field(pix, s, 72.0, h - 110.0 * t, (340.0 * t).min(w - 144.0), 46.0 * t);
+    let at = (72.0, h - 110.0 * t, (340.0 * t).min(w - 144.0), 46.0 * t);
+    field(pix, s, at.0, at.1, at.2, at.3);
     message(pix, s, 72.0, h - 40.0 * t, 16.0 * t);
+    at
 }
 
 /// A wallpaper picture, scaled to cover `w` x `h` (cropped from the middle).
@@ -750,6 +799,53 @@ mod tests {
         assert_eq!(at(&p, cx, cy), (220, 30, 30));
         assert_eq!(at(&p, cx - 34, cy), (220, 30, 30));
         assert_ne!(at(&p, cx - 41, cy - 41), (220, 30, 30), "the corner is outside the circle");
+    }
+
+    #[test]
+    fn with_the_on_screen_keyboard_every_design_keeps_its_field_and_button_above_it() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        for (d, ..) in ALL {
+            for look in [Look::default(), Look { text: 1.5, high_contrast: true }] {
+                for (w, h) in [(1280, 720), (1920, 1080), (800, 1280)] {
+                    let mut pix = Pixmap::new(w, h).unwrap();
+                    let scene = Scene {
+                        fonts: &fonts,
+                        user: "example",
+                        dots: 3,
+                        waiting: false,
+                        message: "",
+                        hint: false,
+                        time: "12:00".into(),
+                        date: "Monday".into(),
+                        greeting: "Good morning,".into(),
+                        wall: None,
+                        blurred: None,
+                        avatar: None,
+                        initials: Some("E"),
+                        accent: (40, 160, 120, 255),
+                        power: &[],
+                        field_focus: true,
+                        look,
+                    };
+                    let hidden = paint_all(d, &mut pix, &scene, &osk::Keyboard::default());
+                    assert!(hidden.keys.is_empty() && hidden.design_h == h as f32);
+                    let kb = osk::Keyboard { shown: true, ..Default::default() };
+                    let hits = paint_all(d, &mut pix, &scene, &kb);
+                    let (_, top, ..) = kb.area(w as f32, h as f32, look.text);
+                    let b = hits.osk_button;
+                    assert!(b.1 + b.3 <= top && b.0 >= 0.0 && b.0 + b.2 <= w as f32, "{d:?} {look:?} {w}x{h}: {b:?} above {top}");
+                    assert!(hits.design_h <= top && !hits.keys.is_empty());
+                    // the keys are drawn: a key's middle is not the strip's colour
+                    let k = hits.keys[0].rect;
+                    let c = pix.pixel((k.0 + 4.0) as u32, (k.1 + 4.0) as u32).unwrap();
+                    let strip = pix.pixel(1, h - 2).unwrap();
+                    assert!(look.high_contrast || c != strip, "{d:?}: the first key is drawn");
+                }
+            }
+        }
     }
 
     #[test]

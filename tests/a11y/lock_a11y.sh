@@ -6,7 +6,9 @@
 # the lock's test build (feature test-auth: a stand-in password check, and keys typed by themselves) on Yggdrasil's compositor in
 # its headless mode with an accessibility bus of its own, switched on as a screen reader does; the lock types a wrong password,
 # and the tree is read from the registry's desktop down (walk_atspi.py). It checks the window, the field, and both
-# announcements: "Screen locked. Enter your password" and "Wrong password".
+# announcements: "Screen locked. Enter your password" and "Wrong password". Then the on-screen keyboard (YGG-32): a reader's
+# click on its button shows it, its keys are buttons named after the key, and a reader's clicks on the keys type the right
+# password, which unlocks; what was typed is never in the tree.
 #
 #   tests/a11y/lock_a11y.sh [path/to/yggdrasil-lock]
 #       default: target/debug/yggdrasil-lock built with `cargo build --features test-auth` in packages/lock (never a release
@@ -101,6 +103,7 @@ done
 bus set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
 "${in_test[@]}" USER=example WAYLAND_DISPLAY="$sock" YGGDRASIL_LOCK_TEST_PASSWORD=right YGGDRASIL_LOCK_TEST_KEYS=$'wrong\n' \
     "$lock" > "$W/lock.log" 2>&1 &
+lock_pid=$!
 pids+=($!)
 # AccessKit names the application after the program's file
 walk() { "${in_test[@]}" AT_SPI_BUS_ADDRESS="$A" python3 -I "$here/walk_atspi.py" "$(basename "$lock")" "$@"; }
@@ -125,6 +128,29 @@ check "the log of what it says" grep -qxF '    log "Lock screen messages"' "$W/t
 check "it said the screen is locked" grep -qxF '      list item "Screen locked. Enter your password"' "$W/tree"
 check "it said the password was wrong" grep -qxF '      list item "Wrong password"' "$W/tree"
 check "nothing typed is in the tree" bash -c "! grep -q wrong '$W/tree'"
+check "the on-screen keyboard's button" grep -qxF '    button "Show the on-screen keyboard" actions=click' "$W/tree"
+# a reader's click on it shows the keyboard: its keys are buttons
+walk --press "Show the on-screen keyboard" 2>> "$W/walk.log"
+for _ in $(seq 50); do
+    walk > "$W/tree2" 2>> "$W/walk.log" && grep -q '"Enter"' "$W/tree2" && break
+    sleep 0.2
+done
+echo "With the on-screen keyboard shown:"
+grep -v '^      button "[^"]" ' "$W/tree2"
+check "the button now hides it" grep -qxF '    button "Hide the on-screen keyboard" actions=click' "$W/tree2"
+check "the keyboard's keys, as buttons in a group" grep -qxF '    panel "On-screen keyboard"' "$W/tree2"
+for k in q 1 Shift Symbols Space Backspace Enter; do
+    check "the key $k" grep -qxF "      button \"$k\" actions=click" "$W/tree2"
+done
+# a reader's clicks on the keys type the right password (r, i, g, h, t, Enter), and the lock ends
+for k in r i g h t; do walk --press "$k" 2>> "$W/walk.log"; done
+walk > "$W/tree3" 2>> "$W/walk.log"
+check "nothing typed is in the tree after typing on the keys" bash -c "! grep -qE 'righ|[0-9]+ characters' '$W/tree3'"
+walk --press Enter 2>> "$W/walk.log"
+for _ in $(seq 50); do kill -0 "$lock_pid" 2> /dev/null || break; sleep 0.1; done
+lock_status=running
+kill -0 "$lock_pid" 2> /dev/null || { wait "$lock_pid"; lock_status=$?; }
+check "the password typed with the keys unlocks (the lock ends with 0)" test "$lock_status" = 0
 if [ "$fails" -gt 0 ]; then
     echo "$fails failed"
     tail -20 "$W/lock.log"

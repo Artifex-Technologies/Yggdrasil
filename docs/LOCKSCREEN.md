@@ -27,6 +27,38 @@ at 7:1 on black). It shares these looks with the login screen ([LOGIN_SCREEN.md]
 compositor: black and white, and it still unlocks); the design tests in `packages/lock/src/design.rs`. A preview is drawn in
 the usual look.
 
+## On-screen keyboard (2026-12-02, YGG-32)
+
+The lock screen draws its own password field, so a keyboard program (wvkbd, on a layer the lock covers) cannot type into it.
+It has a keyboard of its own instead (`packages/lock/src/osk.rs`, shared with the login screen):
+
+- **Shown by** the round button with the keyboard sign beside the password field (a click or a tap; again: hidden). On a 2-in-1
+  folded into a tablet with no keyboard plugged in it shows as the screen locks: the lock asks the tablet watcher
+  (`keyboard?` on its socket in the runtime folder, off the drawing thread); no watcher, or no answer within a second, and it
+  waits for the button.
+- **Keys:** the digits, the letters (QWERTY), Shift (the next letter in capitals; pressed again: off), a page of symbols
+  (`?123`, with every printable ASCII sign; `ABC` goes back), Backspace, Space and Enter. A click or a finger's tap presses a
+  key: the lock takes the pointer and the touchscreen for this alone. The real keyboard types as before, at the same time.
+- **Placed** along the bottom, with the design moved up into the room above it, so the field and the dots stay in sight in
+  every design. It grows with the account's text size (rows 52 pixels high at 100 %, never more than 45 % of the screen's
+  height) and follows high contrast (black keys outlined in white, Enter and Shift in the brightened accent).
+- **Nothing it draws tells what was typed:** no key lights up when pressed, nothing grows or pops up under the finger, and the
+  field shows dots as before. A screen reader finds the button ("Show the on-screen keyboard", "Hide the on-screen keyboard")
+  and, while the keyboard shows, its keys as buttons named after the key ("q", "Shift", "Backspace") in a group "On-screen
+  keyboard"; a reader's click presses one. Nothing is announced when a key is pressed, and what was typed is never in the tree.
+- `yggdrasil-lock --preview DESIGN --out FILE --keyboard` draws a design with the keyboard shown.
+- Proof: osk.rs's tests (every printable ASCII character is on a page, Shift for one letter, the pages, the keys inside their
+  block and hit where they are drawn, the button beside the field or under it), design.rs's
+  `with_the_on_screen_keyboard_every_design_keeps_its_field_and_button_above_it` (four designs, three screen sizes, the usual
+  look and 150 % in high contrast), a11y.rs's tests (the keys as buttons with their names, no value anywhere, a reader's clicks);
+  on the headless compositor `the_lock_screens_own_keyboard_types_the_password_with_clicks_and_taps` (packages/compositor/tests/
+  apps.rs: the button clicked, the keyboard drawn, a wrong password clicked in and refused, then the right one typed with
+  clicks and finger taps, Shift, a digit, Space and the symbols page among them, and the lock ends unlocked; the test build
+  writes where it drew the keys to `YGGDRASIL_LOCK_TEST_KEYMAP` for the test to click them), and `tests/a11y/lock_a11y.sh` (a
+  reader's click shows the keyboard, the keys are buttons, a reader's clicks on them type the password and unlock).
+- Known limitations: US letters and ASCII signs only (no accents, no other layouts); a key acts as it is pressed (a finger
+  that slides off still types); the keyboard is drawn on every screen.
+
 ## Previews
 
 `yggdrasil-lock --preview DESIGN --out FILE.png [--size WxH] [--typed N] [--message T] [--wallpaper P] [--user U]`

@@ -17,7 +17,17 @@ ACCESSIBLE = "org.a11y.atspi.Accessible"
 ACTION = "org.a11y.atspi.Action"
 DESKTOP = ("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root")
 # libatspi's names for the roles of the panel's and the lock's nodes; over D-Bus a role is only its number
-ROLES = {23: "frame", 31: "list", 32: "list item", 40: "password text", 43: "button", 63: "tool bar", 75: "application", 111: "log"}
+ROLES = {
+    23: "frame",
+    31: "list",
+    32: "list item",
+    39: "panel",
+    40: "password text",
+    43: "button",
+    63: "tool bar",
+    75: "application",
+    111: "log",
+}
 
 bus = dbus.bus.BusConnection(os.environ["AT_SPI_BUS_ADDRESS"])
 # AtspiStateType's "focused": its bit in the first word of GetState's two

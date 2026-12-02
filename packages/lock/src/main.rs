@@ -6,6 +6,10 @@
 //! except what this program draws, and keeps the session locked even if this program crashes or is killed. A password is checked
 //! through PAM (see auth.rs); Escape only clears what was typed; a few wrong passwords in a row make you wait.
 //!
+//! The on-screen keyboard (osk.rs, YGG-32): the button beside the field shows or hides a keyboard the lock draws itself, whose
+//! keys a click or a tap presses; it shows at once when the screen locks in tablet mode with no keyboard plugged in (the tablet
+//! watcher's answer, `tablet_wants_keyboard`).
+//!
 //! Exit status: 0 unlocked, 1 the compositor refused or ended the lock without an unlock, 2 setup problem.
 
 mod a11y;
@@ -14,11 +18,13 @@ mod a11y;
 mod auth;
 mod design;
 mod draw;
+mod osk;
 mod state;
 
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
+use calloop::channel::{channel, Event as ChanEvent};
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::EventLoop;
 use calloop_wayland_source::WaylandSource;
@@ -30,11 +36,13 @@ use wayland_client::protocol::{
     wl_compositor::WlCompositor,
     wl_keyboard::{self, WlKeyboard},
     wl_output::WlOutput,
+    wl_pointer::{self, WlPointer},
     wl_registry,
     wl_seat::{self, WlSeat},
     wl_shm::{self, WlShm},
     wl_shm_pool::WlShmPool,
     wl_surface::WlSurface,
+    wl_touch::{self, WlTouch},
 };
 use wayland_client::{delegate_noop, Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::ext::session_lock::v1::client::{
@@ -53,6 +61,8 @@ struct LockSurf {
     h: u32,
     /// Pictures handed to the compositor that it has not given back yet.
     in_flight: u32,
+    /// Where its keyboard button and keys were last drawn, for clicks and taps.
+    hits: design::Hits,
 }
 
 /// A new picture every second, each in a buffer of its own that is destroyed when the compositor gives it back. One that does not
@@ -70,6 +80,13 @@ struct App {
     lock_state: Lock,
     xkb: Option<xkb::State>,
     keyboard: Option<WlKeyboard>,
+    /// The pointer and the touchscreen: only for the on-screen keyboard and its button.
+    pointer: Option<WlPointer>,
+    touch: Option<WlTouch>,
+    /// The lock surface the pointer is over (its place in `surfaces`), and where.
+    pointer_at: Option<(usize, f64, f64)>,
+    /// The on-screen keyboard (osk.rs).
+    kb: osk::Keyboard,
     auth: Box<dyn Authenticator>,
     user: String,
     /// Drawn in place of a missing account picture.
@@ -89,6 +106,10 @@ struct App {
     /// Tests only (feature `test-auth`): keys to type by themselves once the screen is locked, from YGGDRASIL_LOCK_TEST_KEYS.
     #[cfg(feature = "test-auth")]
     test_keys: Option<(Instant, String)>,
+    /// Tests only (feature `test-auth`): where the first screen's keyboard button and keys are written down as they are drawn
+    /// (`NAME<TAB>X<TAB>Y`, their middles), from YGGDRASIL_LOCK_TEST_KEYMAP, so a test can click them.
+    #[cfg(feature = "test-auth")]
+    test_keymap: Option<std::path::PathBuf>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for App {
@@ -168,6 +189,26 @@ impl Dispatch<ExtSessionLockSurfaceV1, usize> for App {
 impl Dispatch<WlSeat, ()> for App {
     fn event(app: &mut Self, seat: &WlSeat, e: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(c) } = e {
+            // the pointer and the touchscreen, for the on-screen keyboard (one of each, as for the keyboard below)
+            if c.contains(wl_seat::Capability::Pointer) {
+                if app.pointer.is_none() {
+                    app.pointer = Some(seat.get_pointer(qh, ()));
+                }
+            } else if let Some(p) = app.pointer.take() {
+                app.pointer_at = None;
+                if seat.version() >= 3 {
+                    p.release();
+                }
+            }
+            if c.contains(wl_seat::Capability::Touch) {
+                if app.touch.is_none() {
+                    app.touch = Some(seat.get_touch(qh, ()));
+                }
+            } else if let Some(t) = app.touch.take() {
+                if seat.version() >= 3 {
+                    t.release();
+                }
+            }
             // One keyboard at a time. The compositor says the capabilities again when any device comes or goes (a mouse plugged in
             // while locked): a second keyboard object would get every key too, and the password would be typed twice.
             if c.contains(wl_seat::Capability::Keyboard) {
@@ -178,6 +219,40 @@ impl Dispatch<WlSeat, ()> for App {
                 if seat.version() >= 3 {
                     k.release();
                 }
+            }
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for App {
+    fn event(app: &mut Self, _: &WlPointer, e: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match e {
+            wl_pointer::Event::Enter { surface, surface_x, surface_y, .. } => {
+                app.pointer_at = app.surfaces.iter().position(|s| s.wl == surface).map(|i| (i, surface_x, surface_y));
+            }
+            wl_pointer::Event::Leave { .. } => app.pointer_at = None,
+            wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
+                if let Some(p) = &mut app.pointer_at {
+                    (p.1, p.2) = (surface_x, surface_y);
+                }
+            }
+            // the left button
+            wl_pointer::Event::Button { button: 0x110, state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => {
+                if let Some((i, x, y)) = app.pointer_at {
+                    app.click(i, x as f32, y as f32);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlTouch, ()> for App {
+    fn event(app: &mut Self, _: &WlTouch, e: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        // a tap: the finger down presses what is under it (moves and lifts do nothing)
+        if let wl_touch::Event::Down { surface, x, y, .. } = e {
+            if let Some(i) = app.surfaces.iter().position(|s| s.wl == surface) {
+                app.click(i, x as f32, y as f32);
             }
         }
     }
@@ -247,6 +322,44 @@ impl App {
         }
     }
 
+    /// A click or a tap at (x, y) on lock surface `i`: the keyboard's button shows or hides it, a key is pressed.
+    fn click(&mut self, i: usize, x: f32, y: f32) {
+        if !self.locked {
+            return;
+        }
+        let Some(hits) = self.surfaces.get(i).map(|s| &s.hits) else { return };
+        let (bx, by, bw, bh) = hits.osk_button;
+        if x >= bx && x < bx + bw && y >= by && y < by + bh {
+            self.toggle_keyboard();
+        } else if let Some(cap) = self.kb.hit(&hits.keys, x, y) {
+            self.press_cap(cap);
+        }
+    }
+
+    fn toggle_keyboard(&mut self) {
+        if self.kb.shown {
+            self.kb.hide();
+        } else {
+            self.kb.shown = true;
+        }
+        self.redraw_all();
+    }
+
+    /// A key of the on-screen keyboard: what it types goes where a key of the real keyboard goes.
+    fn press_cap(&mut self, cap: osk::Cap) {
+        match self.kb.press(cap) {
+            Some(k) => self.apply_key(k),
+            // Shift or the symbols page: the keys change
+            None => self.redraw_all(),
+        }
+    }
+
+    /// The window's parts for a screen reader: the keyboard's button and, while it shows, its keys by name.
+    fn shown(&self) -> a11y::Shown {
+        let keys = self.surfaces.first().map(|s| s.hits.keys.iter().map(|p| self.kb.name(p.cap)).collect()).unwrap_or_default();
+        a11y::Shown { osk: self.kb.shown, keys, ..a11y::Shown::locked(&self.user) }
+    }
+
     fn redraw_all(&mut self) {
         for i in 0..self.surfaces.len() {
             self.draw(i);
@@ -259,7 +372,14 @@ impl App {
             return;
         }
         let Some(mut pix) = Pixmap::new(w, h) else { return };
-        self.paint(&mut pix);
+        self.surfaces[idx].hits = self.paint(&mut pix);
+        if idx == 0 {
+            // (sent on only when it changed)
+            let shown = self.shown();
+            self.a11y.show(shown);
+            #[cfg(feature = "test-auth")]
+            self.write_test_keymap();
+        }
         // a shared-memory buffer holding the picture, handed to the compositor
         let stride = w * 4;
         let size = (stride * h) as usize;
@@ -286,7 +406,25 @@ impl App {
         s.wl.commit();
     }
 
-    fn paint(&mut self, pix: &mut Pixmap) {
+    /// Tests only: the first screen's keyboard button and keys, `NAME<TAB>X<TAB>Y` (their middles), for a test to click.
+    #[cfg(feature = "test-auth")]
+    fn write_test_keymap(&self) {
+        let (Some(path), Some(s)) = (&self.test_keymap, self.surfaces.first()) else { return };
+        let mid = |r: (f32, f32, f32, f32)| (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
+        let mut text = String::new();
+        let (x, y) = mid(s.hits.osk_button);
+        text.push_str(&format!("button\t{x:.0}\t{y:.0}\n"));
+        for p in &s.hits.keys {
+            let (x, y) = mid(p.rect);
+            text.push_str(&format!("{}\t{x:.0}\t{y:.0}\n", self.kb.name(p.cap)));
+        }
+        let tmp = path.with_extension("new");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+
+    fn paint(&mut self, pix: &mut Pixmap) -> design::Hits {
         let key = (pix.width(), pix.height());
         if !self.walls.contains_key(&key) {
             if let Some(w) = self.wallpaper.as_ref().and_then(|w| design::cover(w, key.0, key.1)) {
@@ -315,7 +453,7 @@ impl App {
             field_focus: true,
             look: self.look,
         };
-        design::paint(self.design, pix, &scene);
+        design::paint_all(self.design, pix, &scene, &self.kb)
     }
 }
 
@@ -333,7 +471,8 @@ fn user_name() -> String {
     })
 }
 
-/// `yggdrasil-lock --preview DESIGN --out FILE [--size 1280x720] [--typed N] [--message TEXT]`: draw a design into a picture; nothing is locked.
+/// `yggdrasil-lock --preview DESIGN --out FILE [--size 1280x720] [--typed N] [--message TEXT] [--keyboard]`: draw a design into a
+/// picture (with the on-screen keyboard shown: `--keyboard`); nothing is locked.
 fn preview(args: &[String]) -> ! {
     let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let Some(d) = get("--preview").and_then(|n| design::Design::parse(&n)) else { die("unknown design (split, classic, zen, poster)") };
@@ -373,7 +512,8 @@ fn preview(args: &[String]) -> ! {
         look: design::Look::default(),
     };
     let mut pix = Pixmap::new(w, h).unwrap_or_else(|| die("bad size"));
-    design::paint(d, &mut pix, &scene);
+    let kb = osk::Keyboard { shown: args.iter().any(|a| a == "--keyboard"), ..Default::default() };
+    design::paint_all(d, &mut pix, &scene, &kb);
     pix.save_png(&out).unwrap_or_else(|e| die(&format!("cannot write {out}: {e}")));
     std::process::exit(0)
 }
@@ -420,6 +560,7 @@ fn main() {
 
     // Lock first, then cover every output with a lock surface (the compositor says "locked" once they are shown).
     let lock = manager.lock(&qh, ());
+    let (click_tx, clicks) = channel::<a11y::Clicked>();
     let mut app = App {
         qh: qh.clone(),
         conn: conn.clone(),
@@ -430,8 +571,12 @@ fn main() {
         lock_state: Lock::default(),
         xkb: None,
         keyboard: None,
+        pointer: None,
+        touch: None,
+        pointer_at: None,
+        kb: osk::Keyboard::default(),
         auth: authenticator,
-        a11y: a11y::A11y::new(a11y::Shown::locked(&user_name()), None),
+        a11y: a11y::A11y::new(a11y::Shown::locked(&user_name()), Some(click_tx)),
         initials: design::initials(&design::full_name(&user_name()), &user_name()),
         user: user_name(),
         fonts,
@@ -443,11 +588,13 @@ fn main() {
         done: None,
         #[cfg(feature = "test-auth")]
         test_keys: std::env::var("YGGDRASIL_LOCK_TEST_KEYS").ok().map(|k| (Instant::now(), k)),
+        #[cfg(feature = "test-auth")]
+        test_keymap: std::env::var_os("YGGDRASIL_LOCK_TEST_KEYMAP").map(std::path::PathBuf::from),
     };
     for (i, out) in outputs.iter().enumerate() {
         let wl = compositor.create_surface(&qh, ());
         lock.get_lock_surface(&wl, out, &qh, i);
-        app.surfaces.push(LockSurf { wl, w: 0, h: 0, in_flight: 0 });
+        app.surfaces.push(LockSurf { wl, w: 0, h: 0, in_flight: 0, hits: Default::default() });
     }
     if app.surfaces.is_empty() {
         lock.unlock_and_destroy();
@@ -458,6 +605,36 @@ fn main() {
     let mut event_loop: EventLoop<App> = EventLoop::try_new().unwrap_or_else(|_| die("no event loop"));
     let signal = event_loop.get_signal();
     WaylandSource::new(conn.clone(), queue).insert(event_loop.handle()).unwrap_or_else(|_| die("cannot watch the Wayland connection"));
+    // a screen reader's click on the keyboard's button or a key
+    event_loop
+        .handle()
+        .insert_source(clicks, |e, _, app| match e {
+            ChanEvent::Msg(a11y::Clicked::Osk) if app.locked => app.toggle_keyboard(),
+            ChanEvent::Msg(a11y::Clicked::Key(i)) if app.locked && app.kb.shown => {
+                if let Some(cap) = app.surfaces.first().and_then(|s| s.hits.keys.get(i)).map(|p| p.cap) {
+                    app.press_cap(cap);
+                }
+            }
+            _ => {}
+        })
+        .unwrap_or_else(|_| die("no channel"));
+    // in tablet mode with no keyboard plugged in, the keyboard shows at once: the tablet watcher knows (asked off this
+    // thread, so the lock never waits for it)
+    let (wants_tx, wants) = channel::<bool>();
+    std::thread::spawn(move || {
+        let _ = wants_tx.send(tablet_wants_keyboard());
+    });
+    event_loop
+        .handle()
+        .insert_source(wants, |e, _, app| {
+            if let ChanEvent::Msg(true) = e {
+                if !app.kb.shown {
+                    app.kb.shown = true;
+                    app.redraw_all();
+                }
+            }
+        })
+        .unwrap_or_else(|_| die("no channel"));
     // the clock
     event_loop
         .handle()
@@ -491,6 +668,17 @@ fn main() {
         let _ = &signal;
     };
     std::process::exit(status);
+}
+
+/// The tablet watcher's word on whether the on-screen keyboard is wanted now (a 2-in-1 folded into a tablet with no keyboard
+/// plugged in: laptop::tablet, `keyboard?` on its socket in the runtime folder). No watcher, or no answer within a second: no.
+fn tablet_wants_keyboard() -> bool {
+    let Some(run) = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).filter(|p| p.is_absolute()) else {
+        return false;
+    };
+    let sock = run.join("yggdrasil-tablet.sock");
+    yggdrasil_wm::sock::ours(&sock)
+        && yggdrasil_wm::sock::request(&sock, b"keyboard?\n", Duration::from_secs(1)).is_some_and(|a| a.trim() == "yes")
 }
 
 fn die(msg: &str) -> ! {

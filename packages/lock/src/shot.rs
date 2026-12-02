@@ -16,6 +16,10 @@
 mod design;
 #[allow(dead_code)]
 mod draw;
+#[allow(dead_code)]
+mod osk;
+#[allow(dead_code)]
+mod state;
 
 use std::os::fd::AsFd;
 use std::process::{Command, Stdio};
