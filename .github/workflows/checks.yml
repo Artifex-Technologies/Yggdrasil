@@ -187,3 +187,15 @@ jobs:
           su ci -c "cd '$GITHUB_WORKSPACE' && for d in packages/pkgbuilds/*/; do (cd \$d && makepkg --printsrcinfo >/dev/null) || exit 1; done"
       - name: The compositor package's install note names the builds left in /usr/local
         run: tests/pkgbuilds/compositor_install.sh
+      - name: No lock file holds blocking 1.7.0 (its idle threads never exit; docs/DESKTOP.md)
+        run: |
+          bad=""
+          for f in packages/*/Cargo.lock; do
+            if awk '/^name = "blocking"$/ { getline; if ($0 == "version = \"1.7.0\"") found = 1 } END { exit !found }' "$f"; then
+              bad="$bad $f"
+            fi
+          done
+          if [ -n "$bad" ]; then
+            echo "blocking 1.7.0 wakes each idle pool thread twice a second for good; hold 1.6.2 (cargo update -p blocking --precise 1.6.2) in:$bad"
+            exit 1
+          fi

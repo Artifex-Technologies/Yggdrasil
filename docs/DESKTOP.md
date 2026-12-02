@@ -256,9 +256,11 @@ write-once-and-reload. **Not tested, because it needs the real machine:**
   context switches from /proc): the event loop woke 2255 times a minute before and 4 after; all its threads 3345 before and
   about 200 after (about 100 with the screen-reader support off). `the_panel_ticks_only_while_something_goes_on`
   (packages/compositor/tests/apps.rs) holds it there. What still wakes it (known limitations):
-  - **The `blocking` crate's thread pool** (blocking 1.7, through zbus) keeps its idle threads and wakes each twice a second
-    for as long as the program runs. The panel's own D-Bus connections are made on sockets it opens itself, so they never
-    start it; AccessKit's (the screen-reader support) does: 120 wake-ups a minute.
+  - **The `blocking` crate's thread pool** (through zbus): its release 1.7.0 keeps an idle pool thread for good and wakes it
+    twice a second, and AccessKit's (the screen-reader support) D-Bus connection starts one: 120 wake-ups a minute. Every
+    package's lock file holds blocking at 1.6.2, whose idle threads end after half a second (checked in CI), until a release
+    after 1.7.0 has the fix (upstream issue 83). Measured headless over a minute with an accessibility bus: 130 wake-ups with
+    1.7.0, 9 with 1.6.2; 14 with a screen reader on.
   - **Heimdall's alerts** were asked for every 5 s over its local API (24-30 wake-ups a minute). Since 2026-11-30 the panel
     waits on Heimdall's `GET /v1/alerts/wait` instead, which answers when an alert is raised: one request a minute while
     nothing happens. A Heimdall from before that is asked every 5 s as before.
