@@ -141,7 +141,8 @@ its card. The command prints `{"text": "...", "state": "ok" | "warn" | "alert" |
 drawn as given (cut short, control characters removed): an add-on can show things, never run anything through the panel. Add-ons
 are installed as packages (Agora lists them under Plugins), so removing the package removes the pill. Settings > Appearance > Top bar
 and dock lists every add-on with a switch: one switched off is hidden and its program is not run, without removing it (the ids are
-in `~/.config/yggdrasil/bar-hidden`, one per line; the panel reads the list again when it changes).
+in `~/.config/yggdrasil/bar-hidden`, one per line; the panel reads the list again when it changes). A panel started with
+`YGGDRASIL_PANEL_ADDONS=FOLDER` reads its add-ons from that folder alone (the tests give one of their own).
 
 A `command` add-on can also name folders to watch, so it is run when something changes instead of on a short interval:
 

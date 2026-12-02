@@ -244,11 +244,21 @@ fn expand(p: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(p.replace("%h", &home))
 }
 
+/// The folders the add-ons' integration files are read from: the system's, or only the one `YGGDRASIL_PANEL_ADDONS` names (the
+/// tests' own: a panel under test never runs the computer's add-ons, which may reach the network).
+fn integration_dirs() -> Vec<std::path::PathBuf> {
+    match std::env::var_os("YGGDRASIL_PANEL_ADDONS") {
+        Some(dir) => vec![dir.into()],
+        None => vec![yggdrasil_conf::dirs::system_data().join("integrations"), yggdrasil_conf::dirs::system_config().join("integrations")],
+    }
+}
+
 /// The installed add-ons, less the ones hidden in Settings.
 pub fn load() -> Vec<Addon> {
     let hidden = yggdrasil_conf::bar_hidden::load();
-    yggdrasil_conf::integrations::of_kind("bar-item")
+    yggdrasil_conf::integrations::all_in(&integration_dirs())
         .into_iter()
+        .filter(|i| i.kind == "bar-item")
         .filter(|i| !hidden.contains(&i.id()))
         .filter_map(|i| {
             let name = i.get("name").unwrap_or("Add-on").to_string();
@@ -636,11 +646,8 @@ pub fn spawn(shared: Arc<Mutex<Vec<View>>>, now: Arc<Now>, changed: calloop::cha
     std::thread::spawn(move || {
         use rustix::fs::inotify::WatchFlags as W;
         // the integration folders, and the config folder for the add-ons hidden in Settings
-        let lists = [
-            yggdrasil_conf::dirs::system_data().join("integrations"),
-            yggdrasil_conf::dirs::system_config().join("integrations"),
-            yggdrasil_conf::dirs::config(),
-        ];
+        let mut lists = integration_dirs();
+        lists.push(yggdrasil_conf::dirs::config());
         let mask = W::CLOSE_WRITE | W::CREATE | W::DELETE | W::MOVED_FROM | W::MOVED_TO;
         let mut watch = crate::folders::FolderWatch::new(lists.to_vec(), mask).ok();
         let mut addons: Vec<Addon> = vec![];

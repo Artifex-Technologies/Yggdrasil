@@ -59,15 +59,16 @@ is upgraded.
    (`packages/panel/src/a11y.rs`, AccessKit over AT-SPI); the start menu, calendar and Fylgja are not.
    `tests/a11y/panel_a11y.sh` checks it with the panel on Yggdrasil's compositor in its headless mode and an accessibility bus
    of its own (at-spi2-core's launcher and registry, never the desktop's): the tree as a screen reader reads it from the
-   registry (the bar's buttons, the dock, a notification's pop-up and the kept list, the "click" action on every button), and
-   a reader's click on the start button opening the start menu. It passed on 2026-11-25; with the panel's screen-reader
-   support off (`YGGDRASIL_A11Y=off`) every check of the tree fails.
+   registry (the bar's buttons and an add-on of the test's own, the dock, a notification's pop-up and the kept list, the
+   "click" action on every button), and a reader's click on the start button opening the start menu. The panel under test
+   reads only the test's add-on folder (`YGGDRASIL_PANEL_ADDONS`), never the computer's add-ons. It passed on 2026-11-25; with
+   the panel's screen-reader support off (`YGGDRASIL_A11Y=off`) every check of the tree fails.
 2. **The lock screen speaks** (since 2026-12-01, YGG-27; `packages/lock/src/a11y.rs`): a screen reader finds its window
    ("Screen locked"), the password field ("Password for NAME"; never what was typed, nor how much) and a log it reads out as it
    comes: "Screen locked. Enter your password" when the screen locks, "Wrong password" after each wrong one. While a reader
    listens, each also plays a short sound (freedesktop's dialog-information and dialog-warning, through pw-play or paplay).
    `tests/a11y/lock_a11y.sh` checks it as panel_a11y.sh does, with the lock's test build typing a wrong password: it passed
-   on 2026-12-01. Neither test runs in CI yet (YGG-135). Not heard with Orca on a real session yet.
+   on 2026-12-01. Both tests run in CI (the `compositor-headless` job). Not heard with Orca on a real session yet.
 3. **No keyboard path to the dock, bar, tray and toast buttons:** they are mouse-only, the Allow / Deny prompts of "Ask before
    connecting" included.
 4. **Text size, reduce motion and high contrast** (Settings > Accessibility) apply to the egui apps (Settings, Minos, the

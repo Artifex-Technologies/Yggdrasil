@@ -5,9 +5,9 @@
 # AccessKit over AT-SPI). This runs it on Yggdrasil's compositor in its headless mode with an accessibility bus of its own
 # (at-spi2-core's bus launcher and registry), switches accessibility on as a screen reader does, sends it a notification and
 # reads the tree from the registry's desktop down (walk_atspi.py). It checks that the bar has the start button, the first
-# desktop, the clock (which opens the calendar) and the notifications button; the dock its pinned app and the trash; the pop-up
-# and the kept list the notification; every button the "click" action; and that a reader's click on the start button opens the
-# start menu.
+# desktop, the clock (which opens the calendar), the notifications button and the test's own add-on; the dock its pinned app and
+# the trash; the pop-up and the kept list the notification; every button the "click" action; and that a reader's click on the
+# start button opens the start menu.
 #
 #   tests/a11y/panel_a11y.sh [path/to/yggdrasil-panel]
 #       default panel: target/debug/yggdrasil-panel; Yggdrasil's compositor: $YGGDRASIL_COMPOSITOR, else
@@ -15,8 +15,9 @@
 #
 # It never touches the running desktop: every program starts from an empty environment with the test's own runtime folder,
 # Wayland socket, home folder, session bus (no service activation) and accessibility bus, no system bus, GSettings in memory
-# (never dconf), and an empty folder in place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice).
-# Whatever is left running at the end (a bar add-on the panel started) is found by its runtime folder and ended.
+# (never dconf), an empty folder in place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice) and
+# an add-on folder of the test's own (YGGDRASIL_PANEL_ADDONS: the computer's bar add-ons are never run, nor reach the network).
+# Whatever is left running at the end is found by its runtime folder and ended.
 # Needs dbus-daemon, busctl, at-spi2-core and python-dbus.
 # Exit status: 0 passed, 1 failed, 2 something needed is missing.
 set -u
@@ -34,7 +35,7 @@ python3 -I -c 'import dbus' 2> /dev/null || { echo "panel_a11y.sh: needs python-
 
 # short: a socket's path must fit in 108 bytes
 W=$(mktemp -d "${TMPDIR:-/tmp}/ygg-a11y.XXXXXX")
-mkdir -p "$W/run" "$W/home/.config/yggdrasil" "$W/home/.local/share/applications" "$W/input"
+mkdir -p "$W/run" "$W/home/.config/yggdrasil" "$W/home/.local/share/applications" "$W/input" "$W/addons"
 chmod 0700 "$W/run"
 S=unix:path=$W/bus
 # an array, not a function: a program started in the background with it has its own pid in $! (a function would run in a
@@ -102,7 +103,10 @@ ctl() { "${in_test[@]}" "$comp" ctl --socket "$ctl_sock" "$@"; }
 # the dock: one app pinned, the test's own
 printf 'ygg-a11y-test\n' > "$W/home/.config/yggdrasil/dock"
 printf '[Desktop Entry]\nType=Application\nName=Test App\nExec=true\n' > "$W/home/.local/share/applications/ygg-a11y-test.desktop"
-"${in_test[@]}" WAYLAND_DISPLAY="$sock" YGGDRASIL_PANEL_INPUT="$W/input" XDG_CURRENT_DESKTOP=Yggdrasil "$panel" > "$W/panel.log" 2>&1 &
+# the bar: one add-on, the test's own, with a fixed text (nothing run)
+printf 'kind = bar-item\nname = Test add-on\ntext = 42\n' > "$W/addons/ygg-a11y-test.conf"
+"${in_test[@]}" WAYLAND_DISPLAY="$sock" YGGDRASIL_PANEL_INPUT="$W/input" YGGDRASIL_PANEL_ADDONS="$W/addons" \
+    XDG_CURRENT_DESKTOP=Yggdrasil "$panel" > "$W/panel.log" 2>&1 &
 panel_pid=$!
 pids+=($!)
 up=""
@@ -143,6 +147,7 @@ check "the bar's start button" under 'tool bar "Top bar"' 'button "Start menu" a
 check "the bar's first desktop" under 'tool bar "Top bar"' 'button "Desktop 1" actions=click'
 check "the bar's clock, which opens the calendar" under 'tool bar "Top bar"' 'button "Clock, [^"]+" - Opens the calendar actions=click'
 check "the bar's notifications button, one unread" under 'tool bar "Top bar"' 'button "Notifications, 1 unread" actions=click'
+check "the bar's add-on, the test's own" under 'tool bar "Top bar"' 'button "Test add-on, 42" - Opens its details actions=click'
 check "the dock's pinned app" under 'tool bar "Dock"' 'button "Test App" actions=click'
 check "the dock's trash" under 'tool bar "Dock"' 'button "Trash" actions=click'
 check "the pop-up's notification" under 'log "New notifications"' \

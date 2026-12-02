@@ -92,8 +92,9 @@ jobs:
     steps:
       - name: Tools
         # mesa and libglvnd: Settings draws through EGL in software (llvmpipe); grim: the screenshot tool, through wlr-screencopy;
-        # cage: the login screen's compositor (the greeter's three-screen test)
-        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig ttf-dejavu dbus pixman mesa libglvnd libinput pam libxcrypt grim cage seatd
+        # cage: the login screen's compositor (the greeter's three-screen test); at-spi2-core, python-dbus and systemd's busctl:
+        # the screen-reader tests (tests/a11y)
+        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig ttf-dejavu dbus pixman mesa libglvnd libinput pam libxcrypt grim cage seatd at-spi2-core python-dbus systemd
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
         with:
           persist-credentials: false
@@ -122,6 +123,11 @@ jobs:
           YGGDRASIL_TEST_CURSORS="$GITHUB_WORKSPACE/target/test-cursors" \
           YGGDRASIL_TEST_APPS_REQUIRED=1 \
             cargo test --locked --test apps --test behaviour --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input -- --test-threads=2
+      - name: Screen readers, the panel and the lock screen (tests/a11y, AT-SPI on an accessibility bus of the test's own)
+        timeout-minutes: 5
+        run: |
+          tests/a11y/panel_a11y.sh target/debug/yggdrasil-panel
+          tests/a11y/lock_a11y.sh target/test-auth/debug/yggdrasil-lock
       - name: The login screen on three screens in cage (the sign-in on the main display only, the others black)
         timeout-minutes: 5
         run: cd packages/lock && YGGDRASIL_TEST_CAGE_REQUIRED=1 cargo test --locked --test greeter_screens
