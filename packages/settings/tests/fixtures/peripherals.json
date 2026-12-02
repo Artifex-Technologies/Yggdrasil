@@ -117,7 +117,11 @@
     }
   ],
   "tools": [
+    "lpstat",
+    "ufw",
+    "snapper",
     "openrazer-daemon",
     "solaar"
-  ]
+  ],
+  "files": {"/etc/snapper/configs/root": "SUBVOLUME=\"/\"\nFSTYPE=\"btrfs\"\n"}
 }

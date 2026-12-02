@@ -4,6 +4,28 @@ Yggdrasil never names an operating system or its programs. What an OS adds (an a
 its branding) it describes in **integration files**; Yggdrasil reads them and shows the matching features. With no file,
 the feature is simply not there: Yggdrasil works on its own.
 
+## A program that is not installed leaves no trace
+
+An integration with an optional program that is not installed, or not set up, is hidden entirely: in Settings, the top bar,
+the dock, Minos, the start menu, the lock and login screens and every other Yggdrasil program. Never a greyed-out row, a
+switch that cannot be moved or a line saying what is missing: the option is simply not drawn. This holds for Proton's apps,
+Steam, Spotify, OpenRGB, ckb-next, the Claude app, Sarina, Heimdall, Limbo, the device tools (Razer, Logitech ...), cloud
+drives, and for the programs a feature of Yggdrasil's own needs (rclone for cloud drives, CUPS for Printers, ufw for the
+Firewall, Snapper for Restore points, ffmpeg for the camera's preview).
+
+Two cases are different, and stay visible:
+
+- **Installed, but unavailable right now** (offline, a device unplugged, a service stopped): the option stays and says so
+  in plain words, with a way to fix it where there is one ("OpenRazer's daemon is not running", with Start it).
+- **Offers**: what exists so that a person can find something to install: Agora's listings, the installer's optional parts,
+  the device-software offers, and rows whose whole purpose is installing something (Settings > Software Update's Firmware
+  updates, Games' lsfg-vk "Get it in Agora", Minos' "Partition... (installs GParted)").
+
+A feature that uses another program checks for it before drawing its option, and its tests draw both: with the program the
+option is there, without it nothing of it is. A package can lean on the same rule: a top bar add-on whose program is not
+installed is left out (`bar-item`, below), and so is a desktop entry whose `TryExec` program is not installed (not in the
+start menu, its search or the dock), which suits an app that only fronts another one.
+
 ## Where
 
 - `/usr/share/yggdrasil/integrations/*.conf`: shipped by the operating system's packages.
@@ -35,7 +57,7 @@ update_verdict = /var/lib/sarina/update-verdict   # optional: its verdict on the
 With `update_verdict`, Settings > General > Software Update reads the file each time it shows the updates: the first line is
 `approved` or `held`, then one `name old -> new` line per update the assistant tried in a Limbo guest. It counts only when
 those lines are exactly the updates available now; "approved" turns Check for updates into Install updates (which opens
-Agora's Updates). Without the key the page says the updates are not validated yet.
+Agora's Updates). Without the key the page says nothing about it.
 
 Yggdrasil owns the key, the recording, Fylgja's listening and speaking animation and the answer card; the assistant owns the rest.
 Its settings are declared with the controls below and appear on Settings' Assistant page.
@@ -144,7 +166,8 @@ The panel runs the command on a thread of its own (30-second limit, 64 KiB of ou
 its card. The command prints `{"text": "...", "state": "ok" | "warn" | "alert" | "off", "lines": [{"title", "value", "percent"
 (0-100, draws a meter), "note", "alert"}], "help": "..."}`. "off" or no text hides the pill; warn is amber, alert red. Text is
 drawn as given (cut short, control characters removed): an add-on can show things, never run anything through the panel. Add-ons
-are installed as packages (Agora lists them under Plugins), so removing the package removes the pill. Settings > Appearance > Top bar
+are installed as packages (Agora lists them under Plugins), so removing the package removes the pill; an add-on that names a
+program (`command`, `open`, `act`, `settings`) that is not there is left out of the bar and of Settings. Settings > Appearance > Top bar
 and dock lists every add-on with a switch: one switched off is hidden and its program is not run, without removing it (the ids are
 in `~/.config/yggdrasil/bar-hidden`, one per line; the panel reads the list again when it changes). A panel started with
 `YGGDRASIL_PANEL_ADDONS=FOLDER` reads its add-ons from that folder alone (the tests give one of their own).
@@ -333,8 +356,7 @@ undo_update = /usr/bin/labyrinth-rollback last-update     # puts the system back
 Safe Mode's menu ([SAFE_MODE.md](SAFE_MODE.md)) offers **Undo the last update** when a file of this kind names `undo_update`: the
 command is run with pkexec (the administrator's password, as for any change to the system) in the menu's terminal, so it can
 say what it will do and ask before it does it. How the update is undone is the operating system's business (a snapshot of
-the whole system, older packages); Yggdrasil only starts the command. Without such a file the menu says that this system
-offers no way from there.
+the whole system, older packages); Yggdrasil only starts the command. Without such a file the entry is not in the menu.
 
 ### `settings-page` (an OS page in Settings)
 

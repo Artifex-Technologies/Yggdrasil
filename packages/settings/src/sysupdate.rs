@@ -16,7 +16,8 @@
 //! - **Validated before installing**: Sarina (an optional component) is to try updates in a Limbo guest first (her
 //!   limbo-validate, with a profile I write). The hook is `validation`: the assistant's integration may name a file
 //!   (`update_verdict`) whose first line is "approved" or "held", followed by the "name old -> new" lines it tried. A verdict
-//!   counts only for exactly the updates available now. Only "approved" turns Check for updates into Install updates.
+//!   counts only for exactly the updates available now. Only "approved" turns Check for updates into Install updates. An
+//!   assistant that names no such file does not try updates, and the page says nothing about it.
 //! - **Update History** is pacman's log read by `yggdrasil_updates::history` (a module of its own, which an assistant can use
 //!   to tell which update came before a problem), read when the page is opened.
 //!
@@ -67,7 +68,7 @@ impl State {
 /// Whether the available updates were tried in a Limbo guest before installing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Validation {
-    /// No assistant is installed: nothing is said about it.
+    /// No assistant, or one that names no `update_verdict` file (it does not try updates): nothing is said about it.
     #[default]
     Hidden,
     /// The assistant (its name) has no verdict on these updates.
@@ -107,13 +108,16 @@ pub fn verdict(text: &str, updates: &[Update]) -> Option<bool> {
     }
 }
 
-/// The hook for validated updates: the assistant's integration (kind "assistant"), and its `update_verdict` file if it names
-/// one.
+/// The hook for validated updates: the assistant's integration (kind "assistant") and its `update_verdict` file. An assistant
+/// that names no such file does not try updates: nothing is said about it.
 pub fn validation(updates: &[Update]) -> Validation {
-    let Some(i) = yggdrasil_conf::integrations::first("assistant") else { return Validation::Hidden };
+    validation_from(yggdrasil_conf::integrations::first("assistant").as_ref(), updates)
+}
+
+fn validation_from(i: Option<&yggdrasil_conf::integrations::Integration>, updates: &[Update]) -> Validation {
+    let Some((i, file)) = i.and_then(|i| Some((i, i.path("update_verdict")?))) else { return Validation::Hidden };
     let name = i.get("name").unwrap_or("The assistant").to_string();
-    let v = i.path("update_verdict").and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| verdict(&t, updates));
-    match v {
+    match std::fs::read_to_string(file).ok().and_then(|t| verdict(&t, updates)) {
         Some(true) => Validation::Approved(name),
         Some(false) => Validation::Held(name),
         None => Validation::NotYet(name),
@@ -376,5 +380,16 @@ mod tests {
         assert_eq!(verdict("", &now), None);
         assert_eq!(Validation::Hidden.note(), None);
         assert_eq!(Validation::NotYet("Sarina".into()).note().as_deref(), Some("Not validated yet: Sarina's update check comes later"));
+    }
+
+    #[test]
+    fn an_assistant_that_tries_no_updates_says_nothing_about_them() {
+        let now = parse_updates("mesa 1 -> 2\n", false);
+        let i = |text: &str| yggdrasil_conf::integrations::Integration::parse(std::path::Path::new("/x/assistant.conf"), text);
+        assert_eq!(validation_from(None, &now), Validation::Hidden, "no assistant");
+        let plain = i("kind = assistant\nname = Sarina\nask = /usr/bin/a\n");
+        assert_eq!(validation_from(plain.as_ref(), &now), Validation::Hidden, "no update_verdict: nothing said");
+        let tries = i("kind = assistant\nname = Sarina\nask = /usr/bin/a\nupdate_verdict = /nonexistent/ygg-verdict\n");
+        assert_eq!(validation_from(tries.as_ref(), &now), Validation::NotYet("Sarina".into()), "it tries them: no verdict yet");
     }
 }

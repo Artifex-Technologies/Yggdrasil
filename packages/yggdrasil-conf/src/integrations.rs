@@ -7,6 +7,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// The keys of a `bar-item` that name its programs: an add-on one of them is missing for is not shown, nor listed in Settings.
+pub const BAR_ITEM_PROGRAMS: [&str; 4] = ["command", "open", "act", "settings"];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Integration {
     pub kind: String,
@@ -54,6 +57,16 @@ impl Integration {
         } else {
             None
         }
+    }
+
+    /// Whether every program the file names under `keys` (command values) is installed: an executable file at its absolute
+    /// path. A key that is not there names nothing. An integration whose program is not installed is left out wherever it would
+    /// show (docs/INTEGRATIONS.md, "A program that is not installed leaves no trace").
+    pub fn programs_installed(&self, keys: &[&str]) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        keys.iter()
+            .filter_map(|k| self.command(k))
+            .all(|c| std::fs::metadata(&c[0]).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
     }
 
     /// A local web address (`http://127.0.0.1:PORT`, `http://localhost:PORT` or `http://[::1]:PORT`) as `host:port`. Anything that
@@ -160,6 +173,18 @@ pub fn security() -> Option<&'static Integration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_integration_whose_program_is_not_installed_says_so() {
+        let i = |text: &str| Integration::parse(Path::new("/x/item.conf"), text).unwrap();
+        let sh = i("kind = bar-item\ncommand = /bin/sh -c true\nopen = /bin/sh\n");
+        assert!(sh.programs_installed(&BAR_ITEM_PROGRAMS));
+        assert!(i("kind = bar-item\ntext = 2FA\n").programs_installed(&BAR_ITEM_PROGRAMS), "no program named: nothing missing");
+        let gone = i("kind = bar-item\ncommand = /bin/sh\nact = /nonexistent/ygg-press press\n");
+        assert!(!gone.programs_installed(&BAR_ITEM_PROGRAMS), "one of them missing");
+        assert!(gone.programs_installed(&["command"]), "only the keys asked about count");
+        assert!(!i("kind = bar-item\ncommand = /etc/passwd\n").programs_installed(&["command"]), "a file that cannot be run");
+    }
 
     #[test]
     fn reads_overrides_and_refuses_relative_commands() {

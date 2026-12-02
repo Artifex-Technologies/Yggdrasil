@@ -274,6 +274,8 @@ write-once-and-reload. **Not tested, because it needs the real machine:**
 
 Spotify, Obsidian, Steam, Proton Drive, Proton Pass and the rest are optional
 *components*, not part of every install; see Labyrinth's [COMPONENTS.md](https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/COMPONENTS.md).
+While one is not installed, nothing of it shows anywhere in the desktop: no greyed-out row or button
+([INTEGRATIONS.md](INTEGRATIONS.md), "A program that is not installed leaves no trace").
 
 ## Quick settings and hibernate
 

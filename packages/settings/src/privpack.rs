@@ -118,25 +118,9 @@ pub const LOOKALIKE_TITLE: &str = "Warn about look-alike names";
 pub const LOOKALIKE_ABOUT: &str = "Marks app names that imitate others with letters from another alphabet or hidden characters, \
      and shows the program they really are";
 
-/// The words on the right of a row that cannot be switched, or None when the switch shows.
-pub fn note(installed: bool) -> Option<&'static str> {
-    (!installed).then_some("Not installed")
-}
-
-/// The viewers' row note: None when it can be switched.
-/// The folders' row note: None when it can be switched (the guard installed and Check downloads on).
-pub fn folders_note(installed: bool, guard_on: bool) -> Option<&'static str> {
-    if !installed {
-        Some("Not installed")
-    } else if !guard_on {
-        Some("Needs Check downloads")
-    } else {
-        None
-    }
-}
-
-pub fn viewers_note(v: Option<Viewers>) -> Option<&'static str> {
-    v.is_none().then_some("Not available")
+/// The folders' row note: None when it can be switched (Check downloads on). Its row is there only with the guard installed.
+pub fn folders_note(guard_on: bool) -> Option<&'static str> {
+    (!guard_on).then_some("Needs Check downloads")
 }
 
 /// The program an app's desktop entry starts: the Exec line's first word (after `env` and its VAR=value words), unquoted, and
@@ -210,10 +194,6 @@ mod tests {
         assert_eq!(parse_viewers(r#"{"on":"yes","apps":[]}"#), None);
         assert_eq!(parse_viewers(r#"{"on":true}"#), None);
         assert_eq!(parse_viewers("labyrinth-appnet: unknown command (see --help)"), None, "an older program");
-        assert_eq!(viewers_note(None), Some("Not available"));
-        assert_eq!(viewers_note(Some(Viewers::default())), None);
-        assert_eq!(note(false), Some("Not installed"));
-        assert_eq!(note(true), None);
     }
 
     #[test]
@@ -240,10 +220,9 @@ mod tests {
 
     /// The desktop fixture (screenshots): both tools installed, the viewers' rule on, every switch on.
     #[test]
-    fn the_folders_switch_needs_the_guard() {
-        assert_eq!(folders_note(true, true), None);
-        assert_eq!(folders_note(true, false), Some("Needs Check downloads"));
-        assert_eq!(folders_note(false, true), Some("Not installed"));
+    fn the_folders_switch_needs_check_downloads() {
+        assert_eq!(folders_note(true), None);
+        assert_eq!(folders_note(false), Some("Needs Check downloads"));
     }
 
     #[test]

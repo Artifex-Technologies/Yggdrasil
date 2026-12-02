@@ -327,7 +327,9 @@ impl App {
             if ui::nav_row(ui, pal, true, "Apps", Some("How much space each app and its data take"), |_| {}) {
                 open = Some(Page::Apps);
             }
-            if ui::nav_row(ui, pal, false, "Restore points", Some("Snapshots of the system, kept on the same disk"), |_| {}) {
+            if crate::restore::set_up()
+                && ui::nav_row(ui, pal, false, "Restore points", Some("Snapshots of the system, kept on the same disk"), |_| {})
+            {
                 open = Some(Page::Restore);
             }
         });

@@ -68,6 +68,9 @@
     "cat /proc/self/mountinfo": "25 1 0:22 / / rw,relatime - btrfs /dev/example rw\n99 25 0:77 / /home/example/Cloud/GoogleDrive rw,nosuid,nodev,relatime - fuse.rclone GoogleDrive: rw,user_id=1000,group_id=1000\n"
   },
   "tools": [
+    "lpstat",
+    "ufw",
+    "snapper",
     "tailscale",
     "networkmanager-openvpn",
     "heimdall-private-mic",
@@ -83,6 +86,7 @@
     "Example Webcam"
   ],
   "files": {
+    "/etc/snapper/configs/root": "SUBVOLUME=\"/\"\nFSTYPE=\"btrfs\"\n",
     "/usr/lib/systemd/system/heimdall-respond.path": "[Path]\nDirectoryNotEmpty=/var/lib/heimdall/hold-requests\n",
     "/usr/share/polkit-1/actions/org.heimdall.respond.policy": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<policyconfig><action id=\"org.heimdall.respond\"/></policyconfig>\n"
   }

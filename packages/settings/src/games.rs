@@ -452,64 +452,67 @@ impl State {
             );
         }
 
-        ui::group(ui, pal, Some("Frame generation (preview)"), |ui| {
-            if !info.framegen {
+        // Kairos's choices are per Steam game: with Kairos but without Steam there is nothing here (without Kairos: where to get it)
+        if !info.framegen || info.steam {
+            ui::group(ui, pal, Some("Frame generation (preview)"), |ui| {
+                if !info.framegen {
+                    ui::row(
+                        ui,
+                        pal,
+                        true,
+                        "Frame generation",
+                        Some(
+                            "Kairos, Labyrinth's own: more frames on the screen than the game draws, for Vulkan and Proton games. From Agora.",
+                        ),
+                        |ui| {
+                            if ui::action(ui, pal, "Get it in Agora").clicked() {
+                                let _ = std::process::Command::new("agora").env("AGORA_PAGE", format!("detail:{FRAMEGEN_AGORA}")).spawn();
+                                self.info = None;
+                            }
+                        },
+                    );
+                    return;
+                }
+                let label = if self.copied == Some(u32::MAX) { "Copied" } else { "Copy launch option" };
                 ui::row(
                     ui,
                     pal,
                     true,
-                    "Frame generation",
-                    Some(
-                        "Kairos, Labyrinth's own: more frames on the screen than the game draws, for Vulkan and Proton games. From Agora.",
-                    ),
+                    "In Steam, once per game",
+                    Some("Properties > Launch options: kairos %command%. Then choose below; no further Steam changes."),
                     |ui| {
-                        if ui::action(ui, pal, "Get it in Agora").clicked() {
-                            let _ = std::process::Command::new("agora").env("AGORA_PAGE", format!("detail:{FRAMEGEN_AGORA}")).spawn();
-                            self.info = None;
+                        if ui::action(ui, pal, label).on_hover_text(FRAMEGEN_OPTION).clicked() {
+                            ui.ctx().copy_text(FRAMEGEN_OPTION.to_string());
+                            self.copied = Some(u32::MAX);
                         }
                     },
                 );
-                return;
-            }
-            let label = if self.copied == Some(u32::MAX) { "Copied" } else { "Copy launch option" };
-            ui::row(
-                ui,
-                pal,
-                true,
-                "In Steam, once per game",
-                Some("Properties > Launch options: kairos %command%. Then choose below; no further Steam changes."),
-                |ui| {
-                    if ui::action(ui, pal, label).on_hover_text(FRAMEGEN_OPTION).clicked() {
-                        ui.ctx().copy_text(FRAMEGEN_OPTION.to_string());
-                        self.copied = Some(u32::MAX);
-                    }
-                },
-            );
-            if info.games.is_empty() {
-                ui::row(ui, pal, false, "No Steam games found", None, |_| {});
-            }
-            for (id, name) in &info.games {
-                let now = framegen_choice(&info.framegen_conf, id);
-                let selected = if now >= 2 { (now - 1) as usize } else { 0 };
-                let mut pick = None;
-                ui::row(ui, pal, false, name, None, |ui| {
-                    pick = ui::segmented(ui, pal, &FRAMEGEN_CHOICES, selected);
-                });
-                if let Some(i) = pick {
-                    let choice = if i == 0 { 0 } else { i as u32 + 1 };
-                    let text = framegen_set(&info.framegen_conf, id, choice);
-                    let path = framegen_conf_path();
-                    let saved = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, &text));
-                    if saved.is_ok() {
-                        if let Some(i) = self.info.as_mut() {
-                            i.framegen_conf = text;
+                if info.games.is_empty() {
+                    ui::row(ui, pal, false, "No Steam games found", None, |_| {});
+                }
+                for (id, name) in &info.games {
+                    let now = framegen_choice(&info.framegen_conf, id);
+                    let selected = if now >= 2 { (now - 1) as usize } else { 0 };
+                    let mut pick = None;
+                    ui::row(ui, pal, false, name, None, |ui| {
+                        pick = ui::segmented(ui, pal, &FRAMEGEN_CHOICES, selected);
+                    });
+                    if let Some(i) = pick {
+                        let choice = if i == 0 { 0 } else { i as u32 + 1 };
+                        let text = framegen_set(&info.framegen_conf, id, choice);
+                        let path = framegen_conf_path();
+                        let saved = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, &text));
+                        if saved.is_ok() {
+                            if let Some(i) = self.info.as_mut() {
+                                i.framegen_conf = text;
+                            }
                         }
                     }
                 }
-            }
-        });
-        ui.add_space(6.0);
-        ui.label(RichText::new("The game is held to your refresh rate divided by the multiplier (at 180 Hz and 3x: the game at 60, the screen at 180). It adds about one game frame of delay. A choice takes effect the next time the game starts.").color(pal.dim).size(12.5));
+            });
+            ui.add_space(6.0);
+            ui.label(RichText::new("The game is held to your refresh rate divided by the multiplier (at 180 Hz and 3x: the game at 60, the screen at 180). It adds about one game frame of delay. A choice takes effect the next time the game starts.").color(pal.dim).size(12.5));
+        }
 
         ui::group(ui, pal, Some("Lossless Scaling frame generation (lsfg-vk)"), |ui| {
             ui::row(
@@ -536,33 +539,34 @@ impl State {
                     }
                 },
             );
-            let sub = if info.lossless {
-                "Installed in Steam: lsfg-vk uses its files"
-            } else if info.steam {
-                "Not installed: lsfg-vk needs it (a paid Windows app on Steam; install it there, no need to run it)"
-            } else {
-                "Needs Steam: lsfg-vk uses this paid Windows app's files"
-            };
-            ui::row(ui, pal, false, "Lossless Scaling", Some(sub), |ui| {
-                if !info.lossless && info.steam && ui::action(ui, pal, "Open in Steam").clicked() {
-                    crate::sys::spawn("steam", &[&format!("steam://store/{LOSSLESS_SCALING}")]);
+            // Lossless Scaling comes from Steam: without Steam (and without the app) it has no row; with Steam, where to get it
+            if info.lossless || info.steam {
+                let sub = if info.lossless {
+                    "Installed in Steam: lsfg-vk uses its files"
+                } else {
+                    "Not installed: lsfg-vk needs it (a paid Windows app on Steam; install it there, no need to run it)"
+                };
+                ui::row(ui, pal, false, "Lossless Scaling", Some(sub), |ui| {
+                    if !info.lossless && ui::action(ui, pal, "Open in Steam").clicked() {
+                        crate::sys::spawn("steam", &[&format!("steam://store/{LOSSLESS_SCALING}")]);
+                    }
+                });
+            }
+            // the dual-card mode only once lsfg-vk and Lossless Scaling are both there
+            if info.lsfg && info.lossless {
+                match dual_pick(&info.cards) {
+                    Some((game, frames)) => {
+                        let sub = format!("Experimental: the game draws on card {game}, the extra frames are made on card {frames} (the one your monitor is on), through gamescope. Not yet tried on two real cards. To swap them, swap the two numbers.");
+                        ui::row(ui, pal, false, "On a second graphics card", Some(&sub), |ui| {
+                            let label = if self.copied == Some(0) { "Copied" } else { "Copy launch option" };
+                            if ui::action(ui, pal, label).on_hover_text(dual_option(game, frames)).clicked() {
+                                ui.ctx().copy_text(dual_option(game, frames));
+                                self.copied = Some(0);
+                            }
+                        });
+                    }
+                    None => ui::row(ui, pal, false, "On a second graphics card", Some("Lossless Scaling's dual-card mode (the game on one card, the extra frames on another): with a second card installed, a launch option for it shows here (experimental)."), |_| {}),
                 }
-            });
-            match dual_pick(&info.cards) {
-                Some((game, frames)) => {
-                    let sub = format!("Experimental: the game draws on card {game}, the extra frames are made on card {frames} (the one your monitor is on), through gamescope. Not yet tried on two real cards. To swap them, swap the two numbers.");
-                    ui::row(ui, pal, false, "On a second graphics card", Some(&sub), |ui| {
-                        let ready = info.lsfg && info.lossless;
-                        let label = if self.copied == Some(0) { "Copied" } else { "Copy launch option" };
-                        let r = ui.add_enabled_ui(ready, |ui| ui::action(ui, pal, label)).inner;
-                        let r = r.on_hover_text(if ready { dual_option(game, frames) } else { "Needs lsfg-vk and Lossless Scaling first".to_string() });
-                        if r.clicked() {
-                            ui.ctx().copy_text(dual_option(game, frames));
-                            self.copied = Some(0);
-                        }
-                    });
-                }
-                None => ui::row(ui, pal, false, "On a second graphics card", Some("Lossless Scaling's dual-card mode (the game on one card, the extra frames on another): with a second card installed, a launch option for it shows here (experimental)."), |_| {}),
             }
         });
         ui.add_space(6.0);
@@ -586,6 +590,42 @@ mod tests {
         assert_eq!(describe(&c[1]), "Driver: xe");
         assert!(parse_cards("not json").is_none());
         assert_eq!(launch_option(2), "yggdrasil-gpu-run 2 %command%");
+    }
+
+    /// Steam's parts of the page only with Steam: Lossless Scaling's row (where to get it), Kairos's per-game choices; the
+    /// dual-card launch option only once lsfg-vk and Lossless Scaling are both there. The offers (lsfg-vk and Kairos from Agora)
+    /// stay.
+    #[test]
+    fn what_needs_steam_or_lsfg_is_there_only_with_them() {
+        let ctx = egui::Context::default();
+        let pal = yggdrasil_ui::theme::palette(true);
+        let two = vec![
+            Card { number: 1, name: "A".into(), driver: "nvidia".into(), boot: true, screens: 1 },
+            Card { number: 2, name: "B".into(), driver: "xe".into(), boot: false, screens: 0 },
+        ];
+        let draw = |info: Info| -> Vec<String> {
+            let mut st = State { info: Some(info), ..State::default() };
+            crate::ui::headless::frame(&ctx, vec![], |ui| {
+                let c = ui.ctx().clone();
+                st.page(ui, &pal, &c);
+            })
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect()
+        };
+        let has = |texts: &[String], t: &str| texts.iter().any(|x| x == t);
+        let none = draw(Info { cards: two.clone(), ..Info::default() });
+        for gone in ["Lossless Scaling", "On a second graphics card", "In Steam, once per game", "No Steam games found"] {
+            assert!(!has(&none, gone), "{gone:?}: {none:?}");
+        }
+        assert!(has(&none, "lsfg-vk") && has(&none, "Frame generation"), "the offers stay: {none:?}");
+        let steam = draw(Info { cards: two.clone(), steam: true, framegen: true, ..Info::default() });
+        assert!(has(&steam, "Open in Steam") && has(&steam, "No Steam games found"), "{steam:?}");
+        assert!(!has(&steam, "On a second graphics card"), "{steam:?}");
+        let kairos = draw(Info { framegen: true, ..Info::default() });
+        assert!(!has(&kairos, "In Steam, once per game") && !has(&kairos, "Frame generation (preview)"), "{kairos:?}");
+        let all = draw(Info { cards: two, steam: true, lsfg: true, lossless: true, ..Info::default() });
+        assert!(has(&all, "On a second graphics card") && has(&all, "Copy launch option"), "{all:?}");
     }
 
     #[test]

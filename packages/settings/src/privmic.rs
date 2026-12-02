@@ -2,7 +2,7 @@
 //! which every app records through, removes the sounds that can place or date a recording (aircraft overhead, mains hum).
 //! Settings only asks and switches: `heimdall-private-mic status --json` when the page opens (and while it stays open, with
 //! the page's own reading), `heimdall-private-mic on|off` when the switch moves. Both are argv, never a shell. Without the
-//! program the row says "Not installed" and cannot be switched.
+//! program the row is not there at all.
 //!
 //! On LykanOS only (/etc/os-release ID=lykanos, and Heimdall's program agrees) a second switch lets Sarina's voice input
 //! record the real microphone (`heimdall-private-mic sarina-raw on|off`, off by default); every other app stays on the
@@ -182,13 +182,14 @@ pub fn sarina_row(m: Option<Mic>) -> bool {
     m.is_some_and(|m| m.installed && m.lykanos && m.enforce)
 }
 
+/// The row is there: the program installed, or its answer could not be read (which the row says).
+pub fn shown(m: Option<Mic>) -> bool {
+    m.is_none_or(|m| m.installed)
+}
+
 /// The words on the right of the row when it cannot be switched, or None when the switch shows.
 pub fn note(m: Option<Mic>) -> Option<&'static str> {
-    match m {
-        None => Some("Could not be read"),
-        Some(m) if !m.installed => Some("Not installed"),
-        Some(_) => None,
-    }
+    m.is_none().then_some("Could not be read")
 }
 
 /// The line under the switch while it is on but the node is missing (PipeWire not restarted since the install, say).
@@ -258,8 +259,14 @@ mod tests {
     #[test]
     fn the_row_says_why_it_cannot_be_switched() {
         assert_eq!(note(None), Some("Could not be read"));
-        assert_eq!(note(Some(Mic::default())), Some("Not installed"));
         assert_eq!(note(Some(Mic { installed: true, node: true, ..Mic::default() })), None);
+    }
+
+    #[test]
+    fn without_the_program_there_is_no_row() {
+        assert!(!shown(Some(Mic::default())), "not installed: not drawn, nothing said");
+        assert!(shown(Some(Mic { installed: true, ..Mic::default() })));
+        assert!(shown(None), "installed but its answer could not be read: the row says so");
     }
 
     /// The desktop fixture (screenshots) has it installed and on, and is not LykanOS.

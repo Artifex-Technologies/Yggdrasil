@@ -87,9 +87,9 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
       and the page drawn headless (it asks before an update; without fwupd it points to Agora).
   - **Related support > Help with updates**: a few lines on what each part does.
   **Validated before installing**: Sarina (optional) is to try updates in a Limbo guest before they are installed (her
-  limbo-validate, with a profile I write). Not built yet; the hook is `sysupdate::validation`: with no assistant nothing is
-  said; with one, "Not validated yet: Sarina's update check comes later" until its integration names an `update_verdict`
-  file (docs/INTEGRATIONS.md) whose verdict covers exactly the updates available now. Only "approved" turns Check for updates
+  limbo-validate, with a profile I write). Not built yet; the hook is `sysupdate::validation`: with no assistant, or one whose
+  integration names no `update_verdict` file (docs/INTEGRATIONS.md), nothing is said; with the file, "Not validated yet:
+  Sarina's update check comes later" until its verdict covers exactly the updates available now. Only "approved" turns Check for updates
   into **Install updates** (which opens Agora's Updates) and the badge into a shield.
 
 - **Battery** (`src/battery.rs`; in the sidebar only on a computer with a battery of its own, a power_supply of type
@@ -187,17 +187,18 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   connection up/down`) and their state; Tailscale when it is installed, its state and a switch (`tailscale up` / `down`,
   nothing else of it touched); and Add VPN Configuration: WireGuard from a pasted or chosen .conf (read in Settings and handed
   to NetworkManager with AddConnection over D-Bus, the private key inside the message, never in a file of ours), OpenVPN
-  from an .ovpn file (`nmcli connection import`; needs the networkmanager-openvpn package, the page says so when it is
-  missing), IKEv2 with a user name (`nmcli connection add type vpn vpn-type strongswan`; the password is asked by
-  NetworkManager's agent when it first connects; needs networkmanager-strongswan). The security monitor owns the network's
+  from an .ovpn file (`nmcli connection import`; offered only with the networkmanager-openvpn package installed), IKEv2 with
+  a user name (`nmcli connection add type vpn vpn-type strongswan`; the password is asked by NetworkManager's agent when it
+  first connects; offered only with networkmanager-strongswan). With neither plugin the form is WireGuard's, without a Type
+  choice. The security monitor owns the network's
   security policy; this page is only the user interface. `yggdrasil-settings vpn:add` opens Add VPN Configuration.
 
 - **Peripherals > Camera and Microphone** (`src/media.rs`): rows on Peripherals only when the computer has a camera (a
   capture node in /sys/class/video4linux) or an input device. Camera: each camera, which one is the default (WirePlumber's
   default video source, `wpctl set-default`) and a live preview of it while the page is open (ffmpeg reads the camera and
-  hands raw frames over a pipe, five a second; it is stopped when the page is left; without ffmpeg the page says so).
+  hands raw frames over a pipe, five a second; it is stopped when the page is left; without ffmpeg there is no preview).
   Microphone: the input device, a level meter while the page is open (`pw-record`, 16 kHz mono, the loudest sample of each
-  50 ms; stopped when the page is left), volume and mute. Sound keeps the output and a row to Microphone.
+  50 ms; stopped when the page is left; without it no level row), volume and mute. Sound keeps the output and a row to Microphone.
 
 - **Private microphone** (`src/privmic.rs`, 2026-11-15): a switch on Security under Privacy, and the same switch under
   Peripherals > Microphone. Heimdall's "Microphone (private)" sits between the real microphone and every app (calls in the
@@ -206,7 +207,8 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   frequency, which is logged). It is on by default; I turn it off for music, where the full bass matters. Settings only asks
   and switches: `heimdall-private-mic status --json` when the page opens (and with the page's usual reading while it stays
   open), `heimdall-private-mic on|off` when the switch moves (argv, no shell; it takes effect at once and is kept). Without
-  Heimdall's program the row says "Not installed"; on but with the node missing it says to log out and in again. How it works
+  Heimdall's program the row is not there (on Microphone not the card either); on but with the node missing it says to log
+  out and in again. How it works
   and what it cannot do is in Heimdall's docs. On Labyrinth OS Sarina's voice input records the private microphone like every
   app; there is no exception and no switch for one.
 
@@ -231,14 +233,14 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   - **Check downloads**: Heimdall's downloads guard (`heimdall-fileguard`, a user service) looks at each finished download
     (~/Downloads and the torrent clients' download folders) and says in a notification when the file would contact a server
     as soon as it is opened (an Office template on the web, a PDF that opens a web address by itself, a playlist or shortcut
-    pointing online). It never changes the file. "Not installed" without the program.
+    pointing online). It never changes the file. Without the program there is no row (nor one for my folders).
   - **Remove hidden info in Minos**: shows Minos' right-click entry (docs/keys/minos.md), which writes a copy without the
-    place a photo was taken, the device, the author and the rest. "Not installed" without `heimdall-strip`.
+    place a photo was taken, the device, the author and the rest. No row without `heimdall-strip`.
   - **Viewer apps ask before going online**: the per-app network rules start PDF viewers, office apps, image viewers and media
     players on "Ask", so the first time one tries to connect a notification asks. This one is the system's setting for the
     person, so it runs `pkexec NETWORK viewers on|off` (NETWORK is the apps integration's `network` command,
     docs/INTEGRATIONS.md) and asks for the password; the page reads `NETWORK viewers status --json`
-    (`{"on":bool,"apps":[ids]}`). "Not available" when the system's rules have no such command.
+    (`{"on":bool,"apps":[ids]}`). No row when the system's rules have no such command.
   - **Warn about look-alike names**: Settings > Apps and Agora put "Look-alike name" beside an app whose name imitates another
     (a Cyrillic а in "Vivаldi", fullwidth or mathematical letters, invisible or direction-changing characters). The app's page
     then says why in plain words, shows the name with its hidden characters written out (`<U+200B>`), and the program it
@@ -279,8 +281,8 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   - **Read** as my own account when the Security page opens and after each change, never on a timer (the page's usual
     re-reading leaves this group alone): the switch file (on only when it says `"auto_hold": true`, as Heimdall reads it), the
     records `/var/lib/heimdall-holds/holds.json` (readable by all; `heimdalld respond list` prints the same as text only), and
-    `systemctl is-active heimdall-respond.path`. Without Heimdall the group says "Heimdall is not installed"; a Heimdall
-    without the holds unit says it has no holds yet. Either way nothing is offered.
+    `systemctl is-active heimdall-respond.path`. Without Heimdall the group is not there; a Heimdall without the holds unit
+    says it has no holds yet and offers nothing.
   - A made-up system (`tests/fixtures/holds.json`: holds on, one hold released, one with a program that could not be moved,
     one fully held, a Heimdall with its own switch) shows the group and changes nothing. The tests read it, check every
     line the group says, and run the switch (for a current Heimdall and for one from before its own switch), Start it and
@@ -446,8 +448,8 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     Settings never unpacks an archive); Settings reads it as a font (skrifa, Rust and memory-safe: a name, a character map,
     letters; WOFF2 by its header and fontconfig's own reading in a process of its own), 50 MB at most; and that same copy is
     what goes into the fonts folder. Refused (by the guard, or not a font): nothing is installed and the reason is shown. A
-    warning: shown, with "Install anyway". A guard without `scan` and `extract` (an older Heimdall) or none at all: the page
-    says installing needs a newer Heimdall privacy package and takes nothing.
+    warning: shown, with "Install anyway". A guard without `scan` and `extract` (an older Heimdall): the page says installing
+    needs a newer Heimdall privacy package and takes nothing. Without the guard there is no Add fonts at all.
 
 - **Accessibility** (`src/accessibility.rs`, near the top of the sidebar; Appearance keeps a row to it): text and control
   size, high contrast, colour filters (greyscale, protanopia, deuteranopia, tritanopia: panel.conf's `color_filter`, which the
@@ -479,7 +481,8 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   Proton Drive, Google Drive, OneDrive, Dropbox, Box, WebDAV / Nextcloud, S3, an existing rclone remote, or a folder a sync app
   keeps. The sign-in is the provider's own through rclone: the browser for Google Drive, OneDrive, Dropbox and Box (what rclone
   prints is shown on the page), rclone's own questions in a terminal for the others. Without rclone the page says so and shows
-  the install command. The drives appear in Minos under Cloud Storage. Code: `src/clouddrives_ui.rs` and packages/clouddrives
+  the install command (an offer); the providers, rclone's remotes and Mounting are not there, so the drop-down has a sync
+  app's folder alone. The drives appear in Minos under Cloud Storage. Code: `src/clouddrives_ui.rs` and packages/clouddrives
   ([README](../packages/clouddrives/README.md)).
 - **Developer options** (About: click the logo five times while holding the ` key): adds "Any connection / Ethernet only /
   Wi-Fi only" next to an app's network switch, and the selected power mode's CPU and graphics-card limits under Power. Stored as
@@ -514,18 +517,20 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     appmanifests in all Steam libraries; Proton and Steam's runtimes left out) with Off / 2x / 3x / 4x, saved at once to
     `~/.config/kairos/games.conf` (`<app id> <off|2|3|4>`; the old `~/.config/labyrinth-framegen/games.conf` is read until the first
     change). The game needs `kairos %command%` (the old `labyrinth-framegen %command%` still works) in its
-    Steam launch options once (Copy launch option); the launcher reads the choice when the game starts.
+    Steam launch options once (Copy launch option); the launcher reads the choice when the game starts. Without Steam the
+    group is not there (without Kairos it is Get it in Agora, an offer).
   - **Lossless Scaling frame generation (lsfg-vk):** whether lsfg-vk is installed (its Vulkan layer; Get it in Agora otherwise, where
     Labyrinth's catalog has it as "Frame generation", from the AUR's source recipe), whether Lossless Scaling is installed in
-    any Steam library (it supplies the frame generation; Open in Steam otherwise), and "Choose games", which opens lsfg-vk's own
+    any Steam library (it supplies the frame generation; Open in Steam otherwise; without Steam the row is not there), and
+    "Choose games", which opens lsfg-vk's own
     window. lsfg-vk is not part of the desktop: its licence (CC BY-NC-ND 4.0) forbids changing it and commercial use.
   - **On a second card (experimental):** Lossless Scaling's dual-card mode (the game on one card, the extra frames on another) is
     not in lsfg-vk ("will be available in future releases"), and its licence forbids a changed copy. So it is built from
     unchanged parts: `yggdrasil-gpu-run N --frames-on M [--multiplier X] %command%` runs the game on card N inside gamescope
     (SDL backend: it presents through a Vulkan swapchain) on card M, switches lsfg-vk on for gamescope alone (`LSFGVK_ENV=1`,
     `LSFGVK_MULTIPLIER`) and off in the game (`DISABLE_LSFGVK=1`, gamescope's card variables taken away). The extra frames are
-    made on card M from gamescope's output. With two cards the page offers it with Copy launch option (once lsfg-vk and
-    Lossless Scaling are there): the frames on the card the monitor is plugged into, the game on the other.
+    made on card M from gamescope's output. Once lsfg-vk and Lossless Scaling are there (before that the row is not), with two
+    cards the page offers it with Copy launch option: the frames on the card the monitor is plugged into, the game on the other.
     Checked on one card (2026-11-05): gamescope's SDL output loads implicit Vulkan layers (Mesa's device-select was inserted)
     and presents through vkCreateSwapchainKHR / vkQueuePresentKHR, where lsfg-vk works. (MangoHud cannot show this: it skips
     any process named gamescope.) Not yet run with lsfg-vk and Lossless Scaling, nor on two real cards. Costs a little input
@@ -628,7 +633,7 @@ About only when switched on, have no picture.
 | **Peripherals > Lighting, an effect of the keyboard's own**: Reactive with its speed, and which device shows something else. | ![Settings > Peripherals > Lighting, Reactive](../assets/screenshots/settings-peripherals-lighting-effect.png) |
 | **Peripherals > Camera**: the default camera and its preview (`system.json`; ffmpeg's test picture stands in for a camera). | ![Settings > Peripherals > Camera](../assets/screenshots/settings-camera.png) |
 | **Peripherals > Microphone**: the input device, its level, volume and mute (a made-up level). | ![Settings > Peripherals > Microphone](../assets/screenshots/settings-microphone.png) |
-| **Printers**: two printers, their ink and toner. | ![Settings > Printers](../assets/screenshots/settings-printers.png) |
+| **Printers** (only with CUPS installed): two printers, their ink and toner. | ![Settings > Printers](../assets/screenshots/settings-printers.png) |
 | **Power, a desktop**: the power mode, Cooling and the idle timers (no battery). | ![Settings > Power, a desktop](../assets/screenshots/settings-power.png) |
 | **Power, a laptop**: a row to Battery, the fan the firmware runs (`laptop.json`). | ![Settings > Power, a laptop](../assets/screenshots/settings-power-laptop.png) |
 | **Battery** (`laptop.json`): the charge, the last ten days, the apps' share, health and the charge limit. | ![Settings > Battery](../assets/screenshots/settings-battery.png) |
@@ -653,11 +658,11 @@ About only when switched on, have no picture.
 | **Security > Distress password, the settings**: the password, and how many times within how long. | ![Settings > Security > Distress password, the settings](../assets/screenshots/settings-distress.png) |
 | **Security > Distress password, the two sections**: Section 1, and Section 2 that asks for your password again. | ![Settings > Security > Distress password, the two sections](../assets/screenshots/settings-distress-sections.png) |
 | **Security > Distress password, saving Section 2**: the warning, and your password once more. | ![Settings > Security > Distress password, saving Section 2](../assets/screenshots/settings-distress-warning.png) |
-| **Firewall**: on or off. | ![Settings > Firewall](../assets/screenshots/settings-firewall.png) |
+| **Firewall** (only with ufw installed): on or off. | ![Settings > Firewall](../assets/screenshots/settings-firewall.png) |
 | **Sarina** (under System): the operating system's assistant, from its integration. | ![Settings > Sarina](../assets/screenshots/settings-assistant.png) |
 | **Users**: two accounts, the keyring. | ![Settings > Users](../assets/screenshots/settings-users.png) |
 | **Tools** (under System): the system's tools in one place, as Windows Tools has them (Task Manager, Event Viewer), each listed only when it is installed and opened in a window of its own. | ![Settings > Tools](../assets/screenshots/settings-tools.png) |
-| **Restore points**: Snapper's restore points, and how to go back to one. | ![Settings > Restore points](../assets/screenshots/settings-restore.png) |
+| **Restore points** (only with Snapper set up for the system disk): Snapper's restore points, and how to go back to one. | ![Settings > Restore points](../assets/screenshots/settings-restore.png) |
 | **Date & Time**: the time zone, set automatically or by hand: click your part of the map, or search the short list (about 80 friendly zones by UTC offset). | ![Settings > Date & Time](../assets/screenshots/settings-date-time.png) |
 | **Date & Time, light style**: the chosen zone in the highlight colour, orange unless the OS's branding names another. | ![Settings > Date & Time, light](../assets/screenshots/settings-date-time-light.png) |
 | **About**: the operating system, the computer and its parts. | ![Settings > About](../assets/screenshots/settings-about.png) |
@@ -694,7 +699,7 @@ About only when switched on, have no picture.
   `labyrinth-appnet-prepare.service` (user) starts the slices at login and asks `labyrinth-appnet.service` (system) to load
   the rules; a polkit rule lets an active local user start only that service. Verified on real traffic: block, Ethernet-only
   (this PC is on Wi-Fi, so blocked) and Wi-Fi-only each behaved, and an app outside the slice was unaffected.
-- **Privacy sandbox** (experimental): bubblewrap, set per app. "Chosen folders" gives the app a tmpfs home with only those
+- **Privacy sandbox** (experimental, only with bubblewrap installed): bubblewrap, set per app. "Chosen folders" gives the app a tmpfs home with only those
   folders (and its own config/cache/data folders) bound in; "cannot see other programs" gives it its own PID namespace.
   Verified with the calculator: its home showed only the shared folder, and only two processes were visible.
   Also started, with the sandbox on and chosen folders empty: Ghostty (GTK) and Vivaldi (Chromium): both came up and Vivaldi

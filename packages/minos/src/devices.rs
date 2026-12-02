@@ -98,6 +98,31 @@ pub const FORMATS: [(&str, &str, &str, usize, &str); 4] = [
     ("ext4", "ext4", "0x83", 16, "Linux only; keeps Linux permissions."),
 ];
 
+/// The program that makes file system `fs` (an index into FORMATS).
+fn mkfs(fs: usize) -> &'static str {
+    match FORMATS[fs].1 {
+        "exfat" => "mkfs.exfat",
+        "vfat" => "mkfs.vfat",
+        "ntfs" => "mkfs.ntfs",
+        _ => "mkfs.ext4",
+    }
+}
+
+/// Whether a mkfs program is installed.
+fn mkfs_here(tool: &str) -> bool {
+    ["/usr/bin", "/usr/sbin", "/sbin"].iter().any(|d| std::path::Path::new(d).join(tool).exists())
+}
+
+/// The file systems Format offers (indices into FORMATS): the ones whose mkfs program is installed. NTFS without ntfs-3g is not
+/// offered at all.
+pub fn formats() -> Vec<usize> {
+    offered(mkfs_here)
+}
+
+fn offered(here: impl Fn(&str) -> bool) -> Vec<usize> {
+    (0..FORMATS.len()).filter(|&fs| here(mkfs(fs))).collect()
+}
+
 /// The label as the file system allows it: FAT32 keeps 11 upper-case characters, the others their own lengths.
 pub fn clean_label(fs: usize, label: &str) -> String {
     let (_, kind, _, max, _) = FORMATS[fs];
@@ -125,20 +150,8 @@ fn format_options(kind: &str, label: &str) -> Vec<String> {
 pub fn format(d: &Disk, fs: usize, label: &str) -> Result<(), String> {
     refuse_system(d)?;
     let (_, kind, mbr, _, _) = FORMATS[fs];
-    let tool = match kind {
-        "exfat" => "mkfs.exfat",
-        "vfat" => "mkfs.vfat",
-        "ntfs" => "mkfs.ntfs",
-        _ => "mkfs.ext4",
-    };
-    if !["/usr/bin", "/usr/sbin", "/sbin"].iter().any(|d| std::path::Path::new(d).join(tool).exists()) {
-        let pkg = match kind {
-            "exfat" => "exfatprogs",
-            "vfat" => "dosfstools",
-            "ntfs" => "ntfs-3g",
-            _ => "e2fsprogs",
-        };
-        return Err(format!("formatting as {} needs the {pkg} package", FORMATS[fs].0));
+    if !mkfs_here(mkfs(fs)) {
+        return Err(format!("{} cannot be made on this computer (its mkfs program is not installed)", FORMATS[fs].0));
     }
     unmount_all(d)?;
     let obj = format!("/org/freedesktop/UDisks2/block_devices/{}", d.name);
@@ -211,6 +224,14 @@ pub fn launch(program: &str, package: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::places::Partition;
+
+    #[test]
+    fn a_file_system_whose_program_is_not_installed_is_not_offered() {
+        let all = offered(|_| true);
+        assert_eq!(all, [0, 1, 2, 3]);
+        let no_ntfs = offered(|t| t != "mkfs.ntfs");
+        assert_eq!(no_ntfs.iter().map(|&f| FORMATS[f].0).collect::<Vec<_>>(), ["exFAT", "FAT32", "ext4"]);
+    }
 
     fn disk(removable: bool, mount: &str) -> Disk {
         let mounts = if mount.is_empty() { vec![] } else { vec![PathBuf::from(mount)] };

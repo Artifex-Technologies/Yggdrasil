@@ -237,12 +237,15 @@ impl App {
                 open = Some(Page::Displays);
             }
         });
+        // the screen reader's key is said only where Orca is installed
+        let reader = if crate::tools_ui::installed("orca") { " Super+Alt+S starts or stops the screen reader (Orca)." } else { "" };
         ui::footnote(
             ui,
             pal,
-            "Colour filters need the graphics card's drawing: in Safe Mode, or wherever the desktop draws in software, they \
-             are not shown. Not here yet: sticky, slow and bounce keys, and mono audio. \
-             Super+Alt+S starts or stops the screen reader (Orca) when it is installed.",
+            &format!(
+                "Colour filters need the graphics card's drawing: in Safe Mode, or wherever the desktop draws in software, they \
+                 are not shown. Not here yet: sticky, slow and bounce keys, and mono audio.{reader}"
+            ),
         );
         // while the login screen uses this account's choice, it follows each change
         let reshare = look_changed && st.greeter.is_some() && login_screen.is_none();

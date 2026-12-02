@@ -426,7 +426,8 @@ impl Panel {
                 ui.label(RichText::new(s.state.label()).color(colour));
             });
         });
-        if remote {
+        // mounting is rclone's: without it there is no Mounting group
+        if remote && rclone {
             ui::group(ui, pal, Some("Mounting"), |ui| {
                 let up = s.state == State::Mounted;
                 ui::row(
@@ -437,15 +438,14 @@ impl Panel {
                     Some("Mounted, its files show in Minos; rclone fetches each one when it is opened"),
                     |ui| {
                         let label = if up { "Unmount" } else { "Mount" };
-                        if ui.add_enabled_ui(!busy && rclone && s.state != State::Starting, |ui| ui::quiet(ui, pal, label)).inner.clicked()
-                        {
+                        if ui.add_enabled_ui(!busy && s.state != State::Starting, |ui| ui::quiet(ui, pal, label)).inner.clicked() {
                             mount = Some((d.clone(), !up));
                         }
                     },
                 );
                 ui::row(ui, pal, false, "At sign-in", Some("Mount it whenever you sign in"), |ui| {
                     let mut on = s.at_login;
-                    if ui.add_enabled_ui(!busy && rclone, |ui| ui::switch(ui, pal, &mut on)).inner.changed() {
+                    if ui.add_enabled_ui(!busy, |ui| ui::switch(ui, pal, &mut on)).inner.changed() {
                         login = Some((d.clone(), on));
                     }
                 });
@@ -514,20 +514,21 @@ impl Panel {
                 ui.add_space(8.0);
                 ui.add_enabled_ui(!running, |ui| {
                     egui::ComboBox::from_id_salt("cloud-add-what").selected_text(current).width(260.0).height(400.0).show_ui(ui, |ui| {
-                        for p in cd::PROVIDERS.iter() {
-                            let on = f.choice.as_ref() == Some(&Choice::Provider(p));
-                            if ui.add_enabled_ui(rclone, |ui| ui.selectable_label(on, p.label)).inner.on_hover_text(p.about).clicked() {
-                                picked = Some(Choice::Provider(p));
+                        // the providers and rclone's own remotes only with rclone (and a remote not listed yet); without it, the
+                        // sync app's folder alone
+                        if rclone {
+                            for p in cd::PROVIDERS.iter() {
+                                let on = f.choice.as_ref() == Some(&Choice::Provider(p));
+                                if ui.selectable_label(on, p.label).on_hover_text(p.about).clicked() {
+                                    picked = Some(Choice::Provider(p));
+                                }
                             }
                         }
-                        let on = matches!(f.choice, Some(Choice::Existing(_)));
-                        let r = ui
-                            .add_enabled_ui(rclone && !existing.is_empty(), |ui| ui.selectable_label(on, EXISTING))
-                            .inner
-                            .on_hover_text("A remote you set up with rclone before")
-                            .on_disabled_hover_text("rclone has no remote that is not listed already");
-                        if r.clicked() {
-                            picked = existing.first().map(|r| Choice::Existing(r.name.clone()));
+                        if rclone && !existing.is_empty() {
+                            let on = matches!(f.choice, Some(Choice::Existing(_)));
+                            if ui.selectable_label(on, EXISTING).on_hover_text("A remote you set up with rclone before").clicked() {
+                                picked = existing.first().map(|r| Choice::Existing(r.name.clone()));
+                            }
                         }
                         let on = f.choice == Some(Choice::Folder);
                         if ui
@@ -857,6 +858,47 @@ impl Drop for Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A drive's own page: Mount and At sign-in are rclone's, so without rclone there is no Mounting group (nothing greyed out).
+    #[test]
+    fn without_rclone_a_drive_has_no_mounting() {
+        let ctx = egui::Context::default();
+        let pal = yggdrasil_ui::theme::palette(true);
+        let s = Shown {
+            drive: Drive { name: "GoogleDrive".into(), kind: Kind::Remote { provider: "drive".into(), mount: "/home/me/Cloud/G".into() } },
+            state: State::NotMounted,
+            at_login: false,
+        };
+        let draw = |rclone| -> Vec<String> {
+            let (tx, rx) = channel();
+            let mut p = Panel {
+                tx,
+                rx,
+                drives: None,
+                remotes: None,
+                rclone,
+                loaded: Instant::now(),
+                loading: false,
+                busy: None,
+                status: Ok(String::new()),
+                add: None,
+                confirm_remove: None,
+                home: "/home/me".into(),
+                open: None,
+            };
+            crate::ui::headless::frame(&ctx, vec![], |ui| {
+                p.drive_page(ui, &pal, &s);
+            })
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect()
+        };
+        let with = draw(true);
+        assert!(with.iter().any(|t| t == "Mounting") && with.iter().any(|t| t == "At sign-in"), "{with:?}");
+        let without = draw(false);
+        assert!(!without.iter().any(|t| t == "Mounting" || t == "Mount" || t == "At sign-in"), "{without:?}");
+        assert!(without.iter().any(|t| t == "Remove"), "the drive's own page is there: {without:?}");
+    }
 
     #[test]
     fn home_folders_are_typed_and_shown_with_a_tilde() {

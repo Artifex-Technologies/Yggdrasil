@@ -398,7 +398,10 @@ pub fn menu_text(v: &View) -> String {
         None => "  The network: not known (no NetworkManager).\n",
     };
     out += "\n";
-    out += if v.undo { "  1  Undo the last update\n" } else { "  1  Undo the last update (this system offers no way from here)\n" };
+    // without the operating system's way to undo an update (its recovery integration) the entry is not there at all
+    if v.undo {
+        out += "  1  Undo the last update\n";
+    }
     out += match v.network {
         Some(true) => "  2  Switch the network off\n",
         Some(false) => "  2  Switch the network on\n",
@@ -732,7 +735,8 @@ mod tests {
         v = View { safe: false, copy: None, network: None, undo: false, settings: false };
         let t = menu_text(&v);
         assert!(t.contains("not a Safe Mode session") && t.contains("No desktop has been kept yet"), "{t}");
-        assert!(t.contains("offers no way from here") && t.contains("(not possible)") && t.contains("(there are none)"), "{t}");
+        assert!(!t.contains("Undo") && !t.contains("  1  "), "no way to undo an update: no entry 1: {t}");
+        assert!(t.contains("(not possible)") && t.contains("(there are none)"), "{t}");
         assert_eq!(choice("1", &v), None);
         assert_eq!(choice("2", &v), None);
         assert_eq!(choice("4", &v), None);

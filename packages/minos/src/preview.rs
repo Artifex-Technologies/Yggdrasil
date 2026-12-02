@@ -302,6 +302,8 @@ pub fn build(path: &Path, max_px: u32) -> PreviewData {
             Err(e) => Body::Message(format!("Cannot read: {e}")),
         },
         Kind::Audio => audio(path, &mut details, max_px),
+        // a PDF's page and a video's frame are drawn by poppler and ffmpeg(thumbnailer): without them the preview has the
+        // file's details alone, as for any other file, and says nothing about what is missing
         Kind::Pdf => {
             if tool_exists("pdftoppm") {
                 let base = temp_png("pdf");
@@ -314,7 +316,7 @@ pub fn build(path: &Path, max_px: u32) -> PreviewData {
                 let _ = std::fs::remove_file(&out);
                 image_body(r, "Could not render the first page")
             } else {
-                Body::Message("Install poppler (pdftoppm) to preview PDFs".into())
+                Body::None
             }
         }
         Kind::Video => {
@@ -328,7 +330,7 @@ pub fn build(path: &Path, max_px: u32) -> PreviewData {
                 c.args(["-y", "-ss", "3", "-i"]).arg(path).args(["-frames:v", "1", "-vf", &format!("scale={max_px}:-1")]).arg(&out);
                 run_limited(c, Duration::from_secs(12))
             } else {
-                return PreviewData { title, subtitle, details, body: Body::Message("Install ffmpegthumbnailer to preview videos".into()) };
+                return PreviewData { title, subtitle, details, body: Body::None };
             };
             let r = if ok { decode_scaled(ImageSource::Path(&out), max_px).ok().map(|(_, _, w, h, px, _)| (w, h, px)) } else { None };
             let _ = std::fs::remove_file(&out);
@@ -501,6 +503,26 @@ mod tests {
         assert!(matches!(p.body, Body::Message(_)));
         std::fs::write(d.join("bin.txt"), [0u8, 1, 2, 3]).unwrap();
         assert_eq!(build(&d.join("bin.txt"), 128).body, Body::Message("Binary file".into()));
+    }
+
+    /// Without poppler or ffmpeg a PDF or a video gets the details alone, no line about what is missing; with them, a broken file
+    /// says it could not be drawn.
+    #[test]
+    fn a_preview_whose_program_is_not_installed_says_nothing_about_it() {
+        let d = tmp("tools");
+        std::fs::write(d.join("a.pdf"), b"not a pdf").unwrap();
+        std::fs::write(d.join("a.mp4"), b"not a video").unwrap();
+        let pdf = build(&d.join("a.pdf"), 64);
+        match tool_exists("pdftoppm") {
+            false => assert_eq!(pdf.body, Body::None),
+            true => assert_eq!(pdf.body, Body::Message("Could not render the first page".into())),
+        }
+        let video = build(&d.join("a.mp4"), 64);
+        match tool_exists("ffmpegthumbnailer") || tool_exists("ffmpeg") {
+            false => assert_eq!(video.body, Body::None),
+            true => assert_eq!(video.body, Body::Message("Could not read a frame".into())),
+        }
+        assert!(!pdf.title.is_empty() && !video.title.is_empty());
     }
 
     #[test]

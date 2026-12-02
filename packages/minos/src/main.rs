@@ -3145,8 +3145,10 @@ impl App {
             ui.label(format!("{}{} ({})", if d.model.is_empty() { String::new() } else { format!("{} ", d.model) }, listing::human_size(d.size), d.name));
             ui.add_space(6.0);
             ui.label("File system");
-            for (i, (name, _, _, _, about)) in devices::FORMATS.iter().enumerate() {
-                ui.radio_value(&mut f.fs, i, *name).on_hover_text(*about);
+            // only the file systems whose mkfs program is installed (NTFS needs ntfs-3g)
+            for i in devices::formats() {
+                let (name, _, _, _, about) = devices::FORMATS[i];
+                ui.radio_value(&mut f.fs, i, name).on_hover_text(about);
             }
             ui.label(RichText::new(devices::FORMATS[f.fs].4).small());
             ui.add_space(6.0);

@@ -251,8 +251,14 @@ pub fn add_wireguard(name: &str, conf_text: &str) -> Result<(), String> {
 /// A change to run off the window's thread (adding the configuration).
 type Job = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
-/// The kinds Add VPN Configuration offers.
+/// The kinds Add VPN Configuration knows.
 pub const KINDS: [&str; 3] = ["WireGuard", "OpenVPN", "IKEv2"];
+
+/// The kinds it offers here (indices into KINDS): WireGuard, which NetworkManager has itself, and each kind whose plugin is
+/// installed. A kind without its plugin is not offered at all.
+pub fn offered(st: &State) -> Vec<usize> {
+    (0..KINDS.len()).filter(|&k| k == 0 || (k == 1 && st.openvpn) || (k == 2 && st.ikev2)).collect()
+}
 
 /// Add VPN Configuration's form.
 #[derive(Default)]
@@ -357,13 +363,19 @@ impl App {
 
     /// VPN > Add VPN Configuration.
     fn vpn_add_page(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context, st: &State) {
-        ui::group(ui, pal, None, |ui| {
-            ui::row(ui, pal, true, "Type", None, |ui| {
-                if let Some(i) = ui::segmented(ui, pal, &KINDS, self.vpn_form.kind) {
-                    self.vpn_form.kind = i;
-                }
+        // the Type choice only with more than WireGuard to choose from
+        let kinds = offered(st);
+        if kinds.len() > 1 {
+            let labels: Vec<&str> = kinds.iter().map(|&k| KINDS[k]).collect();
+            let at = kinds.iter().position(|&k| k == self.vpn_form.kind).unwrap_or(0);
+            ui::group(ui, pal, None, |ui| {
+                ui::row(ui, pal, true, "Type", None, |ui| {
+                    if let Some(i) = ui::segmented(ui, pal, &labels, at) {
+                        self.vpn_form.kind = kinds[i];
+                    }
+                });
             });
-        });
+        }
         let f = &mut self.vpn_form;
         let mut add: Option<Result<Job, String>> = None;
         match f.kind {
@@ -414,7 +426,6 @@ impl App {
                     }));
                 }
             }
-            1 if !st.openvpn => needs(ui, pal, "OpenVPN", "networkmanager-openvpn"),
             1 => {
                 ui::group(ui, pal, Some("OpenVPN"), |ui| {
                     ui::row(ui, pal, true, "Configuration file", Some("The .ovpn file from your VPN's provider"), |ui| {
@@ -435,7 +446,6 @@ impl App {
                     });
                 }
             }
-            _ if !st.ikev2 => needs(ui, pal, "IKEv2", "networkmanager-strongswan"),
             _ => {
                 ui::group(ui, pal, Some("IKEv2"), |ui| {
                     ui::row(ui, pal, true, "Name", None, |ui| {
@@ -492,20 +502,6 @@ impl App {
     }
 }
 
-/// A kind whose NetworkManager plugin is not installed: what it needs.
-fn needs(ui: &mut egui::Ui, pal: &Palette, kind: &str, package: &str) {
-    ui::group(ui, pal, Some(kind), |ui| {
-        ui::row(
-            ui,
-            pal,
-            true,
-            &format!("{kind} needs NetworkManager's {kind} plugin"),
-            Some(&format!("Install the {package} package (Agora, or your package manager), then open this page again")),
-            |_| {},
-        );
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,6 +516,15 @@ mod tests {
         assert_eq!(v.len(), 2);
         assert_eq!((v[0].name.as_str(), v[0].wireguard, v[0].state.as_str()), ("Office", false, ""));
         assert_eq!((v[1].name.as_str(), v[1].wireguard, v[1].state.as_str()), ("Travel: home", true, "activated"));
+    }
+
+    #[test]
+    fn a_kind_without_its_plugin_is_not_offered() {
+        let none = State::default();
+        assert_eq!(offered(&none), [0], "WireGuard alone: NetworkManager's own");
+        assert_eq!(offered(&State { openvpn: true, ..State::default() }), [0, 1]);
+        assert_eq!(offered(&State { ikev2: true, ..State::default() }), [0, 2]);
+        assert_eq!(offered(&State { openvpn: true, ikev2: true, ..State::default() }), [0, 1, 2]);
     }
 
     #[test]

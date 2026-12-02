@@ -460,15 +460,9 @@ impl App {
             );
         });
 
-        let sandbox_ok = std::path::Path::new("/usr/bin/bwrap").exists();
-        if appmgr::has_sandbox() {
+        // the sandbox is bubblewrap's: without it there is no sandbox section at all
+        if appmgr::has_sandbox() && std::path::Path::new("/usr/bin/bwrap").exists() {
             ui::group(ui, pal, Some("Privacy sandbox (experimental)"), |ui| {
-                if !sandbox_ok {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("Needs bubblewrap (package bubblewrap).").color(pal.dim));
-                    ui.add_space(8.0);
-                    return;
-                }
                 let mut p = a.policy.clone();
                 let mut changed = false;
                 ui::row(

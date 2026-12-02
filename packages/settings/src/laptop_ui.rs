@@ -108,8 +108,12 @@ impl Action {
     }
 }
 
-/// Displays > Tablet mode.
+/// Displays > Tablet mode. The on-screen keyboard's switch only with the keyboard installed; with nothing to show, no group.
 pub fn tablet_group(ui: &mut egui::Ui, pal: &Palette, t: &Tablet) -> Option<Action> {
+    let keyboard = t.switch && t.keyboard_installed;
+    if !t.accelerometer && !keyboard {
+        return None;
+    }
     let mut out = None;
     ui::group(ui, pal, Some("Tablet mode"), |ui| {
         let mut first = true;
@@ -127,15 +131,11 @@ pub fn tablet_group(ui: &mut egui::Ui, pal: &Palette, t: &Tablet) -> Option<Acti
             });
             first = false;
         }
-        if t.switch {
+        if keyboard {
             let mut kb = t.keyboard;
-            let note = if t.keyboard_installed {
-                "Shown when the screen is folded back and no keyboard is plugged in"
-            } else {
-                "Add \"On-screen keyboard\" from Agora first"
-            };
+            let note = "Shown when the screen is folded back and no keyboard is plugged in";
             ui::row(ui, pal, first, "On-screen keyboard", Some(note), |ui| {
-                if ui.add_enabled_ui(t.keyboard_installed, |ui| ui::switch(ui, pal, &mut kb)).inner.changed() {
+                if ui::switch(ui, pal, &mut kb).changed() {
                     out = Some(Action::Tablet("keyboard", kb));
                 }
             });
@@ -219,6 +219,26 @@ mod tests {
         assert_eq!(parse_fingerprint(r#"{"installed":false,"reader":null}"#), None);
         assert_eq!(finger_name("right-index-finger"), "Right index finger");
         assert_eq!(finger_name(""), "");
+    }
+
+    #[test]
+    fn the_on_screen_keyboards_switch_is_there_only_with_the_keyboard() {
+        let ctx = eframe::egui::Context::default();
+        let pal = yggdrasil_ui::theme::palette(true);
+        let draw = |t: Tablet| -> Vec<String> {
+            ui::headless::frame(&ctx, vec![], |ui| {
+                tablet_group(ui, &pal, &t);
+            })
+            .into_iter()
+            .map(|(s, _)| s)
+            .collect()
+        };
+        let t = Tablet { accelerometer: true, switch: true, lock: false, keyboard: true, keyboard_installed: false };
+        let texts = draw(t.clone());
+        assert!(texts.iter().any(|s| s == "Lock rotation"), "{texts:?}");
+        assert!(!texts.iter().any(|s| s.contains("keyboard") || s.contains("Agora")), "not installed: not drawn, nothing said: {texts:?}");
+        assert!(draw(Tablet { keyboard_installed: true, ..t.clone() }).iter().any(|s| s == "On-screen keyboard"));
+        assert_eq!(draw(Tablet { accelerometer: false, ..t }), Vec::<String>::new(), "nothing to show: no group");
     }
 
     #[test]

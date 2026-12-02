@@ -33,8 +33,8 @@ pub struct Fixture {
     #[serde(default)]
     pub cameras: Vec<String>,
     /// Made-up files, by path: a string is the file's text, any other JSON is the file (as JSON). Read instead of the real
-    /// ones where a page says so (Security > Remote-access holds: Heimdall's switch, its records and its unit); a path not
-    /// listed is missing.
+    /// ones where a page says so (Security > Remote-access holds: Heimdall's switch, its records and its unit; Restore points:
+    /// Snapper's configuration); a path not listed is missing.
     #[serde(default)]
     pub files: BTreeMap<String, serde_json::Value>,
 }

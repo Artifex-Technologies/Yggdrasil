@@ -1,5 +1,7 @@
 {
   "run": {
     "yggdrasil-compositor ctl screens all": "DP-1\t0,0\t3440x1440\t1\t0,0,0,0\tfocused\t164.90\t3440x1440@164.90Hz,3440x1440@144.00Hz,3440x1440@120.00Hz,3440x1440@59.97Hz,2560x1080@60.00Hz,1920x1080@60.00Hz\ton\tExample Display\tUW34\n"
-  }
+  },
+  "tools": ["lpstat", "ufw", "snapper"],
+  "files": {"/etc/snapper/configs/root": "SUBVOLUME=\"/\"\nFSTYPE=\"btrfs\"\n"}
 }

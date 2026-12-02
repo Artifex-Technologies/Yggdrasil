@@ -66,11 +66,24 @@ pub fn title(s: &Snap) -> String {
     }
 }
 
+/// Snapper's configuration for the system disk, which the page uses.
+const CONFIG: &str = "/etc/snapper/configs/root";
+
+/// Restore points have a place here: Snapper is installed and set up for the system disk. Without it the page (and General >
+/// Storage's row to it) is not there at all. A made-up system answers from its fixture's `tools` and `files`.
+pub fn set_up() -> bool {
+    crate::tools_ui::installed("snapper")
+        && match crate::fixture::get() {
+            Some(f) => f.file(CONFIG).is_some(),
+            None => std::path::Path::new(CONFIG).is_file(),
+        }
+}
+
 /// Reads the state of the restore points.
 pub fn load() -> State {
     let out = std::process::Command::new("snapper").args(["--jsonout", "-c", "root", "list"]).output();
     match out {
-        Err(_) => State::Unavailable("Snapper is not installed".into()),
+        Err(e) => State::Unavailable(format!("Snapper did not start: {e}")),
         Ok(o) => {
             let text = String::from_utf8_lossy(&o.stdout).to_string();
             let err = String::from_utf8_lossy(&o.stderr).to_string();

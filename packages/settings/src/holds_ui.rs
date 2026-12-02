@@ -207,7 +207,8 @@ fn read_file(path: &str) -> Result<Option<String>, String> {
     }
 }
 
-fn heimdall_installed() -> bool {
+/// Heimdall is installed: Security shows its holds only then.
+pub fn heimdall_installed() -> bool {
     match crate::fixture::get() {
         Some(f) => f.tools.iter().any(|t| t == "heimdalld"),
         None => std::path::Path::new(HEIMDALLD).is_file(),
@@ -261,15 +262,9 @@ pub fn load() -> State {
 
 // ---- what the group says
 
-/// When there is nothing to switch: the row's title and line.
+/// When there is nothing to switch, a Heimdall from before the holds: the row's title and line.
 pub fn unavailable(st: &State) -> Option<(&'static str, &'static str)> {
-    if !st.heimdall {
-        Some(("Heimdall is not installed", "Holds are Heimdall's: without it there is nothing to switch here"))
-    } else if !st.has_holds {
-        Some(("This Heimdall has no holds", "They came with a later version of Heimdall; an update brings them"))
-    } else {
-        None
-    }
+    (!st.has_holds).then_some(("This Heimdall has no holds", "They came with a later version of Heimdall; an update brings them"))
 }
 
 /// A tool's kind as Heimdall's catalog names it, in words.
@@ -664,6 +659,10 @@ impl Panel {
             ui::group(ui, pal, Some(TITLE), |ui| ui::row(ui, pal, true, "Reading Heimdall's holds…", None, |_| {}));
             return;
         };
+        // Heimdall went while the page was open: nothing of it is drawn
+        if !st.heimdall {
+            return;
+        }
         if let Some((title, line)) = unavailable(&st) {
             ui::group(ui, pal, Some(TITLE), |ui| ui::row(ui, pal, true, title, Some(line), |_| {}));
             return;
@@ -949,7 +948,6 @@ mod tests {
 
     #[test]
     fn without_heimdall_or_its_holds_nothing_is_offered() {
-        assert_eq!(unavailable(&State::default()).unwrap().0, "Heimdall is not installed");
         assert_eq!(unavailable(&State { heimdall: true, ..State::default() }).unwrap().0, "This Heimdall has no holds");
         assert_eq!(unavailable(&State { heimdall: true, has_holds: true, ..State::default() }), None);
     }
@@ -1213,14 +1211,12 @@ mod tests {
     }
 
     #[test]
-    fn without_heimdall_the_group_offers_nothing() {
+    fn without_heimdall_the_group_is_not_there() {
         let ctx = egui::Context::default();
-        for (state, said) in
-            [(State::default(), "Heimdall is not installed"), (State { heimdall: true, ..State::default() }, "This Heimdall has no holds")]
-        {
-            let texts = draw(&mut panel(state), &ctx, vec![]);
-            assert!(texts.iter().any(|t| t == said), "{texts:?}");
-            assert!(!texts.iter().any(|t| t == SWITCH_TITLE || t == "Release"), "{texts:?}");
-        }
+        assert_eq!(draw(&mut panel(State::default()), &ctx, vec![]), Vec::<String>::new(), "not even its title");
+        // an older Heimdall: installed, without the holds, which it says
+        let texts = draw(&mut panel(State { heimdall: true, ..State::default() }), &ctx, vec![]);
+        assert!(texts.iter().any(|t| t == "This Heimdall has no holds"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == SWITCH_TITLE || t == "Release"), "{texts:?}");
     }
 }

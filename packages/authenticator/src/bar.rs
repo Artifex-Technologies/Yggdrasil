@@ -110,6 +110,15 @@ pub fn build(codes: Result<Vec<Entry>, String>, q: &str, t: u64) -> Value {
 
 /// `--bar`: the card as the panel draws it.
 pub fn card(demo: bool) -> String {
+    shown_card(demo, std::path::Path::new(PROTON_APP).exists())
+}
+
+/// The card, or `{"state": "off"}` (no key in the top bar) while the official app is not installed (`app`): without it there
+/// are no codes. The panel runs `--bar` once as it starts, so the key is not there at all. The demo accounts need no app.
+fn shown_card(demo: bool, app: bool) -> String {
+    if !demo && !app {
+        return json!({"state": "off"}).to_string();
+    }
     build(codes(demo, false), &query(), now()).to_string()
 }
 
@@ -193,6 +202,11 @@ mod tests {
         assert_eq!(v["card"][1]["list"].as_array().unwrap().len(), 1);
         let none = build(parse_codes(&ANSWER.replace('\n', "")), "gitlab", 1000);
         assert_eq!(none["card"][1]["text"], "No account matches.");
+    }
+
+    #[test]
+    fn without_the_official_app_there_is_no_key_in_the_top_bar() {
+        assert_eq!(shown_card(false, false), r#"{"state":"off"}"#);
     }
 
     #[test]

@@ -88,8 +88,6 @@ pub enum Disc {
 /// Why the switch cannot be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Missing {
-    /// No Heimdall on this computer.
-    Heimdall,
     /// A Heimdall from before the per-network choice (no `discoverable` command, or no units).
     Newer,
 }
@@ -97,7 +95,6 @@ pub enum Missing {
 impl Missing {
     pub fn note(self) -> &'static str {
         match self {
-            Missing::Heimdall => "Needs Heimdall, which is not installed here.",
             Missing::Newer => "Needs a newer Heimdall (one with the per-network discoverable choice).",
         }
     }
@@ -242,12 +239,14 @@ fn units_present() -> bool {
         .all(|w| UNIT_DIRS.iter().any(|d| std::path::Path::new(&format!("{d}/heimdall-wifi-discoverable-{w}@.service")).is_file()))
 }
 
+/// Heimdall's network guard is installed: a saved network's page has Heimdall's card only then.
+pub fn installed() -> bool {
+    crate::privpack::installed(GUARD)
+}
+
 /// Read everything for one saved Wi-Fi network (on a background thread: it starts the guard).
 pub fn load(uuid: &str) -> Trust {
     let uuid = uuid.to_string();
-    if !crate::privpack::installed(GUARD) {
-        return Trust { uuid, level: None, disc: Err(Missing::Heimdall), kind: KindState::Missing(Missing::Heimdall) };
-    }
     let level = if crate::fixture::get().is_some() {
         None
     } else {
@@ -358,9 +357,6 @@ pub fn parse_wired_status(text: &str, name: &str, connected: bool) -> Option<Wir
 /// Read a saved wired network's state (on a background thread: it starts the guard).
 pub fn load_wired(uuid: &str, name: &str, connected: bool) -> Wired {
     let uuid = uuid.to_string();
-    if !crate::privpack::installed(GUARD) {
-        return Wired { uuid, state: Err(Missing::Heimdall) };
-    }
     let read = crate::sys::run(GUARD, &["status"]).and_then(|t| parse_wired_status(&t, name, connected));
     Wired { uuid, state: read.ok_or(Missing::Newer) }
 }
@@ -381,7 +377,6 @@ pub fn check_wired(w: &Wired, home: bool) -> Result<(), String> {
         Ok(s) if s.home == home => Ok(()),
         Ok(_) => Err("Heimdall did not change it.".into()),
         Err(Missing::Newer) => Err(WIRED_NEWER.into()),
-        Err(m) => Err(m.note().into()),
     }
 }
 

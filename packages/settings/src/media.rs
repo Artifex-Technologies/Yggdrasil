@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use eframe::egui::{self, vec2, CornerRadius, RichText, Sense};
+use eframe::egui::{self, vec2, CornerRadius, Sense};
 use yggdrasil_ui::theme::Palette;
 
 use crate::{sys, ui, App};
@@ -335,20 +335,18 @@ impl App {
                 });
             }
         });
-        ui::group(ui, pal, Some("Preview"), |ui| {
-            ui.add_space(8.0);
-            if self.cam_preview.as_ref().is_none_or(|p| p.dev != shown) {
-                self.cam_preview = Preview::start(&shown, ctx);
-            }
-            match &mut self.cam_preview {
-                Some(p) => p.show(ui, pal),
-                None => {
-                    ui.label(RichText::new("A live preview needs ffmpeg (the ffmpeg package).").color(pal.dim));
-                }
-            }
-            ui.add_space(8.0);
-        });
-        ui::footnote(ui, pal, "The camera is on only while this page is open; leaving it turns the preview off.");
+        // the live preview is ffmpeg's: where it cannot be started (not installed) there is no Preview at all
+        if self.cam_preview.as_ref().is_none_or(|p| p.dev != shown) {
+            self.cam_preview = Preview::start(&shown, ctx);
+        }
+        if let Some(p) = &mut self.cam_preview {
+            ui::group(ui, pal, Some("Preview"), |ui| {
+                ui.add_space(8.0);
+                p.show(ui, pal);
+                ui.add_space(8.0);
+            });
+            ui::footnote(ui, pal, "The camera is on only while this page is open; leaving it turns the preview off.");
+        }
         if let Some((dev, id)) = pick {
             self.cam_pick = Some(dev);
             if let Some(id) = id {
@@ -382,27 +380,17 @@ impl App {
                         }
                     });
             });
-            ui::row(ui, pal, false, "Input level", Some("Speak to see it move"), |ui| {
-                let (r, _) = ui.allocate_exact_size(vec2((ui.available_width() * 0.55).clamp(120.0, 260.0), 10.0), Sense::hover());
-                ui.painter().rect_filled(r, CornerRadius::same(5), pal.hover);
-                match level {
-                    Some((l, true)) => {
-                        let mut f = r;
-                        f.set_width(r.width() * (l as f32 / 1000.0).sqrt().min(1.0));
-                        let c = if l > 900 { pal.red } else { pal.green };
-                        ui.painter().rect_filled(f, CornerRadius::same(5), c);
-                    }
-                    _ => {
-                        ui.painter().text(
-                            r.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "pw-record is missing",
-                            egui::FontId::proportional(10.0),
-                            pal.dim,
-                        );
-                    }
-                }
-            });
+            // the level is pw-record's (PipeWire's): where it cannot be started (not installed) there is no level row
+            if let Some((l, true)) = level {
+                ui::row(ui, pal, false, "Input level", Some("Speak to see it move"), |ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2((ui.available_width() * 0.55).clamp(120.0, 260.0), 10.0), Sense::hover());
+                    ui.painter().rect_filled(r, CornerRadius::same(5), pal.hover);
+                    let mut f = r;
+                    f.set_width(r.width() * (l as f32 / 1000.0).sqrt().min(1.0));
+                    let c = if l > 900 { pal.red } else { pal.green };
+                    ui.painter().rect_filled(f, CornerRadius::same(5), c);
+                });
+            }
             let mut vol = cur.volume as f32;
             ui::row(ui, pal, false, "Volume", None, |ui| {
                 let r = ui::slider(ui, pal, &mut vol);

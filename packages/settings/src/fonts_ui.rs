@@ -901,6 +901,10 @@ impl App {
     /// Adding fonts, at the top of the page: the drop area with "Browse and install fonts", then what was not installed.
     fn add_fonts(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         let lib = &mut self.font_lib;
+        // Heimdall's file guard checks every font first: without it there is no Add fonts at all (an older one is said below)
+        if !matches!(lib.guard, Some(Ok(()) | Err(fontlib::GuardMissing::TooOld))) {
+            return;
+        }
         let ready = matches!(lib.guard, Some(Ok(())));
         let (busy, note, items) = {
             let st = lock(&lib.import);
@@ -938,12 +942,7 @@ impl App {
                 }
             });
         } else {
-            let why = match lib.guard {
-                Some(Err(fontlib::GuardMissing::TooOld)) => {
-                    "Installing new fonts needs a newer Heimdall privacy package (its file guard cannot check fonts yet)."
-                }
-                _ => "Installing new fonts needs Heimdall's file guard (heimdall-fileguard), which checks every file first.",
-            };
+            let why = "Installing new fonts needs a newer Heimdall privacy package (its file guard cannot check fonts yet).";
             z.add_space(24.0);
             z.add(egui::Label::new(RichText::new(why).color(pal.amber)).wrap());
         }
@@ -1280,6 +1279,25 @@ mod tests {
         let names: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
         let at: Vec<usize> = want.iter().map(|w| names.iter().position(|n| n == w).unwrap_or_else(|| panic!("{w:?} not drawn"))).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "{want:?} not in that order: {names:?}");
+    }
+
+    #[test]
+    fn without_heimdalls_file_guard_there_is_no_add_fonts() {
+        let (dir, t) = scratch("noguard", 0);
+        let mut p = Page::new(t);
+        p.app.font_lib.guard = Some(Err(fontlib::GuardMissing::Absent));
+        let texts = p.frame(vec![]);
+        for gone in ["Add fonts", "Drag and drop to install", "Browse and install fonts"] {
+            assert!(!texts.iter().any(|(t, _)| t == gone), "{gone:?} is drawn");
+        }
+        assert!(!texts.iter().any(|(t, _)| t.contains("file guard")), "nothing says what is missing");
+        assert!(texts.iter().any(|(t, _)| t == "System font"), "the rest of the page is there");
+        // an older guard: installed but it cannot check fonts yet, which the page says
+        p.app.font_lib.guard = Some(Err(fontlib::GuardMissing::TooOld));
+        let texts = p.frame(vec![]);
+        assert!(texts.iter().any(|(t, _)| t == "Add fonts"));
+        assert!(texts.iter().any(|(t, _)| t.starts_with("Installing new fonts needs a newer Heimdall")), "{texts:?}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

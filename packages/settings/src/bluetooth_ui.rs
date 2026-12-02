@@ -395,43 +395,31 @@ impl App {
                 if !open {
                     continue;
                 }
-                if p.leds.has_lightbar() {
+                // the lights only where they can be written (Controller support's rule installed); without it no rows
+                if p.leds.has_lightbar() && p.leds.writable {
                     let current = b.pad_settings.lightbar_for(p);
-                    ui::row(
-                        ui,
-                        pal,
-                        false,
-                        "Light bar",
-                        if p.leds.writable { None } else { Some("Install Controller support from Agora to change the lights") },
-                        |ui| {
-                            ui.add_enabled_ui(p.leds.writable, |ui| {
-                                for (name, rgb) in COLOURS.iter().rev() {
-                                    let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
-                                    // a radio button to screen readers, named after the colour, checked when it is the light's
-                                    resp.widget_info(|| {
-                                        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), current == Some(*rgb), *name)
-                                    });
-                                    let c = if *rgb == [0, 0, 0] { pal.field } else { egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]) };
-                                    ui.painter().circle_filled(r.center(), 10.0, c);
-                                    if current == Some(*rgb) || resp.hovered() {
-                                        ui.painter().circle_stroke(r.center(), 11.5, egui::Stroke::new(2.0, pal.text));
-                                    }
-                                    if resp.on_hover_text(*name).clicked() {
-                                        todo = Some(Do::Light(p.clone(), *rgb));
-                                    }
-                                }
-                            });
-                        },
-                    );
+                    ui::row(ui, pal, false, "Light bar", None, |ui| {
+                        for (name, rgb) in COLOURS.iter().rev() {
+                            let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+                            // a radio button to screen readers, named after the colour, checked when it is the light's
+                            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, current == Some(*rgb), *name));
+                            let c = if *rgb == [0, 0, 0] { pal.field } else { egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]) };
+                            ui.painter().circle_filled(r.center(), 10.0, c);
+                            if current == Some(*rgb) || resp.hovered() {
+                                ui.painter().circle_stroke(r.center(), 11.5, egui::Stroke::new(2.0, pal.text));
+                            }
+                            if resp.on_hover_text(*name).clicked() {
+                                todo = Some(Do::Light(p.clone(), *rgb));
+                            }
+                        }
+                    });
                 }
-                if !p.leds.players.is_empty() {
+                if !p.leds.players.is_empty() && p.leds.writable {
                     let now = b.pad_settings.player_for(p).unwrap_or(0) as usize;
                     ui::row(ui, pal, false, "Player light", None, |ui| {
-                        ui.add_enabled_ui(p.leds.writable, |ui| {
-                            if let Some(n) = ui::segmented(ui, pal, &["Off", "1", "2", "3", "4", "5"], now) {
-                                todo = Some(Do::Player(p.clone(), n as u8));
-                            }
-                        });
+                        if let Some(n) = ui::segmented(ui, pal, &["Off", "1", "2", "3", "4", "5"], now) {
+                            todo = Some(Do::Player(p.clone(), n as u8));
+                        }
                     });
                 }
                 if let Some(mode) = p.mode() {
@@ -654,6 +642,43 @@ mod tests {
         assert_eq!(maker_text(&table, "00-1b-66-12-34-56", false), "Example Audio");
         assert!(maker_text(&table, "00:1B:66:12:34:56", true).starts_with("Private address"));
         assert_eq!(maker_text(&table, "not an address", false), "Maker not in the list");
+    }
+
+    /// A controller's options: its light bar and player light only where they can be set (Controller support's rule
+    /// installed); without the rule nothing of them is drawn, nor said.
+    #[test]
+    fn a_controllers_lights_are_there_only_where_they_can_be_set() {
+        let pad = |writable| gamepads::Pad {
+            name: "Wireless Controller".into(),
+            model: gamepads::Model::DualShock4,
+            connection: gamepads::Connection::Usb,
+            uniq: "a4:ae:12:00:11:22".into(),
+            vendor: 0x054c,
+            product: 0x09cc,
+            driver: "playstation".into(),
+            event: None,
+            battery: None,
+            leds: gamepads::Leds { lightbar: Some("/x".into()), rgb: None, players: vec!["/p1".into()], writable },
+        };
+        let ctx = egui::Context::default();
+        let pal = yggdrasil_ui::theme::palette(true);
+        let draw = |writable| -> Vec<String> {
+            let mut app = crate::App::bare();
+            app.pad_sel = Some("a4:ae:12:00:11:22".into());
+            let b = sys::Bluetooth { pads: vec![pad(writable)], ..Default::default() };
+            ui::headless::frame(&ctx, vec![], |ui| {
+                let c = ui.ctx().clone();
+                app.bt_controllers(ui, &pal, &c, &b);
+            })
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect()
+        };
+        let texts = draw(true);
+        assert!(texts.iter().any(|t| t == "Light bar") && texts.iter().any(|t| t == "Player light"), "{texts:?}");
+        let texts = draw(false);
+        assert!(texts.iter().any(|t| t == "Rumble"), "the controller's other options are there: {texts:?}");
+        assert!(!texts.iter().any(|t| t == "Light bar" || t == "Player light" || t.contains("Install")), "{texts:?}");
     }
 
     #[test]

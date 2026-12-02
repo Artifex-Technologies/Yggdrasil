@@ -1,6 +1,7 @@
-//! Installed applications (desktop entries) and the dock's list of pinned apps.
+//! Installed applications (desktop entries) and the dock's list of pinned apps. An entry whose TryExec program is not installed
+//! is not an app here: not in the start menu, its search or the dock.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default)]
 pub struct App {
@@ -41,6 +42,7 @@ pub fn parse_entry_for(id: &str, text: &str, desktops: &[String]) -> Option<App>
     let mut kind_ok = false;
     let mut only_in = String::new();
     let mut not_in = String::new();
+    let mut try_exec = String::new();
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
@@ -64,8 +66,13 @@ pub fn parse_entry_for(id: &str, text: &str, desktops: &[String]) -> Option<App>
             "NotShowIn" => not_in = v.to_lowercase(),
             "Hidden" if v == "true" => return None,
             "Type" => kind_ok = v == "Application",
+            "TryExec" => try_exec = v.to_string(),
             _ => {}
         }
+    }
+    // TryExec names the program that must be installed for the entry to count (the desktop entry spec): without it, no app
+    if !try_exec.is_empty() && !installed(&try_exec) {
+        return None;
     }
     // Apps that are for other desktops (GNOME-only tools, KDE-only settings) are not listed.
     let has = |list: &str| list.split(';').any(|d| desktops.iter().any(|x| x == d));
@@ -73,6 +80,16 @@ pub fn parse_entry_for(id: &str, text: &str, desktops: &[String]) -> Option<App>
         app.no_display = true;
     }
     (kind_ok && !app.name.is_empty()).then_some(app)
+}
+
+/// Whether a program is installed: an executable file at `name` when it is a path, else in a folder of PATH.
+fn installed(name: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let runs = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if name.contains('/') {
+        return runs(Path::new(name));
+    }
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| runs(&d.join(name))))
 }
 
 /// The folders apps are listed in, least important first (an app in a later one wins): every XDG_DATA_DIRS entry from the last to
@@ -406,6 +423,16 @@ OnlyShowIn=KDE;GNOME;
         assert!(!parse_entry_for("n", not_kde, &ygg).unwrap().no_display);
         assert!(parse_entry("h", "[Desktop Entry]\nType=Application\nName=H\nHidden=true\n").is_none());
         assert!(parse_entry("l", "[Desktop Entry]\nType=Link\nName=L\n").is_none());
+    }
+
+    #[test]
+    fn an_entry_whose_try_exec_is_not_installed_is_not_an_app() {
+        let entry = |t: &str| format!("[Desktop Entry]\nType=Application\nName=A\nExec=a\nTryExec={t}\n");
+        assert!(parse_entry("a", &entry("/bin/sh")).is_some());
+        assert!(parse_entry("a", &entry("sh")).is_some(), "a name is looked for in PATH");
+        assert!(parse_entry("a", &entry("/nonexistent/ygg-app")).is_none());
+        assert!(parse_entry("a", &entry("ygg-no-such-program")).is_none());
+        assert!(parse_entry("a", &entry("/etc/passwd")).is_none(), "a file that cannot be run");
     }
 
     #[test]

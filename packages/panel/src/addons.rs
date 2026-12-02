@@ -40,7 +40,7 @@
 //! folder that is not there yet is waited for. The folders are watched (inotify), never looked at on a timer.
 //!
 //! Add-ons the user hid in Settings (`~/.config/yggdrasil/bar-hidden`, yggdrasil_conf::bar_hidden) are left out altogether:
-//! no pill and their programs are not run.
+//! no pill and their programs are not run. So is an add-on that names a program that is not installed.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -255,11 +255,16 @@ fn integration_dirs() -> Vec<std::path::PathBuf> {
 
 /// The installed add-ons, less the ones hidden in Settings.
 pub fn load() -> Vec<Addon> {
-    let hidden = yggdrasil_conf::bar_hidden::load();
-    yggdrasil_conf::integrations::all_in(&integration_dirs())
-        .into_iter()
+    addons(yggdrasil_conf::integrations::all_in(&integration_dirs()), &yggdrasil_conf::bar_hidden::load())
+}
+
+/// The add-ons among `list`, less the `hidden` ones and those that name a program (`command`, `open`, `act`, `settings`) that
+/// is not installed: such an add-on is not shown at all.
+fn addons(list: Vec<yggdrasil_conf::integrations::Integration>, hidden: &[String]) -> Vec<Addon> {
+    list.into_iter()
         .filter(|i| i.kind == "bar-item")
         .filter(|i| !hidden.contains(&i.id()))
+        .filter(|i| i.programs_installed(&yggdrasil_conf::integrations::BAR_ITEM_PROGRAMS))
         .filter_map(|i| {
             let name = i.get("name").unwrap_or("Add-on").to_string();
             let feed = if let Some(cmd) = i.command("command") {
@@ -753,6 +758,23 @@ pub fn spawn(shared: Arc<Mutex<Vec<View>>>, now: Arc<Now>, changed: calloop::cha
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_add_on_whose_program_is_not_installed_does_not_show() {
+        let i = |name: &str, text: &str| {
+            yggdrasil_conf::integrations::Integration::parse(std::path::Path::new(&format!("/x/{name}.conf")), text).unwrap()
+        };
+        let list = vec![
+            i("here", "kind = bar-item\nname = Here\ncommand = /bin/sh -c true\n"),
+            i("gone", "kind = bar-item\nname = Gone\ncommand = /nonexistent/ygg-addon --bar\n"),
+            i("button", "kind = bar-item\nname = Button\ntext = 2FA\nopen = /nonexistent/ygg-window\n"),
+            i("press", "kind = bar-item\nname = Press\nfile = /tmp/x.json\nact = /nonexistent/ygg-addon press\n"),
+            i("label", "kind = bar-item\nname = Label\ntext = 42\n"),
+            i("hidden", "kind = bar-item\nname = Hidden\ntext = 1\n"),
+        ];
+        let shown: Vec<String> = addons(list, &["hidden".to_string()]).into_iter().map(|a| a.id).collect();
+        assert_eq!(shown, ["here", "label"]);
+    }
 
     #[test]
     fn output_is_read_and_cut() {

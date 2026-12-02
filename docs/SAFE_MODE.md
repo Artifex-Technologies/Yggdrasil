@@ -32,7 +32,7 @@ The session opens a short menu in a terminal (`yggdrasil-safe menu` opens it aga
 
 1. **Undo the last update**: what the operating system offers for it (a `recovery` integration file,
    [INTEGRATIONS.md](INTEGRATIONS.md)); it asks for the administrator's password. On Labyrinth OS the whole system goes back
-   to the snapshot taken right before the last update.
+   to the snapshot taken right before the last update. A system that offers none has no entry 1.
 2. **Switch the network on or off.**
 3. **Open a terminal.**
 4. **Set the desktop's settings aside**: `~/.config/yggdrasil` is renamed to `yggdrasil.before-safe-mode-DATE`, so the next

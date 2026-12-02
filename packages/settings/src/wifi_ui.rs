@@ -718,12 +718,15 @@ impl App {
             });
         });
         ui.add_space(8.0);
-        if saved.wifi {
-            self.trust_group(ui, pal, ctx, uuid);
-        } else {
-            self.wired_trust_group(ui, pal, ctx, &saved.name, uuid, live.is_some());
+        // Heimdall's card, only where Heimdall's network guard is installed
+        if wifitrust::installed() {
+            if saved.wifi {
+                self.trust_group(ui, pal, ctx, uuid);
+            } else {
+                self.wired_trust_group(ui, pal, ctx, &saved.name, uuid, live.is_some());
+            }
+            ui.add_space(8.0);
         }
-        ui.add_space(8.0);
         if saved.wifi {
             match air {
                 Some(a) => air_sections(ui, pal, n, a),
@@ -1022,9 +1025,9 @@ impl App {
             };
             let st = match w.state {
                 Ok(st) => st,
-                Err(m) => {
+                Err(wifitrust::Missing::Newer) => {
                     ui::row(ui, pal, true, wifitrust::WIRED_HOME_TITLE, Some(wifitrust::WIRED_UNTRUSTED_ABOUT), |_| {});
-                    foot = Some(if m == wifitrust::Missing::Newer { wifitrust::WIRED_NEWER } else { m.note() });
+                    foot = Some(wifitrust::WIRED_NEWER);
                     return;
                 }
             };

@@ -245,15 +245,27 @@ const PAGES: [(Page, &str, Icon, &str, &str); 28] = [
     (Page::Language, "Language & Region", Icon::Keyboard, "General", "locale formats country"),
 ];
 
-/// What this computer has that decides which pages and rows show.
+/// What this computer has that decides which pages show: a battery, and the programs a page is for. A page whose program is
+/// not installed is not in the list at all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Hardware {
+struct Computer {
     battery: bool,
+    /// CUPS (Printers).
+    printing: bool,
+    /// ufw (Firewall).
+    firewall: bool,
+    /// Snapper, set up for the system disk (Restore points).
+    restore: bool,
 }
 
-impl Hardware {
-    fn here() -> Hardware {
-        Hardware { battery: battery::present() }
+impl Computer {
+    fn here() -> Computer {
+        Computer {
+            battery: battery::present(),
+            printing: tools_ui::installed("lpstat"),
+            firewall: tools_ui::installed("ufw"),
+            restore: restore::set_up(),
+        }
     }
 }
 
@@ -262,11 +274,24 @@ fn search_finds(name: &str, words: &str, q: &str) -> bool {
     name.to_lowercase().contains(q) || words.contains(q)
 }
 
-/// Whether a page has a place on this computer (Battery only with a battery of its own).
-fn shown(page: Page, hw: Hardware) -> bool {
+/// Whether a page has a place on this computer (Battery only with a battery of its own; Printers, Firewall and Restore points
+/// only with their programs).
+fn shown(page: Page, c: Computer) -> bool {
     match page {
-        Page::Battery => hw.battery,
+        Page::Battery => c.battery,
+        Page::Printers => c.printing,
+        Page::Firewall => c.firewall,
+        Page::Restore => c.restore,
         _ => true,
+    }
+}
+
+/// Where `yggdrasil-settings PAGE` opens when PAGE has no place here: Power for Battery (its rows are there too), else General.
+fn instead(page: Page) -> Page {
+    if page == Page::Battery {
+        Page::Power
+    } else {
+        Page::General
     }
 }
 
@@ -374,11 +399,82 @@ mod visibility_tests {
 
     #[test]
     fn battery_shows_only_on_a_computer_with_one() {
-        let desktop = Hardware { battery: false };
-        let laptop = Hardware { battery: true };
+        let desktop = Computer { battery: false, ..Computer::default() };
+        let laptop = Computer { battery: true, ..Computer::default() };
         assert!(!shown(Page::Battery, desktop));
         assert!(shown(Page::Battery, laptop));
         assert!(shown(Page::Power, desktop) && shown(Page::General, desktop));
+        assert_eq!(instead(Page::Battery), Page::Power);
+    }
+
+    fn texts(draw: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+        ui::headless::frame(&egui::Context::default(), vec![], draw).into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// Security > the monitor: the malware scan only with ClamAV, which does it (nothing said without it).
+    #[test]
+    fn the_malware_scan_is_there_only_with_clamav() {
+        let pal = yggdrasil_ui::theme::palette(true);
+        let draw = |clamav| {
+            let mut app = App::bare();
+            app.data.security =
+                Some(security::Overview { name: "Monitor".into(), has_scan: true, clamav, ..security::Overview::default() });
+            texts(|ui| {
+                let c = ui.ctx().clone();
+                app.page_monitor(ui, &pal, &c);
+            })
+        };
+        assert!(draw(true).iter().any(|t| t == "Malware scan"));
+        let without = draw(false);
+        assert!(without.iter().any(|t| t == "Monitor"), "the monitor's page is there: {without:?}");
+        assert!(!without.iter().any(|t| t == "Malware scan" || t.contains("ClamAV")), "{without:?}");
+    }
+
+    /// The Privacy card: a row only for what is installed (Heimdall's private microphone, its guard and clean copies, the
+    /// apps' network rules); the look-alike warnings are Yggdrasil's own and always there.
+    #[test]
+    fn the_privacy_card_has_rows_only_for_what_is_installed() {
+        let pal = yggdrasil_ui::theme::palette(true);
+        let draw = |mic: privmic::Mic, pack: Option<privpack::Pack>| {
+            let mut app = App::bare();
+            app.data.private_mic = Some(Some(mic));
+            app.data.privacy_pack = pack;
+            texts(|ui| {
+                let c = ui.ctx().clone();
+                app.private_mic_group(ui, &pal, &c, pack.is_some());
+            })
+        };
+        let none = privmic::Mic::default();
+        assert_eq!(draw(none, None), Vec::<String>::new(), "Peripherals > Microphone without the program: no card at all");
+        let only_own = draw(none, Some(privpack::Pack::default()));
+        assert!(only_own.iter().any(|t| t == privpack::LOOKALIKE_TITLE), "{only_own:?}");
+        for gone in ["Private microphone", privpack::GUARD_TITLE, privpack::FOLDERS_TITLE, privpack::STRIP_TITLE, privpack::VIEWERS_TITLE] {
+            assert!(!only_own.iter().any(|t| t == gone), "{gone:?}: {only_own:?}");
+        }
+        assert!(!only_own.iter().any(|t| t.contains("Not installed") || t.contains("Not available")), "{only_own:?}");
+        let all = privpack::Pack {
+            guard_installed: true,
+            strip_installed: true,
+            viewers: Some(privpack::Viewers { on: true, apps: 3 }),
+            ..privpack::Pack::default()
+        };
+        let every = draw(privmic::Mic { installed: true, enforce: true, node: true, ..none }, Some(all));
+        for title in ["Private microphone", privpack::GUARD_TITLE, privpack::FOLDERS_TITLE, privpack::STRIP_TITLE, privpack::VIEWERS_TITLE]
+        {
+            assert!(every.iter().any(|t| t == title), "{title:?}: {every:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_for_a_program_that_is_not_installed_is_not_listed() {
+        let pages = [Page::Printers, Page::Firewall, Page::Restore];
+        for p in pages {
+            assert!(!shown(p, Computer::default()), "{p:?} without its program");
+            assert_eq!(instead(p), Page::General, "{p:?}");
+        }
+        let all = Computer { battery: false, printing: true, firewall: true, restore: true };
+        assert!(pages.into_iter().all(|p| shown(p, all)));
+        assert!(!shown(Page::Printers, Computer { printing: false, ..all }) && shown(Page::Firewall, Computer { printing: false, ..all }));
     }
 }
 
@@ -1257,7 +1353,7 @@ fn page_from(arg: &str) -> Page {
         .iter()
         .find(|(p, name, ..)| format!("{p:?}").to_lowercase() == arg || name.to_lowercase().starts_with(&arg) && !arg.is_empty())
         .map(|(p, ..)| *p)
-        .map(|p| if shown(p, Hardware::here()) { p } else { Page::Power })
+        .map(|p| if shown(p, Computer::here()) { p } else { instead(p) })
         .unwrap_or(Page::General)
 }
 
@@ -1402,7 +1498,7 @@ impl eframe::App for App {
                 ui.add_space(8.0);
                 let q = self.search.to_lowercase();
                 let developer_on = yggdrasil_conf::PanelConf::load().developer;
-                let hw = Hardware::here();
+                let hw = Computer::here();
                 // the list scrolls on its own (the search box stays put), so a short window still reaches every page
                 egui::ScrollArea::vertical().id_salt("pages-list").auto_shrink([false, false]).show(ui, |ui| {
                     let mut last_group = "";
@@ -1730,10 +1826,7 @@ impl App {
             return;
         }
         if info.is_null() {
-            ui::group(ui, pal, None, |ui| {
-                ui::row(ui, pal, true, "The boot screen cannot be changed here", Some("Plymouth is not installed"), |_| {})
-            });
-            // the screen after signing in is Yggdrasil's own: it needs no Plymouth
+            // no Plymouth: nothing about the boot screen, only the screen after signing in (Yggdrasil's own, it needs no Plymouth)
             self.splash_section(ui, pal);
             return;
         }
@@ -2974,7 +3067,7 @@ impl App {
                 let hidden = yggdrasil_conf::bar_hidden::load();
                 yggdrasil_conf::integrations::of_kind("bar-item")
                     .into_iter()
-                    .filter(|i| i.id() != "yggdrasil-battery")
+                    .filter(|i| i.id() != "yggdrasil-battery" && i.programs_installed(&yggdrasil_conf::integrations::BAR_ITEM_PROGRAMS))
                     .map(|i| {
                         let id = i.id();
                         let shown = !hidden.contains(&id);
@@ -3787,18 +3880,16 @@ impl App {
                 }
             });
         }
-        if o.has_scan {
+        // the scan is ClamAV's: without it there is no Malware scan at all
+        if o.has_scan && o.clamav {
             ui.add_space(8.0);
             ui::group(ui, pal, Some("Malware scan"), |ui| {
-                let sub = match (o.clamav, o.signatures) {
-                    (false, _) => "ClamAV is not installed (sudo pacman -S clamav)".to_string(),
-                    (true, Some(t)) => format!("ClamAV, signatures from {}", security::ago(t, now)),
-                    (true, None) => "ClamAV is installed; signatures are not downloaded yet (sudo freshclam)".to_string(),
+                let sub = match o.signatures {
+                    Some(t) => format!("ClamAV, signatures from {}", security::ago(t, now)),
+                    None => "ClamAV is installed; signatures are not downloaded yet (sudo freshclam)".to_string(),
                 };
                 ui::row(ui, pal, true, "Scan the Downloads folder", Some(&sub), |ui| {
-                    if ui
-                        .add_enabled(o.clamav && !self.scan_busy, egui::Button::new(if self.scan_busy { "Scanning…" } else { "Scan now" }))
-                        .clicked()
+                    if ui.add_enabled(!self.scan_busy, egui::Button::new(if self.scan_busy { "Scanning…" } else { "Scan now" })).clicked()
                     {
                         scan = Some(format!("{}/Downloads", std::env::var("HOME").unwrap_or_default()));
                     }
@@ -3975,9 +4066,11 @@ impl App {
         }
         ui.add_space(8.0);
         self.private_mic_group(ui, pal, ctx, true);
-        // Heimdall's holds on an unapproved remote-access tool: the switch, each hold and Release (holds_ui.rs)
-        ui.add_space(8.0);
-        self.holds_panel.get_or_insert_with(|| holds_ui::Panel::new(ctx)).show(ui, pal, ctx);
+        // Heimdall's holds on an unapproved remote-access tool: the switch, each hold and Release (holds_ui.rs); only with Heimdall
+        if holds_ui::heimdall_installed() {
+            ui.add_space(8.0);
+            self.holds_panel.get_or_insert_with(|| holds_ui::Panel::new(ctx)).show(ui, pal, ctx);
+        }
         if let Some(s) = open {
             self.sec_sub = s;
             self.logins = None;
@@ -4032,7 +4125,14 @@ impl App {
         let Some(st) = self.data.printers.clone() else { return loading(ui) };
         if !st.ready {
             ui::group(ui, pal, None, |ui| {
-                ui::row(ui, pal, true, "Printing is not running", Some("The print system (CUPS) is not installed or not started. If it is installed: run sudo systemctl enable --now cups.socket"), |_| {});
+                ui::row(
+                    ui,
+                    pal,
+                    true,
+                    "Printing is not running",
+                    Some("The print system (CUPS) is not started: sudo systemctl enable --now cups.socket starts it"),
+                    |_| {},
+                );
             });
             return;
         }
@@ -4618,21 +4718,24 @@ impl App {
                     ctx2.request_repaint();
                 });
             }
-            ui.add_space(8.0);
-            let (state, hint, fixable) = match keyring.as_str() {
-                "unlocked" => ("Unlocked", "Saved passwords and keys are available to your apps", false),
-                "locked" => ("Locked", "Still locked with a previous password: it needs one question answered", true),
-                "noservice" => ("Not running", "The keyring service is not running", false),
-                "nokeyring" => ("None yet", "It is created the next time you log in", false),
-                _ => ("Unknown", "The keyring check is not installed", false),
+            // the keyring's state is yggdrasil-keyring-sync's: without its answer (not installed) there is no Keyring group
+            let known = match keyring.as_str() {
+                "unlocked" => Some(("Unlocked", "Saved passwords and keys are available to your apps", false)),
+                "locked" => Some(("Locked", "Still locked with a previous password: it needs one question answered", true)),
+                "noservice" => Some(("Not running", "The keyring service is not running", false)),
+                "nokeyring" => Some(("None yet", "It is created the next time you log in", false)),
+                _ => None,
             };
-            ui::group(ui, pal, Some("Keyring"), |ui| {
-                ui::row(ui, pal, true, state, Some(hint), |ui| {
-                    if fixable && ui.button("Fix…").clicked() {
-                        sys::spawn("yggdrasil-keyring-sync", &[]);
-                    }
+            if let Some((state, hint, fixable)) = known {
+                ui.add_space(8.0);
+                ui::group(ui, pal, Some("Keyring"), |ui| {
+                    ui::row(ui, pal, true, state, Some(hint), |ui| {
+                        if fixable && ui.button("Fix…").clicked() {
+                            sys::spawn("yggdrasil-keyring-sync", &[]);
+                        }
+                    });
                 });
-            });
+            }
         } else if !sel.protected {
             // someone else's password: set a new one (an administrator may; their keyring keeps the old one)
             let mut set_pw: Option<String> = None;
@@ -4845,6 +4948,11 @@ impl App {
     /// pack's switches (privpack.rs), one per part.
     pub(crate) fn private_mic_group(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context, pack: bool) {
         let Some(state) = self.data.private_mic else { return };
+        // without Heimdall's program there is no private microphone row; on Peripherals > Microphone that was the whole card
+        let mic = privmic::shown(state);
+        if !mic && !pack {
+            return;
+        }
         let mut want: Option<bool> = None;
         let mut want_sarina: Option<bool> = None;
         let mut want_disguise: Option<bool> = None;
@@ -4853,17 +4961,19 @@ impl App {
         let sarina = privmic::sarina_row(state);
         let disguise = privmic::disguise_row(state);
         ui::group(ui, pal, Some("Privacy"), |ui| {
-            ui::row(ui, pal, true, "Private microphone", Some(privmic::ABOUT), |ui| match (privmic::note(state), state) {
-                (None, Some(m)) => {
-                    let mut on = m.enforce;
-                    if ui::switch(ui, pal, &mut on).changed() {
-                        want = Some(on);
+            if mic {
+                ui::row(ui, pal, true, "Private microphone", Some(privmic::ABOUT), |ui| match (privmic::note(state), state) {
+                    (None, Some(m)) => {
+                        let mut on = m.enforce;
+                        if ui::switch(ui, pal, &mut on).changed() {
+                            want = Some(on);
+                        }
                     }
-                }
-                (note, _) => {
-                    ui.label(RichText::new(note.unwrap_or_default()).color(pal.dim));
-                }
-            });
+                    (note, _) => {
+                        ui.label(RichText::new(note.unwrap_or_default()).color(pal.dim));
+                    }
+                });
+            }
             // LykanOS only (privmic::sarina_row): never shown on Labyrinth OS, where Sarina records the private one too
             if let (true, Some(m)) = (sarina, state) {
                 ui::row(ui, pal, false, privmic::SARINA_TITLE, Some(privmic::SARINA_ABOUT), |ui| {
@@ -4890,7 +5000,7 @@ impl App {
                 }
             }
             if pack {
-                pack_change = self.privacy_pack_rows(ui, pal);
+                pack_change = self.privacy_pack_rows(ui, pal, !mic);
             }
         });
         match pack_change {
@@ -4943,31 +5053,39 @@ impl App {
         }
     }
 
-    /// The privacy pack's rows, inside the Privacy card (privpack.rs); what was switched, if anything.
-    fn privacy_pack_rows(&self, ui: &mut egui::Ui, pal: &Palette) -> Option<PackChange> {
+    /// The privacy pack's rows inside the Privacy card (privpack.rs), one per part that is installed (`first`: they open the
+    /// card); what was switched, if anything.
+    fn privacy_pack_rows(&self, ui: &mut egui::Ui, pal: &Palette, first: bool) -> Option<PackChange> {
         use yggdrasil_ui::privacy_prefs as prefs;
         let Some(p) = self.data.privacy_pack else {
-            ui::row(ui, pal, false, privpack::GUARD_TITLE, Some(privpack::GUARD_ABOUT), |ui| {
+            ui::row(ui, pal, first, privpack::GUARD_TITLE, Some(privpack::GUARD_ABOUT), |ui| {
                 ui.label(RichText::new("Reading...").color(pal.dim));
             });
             return None;
         };
         let mut out = None;
-        let rows: [PackRow; 5] = [
-            (privpack::GUARD_TITLE, privpack::GUARD_ABOUT, privpack::note(p.guard_installed), p.guard_on, Some(prefs::DOWNLOADS_GUARD)),
+        // a part whose program is not installed (Heimdall's guard, its clean copies, the apps' network rules) has no row
+        let rows: Vec<PackRow> = [
+            (p.guard_installed, (privpack::GUARD_TITLE, privpack::GUARD_ABOUT, None, p.guard_on, Some(prefs::DOWNLOADS_GUARD))),
             (
-                privpack::FOLDERS_TITLE,
-                privpack::FOLDERS_ABOUT,
-                privpack::folders_note(p.guard_installed, p.guard_on),
-                p.folders_on,
-                Some(prefs::FOLDERS_GUARD),
+                p.guard_installed,
+                (
+                    privpack::FOLDERS_TITLE,
+                    privpack::FOLDERS_ABOUT,
+                    privpack::folders_note(p.guard_on),
+                    p.folders_on,
+                    Some(prefs::FOLDERS_GUARD),
+                ),
             ),
-            (privpack::STRIP_TITLE, privpack::STRIP_ABOUT, privpack::note(p.strip_installed), p.strip_on, Some(prefs::REMOVE_HIDDEN_INFO)),
-            (privpack::VIEWERS_TITLE, privpack::VIEWERS_ABOUT, privpack::viewers_note(p.viewers), p.viewers.is_some_and(|v| v.on), None),
-            (privpack::LOOKALIKE_TITLE, privpack::LOOKALIKE_ABOUT, None, p.lookalike_on, Some(prefs::LOOKALIKE_WARNINGS)),
-        ];
-        for (title, about, note, state, key) in rows {
-            ui::row(ui, pal, false, title, Some(about), |ui| match note {
+            (p.strip_installed, (privpack::STRIP_TITLE, privpack::STRIP_ABOUT, None, p.strip_on, Some(prefs::REMOVE_HIDDEN_INFO))),
+            (p.viewers.is_some(), (privpack::VIEWERS_TITLE, privpack::VIEWERS_ABOUT, None, p.viewers.is_some_and(|v| v.on), None)),
+            (true, (privpack::LOOKALIKE_TITLE, privpack::LOOKALIKE_ABOUT, None, p.lookalike_on, Some(prefs::LOOKALIKE_WARNINGS))),
+        ]
+        .into_iter()
+        .filter_map(|(there, row)| there.then_some(row))
+        .collect();
+        for (i, (title, about, note, state, key)) in rows.into_iter().enumerate() {
+            ui::row(ui, pal, first && i == 0, title, Some(about), |ui| match note {
                 Some(n) => {
                     ui.label(RichText::new(n).color(pal.dim));
                 }

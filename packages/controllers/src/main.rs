@@ -85,6 +85,7 @@ fn bar(pads: &[Pad], s: &Settings) -> Value {
         }
         card.push(json!({"buttons": row}));
     }
+    // the colours only where the light bar can be written (the controller rule installed); without it nothing about it shows
     if pads.iter().any(|p| p.leds.has_lightbar() && p.leds.writable) {
         let current = s.lightbar.clone().unwrap_or_default();
         card.push(json!({"section": "Light bar"}));
@@ -93,10 +94,6 @@ fn bar(pads: &[Pad], s: &Settings) -> Value {
             .map(|(id, label, c)| json!({"id": format!("light:{id}"), "label": label, "accent": current == gamepads::color_hex(*c)}))
             .collect();
         card.push(json!({"buttons": swatches, "columns": 3}));
-    } else if pads.iter().any(|p| p.leds.has_lightbar()) {
-        card.push(
-            json!({"text": "The light bar can be set once Labyrinth's controller rule is installed (reinstall the plugin).", "dim": true}),
-        );
     }
     card.push(json!({"buttons": [{"id": "settings", "label": "Bluetooth settings", "close": true}]}));
     json!({"text": text, "state": state, "lines": lines, "card": card})
@@ -287,6 +284,16 @@ mod tests {
         assert_eq!(card[3]["buttons"][0]["accent"], true, "the colour in use is marked");
         assert_eq!(card.last().unwrap()["buttons"][0]["id"], "settings");
         assert_eq!(v["lines"][1]["value"], "No battery reported");
+    }
+
+    #[test]
+    fn without_the_controller_rule_the_light_bar_is_not_on_the_card() {
+        let mut p = pad(Some(80), "Discharging", true);
+        p.leds.writable = false;
+        let v = bar(&[p], &Settings::default());
+        let card = v["card"].as_array().unwrap();
+        assert!(!card.iter().any(|b| b.get("section").is_some() || b.get("text").is_some()), "{card:?}");
+        assert_eq!(card.len(), 2, "its buttons and Bluetooth settings only");
     }
 
     #[test]
