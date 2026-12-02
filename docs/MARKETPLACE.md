@@ -87,6 +87,17 @@ in the list by name, so on a system that gets them from the operating system's r
 Agora, the security monitor ...) were skipped at every press while the page went on counting them. After a job Agora also reads
 the operating system's catalog again when an update replaced it, so new apps show without closing the window.
 
+Since 2026-12-01 the Updates page says which updates Update all will hold back. An AUR update for a package on that list
+(installed by hand with yay, for example) is no longer counted with the rest, which would show it as waiting forever. It is
+listed under **Held back** with the reason: it was installed outside Agora, so its updates are held back, and an AUR package of
+the same name cannot replace it. Each such package has two choices:
+- **Update it from the AUR from now on** adds it to Agora's own list (`~/.local/state/agora/aur-installed`, the same list an
+  install from the AUR goes to). The next Update all takes it.
+- **Keep holding it back** is remembered in `~/.local/state/agora/aur-kept`. The row stays, marked "kept back, as you chose",
+  and is not asked about again.
+
+Held-back updates are not counted in the Updates badge.
+
 A component (the operating system's own optional software) asks once as well (2026-11-27): the sudo stand-in sends every pacman
 command through `pkg-root`, whoever started it, and the component's own root steps (setup commands, groups, services) are one
 `COMPONENT setup ID...` step that `pkg-root` runs (packages/agora-helpers/README.md). The whole install runs under the sudo stand-in as a broker (2026-11-28), which makes every request in it, the component command's

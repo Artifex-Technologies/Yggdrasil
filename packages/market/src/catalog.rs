@@ -550,31 +550,53 @@ pub fn aur_allowed() -> Vec<String> {
     v
 }
 
-fn aur_record() -> Option<std::path::PathBuf> {
+/// A file of Agora's in $XDG_STATE_HOME/agora (`aur-installed`: may update from the AUR; `aur-kept`: held back by my answer).
+fn state_file(name: &str) -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("agora/aur-installed"))
+    Some(base.join("agora").join(name))
 }
 
-fn remembered_aur() -> Vec<String> {
-    aur_record()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
-        .unwrap_or_default()
+/// The names in a file of one name a line (none when it is missing).
+fn lines(p: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(p).map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()).unwrap_or_default()
 }
 
-/// Remembers packages installed from the AUR through Agora, so a full update may take their updates from the AUR.
-pub fn remember_aur(pkgs: &[String]) {
-    let Some(p) = aur_record() else { return };
-    let mut v = remembered_aur();
-    v.extend(pkgs.iter().cloned());
+/// Adds names to such a file, each once, sorted.
+fn add_lines(p: &std::path::Path, names: &[String]) {
+    let mut v = lines(p);
+    v.extend(names.iter().cloned());
     v.sort();
     v.dedup();
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let _ = std::fs::write(p, v.join("\n") + "\n");
+}
+
+fn remembered_aur() -> Vec<String> {
+    state_file("aur-installed").map(|p| lines(&p)).unwrap_or_default()
+}
+
+/// Remembers packages installed from the AUR through Agora (or let update from there by my answer, YGG-224), so a full
+/// update may take their updates from the AUR.
+pub fn remember_aur(pkgs: &[String]) {
+    if let Some(p) = state_file("aur-installed") {
+        add_lines(&p, pkgs);
+    }
+}
+
+/// Packages I answered "keep holding it back" for (YGG-224): their held update is listed without the question.
+pub fn kept_back() -> Vec<String> {
+    state_file("aur-kept").map(|p| lines(&p)).unwrap_or_default()
+}
+
+/// Remembers my answer "keep holding it back" for a package.
+pub fn keep_back(name: &str) {
+    if let Some(p) = state_file("aur-kept") {
+        add_lines(&p, &[name.to_string()]);
+    }
 }
 
 /// A catalog's `local_builds`, without its `aur_updates_ok` (the same programs as upstream: their updates do come from the AUR).
@@ -588,10 +610,34 @@ fn newer(new: &str, old: &str) -> bool {
     std::process::Command::new("vercmp").args([new, old]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1").unwrap_or(true)
 }
 
+/// What a look for updates found: the updates a full update takes, and the AUR updates it holds back (YGG-224: a package
+/// installed outside Agora, whose name goes to pacman's `--ignore`, `aur_ignore`), each sorted by name.
+#[derive(Clone, Debug, Default)]
+pub struct Found {
+    pub updates: Vec<Update>,
+    pub held: Vec<Update>,
+}
+
+impl Found {
+    /// Splits a list by the names a full update ignores.
+    pub fn split(list: Vec<Update>, ignore: &[String]) -> Found {
+        let (held, updates) = list.into_iter().partition(|u| u.aur && ignore.contains(&u.name));
+        Found { updates, held }
+    }
+
+    /// A held package that may update from the AUR from now on (remembered by the caller): it joins the updates.
+    pub fn allow(&mut self, name: &str) {
+        let (now, still): (Vec<Update>, Vec<Update>) = std::mem::take(&mut self.held).into_iter().partition(|u| u.name == name);
+        self.held = still;
+        self.updates.extend(now);
+        self.updates.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+}
+
 /// What can be updated right now: the repositories asked afresh through the shared checker (packages/updates: a private copy of the
 /// sync databases refreshed without root, like checkupdates does), the AUR through yay; the operating system's own builds and anything
-/// that would go backwards are left out. Needs the network.
-pub fn check_updates() -> Vec<Update> {
+/// that would go backwards are left out, and what a full update would hold back is listed apart. Needs the network.
+pub fn check_updates() -> Found {
     let mut out = yggdrasil_updates::check_repos(false).updates;
     let skip = local_builds();
     for u in yggdrasil_updates::parse_updates(&run("yay", &["-Qua"]), true) {
@@ -600,7 +646,7 @@ pub fn check_updates() -> Vec<Update> {
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
+    Found::split(out, &aur_ignore(&foreign_packages(), &aur_allowed(), &skip))
 }
 
 /// Distinct sub-categories of a category, sorted.
@@ -762,5 +808,34 @@ mod tests {
         // what a repository has is updated from it: skipping it would hold back the operating system's own updates (2026-11-29:
         // "Update everything" left the panel's update in place three times, because every own build was skipped by name)
         assert!(!skip.contains(&"yggdrasil-panel".to_string()) && !skip.contains(&"labyrinth-branding".to_string()));
+    }
+
+    /// YGG-224: an AUR update a full update would hold back (its name is in the ignore list) is listed apart, not as one that
+    /// will come; a repository's update is never held by an AUR rule.
+    #[test]
+    fn an_update_a_full_update_holds_back_is_listed_apart() {
+        let up = |name: &str, aur: bool| Update { name: name.into(), old: "1".into(), new: "2".into(), aur, size: 0, repo: String::new() };
+        let ignore = ["my-hand-built-thing".to_string(), "heimdall-git".to_string()];
+        let found = Found::split(vec![up("spotify", true), up("my-hand-built-thing", true), up("mesa", false)], &ignore);
+        assert_eq!(found.updates.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["spotify", "mesa"]);
+        assert_eq!(found.held.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["my-hand-built-thing"]);
+        // allowed from now on (Agora remembers it): it moves to the updates that come
+        let mut found = found;
+        found.allow("my-hand-built-thing");
+        assert!(found.held.is_empty());
+        assert_eq!(found.updates.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["mesa", "my-hand-built-thing", "spotify"]);
+    }
+
+    /// The answers kept per package: written once each, read back, sorted, blank lines ignored.
+    #[test]
+    fn a_kept_answer_is_written_once() {
+        let d = std::env::temp_dir().join(format!("agora-answers-{}", std::process::id()));
+        let file = d.join("agora/aur-kept");
+        add_lines(&file, &["b-thing".into(), "a-thing".into()]);
+        add_lines(&file, &["a-thing".into()]);
+        assert_eq!(lines(&file), ["a-thing", "b-thing"]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "a-thing\nb-thing\n");
+        assert!(lines(&d.join("none")).is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

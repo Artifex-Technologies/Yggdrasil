@@ -53,7 +53,7 @@ enum Msg {
     Details(String, Option<details::Details>),
     Image(String, Option<std::path::PathBuf>),
     /// The result of looking for updates.
-    Updates(Vec<catalog::Update>),
+    Updates(catalog::Found),
 }
 
 struct App {
@@ -79,6 +79,9 @@ struct App {
     jobs: Vec<install::Shared>,
     installs: Vec<history::Item>,
     update_list: Vec<catalog::Update>,
+    /// AUR updates a full update holds back (YGG-224), and the packages I answered "keep holding it back" for.
+    held_list: Vec<catalog::Update>,
+    kept_back: Vec<String>,
     checking: bool,
     last_check: Option<Instant>,
     /// The operating system's catalog as it was when the list of apps was last built (`catalog::os_catalog_mark`).
@@ -149,6 +152,8 @@ impl App {
             jobs: vec![],
             installs: history::load(),
             update_list: vec![],
+            held_list: vec![],
+            kept_back: vec![],
             checking: false,
             last_check: None,
             catalog_mark: 0,
@@ -272,10 +277,12 @@ impl App {
                     self.installed = i;
                     self.installed.updates = u;
                 }
-                Msg::Updates(list) => {
+                Msg::Updates(found) => {
                     self.checking = false;
-                    self.installed.updates = list.iter().map(|u| u.name.clone()).collect();
-                    self.update_list = list;
+                    self.installed.updates = found.updates.iter().map(|u| u.name.clone()).collect();
+                    self.update_list = found.updates;
+                    self.held_list = found.held;
+                    self.kept_back = catalog::kept_back();
                 }
                 Msg::Fetched(i, res) => {
                     if i < self.repos.len() {
@@ -1096,14 +1103,9 @@ impl App {
     fn page_updates(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.heading(ui, "Updates");
         let n = self.update_list.len();
+        let held = self.held_list.len();
         ui.horizontal(|ui| {
-            let text = if self.checking {
-                "Checking for updates...".to_string()
-            } else if n == 0 {
-                "Everything is up to date.".to_string()
-            } else {
-                format!("{n} package{} can be updated.", if n == 1 { "" } else { "s" })
-            };
+            let text = if self.checking { "Checking for updates...".to_string() } else { updates_line(n, held) };
             ui.label(RichText::new(text).color(self.pal.dim));
             if !self.checking
                 && ui.add(egui::Label::new(RichText::new("Check again").size(12.5).color(self.pal.accent)).sense(Sense::click())).clicked()
@@ -1147,6 +1149,56 @@ impl App {
                     }
                 });
             }
+        }
+        self.held_back(ui);
+    }
+
+    /// The AUR updates a full update holds back (YGG-224), with why, and per package the question asked once: may it update
+    /// from the AUR from now on (remembered as if Agora had installed it), or stay held back.
+    fn held_back(&mut self, ui: &mut egui::Ui) {
+        if self.held_list.is_empty() {
+            return;
+        }
+        self.section(ui, "Held back", None);
+        ui.label(
+            RichText::new(
+                "Installed outside Agora: their updates are held back, so a package of the same name in the AUR cannot replace \
+                 them. Let one update from the AUR when you know it came from there.",
+            )
+            .size(12.5)
+            .color(self.pal.dim),
+        );
+        ui.add_space(4.0);
+        let (mut allow, mut keep) = (None, None);
+        for u in &self.held_list {
+            ui.horizontal(|ui| {
+                ui.add_sized([260.0, 20.0], egui::Label::new(RichText::new(&u.name).size(13.0)));
+                ui.label(RichText::new(format!("{}  ->  {}", u.old, u.new)).size(12.0).color(self.pal.dim));
+                let link = |ui: &mut egui::Ui, text: &str, colour| {
+                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(colour)).sense(Sense::click()))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                };
+                if link(ui, "Update it from the AUR from now on", self.pal.accent) {
+                    allow = Some(u.name.clone());
+                }
+                if self.kept_back.contains(&u.name) {
+                    ui.label(RichText::new("kept back, as you chose").size(12.0).color(self.pal.dim));
+                } else if link(ui, "Keep holding it back", self.pal.dim) {
+                    keep = Some(u.name.clone());
+                }
+            });
+        }
+        if let Some(name) = allow {
+            catalog::remember_aur(std::slice::from_ref(&name));
+            let mut found = catalog::Found { updates: std::mem::take(&mut self.update_list), held: std::mem::take(&mut self.held_list) };
+            found.allow(&name);
+            self.installed.updates = found.updates.iter().map(|u| u.name.clone()).collect();
+            (self.update_list, self.held_list) = (found.updates, found.held);
+        }
+        if let Some(name) = keep {
+            catalog::keep_back(&name);
+            self.kept_back.push(name);
         }
     }
 
@@ -1923,6 +1975,17 @@ impl eframe::App for App {
     }
 }
 
+/// The line at the top of Updates: what a full update takes, and how many it holds back (listed below the rest, YGG-224).
+fn updates_line(n: usize, held: usize) -> String {
+    let s = |k: usize| if k == 1 { "" } else { "s" };
+    match (n, held) {
+        (0, 0) => "Everything is up to date.".to_string(),
+        (0, h) => format!("Nothing to update; {h} package{} held back (below).", s(h)),
+        (n, 0) => format!("{n} package{} can be updated.", s(n)),
+        (n, h) => format!("{n} package{} can be updated; {h} held back (below).", s(n)),
+    }
+}
+
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -1956,4 +2019,15 @@ fn desktop_id(e: &Entry) -> Option<String> {
     dirs.extend(home);
     dirs.push("/var/lib/flatpak/exports/share".into());
     dirs.iter().any(|d| d.join("applications").join(format!("{id}.desktop")).is_file()).then_some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_updates_line_counts_what_is_held_back_apart() {
+        assert_eq!(super::updates_line(0, 0), "Everything is up to date.");
+        assert_eq!(super::updates_line(0, 1), "Nothing to update; 1 package held back (below).");
+        assert_eq!(super::updates_line(3, 0), "3 packages can be updated.");
+        assert_eq!(super::updates_line(1, 2), "1 package can be updated; 2 held back (below).");
+    }
 }
