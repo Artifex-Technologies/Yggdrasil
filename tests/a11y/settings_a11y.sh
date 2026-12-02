@@ -1,18 +1,25 @@
 #!/bin/bash
-# Settings for screen readers (YGG-229): its accessibility tree read over AT-SPI the way Orca finds it.
+# Settings and Minos for screen readers (YGG-229, YGG-234): their accessibility trees read over AT-SPI the way Orca finds them.
 #
 # Settings is an egui app: eframe describes its window to screen readers through AccessKit over AT-SPI, as every egui app of
 # Yggdrasil does (Minos, Agora, the installer, ...). AccessKit switches itself on when the accessibility bus's
 # org.a11y.Status IsEnabled says a screen reader runs. This runs Settings' debug build (its made-up systems,
 # packages/settings/tests/fixtures) on Yggdrasil's compositor in its headless mode, drawn in software, with an accessibility
 # bus of its own switched on before Settings starts, as when Orca already runs; then the tree is read from the registry's
-# desktop down (walk_atspi.py). It checks that the registry lists Settings with its window named after its title, the search
-# field by its name, the sidebar's pages as toggle buttons (General, the page shown first, and Wi-Fi & Network), the first page's
-# title and its rows, the window's own buttons, and that a reader's click on Wi-Fi & Network opens that page.
+# desktop down (walk_atspi.py, with each control's state). It checks that the registry lists Settings with its window named
+# after its title, the search field by its name, the sidebar's pages as toggle buttons (General, the page shown first and
+# pressed, and Wi-Fi & Network), the first page's title and its rows, a row that opens a page as a button named by its title,
+# the window's own buttons, that no control on the pages visited is left without a name, that a reader's click on Wi-Fi &
+# Network and on a page's row opens that page, and that an on/off switch is a toggle button named after its row whose state
+# a reader's click flips.
+# Then Minos, in the same session, in its gallery: its window named, the files as a list of items named after them (a
+# Chinese and an Arabic name among them), what kind each is as its description, nothing left unnamed, and a reader's click
+# selecting an item.
 #
-#   tests/a11y/settings_a11y.sh [path/to/yggdrasil-settings]
+#   tests/a11y/settings_a11y.sh [path/to/yggdrasil-settings [path/to/minos]]
 #       default: target/debug/yggdrasil-settings (cargo build in packages/settings; a debug build: a release build reads the
-#       computer itself); Yggdrasil's compositor: $YGGDRASIL_COMPOSITOR, else target/debug/yggdrasil-compositor
+#       computer itself) and target/debug/minos (Minos is left out when that is not built and no path is given);
+#       Yggdrasil's compositor: $YGGDRASIL_COMPOSITOR, else target/debug/yggdrasil-compositor
 #
 # It never touches the running desktop: every program starts from an empty environment with the test's own runtime folder,
 # Wayland socket, home folder, session bus and accessibility bus, no system bus (as panel_a11y.sh).
@@ -23,7 +30,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 settings=$(realpath -m "${1:-$repo/target/debug/yggdrasil-settings}")
 comp=$(realpath -m "${YGGDRASIL_COMPOSITOR:-$repo/target/debug/yggdrasil-compositor}")
+minos=$(realpath -m "${2:-$repo/target/debug/minos}")
 for b in "$settings" "$comp"; do [ -x "$b" ] || { echo "settings_a11y.sh: missing $b (cargo build it first)"; exit 2; }; done
+if [ ! -x "$minos" ]; then
+    [ $# -ge 2 ] && { echo "settings_a11y.sh: missing $minos (cargo build it first)"; exit 2; }
+    minos=""
+fi
 libexec() { local d; for d in /usr/lib /usr/libexec /usr/lib/at-spi2-core; do [ -x "$d/$1" ] && { echo "$d/$1"; return; }; done; }
 launcher=$(libexec at-spi-bus-launcher)
 registry=$(libexec at-spi2-registryd)
@@ -35,8 +47,11 @@ mesa=/usr/share/glvnd/egl_vendor.d/50_mesa.json
 
 # short: a socket's path must fit in 108 bytes
 W=$(mktemp -d "${TMPDIR:-/tmp}/ygg-a11y.XXXXXX")
-mkdir -p "$W/run" "$W/home/.config/yggdrasil" "$W/input"
+mkdir -p "$W/run" "$W/home/.config/yggdrasil" "$W/input" "$W/home/.config/minos" "$W/home/Music"
 chmod 0700 "$W/run"
+# what Minos shows (its home folder, in the gallery, without the preview pane): files with a Latin, a Chinese and an Arabic name
+touch "$W/home/notes.txt" "$W/home/报告.txt" "$W/home/ملاحظات.txt"
+echo '{"view": "Gallery", "preview": false}' > "$W/home/.config/minos/state.json"
 S=unix:path=$W/bus
 # an array, not a function: a program started in the background with it has its own pid in $! (a function would run in a
 # subshell of its own, and killing that subshell would leave the program running)
@@ -115,10 +130,19 @@ for _ in $(seq 1200); do
     sleep 0.1
 done
 [ -n "$drawn" ] || { echo "settings_a11y.sh: Settings' window did not show"; tail -20 "$W/settings.log"; exit 1; }
-# AccessKit names the application after the program's file
-walk() { "${in_test[@]}" AT_SPI_BUS_ADDRESS="$A" python3 -I "$here/walk_atspi.py" "$(basename "$settings")" "$@"; }
+# AccessKit names the application after the program's file; the tree with each control's state
+walk_app() { "${in_test[@]}" AT_SPI_BUS_ADDRESS="$A" python3 -I "$here/walk_atspi.py" "$@"; }
+walk() { walk_app "$(basename "$settings")" "$@"; }
+# walk_until FILE PATTERN: the tree into FILE, again until a line of it is PATTERN (a grep -E pattern for the whole line)
+walk_until() {
+    for _ in $(seq 50); do
+        walk --states > "$1" 2>> "$W/walk.log" && grep -qxE "$2" "$1" && return 0
+        sleep 0.2
+    done
+    return 1
+}
 for _ in $(seq 100); do
-    walk > "$W/tree" 2> "$W/walk.log" && grep -q '"Wi-Fi & Network"' "$W/tree" && break
+    walk --states > "$W/tree" 2> "$W/walk.log" && grep -q '"Wi-Fi & Network"' "$W/tree" && break
     sleep 0.2
 done
 echo "What a screen reader finds of Settings (the first 40 lines):"
@@ -133,21 +157,76 @@ check() { # check WHAT COMMAND...: "ok" when the command succeeds, else "FAIL"
 }
 check "the registry lists Settings, with its window named after its title" grep -qxF '  frame "Settings"' "$W/tree"
 check "the search field, by its name" grep -qE '^ +entry "Search settings"' "$W/tree"
-check "the sidebar's first page, shown first" grep -qxE ' +toggle button "General" actions=click' "$W/tree"
+check "the sidebar's first page, shown first" grep -qxE ' +toggle button "General" \[pressed\] actions=click' "$W/tree"
 check "the sidebar's Wi-Fi & Network page" grep -qxE ' +toggle button "Wi-Fi & Network" actions=click' "$W/tree"
 check "the first page's title" grep -qxE ' +label "General"' "$W/tree"
 check "the first page's rows" grep -qxE ' +label "Software Update"' "$W/tree"
+check "a row that opens a page, a button named by its title" grep -qxE ' +button "About"( - .*)? actions=click' "$W/tree"
 check "the window's close button" grep -qxE ' +button "Close"( - Close)? actions=click' "$W/tree"
+# a control a reader can click but not name: a node with an action and an empty name (a scroll bar's is empty everywhere)
+unnamed() { ! grep -E '^ *[a-z ]+ ""( - .*)?( \[[a-z,]+\])? actions=' "$1" | grep -v '^ *scroll bar ' | grep -q .; }
+check "no control without a name on the first page" unnamed "$W/tree"
 # a reader's click on a sidebar row is the same as one with the mouse: the page opens
 walk --press "Wi-Fi & Network" 2>> "$W/walk.log"
-for _ in $(seq 50); do
-    walk > "$W/tree2" 2>> "$W/walk.log" && grep -qxE ' +label "Wi-Fi & Network"' "$W/tree2" && break
-    sleep 0.2
-done
+walk_until "$W/tree2" ' +label "Wi-Fi & Network"'
 check "a reader's click on Wi-Fi & Network opens that page" grep -qxE ' +label "Wi-Fi & Network"' "$W/tree2"
+check "no control without a name on Wi-Fi & Network" unnamed "$W/tree2"
+# the same with a row of a page that opens another: General's About
+walk --press "General" 2>> "$W/walk.log"
+walk_until "$W/tree3" ' +button "About"( - .*)? actions=click'
+walk --press "About" 2>> "$W/walk.log"
+walk_until "$W/tree3" ' +label "General  ›  About"'
+check "a reader's click on a page's row opens that page" grep -qxE ' +label "General  ›  About"' "$W/tree3"
+check "no control without a name on About" unnamed "$W/tree3"
+# an on/off switch: a toggle button named after its row, pressed when on; a reader's click flips it (High contrast: the
+# test's own settings file only, the debug build changes nothing else)
+walk --press "Accessibility" 2>> "$W/walk.log"
+walk_until "$W/tree4" ' +toggle button "High contrast" actions=click'
+check "a switch, named after its row, off" grep -qxE ' +toggle button "High contrast" actions=click' "$W/tree4"
+check "no control without a name on Accessibility" unnamed "$W/tree4"
+walk --press "High contrast" 2>> "$W/walk.log"
+walk_until "$W/tree5" ' +toggle button "High contrast" \[pressed\] actions=click'
+check "a reader's click switches it on, and it says so" grep -qxE ' +toggle button "High contrast" \[pressed\] actions=click' "$W/tree5"
 running() { kill -0 "$settings_pid" 2> /dev/null; }
 check "Settings is still running" running
+settings_fails=$fails
+
+if [ -n "$minos" ]; then
+    "${in_test[@]}" USER=example WAYLAND_DISPLAY="$sock" LIBGL_ALWAYS_SOFTWARE=1 __EGL_VENDOR_LIBRARY_FILENAMES="$mesa" \
+        WGPU_BACKEND=gl "$minos" > "$W/minos.log" 2>&1 &
+    minos_pid=$!
+    pids+=($!)
+    for _ in $(seq 1200); do
+        ctl windows 2> /dev/null | awk -F'\t' '$1 == "minos" && $4 != "0x0" { f = 1 } END { exit !f }' && break
+        kill -0 "$minos_pid" 2> /dev/null || break
+        sleep 0.1
+    done
+    mwalk() { walk_app "$(basename "$minos")" "$@"; }
+    for _ in $(seq 100); do
+        mwalk --states > "$W/mtree" 2>> "$W/walk.log" && grep -q '^ *list item "notes.txt"' "$W/mtree" && break
+        sleep 0.2
+    done
+    echo "What a screen reader finds of Minos's files:"
+    sed -n '/^ *list box /,$p' "$W/mtree"
+    check "Minos's window, named after its title" grep -qxF '  frame "Minos"' "$W/mtree"
+    check "its gallery, a list of the files" grep -qxE ' +list box "Files"' "$W/mtree"
+    check "a file, an item named after it, its kind and size the description" \
+        grep -qxE ' +list item "notes.txt" - TXT file, 0 B actions=click' "$W/mtree"
+    check "a folder" grep -qxE ' +list item "Music" - Folder actions=click' "$W/mtree"
+    both_names() { grep -qE '^ +list item "报告.txt" - TXT file' "$1" && grep -qE '^ +list item "ملاحظات.txt" - TXT file' "$1"; }
+    check "a Chinese and an Arabic file name, as they are" both_names "$W/mtree"
+    check "no control without a name in Minos" unnamed "$W/mtree"
+    mwalk --press "notes.txt" 2>> "$W/walk.log"
+    for _ in $(seq 50); do
+        mwalk --states > "$W/mtree2" 2>> "$W/walk.log" && grep -qE '^ +list item "notes.txt" .*\[selected\]' "$W/mtree2" && break
+        sleep 0.2
+    done
+    check "a reader's click selects a file, and it says so" grep -qxE ' +list item "notes.txt" - TXT file, 0 B \[selected\] actions=click' "$W/mtree2"
+    mrunning() { kill -0 "$minos_pid" 2> /dev/null; }
+    check "Minos is still running" mrunning
+fi
 [ "$fails" = 0 ] && { echo "settings_a11y.sh: passed"; exit 0; }
-echo "settings_a11y.sh: $fails failed; Settings' log:"
-tail -20 "$W/settings.log"
+echo "settings_a11y.sh: $fails failed"
+[ "$settings_fails" != 0 ] && { echo "Settings' log:"; tail -20 "$W/settings.log"; }
+[ -n "$minos" ] && [ "$fails" != "$settings_fails" ] && { echo "Minos's log:"; tail -20 "$W/minos.log"; }
 exit 1

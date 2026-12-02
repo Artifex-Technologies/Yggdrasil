@@ -1068,7 +1068,29 @@ fn icon_button(ui: &mut egui::Ui, pal: &Palette, icon: Icon, tip: &str, enabled:
     }
     let col = if enabled { pal.text } else { pal.dim.gamma_multiply(0.45) };
     icons::paint(ui.painter(), rect.shrink(7.0), icon, col);
+    // a button to screen readers, named as its tooltip
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
     resp.on_hover_text(tip)
+}
+
+/// A file or folder of the list or the gallery to screen readers: an item named after it, selected or not, what kind it is (and
+/// its size) the description. Nothing is done while no screen reader listens.
+fn item_for_readers(r: &egui::Response, e: &Entry, selected: bool) {
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListBoxOption, true, &e.name));
+    r.ctx.accesskit_node_builder(r.id, |node| {
+        node.set_selected(selected);
+        let kind = listing::type_name(e);
+        node.set_description(if e.is_dir { kind.to_string() } else { format!("{kind}, {}", listing::human_size(e.size)) });
+    });
+}
+
+/// The list or gallery's place to screen readers: a list of the folder's items, more than one of which can be selected.
+fn files_for_readers(ui: &egui::Ui) {
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+        node.set_role(egui::Role::ListBox);
+        node.set_label("Files");
+        node.set_multiselectable();
+    });
 }
 
 fn entry_icon(ui: &mut egui::Ui, pal: &Palette, st: &State, e: &Entry, size: f32) {
@@ -1357,6 +1379,9 @@ fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, actions: 
             let w = (10.0 + 18.0 + 6.0 + pin_w + galley.size().x + 8.0 + 20.0 + 6.0).min(230.0);
             let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click_and_drag());
             let active = i == pane.active;
+            // a tab to screen readers, named after its folder, selected while shown
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, true, tab_title(&dir)));
+            resp.ctx.accesskit_node_builder(resp.id, |node| node.set_selected(active));
             // tabs can be dragged: along the strip to a new place, or out of the window into a window of their own
             resp.dnd_set_drag_payload(DragTab(pi, i));
             let after = ui.input(|inp| inp.pointer.hover_pos()).is_some_and(|p| p.x > rect.center().x);
@@ -1407,6 +1432,7 @@ fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, actions: 
             // close button
             let cr = Rect::from_center_size(pos2(rect.right() - 15.0, rect.center().y), vec2(18.0, 18.0));
             let cresp = ui.interact(cr, resp.id.with("close"), Sense::click());
+            cresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close tab"));
             if cresp.hovered() {
                 ui.painter().circle_filled(cr.center(), 9.0, pal.hover.gamma_multiply(1.6));
             }
@@ -1559,6 +1585,8 @@ fn breadcrumb(ui: &mut egui::Ui, pal: &Palette, t: &mut TabView, pi: usize, widt
         let w = seg_w(i);
         let srect = Rect::from_min_size(pos2(x, rect.top() + 3.0), vec2(w, 24.0));
         let r = ui.interact(srect, bg.id.with(("crumb", i)), Sense::click());
+        // a button to screen readers, named after the folder it goes to
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &segs[i].0));
         if r.hovered() {
             ui.painter().rect_filled(srect, CornerRadius::same(6), pal.hover);
         }
@@ -1580,6 +1608,10 @@ fn breadcrumb(ui: &mut egui::Ui, pal: &Palette, t: &mut TabView, pi: usize, widt
             x += 14.0;
         }
     }
+    // the empty part of the bar to screen readers: a button that turns it into a field to type a location in, the folder shown
+    // its description
+    bg.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Type a location"));
+    bg.ctx.accesskit_node_builder(bg.id, |node| node.set_description(dir.to_string_lossy()));
     if bg.clicked() {
         t.editing = true;
         t.edit_fresh = true;
@@ -1785,7 +1817,8 @@ fn draw_pane(
     let mut bg_area = ui.available_rect_before_wrap();
     bg_area.max.y -= 26.0; // the item count below the list
                            // a drag on it draws a box that selects what it covers (YGG-77)
-    let bg = ui.interact(bg_area, ui.scope_id().with(("minos-list-bg", cx.pi)), Sense::click_and_drag());
+                           // for the pointer only: no stop for Tab, nothing to screen readers (the items are the list)
+    let bg = ui.interact(bg_area, ui.scope_id().with(("minos-list-bg", cx.pi)), Sense::CLICK | Sense::DRAG);
     let drag_scroll = drag_scrolls(ui.ctx());
     ui.ctx().data_mut(|d| d.remove::<Vec<(Rect, PathBuf)>>(egui::Id::unique(("minos-item-rects", cx.pi))));
     let read_only = in_pc || in_archive;
@@ -1873,7 +1906,8 @@ fn draw_pane(
                         h.col(|ui| header_cell(ui, &pal, "Size", None, sort, &mut new_sort, None));
                         h.col(|ui| header_cell(ui, &pal, "Usage", None, sort, &mut new_sort, None));
                     })
-                    .body(|body| {
+                    .body(|mut body| {
+                        files_for_readers(body.ui_mut());
                         body.rows(30.0, order.len(), |mut row| {
                             let pos = row.index();
                             let e = &shown[order[pos]];
@@ -1905,6 +1939,7 @@ fn draw_pane(
                                 });
                             });
                             let r = row.response();
+                            item_for_readers(&r, e, selected.contains(&e.path));
                             record_item(&ectx, cx.pi, Rect::from_min_size(r.rect.min, vec2(r.rect.width(), 30.0)), &e.path);
                             entry_interact(&ectx, &r, e, pos, &order, shown, selected, anchor, &cx, actions);
                         });
@@ -1972,7 +2007,8 @@ fn draw_pane(
                         r.context_menu(|ui| menu(ui));
                     }
                 })
-                .body(|body| {
+                .body(|mut body| {
+                    files_for_readers(body.ui_mut());
                     body.rows(28.0, rows.len(), |mut row| {
                         let (pos, head) = rows[row.index()];
                         if head {
@@ -2004,6 +2040,7 @@ fn draw_pane(
                             });
                         }
                         let r = row.response();
+                        item_for_readers(&r, e, selected.contains(&e.path));
                         record_item(&ectx, cx.pi, Rect::from_min_size(r.rect.min, vec2(r.rect.width(), 28.0)), &e.path);
                         entry_interact(&ectx, &r, e, pos, &order, shown, selected, anchor, &cx, actions);
                     });
@@ -2022,6 +2059,7 @@ fn draw_pane(
                 .scroll_source(egui::containers::scroll_area::ScrollSource { drag: drag_scroll, ..Default::default() })
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
+                        files_for_readers(ui);
                         for (pos, &i) in order.iter().enumerate() {
                             if let Some((_, title)) = heads.iter().find(|(p, _)| *p == pos) {
                                 // a group starts on a line of its own, under its heading
@@ -2035,6 +2073,7 @@ fn draw_pane(
                             let cell = vec2(size + 12.0, size + 34.0);
                             let (rect, _) = ui.allocate_exact_size(cell, Sense::hover());
                             let r = ui.interact(rect, ui.scope_id().with(("cell", pos)), Sense::click_and_drag());
+                            item_for_readers(&r, e, selected.contains(&e.path));
                             if selected.contains(&e.path) {
                                 ui.painter().rect_filled(rect, CornerRadius::same(8), pal.select);
                             } else if r.hovered() {
@@ -3866,6 +3905,8 @@ fn side_row_with(
 ) -> egui::Response {
     let h = if bar.is_some() { 40.0 } else { 28.0 };
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), h), if drag { Sense::click_and_drag() } else { Sense::click() });
+    // as Settings' sidebar to screen readers: a button named after the place, selected while it is shown
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
     let row = Rect::from_min_size(rect.min, vec2(rect.width(), 28.0));
     if selected {
         ui.painter().rect_filled(row, CornerRadius::same(8), pal.select);
@@ -3976,6 +4017,7 @@ impl App {
             dir == target || dir == places::disk_path(&d.name)
         };
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, d.display_name()));
         let busy = self.dev_busy.is_some();
         let eject_rect = Rect::from_center_size(pos2(rect.right() - 16.0, rect.top() + 16.0), vec2(24.0, 22.0));
         let over_eject = d.removable && r.hover_pos().is_some_and(|p| eject_rect.contains(p));
@@ -4165,6 +4207,7 @@ impl App {
                     CloudState::Ready => self.nav_row(ui, pal, Icon::Cloud, pal.dim, &c.label, &c.path, None, None, actions),
                     CloudState::NotMounted => {
                         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &c.label));
                         if r.hovered() {
                             ui.painter().rect_filled(rect, CornerRadius::same(8), pal.hover);
                         }

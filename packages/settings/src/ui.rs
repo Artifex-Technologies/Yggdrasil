@@ -36,7 +36,8 @@ pub fn footnote(ui: &mut egui::Ui, pal: &Palette, text: &str) {
 
 /// One row: title (and subtitle) on the left, `control` on the right. The control is laid out
 /// first and the text wraps in the space left, so narrow windows never overlap the two. Rows
-/// after the first in a group get a hairline above them.
+/// after the first in a group get a hairline above them. Screen readers hear a control in it that has no name of its own (a
+/// switch, a slider, a drop-down) named after the title (`egui::Ui::name_inputs`: nothing is done while none listens).
 pub fn row(ui: &mut egui::Ui, pal: &Palette, first: bool, title: &str, subtitle: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
     row_with(
         ui,
@@ -46,8 +47,28 @@ pub fn row(ui: &mut egui::Ui, pal: &Palette, first: bool, title: &str, subtitle:
             ui.add(egui::Label::new(RichText::new(title).size(14.0)).wrap());
         },
         subtitle,
-        control,
+        |ui| ui.name_inputs(title, control),
     );
+}
+
+/// To screen readers, `resp` (a row's click target, or its clicked title) is a button named `name` that opens a page, with
+/// `about` (the row's grey line) as its description. Nothing is done while no screen reader listens.
+pub fn opens_page(resp: &egui::Response, name: &str, about: Option<&str>) {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, resp.enabled(), name));
+    resp.ctx.accesskit_node_builder(resp.id, |node| {
+        // a clicked title label had its text (and the ›) as its value
+        node.clear_value();
+        if let Some(a) = about {
+            node.set_description(a);
+        }
+    });
+}
+
+/// The › at the end of a row that opens a page: only a picture of where the row leads, so screen readers skip it (the row is
+/// a button to them, `opens_page`).
+pub fn chevron(ui: &mut egui::Ui, pal: &Palette) {
+    let r = ui.label(RichText::new("\u{203a}").size(20.0).color(pal.dim));
+    ui.ctx().accesskit_node_builder(r.id, |node| node.set_hidden());
 }
 
 /// A row whose title opens a page of its own (a › after it; underlined, with a hand, on hover); the control on the right works
@@ -67,6 +88,7 @@ pub fn link_row(
         first,
         |ui| {
             let r = ui.add(egui::Label::new(RichText::new(format!("{title}  \u{203a}")).size(14.0)).sense(Sense::click()));
+            opens_page(&r, title, subtitle);
             if r.hovered() {
                 ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1.0, pal.text));
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -136,7 +158,8 @@ pub enum NetClick {
 }
 
 /// A Wi-Fi network's row, as on a phone: a check mark when this computer is on it, the name (and a line under it), then on the
-/// right a padlock when it is secured, the signal bars and an (i). The whole row is one button; the (i) is a button of its own.
+/// right a padlock when it is secured, the signal bars and an (i). The whole row is one button; the (i) is a button of its own
+/// on top of it (for the pointer, Tab and screen readers alike), named "NAME details".
 #[allow(clippy::too_many_arguments)]
 pub fn net_row(
     ui: &mut egui::Ui,
@@ -180,31 +203,54 @@ pub fn net_row(
         });
     });
     let resp = ui.interact(r.response.rect, id.with("net"), Sense::click());
-    let over_info = resp.hover_pos().is_some_and(|p| info.expand(2.0).contains(p));
+    let info_resp = info_button_over(ui, &resp, info, id, title, subtitle);
     if resp.hovered() {
         let mut hl = r.response.rect.expand2(vec2(6.0, 0.0));
         hl.min.y += if first { 3.0 } else { 4.0 };
         hl.max.y -= 3.0;
-        ui.painter().set(bg, egui::Shape::rect_filled(hl, CornerRadius::same(8), if over_info { Color32::TRANSPARENT } else { pal.hover }));
+        ui.painter().set(bg, egui::Shape::rect_filled(hl, CornerRadius::same(8), pal.hover));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if over_info {
+    if info_resp.hovered() {
         ui.painter().circle_filled(info.center(), 13.0, pal.hover);
     }
     crate::icons::paint(ui.painter(), info.shrink(3.0), crate::icons::Icon::Info, pal.accent);
-    if resp.clicked() {
-        if resp.interact_pointer_pos().is_some_and(|p| info.expand(2.0).contains(p)) {
-            NetClick::Info
-        } else {
-            NetClick::Row
-        }
+    clicked(&resp, Some(&info_resp))
+}
+
+/// A row's (i): a button of its own over the row's (`row`, the whole row), registered after it so that it is on top and takes
+/// its own clicks. Screen readers hear the row as a button named `title` (described by `about`) and the (i) as "TITLE details".
+fn info_button_over(
+    ui: &mut egui::Ui,
+    row: &egui::Response,
+    info: egui::Rect,
+    id: egui::Id,
+    title: &str,
+    about: Option<&str>,
+) -> egui::Response {
+    row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+    if let Some(a) = about {
+        row.ctx.accesskit_node_builder(row.id, |node| node.set_description(a));
+    }
+    let resp = ui.interact(info.expand(2.0), id.with("info"), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title} details")));
+    resp
+}
+
+/// What a click on a row with an (i) was.
+fn clicked(row: &egui::Response, info: Option<&egui::Response>) -> NetClick {
+    if info.is_some_and(egui::Response::clicked) {
+        NetClick::Info
+    } else if row.clicked() {
+        NetClick::Row
     } else {
         NetClick::None
     }
 }
 
 /// A device's row, as on a phone: its name (and a line under it), a status on the right ("Connected", "Not Connected") and, with
-/// `info`, an (i). The whole row is one button; the (i) is a button of its own.
+/// `info`, an (i). The whole row is one button (to screen readers named after the device, its status the description); the
+/// (i) is a button of its own on top of it, as in `net_row`.
 pub fn status_row(
     ui: &mut egui::Ui,
     pal: &Palette,
@@ -228,31 +274,38 @@ pub fn status_row(
         });
     });
     let resp = ui.interact(r.response.rect, id.with("status"), Sense::click());
-    let over_info = resp.hover_pos().is_some_and(|p| info.expand(2.0).contains(p));
+    let about = match subtitle {
+        Some(s) => format!("{status}. {s}"),
+        None => status.to_string(),
+    };
+    let info_resp = if info_button {
+        Some(info_button_over(ui, &resp, info, id, title, Some(&about)))
+    } else {
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+        resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(about.as_str()));
+        None
+    };
     if resp.hovered() {
         let mut hl = r.response.rect.expand2(vec2(6.0, 0.0));
         hl.min.y += if first { 3.0 } else { 4.0 };
         hl.max.y -= 3.0;
-        ui.painter().set(bg, egui::Shape::rect_filled(hl, CornerRadius::same(8), if over_info { Color32::TRANSPARENT } else { pal.hover }));
+        ui.painter().set(bg, egui::Shape::rect_filled(hl, CornerRadius::same(8), pal.hover));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if over_info {
-        ui.painter().circle_filled(info.center(), 13.0, pal.hover);
-    }
-    if info_button {
+    if let Some(i) = &info_resp {
+        if i.hovered() {
+            ui.painter().circle_filled(info.center(), 13.0, pal.hover);
+        }
         crate::icons::paint(ui.painter(), info.shrink(3.0), crate::icons::Icon::Info, pal.accent);
     }
-    match (resp.clicked(), resp.interact_pointer_pos().is_some_and(|p| info.expand(2.0).contains(p))) {
-        (true, true) => NetClick::Info,
-        (true, false) => NetClick::Row,
-        _ => NetClick::None,
-    }
+    clicked(&resp, info_resp.as_ref())
 }
 
 /// The on/off switch, shared with the other apps (yggdrasil-ui).
 pub use yggdrasil_ui::widgets::switch;
 
-/// A row of mutually exclusive buttons; returns the index clicked.
+/// A row of mutually exclusive buttons; returns the index clicked. To screen readers they are radio buttons named by their
+/// words, the chosen one checked.
 pub fn segmented(ui: &mut egui::Ui, pal: &Palette, options: &[&str], selected: usize) -> Option<usize> {
     let mut clicked = None;
     let rtl = ui.layout().prefer_right_to_left();
@@ -269,7 +322,10 @@ pub fn segmented(ui: &mut egui::Ui, pal: &Palette, options: &[&str], selected: u
                     .fill(if sel { pal.accent } else { Color32::TRANSPARENT })
                     .corner_radius(CornerRadius::same(7))
                     .min_size(vec2(70.0, 26.0));
-                if ui.add(b).clicked() && !sel {
+                let resp = ui.add(b);
+                // one of a set to screen readers: a radio button, checked when chosen
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, sel, *o));
+                if resp.clicked() && !sel {
                     clicked = Some(i);
                 }
             }
@@ -291,6 +347,8 @@ pub fn action(ui: &mut egui::Ui, pal: &Palette, label: &str) -> egui::Response {
 /// An icon-only button in a row: a hover plate, the shape, and a tooltip.
 pub fn icon_button(ui: &mut egui::Ui, pal: &Palette, icon: crate::icons::Icon, tip: &str, enabled: bool, danger: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), if enabled { Sense::click() } else { Sense::hover() });
+    // a button to screen readers, named as its tooltip
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
     if enabled && resp.hovered() {
         ui.painter().rect_filled(
             rect,
@@ -349,7 +407,7 @@ pub fn gib(bytes: u64) -> String {
 }
 
 /// A row that opens a page: the whole row is the button, with a `>` at the end. `extra` draws anything between the text and the `>`.
-/// Returns true when it was clicked.
+/// Returns true when it was clicked. To screen readers the row is a button named `title`, described by `subtitle`.
 pub fn nav_row(
     ui: &mut egui::Ui,
     pal: &Palette,
@@ -362,6 +420,7 @@ pub fn nav_row(
         ui,
         pal,
         first,
+        title,
         |ui| {
             ui.add(egui::Label::new(RichText::new(title).size(14.0)).wrap());
         },
@@ -370,11 +429,13 @@ pub fn nav_row(
     )
 }
 
-/// The same with a title drawn by `title` (more than one line of text, or text in a font of its own).
+/// The same with a title drawn by `title` (more than one line of text, or text in a font of its own); `name` is the button's
+/// name to screen readers.
 pub fn nav_row_with(
     ui: &mut egui::Ui,
     pal: &Palette,
     first: bool,
+    name: &str,
     title: impl FnOnce(&mut egui::Ui),
     subtitle: Option<&str>,
     extra: impl FnOnce(&mut egui::Ui),
@@ -383,11 +444,12 @@ pub fn nav_row_with(
     let id = ui.next_auto_id();
     let r = ui.scope(|ui| {
         row_with(ui, pal, first, title, subtitle, |ui| {
-            ui.label(RichText::new("\u{203a}").size(20.0).color(pal.dim));
+            chevron(ui, pal);
             extra(ui);
         });
     });
     let resp = ui.interact(r.response.rect, id.with("nav"), Sense::click());
+    opens_page(&resp, name, subtitle);
     if resp.hovered() {
         // Inside the card with an even gap, clear of the hairline above and the one below.
         let mut hl = r.response.rect.expand2(vec2(6.0, 0.0));
@@ -464,9 +526,10 @@ pub struct Picked {
     pub typing: bool,
 }
 
-/// A small square of a colour, to click.
+/// A small square of a colour, to click (to screen readers a button named by its code, `#7c54d6`).
 pub fn swatch(ui: &mut egui::Ui, c: [u8; 3], side: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, yggdrasil_conf::lighting::hex(c)));
     ui.painter().rect_filled(rect, 4.0, Color32::from_rgb(c[0], c[1], c[2]));
     resp
 }

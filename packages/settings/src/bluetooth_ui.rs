@@ -407,6 +407,10 @@ impl App {
                             ui.add_enabled_ui(p.leds.writable, |ui| {
                                 for (name, rgb) in COLOURS.iter().rev() {
                                     let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+                                    // a radio button to screen readers, named after the colour, checked when it is the light's
+                                    resp.widget_info(|| {
+                                        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), current == Some(*rgb), *name)
+                                    });
                                     let c = if *rgb == [0, 0, 0] { pal.field } else { egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]) };
                                     ui.painter().circle_filled(r.center(), 10.0, c);
                                     if current == Some(*rgb) || resp.hovered() {

@@ -290,8 +290,8 @@ pub fn apply(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>) {
     apply_opacity(ctx, dark, accent, 100)
 }
 
-/// `apply`, with the window's backgrounds `pct` percent opaque (for a see-through window). Every app applies its look every
-/// frame, so this also names the window for screen readers (`name_window`).
+/// `apply`, with the window's backgrounds `pct` percent opaque (for a see-through window). It also names the window for screen
+/// readers (`name_window`), as `apply_accessibility` does: an app that applies its look each frame (Settings) has it named so.
 pub fn apply_opacity(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>, pct: u32) {
     name_window(ctx);
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(LOOK_ID), (dark, accent, pct)));
@@ -348,8 +348,11 @@ pub fn apply_opacity(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>, p
 /// Text size, reduced motion and high contrast from Settings > Accessibility (panel.conf), and the system font from Settings > Appearance >
 /// Fonts (`fonts::refresh`): read at the first frame, then again only when a file in the settings folder is written (an
 /// inotify watch on a thread of its own wakes the window then). Nothing wakes an idle app for it: a once-a-second look kept
-/// every app waking (YGG-17). Call it at the top of every frame of every app.
+/// every app waking (YGG-17). Call it at the top of every frame of every app; it also names the window for screen readers
+/// (`name_window`: egui builds the tree anew each frame), which an app that applies its look only when it changes (Minos)
+/// needs.
 pub fn apply_accessibility(ctx: &egui::Context) {
+    name_window(ctx);
     cursor_rest(ctx);
     if !settings_changed(ctx, "accessibility") {
         return;

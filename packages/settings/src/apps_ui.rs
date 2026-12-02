@@ -181,6 +181,7 @@ impl App {
                     ui.painter().hline(r.left()..=r.right(), r.top(), Stroke::new(1.0, pal.border));
                 }
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
+                ui::opens_page(&resp, &a.name, None);
                 if resp.hovered() {
                     ui.painter().rect_filled(rect.shrink2(vec2(-6.0, 2.0)), CornerRadius::same(8), pal.hover.gamma_multiply(0.6));
                 }
@@ -345,7 +346,8 @@ impl App {
                 );
                 // clicking the name toggles it too (the part of the row left of the controls)
                 let name_area = Rect::from_min_max(pos2(left, top), pos2(left + (ui.available_width() - 260.0).max(120.0), top + 44.0));
-                if ui.interact(name_area, ui.scope_id().with("net-name"), Sense::click()).clicked() {
+                // for the pointer only (no stop for Tab, nothing to screen readers): the switch is the control
+                if ui.interact(name_area, ui.scope_id().with("net-name"), Sense::CLICK).clicked() {
                     net = Some(if allowed { NetMode::Block } else { NetMode::Allow });
                 }
                 if a.net != NetMode::Block {

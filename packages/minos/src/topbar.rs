@@ -106,6 +106,8 @@ fn menu_button(ui: &mut egui::Ui, pal: &Palette, icon: Icon, tip: &str, active: 
     }
     icons::paint(ui.painter(), Rect::from_min_size(rect.min + vec2(7.0, 7.0), vec2(16.0, 16.0)), icon, pal.text);
     icons::paint(ui.painter(), Rect::from_min_size(rect.min + vec2(27.0, 11.0), vec2(10.0, 10.0)), Icon::ChevronDown, pal.dim);
+    // a button to screen readers, named as its tooltip
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     resp.on_hover_text(tip)
 }
 
@@ -124,6 +126,7 @@ fn new_button(ui: &mut egui::Ui, pal: &Palette, enabled: bool) -> egui::Response
     ui.painter().galley(pos2(tx, rect.center().y - galley.size().y / 2.0), galley.clone(), col);
     let cx = tx + galley.size().x + 4.0;
     icons::paint(ui.painter(), Rect::from_min_size(pos2(cx, rect.top() + 10.0), vec2(10.0, 10.0)), Icon::ChevronDown, pal.dim);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "New folder or file"));
     resp.on_hover_text("New folder or file")
 }
 

@@ -4,6 +4,8 @@ name, description and actions, read with plain D-Bus calls (python-dbus) on the 
 
   walk_atspi.py APP               the tree of the application called APP, one node a line, indented by depth:
                                   role "name" - description actions=click
+  walk_atspi.py APP --states      the same with what a screen reader says of a control's state after its description:
+                                  role "name" - description [checked,pressed,selected,disabled] actions=click
   walk_atspi.py APP --press NAME  do the first action of APP's first node called NAME, as a screen reader's "click" does
   walk_atspi.py APP --focused     the nodes of APP that have the focus (AT-SPI's "focused" state), one a line: role "name"
 
@@ -23,9 +25,11 @@ ROLES = {
     29: "label",
     31: "list",
     32: "list item",
+    37: "page tab",
     39: "panel",
     40: "password text",
     43: "button",
+    44: "radio button",
     48: "scroll bar",
     62: "toggle button",
     63: "tool bar",
@@ -33,12 +37,17 @@ ROLES = {
     75: "application",
     79: "entry",
     83: "heading",
+    98: "list box",
     111: "log",
 }
 
 bus = dbus.bus.BusConnection(os.environ["AT_SPI_BUS_ADDRESS"])
 # AtspiStateType's "focused": its bit in the first word of GetState's two
 FOCUSED = 12
+# the states --states shows, by their bits in that word (AtspiStateType): a check box's or radio button's "checked", a toggle
+# button's (or switch's) "pressed", a list item's "selected"; "disabled" is a control (a node with an action) without "sensitive"
+STATES = (("checked", 4), ("pressed", 20), ("selected", 23))
+SENSITIVE = 24
 
 
 def call(ref, interface, method, *args):
@@ -74,6 +83,14 @@ def focused(ref):
     return bool(int(call(ref, ACCESSIBLE, "GetState")[0]) & (1 << FOCUSED))
 
 
+def states(ref, acts):
+    word = int(call(ref, ACCESSIBLE, "GetState")[0])
+    shown = [name for name, bit in STATES if word & (1 << bit)]
+    if acts and not word & (1 << SENSITIVE):
+        shown.append("disabled")
+    return " [%s]" % ",".join(shown) if shown else ""
+
+
 def name_of(ref):
     try:
         return str(prop(ref, ACCESSIBLE, "Name"))
@@ -84,7 +101,7 @@ def name_of(ref):
 def main():
     if not (
         len(sys.argv) == 2
-        or (len(sys.argv) == 3 and sys.argv[2] == "--focused")
+        or (len(sys.argv) == 3 and sys.argv[2] in ("--focused", "--states"))
         or (len(sys.argv) == 4 and sys.argv[2] == "--press")
     ):
         sys.exit(__doc__)
@@ -101,14 +118,16 @@ def main():
                 return
         print("walk_atspi: %s has no node called %r with an action" % (sys.argv[1], sys.argv[3]), file=sys.stderr)
         sys.exit(1)
-    if len(sys.argv) == 3:
+    if len(sys.argv) == 3 and sys.argv[2] == "--focused":
         for _, ref, role, name, _, _ in nodes(app):
             if focused(ref):
                 print('%s "%s"' % (role, name))
         return
-    for depth, _, role, name, description, acts in nodes(app):
+    with_states = len(sys.argv) == 3
+    for depth, ref, role, name, description, acts in nodes(app):
         description = " - " + description if description else ""
-        print('%s%s "%s"%s%s' % ("  " * depth, role, name, description, " actions=" + ",".join(acts) if acts else ""))
+        state = states(ref, acts) if with_states else ""
+        print('%s%s "%s"%s%s%s' % ("  " * depth, role, name, description, state, " actions=" + ",".join(acts) if acts else ""))
 
 
 main()

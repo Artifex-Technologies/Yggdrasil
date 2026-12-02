@@ -1988,6 +1988,8 @@ impl App {
             } else {
                 ui.add(egui::Image::new(format!("file://{}", a.logo)).fit_to_exact_size(vec2(96.0, 96.0)).sense(Sense::click()))
             };
+            // a picture to screen readers, named after the system (its clicks are the hidden way to Developer options)
+            logo.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, format!("{} logo", a.os)));
             if logo.clicked() {
                 if ctx.input(|i| i.key_down(egui::Key::Backtick)) {
                     if self.dev_last.elapsed() > std::time::Duration::from_secs(3) {
@@ -2725,7 +2727,11 @@ impl App {
                         let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
                         let c = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
                         ui.painter().circle_filled(rect.center(), 10.0, c);
-                        if a.accent == Some(*rgb) || (a.accent.is_none() && *rgb == yggdrasil_conf::integrations::default_accent()) {
+                        let current =
+                            a.accent == Some(*rgb) || (a.accent.is_none() && *rgb == yggdrasil_conf::integrations::default_accent());
+                        // one of a set to screen readers: a radio button named after the colour, checked when in use
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, current, *name));
+                        if current {
                             ui.painter().circle_stroke(rect.center(), 12.5, egui::Stroke::new(2.0, pal.text));
                         }
                         if resp.on_hover_text(*name).clicked() {
@@ -5133,6 +5139,13 @@ fn account_row(ui: &mut egui::Ui, pal: &Palette, first: bool, a: &users::Account
         kind.push("cannot sign in".into());
     }
     p.text(egui::pos2(x, rect.center().y + 10.0), egui::Align2::LEFT_CENTER, kind.join(" · "), egui::FontId::proportional(12.0), pal.dim);
+    // drawn, not laid out: to screen readers a button named after the account (selected while its page shows), what kind of
+    // account it is the description
+    let who = if a.full_name.is_empty() { a.login.as_str() } else { a.full_name.as_str() };
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, if me { format!("{who} (you)") } else { who.to_string() })
+    });
+    resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(kind.join(", ")));
     resp.clicked()
 }
 
@@ -5219,6 +5232,8 @@ fn color_picker_section(ui: &mut egui::Ui, pal: &Palette) {
             ui.horizontal_wrapped(|ui| {
                 for c in history {
                     let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+                    // a button to screen readers, named by the colour in the format chosen (what a click copies)
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format.text(c)));
                     ui.painter().rect_filled(rect, CornerRadius::same(6), egui::Color32::from_rgb(c.0, c.1, c.2));
                     if resp.hovered() {
                         ui.painter().rect_stroke(rect, CornerRadius::same(6), egui::Stroke::new(2.0, pal.text), egui::StrokeKind::Outside);

@@ -1,5 +1,24 @@
 # Accessibility audit (2026-10-16)
 
+**Status 2026-12-02 (YGG-234):** what the egui apps draw by hand has a name and a state for screen readers now. The on/off
+switch (`yggdrasil_ui::widgets::switch`) is a toggle button named after its row, pressed when on. In Settings a row that opens a
+page is a button named by its title, its grey line the description (the › after it is skipped); a Wi-Fi network's or a
+device's row is a button and its (i) a button of its own, "NAME details" (also a stop for Tab now); a control in a row that has
+no name of its own (a switch, a slider, a drop-down) is named after the row's title (`egui::Ui::name_inputs`); a segmented
+choice, the accent colours and a controller's light-bar colours are radio buttons, the chosen one checked; accounts and apps
+are buttons by name, icon buttons by their tooltip, and the About page's logo a picture. In Minos the files of the details list
+and the gallery are the items of a list "Files", each named after the file (Chinese or Arabic names as they are), its kind and
+size the description, selected or not; the tabs, the address bar's folders, the toolbar and the sidebar are named buttons.
+The title bar's drag strip and Minos's empty list area take no keyboard focus any more, so they are no Tab stop and nothing
+unnamed to a reader. Nothing of this is built while no screen reader listens (egui builds no tree then; yggdrasil-ui's
+`without_a_reader_nothing_is_built`). Proof: `tests/a11y/settings_a11y.sh` (CI) reads Settings' General, Wi-Fi & Network,
+About and Accessibility pages and Minos's gallery over AT-SPI and finds no control without a name on them; a page's row is a
+button by its title that a reader's click opens; High contrast is a toggle button "High contrast" that a reader's click turns
+pressed; Minos's files are list items by name, kind and size, and a reader's click selects one. Not heard with Orca on a real
+session yet. Still without names: Settings' fan-curve editor and display arrangement (drawn canvases), the column resize
+handles of Minos's details list (egui_extras'), and the hand-drawn controls of the other egui apps (Agora, the Task Manager and
+the rest were not gone through).
+
 **Status 2026-12-02 (YGG-229):** the egui apps (Settings, Minos, Agora, the installer, the Task Manager, Saga MD, the password
 box, Calculator and the rest) speak to screen readers on this system. They were silent: eframe 0.36 brought `accesskit_unix`
 0.21, which switched its accessibility on only when `org.a11y.Status`'s `ScreenReaderEnabled` changed, and at-spi2-core 2.62 has
@@ -14,8 +33,8 @@ click on Wi-Fi & Network opens that page. With the eframe 0.36 build the registr
 app wakes no more than before: Calculator idle on the headless compositor with an accessibility bus, voluntary context switches
 of all its threads over a minute: 0 before and 0 after with no screen reader; with one switched on 0 before (it never joined) and
 4 after, the registry's liveness check (at-spi2-registryd pings every application it lists every 30 seconds). Not heard with
-Orca on a real session yet. Still without names: what the apps draw by hand rather than with egui's widgets (Settings' rows
-that open a page are a click target beside their label, the on/off switches, Minos's grid).
+Orca on a real session yet. Still without names then: what the apps draw by hand rather than with egui's widgets (named in
+Settings and Minos since YGG-234, above).
 
 **Status 2026-12-02 (YGG-209):** the colour filters are back in Settings > Accessibility, done by Yggdrasil's compositor:
 greyscale, and red-green (protanopia), green-red (deuteranopia) and blue-yellow (tritanopia), the same Daltonize corrections
@@ -81,7 +100,7 @@ on one: those results are listed as "unverified".
 
 | Piece | Toolkit | Screen reader (AT-SPI) | Keyboard only | Notes |
 | --- | --- | --- | --- | --- |
-| Settings, Minos, admin password box (polkit), keyring-sync | egui/eframe 0.38 | **Yes** since 2026-12-02 (YGG-229, status above): the window by its title and egui's own widgets by name; what an app draws by hand (Settings' rows that open a page, the on/off switches, Minos's grid) has no name yet | Tab and arrows work in egui widgets; some custom-drawn rows (Settings rows, Minos grid) may be skipped | Settings checked over AT-SPI (`tests/a11y/settings_a11y.sh`); not yet with Orca |
+| Settings, Minos, admin password box (polkit), keyring-sync | egui/eframe 0.38 | **Yes** since 2026-12-02 (YGG-229, YGG-234, status above): the window by its title, egui's own widgets and what Settings and Minos draw by hand (rows that open a page, the on/off switches, Minos's files) by name and state | Tab and arrows work in egui widgets; Tab reaches the hand-drawn rows, switches and files too | Settings and Minos checked over AT-SPI (`tests/a11y/settings_a11y.sh`); not yet with Orca |
 | Top bar, dock, start menu, notification toasts, notification pane, tray | custom tiny-skia on layer-shell (`yggdrasil-panel`) | Bar, dock, pop-ups and kept notifications: yes (item 1); start menu, calendar and Fylgja's cards: no | Start menu: Super, typing, Tab/arrows/Enter/Escape. Dock, bar, tray and toast buttons: no keyboard path | text size (up to 1.75 times), high contrast and reduce motion since 2026-12-02 (status above); the dock's icons keep their own size |
 | Lock screen | custom (`yggdrasil-lock`) | **Yes** since 2026-12-01: its window, the password field and what it says (AccessKit over AT-SPI); its on-screen keyboard's button and keys since 2026-12-02 | Password typing and Enter only | the account's own text size and high contrast since 2026-12-02; an on-screen keyboard of its own (item 8) |
 | Login screen | custom (`yggdrasil-greeter`, the lock's code) | **Yes** since 2026-12-02: the window "Sign in", the password field, the power buttons with their labels, the session and the account as combo boxes with their names (YGG-92) and what it says (the lock's a11y.rs) | Typing, Enter, Up/Down for the account, F2 for the session, Tab to the power buttons and Enter on them; by touch, drop-downs for the session and the account (item 8) | text size and high contrast when an account shares them (item 4); the lock screen's on-screen keyboard (item 8) |

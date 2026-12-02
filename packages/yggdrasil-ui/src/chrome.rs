@@ -46,9 +46,10 @@ pub fn fills(w: f32, h: f32, screen_w: f32, screen_h: f32) -> bool {
     w + 160.0 >= screen_w && h + 160.0 >= screen_h
 }
 
-/// The rest of the strip: drag to move the window, double-click to maximize or restore.
+/// The rest of the strip: drag to move the window, double-click to maximize or restore. For the pointer and fingers only: it
+/// takes no keyboard focus, so it is no stop for Tab and nothing (unnamed) to screen readers.
 pub fn drag_area(ui: &mut egui::Ui, width: f32) {
-    let (_, resp) = ui.allocate_exact_size(vec2(width.max(0.0), ui.available_height().max(30.0)), Sense::click_and_drag());
+    let (_, resp) = ui.allocate_exact_size(vec2(width.max(0.0), ui.available_height().max(30.0)), Sense::CLICK | Sense::DRAG);
     if resp.drag_started_by(egui::PointerButton::Primary) {
         let ctx = ui.ctx();
         if ctx.input(|i| i.any_touches()) {

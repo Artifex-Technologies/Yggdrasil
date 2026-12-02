@@ -635,6 +635,7 @@ fn kind_row(ui: &mut egui::Ui, pal: &Palette, first: bool, kind: Kind, current: 
         ui,
         pal,
         first,
+        &format!("{}, {}", kind.title(), current.name),
         |ui| {
             ui.label(RichText::new(kind.title()).size(14.0));
             let family = preview_name(current.id);

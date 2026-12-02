@@ -211,7 +211,7 @@ fn option_row(ui: &mut egui::Ui, pal: &Palette, first: bool, icon: Icon, title: 
             },
             sub,
             |ui| {
-                ui.label(RichText::new("\u{203a}").size(20.0).color(pal.dim));
+                ui::chevron(ui, pal);
                 if !count.is_empty() {
                     ui.label(RichText::new(count).color(pal.dim));
                 }
@@ -219,6 +219,9 @@ fn option_row(ui: &mut egui::Ui, pal: &Palette, first: bool, icon: Icon, title: 
         );
     });
     let resp = ui.interact(r.response.rect, id.with("opt"), egui::Sense::click());
+    // to screen readers the count comes before the grey line
+    let about = [count, sub.unwrap_or_default()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(". ");
+    ui::opens_page(&resp, title, Some(&about).filter(|a| !a.is_empty()).map(String::as_str));
     if resp.hovered() {
         let mut hl = r.response.rect.expand2(egui::vec2(6.0, 0.0));
         hl.min.y += if first { 3.0 } else { 4.0 };
