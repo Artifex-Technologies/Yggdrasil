@@ -255,7 +255,9 @@ page with made-up networks and joins nothing.
   switch, under its group's heading (entries of a group listed together, in the file's order); an entry starts switched on when
   `chosen` is true, its `chosen_if_exists` file is on the live system (the medium carries it), or this computer asks for it: a USB
   device plugged in from one of its `chosen_if_usb` vendors (hex ids from /sys/bus/usb/devices/*/idVendor, compared without case) or
-  exactly one of its `vendor:product` ids, or the computer is what `chosen_if_machine` says. `usb_kind` narrows a vendor id to one kind
+  exactly one of its `vendor:product` ids, or the computer is what `chosen_if_machine` says (one rule, or a list of rules of which
+  any one will do; a rule's keys all hold: `cpu_vendor`, `battery`, `tablet_switch`, `absent` (a path that must not exist) and
+  `present` (a path that must exist, such as a Thunderbolt controller's /sys/bus/thunderbolt/devices/domain0)). `usb_kind` narrows a vendor id to one kind
   of device, read from the device's USB interfaces: `keyboard`, `mouse`, `input` (either: the HID boot interfaces every keyboard,
   mouse and wireless receiver has), `printer` (USB printer class) or `gamepad` (an Xbox controller's own interface); a Corsair fan
   controller is then no Corsair keyboard. That matching is packages/device-offers' library, which the installed system uses again to

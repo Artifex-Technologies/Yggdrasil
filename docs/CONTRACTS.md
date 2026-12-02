@@ -13,6 +13,13 @@ Yggdrasil accepts newer files. The full shape: [INTEGRATIONS.md](INTEGRATIONS.md
 Used by: Labyrinth OS (Sarina's `assistant` file, its installer, branding, package backend, where reports go), LykanOS (its installer, Sarina),
 Heimdall (`security`), Limbo (`apps`), the bar add-ons in this repository (`bar-item`).
 
+The installer integration's `extras` file (its optional parts, also the device list the installed system offers from:
+[INSTALLER.md](INSTALLER.md), packages/device-offers) ticks an entry by `chosen_if_exists`, `chosen_if_usb` (+ `usb_kind`) and
+`chosen_if_machine`. Since 2026-12-02 `chosen_if_machine` may be a list of rules of which any one will do, and a rule may say
+`present` (a path that must exist) beside `absent`; one rule as an object works as before. An older Yggdrasil ticks nothing
+by a list. Used by: Labyrinth OS's `installer-extras.json` (its `firmware-updates` entry: a laptop, or a Thunderbolt
+controller).
+
 ### The assistant's update verdict (`update_verdict` in an `assistant` integration file)
 
 A file whose first line is `approved` or `held`, then one `name old -> new` line per update tried; Settings > General >

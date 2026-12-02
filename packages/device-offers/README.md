@@ -31,7 +31,9 @@ this computer asks for it, by the same code the installer ticks it with (this cr
   - `gamepad`.
   These are read from the device's USB interfaces under /sys. So a Corsair fan controller is not a Corsair keyboard, and a HyperX
   mouse (HP's vendor id) is not an HP printer.
-- `chosen_if_machine`: what the computer is (processor maker, battery, tablet-mode switch, a path that must not exist).
+- `chosen_if_machine`: what the computer is (processor maker, battery, tablet-mode switch, a path that must not exist, a path that
+  must exist such as a Thunderbolt controller's /sys/bus/thunderbolt/devices/domain0): one rule whose keys all hold, or a list of
+  rules of which any one will do ("a laptop, or a Thunderbolt controller").
 
 An entry is also skipped when:
 

@@ -7,7 +7,7 @@
 //!   counts only for a device of the entry's `usb_kind` when it gives one: "keyboard", "mouse" or "input" (either; the HID boot
 //!   interfaces every keyboard and mouse has), "printer" (USB printer class), "gamepad" (an Xbox controller's own interface). So a
 //!   Corsair fan controller is not a Corsair keyboard, and a HyperX mouse (HP's vendor id) is not an HP printer.
-//! - `chosen_if_machine`: what the computer is (Hardware::matches).
+//! - `chosen_if_machine`: what the computer is (Hardware::matches): one rule, or a list of rules of which any one will do.
 //!
 //! Everything here reads files and answers; nothing runs a program.
 
@@ -164,8 +164,10 @@ impl Hardware {
     }
 
     /// `chosen_if_machine`: every key it gives holds. "cpu_vendor" (as /proc/cpuinfo says it), "battery" and "tablet_switch"
-    /// (true or false), "absent" (an absolute path that must not exist: a place where the software would refuse to run). A
-    /// key this program does not know never ticks the entry; neither does an empty rule.
+    /// (true or false), "absent" (an absolute path that must not exist: a place where the software would refuse to run),
+    /// "present" (an absolute path that must exist: a part of the computer the kernel shows there, such as a Thunderbolt
+    /// controller's /sys/bus/thunderbolt/devices/domain0). A key this program does not know never ticks the entry; neither does an
+    /// empty rule.
     pub fn matches(&self, rule: &Map<String, Value>, exists: &dyn Fn(&str) -> bool) -> bool {
         !rule.is_empty()
             && rule.iter().all(|(k, v)| match k.as_str() {
@@ -173,8 +175,19 @@ impl Hardware {
                 "battery" => v.as_bool() == Some(self.battery),
                 "tablet_switch" => v.as_bool() == Some(self.tablet_switch),
                 "absent" => v.as_str().is_some_and(|p| p.starts_with('/') && !exists(p)),
+                "present" => v.as_str().is_some_and(|p| p.starts_with('/') && exists(p)),
                 _ => false,
             })
+    }
+
+    /// `chosen_if_machine` as an entry gives it: one rule (an object), or a list of rules of which any one will do ("a laptop,
+    /// or a computer with a Thunderbolt controller"). Anything else asks for nothing.
+    pub fn matches_any(&self, rules: &Value, exists: &dyn Fn(&str) -> bool) -> bool {
+        match rules {
+            Value::Object(r) => self.matches(r, exists),
+            Value::Array(list) => list.iter().any(|r| r.as_object().is_some_and(|r| self.matches(r, exists))),
+            _ => false,
+        }
     }
 }
 
@@ -184,9 +197,9 @@ pub fn sw_has_tablet_mode(bits: &str) -> bool {
 }
 
 /// An entry of the OS's list is asked for by this computer: a device plugged in (`chosen_if_usb`, `usb_kind`) or what the computer
-/// is (`chosen_if_machine`). `exists` answers for paths (the file system, outside tests).
+/// is (`chosen_if_machine`, one rule or a list of them). `exists` answers for paths (the file system, outside tests).
 pub fn wanted(e: &Value, hw: &Hardware, exists: &dyn Fn(&str) -> bool) -> bool {
-    hw.plugged(&e["chosen_if_usb"], e["usb_kind"].as_str()) || e["chosen_if_machine"].as_object().is_some_and(|r| hw.matches(r, exists))
+    hw.plugged(&e["chosen_if_usb"], e["usb_kind"].as_str()) || hw.matches_any(&e["chosen_if_machine"], exists)
 }
 
 /// The OS's components (its `components` file: `{"components": [{"id", "packages", "aur", "pkgbuild"}, ...]}`): each id with every
@@ -468,7 +481,9 @@ mod tests {
             {"id": "osk", "components": ["osk"], "chosen_if_machine": {"tablet_switch": true}},
             {"id": "odd", "components": ["osk"], "chosen_if_machine": {"tablet_switch": true, "colour": "red"}},
             {"id": "empty", "components": ["osk"], "chosen_if_machine": {}},
-            {"id": "sarina", "name": "Sarina", "components": ["sarina"], "chosen_if_exists": "/usr/bin/sarina"}
+            {"id": "sarina", "name": "Sarina", "components": ["sarina"], "chosen_if_exists": "/usr/bin/sarina"},
+            {"id": "firmware", "components": ["firmware"], "chosen_if_usb": ["27c6:6594"],
+             "chosen_if_machine": [{"battery": true}, {"present": "/sys/bus/thunderbolt/devices/domain0"}, "odd", {}]}
         ]})
     }
 
@@ -507,12 +522,12 @@ mod tests {
             Hardware { usb: vec![Usb::new("06cb", "00fc", &[])], cpu_vendor: "GenuineIntel".into(), battery: true, tablet_switch: true };
         assert_eq!(
             wanted_ids(&yoga, &|_| false),
-            ["fingerprint", "thermald", "osk"],
+            ["fingerprint", "thermald", "osk", "firmware"],
             "an unknown rule key or an empty rule asks for nothing"
         );
         assert_eq!(
             wanted_ids(&yoga, &|p| p.ends_with("dytc_lapmode")),
-            ["fingerprint", "osk"],
+            ["fingerprint", "osk", "firmware"],
             "a ThinkPad whose firmware runs the cooling"
         );
         let other_reader = Hardware { usb: vec![Usb::new("06cb", "00a2", &[])], ..yoga.clone() };
@@ -521,6 +536,22 @@ mod tests {
             wanted_ids(&Hardware { cpu_vendor: "GenuineIntel".into(), ..Default::default() }, &|_| false).is_empty(),
             "an Intel desktop"
         );
+    }
+
+    /// A list of machine rules asks when any one of them holds; `present` wants a path that is there.
+    #[test]
+    fn any_one_of_a_list_of_machine_rules_will_do() {
+        let desktop = Hardware { cpu_vendor: "AuthenticAMD".into(), ..Default::default() };
+        let thunderbolt = |p: &str| p == "/sys/bus/thunderbolt/devices/domain0";
+        assert!(wanted_ids(&desktop, &|_| false).is_empty(), "a desktop without Thunderbolt: nothing");
+        assert_eq!(wanted_ids(&desktop, &thunderbolt), ["firmware"], "a desktop with a Thunderbolt controller");
+        assert_eq!(wanted_ids(&Hardware { battery: true, ..desktop.clone() }, &|_| false), ["firmware"], "any laptop");
+        let reader = Hardware { usb: vec![Usb::new("27c6", "6594", &[])], ..desktop.clone() };
+        assert_eq!(wanted_ids(&reader, &|_| false), ["firmware"], "a reader it updates, plugged into a desktop");
+        let rule = |v: Value| desktop.matches_any(&v, &thunderbolt);
+        assert!(rule(json!({"present": "/sys/bus/thunderbolt/devices/domain0"})), "one rule as an object, as before");
+        assert!(!rule(json!({"present": "sys/bus/thunderbolt/devices/domain0"})), "a relative path never");
+        assert!(!rule(json!([])) && !rule(json!([{}])) && !rule(json!("battery")) && !rule(Value::Null), "nothing to hold: no");
     }
 
     fn comps() -> Vec<(String, Vec<String>)> {

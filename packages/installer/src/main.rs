@@ -73,7 +73,8 @@ struct Extra {
     group: String,
     /// Chosen to start with (`chosen`; `chosen_if_exists`: a file on the live system, i.e. this medium carries it;
     /// `chosen_if_usb`: a plugged-in USB device from one of these vendors, hex ids such as "1532", of the entry's `usb_kind` when it
-    /// gives one, or this exact device, "06cb:00fc"; or `chosen_if_machine`: what the computer is; see device_offers::wanted).
+    /// gives one, or this exact device, "06cb:00fc"; or `chosen_if_machine`: what the computer is, one rule or a list of which any
+    /// one will do; see device_offers::wanted).
     chosen: bool,
 }
 
@@ -1839,6 +1840,12 @@ mod tests {
         assert!(chosen(&desktop, &|_| false).is_empty(), "an Intel desktop: none of it");
         let amd_laptop = Hardware { cpu_vendor: "AuthenticAMD".into(), battery: true, ..Default::default() };
         assert!(chosen(&amd_laptop, &|_| false).is_empty());
+        // a list of machine rules: any one of them ticks it (a laptop, or a Thunderbolt controller)
+        let text =
+            r#"{"extras":[{"id":"fwupd","chosen_if_machine":[{"battery":true},{"present":"/sys/bus/thunderbolt/devices/domain0"}]}]}"#;
+        let ticked = |hw: &Hardware, exists: &dyn Fn(&str) -> bool| parse_extras(text, exists, hw).2[0].chosen;
+        assert!(ticked(&amd_laptop, &|_| false) && !ticked(&desktop, &|_| false));
+        assert!(ticked(&desktop, &|p| p == "/sys/bus/thunderbolt/devices/domain0"), "a desktop with a Thunderbolt controller");
     }
 
     #[test]
