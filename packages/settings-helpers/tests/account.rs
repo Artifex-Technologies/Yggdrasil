@@ -214,12 +214,12 @@ fn test_list_shows_login_accounts_and_who_is_admin() {
 #[test]
 fn test_add_standard_user_never_puts_the_password_on_a_command_line() {
     let w = accounts();
-    let r = w.run(&["add", "alex", "--full-name", "Alex: The Great\nroot"], "correct horse 9\n", &[], &[]);
+    let r = w.run(&["add", "example", "--full-name", "Example: The Great\nroot"], "correct horse 9\n", &[], &[]);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let c = w.calls();
-    assert!(c.contains("useradd -m -s /bin/bash -c Alex  The Great root -G users,audio,video,storage,lp alex"), "{c}");
+    assert!(c.contains("useradd -m -s /bin/bash -c Example  The Great root -G users,audio,video,storage,lp example"), "{c}");
     assert!(!c.split("chpasswd").next().unwrap().contains("wheel"));
-    assert!(c.contains("chpasswd alex:correct horse 9"));
+    assert!(c.contains("chpasswd example:correct horse 9"));
     assert!(!c.split("chpasswd").next().unwrap().contains("correct horse"));
 }
 
@@ -237,7 +237,7 @@ fn test_bad_names_short_passwords_and_duplicates_are_refused() {
     for bad in ["Root", "1abc", "a b", "a:b", "../x", "", "root", "sarina", "claude-agent2", long.as_str()] {
         assert_ne!(w.run(&["add", bad], "longenough1\n", &[], &[]).code, 0, "{bad}");
     }
-    assert_ne!(w.run(&["add", "alex"], "short\n", &[], &[]).code, 0);
+    assert_ne!(w.run(&["add", "example"], "short\n", &[], &[]).code, 0);
     assert_ne!(w.run(&["add", "sam"], "longenough1\n", &[], &[]).code, 0);
     assert!(!w.calls().contains("useradd"));
 }
@@ -245,9 +245,9 @@ fn test_bad_names_short_passwords_and_duplicates_are_refused() {
 #[test]
 fn test_a_failed_password_rolls_the_account_back() {
     let w = accounts();
-    let r = w.run(&["add", "alex"], "longenough1\n", &[("CHPASSWD_FAIL", "1")], &[]);
+    let r = w.run(&["add", "example"], "longenough1\n", &[("CHPASSWD_FAIL", "1")], &[]);
     assert_ne!(r.code, 0);
-    assert!(w.calls().contains("userdel -r alex"));
+    assert!(w.calls().contains("userdel -r example"));
 }
 
 #[test]
@@ -281,7 +281,7 @@ fn test_needs_root_when_not_testing() {
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
-    let r = w.run(&["add", "alex"], "longenough1\n", &[], &["YGGDRASIL_ACCOUNT_TEST"]);
+    let r = w.run(&["add", "example"], "longenough1\n", &[], &["YGGDRASIL_ACCOUNT_TEST"]);
     assert_ne!(r.code, 0);
     assert!(r.stderr.contains("root"));
 }
@@ -292,18 +292,18 @@ fn test_needs_root_when_not_testing() {
 fn names_built_to_slip_through_are_refused_before_any_tool_runs() {
     let w = accounts();
     for bad in [
-        "alex\n",
-        "alex\nroot",
-        "-ralex",
+        "example\n",
+        "example\nroot",
+        "-rexample",
         "--admin",
-        "al ex",
-        "alex;id",
+        "ex ample",
+        "example;id",
         "$(id)",
-        "al\u{0435}x",
+        "\u{0435}xample",
         "\u{fb01}x",
-        "ALEX",
-        "_alex",
-        "alex/..",
+        "EXAMPLE",
+        "_example",
+        "example/..",
         "a\0b",
         "claude-agentx",
         "Sarina",
@@ -324,7 +324,7 @@ fn names_built_to_slip_through_are_refused_before_any_tool_runs() {
 fn a_full_name_cannot_add_fields_or_lines_to_the_password_file() {
     let w = accounts();
     let evil = "x:0:0:root:/root:/bin/bash\nmallory::0:0::/:/bin/sh,\r\u{1}\u{1f}";
-    assert_eq!(w.run(&["add", "alex", "--full-name", evil], "longenough1\n", &[], &[]).code, 0);
+    assert_eq!(w.run(&["add", "example", "--full-name", evil], "longenough1\n", &[], &[]).code, 0);
     let line = w.calls().lines().find(|l| l.starts_with("useradd")).unwrap().to_string();
     let comment = line.split(" -c ").nth(1).unwrap().split(" -G ").next().unwrap().to_string();
     assert!(!comment.contains(':') && !comment.contains(','), "{line}");

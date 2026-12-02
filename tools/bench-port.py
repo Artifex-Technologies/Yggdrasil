@@ -460,7 +460,7 @@ def settings_cases(old):
     _, e = world_env("account", sc.account_world(sc.PASSWD_B, sc.GROUP_B, "# the OS's own\nclaude-agent*\nsarina\n", sudoers=("robin",)),
                      PKEXEC_UID="1000", YGGDRASIL_ACCOUNT_TEST="1")
     cases.append(Case("account list", [PY, old["account"], "list"], [rs("account"), "list"], e))
-    cases.append(Case("account add (a new user, stand-in tools)", [PY, old["account"], "add", "alex"], [rs("account"), "add", "alex"], e,
+    cases.append(Case("account add (a new user, stand-in tools)", [PY, old["account"], "add", "example"], [rs("account"), "add", "example"], e,
                       stdin=b"longenough1\n"))
     # bootscreen
     G = "GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX_DEFAULT='quiet loglevel=3'\nGRUB_CMDLINE_LINUX=\"\"\n"

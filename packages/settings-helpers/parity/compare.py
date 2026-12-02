@@ -309,29 +309,29 @@ def account_cases(py, rs):
         "nofiles": lambda w: (stubs(w), {"YGGDRASIL_PASSWD": os.path.join(w, "none"), "YGGDRASIL_GROUP": os.path.join(w, "none"),
                                          "YGGDRASIL_PROTECTED_ACCOUNTS": os.path.join(w, "none"), "YGGDRASIL_SUDOERS_D": os.path.join(w, "none")})[1],
     }
-    names = ["alex", "alex\n", "Alex", "1abc", "a b", "a:b", "../x", "", "root", "sarina", "claude-agent2", "x" * 31, "a" + "b" * 30, "x" * 32,
-             "-ralex", "--admin", "al\u0435x", "alex;id", "$(id)", "sam", "bob", "kept", "_x", "a-b_c9"]
+    names = ["example", "example\n", "Example", "1abc", "a b", "a:b", "../x", "", "root", "sarina", "claude-agent2", "x" * 31, "a" + "b" * 30, "x" * 32,
+             "-rexample", "--admin", "\u0435xample", "example;id", "$(id)", "sam", "bob", "kept", "_x", "a-b_c9"]
     cases = []
     for w in worlds:
         cases += [(w, ["list"], b"", {}), (w, ["groups"], b"", {}), (w, [], b"", {}), (w, ["--help"], b"", {}), (w, ["-h"], b"", {}), (w, ["bogus"], b"", {})]
     for n in names:
         cases.append(("B", ["add", n], b"longenough1\n", {}))
     for args, stdin, env in [
-        (["add", "alex", "--full-name", "Alex: The Great\nroot"], b"correct horse 9\n", {}),
-        (["add", "alex", "--admin", "--full-name"], b"longenough1\n", {}),
-        (["add", "alex", "--full-name", "--admin"], b"longenough1\n", {}),
-        (["add", "alex", "--full-name", "x:0:0:root:/root:/bin/bash\nm::0:0::/:/bin/sh,\r\x01\x1f \u3000"], b"longenough1\n", {}),
-        (["add", "alex", "--full-name", "\u00e9" * 70], b"longenough1\n", {}),
-        (["add", "alex", "--full-name", " :,\n "], b"longenough1\n", {}),
-        (["add", "alex"], b"short\n", {}),
-        (["add", "alex"], b"", {}),
-        (["add", "alex"], ("\u00e9" * 8 + "\n").encode(), {}),
-        (["add", "alex"], ("\u00e9" * 7 + "\n").encode(), {}),
-        (["add", "alex"], b"pa:ss word\r\nmore\n", {}),
-        (["add", "alex"], b"longenough\xff\n", {}),
-        (["add", "alex"], b"longenough1\n", {"FAIL_chpasswd": "chpasswd: bad"}),
-        (["add", "alex"], b"longenough1\n", {"FAIL_useradd": "useradd: boom"}),
-        (["add", "alex"], b"longenough1\n", {"GETENT": "alex:x:5:5::/:/bin/sh"}),
+        (["add", "example", "--full-name", "Example: The Great\nroot"], b"correct horse 9\n", {}),
+        (["add", "example", "--admin", "--full-name"], b"longenough1\n", {}),
+        (["add", "example", "--full-name", "--admin"], b"longenough1\n", {}),
+        (["add", "example", "--full-name", "x:0:0:root:/root:/bin/bash\nm::0:0::/:/bin/sh,\r\x01\x1f \u3000"], b"longenough1\n", {}),
+        (["add", "example", "--full-name", "\u00e9" * 70], b"longenough1\n", {}),
+        (["add", "example", "--full-name", " :,\n "], b"longenough1\n", {}),
+        (["add", "example"], b"short\n", {}),
+        (["add", "example"], b"", {}),
+        (["add", "example"], ("\u00e9" * 8 + "\n").encode(), {}),
+        (["add", "example"], ("\u00e9" * 7 + "\n").encode(), {}),
+        (["add", "example"], b"pa:ss word\r\nmore\n", {}),
+        (["add", "example"], b"longenough\xff\n", {}),
+        (["add", "example"], b"longenough1\n", {"FAIL_chpasswd": "chpasswd: bad"}),
+        (["add", "example"], b"longenough1\n", {"FAIL_useradd": "useradd: boom"}),
+        (["add", "example"], b"longenough1\n", {"GETENT": "example:x:5:5::/:/bin/sh"}),
         (["admin", "sam", "on"], b"", {}),
         (["admin", "sam", "off"], b"", {}),
         (["admin", "sam", "off"], b"", {"FAIL_gpasswd": "gpasswd: user 'sam' is not a member of 'wheel'"}),
@@ -397,7 +397,7 @@ def account_cases(py, rs):
                 e["YGGDRASIL_ACCOUNT_TEST"] = "1"
             label = f"[{w}{'' if test_flag else ', root'}] account {args} stdin={stdin!r} env={env}"
             allow = None
-            if args[:1] == ["add"] and len(args) > 1 and args[1] == "alex\n":
+            if args[:1] == ["add"] and len(args) > 1 and args[1] == "example\n":
                 # the script's pattern ($ before a final newline) let it through to useradd; the Rust one refuses it
                 allow = lambda p, py, rs: rs.code == 2 and b"the user name must be" in rs.err
             compare("account", label, worlds[w], [sys.executable, py] + args, [rs] + args, e, stdin, sandbox=not test_flag, allow=allow)

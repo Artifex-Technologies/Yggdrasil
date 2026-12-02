@@ -9,7 +9,7 @@
 //!   - the only groups switched are the optional ones this system has (OPTIONAL_GROUPS).
 //!
 //! One check is stricter than the script's: its name pattern ended in `$`, which in Python also matches before a final
-//! newline, so "alex\n" passed it (useradd then refused the name). Here a newline is never part of a valid name.
+//! newline, so "example\n" passed it (useradd then refused the name). Here a newline is never part of a valid name.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

@@ -536,8 +536,8 @@ mod tests {
         // a session whose note is old but whose transcript was written a minute ago
         let mut n = serde_json::from_str::<Value>(&note(11, "600", "idle", "repo\u{202e}-b", now - 600)).unwrap();
         n["sessionId"] = json!("0a1b-2c");
-        n["cwd"] = json!("/home/alex/My_repo.git");
-        let tr = dir.join("../projects/-home-alex-My-repo-git");
+        n["cwd"] = json!("/home/example/My_repo.git");
+        let tr = dir.join("../projects/-home-example-My-repo-git");
         std::fs::create_dir_all(&tr).unwrap();
         let f = std::fs::File::create(tr.join("0a1b-2c.jsonl")).unwrap();
         f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs((now - 60) as u64)).unwrap();

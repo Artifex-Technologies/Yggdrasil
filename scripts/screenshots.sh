@@ -12,7 +12,7 @@
 #   --list         the pictures it makes, and stop
 #
 # Each picture is 1920x1080: the panel (wallpaper, top bar, dock) with the app as a window, in the dark style (in the light style
-# for a name ending in "-light"). The made-up system is in tests/screenshots: the account "alex" (Alex Example) on "example-pc",
+# for a name ending in "-light"). The made-up system is in tests/screenshots: the account "example" (Example User) on "example-pc",
 # a home folder with a few files, stand-ins for the programs the apps run directly (tests/screenshots/bin/standin), a
 # laptop's sensors and, for the desktop, a graphics card (tests/screenshots/drm: an AMD card's sysfs files, made-up numbers); Settings' pages get theirs from its fixtures (packages/settings/tests/fixtures: system.json, laptop.json,
 # wifi.json, peripherals.json, displays-single.json). Two sandboxes are made, a
@@ -129,21 +129,21 @@ shots() {
     shot settings-date-time-light       desktop settings datetime system
     shot settings-about                 desktop settings about system
     shot settings-report-problem        desktop settings about system
-    shot minos-explorer                 desktop app minos /home/alex/Documents
-    shot minos-privacy-menu             desktop app minos /home/alex/Music
-    shot minos-top                      desktop app minos /home/alex/Documents
-    shot minos-top-light                desktop app minos /home/alex/Documents
-    shot minos-properties               desktop app minos /home/alex/Documents
-    shot minos-settings                 desktop app minos /home/alex/Documents
-    shot minos-transfers                desktop app minos /home/alex/Documents --demo-transfers
-    shot minos-transfers-collapsed      desktop app minos /home/alex/Documents --demo-transfers=collapsed
-    shot minos-transfers-failed         desktop app minos /home/alex/Documents --demo-transfers=failed
-    shot minos-transfers-light          desktop app minos /home/alex/Documents --demo-transfers
+    shot minos-explorer                 desktop app minos /home/example/Documents
+    shot minos-privacy-menu             desktop app minos /home/example/Music
+    shot minos-top                      desktop app minos /home/example/Documents
+    shot minos-top-light                desktop app minos /home/example/Documents
+    shot minos-properties               desktop app minos /home/example/Documents
+    shot minos-settings                 desktop app minos /home/example/Documents
+    shot minos-transfers                desktop app minos /home/example/Documents --demo-transfers
+    shot minos-transfers-collapsed      desktop app minos /home/example/Documents --demo-transfers=collapsed
+    shot minos-transfers-failed         desktop app minos /home/example/Documents --demo-transfers=failed
+    shot minos-transfers-light          desktop app minos /home/example/Documents --demo-transfers
     shot taskmanager-processes          desktop app yggdrasil-taskmanager
     shot taskmanager                    desktop app yggdrasil-taskmanager
     shot marketplace                    desktop app agora
     shot calculator                     desktop app yggdrasil-calculator
-    shot saga-md                        desktop app saga-md "/home/alex/Documents/Trip plan.md"
+    shot saga-md                        desktop app saga-md "/home/example/Documents/Trip plan.md"
     shot installer-welcome              desktop app yggdrasil-installer --demo welcome
     shot installer-font                 desktop app yggdrasil-installer --demo font
     shot installer-network              desktop app yggdrasil-installer --demo network
@@ -249,7 +249,7 @@ inside() {
     local target=$repo/target data=$repo/tests/screenshots fixtures=$repo/packages/settings/tests/fixtures
     # global: the EXIT trap uses them
     work=$(mktemp -d /tmp/ygg-shots.XXXXXX)
-    export HOME=/home/alex USER=alex LOGNAME=alex LANG=en_US.UTF-8 TZ=${TZ:-America/Denver}
+    export HOME=/home/example USER=example LOGNAME=example LANG=en_US.UTF-8 TZ=${TZ:-America/Denver}
     if [ "${CI:-}" = true ]; then HOME=$work/home; fi
     mkdir -p "$HOME" "$work/run" "$work/bin" "$work/input"
     chmod 0700 "$work/run"

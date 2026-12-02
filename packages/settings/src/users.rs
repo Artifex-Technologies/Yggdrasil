@@ -232,7 +232,7 @@ pub fn valid_login(s: &str) -> bool {
         && c.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_')
 }
 
-/// A login name suggested from a full name ("Alex Rivera" -> "alex").
+/// A login name suggested from a full name ("Example Person" -> "example").
 pub fn suggest_login(full: &str) -> String {
     let first: String = full
         .split_whitespace()
@@ -291,11 +291,11 @@ mod tests {
 
     #[test]
     fn login_names_are_checked_and_suggested() {
-        assert!(valid_login("alex") && valid_login("a-b_9"));
-        for bad in ["", "Alex", "1abc", "a b", "a:b", "a.b", &"x".repeat(32)] {
+        assert!(valid_login("example") && valid_login("a-b_9"));
+        for bad in ["", "Example", "1abc", "a b", "a:b", "a.b", &"x".repeat(32)] {
             assert!(!valid_login(bad), "{bad}");
         }
-        assert_eq!(suggest_login("Alex Rivera"), "alex");
+        assert_eq!(suggest_login("Example Person"), "example");
         assert_eq!(suggest_login("  Ana-Maria O'Neil "), "anamaria");
         assert_eq!(suggest_login("9lives"), "");
     }

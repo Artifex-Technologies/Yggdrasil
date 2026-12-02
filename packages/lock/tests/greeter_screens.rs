@@ -59,7 +59,7 @@ fn run(tmp: &Path, name: &str, display: &Path) -> Vec<usize> {
         .env("WLR_RENDERER", "pixman")
         .env("WLR_LIBINPUT_NO_DEVICES", "1")
         .env("GREETER_CONF", &conf)
-        .env("YGGDRASIL_GREETER_USERS", "alex")
+        .env("YGGDRASIL_GREETER_USERS", "example")
         .env("YGGDRASIL_GREETER_DISPLAY", display)
         .stdout(Stdio::null())
         .stderr(Stdio::null())

@@ -619,10 +619,10 @@ mod tests {
             /dev/nvme0n1p2 500000000000 200000000000 300000000000 /\n\
             /dev/nvme0n1p1 1073741824 104857600 968884224 /boot\n\
             /dev/nvme0n1p9 33554432 1048576 32505856 /boot/efi\n\
-            /dev/sda1 2000000000000 1500000000000 500000000000 /run/media/alex/Big Disk\n\
+            /dev/sda1 2000000000000 1500000000000 500000000000 /run/media/example/Big Disk\n\
             tmpfs 8000000000 0 8000000000 /tmp\n";
         let d = parse_df(text);
-        assert_eq!(d.iter().map(|d| d.mount.as_str()).collect::<Vec<_>>(), ["/", "/boot", "/run/media/alex/Big Disk"]);
+        assert_eq!(d.iter().map(|d| d.mount.as_str()).collect::<Vec<_>>(), ["/", "/boot", "/run/media/example/Big Disk"]);
         assert_eq!(d[0].used, 200_000_000_000);
     }
 

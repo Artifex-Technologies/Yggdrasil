@@ -532,7 +532,7 @@ impl Transfers {
     #[cfg(debug_assertions)]
     pub fn demo(&mut self, mode: &str) {
         self.expanded = mode != "collapsed";
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/home/alex"));
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/home/example"));
         let pics = home.join("Pictures/Holiday 2025");
         let cloud = home.join("Proton Drive/Photos");
         let entry = |name: &str, size: u64, done: u64, state: FileState| FileEntry {

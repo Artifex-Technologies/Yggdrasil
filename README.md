@@ -86,7 +86,7 @@ Every shortcut, the desktop's own and each app's, is in [docs/SHORTCUTS.md](docs
 ## Screenshots
 
 Applications are shown as windows on a 1920×1080 desktop, in the dark style. Everything in them is made up: the account
-(Alex Example), the computer (example-pc), its files, networks, devices and numbers.
+(Example User), the computer (example-pc), its files, networks, devices and numbers.
 
 | | |
 | --- | --- |
