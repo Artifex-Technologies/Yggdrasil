@@ -2846,8 +2846,10 @@ impl App {
                 Some(t) => {
                     // its menus (xdg popups) in front, not clipped
                     let mut menus = vec![];
+                    // (from the program's own picture: a bar above it is not part of its surface)
+                    let own = picture_geometry(&w).loc;
                     for (popup, offset) in PopupManager::popups_for_surface(t.wl_surface()) {
-                        let o = (geo.loc + offset - popup.geometry().loc).to_physical_precise_round(s0);
+                        let o = (own + offset - popup.geometry().loc).to_physical_precise_round(s0);
                         menus.extend(render_elements_from_surface_tree::<R, WaylandSurfaceRenderElement<R>>(
                             renderer,
                             popup.wl_surface(),
