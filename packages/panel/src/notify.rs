@@ -9,6 +9,8 @@
 //!   * They are shown grouped by app, the groups ordered by their newest notification; a group with several
 //!     opens to show them all. Opening one goes to the app (and asks the app to show what it is about).
 //!   * A pop-up (a "toast") shows a new one at the bottom right for a few seconds.
+//!   * An app that offers the `inline-reply` action (chat apps) gets a reply field on the pop-up: what is typed there goes back to
+//!     it as `NotificationReplied`.
 //!
 //! The pure parts (the store, grouping, the text clean-up, times) are tested below; the D-Bus and Wayland
 //! parts are checked on the running desktop.
@@ -26,6 +28,10 @@ use crate::paint::{self, Fonts, Icons, Rgba};
 
 pub const MAX_KEPT: usize = 200;
 const MAX_TEXT: usize = 400;
+/// The action key of a reply typed into a notification (see `Notif::takes_reply`).
+pub const INLINE_REPLY: &str = "inline-reply";
+/// The longest reply the field takes, in characters.
+pub const MAX_REPLY: usize = 1000;
 /// The name the security monitor's alerts come under: its integration's `name`.
 pub fn security_app() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
@@ -60,6 +66,9 @@ pub struct Notif {
     /// The sound its pop-up plays: empty for the usual one, a file the app named (`sound-file`, `sound-name`), or "-" when
     /// the app asked for none (`suppress-sound`). Only for the arrival: not kept.
     pub sound: String,
+    /// The grey text in its reply field when the app takes a reply typed into the pop-up (see `takes_reply`): what the app
+    /// asked for (`x-kde-reply-placeholder-text`), or empty for the usual one.
+    pub reply: String,
 }
 
 impl Notif {
@@ -72,9 +81,24 @@ impl Notif {
         }
     }
 
+    /// Whether the app takes a reply typed into the notification: it offered the `inline-reply` action (the convention chat apps
+    /// use through libnotify and Electron). The pop-up then shows a reply field in place of a button for it.
+    pub fn takes_reply(&self) -> bool {
+        self.actions.iter().any(|(k, _)| k == INLINE_REPLY)
+    }
+
+    /// The grey text of the reply field while nothing is typed: the app's own, or "Reply".
+    pub fn reply_hint(&self) -> &str {
+        if self.reply.is_empty() {
+            "Reply"
+        } else {
+            &self.reply
+        }
+    }
+
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({"id": self.id, "app": self.app, "entry": self.entry, "icon": self.icon, "summary": self.summary,
-            "body": self.body, "urgency": self.urgency, "time": self.time, "link": self.link, "image": self.image,
+            "body": self.body, "urgency": self.urgency, "time": self.time, "link": self.link, "image": self.image, "reply": self.reply,
             "actions": self.actions.iter().map(|(k, l)| serde_json::json!([k, l])).collect::<Vec<_>>()})
     }
 
@@ -92,6 +116,7 @@ impl Notif {
             link: s("link"),
             image: s("image"),
             sound: String::new(),
+            reply: s("reply"),
             actions: v
                 .get("actions")
                 .and_then(|a| a.as_array())
@@ -350,6 +375,31 @@ pub fn emit_action(id: u32, key: &str) {
     }
 }
 
+/// What a reply typed into a pop-up sends: the text without the spaces around it, or None when that leaves nothing.
+pub fn reply_text(typed: &str) -> Option<String> {
+    let t = typed.trim();
+    (!t.is_empty()).then(|| t.chars().take(MAX_REPLY).collect())
+}
+
+/// The signal that tells an app what was replied to its notification `id`: `NotificationReplied(u id, s text)`, its member name and
+/// body as sent.
+pub fn replied_signal(id: u32, text: &str) -> (&'static str, (u32, String)) {
+    ("NotificationReplied", (id, text.to_string()))
+}
+
+/// Tells the sending app what the user replied (the caller then closes the notification, reason 2).
+pub fn emit_replied(id: u32, text: &str) {
+    if let Some(c) = CONN.get() {
+        let (member, body) = replied_signal(id, text);
+        let _ = c.emit_signal(None::<&str>, "/org/freedesktop/Notifications", "org.freedesktop.Notifications", member, &body);
+    }
+}
+
+/// The reply field's grey text an app asked for (hint `x-kde-reply-placeholder-text`), as plain text; empty when it asked for none.
+fn reply_placeholder(hints: &HashMap<String, zbus::zvariant::OwnedValue>) -> String {
+    hints.get("x-kde-reply-placeholder-text").and_then(|v| <&str>::try_from(v).ok()).map(clean).unwrap_or_default()
+}
+
 /// Pictures sent inline with notifications, saved as PNG files while their notification is kept.
 pub fn images_dir() -> PathBuf {
     yggdrasil_conf::dirs::cache().join("notification-images")
@@ -497,7 +547,7 @@ struct Server {
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl Server {
     fn get_capabilities(&self) -> Vec<String> {
-        ["body", "actions", "icon-static", "persistence"].iter().map(|s| s.to_string()).collect()
+        ["body", "actions", "icon-static", "persistence", INLINE_REPLY].iter().map(|s| s.to_string()).collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -521,6 +571,7 @@ impl Server {
         let icon = if app_icon.is_empty() { named.to_string() } else { app_icon };
         let image = image_of(&hints, id);
         let sound = sound_of(&hints);
+        let reply = reply_placeholder(&hints);
         let acts: Vec<(String, String)> = actions.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0].clone(), clean(&c[1]))).collect();
         let _ = self.tx.send(NMsg::New(Box::new(Notif {
             id,
@@ -535,6 +586,7 @@ impl Server {
             link: String::new(),
             image,
             sound,
+            reply,
         })));
         id
     }
@@ -630,6 +682,7 @@ pub fn spawn_disk_watch(tx: calloop::channel::Sender<NMsg>) {
                         link: "about".into(),
                         image: String::new(),
                         sound: String::new(),
+                        reply: String::new(),
                     })));
                 }
             }
@@ -701,6 +754,7 @@ pub fn from_alert(v: &serde_json::Value, min: &str, id: u32) -> Option<Notif> {
         link,
         image: String::new(),
         sound: String::new(),
+        reply: String::new(),
     })
 }
 
@@ -1144,22 +1198,57 @@ const TOAST_ACTIONS_H: f32 = 36.0;
 const TOAST_GAP: f32 = 8.0;
 const TOAST_MAX: usize = 3;
 
-/// The buttons a pop-up shows: the app's own actions except "default" (that is a click on the pop-up), at most two.
+/// The buttons a pop-up shows: the app's own actions except "default" (that is a click on the pop-up) and "inline-reply" (that
+/// is the reply field), at most two.
 pub fn toast_actions(n: &Notif) -> Vec<&(String, String)> {
-    n.actions.iter().filter(|(k, l)| k != "default" && !l.is_empty()).take(2).collect()
+    n.actions.iter().filter(|(k, l)| k != "default" && k != INLINE_REPLY && !l.is_empty()).take(2).collect()
 }
 
+/// A card: its text, a row for the app's buttons when it has any, and one for the reply field when it takes a reply.
 fn toast_height(n: &Notif) -> f32 {
-    if toast_actions(n).is_empty() {
-        TOAST_H
-    } else {
-        TOAST_H + TOAST_ACTIONS_H
+    let rows = usize::from(!toast_actions(n).is_empty()) + usize::from(n.takes_reply());
+    TOAST_H + rows as f32 * TOAST_ACTIONS_H
+}
+
+/// The pop-up surface is as tall as three cards with buttons, and a reply field on one of them; the cards stack up from its
+/// bottom.
+pub fn surface_h() -> u32 {
+    (TOAST_MAX as f32 * (TOAST_H + TOAST_ACTIONS_H + TOAST_GAP) + TOAST_ACTIONS_H) as u32
+}
+
+/// A pop-up's reply field as it is now: whose it is, what is typed in it, and whether typing goes there (the pop-up has the
+/// keyboard while it does).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reply {
+    pub id: u32,
+    pub text: String,
+    pub typing: bool,
+}
+
+impl Reply {
+    /// A key typed into the field: Backspace takes the last character away, other text is added (up to `MAX_REPLY`
+    /// characters). Enter and Escape are the caller's (send, leave). Whether the text changed.
+    pub fn type_key(&mut self, key: u32, typed: &str) -> bool {
+        if key == 14 {
+            return self.text.pop().is_some();
+        }
+        let chars: String = typed.chars().filter(|c| !c.is_control()).collect();
+        if chars.is_empty() || self.text.chars().count() + chars.chars().count() > MAX_REPLY {
+            return false;
+        }
+        self.text.push_str(&chars);
+        true
     }
 }
 
-/// The pop-up surface is as tall as three cards with buttons; the cards stack up from its bottom.
-pub fn surface_h() -> u32 {
-    (TOAST_MAX as f32 * (TOAST_H + TOAST_ACTIONS_H + TOAST_GAP)) as u32
+/// The end of `text` that fits in `max` physical pixels (a field shows the end of what is typed, where the caret is).
+fn tail_fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut start = 0;
+    while start < chars.len() && paint::text_width(font, size, &chars[start..].iter().collect::<String>()) > max {
+        start += 1;
+    }
+    chars[start..].iter().collect()
 }
 
 /// Draws the pop-ups (oldest on top, newest at the bottom corner) and returns their hits in physical pixels: first a card's
@@ -1169,6 +1258,7 @@ pub fn paint_toasts(
     s: f32,
     list: &[Notif],
     hover: Option<usize>,
+    reply: Option<&Reply>,
     fonts: &Fonts,
     icons: &mut Icons,
 ) -> Vec<crate::shell::Hit> {
@@ -1186,8 +1276,9 @@ pub fn paint_toasts(
         let r = (0.0, y, w, ch);
         let first_hit = hits.len();
         let acts = toast_actions(n);
-        // hits are pushed close, then actions, then the card; the card's index is known once they are
-        let card_idx = first_hit + 1 + acts.len();
+        // hits are pushed close, then actions, then the reply field and its Send, then the card; the card's index is known once
+        // they are
+        let card_idx = first_hit + 1 + acts.len() + if n.takes_reply() { 2 } else { 0 };
         let lit = hover.map(|i| i >= first_hit && i <= card_idx).unwrap_or(false);
         paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 16.0 * s, if lit { (14, 14, 18, 245) } else { (0, 0, 0, 238) });
         paint::stroke_rounded(
@@ -1257,6 +1348,76 @@ pub fn paint_toasts(
             paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 12.0) * s, (b.1 + 13.0) * s, WHITE, label);
             hits.push(Hit { rect: phys(b), action: Action::ToastButton(n.id, i) });
             bx += bw + 8.0;
+        }
+        // the reply field along the bottom, with its Send button
+        if n.takes_reply() {
+            let ry = y + TOAST_H - 6.0 + if acts.is_empty() { 0.0 } else { TOAST_ACTIONS_H };
+            let mine = reply.filter(|r| r.id == n.id);
+            let (text, typing) = mine.map(|r| (r.text.as_str(), r.typing)).unwrap_or(("", false));
+            let send = "Send";
+            let sw = paint::text_width(&fonts.bold, 11.5 * s, send) / s + 24.0;
+            let f = (tx, ry, right - tx - sw - 8.0, 26.0);
+            let fi = first_hit + 1 + acts.len();
+            paint::fill_rounded(
+                pix,
+                f.0 * s,
+                f.1 * s,
+                f.2 * s,
+                f.3 * s,
+                13.0 * s,
+                if hover == Some(fi) && !typing { (255, 255, 255, 34) } else { (255, 255, 255, 18) },
+            );
+            if typing {
+                paint::stroke_rounded(
+                    pix,
+                    (f.0 + 0.5) * s,
+                    (f.1 + 0.5) * s,
+                    (f.2 - 1.0) * s,
+                    (f.3 - 1.0) * s,
+                    13.0 * s,
+                    s,
+                    paint::accent(255),
+                );
+            }
+            let inner = (f.2 - 24.0) * s;
+            let mut caret_x = f.0 + 12.0;
+            if text.is_empty() {
+                paint::draw_text(
+                    pix,
+                    &fonts.regular,
+                    11.5 * s,
+                    (f.0 + 12.0) * s,
+                    (f.1 + 13.0) * s,
+                    DIM,
+                    &fit(&fonts.regular, 11.5 * s, n.reply_hint(), inner),
+                );
+            } else {
+                let shown = tail_fit(&fonts.regular, 11.5 * s, text, inner);
+                paint::draw_text(pix, &fonts.regular, 11.5 * s, (f.0 + 12.0) * s, (f.1 + 13.0) * s, WHITE, &shown);
+                caret_x += paint::text_width(&fonts.regular, 11.5 * s, &shown) / s + 1.0;
+            }
+            // a caret that stands still (a blinking one would wake the panel twice a second)
+            if typing {
+                paint::fill_rounded(pix, caret_x * s, (f.1 + 6.0) * s, (1.5 * s).max(1.0), 14.0 * s, 0.0, paint::accent(255));
+            }
+            hits.push(Hit { rect: phys(f), action: Action::ToastReply(n.id) });
+            let b = (right - sw, ry, sw, 26.0);
+            let ready = reply_text(text).is_some();
+            paint::fill_rounded(
+                pix,
+                b.0 * s,
+                b.1 * s,
+                b.2 * s,
+                b.3 * s,
+                13.0 * s,
+                match (ready, hover == Some(fi + 1)) {
+                    (true, _) => paint::accent(255),
+                    (false, true) => (255, 255, 255, 40),
+                    (false, false) => (255, 255, 255, 28),
+                },
+            );
+            paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 12.0) * s, (b.1 + 13.0) * s, if ready { WHITE } else { DIM }, send);
+            hits.push(Hit { rect: phys(b), action: Action::ToastSend(n.id) });
         }
         hits.push(Hit { rect: phys(r), action: Action::ToastOpen(n.id) });
     }
@@ -1348,6 +1509,7 @@ mod tests {
             link: String::new(),
             image: String::new(),
             sound: String::new(),
+            reply: String::new(),
         }
     }
 
@@ -1500,6 +1662,54 @@ mod tests {
     }
 
     #[test]
+    fn a_notification_offering_inline_reply_takes_a_typed_reply() {
+        // the action and the placeholder hint, as a chat app sends them
+        let hints: HashMap<String, zbus::zvariant::OwnedValue> = [(
+            "x-kde-reply-placeholder-text".to_string(),
+            zbus::zvariant::OwnedValue::try_from(zbus::zvariant::Value::from("Reply to <b>the group</b>")).unwrap(),
+        )]
+        .into();
+        let mut a = n(1, "Chat", "New message", 1);
+        a.actions = vec![("default".into(), "Open".into()), (INLINE_REPLY.into(), "Reply".into()), ("read".into(), "Mark read".into())];
+        a.reply = reply_placeholder(&hints);
+        assert!(a.takes_reply());
+        assert_eq!(a.reply_hint(), "Reply to the group", "the app's placeholder, as plain text");
+        assert_eq!(reply_placeholder(&HashMap::new()), "");
+        // the reply is a field, not a button: the other buttons stay, and the card has a row for each
+        assert_eq!(toast_actions(&a).iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["read"]);
+        assert_eq!(toast_height(&a), TOAST_H + 2.0 * TOAST_ACTIONS_H);
+        assert!(toast_height(&a) <= surface_h() as f32);
+        let mut b = n(2, "Mail", "x", 1);
+        assert!(!b.takes_reply());
+        assert_eq!(b.reply_hint(), "Reply");
+        b.actions = vec![(INLINE_REPLY.into(), "Reply".into())];
+        assert_eq!(toast_height(&b), TOAST_H + TOAST_ACTIONS_H);
+
+        // typing: text is added, Backspace takes the last character, control characters and too much are not
+        let mut r = Reply { id: 1, text: String::new(), typing: true };
+        assert!(r.type_key(35, "h") && r.type_key(23, "i") && r.type_key(57, " "));
+        assert!(!r.type_key(15, "\t"), "a Tab is not text");
+        assert!(r.type_key(14, ""));
+        assert_eq!(r.text, "hi");
+        r.text = "x".repeat(MAX_REPLY);
+        assert!(!r.type_key(30, "a"), "at most MAX_REPLY characters");
+
+        // what is sent: the text without the spaces around it, nothing for an empty field
+        assert_eq!(reply_text("  see you at 8 \n").as_deref(), Some("see you at 8"));
+        assert_eq!(reply_text(" \n "), None);
+        // the signal: NotificationReplied(u id, s text)
+        let (member, body) = replied_signal(7, "on my way");
+        assert_eq!(member, "NotificationReplied");
+        assert_eq!(body, (7, "on my way".to_string()));
+        let msg = zbus::message::Message::signal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", member)
+            .unwrap()
+            .build(&body)
+            .unwrap();
+        assert_eq!(msg.body().signature().to_string_no_parens(), "us", "two arguments: the id and the text");
+        assert_eq!(msg.body().deserialize::<(u32, String)>().unwrap(), body);
+    }
+
+    #[test]
     fn keeps_at_most_max() {
         let mut s = Store::default();
         for i in 0..(MAX_KEPT as u32 + 10) {
@@ -1516,7 +1726,8 @@ mod tests {
         let path = dir.join("n.json");
         let mut s = Store::load(Some(path.clone()));
         let mut a = n(7, "Mail", "hello", 55);
-        a.actions = vec![("default".into(), "Open".into())];
+        a.actions = vec![("default".into(), "Open".into()), (INLINE_REPLY.into(), "Reply".into())];
+        a.reply = "Write back".into();
         a.urgency = 2;
         s.add(a.clone());
         let back = Store::load(Some(path));
@@ -1603,6 +1814,7 @@ mod render {
             link: String::new(),
             image: String::new(),
             sound: String::new(),
+            reply: String::new(),
         };
         s.add(mk(1, "Mail", "Alice", "Are we still on for lunch?", 600, 1));
         s.add(mk(2, "Mail", "Bob", "Invoice attached for October", 120, 1));
@@ -1624,7 +1836,7 @@ mod render {
         let mut with_buttons = s.get(2).unwrap().clone();
         with_buttons.actions = vec![("allow".into(), "Allow".into()), ("deny".into(), "Deny".into())];
         let list = vec![with_buttons, s.get(3).unwrap().clone()];
-        let th = paint_toasts(&mut pix, 2.0, &list, None, &fonts, &mut icons);
+        let th = paint_toasts(&mut pix, 2.0, &list, None, None, &fonts, &mut icons);
         assert_eq!(th.len(), 6); // first: close, two buttons, card; second: close, card
                                  // a pop-up with a picture draws it in the icon's place (a green square here: nothing else on a card is green)
         let green = |p: &Pixmap| {
@@ -1642,11 +1854,26 @@ mod render {
         let mut pictured = s.get(4).unwrap().clone();
         pictured.image = file.to_string_lossy().into_owned();
         let mut with = Pixmap::new(720, 2 * surface_h()).unwrap();
-        paint_toasts(&mut with, 2.0, &[pictured], None, &fonts, &mut icons);
+        paint_toasts(&mut with, 2.0, &[pictured], None, None, &fonts, &mut icons);
         let _ = std::fs::remove_file(&file);
         let mut without = Pixmap::new(720, 2 * surface_h()).unwrap();
-        paint_toasts(&mut without, 2.0, &[s.get(4).unwrap().clone()], None, &fonts, &mut icons);
+        paint_toasts(&mut without, 2.0, &[s.get(4).unwrap().clone()], None, None, &fonts, &mut icons);
         assert!(green(&with) > 3000 && green(&without) == 0, "{} {}", green(&with), green(&without));
+        // a pop-up that takes a reply: its field along the bottom of the card, then Send; the headless compositor's test
+        // (packages/compositor/tests/apps.rs) clicks the field 100 px from the surface's left and 29 px above its bottom
+        let mut chat = s.get(4).unwrap().clone();
+        chat.actions = vec![(INLINE_REPLY.into(), "Reply".into())];
+        let mut pix = Pixmap::new(720, 2 * surface_h()).unwrap();
+        let typed = Reply { id: 4, text: "on my way".into(), typing: true };
+        let th = paint_toasts(&mut pix, 2.0, &[chat], None, Some(&typed), &fonts, &mut icons);
+        let at = |x: f32, y: f32| th.iter().find(|h| h.contains(x * 2.0, y * 2.0)).map(|h| h.action.clone());
+        let h = surface_h() as f32;
+        assert_eq!(at(100.0, h - 29.0), Some(crate::shell::Action::ToastReply(4)));
+        assert_eq!(at(TOAST_W as f32 - 30.0, h - 29.0), Some(crate::shell::Action::ToastSend(4)));
+        assert_eq!(th.len(), 4, "close, field, Send, card");
+        if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
+            pix.save_png(std::path::Path::new(&dir).join("toast-reply.png")).unwrap();
+        }
         if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
             pix.save_png(std::path::Path::new(&dir).join("toast.png")).unwrap();
         }

@@ -4,7 +4,7 @@ Yggdrasil's own notification service lives in the panel (`packages/panel/src/not
 
 ## What it does
 - Serves `org.freedesktop.Notifications` (Notify, CloseNotification, GetCapabilities, GetServerInformation, and the
-  NotificationClosed / ActionInvoked signals). Any app that uses `notify-send` or libnotify just works.
+  NotificationClosed / ActionInvoked / NotificationReplied signals). Any app that uses `notify-send` or libnotify just works.
 - Keeps up to 200 notifications in `~/.local/state/yggdrasil/notifications.json` until you open or clear them (they survive a
   panel restart or a reboot).
 - Shows them **grouped by app, the groups ordered by their newest notification**. A group with more than one has a count badge;
@@ -51,9 +51,34 @@ Only one program can own the name `org.freedesktop.Notifications`. What decides 
 - **Do not disturb:** a switch at the bottom of the list and in Settings > Appearance > Notifications (`notify_dnd`). No pop-ups while on (critical ones still show); everything is still kept.
 - **Unread badge:** a purple count beside the clock in the bar for notifications that arrived since the list was last looked at (Fylgja's Notifications section, or the pane, counts as looking). Click it to open the list. Kept in memory only.
 
+## Replying from a pop-up (2026-12-01)
+Chat apps (through libnotify or Electron) can ask for a reply typed into the notification: they offer the action `inline-reply`,
+and may give the field's grey text in the hint `x-kde-reply-placeholder-text`. The service lists `inline-reply` in
+GetCapabilities, which is how such an app knows it may.
+- The pop-up of such a notification shows a one-line **reply field** with a **Send** button along its bottom (the app's other
+  buttons stay above it). The field shows the app's grey text, or "Reply".
+- A pop-up takes no keyboard by itself. Clicking the field gives the pop-up the keyboard: the field gets a purple outline and a
+  caret, and what I type goes there (Backspace, held keys repeat). **Enter** (or Send) sends it: the app gets
+  `NotificationReplied(id, text)`, then `NotificationClosed(id, 2)` (dismissed by the user), the pop-up goes, and the keyboard
+  goes back to the window that had it. **Escape**, or a click on a window, leaves the field and sends nothing; what was typed
+  stays in the field until the pop-up goes. An empty field sends nothing.
+- The pop-up stays on screen while I type into it.
+- Light: the field asks the compositor for the keyboard only while I type into it (`on_demand`; taken at once with a moment of
+  `exclusive` on the click, as the click itself came before the pop-up asked), and nothing is timed while it waits; the caret
+  does not blink.
+- Screen readers find the field as a text field, "Reply to APP", with the app's grey text as its description, and "Send reply"
+  beside it; a reader's click on the field puts typing there.
+- Tested: the pure parts in `packages/panel/src/notify.rs` (the action and hint, typing, what is sent, the signal's arguments,
+  where the field is drawn), the screen reader's view in `a11y.rs`, and end to end on the headless compositor
+  (`a_reply_typed_into_a_notifications_pop_up_goes_to_its_app` in `packages/compositor/tests/apps.rs`): a notification with
+  `inline-reply` sent over the test's own session bus, the field clicked, a reply typed, and `NotificationReplied` with that text
+  heard on the bus before `NotificationClosed`; the keyboard back on the window that had it; Escape and a click on the window
+  sending nothing; the panel not waking while the field waits.
+
 ## Known limitations
 - One layout only: the macOS-style top bar and dock (no Windows-style taskbar).
-- No inline reply.
+- A reply is typed on the pop-up only: the kept list (Fylgja's section and the pane) shows no reply field, as it shows no
+  buttons either.
 - No notification sound, and images or avatars that apps send (`image-data`) are not shown.
 - Heimdall's alerts can show twice when Heimdall replays its session's alerts after a restart.
 

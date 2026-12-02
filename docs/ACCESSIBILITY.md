@@ -57,7 +57,10 @@ is upgraded.
 
 1. **Screen readers and the panel:** the bar, dock, pop-ups and kept notifications are described to screen readers
    (`packages/panel/src/a11y.rs`, AccessKit over AT-SPI), Fylgja's section titles too (bar buttons; the arrow keys move the
-   reader's focus along them, since 2026-12-01, YGG-215); the start menu, calendar and Fylgja's cards are not.
+   reader's focus along them, since 2026-12-01, YGG-215); the start menu, calendar and Fylgja's cards are not. A pop-up's reply
+   field (a chat app's notification that takes a typed reply, docs/NOTIFICATIONS.md) is a text field, "Reply to APP", with the
+   app's grey text as its description and a "Send reply" button; a reader's click on the field puts typing there (checked by a
+   unit test of the tree, not yet with Orca).
    `tests/a11y/panel_a11y.sh` checks it with the panel on Yggdrasil's compositor in its headless mode and an accessibility bus
    of its own (at-spi2-core's launcher and registry, never the desktop's): the tree as a screen reader reads it from the
    registry (the bar's buttons and an add-on of the test's own, the dock, a notification's pop-up and the kept list, the

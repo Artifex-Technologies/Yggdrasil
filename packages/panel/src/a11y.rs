@@ -74,6 +74,11 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
             Some((Role::ListItem, format!("{}: {}", n.app, n.summary), n.body.clone()))
         }
         Action::ToastClose(_) => button("Dismiss notification".into()),
+        Action::ToastReply(id) => {
+            let n = m.notifs.get(*id)?;
+            Some((Role::TextInput, format!("Reply to {}", n.app), n.reply_hint().to_string()))
+        }
+        Action::ToastSend(_) => button("Send reply".into()),
         Action::ToastButton(id, i) => {
             let n = m.notifs.get(*id)?;
             let label = shell_toast_label(n, *i)?;
@@ -125,7 +130,8 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)]) -> (TreeUpdate, HashMap<u64, 
             if !desc.is_empty() {
                 n.set_description(desc);
             }
-            if role == Role::Button || role == Role::ListItem {
+            // a reader's click on a text field puts typing there, as a click with the mouse does
+            if matches!(role, Role::Button | Role::ListItem | Role::TextInput) {
                 n.add_action(AkAction::Click);
                 table.insert(id.0, h.action.clone());
             }
@@ -272,5 +278,62 @@ mod tests {
         assert_eq!(focus_of(Some(1), |id| id == today), today);
         assert_eq!(focus_of(None, |_| true), ROOT, "no keyboard focus in the notch");
         assert_eq!(focus_of(Some(4), |id| id == today), ROOT, "a title the bar does not show");
+    }
+
+    #[test]
+    fn a_pop_ups_reply_field_is_a_text_field_a_reader_can_click() {
+        let mut m = Model {
+            apps: vec![],
+            pinned: vec![],
+            wins: vec![],
+            clock: String::new(),
+            clock_secs: String::new(),
+            date: String::new(),
+            today: (2026, 12, 1),
+            user: String::new(),
+            notch_open: false,
+            fylgja: Default::default(),
+            notch_w: 0.0,
+            notch_tab: None,
+            notch_focus: None,
+            notifs: Default::default(),
+            tray: vec![],
+            addons: vec![],
+            now_secs: 0,
+            hibernate: false,
+            conf: Default::default(),
+            dark: true,
+            status: Default::default(),
+            trash_full: false,
+            ask_lit: true,
+        };
+        m.notifs.add(crate::notify::Notif {
+            id: 3,
+            app: "Chat".into(),
+            entry: String::new(),
+            icon: String::new(),
+            summary: "New message".into(),
+            body: "lunch?".into(),
+            urgency: 1,
+            time: 0,
+            actions: vec![(crate::notify::INLINE_REPLY.into(), "Reply".into())],
+            link: String::new(),
+            image: String::new(),
+            sound: String::new(),
+            reply: "Write to the group".into(),
+        });
+        let hit = |y: f32, action: Action| Hit { rect: (0.0, y, 10.0, 10.0), action };
+        let parts = [(Part::Toasts, vec![hit(0.0, Action::ToastReply(3)), hit(0.0, Action::ToastSend(3)), hit(0.0, Action::ToastOpen(3))])];
+        let (update, actions) = tree(&m, &parts);
+        let node = |id: NodeId| update.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n).unwrap();
+        let field = node(id_of(&Action::ToastReply(3)));
+        assert_eq!(field.role(), Role::TextInput);
+        assert_eq!(field.label(), Some("Reply to Chat"));
+        assert_eq!(field.description(), Some("Write to the group"), "the app's placeholder");
+        assert!(field.supports_action(AkAction::Click));
+        assert_eq!(actions.get(&id_of(&Action::ToastReply(3)).0), Some(&Action::ToastReply(3)), "a reader's click starts typing");
+        let send = node(id_of(&Action::ToastSend(3)));
+        assert_eq!((send.role(), send.label()), (Role::Button, Some("Send reply")));
+        assert!(node(TOASTS).children().contains(&id_of(&Action::ToastReply(3))), "in the pop-ups' log");
     }
 }

@@ -234,6 +234,10 @@ pub enum Action {
     ToastClose(u32),
     /// One of a pop-up's buttons: the notification's id and which button.
     ToastButton(u32, usize),
+    /// A pop-up's reply field (a notification that takes a typed reply): typing goes there.
+    ToastReply(u32),
+    /// The Send button beside it: the reply goes to the app.
+    ToastSend(u32),
     /// The unread badge in the bar: open the list.
     Notifications,
     /// A tray icon, by its registration key: left click activates it, right click opens its menu.
@@ -2231,6 +2235,7 @@ mod tests {
                 link: String::new(),
                 image: String::new(),
                 sound: String::new(),
+                reply: String::new(),
             });
         }
         let s = 1.0;

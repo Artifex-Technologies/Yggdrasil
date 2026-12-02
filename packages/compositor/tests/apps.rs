@@ -356,6 +356,159 @@ fn the_panel_draws_its_bar_dock_and_wallpaper_and_windows_keep_clear_of_them() {
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 
+/// A notification that takes a typed reply (the `inline-reply` action chat apps send through libnotify and Electron): its pop-up shows
+/// a reply field and takes no keyboard by itself; a click on the field gives the pop-up the keyboard, what is typed there goes to
+/// the app as NotificationReplied when Enter is pressed, the notification closes as dismissed by the user, and the keyboard goes
+/// back to the window that had it. Escape, or a click on a window, leaves the field the same way and sends nothing. Nothing ticks
+/// while the field waits.
+#[test]
+fn a_reply_typed_into_a_notifications_pop_up_goes_to_its_app() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "a reply typed into a pop-up");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let bus = Bus::start(&comp.dir);
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    let mut p = App::start(&comp, &panel, Some(&bus), &[("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil")]);
+    wait_for(&comp, &mut p, 60, "the bar", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|x| x.size.0 > 0));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !bus.has("org.freedesktop.Notifications") {
+        assert!(Instant::now() < deadline, "the panel's notification service: {}", p.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    const N: &str = "org.freedesktop.Notifications";
+    const PATH: &str = "/org/freedesktop/Notifications";
+    let caps = bus.call(&["call", N, PATH, N, "GetCapabilities"]).expect("GetCapabilities");
+    assert!(caps.contains("\"inline-reply\""), "the service says it takes replies: {caps}");
+    // what the panel tells the apps, heard as an app hears it
+    let heard = comp.dir.join("heard");
+    let mut cmd = Command::new("/usr/bin/dbus-monitor");
+    cmd.arg("--address")
+        .arg(&bus.address)
+        .arg(format!("type='signal',interface='{N}'"))
+        .env_clear()
+        .stdout(std::fs::File::create(&heard).unwrap())
+        .stderr(Stdio::null());
+    let monitor = App { child: dies_with_test(&mut cmd).spawn().expect("dbus-monitor (the dbus package) runs"), log: heard };
+    let signal = |member: &str, id: u32| -> Option<String> {
+        monitor
+            .log()
+            .split("\nsignal ")
+            .find(|b| b.contains(&format!("member={member}\n")) && b.contains(&format!("uint32 {id}\n")))
+            .map(str::to_string)
+    };
+
+    // a window with the keyboard (what the person works in while the chat's message comes)
+    let mut c = comp.connect();
+    let (_k, _p) = c.input();
+    let t = c.window("test.terminal", "Terminal");
+    c.draw(&t, (640, 400), BLUE);
+    comp.wait(10, "the window with the keyboard", |c| c.focus() == "window\ttest.terminal\tTerminal");
+    let window_keys = |c: &Client| c.state.keys.iter().filter(|(s, _)| s == &t.surface.id()).count();
+
+    let notify = |summary: &str| -> u32 {
+        let id = bus
+            .call(&[
+                "call",
+                N,
+                PATH,
+                N,
+                "Notify",
+                "susssasa{sv}i",
+                "Chat",
+                "0",
+                "",
+                summary,
+                "Lunch at noon?",
+                "4",
+                "default",
+                "Open",
+                "inline-reply",
+                "Reply",
+                "2",
+                "x-kde-reply-placeholder-text",
+                "s",
+                "Reply to the chat",
+                "suppress-sound",
+                "b",
+                "true",
+                "0",
+            ])
+            .expect("Notify");
+        id.trim().strip_prefix("u ").and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("a notification id: {id}"))
+    };
+    // clicks the reply field (along the bottom of the card, 100 px in: the panel's draws_the_list_and_toasts checks the same
+    // place) until the pop-up has the keyboard; the first click can come before the pop-up is drawn
+    let click_field = |p: &App, what: &str| {
+        let toast = layer(&comp.layers(), "yggdrasil-toast").cloned().expect("the pop-up");
+        comp.must(&format!("pointer {} {}", toast.at.0 + 100, toast.at.1 + toast.size.1 - 29));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            comp.must("click");
+            let until = Instant::now() + Duration::from_millis(700);
+            while Instant::now() < until {
+                if comp.focus().starts_with("layer\tyggdrasil-toast\t") {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(Instant::now() < deadline, "{what}: the pop-up never took the keyboard; focus {}\n{}", comp.focus(), p.log());
+        }
+    };
+
+    let id = notify("A message");
+    wait_for(&comp, &mut p, 10, "the pop-up", |c| layer(&c.layers(), "yggdrasil-toast").is_some_and(|l| l.size.0 > 0));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(comp.focus(), "window\ttest.terminal\tTerminal", "a pop-up with a reply field takes no keyboard by itself");
+    let waiting = wakeups(&p, 2000);
+    assert!(waiting <= 6, "a reply field waiting: {waiting} wake-ups in 2 s");
+
+    // typed and sent with Enter: the app hears the reply, then that its notification closed (2: dismissed by the user)
+    c.roundtrip();
+    let before = window_keys(&c);
+    click_field(&p, "the first reply");
+    comp.must("type on my way");
+    comp.must("key Return");
+    comp.wait(10, "the reply heard", |_| signal("NotificationClosed", id).is_some());
+    let replied = signal("NotificationReplied", id).unwrap_or_else(|| panic!("NotificationReplied for {id}:\n{}", monitor.log()));
+    assert!(replied.contains("string \"on my way\""), "the text typed: {replied}");
+    assert!(signal("NotificationClosed", id).unwrap().contains(&format!("uint32 {id}\n   uint32 2")), "{}", monitor.log());
+    let log = monitor.log();
+    assert!(log.find("member=NotificationReplied") < log.find("member=NotificationClosed"), "the reply first: {log}");
+    // the keyboard back on the window, which heard none of the reply's keys
+    comp.wait(10, "the keyboard back on the window", |c| c.focus() == "window\ttest.terminal\tTerminal");
+    wait_for(&comp, &mut p, 10, "the pop-up gone", |c| layer(&c.layers(), "yggdrasil-toast").is_none());
+    c.roundtrip();
+    assert_eq!(window_keys(&c), before, "the reply's keys went to the pop-up, not the window");
+
+    // Escape leaves the field: nothing is sent, the keyboard goes back, typing reaches the window again
+    let id2 = notify("Another message");
+    wait_for(&comp, &mut p, 10, "the second pop-up", |c| layer(&c.layers(), "yggdrasil-toast").is_some_and(|l| l.size.0 > 0));
+    std::thread::sleep(Duration::from_millis(300));
+    click_field(&p, "the second reply");
+    comp.must("type later");
+    comp.must("key Escape");
+    comp.wait(10, "the keyboard back on the window after Escape", |c| c.focus() == "window\ttest.terminal\tTerminal");
+    c.roundtrip();
+    let before = window_keys(&c);
+    comp.must("type ls");
+    c.roundtrip();
+    assert_eq!(window_keys(&c), before + 2, "typing reaches the window again");
+
+    // back into the field (what was typed is kept), then a click on the window: the keyboard goes with the click, and the pop-up
+    // drawn again under the pointer does not take it back
+    click_field(&p, "the reply taken up again");
+    let w = comp.window("test.terminal").expect("the window");
+    comp.must(&format!("pointer {} {}", w.at.0 + w.size.0 / 2, w.at.1 + w.size.1 / 2));
+    comp.must("click");
+    comp.wait(10, "the keyboard on the clicked window", |c| c.focus() == "window\ttest.terminal\tTerminal");
+    let toast = layer(&comp.layers(), "yggdrasil-toast").cloned().expect("the pop-up is still there");
+    comp.must(&format!("pointer {} {}", toast.at.0 + 200, toast.at.1 + toast.size.1 - 70));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(comp.focus(), "window\ttest.terminal\tTerminal", "the pop-up drawn again keeps no keyboard");
+    assert!(signal("NotificationReplied", id2).is_none(), "nothing sent on Escape or a click away: {}", monitor.log());
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
 #[test]
 fn the_dock_moves_to_the_main_display_chosen_in_settings() {
     let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };

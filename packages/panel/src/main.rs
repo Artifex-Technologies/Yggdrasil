@@ -492,6 +492,9 @@ struct State {
     pane_hits: Vec<(notify::Rect, notify::NAct)>,
     pane_top: f32,
     toasts: Vec<u32>,
+    /// The reply field of a pop-up (a notification that takes a typed reply) once it was clicked: what is typed, and whether
+    /// typing goes there (the pop-up has the keyboard only then).
+    reply: Option<notify::Reply>,
     /// What can be clicked in the tray pop-up, and the sender the tray threads report through.
     tray_hits: Vec<(trayui::Rect, trayui::RowAct)>,
     tray_tx: Option<calloop::channel::Sender<tray::TrayMsg>>,
@@ -2140,9 +2143,10 @@ impl State {
 
     /// The pop-up's time is up: it goes from the screen, but stays in the Notification Center.
     fn hide_toast(&mut self, id: u32) {
-        // keep it while the pointer is on the pop-ups
+        // keep it while the pointer is on the pop-ups, or a reply is typed into it
         let hovered = self.surfs.iter().any(|s| s.kind == Kind::Toast && s.hover.is_some());
-        if hovered {
+        let typing = self.reply.as_ref().is_some_and(|r| r.id == id && r.typing);
+        if hovered || typing {
             let tx = self.toast_hide_tx.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(2));
@@ -2158,6 +2162,11 @@ impl State {
 
     /// Makes the pop-up surface match the list: one while there is anything to show, none otherwise.
     fn sync_toasts(&mut self) {
+        // a reply field whose pop-up went goes with it, and gives the keyboard back
+        if self.reply.as_ref().is_some_and(|r| !self.toasts.contains(&r.id)) {
+            self.reply_leave();
+            self.reply = None;
+        }
         let have = self.surfs.iter().position(|s| s.kind == Kind::Toast);
         if self.toasts.is_empty() {
             if let Some(i) = have {
@@ -2199,6 +2208,76 @@ impl State {
                 stamp: None,
             });
         }
+    }
+
+    /// Asks for the keyboard on the pop-ups' surface (`on`), or gives it back. A click on the reply field cannot take it by itself
+    /// (the surface asked for none when the click came), so the surface asks for it exclusively, which hands it over at once,
+    /// and then on demand: a click on a window takes it back as from any window. Given back, the compositor returns it to the
+    /// window that had it.
+    fn toast_keyboard(&mut self, on: bool) {
+        let Some(s) = self.surfs.iter().find(|s| s.kind == Kind::Toast) else { return };
+        let Some(layer) = &s.layer else { return };
+        if on {
+            layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            s.wl.commit();
+            layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        } else {
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        }
+        s.wl.commit();
+        let _ = self.conn.flush();
+    }
+
+    /// The reply field of pop-up `id` was clicked: typing goes there (what was typed before is kept).
+    fn reply_start(&mut self, id: u32) {
+        if !self.model.notifs.get(id).is_some_and(|n| n.takes_reply()) {
+            return;
+        }
+        let text = self.reply.take().filter(|r| r.id == id).map(|r| r.text).unwrap_or_default();
+        self.reply = Some(notify::Reply { id, text, typing: true });
+        self.toast_keyboard(true);
+        self.dirty = true;
+    }
+
+    /// Typing stops going to the reply field (Escape, or the keyboard went elsewhere); the text stays in it.
+    fn reply_leave(&mut self) {
+        if let Some(r) = self.reply.as_mut().filter(|r| r.typing) {
+            r.typing = false;
+            self.toast_keyboard(false);
+            self.repeat = None;
+            self.dirty = true;
+        }
+    }
+
+    /// Sends what is typed into pop-up `id`'s reply field to its app (NotificationReplied), and the notification is done (closed as
+    /// by the user). Nothing happens while the field is empty.
+    fn reply_send(&mut self, id: u32) {
+        let typed = self.reply.as_ref().filter(|r| r.id == id).map(|r| r.text.clone()).unwrap_or_default();
+        let Some(text) = notify::reply_text(&typed) else { return };
+        self.reply_leave();
+        self.reply = None;
+        notify::emit_replied(id, &text);
+        self.remove_notif(id, 2);
+    }
+
+    /// A key while the reply field has the keyboard: Enter sends, Escape leaves the field, the rest is typed.
+    fn reply_key(&mut self, key: u32) {
+        let Some(id) = self.reply.as_ref().map(|r| r.id) else { return };
+        match key {
+            28 | 96 => self.reply_send(id),
+            1 => self.reply_leave(),
+            _ => {
+                let typed = self.xkb.as_ref().map(|x| x.key_get_utf8(xkb::Keycode::new(key + 8))).unwrap_or_default();
+                if self.reply.as_mut().is_some_and(|r| r.type_key(key, &typed)) {
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
+    /// Whether a held key repeats now: in the start menu, and in a pop-up's reply field.
+    fn keys_repeat(&self) -> bool {
+        matches!(self.popup, Some(Popup { kind: PopupKind::Start(_), .. })) || self.reply.as_ref().is_some_and(|r| r.typing)
     }
 
     /// Goes to the app a notification came from: asks it to show what the notification is about (its default
@@ -3255,6 +3334,11 @@ impl State {
             }
             return;
         }
+        // a pop-up's reply field has the keyboard
+        if self.reply.as_ref().is_some_and(|r| r.typing) {
+            self.reply_key(key);
+            return;
+        }
         // Fylgja: the arrows move the focus along the section titles, Enter or Space opens one, Escape closes (fylgja::key_act)
         if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &self.popup {
             let shift = self.xkb.as_ref().is_some_and(|x| x.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE));
@@ -3578,7 +3662,7 @@ impl State {
             }
             Kind::Toast => {
                 let list: Vec<notify::Notif> = self.toasts.iter().filter_map(|id| self.model.notifs.get(*id).cloned()).collect();
-                let hits = notify::paint_toasts(&mut pix, s, &list, hover, &self.assets.fonts, &mut self.assets.icons);
+                let hits = notify::paint_toasts(&mut pix, s, &list, hover, self.reply.as_ref(), &self.assets.fonts, &mut self.assets.icons);
                 // only the cards take clicks: the rest of this surface is see-through, for whatever is under it
                 let region = self.compositor.create_region(&self.qh, ());
                 for h in &hits {
@@ -3897,6 +3981,8 @@ impl State {
                 self.sync_toasts();
                 self.dirty = true;
             }
+            Action::ToastReply(id) => self.reply_start(id),
+            Action::ToastSend(id) => self.reply_send(id),
         }
     }
 
@@ -4318,10 +4404,9 @@ impl Dispatch<WlKeyboard, ()> for State {
             }
             wl_keyboard::Event::Key { key, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } => {
                 state.key_pressed(key);
-                // holding Backspace, an arrow or a letter in the start menu repeats it
-                let in_start = matches!(state.popup, Some(Popup { kind: PopupKind::Start(_), .. }));
+                // holding Backspace, an arrow or a letter in the start menu (or a reply field) repeats it
                 let repeats = state.xkb.as_ref().map(|x| x.get_keymap().key_repeats(xkb::Keycode::new(key + 8))).unwrap_or(false);
-                state.repeat = if in_start && repeats && state.repeat_rate > 0 {
+                state.repeat = if state.keys_repeat() && repeats && state.repeat_rate > 0 {
                     Some((key, Instant::now() + Duration::from_millis(state.repeat_delay as u64)))
                 } else {
                     None
@@ -4331,6 +4416,10 @@ impl Dispatch<WlKeyboard, ()> for State {
                 if state.repeat.map(|r| r.0) == Some(key) =>
             {
                 state.repeat = None;
+            }
+            // the keyboard went from the pop-ups to a window (a click on it): typing no longer goes to the reply field
+            wl_keyboard::Event::Leave { surface, .. } if state.surf_index(&surface).is_some_and(|i| state.surfs[i].kind == Kind::Toast) => {
+                state.reply_leave();
             }
             _ => {}
         }
@@ -5044,6 +5133,7 @@ fn main() {
         pane_hits: vec![],
         pane_top: 0.0,
         toasts: vec![],
+        reply: None,
         tray_hits: vec![],
         tray_tx: None,
         tray_menus: HashMap::new(),
@@ -5566,11 +5656,11 @@ impl State {
         }
     }
 
-    /// The next moment something waits for: a held key's next repeat (start menu), Snap Assist after a drop, listening again in a
-    /// conversation, the dock's window list after the pointer rested on an app, that list closing after the pointer left it, and
-    /// a dock app's menu after a finger was held on it.
+    /// The next moment something waits for: a held key's next repeat (start menu, a pop-up's reply field), Snap Assist after a drop,
+    /// listening again in a conversation, the dock's window list after the pointer rested on an app, that list closing after the
+    /// pointer left it, and a dock app's menu after a finger was held on it.
     fn next_deadline(&mut self) -> Option<Instant> {
-        if self.repeat.is_some() && !matches!(self.popup, Some(Popup { kind: PopupKind::Start(_), .. })) {
+        if self.repeat.is_some() && !self.keys_repeat() {
             self.repeat = None;
         }
         // a finger does not rest the way a pointer does: held, it opens the app's menu instead (dock_hold)
@@ -5586,7 +5676,7 @@ impl State {
     fn run_deadlines(&mut self) {
         let now = Instant::now();
         if let Some((key, next)) = self.repeat {
-            if !matches!(self.popup, Some(Popup { kind: PopupKind::Start(_), .. })) {
+            if !self.keys_repeat() {
                 self.repeat = None;
             } else if now >= next {
                 self.repeat = Some((key, next + Duration::from_millis(1000 / self.repeat_rate.max(1) as u64)));
