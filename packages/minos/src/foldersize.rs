@@ -4,24 +4,53 @@
 //! such a drive mounted further down, nor into the kernel's own file systems (/proc, /sys).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
 use crate::listing::Entry;
 use crate::places;
 
-/// What a walk found: each folder's total in the order asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a walk found: each folder's total in the order asked, and how many files and folders it met inside them all.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Counted {
     pub bytes: Vec<u64>,
     /// Something inside was not walked (a network or cloud drive mounted there): the totals are less than the truth.
     pub partial: bool,
+    pub files: u64,
+    pub folders: u64,
+}
+
+/// What a walk has met so far, shared with the window while it runs (Properties shows it as it grows, YGG-183).
+#[derive(Debug, Default)]
+pub struct Progress {
+    bytes: AtomicU64,
+    files: AtomicU64,
+    folders: AtomicU64,
+}
+
+/// A walk's figures at one moment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub bytes: u64,
+    pub files: u64,
+    pub folders: u64,
+}
+
+impl Progress {
+    pub fn now(&self) -> Tally {
+        Tally {
+            bytes: self.bytes.load(Ordering::Relaxed),
+            files: self.files.load(Ordering::Relaxed),
+            folders: self.folders.load(Ordering::Relaxed),
+        }
+    }
 }
 
 /// The bytes of everything under `dir` (links counted as themselves, never followed), or None when `cancel` is set. Folders
-/// at or under one of `skip` are not walked, and `partial` is set when one is met.
-pub fn folder_bytes(dir: &Path, skip: &[PathBuf], cancel: &AtomicBool, partial: &mut bool) -> Option<u64> {
+/// at or under one of `skip` are not walked, and `partial` is set when one is met. Each file and folder met inside is added
+/// to `seen` as it is met.
+pub fn folder_bytes(dir: &Path, skip: &[PathBuf], cancel: &AtomicBool, partial: &mut bool, seen: &Progress) -> Option<u64> {
     let mut total = 0u64;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -39,23 +68,28 @@ pub fn folder_bytes(dir: &Path, skip: &[PathBuf], cancel: &AtomicBool, partial: 
             }
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
+                seen.folders.fetch_add(1, Ordering::Relaxed);
                 stack.push(e.path());
             } else if let Ok(m) = e.metadata() {
                 total += m.len();
+                seen.bytes.fetch_add(m.len(), Ordering::Relaxed);
+                seen.files.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
     Some(total)
 }
 
-/// Each of `dirs` walked with [`folder_bytes`]; None when cancelled.
-pub fn count(dirs: &[PathBuf], skip: &[PathBuf], cancel: &AtomicBool) -> Option<Counted> {
+/// Each of `dirs` walked with [`folder_bytes`]; None when cancelled. `seen` grows as the walk goes.
+pub fn count(dirs: &[PathBuf], skip: &[PathBuf], cancel: &AtomicBool, seen: &Progress) -> Option<Counted> {
     let mut partial = false;
     let mut bytes = Vec::with_capacity(dirs.len());
+    let before = seen.now();
     for d in dirs {
-        bytes.push(folder_bytes(d, skip, cancel, &mut partial)?);
+        bytes.push(folder_bytes(d, skip, cancel, &mut partial, seen)?);
     }
-    Some(Counted { bytes, partial })
+    let after = seen.now();
+    Some(Counted { bytes, partial, files: after.files - before.files, folders: after.folders - before.folders })
 }
 
 /// Whether the folders inside `dir` may be walked: not when `dir` itself is on a drive that may stall.
@@ -92,6 +126,7 @@ pub fn direct(entries: &[Entry], shown: impl Fn(&Entry) -> bool) -> Direct {
 pub struct Counter {
     cancel: Arc<AtomicBool>,
     rx: Receiver<Counted>,
+    seen: Arc<Progress>,
 }
 
 impl Counter {
@@ -99,18 +134,24 @@ impl Counter {
     /// totals are in. The thread runs at a low priority so the walk never slows the desktop.
     pub fn start(dirs: Vec<PathBuf>, wake: impl FnOnce() + Send + 'static) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Progress::default());
         let (tx, rx) = channel();
-        let c = cancel.clone();
+        let (c, s) = (cancel.clone(), seen.clone());
         std::thread::spawn(move || {
             lower_priority();
             let skip = std::fs::read_to_string("/proc/self/mountinfo").map(|t| places::count_skips_in(&t)).unwrap_or_default();
-            if let Some(counted) = count(&dirs, &skip, &c) {
+            if let Some(counted) = count(&dirs, &skip, &c, &s) {
                 if tx.send(counted).is_ok() {
                     wake();
                 }
             }
         });
-        Self { cancel, rx }
+        Self { cancel, rx, seen }
+    }
+
+    /// What the walk has met so far.
+    pub fn so_far(&self) -> Tally {
+        self.seen.now()
     }
 
     /// The totals, once the walk is done.
@@ -163,12 +204,16 @@ mod tests {
         std::os::unix::fs::symlink(&d, d.join("a/loop")).unwrap();
         let mut partial = false;
         let never = AtomicBool::new(false);
-        assert_eq!(folder_bytes(&d.join("a"), &[], &never, &mut partial), Some(123 + link_len(&d.join("a/loop"))));
-        assert_eq!(folder_bytes(&d.join("e"), &[], &never, &mut partial), Some(0));
+        assert_eq!(folder_bytes(&d.join("a"), &[], &never, &mut partial, &Progress::default()), Some(123 + link_len(&d.join("a/loop"))));
+        assert_eq!(folder_bytes(&d.join("e"), &[], &never, &mut partial, &Progress::default()), Some(0));
         assert!(!partial);
-        let c = count(&[d.join("a"), d.join("e")], &[], &never).unwrap();
+        let seen = Progress::default();
+        let c = count(&[d.join("a"), d.join("e")], &[], &never, &seen).unwrap();
         assert_eq!(c.bytes.len(), 2);
         assert_eq!(c.bytes[1], 0);
+        // what is inside a: one, b/two, b/c/.hidden and the link (files), b and b/c (folders); e is empty (YGG-183)
+        assert_eq!((c.files, c.folders), (4, 2));
+        assert_eq!(seen.now(), Tally { bytes: c.bytes[0], files: 4, folders: 2 }, "the shared tally ends where the walk does");
     }
 
     fn link_len(p: &Path) -> u64 {
@@ -182,10 +227,10 @@ mod tests {
         let mut partial = false;
         let never = AtomicBool::new(false);
         // a/b stands for a cloud drive mounted inside a
-        assert_eq!(folder_bytes(&d.join("a"), &[d.join("a/b")], &never, &mut partial), Some(100));
+        assert_eq!(folder_bytes(&d.join("a"), &[d.join("a/b")], &never, &mut partial, &Progress::default()), Some(100));
         assert!(partial);
-        let c = count(&[d.join("e"), d.join("a")], &[d.join("a/b")], &never).unwrap();
-        assert_eq!(c, Counted { bytes: vec![0, 100], partial: true });
+        let c = count(&[d.join("e"), d.join("a")], &[d.join("a/b")], &never, &Progress::default()).unwrap();
+        assert_eq!(c, Counted { bytes: vec![0, 100], partial: true, files: 1, folders: 1 });
     }
 
     #[test]
@@ -194,8 +239,8 @@ mod tests {
         tree(&d);
         let stop = AtomicBool::new(true);
         let mut partial = false;
-        assert_eq!(folder_bytes(&d, &[], &stop, &mut partial), None);
-        assert_eq!(count(&[d.join("a")], &[], &stop), None);
+        assert_eq!(folder_bytes(&d, &[], &stop, &mut partial, &Progress::default()), None);
+        assert_eq!(count(&[d.join("a")], &[], &stop, &Progress::default()), None);
     }
 
     #[test]

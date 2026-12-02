@@ -324,18 +324,34 @@ pub(crate) fn command_bar(
 
 // ---------------------------------------------------------------------------------------------- Properties
 
+/// "1 file", "3,402 files".
+fn plural(n: u64, one: &str) -> String {
+    let digits = n.to_string();
+    let mut grouped = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    format!("{grouped} {one}{}", if n == 1 { "" } else { "s" })
+}
+
 /// The Properties dialog: one item's facts, or for several (or a folder) the total size. Folders are walked on a thread by the
 /// status bar's walker (`foldersize`), so both count the same way: links not followed, and network or cloud drives never walked.
 pub(crate) struct PropsDlg {
     paths: Vec<PathBuf>,
     facts: Result<props::Facts, String>,
     location: String,
-    /// The bytes of the files among `paths` (known at once).
+    /// The bytes of the files among `paths` (known at once), how many of them are files and how many folders.
     files: u64,
+    own: (u64, u64),
     /// The walk through the folders among `paths`, while it runs.
     counter: Option<foldersize::Counter>,
     /// The total once known, and whether a network or cloud drive inside was left out.
     total: Option<(u64, bool)>,
+    /// The files and folders inside, once known (YGG-183).
+    inside: Option<(u64, u64)>,
     /// Counting was left out: a network or cloud drive.
     stalls: bool,
 }
@@ -348,23 +364,45 @@ impl PropsDlg {
         // read them; only the walk through a folder is left out
         let facts = props::facts(&first).map_err(|e| e.to_string());
         let location = first.parent().map(|p| p.display().to_string()).unwrap_or_default();
-        let (mut dirs, mut files) = (Vec::new(), 0u64);
+        let (mut dirs, mut files, mut own) = (Vec::new(), 0u64, (0u64, 0u64));
         if !stalls {
             for p in &paths {
                 match std::fs::symlink_metadata(p) {
-                    Ok(m) if m.is_dir() => dirs.push(p.clone()),
-                    Ok(m) => files += m.len(),
+                    Ok(m) if m.is_dir() => {
+                        dirs.push(p.clone());
+                        own.1 += 1;
+                    }
+                    Ok(m) => {
+                        files += m.len();
+                        own.0 += 1;
+                    }
                     Err(_) => {}
                 }
             }
         }
-        let (counter, total) = if stalls || dirs.is_empty() {
-            (None, Some((files, false)))
+        let (counter, total, inside) = if stalls || dirs.is_empty() {
+            (None, Some((files, false)), Some((0, 0)))
         } else {
             let c = ctx.clone();
-            (Some(foldersize::Counter::start(dirs, move || c.request_repaint())), None)
+            (Some(foldersize::Counter::start(dirs, move || c.request_repaint())), None, None)
         };
-        PropsDlg { paths, facts, location, files, counter, total, stalls }
+        PropsDlg { paths, facts, location, files, own, counter, total, inside, stalls }
+    }
+
+    /// The Contains line: what is inside the folder, or (several chosen) what they are and hold; "so far" while counting.
+    fn contains_line(&self) -> String {
+        let several = self.paths.len() > 1;
+        let (files, folders, more) = match (self.inside, &self.counter) {
+            (Some((f, d)), _) => (f, d, ""),
+            (None, Some(c)) => {
+                let t = c.so_far();
+                (t.files, t.folders, " so far")
+            }
+            (None, None) => (0, 0, ""),
+        };
+        // several chosen: the chosen files and folders count too
+        let (files, folders) = if several { (files + self.own.0, folders + self.own.1) } else { (files, folders) };
+        format!("{}, {}{more}", plural(files, "file"), plural(folders, "folder"))
     }
 
     /// The size line: the total once it is in, "Counting..." before.
@@ -377,7 +415,10 @@ impl PropsDlg {
                 }
                 s
             }
-            None => "Counting...".into(),
+            None => match &self.counter {
+                Some(c) => format!("Counting... {} so far", listing::human_size(self.files + c.so_far().bytes)),
+                None => "Counting...".into(),
+            },
         }
     }
 
@@ -385,7 +426,12 @@ impl PropsDlg {
     pub(crate) fn show(&mut self, ctx: &egui::Context, pal: &Palette) -> bool {
         if let Some(c) = self.counter.as_ref().and_then(|c| c.poll()) {
             self.total = Some((self.files + c.bytes.iter().sum::<u64>(), c.partial));
+            self.inside = Some((c.files, c.folders));
             self.counter = None;
+        }
+        // while it counts, the figures grow on screen a few times a second (nothing is drawn once it is done)
+        if self.counter.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         let mut open = true;
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -395,6 +441,7 @@ impl PropsDlg {
             (Err(_), _) => "Properties".into(),
         };
         let size = self.size_line();
+        let contains = self.contains_line();
         egui::Window::new(format!("Properties: {title}"))
             .id(egui::Id::new("minos-properties"))
             .open(&mut open)
@@ -416,6 +463,9 @@ impl PropsDlg {
                             row(ui, "Type", f.kind.clone());
                             let size = if f.is_dir && self.stalls { "Not counted: it is on a network or cloud drive".into() } else { size };
                             row(ui, "Size", size);
+                            if f.is_dir && !self.stalls {
+                                row(ui, "Contains", contains);
+                            }
                             row(ui, "Location", self.location.clone());
                             row(ui, "Created", f.created.map(fmt_time).unwrap_or_else(|| "Not recorded by this drive".into()));
                             row(ui, "Modified", f.modified.map(fmt_time).unwrap_or_default());
@@ -426,6 +476,9 @@ impl PropsDlg {
                             row(ui, "Items", format!("{} selected", self.paths.len()));
                             let size = if self.stalls { "Not counted: they are on a network or cloud drive".into() } else { size };
                             row(ui, "Size", size);
+                            if !self.stalls {
+                                row(ui, "Contains", contains);
+                            }
                             row(ui, "Location", self.location.clone());
                         }
                     },
@@ -438,5 +491,52 @@ impl PropsDlg {
                 });
             });
         open && !close
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_are_worded_with_their_thousands() {
+        assert_eq!(plural(1, "file"), "1 file");
+        assert_eq!(plural(0, "folder"), "0 folders");
+        assert_eq!(plural(3402, "file"), "3,402 files");
+        assert_eq!(plural(1_234_567, "file"), "1,234,567 files");
+    }
+
+    /// YGG-183: a folder's Properties say what is inside it once counted; several chosen count themselves too.
+    #[test]
+    fn properties_say_what_a_folder_contains() {
+        let d = std::env::temp_dir().join(format!("minos-props-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("f/sub")).unwrap();
+        std::fs::write(d.join("f/a.txt"), b"12345").unwrap();
+        std::fs::write(d.join("f/sub/b.txt"), b"123").unwrap();
+        std::fs::write(d.join("loose.txt"), b"1").unwrap();
+        let ctx = egui::Context::default();
+        let done = |dlg: &mut PropsDlg| {
+            let t = std::time::Instant::now();
+            while dlg.inside.is_none() {
+                if let Some(c) = dlg.counter.as_ref().and_then(|c| c.poll()) {
+                    dlg.total = Some((dlg.files + c.bytes.iter().sum::<u64>(), c.partial));
+                    dlg.inside = Some((c.files, c.folders));
+                    dlg.counter = None;
+                }
+                assert!(t.elapsed() < std::time::Duration::from_secs(10));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let mut one = PropsDlg::open(&ctx, vec![d.join("f")]);
+        done(&mut one);
+        assert_eq!(one.contains_line(), "2 files, 1 folder");
+        assert_eq!(one.total, Some((8, false)));
+        let mut two = PropsDlg::open(&ctx, vec![d.join("f"), d.join("loose.txt")]);
+        done(&mut two);
+        assert_eq!(two.contains_line(), "3 files, 2 folders", "the chosen file and folder count too");
+        let files = PropsDlg::open(&ctx, vec![d.join("loose.txt")]);
+        assert_eq!(files.inside, Some((0, 0)), "a file alone: nothing to walk");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

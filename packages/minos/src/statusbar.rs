@@ -228,7 +228,7 @@ impl StatusBar {
         self.walk_started = Some(Instant::now());
         if self.walk_dirs.is_empty() {
             self.counter = None;
-            self.counted = Some(Counted { bytes: vec![], partial: false });
+            self.counted = Some(Counted::default());
             self.sum_folders(v);
             return;
         }
