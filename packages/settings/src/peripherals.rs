@@ -783,27 +783,7 @@ impl State {
         let own_colour = !conf.match_accent;
         if conf.together {
             let mut l = conf.all;
-            // every effect is offered; a device without the one chosen shows the nearest it has, and is named
-            let without: Vec<&str> = devices.iter().filter(|d| !lights::plan::offers(d, l.effect)).map(|d| d.name.as_str()).collect();
-            let mut note = (!without.is_empty() && l.effect != LightEffect::Off).then(|| {
-                format!(
-                    "{} {} no such effect and {} the nearest",
-                    without.join(", "),
-                    plural(&without, "has", "have"),
-                    plural(&without, "shows", "show")
-                )
-            });
-            // and one that has it, but not in two colours or random ones, shows it in one
-            let one_only: Vec<&str> = devices
-                .iter()
-                .filter(|d| l.shown_colours() != Colours::One && lights::plan::offers(d, l.effect))
-                .filter(|d| !lights::plan::colours_offered(d, l.effect).contains(&l.shown_colours()))
-                .map(|d| d.name.as_str())
-                .collect();
-            if !one_only.is_empty() {
-                let line = format!("{} {} it in one colour", one_only.join(", "), plural(&one_only, "shows", "show"));
-                note = Some(note.map_or(line.clone(), |n| format!("{n}; {line}")));
-            }
+            let note = together_note(&devices, &l);
             let row = LightRow {
                 salt: "",
                 title: "Every device",
@@ -821,9 +801,10 @@ impl State {
                 let mut l = conf.devices.get(&d.name).copied().unwrap_or(conf.all);
                 // a device by itself is offered what it has (and what it shows now, should that be none of them)
                 let offered: Vec<LightEffect> =
-                    LightEffect::ALL.into_iter().filter(|e| lights::plan::offers(d, *e) || *e == l.effect).collect();
+                    LightEffect::ALL.into_iter().filter(|e| lights::plan::can_show(d, *e) || *e == l.effect).collect();
                 let colours = lights::plan::colours_offered(d, l.effect);
-                let row = LightRow { salt: &d.name, title: &d.name, own_colour, accent, recent: &recent, offered, colours, note: None };
+                let note = lights::plan::drawn_effect(d, l.effect).map(|_| drawn_line());
+                let row = LightRow { salt: &d.name, title: &d.name, own_colour, accent, recent: &recent, offered, colours, note };
                 light_rows(ui, pal, &row, &mut l, &mut self.light_text);
                 if conf.devices.contains_key(&d.name) || l != conf.all {
                     conf.devices.insert(d.name.clone(), l);
@@ -1021,6 +1002,41 @@ struct LightRow<'a> {
     colours: Vec<Colours>,
     /// Said under the effect (which devices show something else).
     note: Option<String>,
+}
+
+/// Said of an effect the lighting service draws.
+fn drawn_line() -> String {
+    format!("Drawn by the lighting service, {} frames a second while it is chosen", lights::draw::FPS)
+}
+
+/// What the effect row says when every device shows one choice: the devices that cannot show the effect (they show the
+/// nearest they have), those that have it in one colour only, and those it is drawn for.
+fn together_note(devices: &[razer::Device], l: &Light) -> Option<String> {
+    let names =
+        |keep: &dyn Fn(&razer::Device) -> bool| -> Vec<&str> { devices.iter().filter(|d| keep(d)).map(|d| d.name.as_str()).collect() };
+    let mut lines = vec![];
+    let without = names(&|d| !lights::plan::can_show(d, l.effect));
+    if !without.is_empty() && l.effect != LightEffect::Off {
+        let (has, shows) = (plural(&without, "has", "have"), plural(&without, "shows", "show"));
+        lines.push(format!("{} {has} no such effect and {shows} the nearest", without.join(", ")));
+    }
+    let shown = l.shown_colours();
+    let one_only = names(&|d| {
+        shown != Colours::One && lights::plan::can_show(d, l.effect) && !lights::plan::colours_offered(d, l.effect).contains(&shown)
+    });
+    if !one_only.is_empty() {
+        lines.push(format!("{} {} it in one colour", one_only.join(", "), plural(&one_only, "shows", "show")));
+    }
+    let drawn = names(&|d| lights::plan::drawn_effect(d, l.effect).is_some());
+    if !drawn.is_empty() {
+        let fps = lights::draw::FPS;
+        lines.push(format!("drawn for {} by the lighting service, {fps} frames a second while it is chosen", drawn.join(", ")));
+    }
+    let mut text = lines.join("; ");
+    if let Some(first) = text.get(..1) {
+        text = first.to_uppercase() + &text[1..];
+    }
+    (!text.is_empty()).then_some(text)
 }
 
 fn plural<'a>(of: &[&str], one: &'a str, many: &'a str) -> &'a str {
@@ -1225,6 +1241,43 @@ mod tests {
         let mut texts = std::collections::HashMap::new();
         let drawn = ui::headless::frame(&ctx, vec![], |ui| light_rows(ui, &pal, row, l, &mut texts));
         drawn.into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// The made-up keyboard and mouse of the fixture (peripherals.json): what OpenRazer says of them.
+    fn fixture_devices() -> Vec<razer::Device> {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/peripherals.json")).unwrap();
+        serde_json::from_value(v["razer"].clone()).unwrap()
+    }
+
+    /// With every device together the effect row names what each device does instead: the nearest it has, one colour, or the
+    /// effect drawn for it.
+    #[test]
+    fn the_effect_row_says_which_device_shows_what() {
+        let devices = fixture_devices();
+        let note = |effect, colours| together_note(&devices, &Light { effect, colours, ..Light::of([1, 2, 3]) });
+        assert_eq!(note(LightEffect::Static, Colours::One), None, "both have it");
+        let fps = lights::draw::FPS;
+        assert_eq!(
+            note(LightEffect::Flame, Colours::One).unwrap(),
+            format!("Drawn for Razer Keyboard (example), Razer Mouse (example) by the lighting service, {fps} frames a second while it is chosen")
+        );
+        assert_eq!(
+            note(LightEffect::Breathing, Colours::Random).unwrap(),
+            format!("Drawn for Razer Mouse (example) by the lighting service, {fps} frames a second while it is chosen"),
+            "the keyboard breathes in random colours itself"
+        );
+        assert_eq!(note(LightEffect::Reactive, Colours::One).unwrap(), "Razer Mouse (example) has no such effect and shows the nearest");
+        // without frames, the mouse shows one colour for a flame
+        let mut devices = devices;
+        devices[1].matrix = None;
+        let note = together_note(&devices, &Light { effect: LightEffect::Stars, colours: Colours::Two, ..Light::of([1, 2, 3]) });
+        assert_eq!(note.unwrap(), "Razer Mouse (example) has no such effect and shows the nearest");
+        devices[0].zones[0].two.clear();
+        let note = together_note(&devices, &Light { effect: LightEffect::Stars, colours: Colours::Two, ..Light::of([1, 2, 3]) });
+        assert_eq!(
+            note.unwrap(),
+            "Razer Mouse (example) has no such effect and shows the nearest; Razer Keyboard (example) shows it in one colour"
+        );
     }
 
     /// Breathing offers one colour, two and random ones: two shows a first and a second colour, each with its picker; random

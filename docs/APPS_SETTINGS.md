@@ -400,7 +400,10 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     slider), a field that takes a code as people write them (`#7c54d6`, `7c54d6`, `#f80`, `124,84,214`, `rgb(124 84 214)`,
     `hsl(258 62% 59%)`) and the colours in use (the last few chosen and what the devices show now) to click. **Effect**: off,
     one colour, spectrum, breathing, wave (with its direction), and a keyboard's own: reactive (a key lights when pressed)
-    and stars, each with a speed, and ripple (a ring from the key pressed; drawn by OpenRazer's daemon); and a brightness. A
+    and stars, each with a speed, and ripple (a ring from the key pressed; drawn by OpenRazer's daemon); flame (2026-12-01),
+    which no device has: the lighting service draws it, 15 frames a second while it is chosen, on every device that takes a
+    whole frame, and draws stars and breathing the same way on a mouse that lacks them; the row says which device it draws
+    for; and a brightness. A
     device by itself is offered the effects it has; with every device together all are offered, and the row names the
     devices that show the nearest they have instead (one colour on a mouse for reactive). **Colours** (2026-12-01): breathing
     and stars in one colour, two (a breath in each by turns; each star in one of them) or random ones, and a ripple in one

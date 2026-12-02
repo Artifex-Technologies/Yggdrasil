@@ -7,9 +7,9 @@
 //! ```text
 //! match_accent = 1           the lights take the desktop's accent colour (Appearance); 0: the colour below
 //! together = 1               one choice for every device; 0: a device with a section of its own shows that
-//! effect = static            off, static, spectrum, breathing, wave, reactive, stars or ripple
+//! effect = static            off, static, spectrum, breathing, wave, reactive, stars, ripple or flame
 //! colours = one             one, two or random: how many colours an effect that takes more than one shows (breathing,
-//!                            stars: two or random; ripple: random)
+//!                            stars: two or random; ripple: random; flame: two, its core and its tips)
 //! colour = #7c54d6           any form `parse_colour` reads
 //! colour2 = #36b8d6          the second colour, with `colours = two`
 //! brightness = 100           0 to 100
@@ -53,11 +53,22 @@ pub enum Effect {
     Stars,
     /// A ring runs outwards from the key pressed.
     Ripple,
+    /// Flames flicker upwards (no device has it: the lighting service draws it, frame by frame).
+    Flame,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 8] =
-        [Effect::Off, Effect::Static, Effect::Spectrum, Effect::Breathing, Effect::Wave, Effect::Reactive, Effect::Stars, Effect::Ripple];
+    pub const ALL: [Effect; 9] = [
+        Effect::Off,
+        Effect::Static,
+        Effect::Spectrum,
+        Effect::Breathing,
+        Effect::Wave,
+        Effect::Reactive,
+        Effect::Stars,
+        Effect::Ripple,
+        Effect::Flame,
+    ];
 
     pub fn word(self) -> &'static str {
         match self {
@@ -69,6 +80,7 @@ impl Effect {
             Effect::Reactive => "reactive",
             Effect::Stars => "stars",
             Effect::Ripple => "ripple",
+            Effect::Flame => "flame",
         }
     }
 
@@ -86,12 +98,13 @@ impl Effect {
             Effect::Reactive => "Reactive",
             Effect::Stars => "Stars",
             Effect::Ripple => "Ripple",
+            Effect::Flame => "Flame",
         }
     }
 
     /// Takes a colour (the others run through all of them).
     pub fn coloured(self) -> bool {
-        matches!(self, Effect::Static | Effect::Breathing | Effect::Reactive | Effect::Stars | Effect::Ripple)
+        matches!(self, Effect::Static | Effect::Breathing | Effect::Reactive | Effect::Stars | Effect::Ripple | Effect::Flame)
     }
 
     /// Has a speed to choose.
@@ -110,6 +123,8 @@ impl Effect {
         match self {
             Effect::Breathing | Effect::Stars => &Colours::ALL,
             Effect::Ripple => &[Colours::One, Colours::Random],
+            // two: the core's colour and the tips'
+            Effect::Flame => &[Colours::One, Colours::Two],
             Effect::Static | Effect::Reactive => &[Colours::One],
             Effect::Off | Effect::Spectrum | Effect::Wave => &[],
         }
@@ -558,6 +573,8 @@ mod tests {
         assert_eq!(Effect::Stars.colours(), Colours::ALL);
         assert_eq!(Effect::Ripple.colours(), [Colours::One, Colours::Random], "OpenRazer's ripple: one colour or random ones");
         assert_eq!(Effect::Reactive.colours(), [Colours::One]);
+        assert_eq!(Effect::Flame.colours(), [Colours::One, Colours::Two], "a flame's core and its tips");
+        assert_eq!(LightingConf::parse("effect = flame\n").all.effect, Effect::Flame);
         assert!(Effect::Wave.colours().is_empty() && Effect::Spectrum.colours().is_empty() && Effect::Off.colours().is_empty());
         for e in Effect::ALL {
             assert_eq!(e.coloured(), !e.colours().is_empty(), "{e:?}");

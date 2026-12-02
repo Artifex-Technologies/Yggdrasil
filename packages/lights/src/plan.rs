@@ -1,22 +1,59 @@
 //! From what Settings saved (yggdrasil-conf's lighting.conf) and the desktop's accent colour to what each attached device is
-//! told. A device runs the effect itself (its built-in ones), so each change is sent once and nothing runs afterwards.
+//! told. A device runs the effect itself (its built-in ones), so each change is sent once and nothing runs afterwards; only an
+//! effect a device lacks and can take frames for is drawn by the lighting service (`drawn`, draw.rs).
 
 use yggdrasil_conf::lighting::{self, Colours, Light, LightingConf};
 
+use crate::draw::{Drawn, Job};
 use crate::razer::{self, Change, Device, Motion, Paint, Zone};
 
-/// OpenRazer's effect for a chosen one.
-fn razer_effect(e: lighting::Effect) -> razer::Effect {
+/// OpenRazer's effect for a chosen one; None for one no device has (flame: drawn, or one colour where it cannot be).
+fn razer_effect(e: lighting::Effect) -> Option<razer::Effect> {
     match e {
-        lighting::Effect::Off => razer::Effect::Off,
-        lighting::Effect::Static => razer::Effect::Static,
-        lighting::Effect::Spectrum => razer::Effect::Spectrum,
-        lighting::Effect::Breathing => razer::Effect::Breathing,
-        lighting::Effect::Wave => razer::Effect::Wave,
-        lighting::Effect::Reactive => razer::Effect::Reactive,
-        lighting::Effect::Stars => razer::Effect::Starlight,
-        lighting::Effect::Ripple => razer::Effect::Ripple,
+        lighting::Effect::Off => Some(razer::Effect::Off),
+        lighting::Effect::Static => Some(razer::Effect::Static),
+        lighting::Effect::Spectrum => Some(razer::Effect::Spectrum),
+        lighting::Effect::Breathing => Some(razer::Effect::Breathing),
+        lighting::Effect::Wave => Some(razer::Effect::Wave),
+        lighting::Effect::Reactive => Some(razer::Effect::Reactive),
+        lighting::Effect::Stars => Some(razer::Effect::Starlight),
+        lighting::Effect::Ripple => Some(razer::Effect::Ripple),
+        lighting::Effect::Flame => None,
     }
+}
+
+/// The effect drawn for a device: one it does not have itself (on any zone) and that can be drawn, on a device that takes
+/// whole frames (flame anywhere; stars and breathing on a mouse). None: the device shows what it has.
+pub fn drawn_effect(device: &Device, effect: lighting::Effect) -> Option<Drawn> {
+    device.matrix?;
+    let drawn = match effect {
+        lighting::Effect::Flame => Drawn::Flame,
+        lighting::Effect::Stars => Drawn::Stars,
+        lighting::Effect::Breathing => Drawn::Breathing,
+        _ => return None,
+    };
+    (!offers(device, effect)).then_some(drawn)
+}
+
+/// Whether a device can show the effect: its own, or drawn for it.
+pub fn can_show(device: &Device, effect: lighting::Effect) -> bool {
+    offers(device, effect) || drawn_effect(device, effect).is_some()
+}
+
+/// What the lighting service draws: one job for each device that shows a drawn effect.
+pub fn drawn(conf: &LightingConf, accent: [u8; 3], devices: &[Device]) -> Vec<Job> {
+    devices
+        .iter()
+        .filter_map(|d| {
+            let light = conf.light_for(&d.name, accent);
+            let effect = drawn_effect(d, light.effect)?;
+            let (rows, cols) = d.matrix?;
+            let colours = light.shown_colours();
+            let second = if colours == Colours::Two { light.colour2 } else { [0; 3] };
+            let paint = Paint { colours, first: light.colour, second };
+            Some(Job { id: d.id.clone(), rows, cols, effect, paint, speed: light.speed })
+        })
+        .collect()
 }
 
 /// The effect a zone shows for the one chosen: that one when the zone has it, else the nearest it has (one colour for
@@ -48,15 +85,20 @@ pub fn while_held_off(changes: Vec<(String, Change)>, held: bool) -> Vec<(String
     changes.into_iter().filter(|(_, c)| !matches!(c, Change::Brightness(..))).collect()
 }
 
-/// Whether a device has the chosen effect itself, on one of its zones at least (otherwise it shows the nearest it has).
+/// Whether a device has the chosen effect itself, on one of its zones at least (otherwise it shows the nearest it has, or it
+/// is drawn for it).
 pub fn offers(device: &Device, effect: lighting::Effect) -> bool {
-    device.zones.iter().any(|z| z.effects.contains(&razer_effect(effect)))
+    razer_effect(effect).is_some_and(|e| device.zones.iter().any(|z| z.effects.contains(&e)))
 }
 
-/// The colours a device can show an effect in: one, and two or random ones where one of its zones has them that way.
+/// The colours a device can show an effect in: one, and two or random ones where one of its zones has them that way (every
+/// one the effect has, when it is drawn).
 pub fn colours_offered(device: &Device, effect: lighting::Effect) -> Vec<Colours> {
-    let e = razer_effect(effect);
-    effect.colours().iter().copied().filter(|c| *c == Colours::One || device.zones.iter().any(|z| z.has(e, *c))).collect()
+    if drawn_effect(device, effect).is_some() {
+        return effect.colours().to_vec();
+    }
+    let has = |c: Colours| razer_effect(effect).is_some_and(|e| device.zones.iter().any(|z| z.has(e, c)));
+    effect.colours().iter().copied().filter(|c| *c == Colours::One || has(*c)).collect()
 }
 
 /// The colours a zone shows an effect in: the ones chosen where it has the effect that way, else one (the first).
@@ -67,11 +109,13 @@ fn paint_for(zone: &Zone, effect: razer::Effect, light: &Light) -> Paint {
 }
 
 /// What to tell OpenRazer's devices so that each shows what was chosen: (the device's id on the bus, the change). Only what
-/// differs from what a device shows now, so a sign-in with nothing changed sends nothing.
+/// differs from what a device shows now, so a sign-in with nothing changed sends nothing. A device whose effect is drawn
+/// (`drawn`) gets its brightness only: the frames cover every light.
 pub fn razer_changes(conf: &LightingConf, accent: [u8; 3], devices: &[Device]) -> Vec<(String, Change)> {
     let mut out = vec![];
     for d in devices {
         let light = conf.light_for(&d.name, accent);
+        let drawn = drawn_effect(d, light.effect).is_some();
         for z in &d.zones {
             if let Some(now) = z.brightness {
                 // an effect switched off leaves the brightness alone (it is what the lights come back with)
@@ -79,7 +123,12 @@ pub fn razer_changes(conf: &LightingConf, accent: [u8; 3], devices: &[Device]) -
                     out.push((d.id.clone(), Change::Brightness(z.kind, light.brightness as f64)));
                 }
             }
-            let Some(effect) = effect_for(z, razer_effect(light.effect)) else { continue };
+            if drawn {
+                continue;
+            }
+            // a flame where it cannot be drawn: one colour
+            let wanted = razer_effect(light.effect).unwrap_or(razer::Effect::Static);
+            let Some(effect) = effect_for(z, wanted) else { continue };
             let motion = Motion { speed: light.speed, leftwards: light.leftwards };
             let paint = paint_for(z, effect, &light);
             if !z.shows(effect, paint, motion) {
@@ -93,6 +142,7 @@ pub fn razer_changes(conf: &LightingConf, accent: [u8; 3], devices: &[Device]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draw::Drawn;
     use razer::{Effect as E, ZoneKind};
     use yggdrasil_conf::lighting::Speed;
 
@@ -116,7 +166,7 @@ mod tests {
     }
 
     fn device(id: &str, name: &str, kind: &str, zones: Vec<Zone>) -> Device {
-        Device { id: id.into(), name: name.into(), kind: kind.into(), zones, dpi: None, poll: None, battery: None }
+        Device { id: id.into(), name: name.into(), kind: kind.into(), zones, dpi: None, poll: None, battery: None, matrix: None }
     }
 
     const PURPLE: [u8; 3] = [0x7c, 0x54, 0xd6];
@@ -343,6 +393,78 @@ mod tests {
         assert_eq!(colours_offered(kb, L::Reactive), [Colours::One]);
         assert!(colours_offered(kb, L::Wave).is_empty(), "a wave takes no colour");
         assert_eq!(colours_offered(&full_keyboard()[0], L::Stars), [Colours::One], "stars in one colour only");
+    }
+
+    /// My desk with frames: the keyboard 6 x 22 and the mouse 1 x 13, as OpenRazer says for mine.
+    fn desk_with_frames() -> Vec<Device> {
+        let mut d = desk();
+        d[0].matrix = Some((6, 22));
+        d[1].matrix = Some((1, 13));
+        d
+    }
+
+    #[test]
+    fn effects_a_device_lacks_are_drawn_where_it_takes_frames() {
+        use lighting::Effect as L;
+        let mut conf = LightingConf { match_accent: false, ..Default::default() };
+        // a flame: drawn on both; the devices get no effect, only the brightness
+        conf.all = Light { effect: L::Flame, ..Light::of([255, 80, 0]) };
+        let jobs = drawn(&conf, PURPLE, &desk_with_frames());
+        assert_eq!(
+            jobs.iter().map(|j| (j.id.as_str(), j.rows, j.cols, j.effect)).collect::<Vec<_>>(),
+            [("KB1", 6, 22, Drawn::Flame), ("MS1", 1, 13, Drawn::Flame)]
+        );
+        assert_eq!(jobs[0].paint, Paint::one([255, 80, 0]));
+        assert_eq!(
+            razer_changes(&conf, PURPLE, &desk_with_frames()),
+            [("MS1".to_string(), Change::Brightness(ZoneKind::Logo, 100.0))],
+            "the frames cover every light"
+        );
+        // without frames: one colour, nothing drawn
+        assert!(drawn(&conf, PURPLE, &desk()).is_empty());
+        assert!(razer_changes(&conf, PURPLE, &desk())
+            .contains(&("KB1".into(), Change::Effect(ZoneKind::Main, E::Static, Paint::one([255, 80, 0]), M))));
+        // breathing: the keyboard's own, drawn on the mouse, which has none, in two colours
+        conf.all = Light { effect: L::Breathing, colours: Colours::Two, colour2: [0, 0, 255], ..Light::of([255, 0, 0]) };
+        let jobs = drawn(&conf, PURPLE, &desk_with_frames());
+        assert_eq!(jobs.len(), 1);
+        assert_eq!((jobs[0].id.as_str(), jobs[0].effect), ("MS1", Drawn::Breathing));
+        assert_eq!(jobs[0].paint, Paint { colours: Colours::Two, first: [255, 0, 0], second: [0, 0, 255] });
+        let changes = razer_changes(&conf, PURPLE, &desk_with_frames());
+        assert!(changes.iter().all(|(id, c)| id == "KB1" || matches!(c, Change::Brightness(..))), "{changes:?}");
+        // stars on a keyboard with starlight: its own; on the mouse: drawn, at the speed chosen
+        conf.all = Light { effect: L::Stars, colours: Colours::Random, speed: Speed::Slow, ..Light::of([255, 0, 0]) };
+        let mut desk = desk_with_frames();
+        desk[0].zones[0].effects.push(E::Starlight);
+        let jobs = drawn(&conf, PURPLE, &desk);
+        assert_eq!(jobs.iter().map(|j| (j.id.as_str(), j.effect, j.speed)).collect::<Vec<_>>(), [("MS1", Drawn::Stars, Speed::Slow)]);
+        assert_eq!(jobs[0].paint.colours, Colours::Random);
+        // nothing else is ever drawn
+        for e in [L::Off, L::Static, L::Spectrum, L::Wave, L::Reactive, L::Ripple] {
+            conf.all.effect = e;
+            assert!(drawn(&conf, PURPLE, &desk).is_empty(), "{e:?}");
+        }
+        // each device its own: the keyboard's flame drawn, the mouse one colour
+        let mut conf = LightingConf { match_accent: false, together: false, ..Default::default() };
+        conf.devices.insert("Example Keyboard".into(), Light { effect: L::Flame, ..Light::of([1, 2, 3]) });
+        let jobs = drawn(&conf, PURPLE, &desk_with_frames());
+        assert_eq!(jobs.iter().map(|j| j.id.as_str()).collect::<Vec<_>>(), ["KB1"]);
+        // following the desktop: a flame in the accent colour
+        let conf = LightingConf { all: Light { effect: L::Flame, ..Light::of([1, 2, 3]) }, ..Default::default() };
+        assert!(drawn(&conf, PURPLE, &desk_with_frames()).iter().all(|j| j.paint.first == PURPLE));
+    }
+
+    #[test]
+    fn what_a_device_can_show_drawn_or_its_own() {
+        use lighting::Effect as L;
+        let d = desk_with_frames();
+        assert!(can_show(&d[0], L::Flame) && can_show(&d[1], L::Flame) && can_show(&d[1], L::Stars) && can_show(&d[1], L::Breathing));
+        assert!(!can_show(&d[1], L::Reactive), "nothing to press on a mouse");
+        assert!(!offers(&d[1], L::Flame) && !offers(&d[0], L::Flame), "no device has a flame of its own");
+        assert!(!can_show(&desk()[1], L::Flame), "no frames: no flame");
+        assert_eq!(colours_offered(&d[1], L::Stars), Colours::ALL, "drawn: every colour the effect has");
+        assert_eq!(colours_offered(&d[0], L::Flame), [Colours::One, Colours::Two]);
+        assert_eq!(colours_offered(&desk()[1], L::Flame), [Colours::One]);
     }
 
     #[test]

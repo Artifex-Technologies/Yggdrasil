@@ -9,6 +9,11 @@
 //! two-colour and random forms beside the one-colour one (setBreathDual, setBreathRandom, setStarlightDual,
 //! setStarlightRandom), each offered only where the device lists it.
 //!
+//! A device that takes a whole frame of colours (OpenRazer's custom matrix: `getMatrixDimensions`, `setKeyRow`, `setCustom`)
+//! says its rows and columns (`Device::matrix`), and `draw_on` shows one frame on it (the drawn effects, draw.rs). OpenRazer's
+//! own "sync effects" would repeat each call on every other device (a frame's setCustom too, which throws a keyboard out of
+//! its own effect); the lighting service turns it off (`unsync`), as Settings' "All devices together" does the syncing.
+//!
 //! Every call has a time limit (the connection's method timeout), and all of it runs on a background thread (peripherals.rs):
 //! a daemon that hangs holds up nothing. The daemon is never started from here: when it is not running, nothing is asked.
 
@@ -328,6 +333,9 @@ pub struct Device {
     /// Percent, and whether it is charging.
     #[serde(default)]
     pub battery: Option<(f64, bool)>,
+    /// The rows and columns of lights it takes a whole frame of (OpenRazer's custom matrix); None when it takes none.
+    #[serde(default)]
+    pub matrix: Option<(u8, u8)>,
 }
 
 impl Device {
@@ -513,7 +521,45 @@ fn read_device(bus: &Connection, id: &str) -> Option<Device> {
     } else {
         None
     };
-    Some(Device { id: id.to_string(), name, kind, zones, dpi, poll, battery })
+    let chroma = "razer.device.lighting.chroma";
+    let matrix = if has(misc, "getMatrixDimensions") && has(chroma, "setKeyRow") && has(chroma, "setCustom") {
+        let dims: Vec<i32> = call(bus, id, misc, "getMatrixDimensions").unwrap_or_default();
+        match dims.as_slice() {
+            [rows, cols] if (1..=MAX_ROWS).contains(rows) && (1..=MAX_COLS).contains(cols) => Some((*rows as u8, *cols as u8)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    Some(Device { id: id.to_string(), name, kind, zones, dpi, poll, battery, matrix })
+}
+
+/// The largest frame taken (OpenRazer's largest keyboards are 9 x 25): anything beyond is not a device's.
+const MAX_ROWS: i32 = 16;
+const MAX_COLS: i32 = 64;
+
+/// Shows one frame on a device that takes them (`Device::matrix`): `frame` is OpenRazer's `setKeyRow` bytes (draw.rs makes
+/// them), then `setCustom` puts it on the lights, as OpenRazer's own ripple does for each of its frames.
+pub fn draw_on(bus: &Connection, id: &str, frame: &[u8]) -> Result<(), String> {
+    if !id_ok(id) {
+        return Err("Not a Razer device's name.".into());
+    }
+    let p = path(id);
+    let o = object(bus, &p, "razer.device.lighting.chroma")?;
+    o.call::<_, _, ()>("setKeyRow", &(frame,))
+        .and_then(|()| o.call::<_, _, ()>("setCustom", &()))
+        .map_err(|e| format!("The device did not take the frame: {e}"))
+}
+
+/// Turns OpenRazer's own syncing of effects across devices off, when it is on (only in the running daemon: its settings file
+/// is left alone, and a daemon that starts again turns it on again). True when it was on.
+pub fn unsync(bus: &Connection) -> Result<bool, String> {
+    let o = object(bus, ROOT, "razer.devices")?;
+    let on: bool = o.call("getSyncEffects", &()).map_err(|e| e.to_string())?;
+    if on {
+        o.call::<_, _, ()>("syncEffects", &(false,)).map_err(|e| e.to_string())?;
+    }
+    Ok(on)
 }
 
 /// Makes one change on one device.
@@ -561,7 +607,7 @@ pub fn apply_on(bus: &Connection, id: &str, change: &Change) -> Result<(), Strin
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! A made-up OpenRazer daemon on a private peer-to-peer D-Bus connection (a socket pair in this process): no bus, no real
     //! daemon, no device is touched. A keyboard (the whole device: brightness, every effect, breathing and stars also in two
     //! colours and random ones, the ripple on its own interface with random colours) and a mouse (logo and scroll wheel zones
@@ -569,15 +615,24 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    type Log = Arc<Mutex<Vec<String>>>;
+    pub(crate) type Log = Arc<Mutex<Vec<String>>>;
 
-    struct Devices;
+    /// The daemon itself: its devices, and its syncing of effects (on, as OpenRazer starts by default).
+    struct Devices(Arc<Mutex<bool>>);
 
     #[zbus::interface(name = "razer.devices")]
     impl Devices {
         #[zbus(name = "getDevices")]
         fn get_devices(&self) -> Vec<String> {
             vec!["KBD0001".into(), "MSE0001".into(), "bad/../id".into()]
+        }
+        #[zbus(name = "getSyncEffects")]
+        fn get_sync_effects(&self) -> bool {
+            *self.0.lock().unwrap()
+        }
+        #[zbus(name = "syncEffects")]
+        fn sync_effects(&self, on: bool) {
+            *self.0.lock().unwrap() = on;
         }
     }
 
@@ -605,6 +660,25 @@ mod tests {
         fn set_poll_rate(&self, rate: u16) {
             self.log.lock().unwrap().push(format!("setPollRate {rate}"));
         }
+        #[zbus(name = "getMatrixDimensions")]
+        fn get_matrix_dimensions(&self) -> Vec<i32> {
+            vec![1, 13]
+        }
+    }
+
+    /// The mouse's whole-device lighting: frames only (its effects are on its logo and wheel here).
+    struct Frames(Log);
+
+    #[zbus::interface(name = "razer.device.lighting.chroma")]
+    impl Frames {
+        #[zbus(name = "setKeyRow")]
+        fn set_key_row(&self, frame: Vec<u8>) {
+            self.0.lock().unwrap().push(format!("setKeyRow {} {:?}", frame.len(), &frame[..frame.len().min(3)]));
+        }
+        #[zbus(name = "setCustom")]
+        fn set_custom(&self) {
+            self.0.lock().unwrap().push("setCustom".into());
+        }
     }
 
     /// The keyboard's own misc: no polling rate.
@@ -619,6 +693,10 @@ mod tests {
         #[zbus(name = "getDeviceType")]
         fn get_device_type(&self) -> String {
             "keyboard".into()
+        }
+        #[zbus(name = "getMatrixDimensions")]
+        fn get_matrix_dimensions(&self) -> Vec<i32> {
+            vec![6, 22]
         }
     }
 
@@ -701,6 +779,14 @@ mod tests {
         #[zbus(name = "getWaveDir")]
         fn get_wave_dir(&self) -> i32 {
             1
+        }
+        #[zbus(name = "setKeyRow")]
+        fn set_key_row(&self, frame: Vec<u8>) {
+            self.0.lock().unwrap().push(format!("setKeyRow {} {:?}", frame.len(), &frame[..frame.len().min(3)]));
+        }
+        #[zbus(name = "setCustom")]
+        fn set_custom(&self) {
+            self.0.lock().unwrap().push("setCustom".into());
         }
     }
 
@@ -813,18 +899,21 @@ mod tests {
         }
     }
 
-    struct World {
-        bus: Connection,
+    pub(crate) struct World {
+        pub bus: Connection,
         _server: Connection,
-        log: Log,
+        pub log: Log,
+        /// The daemon's syncing of effects.
+        pub sync: Arc<Mutex<bool>>,
     }
 
     // unix_stream: deprecated only because a build with zbus's tokio feature would lack it, and this one has no tokio
     #[allow(deprecated)]
-    fn world() -> World {
+    pub(crate) fn world() -> World {
         let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
         let log: Log = Arc::default();
-        let l = log.clone();
+        let sync = Arc::new(Mutex::new(true));
+        let (l, on) = (log.clone(), sync.clone());
         let server = std::thread::spawn(move || {
             let kbd = "/org/razer/device/KBD0001";
             let mse = "/org/razer/device/MSE0001";
@@ -832,7 +921,7 @@ mod tests {
                 .server(zbus::Guid::generate())
                 .unwrap()
                 .p2p()
-                .serve_at(ROOT, Devices)
+                .serve_at(ROOT, Devices(on))
                 .unwrap()
                 .serve_at(kbd, KbdMisc)
                 .unwrap()
@@ -852,11 +941,13 @@ mod tests {
                 .unwrap()
                 .serve_at(mse, Power)
                 .unwrap()
+                .serve_at(mse, Frames(l.clone()))
+                .unwrap()
                 .build()
                 .unwrap()
         });
         let bus = zbus::blocking::connection::Builder::unix_stream(b).p2p().method_timeout(TIMEOUT).build().unwrap();
-        World { bus, _server: server.join().unwrap(), log }
+        World { bus, _server: server.join().unwrap(), log, sync }
     }
 
     #[test]
@@ -891,6 +982,7 @@ mod tests {
         assert_eq!((logo.effect, logo.color, logo.brightness), (Some(Effect::Static), [0, 200, 255], Some(40.0)));
         assert_eq!((logo.speed, logo.wave_dir), (None, None), "a zone that tells neither");
         assert!(logo.two.is_empty() && logo.random.is_empty());
+        assert_eq!((kbd.matrix, mouse.matrix), (Some((6, 22)), Some((1, 13))), "the frames each takes: rows and columns");
         let scroll = &mouse.zones[1];
         assert_eq!((scroll.effects.as_slice(), scroll.effect, scroll.brightness), ([Effect::Wave].as_slice(), None, Some(0.0)));
     }
@@ -1003,6 +1095,24 @@ mod tests {
             apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Reactive, two, Motion::default())).is_err(),
             "reactive has one colour only"
         );
+    }
+
+    #[test]
+    fn a_frame_goes_to_the_device_then_is_shown() {
+        let w = world();
+        draw_on(&w.bus, "MSE0001", &[0, 0, 12, 1, 2, 3]).unwrap();
+        draw_on(&w.bus, "KBD0001", &[5, 0, 21, 9, 9, 9]).unwrap();
+        assert_eq!(*w.log.lock().unwrap(), ["setKeyRow 6 [0, 0, 12]", "setCustom", "setKeyRow 6 [5, 0, 21]", "setCustom"]);
+        assert!(draw_on(&w.bus, "../x", &[0, 0, 0]).is_err());
+        assert!(draw_on(&w.bus, "NONE0001", &[0, 0, 0]).is_err(), "a device that is gone");
+    }
+
+    #[test]
+    fn openrazers_own_syncing_is_turned_off() {
+        let w = world();
+        assert_eq!(unsync(&w.bus), Ok(true), "it was on, as the daemon starts");
+        assert!(!*w.sync.lock().unwrap());
+        assert_eq!(unsync(&w.bus), Ok(false), "off already: nothing sent");
     }
 
     #[test]
