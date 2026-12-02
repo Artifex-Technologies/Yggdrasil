@@ -9,11 +9,13 @@ screen (Split by default). It talks to **greetd**, which runs PAM and starts the
 
 - Shown: the account's name and picture (AccountsService icon, else its initials in the accent colour), a password field, the
   clock, and the power buttons bottom right (below).
-- Keys: type the password and press Enter; **Down** and **Up** switch account (only while nothing is typed); **Tab** and
+- Keys: type the password and press Enter; **Down** and **Up** switch account (only while nothing is typed; by touch, the
+  account drop-down, below); **Tab** and
   **Shift+Tab** move between the password field and the power buttons; Escape takes a question back, then clears.
 - After a wrong password nothing is revealed beyond "Wrong password"; from the fourth in a row the screen makes you wait (2 s doubling to 60 s).
 - Settings: `/etc/yggdrasil/greeter.conf` (`design`, `session`, `wallpaper`). `session` names a file in `/usr/share/wayland-sessions`
-  (e.g. `yggdrasil-compositor`); F2 on the login screen picks another when more are installed. The greeter starts its `Exec` and gives greetd the session's environment (`XDG_SESSION_TYPE=wayland`,
+  (e.g. `yggdrasil-compositor`); F2 on the login screen picks another when more are installed (by touch, the session
+  drop-down: "Session and account by touch", below). The greeter starts its `Exec` and gives greetd the session's environment (`XDG_SESSION_TYPE=wayland`,
   `XDG_CURRENT_DESKTOP` and `XDG_SESSION_DESKTOP` from `DesktopNames`), as SDDM does.
 - Accounts listed: user ids 1000 and up with a real shell.
 - A second question from PAM (a changed-password prompt, a second factor) is refused with a message; use a terminal for those.
@@ -87,6 +89,45 @@ button and the keys as on the lock screen. Test: the last part of
 `the_power_buttons_and_the_picture_of_an_account_without_one_are_on_the_main_display` in `tests/greeter_screens.rs` (the test
 build in cage: Ctrl+O in `YGGDRASIL_GREETER_TEST_KEYS` clicks the button where it was drawn; the keyboard drawn along the
 bottom of the main display, the other screens still black, no power button pressed).
+
+## Session and account by touch (2026-12-02, YGG-92)
+
+F2 stays the way to change the session, and Down and Up the way to change the account, with the hint line under the field as
+before; with a mouse or the keys nothing else shows. With a finger there was no way at all, so:
+
+- **When:** from the first touch on the screen (a tap anywhere, also on the black screens) until the login screen goes. I
+  wanted these in tablet mode, but the login screen cannot see tablet mode: the tablet watcher runs only in a signed-in
+  session, and the greeter is a Wayland client of cage, which reads no tablet switch. A finger on the screen is what says
+  nobody is at a keyboard, so a touch is the trigger, and the screen stays as it is for a mouse or the keys.
+- **What:** top left on the main display, a box with the chosen session's name ("Yggdrasil session") and a small arrow, and
+  beside it, when the login screen lists more than one account, a box with the chosen account's name. They are drawn as the
+  power buttons are (the same height, text size, margin and look; in high contrast black with a white outline), and only
+  when there is more than one to choose from.
+- **How:** a tap on a box opens its list under it (the box outlined in the accent): the sessions F2 goes through, in the same
+  order, or the accounts; the chosen one is filled with the accent. A tap on a name picks it and closes the list; a tap
+  anywhere else, the box again or Escape closes it without a change. Picking another account takes away what was typed (it
+  was typed for the one before), as Down and Up wait until nothing is typed.
+- **Where it never goes:** the boxes and the lists stay in the room above the on-screen keyboard while it shows, never reach
+  the power buttons' row (a list too long for the room goes on in a second column, or starts over the boxes) and never cover
+  the keyboard's button beside the field, in all four designs (`packages/lock/src/picker.rs`).
+- **Screen readers** get the session and the account as combo boxes ("Session", "Account"; the value is the chosen one's
+  name, expanded while its list is open) with the names as options, the chosen one selected. They are in the tree whenever
+  there is more than one to choose from, drawn or not; a reader's click on the box opens or closes the list, a click on an
+  option picks it (`packages/lock/src/a11y.rs`).
+- Nothing new is read: the sessions are the same list as F2's, from `/usr/share/wayland-sessions` as before, and the accounts
+  the same as Down and Up's.
+- Tests: `picker.rs` (the boxes and every list, open or closed, never on a power button, the keyboard's button or a key in
+  any of the four designs, at 1280x720, 1920x1080, 800x1280 and 1024x600, the usual look, 1.5 times in high contrast and
+  2.5 times, the keyboard shown or not; a tap finds the box and the row; the chosen row in the accent made readable),
+  `a11y.rs` (the combo boxes, their options and a reader's clicks), and the end of
+  `the_login_screens_copy_of_the_accessibility_settings_is_read_and_a_finger_picks_the_session_and_the_account` in
+  `tests/greeter_screens.rs` (the test build in cage, in turn with the other runs of that test): two made-up sessions and two
+  made-up accounts; no drop-down before a touch, the drop-downs top left on the main display after the first one; then taps
+  open the session list and pick the other session, open the account list and pick the other account, and a password and
+  Enter go to a stand-in for greetd (a socket of the test's own, `GREETD_SOCK`), which records the account and the session it
+  was asked to start. The test build alone reads `YGGDRASIL_GREETER_SESSIONS` (a folder of made-up session files) and takes
+  Ctrl+T, Ctrl+P, Ctrl+U and Ctrl+N in `YGGDRASIL_GREETER_TEST_KEYS` as a finger's taps (on an empty corner, on the session
+  box, on the account box, on the first other name in the open list).
 
 ## Several screens (2026-11-13)
 

@@ -422,11 +422,12 @@ pub fn paint_all(d: Design, pix: &mut Pixmap, s: &Scene, kb: &osk::Keyboard) -> 
     hits
 }
 
-/// The power buttons' height, the room around them and between them, and their text size.
-const POWER_H: f32 = 40.0;
-const POWER_MARGIN: f32 = 28.0;
-const POWER_GAP: f32 = 10.0;
-const POWER_TEXT: f32 = 15.0;
+/// The power buttons' height, the room around them and between them, and their text size (the login screen's drop-downs,
+/// picker.rs, have the same).
+pub const POWER_H: f32 = 40.0;
+pub const POWER_MARGIN: f32 = 28.0;
+pub const POWER_GAP: f32 = 10.0;
+pub const POWER_TEXT: f32 = 15.0;
 
 /// How much bigger the power buttons are drawn for `look` (with bigger text, but at most 1.75 times: they stay in a corner).
 pub fn power_scale(look: &Look) -> f32 {

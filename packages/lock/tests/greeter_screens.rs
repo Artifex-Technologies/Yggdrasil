@@ -6,7 +6,10 @@
 //! bottom right on the main display only, Tab reaching them, a press asking once and the second press reaching the stand-in
 //! for logind (YGGDRASIL_GREETER_TEST_POWER: a file, never the real power-off), the accent circle with initials for an
 //! account without a picture, and the login screen's copy of the accessibility settings (YGGDRASIL_GREETER_ACCESSIBILITY:
-//! 150 percent and high contrast drawn; the same copy writable by others ignored).
+//! 150 percent and high contrast drawn; the same copy writable by others ignored), and by touch (YGG-92): two made-up
+//! sessions and two made-up accounts, no drop-down before a finger touches the screen, the drop-downs top left after the
+//! first touch, and taps that open the lists and pick the other session and the other account before a sign-in that a
+//! stand-in for greetd (a socket of the test's own, GREETD_SOCK) records: the account and the session it was asked to start.
 //!
 //! Every greeter here has the test's own runtime folder, home folder and no route to the computer's buses (a system and a
 //! session bus address that lead nowhere), so it never reaches logind, the desktop or its accessibility bus.
@@ -287,7 +290,7 @@ fn the_power_buttons_and_the_picture_of_an_account_without_one_are_on_the_main_d
 
 #[cfg(feature = "test-auth")]
 #[test]
-fn the_login_screens_copy_of_the_accessibility_settings_is_read() {
+fn the_login_screens_copy_of_the_accessibility_settings_is_read_and_a_finger_picks_the_session_and_the_account() {
     if !tools() {
         return;
     }
@@ -326,11 +329,87 @@ fn the_login_screens_copy_of_the_accessibility_settings_is_read() {
     assert!(green > 150 && green > red && green > blue, "the made-up green accent, made brighter: {inside:?}");
     assert!((cx - 20..cx + 20).any(|x| at(&shown, x, cy) == (0, 0, 0)), "the initial in black");
 
-    // a copy others may change is not read: the usual look
+    // a copy others may change is not read: the usual look. (Here two made-up sessions and accounts as well, for the touch
+    // part below: no finger yet, so no drop-down.)
     Command::new("chmod").args(["666"]).arg(&copy).status().unwrap();
-    let g = Greeter::start(&tmp, "untrusted-copy", &chosen, &[("YGGDRASIL_GREETER_ACCESSIBILITY", copy_s)]);
+    let sessions = tmp.join("wayland-sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(sessions.join("a-first.desktop"), "[Desktop Entry]\nName=First\nExec=start-first\nDesktopNames=First\n").unwrap();
+    std::fs::write(sessions.join("b-second.desktop"), "[Desktop Entry]\nName=Second\nExec=start-second %U\nDesktopNames=Second\n").unwrap();
+    let two = [("YGGDRASIL_GREETER_SESSIONS", sessions.to_str().unwrap()), ("YGGDRASIL_GREETER_USERS", "example,demo")];
+    let g = Greeter::start(&tmp, "untrusted-copy", &chosen, &[&two[..], &[("YGGDRASIL_GREETER_ACCESSIBILITY", copy_s)]].concat());
     let usual = g.wait_for(|_| true);
     drop(g);
     assert!(usual.0 > 0 && !all_black(&usual), "the copy was not trusted, so not used");
+
+    // by touch (YGG-92): the first touch (Ctrl+T in the test's keys: a finger on the empty top left corner) shows the
+    // drop-downs in the main display's top left corner, on that screen only
+    let top_left = |p: &(usize, usize, Vec<u8>)| {
+        let sw = p.0 / SCREENS;
+        (20..90).flat_map(|y| (sw + 20..sw + 520).map(move |x| (x, y))).filter(|&(x, y)| at(p, x, y) != at(&usual, x, y)).count()
+    };
+    let g = Greeter::start(&tmp, "touched", &chosen, &[&two[..], &[("YGGDRASIL_GREETER_TEST_KEYS", "\u{14}")]].concat());
+    let touched = g.wait_for(|p| top_left(p) > 1500);
+    drop(g);
+    assert!(top_left(&touched) > 1500, "the drop-downs are drawn top left ({} pixels differ)", top_left(&touched));
+    let lit = lit_per_screen(touched.0, touched.1, &touched.2);
+    assert!(lit[0] == 0 && lit[1] > 0 && lit[2] == 0, "on the main display only: lit pixels per screen {lit:?}");
+
+    // a tap on the session drop-down opens its list, a tap on the other session picks it; the same for the account; then a
+    // password and Enter: the stand-in for greetd is asked for the account and the session picked by the taps
+    let sock = tmp.join("greetd.sock");
+    let greetd = stand_in_greetd(&sock);
+    let keys = [("YGGDRASIL_GREETER_TEST_KEYS", "\u{14}\u{10}\u{e}\u{15}\u{e}x\n"), ("GREETD_SOCK", sock.to_str().unwrap())];
+    let g = Greeter::start(&tmp, "picked-by-touch", &chosen, &[&two[..], &keys[..]].concat());
+    let got = greetd.join().unwrap();
+    drop(g);
+    assert_eq!(got.len(), 3, "a sign-in and a session started: {got:?}");
+    assert_eq!((got[0]["type"].as_str(), got[0]["username"].as_str()), (Some("create_session"), Some("demo")), "the account tapped");
+    assert_eq!(got[2]["type"].as_str(), Some("start_session"));
+    assert_eq!(got[2]["cmd"], serde_json::json!(["start-second"]), "the session tapped: {got:?}");
+    assert!(got[2]["env"].as_array().is_some_and(|e| e.iter().any(|v| v == "XDG_CURRENT_DESKTOP=Second")), "{got:?}");
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A stand-in for greetd on the socket `sock` (YGG-92): it takes one sign-in with any password and starts nothing; what the
+/// greeter sent, once it is done (or after a minute without one).
+#[cfg(feature = "test-auth")]
+fn stand_in_greetd(sock: &Path) -> std::thread::JoinHandle<Vec<serde_json::Value>> {
+    use std::io::{Read, Write};
+    let listener = std::os::unix::net::UnixListener::bind(sock).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut got = vec![];
+        let mut s = loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+                Err(_) => return got,
+            }
+        };
+        s.set_nonblocking(false).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let replies = [
+            serde_json::json!({"type": "auth_message", "auth_message_type": "secret", "auth_message": "Password: "}),
+            serde_json::json!({"type": "success"}),
+            serde_json::json!({"type": "success"}),
+        ];
+        for reply in replies {
+            let mut len = [0u8; 4];
+            if s.read_exact(&mut len).is_err() {
+                break;
+            }
+            let mut body = vec![0u8; (u32::from_ne_bytes(len) as usize).min(1 << 16)];
+            if s.read_exact(&mut body).is_err() {
+                break;
+            }
+            got.push(serde_json::from_slice(&body).unwrap_or_default());
+            let out = reply.to_string();
+            if s.write_all(&(out.len() as u32).to_ne_bytes()).and_then(|_| s.write_all(out.as_bytes())).is_err() {
+                break;
+            }
+        }
+        got
+    })
 }

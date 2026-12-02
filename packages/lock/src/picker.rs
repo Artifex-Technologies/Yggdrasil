@@ -1,0 +1,310 @@
+//! The login screen's drop-downs for a finger (YGG-92): the session (the list F2 goes through) and, with several accounts, the
+//! account (the list Down and Up go through). Each is a box with the chosen one's name and a small arrow, drawn as the power
+//! buttons are (their height, text size, margin and look, high contrast included), top left on the main display, where no
+//! design puts its field, its keyboard button or the power buttons. A tap on a box opens its list under it; a tap on a name
+//! picks it, anywhere else closes the list. The list stops above the power buttons' row (a long one goes on in a column
+//! beside it) and the boxes are placed in the room above the on-screen keyboard while it shows, so neither ever covers them.
+//!
+//! They show from the first touch on (greeter.rs): the login screen cannot tell a 2-in-1 folded into a tablet from one with its
+//! keyboard (the tablet watcher runs in a signed-in session, and the greeter is a Wayland client of cage, which reads no
+//! switches), so a finger on the screen is what says one is used without keys. With a mouse or keys only F2 and the hint
+//! line, as before.
+
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
+
+use crate::design::{self, Look, POWER_GAP, POWER_H, POWER_MARGIN, POWER_TEXT};
+use crate::draw::{self, fill_rounded, stroke_rounded, Fonts, Rgba};
+
+/// (x, y, w, h) in the sign-in's pixels.
+pub type Rect = (f32, f32, f32, f32);
+
+/// Which drop-down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Session,
+    Account,
+}
+
+/// A drop-down as it is drawn: what it chooses, the names in its list and the chosen one.
+pub struct Picker<'a> {
+    pub kind: Pick,
+    pub items: &'a [String],
+    pub chosen: usize,
+}
+
+impl Picker<'_> {
+    /// What the box says for item `i`: "Yggdrasil session", or the account's name.
+    fn label(&self, i: usize) -> String {
+        let name = self.items.get(i).map(String::as_str).unwrap_or("");
+        match self.kind {
+            Pick::Session => format!("{name} session"),
+            Pick::Account => name.to_string(),
+        }
+    }
+}
+
+/// Where the drop-downs were drawn: what a tap hits.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hits {
+    /// Each drop-down's box, in the order given.
+    pub boxes: Vec<(Pick, Rect)>,
+    /// The open list's rows: the item's place in its list, and where it is.
+    pub rows: Vec<(usize, Rect)>,
+}
+
+impl Hits {
+    /// The box at (x, y).
+    pub fn box_at(&self, x: f32, y: f32) -> Option<Pick> {
+        self.boxes.iter().find(|(_, r)| inside(*r, x, y)).map(|b| b.0)
+    }
+
+    /// The open list's item at (x, y).
+    pub fn row_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.rows.iter().find(|(_, r)| inside(*r, x, y)).map(|r| r.0)
+    }
+}
+
+pub fn inside((rx, ry, rw, rh): Rect, x: f32, y: f32) -> bool {
+    x >= rx && x < rx + rw && y >= ry && y < ry + rh
+}
+
+/// The room the arrow takes at a box's right end.
+const ARROW: f32 = 22.0;
+/// The room before the text in a box or a row.
+const PAD: f32 = 18.0;
+
+/// Where the drop-downs go in a sign-in `w` wide whose design was drawn `h` high (above the on-screen keyboard while it shows),
+/// `k` times the power buttons' size: the boxes in a row from the top left corner (the next one under the first when the row
+/// is full), and while `open` names one of them, its list under the boxes, never down to the power buttons' row.
+pub fn layout(fonts: &Fonts, w: f32, h: f32, pickers: &[Picker], open: Option<Pick>, k: f32) -> Hits {
+    let (m, bh, gap) = (POWER_MARGIN * k, (POWER_H * k).round(), POWER_GAP * k);
+    let size = POWER_TEXT * k;
+    let widest = |p: &Picker, label: bool| {
+        (0..p.items.len())
+            .map(|i| draw::text_width(&fonts.bold, size, &if label { p.label(i) } else { p.items[i].clone() }))
+            .fold(0.0f32, f32::max)
+    };
+    let mut hits = Hits::default();
+    let (mut x, mut y) = (m, m);
+    for p in pickers {
+        // as wide as its longest choice, so the box keeps its size whichever is chosen
+        let bw = (widest(p, true) + (2.0 * PAD + ARROW) * k).ceil().min((w - 2.0 * m).max(1.0));
+        if x > m && x + bw > w - m {
+            (x, y) = (m, y + bh + gap);
+        }
+        hits.boxes.push((p.kind, (x.round(), y.round(), bw, bh)));
+        x += bw + gap;
+    }
+    let Some(i) = open.and_then(|o| pickers.iter().position(|p| p.kind == o)) else { return hits };
+    let (p, b, n) = (&pickers[i], hits.boxes[i].1, pickers[i].items.len());
+    // the power buttons' row starts at h - (margin + height); the list stops a gap above it
+    let bottom = h - m - bh - gap;
+    let fits = |top: f32| (((bottom - top) / bh).floor() as usize).max(1);
+    let mut top = hits.boxes.iter().map(|(_, r)| r.1 + r.3).fold(0.0f32, f32::max) + gap / 2.0;
+    let mut per_column = fits(top);
+    if per_column < n {
+        // too long to go under the boxes in one column: it starts at the top, over them (it is open, they wait)
+        top = m;
+        per_column = fits(top);
+    }
+    let columns = n.div_ceil(per_column).max(1);
+    let names = (widest(p, false) + 2.0 * PAD * k).ceil();
+    let rw = if columns == 1 { names.max(b.2) } else { names };
+    let total = columns as f32 * rw + (columns - 1) as f32 * gap;
+    // under its box, moved left when the columns would leave the picture
+    let x0 = b.0.min(w - m - total).max(m);
+    for item in 0..n {
+        let (col, row) = (item / per_column, item % per_column);
+        hits.rows.push((item, ((x0 + col as f32 * (rw + gap)).round(), (top + row as f32 * bh).round(), rw, bh)));
+    }
+    hits
+}
+
+/// Draws the drop-downs where `hits` puts them, in the look of the power buttons: `look`'s high contrast (black, outlined in
+/// white, the accent made readable on black) or the usual translucent white; an open box outlined in the accent, the chosen
+/// row of its list filled with it.
+pub fn draw(pix: &mut Pixmap, fonts: &Fonts, pickers: &[Picker], hits: &Hits, open: Option<Pick>, look: &Look, accent: Rgba) {
+    let k = design::power_scale(look);
+    let hc = look.high_contrast;
+    let (text, accent, on_accent) = if hc {
+        ((255, 255, 255, 255), design::readable_on_black(accent), (0, 0, 0, 255))
+    } else {
+        ((240, 236, 250, 255), accent, (255, 255, 255, 255))
+    };
+    let size = POWER_TEXT * k;
+    for (p, &(kind, (x, y, w, h))) in pickers.iter().zip(&hits.boxes) {
+        fill_rounded(pix, x, y, w, h, h / 2.0, if hc { (0, 0, 0, 255) } else { (255, 255, 255, 26) });
+        if hc {
+            stroke_rounded(pix, (x + 1.0, y + 1.0, w - 2.0, h - 2.0), (h - 2.0) / 2.0, 2.0, (255, 255, 255, 255));
+        }
+        if open == Some(kind) {
+            let (o, width) = if hc { (5.0, 3.0) } else { (3.0, 2.0) };
+            stroke_rounded(pix, (x - o, y - o, w + 2.0 * o, h + 2.0 * o), (h + 2.0 * o) / 2.0, width, (accent.0, accent.1, accent.2, 255));
+        }
+        draw::draw_text(pix, &fonts.regular, size, x + PAD * k, y + h / 2.0, text, &p.label(p.chosen));
+        arrow(pix, x + w - (PAD + 4.0) * k, y + h / 2.0, 5.0 * k, text);
+    }
+    let Some(p) = open.and_then(|o| pickers.iter().find(|p| p.kind == o)) else { return };
+    if hits.rows.is_empty() {
+        return;
+    }
+    // the list on a panel of its own, so it reads over whatever the design drew there
+    let (x0, y0) = hits.rows.iter().fold((f32::MAX, f32::MAX), |a, (_, r)| (a.0.min(r.0), a.1.min(r.1)));
+    let (x1, y1) = hits.rows.iter().fold((0.0f32, 0.0f32), |a, (_, r)| (a.0.max(r.0 + r.2), a.1.max(r.1 + r.3)));
+    let pad = 4.0 * k;
+    let panel = (x0 - pad, y0 - pad, x1 - x0 + 2.0 * pad, y1 - y0 + 2.0 * pad);
+    fill_rounded(pix, panel.0, panel.1, panel.2, panel.3, 14.0 * k, if hc { (0, 0, 0, 255) } else { (22, 18, 36, 242) });
+    if hc {
+        stroke_rounded(pix, panel, 14.0 * k, 2.0, (255, 255, 255, 255));
+    }
+    for &(item, (x, y, w, h)) in &hits.rows {
+        let chosen = item == p.chosen;
+        if chosen {
+            fill_rounded(
+                pix,
+                x + 2.0,
+                y + 2.0,
+                w - 4.0,
+                h - 4.0,
+                (h - 4.0) / 2.0,
+                if hc { accent } else { (accent.0, accent.1, accent.2, 235) },
+            );
+        }
+        let font = if chosen { &fonts.bold } else { &fonts.regular };
+        let name = p.items.get(item).map(String::as_str).unwrap_or("");
+        draw::draw_text(pix, font, size, x + PAD * k, y + h / 2.0, if chosen { on_accent } else { text }, name);
+    }
+}
+
+/// A small arrow pointing down, centred on (cx, cy), `r` from its middle to its corners.
+fn arrow(pix: &mut Pixmap, cx: f32, cy: f32, r: f32, c: Rgba) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx - r, cy - r * 0.5);
+    pb.line_to(cx + r, cy - r * 0.5);
+    pb.line_to(cx, cy + r * 0.6);
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let mut paint = Paint::default();
+        paint.set_color(Color::from_rgba8(c.0, c.1, c.2, c.3));
+        paint.anti_alias = true;
+        pix.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::design::{paint_all, power_layout, power_scale, Scene, ALL};
+    use crate::osk;
+
+    fn overlap(a: Rect, b: Rect) -> bool {
+        a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+    }
+
+    fn scene<'a>(fonts: &'a Fonts, power: &'a [design::PowerButton<'a>], look: Look) -> Scene<'a> {
+        Scene {
+            fonts,
+            user: "example",
+            dots: 0,
+            waiting: false,
+            message: "Yggdrasil session \u{b7} F2 to change \u{b7} Up/Down: another user",
+            hint: true,
+            time: "12:00".into(),
+            date: "Wednesday, 2 December".into(),
+            greeting: "Good morning,".into(),
+            wall: None,
+            blurred: None,
+            avatar: None,
+            initials: Some("E"),
+            accent: (40, 160, 120, 255),
+            power,
+            field_focus: true,
+            look,
+        }
+    }
+
+    #[test]
+    fn the_drop_downs_and_their_lists_never_cover_the_power_buttons_the_keyboard_or_its_button_in_any_design() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let labels = ["Suspend", "Restart", "Shut down"];
+        let power: Vec<design::PowerButton> =
+            labels.iter().map(|label| design::PowerButton { label, focused: false, asking: false }).collect();
+        let sessions: Vec<String> = ["Yggdrasil", "Plasma (Wayland)", "Sway", "A session with a long name"].map(String::from).to_vec();
+        let accounts: Vec<String> = ["example", "demo"].map(String::from).to_vec();
+        let pickers =
+            [Picker { kind: Pick::Session, items: &sessions, chosen: 0 }, Picker { kind: Pick::Account, items: &accounts, chosen: 1 }];
+        for (d, ..) in ALL {
+            for look in [Look::default(), Look { text: 1.5, high_contrast: true }, Look { text: 2.5, high_contrast: false }] {
+                for (w, h) in [(1280u32, 720u32), (1920, 1080), (800, 1280), (1024, 600)] {
+                    for kb in [osk::Keyboard::default(), osk::Keyboard { shown: true, ..Default::default() }] {
+                        let mut pix = Pixmap::new(w, h).unwrap();
+                        let s = scene(&fonts, &power, look);
+                        let drawn = paint_all(d, &mut pix, &s, &kb);
+                        let k = power_scale(&look);
+                        let buttons = power_layout(&fonts, w as f32, drawn.design_h, &labels, k);
+                        for open in [None, Some(Pick::Session), Some(Pick::Account)] {
+                            let hits = layout(&fonts, w as f32, drawn.design_h, &pickers, open, k);
+                            let what = format!("{d:?} {look:?} {w}x{h} keyboard {} open {open:?}", kb.shown);
+                            assert_eq!(hits.boxes.len(), 2, "{what}");
+                            assert_eq!(hits.rows.len(), open.map_or(0, |o| if o == Pick::Session { 4 } else { 2 }), "{what}");
+                            let mut parts: Vec<Rect> = hits.boxes.iter().map(|b| b.1).collect();
+                            parts.extend(hits.rows.iter().map(|r| r.1));
+                            for r in &parts {
+                                assert!(
+                                    r.0 >= 0.0 && r.1 >= 0.0 && r.0 + r.2 <= w as f32 && r.1 + r.3 <= drawn.design_h,
+                                    "{what}: {r:?} inside"
+                                );
+                                assert!(!overlap(*r, drawn.osk_button), "{what}: {r:?} on the keyboard's button {:?}", drawn.osk_button);
+                                for b in &buttons {
+                                    assert!(!overlap(*r, *b), "{what}: {r:?} on a power button {b:?}");
+                                }
+                                for key in &drawn.keys {
+                                    assert!(!overlap(*r, key.rect), "{what}: {r:?} on a key {:?}", key.rect);
+                                }
+                            }
+                            // the boxes do not cover each other, nor the rows one another
+                            assert!(!overlap(hits.boxes[0].1, hits.boxes[1].1), "{what}");
+                            for (i, a) in hits.rows.iter().enumerate() {
+                                assert!(hits.rows[i + 1..].iter().all(|b| !overlap(a.1, b.1)), "{what}");
+                            }
+                            draw(&mut pix, &fonts, &pickers, &hits, open, &look, s.accent);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tap_finds_the_box_and_the_row_and_the_chosen_row_is_in_the_accent() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let sessions: Vec<String> = ["First", "Second"].map(String::from).to_vec();
+        let pickers = [Picker { kind: Pick::Session, items: &sessions, chosen: 0 }];
+        let closed = layout(&fonts, 1280.0, 720.0, &pickers, None, 1.0);
+        assert!(closed.rows.is_empty());
+        let b = closed.boxes[0].1;
+        assert_eq!((b.0, b.1, b.3), (28.0, 28.0, 40.0), "top left, at the power buttons' margin and height");
+        assert_eq!(closed.box_at(b.0 + 5.0, b.1 + 20.0), Some(Pick::Session));
+        assert_eq!(closed.box_at(b.0 - 5.0, b.1 + 20.0), None);
+        let open = layout(&fonts, 1280.0, 720.0, &pickers, Some(Pick::Session), 1.0);
+        assert_eq!(open.boxes, closed.boxes, "opening moves nothing");
+        let second = open.rows[1].1;
+        assert!(second.1 > open.rows[0].1 .1 && open.rows[0].1 .1 >= b.1 + b.3, "the list under the box, in order");
+        assert_eq!(open.row_at(second.0 + 10.0, second.1 + 10.0), Some(1));
+        let look = Look { text: 1.0, high_contrast: true };
+        let mut pix = Pixmap::new(1280, 720).unwrap();
+        draw(&mut pix, &fonts, &pickers, &open, Some(Pick::Session), &look, (40, 160, 120, 255));
+        let a = design::readable_on_black((40, 160, 120, 255));
+        let first = open.rows[0].1;
+        let c = pix.pixel((first.0 + first.2 - 12.0) as u32, (first.1 + first.3 / 2.0) as u32).unwrap();
+        assert_eq!((c.red(), c.green(), c.blue()), (a.0, a.1, a.2), "the chosen row in the accent made readable");
+        let c = pix.pixel((second.0 + second.2 - 12.0) as u32, (second.1 + second.3 / 2.0) as u32).unwrap();
+        assert_eq!((c.red(), c.green(), c.blue()), (0, 0, 0), "the other on black");
+    }
+}

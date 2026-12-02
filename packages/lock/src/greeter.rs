@@ -13,6 +13,8 @@
 //! the login screen too"), read as strictly.
 //! The on-screen keyboard (osk.rs, YGG-32): the button beside the field shows or hides a keyboard drawn here, whose keys a click
 //! or a tap presses (the login screen cannot know whether a 2-in-1 is folded: the button only).
+//! By touch (picker.rs, YGG-92): from the first touch on, drop-downs top left for the session (the list F2 goes through) and,
+//! with several accounts, the account; a tap opens the list, a tap on a name picks it.
 //! Exit status: 0 the session was started (greetd takes over), 2 setup problem.
 
 // shared with the lock screen, which also reads its own lock.conf, wallpaper and avatar
@@ -22,6 +24,7 @@ mod design;
 mod draw;
 mod greetd;
 mod osk;
+mod picker;
 mod power;
 mod screens;
 mod state;
@@ -146,6 +149,12 @@ struct App {
     power_known: bool,
     /// Where they were last drawn (in the sign-in's pixels), for clicks.
     power_hits: Vec<(f32, f32, f32, f32)>,
+    /// A finger has touched the screen: the session and account drop-downs show, for as long as this login screen is up
+    /// (picker.rs: the greeter cannot tell a tablet from a laptop, a touch is what says no keys are at hand).
+    touched: bool,
+    /// The drop-down whose list is open, and where the drop-downs were last drawn.
+    open: Option<picker::Pick>,
+    picks: picker::Hits,
     /// The power button that has the keyboard (None: the password field).
     focus: Option<usize>,
     confirm: power::Confirm,
@@ -170,7 +179,8 @@ struct App {
     tx: Sender<Msg>,
     done: Option<i32>,
     /// Tests only (feature `test-auth`): keys typed by themselves, one every half second, from YGGDRASIL_GREETER_TEST_KEYS
-    /// (`\n` Enter, `\t` Tab, ESC Escape, Ctrl+O (U+000F) a click on the on-screen keyboard's button, anything else as typed).
+    /// (`\n` Enter, `\t` Tab, ESC Escape, Ctrl+O (U+000F) a click on the on-screen keyboard's button, Ctrl+T, Ctrl+P, Ctrl+U
+    /// and Ctrl+N a finger's taps on the drop-downs (see the timer in `main`), anything else as typed).
     #[cfg(feature = "test-auth")]
     test_keys: std::collections::VecDeque<char>,
 }
@@ -347,9 +357,7 @@ impl Dispatch<WlTouch, ()> for App {
     fn event(app: &mut Self, _: &WlTouch, e: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         // a tap on the sign-in: the finger down presses what is under it (moves and lifts do nothing)
         if let wl_touch::Event::Down { surface, x, y, .. } = e {
-            if surface == app.ui {
-                app.click(x as f32, y as f32);
-            }
+            app.touch_down(surface == app.ui, x as f32, y as f32);
         }
     }
 }
@@ -440,6 +448,11 @@ impl App {
             Press::Session => self.switch_session(),
             // Enter or Space on a power button presses it
             Press::Key(Key::Enter | Key::Char(' ')) if self.focus.is_some() => self.activate(self.focus.unwrap_or(0)),
+            // Escape closes an open drop-down's list
+            Press::Key(Key::Escape) if self.open.is_some() => {
+                self.open = None;
+                self.draw();
+            }
             // Escape takes a question back and the keyboard to the field first; only then does it clear what was typed
             Press::Key(Key::Escape) if self.focus.is_some() || self.confirm.asking(Instant::now()).is_some() => {
                 self.focus = None;
@@ -470,10 +483,36 @@ impl App {
         self.draw();
     }
 
-    /// A click or a tap on the sign-in at (x, y): the keyboard's button shows or hides it, a key is pressed, a power button
-    /// presses it; anywhere else takes a question back.
+    /// A finger down at (x, y), on the sign-in (`on_ui`) or the black around it: it presses what is under it, and the first
+    /// one shows the drop-downs (YGG-92), from then on.
+    fn touch_down(&mut self, on_ui: bool, x: f32, y: f32) {
+        if on_ui {
+            self.click(x, y);
+        }
+        if !self.touched {
+            self.touched = true;
+            self.draw();
+        }
+    }
+
+    /// A click or a tap on the sign-in at (x, y): a drop-down's box opens its list (closes it, when open), a name in the open
+    /// list picks it, anywhere else closes the list; else the keyboard's button shows or hides it, a key is pressed, a power
+    /// button presses it; anywhere else takes a question back.
     fn click(&mut self, x: f32, y: f32) {
         if self.busy {
+            return;
+        }
+        if let Some(kind) = self.open {
+            if let Some(i) = self.picks.row_at(x, y) {
+                self.pick(kind, i);
+                return;
+            }
+        }
+        let on_box = self.picks.box_at(x, y);
+        if self.open.is_some() || on_box.is_some() {
+            self.open = if on_box == self.open { None } else { on_box };
+            self.confirm.cancel();
+            self.draw();
             return;
         }
         let (bx, by, bw, bh) = self.hits.osk_button;
@@ -543,6 +582,34 @@ impl App {
             self.a11y.say(a.refused(), "dialog-warning");
             self.draw();
         }
+    }
+
+    /// A drop-down's list opened, or closed when it was open (a reader's click on the combo box).
+    fn toggle_list(&mut self, kind: picker::Pick) {
+        if self.busy {
+            return;
+        }
+        self.open = if self.open == Some(kind) { None } else { Some(kind) };
+        self.draw();
+    }
+
+    /// A session or an account picked from a drop-down's list (a tap, or a reader's click on an option). Another account
+    /// takes what was typed away: it was typed for the one before.
+    fn pick(&mut self, kind: picker::Pick, i: usize) {
+        if self.busy {
+            return;
+        }
+        match kind {
+            picker::Pick::Session if i < self.sessions.len() => self.sess_sel = i,
+            picker::Pick::Account if i < self.users.len() && i != self.sel => {
+                self.sel = i;
+                self.lock_state.key(Key::Escape, Instant::now());
+                self.lock_state.message.clear();
+            }
+            _ => {}
+        }
+        self.open = None;
+        self.draw();
     }
 
     /// F2: the next session, when more than one is installed.
@@ -659,7 +726,23 @@ impl App {
         };
         self.hits = design::paint_all(self.design, &mut pix, &scene, &self.kb);
         // the power buttons are drawn above the keyboard while it shows
-        self.power_hits = design::power_layout(&self.fonts, w as f32, self.hits.design_h, &labels, design::power_scale(&self.look));
+        let k = design::power_scale(&self.look);
+        self.power_hits = design::power_layout(&self.fonts, w as f32, self.hits.design_h, &labels, k);
+        // the drop-downs, once a finger has touched the screen: the sessions and accounts when there is more than one
+        let sessions: Vec<String> = self.sessions.iter().map(|s| s.name.clone()).collect();
+        let accounts: Vec<String> = self.users.iter().map(|u| u.name.clone()).collect();
+        let mut pickers = vec![];
+        if self.touched && sessions.len() > 1 {
+            pickers.push(picker::Picker { kind: picker::Pick::Session, items: &sessions, chosen: self.sess_sel });
+        }
+        if self.touched && accounts.len() > 1 {
+            pickers.push(picker::Picker { kind: picker::Pick::Account, items: &accounts, chosen: self.sel });
+        }
+        if !pickers.iter().any(|p| Some(p.kind) == self.open) {
+            self.open = None;
+        }
+        self.picks = picker::layout(&self.fonts, w as f32, self.hits.design_h, &pickers, self.open, k);
+        picker::draw(&mut pix, &self.fonts, &pickers, &self.picks, self.open, &self.look, scene.accent);
         self.a11y.show(a11y::Shown {
             window: "Sign in".into(),
             user: user.name.clone(),
@@ -667,6 +750,12 @@ impl App {
             focus: self.focus,
             osk: self.kb.shown,
             keys: self.hits.keys.iter().map(|p| self.kb.name(p.cap)).collect(),
+            session: self.sess_sel,
+            sessions_open: self.open == Some(picker::Pick::Session),
+            sessions,
+            account: self.sel,
+            accounts_open: self.open == Some(picker::Pick::Account),
+            accounts,
         });
         let stride = w * 4;
         let size = (stride * h) as usize;
@@ -922,7 +1011,12 @@ fn main() {
         .filter(|p| p.is_file())
         .or_else(yggdrasil_conf::integrations::default_wallpaper)
         .and_then(|p| design::load_picture(&p));
-    let sessions = sessions_in(std::path::Path::new(SESSIONS), conf("session").as_deref());
+    // the test build may name a folder of made-up sessions (YGGDRASIL_GREETER_SESSIONS); the real one reads only the system's
+    #[cfg(feature = "test-auth")]
+    let sessions_dir = std::env::var_os("YGGDRASIL_GREETER_SESSIONS").map_or_else(|| std::path::PathBuf::from(SESSIONS), Into::into);
+    #[cfg(not(feature = "test-auth"))]
+    let sessions_dir = std::path::PathBuf::from(SESSIONS);
+    let sessions = sessions_in(&sessions_dir, conf("session").as_deref());
 
     let surface = compositor.create_surface(&qh, ());
     let ui = compositor.create_surface(&qh, ());
@@ -972,6 +1066,9 @@ fn main() {
         power: vec![],
         power_known: false,
         power_hits: vec![],
+        touched: false,
+        open: None,
+        picks: picker::Hits::default(),
         focus: None,
         confirm: power::Confirm::default(),
         a11y,
@@ -1028,6 +1125,10 @@ fn main() {
         .insert_source(clicks, |e, _, app| match e {
             ChanEvent::Msg(a11y::Clicked::Button(i)) => app.activate(i),
             ChanEvent::Msg(a11y::Clicked::Osk) if !app.busy => app.toggle_keyboard(),
+            ChanEvent::Msg(a11y::Clicked::Sessions) => app.toggle_list(picker::Pick::Session),
+            ChanEvent::Msg(a11y::Clicked::Accounts) => app.toggle_list(picker::Pick::Account),
+            ChanEvent::Msg(a11y::Clicked::Session(i)) => app.pick(picker::Pick::Session, i),
+            ChanEvent::Msg(a11y::Clicked::Account(i)) => app.pick(picker::Pick::Account, i),
             ChanEvent::Msg(a11y::Clicked::Key(i)) if !app.busy => {
                 if let Some(cap) = app.hits.keys.get(i).map(|p| p.cap) {
                     app.press_cap(cap);
@@ -1054,6 +1155,26 @@ fn main() {
                     Some('\u{f}') => {
                         let (x, y, w, h) = app.hits.osk_button;
                         app.click(x + w / 2.0, y + h / 2.0);
+                    }
+                    // a finger (YGG-92): Ctrl+T on the sign-in's top left corner, where nothing is; Ctrl+P on the session
+                    // drop-down and Ctrl+U on the account one, where they were drawn; Ctrl+N on the first name in the open
+                    // list that is not the chosen one. One not drawn yet is tried again at the next tick.
+                    Some('\u{14}') => app.touch_down(true, 2.0, 2.0),
+                    Some(c @ ('\u{10}' | '\u{15}' | '\u{e}')) => {
+                        let target = match c {
+                            '\u{e}' => {
+                                let chosen = if app.open == Some(picker::Pick::Account) { app.sel } else { app.sess_sel };
+                                app.picks.rows.iter().find(|r| r.0 != chosen).map(|r| r.1)
+                            }
+                            _ => {
+                                let kind = if c == '\u{10}' { picker::Pick::Session } else { picker::Pick::Account };
+                                app.picks.boxes.iter().find(|b| b.0 == kind && app.open != Some(kind)).map(|b| b.1)
+                            }
+                        };
+                        match target {
+                            Some((x, y, w, h)) => app.touch_down(true, x + w / 2.0, y + h / 2.0),
+                            None => app.test_keys.push_front(c),
+                        }
                     }
                     Some(c) => app.press(match c {
                         '\n' => Press::Key(Key::Enter),

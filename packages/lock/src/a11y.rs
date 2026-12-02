@@ -12,6 +12,11 @@
 //! while the keyboard shows, its keys as buttons named after the key ("q", "Shift", "Backspace"): a reader's click on one
 //! presses it. Never what was typed: the keys' names are all the tree says, and nothing is announced when one is pressed.
 //!
+//! The login screen's session and account (YGG-92) are combo boxes ("Session", its value the chosen session's name; "Account")
+//! with the names as options, the chosen one selected, whether its list is open as the box's expanded state: a reader's click
+//! on the box opens or closes the list a finger opens, a click on an option picks it. They are in the tree whenever there is
+//! more than one to choose from, drawn or not (a finger shows them on the screen; F2 and Down and Up do the same by keys).
+//!
 //! Nothing here can keep the lock from working: without an accessibility bus the adapter has nobody to talk to, and the sound
 //! is a program started and not waited for.
 
@@ -30,6 +35,13 @@ const OSK: NodeId = NodeId(4);
 const KEYBOARD: NodeId = NodeId(5);
 /// The keys' ids: KEYS + their place.
 const KEYS: u64 = 0x300;
+/// The login screen's session and account combo boxes, their lists, and their options' ids (+ their place).
+const SESSIONS: NodeId = NodeId(6);
+const ACCOUNTS: NodeId = NodeId(7);
+const SESSION_LIST: NodeId = NodeId(8);
+const ACCOUNT_LIST: NodeId = NodeId(9);
+const SESSION_ITEMS: u64 = 0x400;
+const ACCOUNT_ITEMS: u64 = 0x500;
 /// The buttons' ids: BUTTONS + their place.
 const BUTTONS: u64 = 0x200;
 /// The announcements kept in the log (the newest last).
@@ -50,6 +62,15 @@ pub struct Shown {
     /// The on-screen keyboard shows, and its keys' names (osk.rs, `Keyboard::name`) while it does.
     pub osk: bool,
     pub keys: Vec<String>,
+    /// The login screen's sessions and the chosen one, and whether the drop-down's list is open (YGG-92). Fewer than two:
+    /// no combo box.
+    pub sessions: Vec<String>,
+    pub session: usize,
+    pub sessions_open: bool,
+    /// The same for the accounts.
+    pub accounts: Vec<String>,
+    pub account: usize,
+    pub accounts_open: bool,
 }
 
 /// What a reader's click pressed.
@@ -61,6 +82,12 @@ pub enum Clicked {
     Osk,
     /// A key of the on-screen keyboard (its place in `Shown::keys`).
     Key(usize),
+    /// The session combo box (its list opens or closes), and a session in it (its place in `Shown::sessions`).
+    Sessions,
+    Session(usize),
+    /// The account combo box, and an account in it.
+    Accounts,
+    Account(usize),
 }
 
 impl Shown {
@@ -112,6 +139,36 @@ pub fn tree(shown: &Shown, said: &[String]) -> TreeUpdate {
         nodes.push((KEYBOARD, group));
         kids.push(KEYBOARD);
     }
+    for (id, list, items, label, names, chosen, open) in [
+        (SESSIONS, SESSION_LIST, SESSION_ITEMS, "Session", &shown.sessions, shown.session, shown.sessions_open),
+        (ACCOUNTS, ACCOUNT_LIST, ACCOUNT_ITEMS, "Account", &shown.accounts, shown.account, shown.accounts_open),
+    ] {
+        if names.len() < 2 {
+            continue;
+        }
+        let mut options = vec![];
+        for (i, name) in names.iter().take(0x100).enumerate() {
+            let mut o = Node::new(Role::ListBoxOption);
+            o.set_label(name.clone());
+            o.set_selected(i == chosen);
+            o.add_action(Action::Click);
+            let oid = NodeId(items + i as u64);
+            nodes.push((oid, o));
+            options.push(oid);
+        }
+        let mut l = Node::new(Role::ListBox);
+        l.set_label(format!("{label}s"));
+        l.set_children(options);
+        nodes.push((list, l));
+        let mut c = Node::new(Role::ComboBox);
+        c.set_label(label);
+        c.set_value(names.get(chosen).cloned().unwrap_or_default());
+        c.set_expanded(open);
+        c.add_action(Action::Click);
+        c.set_children(vec![list]);
+        nodes.push((id, c));
+        kids.push(id);
+    }
     for (i, label) in shown.buttons.iter().enumerate() {
         let mut b = Node::new(Role::Button);
         b.set_label(label.clone());
@@ -154,6 +211,10 @@ impl ActionHandler for Clicks {
         let id = req.target_node.0;
         let clicked = match id {
             _ if req.target_node == OSK => Clicked::Osk,
+            _ if req.target_node == SESSIONS => Clicked::Sessions,
+            _ if req.target_node == ACCOUNTS => Clicked::Accounts,
+            _ if (SESSION_ITEMS..SESSION_ITEMS + 0x100).contains(&id) => Clicked::Session((id - SESSION_ITEMS) as usize),
+            _ if (ACCOUNT_ITEMS..ACCOUNT_ITEMS + 0x100).contains(&id) => Clicked::Account((id - ACCOUNT_ITEMS) as usize),
             _ if (BUTTONS..KEYS).contains(&id) => Clicked::Button((id - BUTTONS) as usize),
             _ if (KEYS..KEYS + 0x100).contains(&id) => Clicked::Key((id - KEYS) as usize),
             _ => return,
@@ -305,6 +366,52 @@ mod tests {
         c.do_action(req(Action::Click, KEYBOARD.0));
         let got: Vec<Clicked> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert_eq!(got, [Clicked::Button(2), Clicked::Osk, Clicked::Key(7)], "only clicks, only on buttons and keys");
+    }
+
+    #[test]
+    fn the_login_screens_session_and_account_are_combo_boxes_with_their_names_and_a_click_picks_one() {
+        let mut shown = Shown {
+            window: "Sign in".into(),
+            user: "example".into(),
+            sessions: vec!["First".into(), "Second".into()],
+            session: 1,
+            accounts: vec!["example".into()],
+            ..Default::default()
+        };
+        let t = tree(&shown, &[]);
+        let node = |t: &TreeUpdate, id: NodeId| t.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone());
+        let c = node(&t, SESSIONS).unwrap();
+        assert_eq!((c.role(), c.label(), c.value()), (Role::ComboBox, Some("Session"), Some("Second")));
+        assert_eq!(c.is_expanded(), Some(false));
+        assert!(c.supports_action(Action::Click));
+        assert_eq!(c.children(), [SESSION_LIST]);
+        let list = node(&t, SESSION_LIST).unwrap();
+        assert_eq!((list.role(), list.children()), (Role::ListBox, &[NodeId(SESSION_ITEMS), NodeId(SESSION_ITEMS + 1)][..]));
+        for (i, name) in ["First", "Second"].iter().enumerate() {
+            let o = node(&t, NodeId(SESSION_ITEMS + i as u64)).unwrap();
+            assert_eq!((o.role(), o.label(), o.is_selected()), (Role::ListBoxOption, Some(*name), Some(i == 1)));
+            assert!(o.supports_action(Action::Click));
+        }
+        assert!(node(&t, ACCOUNTS).is_none(), "one account: nothing to choose");
+        assert_eq!(node(&t, ROOT).unwrap().children(), [FIELD, OSK, SESSIONS, LOG]);
+        shown.sessions_open = true;
+        shown.accounts = vec!["example".into(), "demo".into()];
+        let t = tree(&shown, &[]);
+        assert_eq!(node(&t, SESSIONS).unwrap().is_expanded(), Some(true));
+        let a = node(&t, ACCOUNTS).unwrap();
+        assert_eq!((a.role(), a.value()), (Role::ComboBox, Some("example")));
+        assert_eq!(node(&t, ROOT).unwrap().children(), [FIELD, OSK, SESSIONS, ACCOUNTS, LOG]);
+        // a reader's clicks: the box, an option, the other box's option
+        let (tx, rx) = calloop::channel::channel::<Clicked>();
+        let mut clicks = Clicks(Some(tx));
+        let req = |id| ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: NodeId(id), data: None };
+        clicks.do_action(req(SESSIONS.0));
+        clicks.do_action(req(SESSION_ITEMS));
+        clicks.do_action(req(ACCOUNTS.0));
+        clicks.do_action(req(ACCOUNT_ITEMS + 1));
+        clicks.do_action(req(SESSION_LIST.0));
+        let got: Vec<Clicked> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert_eq!(got, [Clicked::Sessions, Clicked::Session(0), Clicked::Accounts, Clicked::Account(1)]);
     }
 
     #[test]
