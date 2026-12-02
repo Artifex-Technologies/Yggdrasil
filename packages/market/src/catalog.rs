@@ -408,26 +408,37 @@ pub fn read_installed() -> Installed {
     let flatpak: HashSet<String> =
         run("flatpak", &["list", "--app", "--columns=application"]).split_whitespace().map(str::to_string).collect();
     let comps = os().and_then(|i| i.path("components")).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    let v: Value = serde_json::from_str(&comps).unwrap_or(Value::Null);
-    let components = v
-        .get("components")
-        .and_then(|c| c.as_array())
-        .map(|c| {
-            c.iter()
-                .map(|x| {
-                    // everything the component installs: repository packages, AUR packages, its own build
-                    let mut p = strings(&x["packages"]);
-                    p.extend(strings(&x["aur"]));
-                    if let Some(b) = x.get("pkgbuild").and_then(|b| b.as_str()) {
-                        p.push(b.to_string());
-                    }
-                    (s(x, "id"), p)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let components = component_packages(&comps, &pacman);
     // updates are looked for separately (they need the network): see check_updates
     Installed { pacman, flatpak, components, updates: vec![] }
+}
+
+/// Each component of the operating system's components.json with the package names it has on this computer: everything it
+/// installs (repository packages, AUR packages, its own build), where a missing one is replaced by an installed twin named
+/// in its `installed_as` (the same program under another name, such as CachyOS's proton-pass for the AUR's
+/// proton-pass-bin), the way `labyrinth-apps` counts it.
+fn component_packages(text: &str, pacman: &HashSet<String>) -> Vec<(String, Vec<String>)> {
+    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let Some(list) = v.get("components").and_then(|c| c.as_array()) else { return vec![] };
+    list.iter()
+        .map(|x| {
+            let mut p = strings(&x["packages"]);
+            p.extend(strings(&x["aur"]));
+            if let Some(b) = x.get("pkgbuild").and_then(|b| b.as_str()) {
+                p.push(b.to_string());
+            }
+            let p = p
+                .into_iter()
+                .map(|name| {
+                    if pacman.contains(&name) {
+                        return name;
+                    }
+                    strings(&x["installed_as"][name.as_str()]).into_iter().find(|t| pacman.contains(t)).unwrap_or(name)
+                })
+                .collect();
+            (s(x, "id"), p)
+        })
+        .collect()
 }
 
 impl Installed {
@@ -613,6 +624,32 @@ mod tests {
         assert!(c.apps.iter().all(|a| !a.category.is_empty() && !a.subcategory.is_empty() && a.reviewed || !a.reviewed));
         assert!(c.featured.iter().all(|(id, _, _)| c.apps.iter().any(|a| &a.id == id)), "featured apps exist");
         assert_eq!(local_builds_in(SAMPLE), vec!["own-thing-git".to_string()], "aur_updates_ok is taken out");
+    }
+
+    /// A component counts its installed twin (installed_as) as its package: Proton Pass with CachyOS's proton-pass shows as
+    /// installed, and that package's updates are its updates.
+    #[test]
+    fn an_installed_twin_stands_in_for_a_components_package() {
+        let text = r#"{"components":[{"id":"proton-pass","aur":["proton-pass-bin"],"installed_as":{"proton-pass-bin":["proton-pass"]}},
+                       {"id":"limbo","pkgbuild":"limbo-git"}]}"#;
+        let have: HashSet<String> = ["proton-pass", "limbo-git"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            component_packages(text, &have),
+            [("proton-pass".to_string(), vec!["proton-pass".to_string()]), ("limbo".to_string(), vec!["limbo-git".to_string()])]
+        );
+        let none = HashSet::new();
+        assert_eq!(component_packages(text, &none)[0].1, ["proton-pass-bin"], "neither: the component's own name");
+        let both: HashSet<String> = ["proton-pass", "proton-pass-bin"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(component_packages(text, &both)[0].1, ["proton-pass-bin"], "its own name first");
+        let mut e = parse_catalog(SAMPLE, "Sample", true).unwrap().apps[0].clone();
+        e.source = Source::Component("proton-pass".into());
+        let i = Installed {
+            pacman: have.clone(),
+            flatpak: HashSet::new(),
+            components: component_packages(text, &have),
+            updates: vec!["proton-pass".into()],
+        };
+        assert!(i.has(&e) && i.update_for(&e));
     }
 
     #[test]

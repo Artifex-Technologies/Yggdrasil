@@ -145,6 +145,7 @@ dependencies = [
  "egui_extras",
  "roxmltree 0.21.1",
  "serde_json",
+ "yggdrasil-agora-helpers",
  "yggdrasil-conf",
  "yggdrasil-ui",
  "yggdrasil-updates",
@@ -2974,6 +2975,8 @@ version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
 dependencies = [
+ "foldhash",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
@@ -4387,10 +4390,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
+name = "yggdrasil-agora-helpers"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "yggdrasil-conf",
+ "yggdrasil-pycompat",
+]
+
+[[package]]
 name = "yggdrasil-conf"
 version = "0.1.0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "yggdrasil-pycompat"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
 ]
 
 [[package]]

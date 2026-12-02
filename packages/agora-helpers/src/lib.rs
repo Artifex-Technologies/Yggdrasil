@@ -23,6 +23,7 @@
 //! so a package name or --ignore list ending in a newline passed them. Here a newline is never part of either.
 
 pub mod broker;
+pub mod sudo;
 
 use std::collections::BTreeSet;
 use std::os::unix::process::{CommandExt, ExitStatusExt};

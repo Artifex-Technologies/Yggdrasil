@@ -12,6 +12,10 @@ gives its cancel file (`AGORA_CANCEL_FILE`); without one (device offers, the fir
 names `/run/user/UID/agora/sudo-PID.cancel`, which nothing makes. Until 2026-11-27 pacman went through pkg-root only with
 Agora's cancel file, and a device offer's Razer install asked for the password at each of yay's steps.
 
+Agora answers its own installs' requests itself (2026-12-01): the request handling (`command`, `asked`, `pkexec_args`) is in
+the library (`src/sudo.rs`), shared by the stand-in and Agora, whose own broker serves every job, so polkit remembers one
+password for all of Agora's installs (docs/MARKETPLACE.md).
+
     pkexec /usr/lib/agora/pkg-root CANCELFILE component setup|teardown ID...
 
 runs the operating system's component command (its `packages` integration's `component`, docs/INTEGRATIONS.md) as root:

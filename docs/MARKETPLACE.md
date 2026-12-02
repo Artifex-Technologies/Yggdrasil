@@ -92,3 +92,13 @@ command through `pkg-root`, whoever started it, and the component's own root ste
 `COMPONENT setup ID...` step that `pkg-root` runs (packages/agora-helpers/README.md). The whole install runs under the sudo stand-in as a broker (2026-11-28), which makes every request in it, the component command's
 and its yay's, so a component with parts from the AUR asks once too (polkit remembers the password for the one program that asked). Before, a device offer's install asked at
 each of yay's steps, and each setup command, group or service asked on its own.
+
+One password for every install while Agora is open (2026-12-01): Agora itself is the broker now. It listens at
+`/run/user/UID/agora/broker-PID.sock` (its own process id; the folder 0700, the socket 0600) and gives every job
+`AGORA_SUDO_BROKER`, so each request of yay's or the component command's sudo stand-in comes to Agora, which starts pkexec
+itself (with pkg-root and the job's cancel file, as the stand-in would) and reads what it prints into the job. Only programs
+started by Agora, of the same user, are answered (`pkg_root::broker::serve`). polkit remembers the password a few minutes
+(about five; polkit fixes the time) for the program that asked, which is now always Agora, so the next installs and updates
+in those minutes ask nothing. Before, each install had a new program asking (a new stand-in or a broker of its own), and an
+AUR install asked a second time for marking the package as installed on purpose (`pacman -D --asexplicit`). Without a runtime
+folder Agora cannot listen, and each install asks for itself as before.

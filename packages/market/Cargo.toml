@@ -13,6 +13,8 @@ path = "src/main.rs"
 yggdrasil-conf = { path = "../yggdrasil-conf" }
 # what the repositories can update (shared with Settings > General > Software Update)
 yggdrasil-updates = { path = "../updates" }
+# the sudo stand-in's broker and request handling: Agora answers its own installs' requests for administrator rights
+yggdrasil-agora-helpers = { path = "../agora-helpers" }
 eframe = "0.36.2"
 egui_extras = { version = "0.36.2", features = ["file", "image", "svg"] }
 yggdrasil-ui = { path = "../yggdrasil-ui" }

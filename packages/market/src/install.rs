@@ -3,12 +3,15 @@
 //! is needed. Only apps from the operating system's own (reviewed) catalog are installed this way: for anything else the Marketplace keeps opening a
 //! terminal, where the prompts (an AUR package's build file, for instance) can be read before saying yes.
 
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
+
+use pkg_root::{broker, sudo};
 
 use crate::catalog::{Entry, Source};
 
@@ -89,6 +92,114 @@ pub struct Job {
 }
 
 pub type Shared = Arc<Mutex<Job>>;
+
+/// Agora's own broker (pkg_root::broker): every request for administrator rights from the install that runs (yay's and the
+/// component command's sudo stand-in, which find it through AGORA_SUDO_BROKER) is answered by Agora, which starts pkexec
+/// itself. polkit remembers a password a few minutes for the program that asked, and that is now always Agora: one password for
+/// every install and update in those minutes, where before each install (a new stand-in or broker) asked again, and a yay
+/// install asked once more for marking the package as installed on purpose.
+mod own {
+    use super::*;
+
+    /// The install running now: its job (where what pkexec prints goes), its cancel file and how to repaint.
+    #[derive(Clone)]
+    pub(super) struct Current {
+        pub job: Shared,
+        pub cancel: PathBuf,
+        pub repaint: Arc<dyn Fn() + Send + Sync>,
+    }
+
+    pub(super) static CURRENT: Mutex<Option<Current>> = Mutex::new(None);
+
+    /// The socket, listening from the first install on; None when it cannot (no runtime folder): each install then has its
+    /// own broker or asks for itself, as before.
+    pub(super) fn socket() -> Option<&'static Path> {
+        static SOCKET: OnceLock<Option<PathBuf>> = OnceLock::new();
+        // the tests' installs never listen in this computer's runtime folder (and never share CURRENT with the test of `answer`)
+        if cfg!(test) {
+            return None;
+        }
+        SOCKET.get_or_init(start).as_deref()
+    }
+
+    fn start() -> Option<PathBuf> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        let uid = std::fs::metadata("/proc/self").ok()?.uid();
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("/run/user/{uid}")));
+        let path = broker::socket_path(&runtime, std::process::id());
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path.parent()?).ok()?;
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).ok()?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).ok()?;
+        let me = std::process::id();
+        std::thread::spawn(move || broker::serve(listener, me, Arc::new(|args: &[OsString], pid: u32| answer("pkexec", args, pid))));
+        Some(path)
+    }
+
+    /// One request (a stand-in's own arguments, from the process `pid`), with `pkexec` the program that asks: pkexec started by
+    /// this process for it, what it prints read into the running install, its exit code. Without an install running, nothing is
+    /// started.
+    pub(super) fn answer(pkexec: &str, args: &[OsString], pid: u32) -> i32 {
+        let rest = sudo::command(args);
+        if rest.is_empty() {
+            return 0;
+        }
+        let Some(cur) = CURRENT.lock().unwrap().clone() else { return broker::REFUSED };
+        let child = Command::new(pkexec)
+            .args(sudo::asked(rest, Some(cur.cancel.clone().into_os_string()), pid))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return 127,
+            Err(_) => return 126,
+        };
+        let mut readers = vec![];
+        if let Some(o) = child.stdout.take() {
+            readers.push(read_into(Box::new(o), cur.job.clone(), cur.repaint.clone()));
+        }
+        if let Some(e) = child.stderr.take() {
+            readers.push(read_into(Box::new(e), cur.job.clone(), cur.repaint.clone()));
+        }
+        let code = child.wait().map(sudo::exit_code).unwrap_or(126);
+        for r in readers {
+            let _ = r.join();
+        }
+        code
+    }
+}
+
+/// What a job's program prints, read into the job line by line on a thread of its own (programs redraw progress with carriage
+/// returns: both end a "line").
+fn read_into(st: Box<dyn Read + Send>, j: Shared, repaint: Arc<dyn Fn() + Send + Sync>) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut r = BufReader::new(st);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            let n = r.read_until(b'\n', &mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            let text = String::from_utf8_lossy(&buf).into_owned();
+            for part in text.split('\r') {
+                read_line(&mut j.lock().unwrap(), part);
+            }
+            repaint();
+        }
+    })
+}
+
+/// With Agora's own broker listening, a component's command runs as it is (its stand-ins ask Agora); without it, under a
+/// broker of its own (`under_broker`), as `command` gives it.
+fn through_own_broker(prog: String, args: Vec<String>, own: bool) -> (String, Vec<String>) {
+    if own && prog == SUDO_WRAPPER && args.len() > 2 && args[0] == "--broker" && args[1] == "--" {
+        return (args[2].clone(), args[3..].to_vec());
+    }
+    (prog, args)
+}
 
 /// A command run with the sudo stand-in as its broker: the stand-in asks for everything under it, the component command's own
 /// steps and its yay's, so polkit, which remembers a password for the one program that asked, asks once for the whole install.
@@ -463,10 +574,19 @@ pub fn run(
         g.cancel_file.clone()
     };
     let j = job;
-    let repaint = Arc::new(repaint);
+    let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
     let args: Vec<String> = args.into_iter().map(|a| if a == CANCEL { cancel_file.to_string_lossy().into_owned() } else { a }).collect();
+    let socket = own::socket();
+    let (prog, args) = through_own_broker(prog, args, socket.is_some());
     std::thread::spawn(move || {
-        let child = Command::new(&prog)
+        if socket.is_some() {
+            *own::CURRENT.lock().unwrap() = Some(own::Current { job: j.clone(), cancel: cancel_file.clone(), repaint: repaint.clone() });
+        }
+        let mut c = Command::new(&prog);
+        if let Some(s) = socket {
+            c.env(broker::ENV, s);
+        }
+        let child = c
             .args(&args)
             .env("AGORA_SUDO", SUDO_WRAPPER)
             .env("AGORA_CANCEL_FILE", &cancel_file)
@@ -478,6 +598,7 @@ pub fn run(
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
+                *own::CURRENT.lock().unwrap() = None;
                 j.lock().unwrap().status = Status::Failed(format!("could not start {prog}: {e}"));
                 repaint();
                 done(Status::Failed(e.to_string()));
@@ -498,29 +619,13 @@ pub fn run(
             streams.push(Box::new(e));
         }
         for st in streams {
-            let (j, repaint) = (j.clone(), repaint.clone());
-            readers.push(std::thread::spawn(move || {
-                // programs redraw progress with carriage returns: both end a "line"
-                let mut r = BufReader::new(st);
-                let mut buf = Vec::new();
-                loop {
-                    buf.clear();
-                    let n = r.read_until(b'\n', &mut buf).unwrap_or(0);
-                    if n == 0 {
-                        break;
-                    }
-                    let text = String::from_utf8_lossy(&buf).into_owned();
-                    for part in text.split('\r') {
-                        read_line(&mut j.lock().unwrap(), part);
-                    }
-                    repaint();
-                }
-            }));
+            readers.push(read_into(st, j.clone(), repaint.clone()));
         }
         let code = child.wait().ok().and_then(|s| s.code());
         for r in readers {
             let _ = r.join();
         }
+        *own::CURRENT.lock().unwrap() = None;
         let cancelled = j.lock().unwrap().cancel_requested;
         let status = if cancelled {
             // what the administrator helper could not reach: the build folders in the user's cache, a Flatpak
@@ -656,6 +761,38 @@ mod tests {
         let (prog, args) = under_broker(["/usr/bin/os-apps", "install", "waydroid"].map(String::from).to_vec());
         assert_eq!(prog, SUDO_WRAPPER);
         assert_eq!(args, ["--broker", "--", "/usr/bin/os-apps", "install", "waydroid"]);
+        // with Agora's own broker it runs as it is: its stand-ins ask Agora
+        let own = through_own_broker(prog.clone(), args.clone(), true);
+        assert_eq!(own, ("/usr/bin/os-apps".to_string(), ["install", "waydroid"].map(String::from).to_vec()));
+        assert_eq!(through_own_broker(prog.clone(), args.clone(), false), (prog, args), "without it, a broker of its own");
+        let yay = ("yay".to_string(), ["-S", "x"].map(String::from).to_vec());
+        assert_eq!(through_own_broker(yay.0.clone(), yay.1.clone(), true), yay, "anything else as it is");
+    }
+
+    /// Agora answers a stand-in's request itself: pkexec (here a stand-in that prints what it was given) is started by this
+    /// process with pkg-root and the running install's cancel file, what it prints lands in that install, and its exit code
+    /// goes back. With no install running, nothing is started.
+    #[test]
+    fn agora_answers_its_installs_requests_for_administrator_rights() {
+        let d = std::env::temp_dir().join(format!("agora-own-broker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let fake = d.join("pkexec");
+        let text = d.join("pkexec.txt");
+        std::fs::write(&text, "#!/bin/sh\necho \"asked: $*\"\nexit 3\n").unwrap();
+        // written by another program, so no thread here holds it open for writing (ETXTBSY when it is run)
+        assert!(Command::new("install").args(["-m", "755"]).arg(&text).arg(&fake).status().unwrap().success());
+        let args: Vec<OsString> = ["-E", "pacman", "-U", "--", "/tmp/a.pkg.tar.zst"].iter().map(OsString::from).collect();
+        assert_eq!(own::answer(fake.to_str().unwrap(), &args, 42), broker::REFUSED, "no install running");
+        let job = queued("x", "X", Op::Install);
+        let cancel = PathBuf::from("/run/user/1000/agora/x-1.cancel");
+        *own::CURRENT.lock().unwrap() = Some(own::Current { job: job.clone(), cancel, repaint: Arc::new(|| {}) });
+        assert_eq!(own::answer(fake.to_str().unwrap(), &args, 42), 3, "pkexec's exit code");
+        assert_eq!(own::answer(fake.to_str().unwrap(), &[OsString::from("-v")], 42), 0, "no command: nothing to do");
+        *own::CURRENT.lock().unwrap() = None;
+        let log = job.lock().unwrap().log.join("\n");
+        assert!(log.contains("asked: /usr/lib/agora/pkg-root /run/user/1000/agora/x-1.cancel pacman -U -- /tmp/a.pkg.tar.zst"), "{log}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
