@@ -316,7 +316,8 @@ impl StatusBar {
     }
 
     /// The bar's left part and the message; `right` draws the right end (the transfers).
-    pub fn show(&mut self, ui: &mut egui::Ui, pal: &Palette, v: &View, right: impl FnOnce(&mut egui::Ui)) {
+    /// What `v` shows and what of it is selected; `label` names the pane in split view.
+    fn counts(&mut self, ui: &mut egui::Ui, pal: &Palette, v: &View, label: Option<&str>) {
         let ctx = ui.ctx().clone();
         if v.counts {
             self.update(&ctx, v);
@@ -327,7 +328,9 @@ impl StatusBar {
         }
         let kind = if v.results.is_some() { Kind::Results } else { self.kind.unwrap_or(Kind::Listing) };
         let dim = |t: String| RichText::new(t).size(12.5).color(pal.dim);
-        ui.add_space(6.0);
+        if let Some(l) = label {
+            ui.label(RichText::new(l).size(12.5).color(pal.text));
+        }
         if v.counts && v.loading {
             ui.label(dim("Reading the folder…".into()));
         } else if v.counts {
@@ -354,6 +357,26 @@ impl StatusBar {
                 }
             }
             ui.label(dim(t));
+        }
+    }
+
+    /// The bar: what `v` shows (its counts and the selection's), in split view the other pane's after it (`also`, each
+    /// pane's with its side named, YGG-173), a message for a few seconds, and `right` at the right end.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        v: &View,
+        also: Option<(&mut StatusBar, &View)>,
+        right: impl FnOnce(&mut egui::Ui),
+    ) {
+        let ctx = ui.ctx().clone();
+        let split = also.is_some();
+        ui.add_space(6.0);
+        self.counts(ui, pal, v, split.then_some("Left:"));
+        if let Some((other, ov)) = also {
+            sep(ui, pal);
+            other.counts(ui, pal, ov, Some("Right:"));
         }
         let message = match self.message_at {
             Some(at) if at.elapsed() < MESSAGE_FOR => {

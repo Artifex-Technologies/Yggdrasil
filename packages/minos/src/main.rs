@@ -2312,6 +2312,8 @@ struct App {
     transfers: transfers::Transfers,
     /// The bottom bar (statusbar.rs).
     bar: statusbar::StatusBar,
+    /// In split view, the right pane's counts (the bar above has the left pane's, YGG-173).
+    bar_right: statusbar::StatusBar,
     /// Right-click > Scrub location sounds, each running or showing how it ended.
     scrubs: Vec<ScrubJob>,
     scrub_next: u64,
@@ -2475,6 +2477,7 @@ impl App {
             rename_unseen: 0,
             transfers: Default::default(),
             bar: Default::default(),
+            bar_right: Default::default(),
             scrubs: Vec::new(),
             scrub_next: 0,
             strips: Vec::new(),
@@ -4562,26 +4565,18 @@ impl eframe::App for App {
         self.bar.say(std::mem::take(&mut self.status));
         let picking = self.picker.is_some();
         if !picking || self.bar.has_message() || !self.transfers.is_empty() || !self.compressing.is_empty() {
-            let (bar, tr, pane, packing) = (&mut self.bar, &mut self.transfers, &self.panes[self.focus], &self.compressing);
-            let t = &pane.tabs[pane.active];
-            let view = statusbar::View {
-                dir: t.tab.history.current(),
-                entries: &t.entries,
-                results: t.results.as_deref(),
-                // the search box's filter and the command bar's (YGG-169), both as the list applies them (YGG-183)
-                query: &t.query,
-                filter: &t.filter,
-                hidden: self.st.show_hidden,
-                selected: &t.selected,
-                loading: t.pending.is_some(),
-                counts: !picking,
-            };
+            // in split view each pane's counts, the left one's first (YGG-173); else the focused pane's
+            let split = self.st.split && self.panes.len() > 1;
+            let (bar, bar_right, tr, packing) = (&mut self.bar, &mut self.bar_right, &mut self.transfers, &self.compressing);
+            let hidden = self.st.show_hidden;
+            let view = pane_view(&self.panes[if split { 0 } else { self.focus }], hidden, !picking);
+            let right_view = split.then(|| pane_view(&self.panes[1], hidden, !picking));
             egui::Panel::bottom("statusbar")
                 .exact_size(statusbar::HEIGHT)
                 .frame(egui::Frame::new().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(8, 0)))
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
-                        bar.show(ui, &pal, &view, |ui| {
+                        bar.show(ui, &pal, &view, right_view.as_ref().map(|v| (bar_right, v)), |ui| {
                             tr.bar(ui, &pal);
                             compress_bar(ui, &pal, packing);
                         })
@@ -4959,6 +4954,23 @@ mod tab_with_tests {
         assert_eq!(tab_with(&open, Path::new("/home/example/Documents/")), Some(1), "a trailing slash");
         assert_eq!(tab_with(&open, Path::new("/home/example/./Documents")), Some(1));
         assert_eq!(tab_with(&open, Path::new("/home/example/Music")), None);
+    }
+}
+
+/// What a pane's tab shows, for the status bar.
+fn pane_view(pane: &Pane, hidden: bool, counts: bool) -> statusbar::View<'_> {
+    let t = &pane.tabs[pane.active];
+    statusbar::View {
+        dir: t.tab.history.current(),
+        entries: &t.entries,
+        results: t.results.as_deref(),
+        // the search box's filter and the command bar's (YGG-169), both as the list applies them (YGG-183)
+        query: &t.query,
+        filter: &t.filter,
+        hidden,
+        selected: &t.selected,
+        loading: t.pending.is_some(),
+        counts,
     }
 }
 
