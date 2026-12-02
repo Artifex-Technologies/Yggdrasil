@@ -197,6 +197,8 @@ pub struct Model {
     pub notch_w: f32,
     /// The section Fylgja's full notch is on; its titles are drawn in the bar's black band.
     pub notch_tab: Option<usize>,
+    /// The section title the keyboard focus is on, ringed in the accent (only once a key was used in the notch).
+    pub notch_focus: Option<usize>,
     /// The notifications kept until opened or cleared, and how the list is opened out.
     pub notifs: crate::notify::Store,
     /// Apps' notification-area icons (the tray), as the StatusNotifierWatcher lists them.
@@ -461,6 +463,21 @@ fn paint_notch(
                 paint::fill_rounded(pix, x - 9.0 * s, cy_tab - 10.0 * s, widths[i] + 18.0 * s, 20.0 * s, 10.0 * s, (255, 255, 255, 30));
             } else if hover == Some(base + hits.len()) {
                 paint::fill_rounded(pix, x - 9.0 * s, cy_tab - 10.0 * s, widths[i] + 18.0 * s, 20.0 * s, 10.0 * s, (255, 255, 255, 14));
+            }
+            // the keyboard's focus: a ring in the accent round the title's pill, as the start menu rings its focused button
+            if m.notch_focus == Some(i) {
+                let (x0, y0, w0, h0) = (x - 9.0 * s, cy_tab - 10.0 * s, widths[i] + 18.0 * s, 20.0 * s);
+                let line = 1.5 * s;
+                paint::stroke_rounded(
+                    pix,
+                    x0 + line / 2.0,
+                    y0 + line / 2.0,
+                    w0 - line,
+                    h0 - line,
+                    10.0 * s - line / 2.0,
+                    line,
+                    paint::accent(255),
+                );
             }
             let col = if i == sel { (255, 255, 255, 255) } else { (150, 150, 165, 255) };
             paint::draw_text(pix, &fonts.bold, 11.5 * s, x, cy_tab, col, n);
@@ -2186,6 +2203,7 @@ mod tests {
             fylgja: Default::default(),
             notch_w: 0.0,
             notch_tab: None,
+            notch_focus: None,
             notifs: Default::default(),
             tray: vec![],
             addons: vec![],
@@ -2245,6 +2263,7 @@ mod tests {
             fylgja: Default::default(),
             notch_w: 0.0,
             notch_tab: None,
+            notch_focus: None,
             notifs: Default::default(),
             tray: vec![],
             addons: vec![],

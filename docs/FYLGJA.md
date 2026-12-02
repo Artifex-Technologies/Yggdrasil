@@ -2,18 +2,49 @@
 
 Named for the Norse spirit that follows a person for life. A tribute to hitodama: a black tab in the
 top bar's middle that opens into a card. Hover to open, wheel to move between sections, move the
-pointer away to close. Code: `packages/panel/src/fylgja.rs`.
+pointer away to close; or open it by a shortcut and use it with the keyboard alone (below). Code:
+`packages/panel/src/fylgja.rs`.
 
 ## How it behaves
 
 - Rest the pointer on the closed tab for about a moment and, if something is playing, a small card
   slides down with it (cover, title, artist, previous / play-pause / next). With nothing playing the tab
   just stays as it is; the wheel or a click on the tab still opens the full notch.
-- The wheel (or a click on the card) opens the full notch. All seven section titles are always shown in
+- The wheel (or a click on the card) opens the full notch. All six section titles are always shown in
   the black band along the top, the current one lit; scroll to move on, or click a title to go there. Moving the pointer away slides it back up.
-- Opened by a shortcut it stays until Esc or a click outside: **Super+V** the clipboard history,
-  **Super+S** a question for Sarina (see Labyrinth's [SARINA_VOICE.md](https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/SARINA_VOICE.md)).
+- Opened by a shortcut it stays until Esc or a click outside, and it takes the keyboard: **Super+N** on Notifications, any
+  section by a binding of my own (`fylgja N` in `shortcuts.conf`, N from 0 Controls to 5 Power; `yggdrasil-panelctl fylgja N`
+  does the same). **Super+S**, a question for Sarina, grows a pill with a voice wave out of the notch instead (see Labyrinth's
+  [SARINA_VOICE.md](https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/SARINA_VOICE.md)); the clipboard
+  history (**Super+V**) is a window of its own now (below).
 - While open, the bar's black tab widens into the card so there is no separate bar or step.
+
+## The keyboard
+
+Since 2026-12-01 (YGG-215) the notch can be used without the mouse. It has the keyboard when a shortcut opened it (or after a
+click on the card, when the pointer opened it); then:
+
+| Keys | What it does |
+| --- | --- |
+| ← / → | Move between the section titles; past the last it goes round to the first, and back |
+| Tab / Shift+Tab | The same, on / back |
+| Home / End | The first title (Controls) / the last (Power) |
+| Enter or Space | Open the section whose title has the focus |
+| Esc | Close the drop-down over the card (Controls' list of sound outputs or Night Light's settings), else the notch |
+
+The focus is a ring in the accent round the title, as the start menu rings its focused button. It shows only once a key was
+used: a click or the wheel hides it, and the next key brings it back from the open section. Moving the focus opens nothing;
+only Enter or Space does, as a click on the title does. The titles are one row, so ↑ and ↓ do nothing; what is inside a section
+(the tiles, sliders and buttons) is still reached with the mouse only. A screen reader follows the focus: the titles are the
+bar's buttons "Fylgja, Controls" to "Fylgja, Power" (`packages/panel/src/a11y.rs`), and the one with the ring has the reader's
+focus. Nothing runs or redraws while no key is pressed.
+
+Proof: the unit test `the_arrows_move_between_sections_and_enter_opens_one` (packages/panel, `fylgja::key_act`: moving, wrapping,
+opening, Escape); `the_notch_is_used_with_the_keyboard_alone` in packages/compositor/tests/apps.rs, the panel on the headless
+compositor (opened on Today by its shortcut it has the keyboard; Right rings Stats and then Notifications without opening them,
+Enter opens Notifications, a click hides the ring, Right and Space open Wallpaper, Home then Left goes round to Power, Esc
+closes it and gives the keyboard back, each seen in screenshots); and tests/a11y/panel_a11y.sh (Right puts a screen reader's
+focus on "Fylgja, Stats"; closed, the panel holds no focus).
 
 ## Sections
 
@@ -49,6 +80,7 @@ first line is read once when that file is not there yet.
 
 ## Not verified yet
 
+- The keyboard focus spoken by Orca on a real session (the test reads it from an accessibility bus of its own).
 - Wi-Fi and Bluetooth toggles with a real adapter (the VM has none), Night Light on a real screen since it is Yggdrasil's own (the schedule, the fades, the hand switch and the file are tested, and the compositor's tint through its control socket headless), Dark mode from the tile, choosing another sound output (the VM has one), seeking by clicking the progress bar (not built: it is display only)
 - Media buttons and the volume sliders against a real player (the VM has no audio; a stand-in player
   showed the card, cover and buttons drawing correctly).

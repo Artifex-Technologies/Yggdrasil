@@ -20,6 +20,7 @@ use crate::shell::{Model, PowerAct, StartAct};
 use yggdrasil_conf::nightlight;
 
 pub const SECTIONS: [&str; 6] = ["Controls", "Today", "Stats", "Notifications", "Wallpaper", "Power"];
+const CONTROLS: usize = 0;
 pub const NOTIFS: usize = 3;
 const WALLPAPER: usize = 4;
 const POWER: usize = 5;
@@ -41,6 +42,59 @@ pub struct FyState {
     pub mixer: bool,
     /// Controls: Night Light's quick setting (the temperature) is dropped down from its tile.
     pub night: bool,
+    /// The section title the keyboard focus is on, shown as a ring once a key was used; None hides it (the mouse was used, or
+    /// no key yet), and the keyboard then starts from the open section.
+    pub focus: Option<usize>,
+}
+
+/// What a key does in the notch (`key_act`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAct {
+    /// The keyboard focus goes to this section's title.
+    Focus(usize),
+    /// This section opens (its title keeps the focus).
+    Open(usize),
+    /// The list of sound outputs or Night Light's settings, dropped down over the card, closes.
+    CloseDropDown,
+    /// The notch closes.
+    Close,
+    Nothing,
+}
+
+/// What `key` (an evdev key code, as Wayland sends it) does with the notch in state `st`; `titles` is whether the section
+/// titles are showing (the full notch, not the small card or the assistant's voice card). Left and Right move the focus along
+/// the titles and wrap round at the ends, as tabs do; Tab and Shift+Tab move it too; Home and End go to the first and the
+/// last; Enter or Space opens the focused section. Escape closes a drop-down that is open over the card, as a click away from
+/// it does, and otherwise the notch. The titles are one row, so Up and Down do nothing.
+pub fn key_act(st: &FyState, titles: bool, key: u32, shift: bool) -> KeyAct {
+    const ESC: u32 = 1;
+    const TAB: u32 = 15;
+    const ENTER: u32 = 28;
+    const SPACE: u32 = 57;
+    const KP_ENTER: u32 = 96;
+    const HOME: u32 = 102;
+    const LEFT: u32 = 105;
+    const RIGHT: u32 = 106;
+    const END: u32 = 107;
+    if key == ESC {
+        let dropped = st.section == CONTROLS && (st.picker || st.night);
+        return if titles && dropped { KeyAct::CloseDropDown } else { KeyAct::Close };
+    }
+    if !titles {
+        return KeyAct::Nothing;
+    }
+    let n = SECTIONS.len();
+    let at = st.focus.unwrap_or(st.section).min(n - 1);
+    let (back, on) = ((at + n - 1) % n, (at + 1) % n);
+    match key {
+        LEFT => KeyAct::Focus(back),
+        RIGHT => KeyAct::Focus(on),
+        TAB => KeyAct::Focus(if shift { back } else { on }),
+        HOME => KeyAct::Focus(0),
+        END => KeyAct::Focus(n - 1),
+        ENTER | KP_ENTER | SPACE => KeyAct::Open(at),
+        _ => KeyAct::Nothing,
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -899,6 +953,11 @@ pub fn visible(m: &Model, st: &FyState) -> bool {
     st.open || st.voice_ui || m.fylgja.snap.media.is_some()
 }
 
+/// Whether the section titles are showing in the bar: the full notch is open and the assistant's voice card is not over it.
+pub fn titles(m: &Model, st: &FyState) -> bool {
+    st.open && !(st.voice_ui && m.fylgja.voice != Voice::Idle)
+}
+
 /// The card's size in logical pixels for what it is showing.
 pub fn card_size(m: &Model, st: &FyState) -> (f32, f32) {
     if st.voice_ui && m.fylgja.voice != Voice::Idle {
@@ -1715,6 +1774,49 @@ mod tests {
         let mut r = Some((false, String::new()));
         hold(&mut none, &mut r, t0);
         assert_eq!(r.map(|s| s.0), Some(false));
+    }
+
+    /// The keyboard in the open notch (YGG-215): the arrows move the focus along the titles without opening anything, from the
+    /// open section when no focus is shown yet, wrapping at both ends; Enter and Space open the focused one; Escape closes a
+    /// drop-down first, then the notch; the small card and the voice card take only Escape.
+    #[test]
+    fn the_arrows_move_between_sections_and_enter_opens_one() {
+        let (left, right, up, down, tab, home, end, enter, space, esc) = (105, 106, 103, 108, 15, 102, 107, 28, 57, 1);
+        let last = SECTIONS.len() - 1;
+        let on = |section: usize, focus: Option<usize>| FyState { section, open: true, focus, ..Default::default() };
+        assert_eq!(key_act(&on(1, None), true, right, false), KeyAct::Focus(2), "from the open section");
+        assert_eq!(key_act(&on(1, None), true, left, false), KeyAct::Focus(0));
+        assert_eq!(key_act(&on(1, Some(3)), true, right, false), KeyAct::Focus(4), "from the focus once it is shown");
+        assert_eq!(key_act(&on(1, Some(3)), true, left, false), KeyAct::Focus(2));
+        assert_eq!(key_act(&on(0, Some(last)), true, right, false), KeyAct::Focus(0), "the last wraps round to the first");
+        assert_eq!(key_act(&on(0, None), true, left, false), KeyAct::Focus(last), "and the first back to the last");
+        assert_eq!(key_act(&on(2, Some(4)), true, tab, false), KeyAct::Focus(5));
+        assert_eq!(key_act(&on(2, Some(0)), true, tab, true), KeyAct::Focus(last), "Shift+Tab goes back");
+        assert_eq!(key_act(&on(2, Some(4)), true, home, false), KeyAct::Focus(0));
+        assert_eq!(key_act(&on(2, None), true, end, false), KeyAct::Focus(last));
+        assert_eq!(key_act(&on(1, Some(3)), true, enter, false), KeyAct::Open(3));
+        assert_eq!(key_act(&on(1, Some(4)), true, space, false), KeyAct::Open(4));
+        assert_eq!(key_act(&on(1, Some(2)), true, 96, false), KeyAct::Open(2), "the keypad's Enter");
+        assert_eq!(key_act(&on(1, None), true, enter, false), KeyAct::Open(1), "no focus shown: the open section");
+        assert_eq!(key_act(&on(1, Some(3)), true, up, false), KeyAct::Nothing, "one row: Up and Down do nothing");
+        assert_eq!(key_act(&on(1, Some(3)), true, down, false), KeyAct::Nothing);
+        assert_eq!(key_act(&on(1, Some(3)), true, 30, false), KeyAct::Nothing, "a letter");
+        // a focus left past the end (it cannot be, but it must not go out of the titles)
+        assert_eq!(key_act(&on(0, Some(99)), true, right, false), KeyAct::Focus(0));
+        // Escape: a drop-down over the card first, as a click away from it, then the notch
+        assert_eq!(key_act(&on(0, None), true, esc, false), KeyAct::Close);
+        let picker = FyState { picker: true, ..on(0, None) };
+        assert_eq!(key_act(&picker, true, esc, false), KeyAct::CloseDropDown);
+        let night = FyState { night: true, ..on(0, Some(2)) };
+        assert_eq!(key_act(&night, true, esc, false), KeyAct::CloseDropDown);
+        // the small card and the voice card have no titles to move along
+        let small = FyState::default();
+        assert_eq!(key_act(&small, false, right, false), KeyAct::Nothing);
+        assert_eq!(key_act(&small, false, enter, false), KeyAct::Nothing);
+        assert_eq!(key_act(&small, false, esc, false), KeyAct::Close);
+        assert_eq!(key_act(&picker, false, esc, false), KeyAct::Close, "a drop-down not showing is not closed first");
+        let elsewhere = FyState { section: 2, ..night };
+        assert_eq!(key_act(&elsewhere, true, esc, false), KeyAct::Close, "the drop-downs show only on Controls");
     }
 
     #[test]

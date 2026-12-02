@@ -19,6 +19,17 @@ With the Folders start menu (Settings > Appearance > Start menu > Theme) also:
 | → / ← | Into a folder's apps / back out |
 | Enter | Open the selected app, folder or power choice |
 
+**Fylgja** (the notch; it has the keyboard when a shortcut opened it, such as Win + N, or after a click on its card):
+
+| Keys | What it does |
+| --- | --- |
+| ← / →, Tab / Shift + Tab | Move between the section titles (round from the last to the first, and back) |
+| Home / End | The first / the last title |
+| Enter or Space | Open the section whose title has the focus |
+| Esc | Close the drop-down over the card, else the notch |
+
+The focus ring shows once a key was used; a click or the wheel hides it. More in [FYLGJA.md](../FYLGJA.md#the-keyboard).
+
 **Keyboard shortcuts card** (Win + /): any key or click closes it.
 
 **Log out / restart / shut down countdown:** Enter goes ahead now, Esc stops it.

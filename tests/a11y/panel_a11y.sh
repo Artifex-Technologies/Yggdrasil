@@ -6,8 +6,8 @@
 # (at-spi2-core's bus launcher and registry), switches accessibility on as a screen reader does, sends it a notification and
 # reads the tree from the registry's desktop down (walk_atspi.py). It checks that the bar has the start button, the first
 # desktop, the clock (which opens the calendar), the notifications button and the test's own add-on; the dock its pinned app and
-# the trash; the pop-up and the kept list the notification; every button the "click" action; and that a reader's click on the
-# start button opens the start menu.
+# the trash; the pop-up and the kept list the notification; every button the "click" action; that a reader's click on the
+# start button opens the start menu; and that the reader's focus follows the arrow keys along Fylgja's section titles.
 #
 #   tests/a11y/panel_a11y.sh [path/to/yggdrasil-panel]
 #       default panel: target/debug/yggdrasil-panel; Yggdrasil's compositor: $YGGDRASIL_COMPOSITOR, else
@@ -168,6 +168,27 @@ for _ in $(seq 50); do
     sleep 0.1
 done
 check "a reader's click on the start button opens the start menu (the keyboard: ${focus//$'\t'/ })" [ "$focus" = "$start_menu" ]
+
+# the reader follows the keyboard in Fylgja (YGG-215): opened on Today by its shortcut, Right puts the focus on Stats' title;
+# closed, nothing of the panel has the focus
+ctl key Escape > /dev/null
+for _ in $(seq 50); do ctl layers | grep -q yggdrasil-popup || break; sleep 0.1; done
+bus call org.yggdrasil.Panel /Panel org.yggdrasil.Panel ShowFylgja u 1 > /dev/null
+for _ in $(seq 50); do [ "$(ctl focus | cut -f1,2)" = "$start_menu" ] && break; sleep 0.1; done
+ctl key Right > /dev/null
+for _ in $(seq 50); do
+    reader=$(walk --focused 2> /dev/null)
+    [ "$reader" = 'button "Fylgja, Stats"' ] && break
+    sleep 0.1
+done
+check "the reader's focus on the notch's title the arrow moved to (${reader:-nothing})" [ "$reader" = 'button "Fylgja, Stats"' ]
+ctl key Escape > /dev/null
+for _ in $(seq 50); do
+    reader=$(walk --focused 2> /dev/null)
+    [ -z "$reader" ] && break
+    sleep 0.1
+done
+check "no focus left in the panel once the notch closed (${reader:-nothing})" [ -z "$reader" ]
 
 running() { kill -0 "$panel_pid" 2> /dev/null; }
 check "the panel is still running" running

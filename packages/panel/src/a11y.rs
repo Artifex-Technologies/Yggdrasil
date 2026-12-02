@@ -167,9 +167,16 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)]) -> (TreeUpdate, HashMap<u64, 
     root.set_label("Desktop");
     root.set_children(vec![BAR, DOCK, TOASTS, LIST]);
     nodes.push((ROOT, root));
+    let focus = focus_of(m.notch_focus, |id| nodes.iter().any(|(i, _)| *i == id));
     let mut t = TreeInfo::new(ROOT);
     t.toolkit_name = Some("yggdrasil-panel".into());
-    (TreeUpdate { nodes, tree: Some(t), tree_id: TreeId::ROOT, focus: ROOT }, table)
+    (TreeUpdate { nodes, tree: Some(t), tree_id: TreeId::ROOT, focus }, table)
+}
+
+/// Where the reader's focus is: on the notch's section title the keyboard focus is on (`Model::notch_focus`), when the tree has
+/// it; otherwise on the whole (the panel then tells the reader it does not have the focus, see `A11y::sync`).
+fn focus_of(notch_focus: Option<usize>, has: impl Fn(NodeId) -> bool) -> NodeId {
+    notch_focus.map(|i| id_of(&Action::NotchSection(i))).filter(|id| has(*id)).unwrap_or(ROOT)
 }
 
 struct Activation(Arc<Mutex<Option<TreeUpdate>>>);
@@ -209,6 +216,8 @@ pub struct A11y {
     latest: Arc<Mutex<Option<TreeUpdate>>>,
     table: Arc<Mutex<HashMap<u64, Action>>>,
     last_key: String,
+    /// The reader was told the panel has the focus (a notch section title holds the keyboard focus).
+    focused: bool,
 }
 
 impl A11y {
@@ -216,31 +225,52 @@ impl A11y {
         let latest = Arc::new(Mutex::new(None));
         let table = Arc::new(Mutex::new(HashMap::new()));
         let adapter = accesskit_unix::Adapter::new(Activation(latest.clone()), Actions { table: table.clone(), tx }, Deactivation);
-        A11y { adapter, latest, table, last_key: String::new() }
+        A11y { adapter, latest, table, last_key: String::new(), focused: false }
     }
 
     /// Send the current tree if it changed since the last call.
     pub fn sync(&mut self, m: &Model, parts: &[(Part, Vec<Hit>)]) {
         let (update, actions) = tree(m, parts);
-        // what a reader can see: names, descriptions and structure. Skip the update when none of it changed.
+        // what a reader can see: names, descriptions, structure and the focus. Skip the update when none of it changed.
+        let focused = update.focus != ROOT;
         let key = format!(
-            "{:?}",
+            "{:?} {:?}",
+            update.focus,
             update
                 .nodes
                 .iter()
                 .map(|(i, n)| (i.0, n.label().map(str::to_owned), n.description().map(str::to_owned), n.children().len()))
                 .collect::<Vec<_>>()
         );
-        if key == self.last_key {
-            return;
+        if key != self.last_key {
+            self.last_key = key;
+            if let Ok(mut t) = self.table.lock() {
+                *t = actions;
+            }
+            if let Ok(mut l) = self.latest.lock() {
+                *l = Some(update.clone());
+            }
+            self.adapter.update_if_active(|| update);
         }
-        self.last_key = key;
-        if let Ok(mut t) = self.table.lock() {
-            *t = actions;
+        // the reader follows the keyboard into the notch's titles (and is told when it leaves them), after the tree has the node
+        if focused != self.focused {
+            self.focused = focused;
+            self.adapter.update_window_focus_state(focused);
         }
-        if let Ok(mut l) = self.latest.lock() {
-            *l = Some(update.clone());
-        }
-        self.adapter.update_if_active(|| update);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The reader's focus follows the keyboard onto the notch's section titles (YGG-215), and stays on the whole when that title
+    /// is not in the tree (AccessKit refuses a focus that is not).
+    #[test]
+    fn the_readers_focus_follows_the_notchs_keyboard_focus() {
+        let today = id_of(&Action::NotchSection(1));
+        assert_eq!(focus_of(Some(1), |id| id == today), today);
+        assert_eq!(focus_of(None, |_| true), ROOT, "no keyboard focus in the notch");
+        assert_eq!(focus_of(Some(4), |id| id == today), ROOT, "a title the bar does not show");
     }
 }

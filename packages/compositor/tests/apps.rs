@@ -1120,6 +1120,124 @@ fn the_dock_shows_an_x11_programs_own_icon() {
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 
+/// Fylgja by the keyboard alone (YGG-215). Opened by its shortcut (`yggdrasil-panelctl fylgja N`, here on the bus) it takes the
+/// keyboard; the arrows ring a section title in the accent without opening it, Enter (and Space) opens the ringed one, Left
+/// wraps round from the first title to the last, a click hides the ring, and Escape closes the notch. What opened is told by
+/// the card's height: Today and Wallpaper hang 192 px, Notifications 372.
+#[test]
+fn the_notch_is_used_with_the_keyboard_alone() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(150, "the notch by keyboard");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let bus = Bus::start(&comp.dir);
+    let home = comp.dir.join("home");
+    std::fs::write(home.join(".config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    // a wallpaper of one colour, so the black card's edge shows against it
+    let wall = home.join("wallpaper.png");
+    {
+        let mut enc = png::Encoder::new(std::fs::File::create(&wall).unwrap(), 16, 16);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&[40u8, 120, 200].repeat(16 * 16)).unwrap();
+    }
+    std::fs::write(home.join(".config/yggdrasil/wallpaper"), format!("{}\n", wall.display())).unwrap();
+    let mut p = App::start(&comp, &panel, Some(&bus), &[("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil")]);
+    wait_for(&comp, &mut p, 60, "the bar, the dock and the wallpaper", |c| {
+        let l = c.layers();
+        ["yggdrasil-panel", "yggdrasil-dock", "yggdrasil-wallpaper"].iter().all(|ns| layer(&l, ns).is_some_and(|x| x.size.0 > 0))
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !bus.has("org.yggdrasil.Panel") {
+        assert!(Instant::now() < deadline, "the panel's bus name: {}", p.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let bar = layer(&comp.layers(), "yggdrasil-panel").cloned().unwrap();
+
+    // Today, as its shortcut opens it: the notch has the keyboard
+    bus.call(&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel", "ShowFylgja", "u", "1"]).expect("ShowFylgja");
+    wait_for(&comp, &mut p, 10, "the notch with the keyboard", |c| c.focus().starts_with("layer\tyggdrasil-popup\t"));
+    let top = layer(&comp.layers(), "yggdrasil-popup").map(|l| l.at.1).unwrap() as usize;
+    // how far down the black card hangs, 10 px in from its left edge (these sections' cards are 440 wide, in the middle)
+    let card_h = |pic: &Picture| (top..pic.h).take_while(|&y| pic.at(800 - 220 + 10, y) == (0, 0, 0)).count();
+    // where the focus ring is: the x of every coloured pixel in the notch's band of the bar (its titles are white and grey on
+    // black, the ring is in the accent)
+    let ring = |pic: &Picture| {
+        let mut xs = vec![];
+        for y in 2..bar.size.1 as usize - 2 {
+            for x in 800 - 216..800 + 216 {
+                let (r, g, b) = pic.at(x, y);
+                if r.max(g).max(b) - r.min(g).min(b) > 40 {
+                    xs.push(x);
+                }
+            }
+        }
+        xs
+    };
+    let mid = |xs: &[usize]| xs.iter().sum::<usize>() / xs.len().max(1);
+    // a screenshot once `ok` holds for it (the panel redraws after the key), and one more a moment later to judge
+    let shot_when = |what: &str, ok: &dyn Fn(&Picture) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let pic = comp.screenshot("HEADLESS-1");
+            if ok(&pic) {
+                std::thread::sleep(Duration::from_millis(300));
+                return comp.screenshot("HEADLESS-1");
+            }
+            if Instant::now() > deadline {
+                keep_shot(&pic, "notch-keyboard");
+                panic!("{what}: card {} px, ring at {:?}\nthe panel's log:\n{}", card_h(&pic), mid(&ring(&pic)), p.log());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let today = shot_when("Today open", &|pic: &Picture| (150..250).contains(&card_h(pic)));
+    assert!(ring(&today).is_empty(), "no focus ring before a key is pressed");
+    let today_h = card_h(&today);
+
+    // Right: the ring on Stats, nothing opens; Right again: on Notifications
+    comp.must("key Right");
+    let stats = shot_when("the ring after Right", &|pic: &Picture| ring(pic).len() >= 20);
+    assert_eq!(card_h(&stats), today_h, "an arrow does not open the section");
+    let at_stats = mid(&ring(&stats));
+    comp.must("key Right");
+    let notifs = shot_when("the ring moved on", &|pic: &Picture| mid(&ring(pic)) > at_stats + 20);
+    assert_eq!(card_h(&notifs), today_h, "still Today");
+    let at_notifs = mid(&ring(&notifs));
+
+    // Enter opens the ringed section; the ring stays on its title
+    comp.must("key Return");
+    let open = shot_when("Notifications open after Enter", &|pic: &Picture| card_h(pic) > today_h + 100);
+    assert!(mid(&ring(&open)).abs_diff(at_notifs) <= 3, "the ring stays on Notifications");
+    assert!(comp.focus().starts_with("layer\tyggdrasil-popup\t"), "the notch keeps the keyboard");
+
+    // the mouse used: the ring goes (the click lands on the card where nothing is, so nothing else happens)
+    comp.must(&format!("pointer 590 {}", top + 100));
+    comp.must("click");
+    let clicked = shot_when("the ring gone after a click", &|pic: &Picture| ring(pic).is_empty());
+    assert!(card_h(&clicked) > today_h + 100, "the click changed nothing else");
+
+    // a key brings it back, from the open section: Right rings Wallpaper, Space opens it
+    comp.must("key Right");
+    let ringed = shot_when("the ring on Wallpaper", &|pic: &Picture| mid(&ring(pic)) > at_notifs + 20);
+    assert!(card_h(&ringed) > today_h + 100, "still Notifications");
+    let at_wall = mid(&ring(&ringed));
+    comp.must("key space");
+    shot_when("Wallpaper open after Space", &|pic: &Picture| card_h(pic) == today_h);
+
+    // Left from the first title wraps round to the last (Power, right of Wallpaper)
+    comp.must("key Home");
+    let first = shot_when("the ring on Controls", &|pic: &Picture| (1..at_stats.saturating_sub(20)).contains(&mid(&ring(pic))));
+    assert_eq!(card_h(&first), today_h, "Home opens nothing");
+    comp.must("key Left");
+    shot_when("the ring wrapped round to Power", &|pic: &Picture| mid(&ring(pic)) > at_wall + 20);
+
+    // Escape closes the notch and gives the keyboard back
+    comp.must("key Escape");
+    wait_for(&comp, &mut p, 5, "the notch closed", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
+    assert!(!comp.focus().starts_with("layer\tyggdrasil-popup"), "the keyboard is given back: {}", comp.focus());
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
 /// How often the panel's event loop woke (its main thread's voluntary context switches, from /proc) over `ms`.
 fn wakeups(p: &App, ms: u64) -> u64 {
     let pid = p.child.id();

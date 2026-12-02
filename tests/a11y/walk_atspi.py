@@ -5,6 +5,7 @@ name, description and actions, read with plain D-Bus calls (python-dbus) on the 
   walk_atspi.py APP               the tree of the application called APP, one node a line, indented by depth:
                                   role "name" - description actions=click
   walk_atspi.py APP --press NAME  do the first action of APP's first node called NAME, as a screen reader's "click" does
+  walk_atspi.py APP --focused     the nodes of APP that have the focus (AT-SPI's "focused" state), one a line: role "name"
 
 Exit status: 0 done, 1 no application (or no node with an action) of that name."""
 import os
@@ -19,6 +20,8 @@ DESKTOP = ("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root")
 ROLES = {23: "frame", 31: "list", 32: "list item", 40: "password text", 43: "button", 63: "tool bar", 75: "application", 111: "log"}
 
 bus = dbus.bus.BusConnection(os.environ["AT_SPI_BUS_ADDRESS"])
+# AtspiStateType's "focused": its bit in the first word of GetState's two
+FOCUSED = 12
 
 
 def call(ref, interface, method, *args):
@@ -50,6 +53,10 @@ def nodes(ref, depth=0):
         yield from nodes(child, depth + 1)
 
 
+def focused(ref):
+    return bool(int(call(ref, ACCESSIBLE, "GetState")[0]) & (1 << FOCUSED))
+
+
 def name_of(ref):
     try:
         return str(prop(ref, ACCESSIBLE, "Name"))
@@ -58,7 +65,11 @@ def name_of(ref):
 
 
 def main():
-    if len(sys.argv) not in (2, 4) or (len(sys.argv) == 4 and sys.argv[2] != "--press"):
+    if not (
+        len(sys.argv) == 2
+        or (len(sys.argv) == 3 and sys.argv[2] == "--focused")
+        or (len(sys.argv) == 4 and sys.argv[2] == "--press")
+    ):
         sys.exit(__doc__)
     app = next((ref for ref in children(DESKTOP) if name_of(ref) == sys.argv[1]), None)
     if app is None:
@@ -71,6 +82,11 @@ def main():
                 return
         print("walk_atspi: %s has no node called %r with an action" % (sys.argv[1], sys.argv[3]), file=sys.stderr)
         sys.exit(1)
+    if len(sys.argv) == 3:
+        for _, ref, role, name, _, _ in nodes(app):
+            if focused(ref):
+                print('%s "%s"' % (role, name))
+        return
     for depth, _, role, name, description, acts in nodes(app):
         description = " - " + description if description else ""
         print('%s%s "%s"%s%s' % ("  " * depth, role, name, description, " actions=" + ",".join(acts) if acts else ""))

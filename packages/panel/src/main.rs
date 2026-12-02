@@ -1249,6 +1249,7 @@ impl State {
             picker: false,
             mixer: false,
             night: false,
+            focus: None,
         }));
         true
     }
@@ -1275,6 +1276,7 @@ impl State {
                 picker: false,
                 mixer: false,
                 night: false,
+                focus: None,
             }));
         }
     }
@@ -2448,6 +2450,15 @@ impl State {
         self.dirty = true;
     }
 
+    /// The mouse was used: the keyboard's focus ring in the notch goes until a key is pressed again (as desktops show focus).
+    fn notch_mouse(&mut self) {
+        if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut self.popup {
+            if st.focus.take().is_some() {
+                self.dirty = true;
+            }
+        }
+    }
+
     /// Closes Fylgja by sliding it back up into the bar.
     fn retract_fylgja(&mut self) {
         if !matches!(self.popup, Some(Popup { kind: PopupKind::Fylgja(_), .. })) {
@@ -2470,13 +2481,9 @@ impl State {
             }
             _ => (false, 0.0),
         };
-        let tab = match &self.popup {
-            Some(Popup { kind: PopupKind::Fylgja(st), .. })
-                if st.open && !(st.voice_ui && self.model.fylgja.voice != fylgja::Voice::Idle) =>
-            {
-                Some(st.section)
-            }
-            _ => None,
+        let (tab, focus) = match &self.popup {
+            Some(Popup { kind: PopupKind::Fylgja(st), .. }) if fylgja::titles(&self.model, st) => (Some(st.section), st.focus),
+            _ => (None, None),
         };
         // looking at the notification list reads it
         if (tab == Some(fylgja::NOTIFS)
@@ -2488,10 +2495,11 @@ impl State {
         }
         // the Stats readings are taken only while that section is showing
         self.stats_wanted.store(tab == Some(2), Ordering::Relaxed);
-        if self.model.notch_open != open || self.model.notch_w != w || self.model.notch_tab != tab {
+        if self.model.notch_open != open || self.model.notch_w != w || self.model.notch_tab != tab || self.model.notch_focus != focus {
             self.model.notch_open = open;
             self.model.notch_w = w;
             self.model.notch_tab = tab;
+            self.model.notch_focus = focus;
         }
     }
 
@@ -2678,6 +2686,7 @@ impl State {
             }
             Some(PopupKind::Calendar { offset }) => *offset = (*offset + by).clamp(-1200, 1200),
             Some(PopupKind::Fylgja(st)) => {
+                st.focus = None; // the mouse is in use: no keyboard focus ring
                 if st.voice_ui {
                     // the voice card has nothing to scroll
                 } else if !st.open {
@@ -3244,6 +3253,30 @@ impl State {
                 28 | 96 => self.end_confirm(true),
                 _ => {}
             }
+            return;
+        }
+        // Fylgja: the arrows move the focus along the section titles, Enter or Space opens one, Escape closes (fylgja::key_act)
+        if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &self.popup {
+            let shift = self.xkb.as_ref().is_some_and(|x| x.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE));
+            let act = fylgja::key_act(st, fylgja::titles(&self.model, st), key, shift);
+            let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut self.popup else { return };
+            match act {
+                fylgja::KeyAct::Focus(i) => st.focus = Some(i),
+                fylgja::KeyAct::Open(i) => {
+                    st.section = i;
+                    st.focus = Some(i);
+                }
+                fylgja::KeyAct::CloseDropDown => {
+                    st.picker = false;
+                    st.night = false;
+                }
+                fylgja::KeyAct::Close => {
+                    self.close_popup();
+                    return;
+                }
+                fylgja::KeyAct::Nothing => return,
+            }
+            self.dirty = true;
             return;
         }
         if key == 1 {
@@ -4522,6 +4555,7 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                 }
             }
             wl_pointer::Event::Button { state: WEnum::Value(wl_pointer::ButtonState::Pressed), button, .. } => {
+                state.notch_mouse();
                 // the shortcuts card: a click anywhere closes it
                 if state.pointer_surface.and_then(|i| state.surfs.get(i)).map(|s| s.kind == Kind::Cheat).unwrap_or(false) {
                     state.close_cheat();
@@ -4940,6 +4974,7 @@ fn main() {
             fylgja: Default::default(),
             notch_w: 0.0,
             notch_tab: None,
+            notch_focus: None,
             notifs: notify::Store::load(notify::state_path()),
             tray: vec![],
             addons: vec![],
