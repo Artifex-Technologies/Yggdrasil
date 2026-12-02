@@ -70,7 +70,7 @@ mod zones_ui;
 pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, vec2, CornerRadius, Margin, RichText, Sense};
 use icons::Icon;
@@ -266,6 +266,56 @@ pub(crate) mod testkit {
 }
 
 #[cfg(test)]
+mod accent_tests {
+    use super::*;
+
+    #[test]
+    fn an_accent_picked_is_applied_once_it_has_come_to_rest() {
+        let long_ago = Instant::now() - ACCENT_SETTLE * 2;
+        assert_eq!(accent_settled(None, false, false), None);
+        assert_eq!(accent_settled(Some(([1, 2, 3], Instant::now())), false, false), None, "just changed");
+        assert_eq!(accent_settled(Some(([1, 2, 3], long_ago)), true, false), None, "a code still being typed");
+        assert_eq!(accent_settled(Some(([1, 2, 3], long_ago)), false, true), None, "a drag in the picker");
+        assert_eq!(accent_settled(Some(([1, 2, 3], long_ago)), false, false), Some([1, 2, 3]));
+    }
+
+    /// One frame of the row alone (never the whole page: nothing is applied here, no program is run).
+    fn frame(ctx: &egui::Context, app: &mut App, now: [u8; 3], events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        let pal = yggdrasil_ui::theme::palette(true);
+        ui::headless::frame(ctx, events, |ui| {
+            let c = ui.ctx().clone();
+            assert_eq!(app.accent_own_row(ui, &pal, &c, Some(now)), None, "nothing comes to rest in a frame or two");
+        })
+    }
+
+    /// Appearance has Lighting's picker for the accent: its field shows the accent in use (and follows a preset), takes a code
+    /// as people write one, and holds back while the code is being typed.
+    #[test]
+    fn appearance_has_the_lighting_pages_picker_for_the_accent() {
+        let ctx = egui::Context::default();
+        let mut app = App::bare();
+        let purple = [0x7c, 0x54, 0xd6];
+        let texts = frame(&ctx, &mut app, purple, vec![]);
+        assert!(texts.iter().any(|(t, _)| t == "A color of your own") && texts.iter().any(|(t, _)| t == ACCENT_CODES));
+        assert_eq!(app.accent_text, "#7c54d6", "the accent in use");
+        // a preset chosen meanwhile: the field follows it
+        let texts = frame(&ctx, &mut app, [224, 60, 70], vec![]);
+        assert_eq!(app.accent_text, "#e03c46");
+        // a code typed: picked, held back while the field has the keyboard
+        for events in ui::headless::click(ui::headless::at(&texts, "#e03c46")) {
+            frame(&ctx, &mut app, [224, 60, 70], events);
+        }
+        let all =
+            egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        frame(&ctx, &mut app, [224, 60, 70], vec![all, egui::Event::Text("hsl(120 100% 25%)".into())]);
+        assert_eq!(app.accent_pick.map(|p| p.0), Some([0, 128, 0]));
+        assert_eq!(app.accent_text, "hsl(120 100% 25%)", "what is typed stays as typed");
+        frame(&ctx, &mut app, [224, 60, 70], vec![]);
+        assert_eq!(app.accent_pick.map(|p| p.0), Some([0, 128, 0]), "still waiting: the code is being typed");
+    }
+}
+
+#[cfg(test)]
 mod visibility_tests {
     use super::*;
 
@@ -426,6 +476,18 @@ struct AddForm {
     pw2: String,
 }
 
+/// What the accent's code field takes.
+const ACCENT_CODES: &str = "Pick it, or type a code: #7c54d6, 124,84,214, rgb(124 84 214), hsl(258 62% 59%)";
+/// How long a colour picked for the accent must stay put before it is applied (every program's colours are made again).
+const ACCENT_SETTLE: Duration = Duration::from_millis(600);
+
+/// The accent colour picked, once it has come to rest: not changed for `ACCENT_SETTLE`, no code still being typed (a code is
+/// applied when the field is left or Enter is pressed), no button held (a drag in the picker). None: nothing to apply yet.
+fn accent_settled(pick: Option<([u8; 3], Instant)>, typing: bool, pointer_down: bool) -> Option<[u8; 3]> {
+    let (colour, at) = pick?;
+    (!typing && !pointer_down && at.elapsed() >= ACCENT_SETTLE).then_some(colour)
+}
+
 struct App {
     page: Page,
     search: String,
@@ -541,6 +603,11 @@ struct App {
     app_tab: usize,
     /// Which part of Appearance is open.
     app_sub: AppSub,
+    /// Appearance: the accent colour picker's code field (and whether it had the keyboard in the last frame), and a colour
+    /// picked there that waits to come to rest (with when it was last changed) before it is applied.
+    accent_text: String,
+    accent_typing: bool,
+    accent_pick: Option<([u8; 3], Instant)>,
     /// Appearance > Top bar and dock: the top bar's add-ons (id, name, shown), read when the page is first shown.
     bar_addons: Option<Vec<(String, String, bool)>>,
     key_sub: KeySub,
@@ -741,6 +808,9 @@ impl App {
             dnd: None,
             dnd_tried: false,
             app_tab: 0,
+            accent_text: String::new(),
+            accent_typing: false,
+            accent_pick: None,
             bar_addons: None,
             app_sub: match start_sub().as_str() {
                 "icons" => AppSub::Icons,
@@ -2541,6 +2611,39 @@ impl App {
         }
     }
 
+    /// Appearance's "A color of your own": the same picker as Peripherals > Lighting's, for the accent (`now`: the one
+    /// chosen, None for the system's). The colour to apply, once it has come to rest (`accent_settled`).
+    fn accent_own_row(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context, now: Option<[u8; 3]>) -> Option<[u8; 3]> {
+        let now = now.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
+        let mut own = self.accent_pick.map_or(now, |p| p.0);
+        let mut text = std::mem::take(&mut self.accent_text);
+        // nothing picked and nothing being typed: the field shows the accent in use (it changes with a preset too)
+        if !self.accent_typing && self.accent_pick.is_none() {
+            text = yggdrasil_conf::lighting::hex(now);
+        }
+        let mut typing = false;
+        ui::row(ui, pal, false, "A color of your own", Some(ACCENT_CODES), |ui| {
+            let picked = ui::colour_picker(ui, "accent", &mut own, &mut text, &[]);
+            if picked.changed {
+                self.accent_pick = Some((own, Instant::now()));
+            }
+            typing = picked.typing;
+        });
+        (self.accent_text, self.accent_typing) = (text, typing);
+        match accent_settled(self.accent_pick, typing, ctx.input(|i| i.pointer.any_down())) {
+            Some(c) => {
+                self.accent_pick = None;
+                (c != now).then_some(c)
+            }
+            None => {
+                if self.accent_pick.is_some() {
+                    ctx.request_repaint_after(ACCENT_SETTLE);
+                }
+                None
+            }
+        }
+    }
+
     fn page_appearance(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         let Some(a) = self.data.appearance.clone() else { return loading(ui) };
         let mut style: Option<bool> = None;
@@ -2574,7 +2677,18 @@ impl App {
                         }
                     }
                 });
+                if let Some(c) = self.accent_own_row(ui, pal, ctx, a.accent) {
+                    accent = Some(c);
+                }
             });
+            if let Some(c) = accent {
+                // a preset clicked or a colour of my own come to rest: no pick waits any more, and the page shows the new
+                // accent at once (the settings are read again once it is applied)
+                self.accent_pick = None;
+                if let Some(ap) = self.data.appearance.as_mut() {
+                    ap.accent = Some(c);
+                }
+            }
         }
         if self.app_sub == AppSub::Main {
             ui::group(ui, pal, None, |ui| {

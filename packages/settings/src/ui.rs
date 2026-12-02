@@ -415,17 +415,17 @@ pub fn field(ui: &mut egui::Ui, pal: &Palette, text: &mut String, hint: &str, wi
 /// The colour picker, laid out right to left in a row's control (Peripherals > Lighting, the accent in Appearance): egui's own
 /// picker (a saturation and brightness square, a hue slider, the colour beside the one it had), a field that takes a colour as
 /// people write one (`yggdrasil_conf::lighting::parse_colour`: `#7c54d6`, `124,84,214`, `hsl(258 62% 59%)` ...) and the
-/// `recent` colours to click. `text` is the field's text, which the page keeps between frames. True when the colour changed
-/// (on every step of a drag: a page that sends the colour somewhere waits for it to rest).
+/// `recent` colours to click. `text` is the field's text, which the page keeps between frames.
 pub fn colour_picker(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash + std::fmt::Debug,
     colour: &mut [u8; 3],
     text: &mut String,
     recent: &[[u8; 3]],
-) -> bool {
+) -> Picked {
     use yggdrasil_conf::lighting::{hex, parse_colour};
     let before = *colour;
+    let mut typing = false;
     ui.push_id(salt, |ui| {
         if egui::color_picker::color_edit_button_srgb(ui, colour).on_hover_text("Pick a colour").changed() {
             *text = hex(*colour);
@@ -442,6 +442,7 @@ pub fn colour_picker(
         if field.lost_focus() && parse_colour(text).is_none() {
             *text = hex(*colour);
         }
+        typing = field.has_focus();
         for c in recent.iter().rev() {
             if swatch(ui, *c, 18.0).on_hover_text(hex(*c)).clicked() {
                 *colour = *c;
@@ -449,7 +450,16 @@ pub fn colour_picker(
             }
         }
     });
-    *colour != before
+    Picked { changed: *colour != before, typing }
+}
+
+/// What the colour picker did in a frame.
+pub struct Picked {
+    /// The colour changed (on every step of a drag, and of a code being typed: a page that sends the colour somewhere waits
+    /// for it to rest).
+    pub changed: bool,
+    /// The code field has the keyboard: a code still being typed may be a colour already (`#7c5`) without being the one meant.
+    pub typing: bool,
 }
 
 /// A small square of a colour, to click.
@@ -518,7 +528,7 @@ mod tests {
         let frame = |events: Vec<egui::Event>, colour: &mut [u8; 3], text: &mut String, changed: &mut bool| {
             headless::frame(&ctx, events, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    *changed |= colour_picker(ui, "test", colour, text, &[[255, 0, 0]]);
+                    *changed |= colour_picker(ui, "test", colour, text, &[[255, 0, 0]]).changed;
                 });
             })
         };

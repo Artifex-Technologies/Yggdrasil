@@ -215,6 +215,12 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   and keeps any other key; Heimdall's guard follows it by itself; Minos and Agora read it when they need it
   (`yggdrasil-ui/src/privacy_prefs.rs`). A made-up system (the screenshots' fixture) shows every switch on and changes nothing.
 
+- **Appearance > Accent color** (`src/main.rs`, `accent_own_row`): the ten colours to click, and since 2026-12-01 **A color of
+  your own**, the same picker as Peripherals > Lighting (`ui::colour_picker`: the saturation and brightness square with a hue
+  slider, and a field that takes `#7c54d6`, `7c54d6`, `124,84,214`, `rgb(124 84 214)` or `hsl(258 62% 59%)`). Applying an
+  accent makes every program's colours again (`ygg-theme apply --accent`, the icons), so a colour picked is applied only once
+  it has stayed put for 0.6 s with no button held, and a code once the field is left or Enter is pressed (`#7c5` is a colour
+  too, on the way to `#7c54d6`). The field shows the accent in use, also after a click on one of the ten.
 - **Appearance > Wallpaper** has a preview card on top (`src/wallpaper.rs`): the lock screen and the desktop side by side in
   the current wallpaper, style, accent, icon pack and lock screen design. The lock screen is the lock's own drawing
   (`yggdrasil-lock --preview` of the design in use, 640x360, nothing locked; a likeness drawn by Settings stands in while it
@@ -481,7 +487,7 @@ About only when switched on, have no picture.
 | **Battery** (`laptop.json`): the charge, the last ten days, the apps' share, health and the charge limit. | ![Settings > Battery](../assets/screenshots/settings-battery.png) |
 | **Power > Cooling**: a fan controller's pump and fans, each with its speed now. | ![Settings > Power > Cooling](../assets/screenshots/settings-cooling.png) |
 | **Power > Cooling, a fan's curves**: the processor's curve, dragged point by point. | ![Settings > Power > Cooling, a fan's curves](../assets/screenshots/settings-cooling-curves.png) |
-| **Appearance**: light or dark, the accent, the pages inside it, a row to Accessibility. | ![Settings > Appearance](../assets/screenshots/settings-appearance.png) |
+| **Appearance**: light or dark, the accent (one of ten, or a colour of my own with the picker), the pages inside it, a row to Accessibility. | ![Settings > Appearance](../assets/screenshots/settings-appearance.png) |
 | **Appearance > Fonts**: adding fonts first (here waiting for a newer Heimdall), then the system font's two rows, each in its own letters, then the installed fonts. | ![Settings > Appearance > Fonts](../assets/screenshots/settings-font.png) |
 | **Appearance › Fonts › Text**: the fonts for text, each with a line in it, and Use (for you and the login screen). | ![Settings > Appearance > Fonts > Text](../assets/screenshots/settings-font-text.png) |
 | **Appearance › Fonts › Code and terminals**: the same for terminals and code. | ![Settings > Appearance > Fonts > Code and terminals](../assets/screenshots/settings-font-code.png) |
