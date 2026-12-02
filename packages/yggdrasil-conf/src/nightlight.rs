@@ -10,14 +10,19 @@
 //!
 //! The tint is a colour matrix the compositor puts into each screen's gamma table (packages/compositor/src/ctm.rs): its
 //! control socket's `ctm set`, sent through yggdrasil-wm by the caller of `spawn`. One thread does it (`spawn`): it sends the
-//! matrix when it changes, writes the settings a moment after the last change, and wakes at most once a minute (during a fade,
-//! or to notice the clock or a change from the other program); nothing is started and nothing else runs.
+//! matrix when it changes and writes the settings a moment after the last change. Between those it sleeps until the clock
+//! next changes the light (`next_change`: a turn-on or turn-off, each minute of a fade, the end of a hand switch; at most an
+//! hour, for a time zone's summer time), on a wall-clock timer that also fires after a suspend, or until the other program
+//! (the notch or Settings) writes the files (inotify) or the time zone changes. Without a schedule it only waits; nothing is
+//! started and nothing else runs (YGG-217: it looked every minute until 2026-12-01).
 //!
 //! The settings are kept in `~/.config/yggdrasil/nightlight.conf` (`key = value` lines); the old hyprsunset.conf's are read
 //! once when that file is not there yet.
 
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Sender, TryRecvError};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Daylight: no tint.
@@ -320,6 +325,19 @@ pub fn shown(s: &Settings, o: Option<Override>, now: i64, secs_of_day: u32) -> u
     }
 }
 
+/// In how many seconds from `now` the clock next changes what `shown` gives (a turn-on or turn-off, the next minute of a
+/// fade, the end of a hand switch), looked for a day ahead; None when only a person can change it (no schedule).
+pub fn next_change(s: &Settings, o: Option<Override>, now: i64, secs_of_day: u32) -> Option<u64> {
+    let k = shown(s, o, now, secs_of_day);
+    let at = |w: u64| shown(s, o, now + w as i64, ((secs_of_day as u64 + w) % 86400) as u32);
+    // a hand switch ends at its own second
+    let ends = o.filter(|o| o.until > now).map(|o| (o.until - now) as u64).filter(|&w| at(w) != k);
+    // the schedule changes on whole minutes: a second into each, for a day
+    let first = 60 - (secs_of_day % 60) as u64 + 1;
+    let ticks = (0..=1440u64).map(|m| first + m * 60).take_while(|&w| ends.is_none_or(|e| w < e));
+    ticks.clone().find(|&w| at(w) != k).or(ends)
+}
+
 // ---------------------------------------------------------------- the clock
 
 fn now() -> (i64, u32) {
@@ -358,57 +376,212 @@ pub type Apply = Box<dyn Fn(Option<[f64; 9]>) -> bool + Send>;
 /// `set_tint`). The panel and Settings each run one; they work out the same tint from the same files.
 pub fn spawn(apply: Apply) -> Sender<Cmd> {
     let (tx, rx) = channel::<Cmd>();
+    let (inner_tx, inner) = channel::<Cmd>();
+    let w = Waits::new();
+    // the senders' channel cannot be waited on beside the files and the clock: a second thread passes each command on and
+    // rings the worker's bell (it sleeps in recv between commands)
+    let bell = w.bell.clone();
+    std::thread::spawn(move || {
+        while let Ok(c) = rx.recv() {
+            if inner_tx.send(c).is_err() {
+                return;
+            }
+            ring(bell.as_ref());
+        }
+        drop(inner_tx);
+        ring(bell.as_ref());
+    });
     std::thread::spawn(move || {
         let mut cur = load();
-        let mut unsaved = false;
+        // the moment the settings are written: a moment after the last change
+        let mut save_at: Option<Duration> = None;
         let mut sent: Option<u32> = None;
         loop {
             let (t, sod) = now();
-            let k = shown(&cur, load_override(), t, sod);
+            let o = load_override();
+            let k = shown(&cur, o, t, sod);
             if sent != Some(k) && apply(matrix(k)) {
                 sent = Some(k);
             }
-            // within the minute, or a moment after the last change for the file
-            let wait = if unsaved { Duration::from_millis(400) } else { Duration::from_secs(60 - (sod % 60) as u64 + 1) };
-            match rx.recv_timeout(wait) {
-                Ok(Cmd::Toggle(on)) => {
-                    let (t, sod) = now();
-                    if cur.schedule {
-                        save_override(switched(&cur, on, t, sod));
-                    } else {
-                        cur.light = on;
-                        save_override(None);
-                        unsaved = true;
+            // the clock's next change, counted from the second `now` gave
+            let clock = next_change(&cur, o, t, sod).map(|w| Duration::from_secs(t.max(0) as u64 + w.min(3600)));
+            w.wait(save_at.or(clock));
+            let mut gone = false;
+            loop {
+                match inner.try_recv() {
+                    Ok(Cmd::Toggle(on)) => {
+                        let (t, sod) = now();
+                        if cur.schedule {
+                            save_override(switched(&cur, on, t, sod));
+                        } else {
+                            cur.light = on;
+                            save_override(None);
+                            save_at = Some(since_epoch() + SAVE_AFTER);
+                        }
+                    }
+                    Ok(Cmd::Set(s)) => {
+                        // a new schedule is followed from now: a hand switch made for the old one ends
+                        if (s.schedule, s.on, s.off, s.fade, s.minutes) != (cur.schedule, cur.on, cur.off, cur.fade, cur.minutes) {
+                            save_override(None);
+                        }
+                        cur = s;
+                        save_at = Some(since_epoch() + SAVE_AFTER);
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        gone = true;
+                        break;
                     }
                 }
-                Ok(Cmd::Set(s)) => {
-                    // a new schedule is followed from now: a hand switch made for the old one ends
-                    if (s.schedule, s.on, s.off, s.fade, s.minutes) != (cur.schedule, cur.on, cur.off, cur.fade, cur.minutes) {
-                        save_override(None);
-                    }
-                    cur = s;
-                    unsaved = true;
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    if unsaved {
-                        save_to(&conf_path(), &cur);
-                        unsaved = false;
-                    } else {
-                        // the other program (the notch or Settings) may have changed them; what this one sent last is kept, so
-                        // an older file read here never puts an old tint back over the other's new one
-                        cur = load();
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    if unsaved {
-                        save_to(&conf_path(), &cur);
-                    }
-                    return;
-                }
+            }
+            if save_at.is_some_and(|at| since_epoch() >= at) || (gone && save_at.is_some()) {
+                save_to(&conf_path(), &cur);
+                save_at = None;
+            } else if save_at.is_none() {
+                // the other program (the notch or Settings) may have changed them; what this one sent last is kept, so an
+                // older file read here never puts an old tint back over the other's new one
+                cur = load();
+            }
+            if gone {
+                return;
             }
         }
     });
     tx
+}
+
+/// How long after the last change the settings are written.
+const SAVE_AFTER: Duration = Duration::from_millis(400);
+
+/// The wall clock, since 1970.
+fn since_epoch() -> Duration {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default()
+}
+
+fn ring(bell: Option<&Arc<OwnedFd>>) {
+    if let Some(b) = bell {
+        // SAFETY: an eventfd's counter takes an 8-byte add; the fd lives as long as the Arc
+        unsafe { libc::write(b.as_raw_fd(), 1u64.to_ne_bytes().as_ptr().cast(), 8) };
+    }
+}
+
+fn fd(raw: i32) -> Option<OwnedFd> {
+    // SAFETY: a new descriptor just returned by the kernel, owned from here on
+    (raw >= 0).then(|| unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+/// What the worker waits on: the bell (a command came), the files (inotify on the config and state folders and on /etc's
+/// localtime), and a wall-clock timer (CLOCK_REALTIME, so a suspend does not hold it back, and a set clock wakes it too).
+/// Should one of them not be made, the worker looks every minute instead of waiting for it.
+struct Waits {
+    bell: Option<Arc<OwnedFd>>,
+    files: Option<OwnedFd>,
+    timer: Option<OwnedFd>,
+}
+
+/// The names whose changes the worker hears: its two files, and the time zone.
+const WATCHED: [&str; 3] = ["nightlight.conf", "nightlight-override", "localtime"];
+
+impl Waits {
+    fn new() -> Waits {
+        // SAFETY: plain system calls; each result is checked and owned at once
+        let bell = fd(unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) }).map(Arc::new);
+        let timer = fd(unsafe { libc::timerfd_create(libc::CLOCK_REALTIME, libc::TFD_CLOEXEC | libc::TFD_NONBLOCK) });
+        let files = fd(unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) });
+        if let Some(f) = &files {
+            let (conf, state) = (conf_path(), override_path());
+            let mask = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE | libc::IN_DELETE;
+            for dir in [conf.parent(), state.parent(), Some(Path::new("/etc"))].into_iter().flatten() {
+                if dir != Path::new("/etc") {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                if let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) {
+                    // SAFETY: a NUL-terminated path for the call's length
+                    unsafe { libc::inotify_add_watch(f.as_raw_fd(), c.as_ptr(), mask) };
+                }
+            }
+        }
+        Waits { bell, files, timer }
+    }
+
+    /// Waits for a command, a change of one of the WATCHED files, or `until` (a time since 1970; None: no time).
+    fn wait(&self, until: Option<Duration>) {
+        loop {
+            let mut timeout = -1;
+            match (&self.timer, until) {
+                (Some(t), at) => {
+                    let at = at.unwrap_or_default();
+                    let spec = libc::itimerspec {
+                        it_interval: libc::timespec { tv_sec: 0, tv_nsec: 0 },
+                        // zero disarms it: no time to wake at
+                        it_value: libc::timespec { tv_sec: at.as_secs() as libc::time_t, tv_nsec: at.subsec_nanos() as libc::c_long },
+                    };
+                    let flags = libc::TFD_TIMER_ABSTIME | libc::TFD_TIMER_CANCEL_ON_SET;
+                    // SAFETY: a valid timerfd and spec
+                    unsafe { libc::timerfd_settime(t.as_raw_fd(), flags, &spec, std::ptr::null_mut()) };
+                }
+                (None, Some(at)) => timeout = at.saturating_sub(since_epoch()).as_millis().min(60_000) as i32,
+                (None, None) => timeout = 60_000,
+            }
+            if self.files.is_none() || self.bell.is_none() {
+                timeout = if timeout < 0 { 60_000 } else { timeout.min(60_000) };
+            }
+            let raw = |f: Option<&OwnedFd>| f.map_or(-1, |f| f.as_raw_fd());
+            let mut fds = [self.bell.as_deref(), self.files.as_ref(), self.timer.as_ref()].map(|f| libc::pollfd {
+                fd: raw(f),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            // SAFETY: three pollfds (a negative fd is skipped by poll)
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+            // the time was up (no timer of its own), or poll failed: the worker looks again
+            let mut heard = n <= 0;
+            let mut word = [0u8; 8];
+            for (f, p) in [self.bell.as_deref(), self.timer.as_ref()].into_iter().zip([fds[0], fds[2]]) {
+                if let (Some(f), true) = (f, p.revents != 0) {
+                    // SAFETY: reading 8 bytes into 8; ECANCELED (the clock was set) needs nothing more
+                    unsafe { libc::read(f.as_raw_fd(), word.as_mut_ptr().cast(), 8) };
+                    heard = true;
+                }
+            }
+            if let (Some(f), true) = (&self.files, fds[1].revents != 0) {
+                heard |= drain_events(f);
+            }
+            if heard {
+                return;
+            }
+        }
+    }
+}
+
+/// Reads every waiting inotify event; whether one was about a WATCHED name (or events were lost).
+fn drain_events(f: &OwnedFd) -> bool {
+    let mut buf = [0u8; 4096];
+    let mut hit = false;
+    loop {
+        // SAFETY: reading into a buffer of its length
+        let n = unsafe { libc::read(f.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+        if n <= 0 {
+            return hit;
+        }
+        hit |= events_name_watched(&buf[..n as usize]);
+    }
+}
+
+/// Whether inotify's events in `buf` (each a 16-byte header, then its name padded with NULs) name a WATCHED file, or say
+/// that events were lost.
+fn events_name_watched(buf: &[u8]) -> bool {
+    let mut i = 0;
+    let mut hit = false;
+    while i + 16 <= buf.len() {
+        let word = |at: usize| u32::from_ne_bytes([buf[at], buf[at + 1], buf[at + 2], buf[at + 3]]);
+        let (mask, len) = (word(i + 4), word(i + 12) as usize);
+        let name = buf.get(i + 16..i + 16 + len).unwrap_or_default();
+        let name = name.split(|&b| b == 0).next().unwrap_or_default();
+        hit |= mask & libc::IN_Q_OVERFLOW != 0 || WATCHED.iter().any(|w| w.as_bytes() == name);
+        i += 16 + len;
+    }
+    hit
 }
 
 #[cfg(test)]
@@ -417,6 +590,46 @@ mod tests {
 
     fn sched(fade: bool, minutes: u32) -> Settings {
         Settings { schedule: true, fade, minutes, ..Default::default() }
+    }
+
+    /// The keeper sleeps until the clock next changes the light, and without a schedule it only waits (YGG-217).
+    #[test]
+    fn the_next_change_is_the_next_turn_fade_step_or_end_of_a_hand_switch() {
+        let noon = 12 * 3600;
+        let t = 1_000_000_000i64 - 1_000_000_000 % 86400 + noon as i64;
+        let plain = Settings { light: true, ..Default::default() };
+        assert_eq!(next_change(&plain, None, t, noon), None, "no schedule: only a person changes it");
+        // on 21:00 to 06:00 at once: nine hours (and the second into the minute)
+        let s = Settings { on: 21 * 60, off: 6 * 60, ..sched(false, 30) };
+        assert_eq!(next_change(&s, None, t, noon), Some(9 * 3600 + 1));
+        // within a fade: the next minute
+        let f = Settings { on: 12 * 60, off: 6 * 60, ..sched(true, 30) };
+        assert_eq!(next_change(&f, None, t, noon + 10), Some(51));
+        // a hand switch on (no schedule change for nine hours) that ends in 90 s: its own second
+        let o = Override { on: true, until: t + 90 };
+        assert_eq!(next_change(&s, Some(o), t, noon), Some(90));
+        // an ended one changes nothing
+        let ended = Override { on: true, until: t - 5 };
+        assert_eq!(next_change(&s, Some(ended), t, noon), Some(9 * 3600 + 1));
+    }
+
+    #[test]
+    fn only_its_own_files_and_the_time_zone_wake_the_keeper() {
+        let event = |mask: u32, name: &str| {
+            let mut padded = name.as_bytes().to_vec();
+            padded.resize(name.len().div_ceil(16) * 16 + 16, 0);
+            let mut b = vec![];
+            for w in [1u32, mask, 0, padded.len() as u32] {
+                b.extend_from_slice(&w.to_ne_bytes());
+            }
+            b.extend(padded);
+            b
+        };
+        let other = [event(libc::IN_CLOSE_WRITE, "resolv.conf"), event(libc::IN_MOVED_TO, "dock")].concat();
+        assert!(!events_name_watched(&other));
+        assert!(events_name_watched(&[other.clone(), event(libc::IN_MOVED_TO, "nightlight.conf")].concat()));
+        assert!(events_name_watched(&event(libc::IN_CREATE, "localtime")));
+        assert!(events_name_watched(&event(libc::IN_Q_OVERFLOW, "")), "lost events: look again");
     }
 
     #[test]

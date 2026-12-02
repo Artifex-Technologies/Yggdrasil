@@ -262,7 +262,10 @@ write-once-and-reload. **Not tested, because it needs the real machine:**
   - **Heimdall's alerts** were asked for every 5 s over its local API (24-30 wake-ups a minute). Since 2026-11-30 the panel
     waits on Heimdall's `GET /v1/alerts/wait` instead, which answers when an alert is raised: one request a minute while
     nothing happens. A Heimdall from before that is asked every 5 s as before.
-  - Night Light (yggdrasil-conf, shared with Settings) works out the tint once a minute and sends it only when it changed.
+  - Night Light (yggdrasil-conf, shared with Settings) sleeps until the clock next changes the light (a turn-on or turn-off,
+    each minute of a fade, the end of a hand switch, at most an hour ahead) on a wall-clock timer, or until the other program
+    writes its files or the time zone changes (inotify); without a schedule it does not wake at all. Until 2026-12-01 it
+    looked once a minute.
 - Which monitor games use when fullscreen, and workspace assignment per monitor.
 
 ## Optional software
