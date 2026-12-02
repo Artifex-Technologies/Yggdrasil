@@ -414,6 +414,31 @@ impl<'a> Ctx<'a> {
         Ok(self.inside(&strings(argv), None, false)?.code)
     }
 
+    /// Which of `names` are installed, in the new system (`inside`) or the live one: one `pacman -Q a b c ...` for all of
+    /// them (Labyrinth LAB-66; one call per name took about 4 s of the install): it prints "name version" for each one that
+    /// is installed and an error for each one that is not. With no names nothing is asked (`pacman -Q` alone lists every
+    /// package).
+    pub(crate) fn installed_of(&mut self, names: &[String], inside: bool) -> R<HashSet<String>> {
+        let mut asked: Vec<String> = vec![];
+        for n in names {
+            if !asked.contains(n) {
+                asked.push(n.clone());
+            }
+        }
+        if asked.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let mut argv = strings(&["pacman", "-Q"]);
+        argv.extend(asked.iter().cloned());
+        let r = if inside { self.inside(&argv, None, false)? } else { self.sys.run(&argv, None)? };
+        Ok(r.stdout
+            .lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .filter(|n| asked.iter().any(|a| a == n))
+            .map(str::to_string)
+            .collect())
+    }
+
     fn settle(&mut self) -> R<()> {
         self.run(&strings(&["udevadm", "settle"]), None, false)?;
         self.sys.sleep(1);
@@ -969,13 +994,8 @@ impl<'a> Ctx<'a> {
         }
         // one at a time, until a round removes nothing more (a package another one on the list needed goes in a later round)
         loop {
-            let mut still = vec![];
-            for x in &left {
-                if self.inside_code(&["pacman", "-Q", x])? == 0 {
-                    still.push(x.clone());
-                }
-            }
-            left = still;
+            let have = self.installed_of(&left, true)?;
+            left.retain(|x| have.contains(x));
             let mut kept = vec![];
             for x in &left {
                 if self.inside_code(&["pacman", "-Rns", "--noconfirm", x])? != 0 {
@@ -999,12 +1019,8 @@ impl<'a> Ctx<'a> {
         let chosen: Vec<String> = chosen.as_list().unwrap_or(&[]).iter().filter_map(|b| b.as_str().map(str::to_string)).collect();
         let catalog = catalog::entries(self.os.browsers_file.as_deref(), "browsers");
         let plan = catalog::browser_plan(&catalog, &chosen);
-        let mut have = vec![];
-        for x in &plan.remove {
-            if self.inside_code(&["pacman", "-Q", x])? == 0 {
-                have.push(x.clone());
-            }
-        }
+        let installed = self.installed_of(&plan.remove, true)?;
+        let have: Vec<String> = plan.remove.iter().filter(|x| installed.contains(*x)).cloned().collect();
         if !have.is_empty() {
             self.say("INFO", &format!("removing the browsers not chosen: {}", have.join(", ")))?;
             let kept = self.remove_packages(&have)?;
@@ -1012,12 +1028,9 @@ impl<'a> Ctx<'a> {
                 self.say("INFO", &format!("kept, as other programs need them: {}", kept.join(", ")))?;
             }
         }
-        let mut missing = vec![];
-        for x in &plan.install {
-            if self.inside_code(&["pacman", "-Q", x])? != 0 {
-                missing.push(x.clone());
-            }
-        }
+        // asked after the removal (pacman -Rns may have taken a package that was only another one's dependency)
+        let installed = self.installed_of(&plan.install, true)?;
+        let missing: Vec<String> = plan.install.iter().filter(|x| !installed.contains(*x)).cloned().collect();
         let flat = plan.flatpaks.clone();
         if !missing.is_empty() || !flat.is_empty() {
             self.with_dns(&mut |me: &mut Self| {
@@ -1114,12 +1127,7 @@ impl<'a> Ctx<'a> {
         let catalog = catalog::entries(self.os.extras_file.as_deref(), "extras");
         let comps = catalog::components(self.os.components_file.as_deref());
         let names: Vec<String> = comps.values().flat_map(catalog::component_packages).collect();
-        let mut installed = HashSet::new();
-        for x in &names {
-            if self.inside_code(&["pacman", "-Q", x])? == 0 {
-                installed.insert(x.clone());
-            }
-        }
+        let installed = self.installed_of(&names, true)?;
         let plan = catalog::extras_plan(&catalog, &chosen, &comps, &installed);
         if !plan.remove.is_empty() {
             self.say("INFO", &format!("removing what was not chosen: {}", plan.remove.join(", ")))?;

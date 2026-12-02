@@ -27,6 +27,9 @@ fn the_chosen_packages_one_at_a_time_into_its_own_folder() {
     let mut f = live.fake();
     assert_eq!(live.prefetch(&mut f, CHOICES, &|| false), 0, "{:?}", f.out);
     assert_eq!(f.out, ["PREFETCH 0 3", "PREFETCH 1 3", "PREFETCH 2 3", "PREFETCH 3 3", "DONE "].map(|s| s.trim_end().to_string()));
+    // what the medium has: one pacman -Q on the live system for every name it could need (LAB-66 step 4)
+    let asked: Vec<&Vec<String>> = f.calls.iter().map(|(a, _)| a).filter(|a| a[0] == "pacman").collect();
+    assert_eq!(asked, [&["pacman", "-Q", "monitor-git", "vivaldi", "librewolf"].map(String::from).to_vec()]);
     let calls = pacman_calls(&f);
     let dir = live.dir.path("prefetch");
     for a in &calls {

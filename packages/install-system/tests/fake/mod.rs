@@ -408,12 +408,16 @@ impl Fake {
     fn inside(&mut self, a: &[String]) -> Output {
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
         match a.as_slice() {
-            ["pacman", "-Q", x] => {
-                if self.installed.iter().any(|i| i == x) {
-                    out(0, "", "")
-                } else {
-                    out(1, "", "not found\n")
+            ["pacman", "-Q", names @ ..] if !names.is_empty() => {
+                let (mut found, mut missing) = (String::new(), String::new());
+                for x in names {
+                    if self.installed.iter().any(|i| i == x) {
+                        found.push_str(&format!("{x} 1.0-1\n"));
+                    } else {
+                        missing.push_str(&format!("error: package '{x}' was not found\n"));
+                    }
                 }
+                out(if missing.is_empty() { 0 } else { 1 }, &found, &missing)
             }
             ["pacman", "-Rns", "--noconfirm", rest @ ..] => {
                 self.installed.retain(|i| !rest.contains(&i.as_str()));

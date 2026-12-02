@@ -754,3 +754,60 @@ fn a_two_part_plan_times_the_wait_and_the_install_click() {
     let click = t.at("install_to_done_ms").whole().unwrap();
     assert!(click >= after && click < after + 100, "{click} {after}");
 }
+
+/// The package queries (LAB-66 step 4): one `pacman -Q a b c` for each question instead of one call per name, and never
+/// `pacman -Q` alone (it would list every package).
+fn queries(f: &fake::Fake) -> Vec<Vec<String>> {
+    f.program_calls("pacman").iter().map(|(a, _)| a[4..].to_vec()).filter(|a| a[1] == "-Q").collect()
+}
+
+#[test]
+fn one_package_query_for_many_names() {
+    let live = Live::new();
+    live.dir.write(
+        "os/components.json",
+        r#"{"components": [{"id": "monitor", "packages": ["monitor-git", "monitor-rules"]}, {"id": "mice", "packages": ["ratd"], "aur": ["ratd-gui"]}]}"#,
+    );
+    live.dir
+        .write("os/extras.json", r#"{"extras": [{"id": "monitor", "components": ["monitor"]}, {"id": "mice", "components": ["mice"]}]}"#);
+    let mut f = live.fake();
+    f.installed.extend(["monitor-git", "monitor-rules", "ratd"].map(String::from));
+    let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\""), ("extras", r#"["mice"]"#)]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let q = queries(&f);
+    assert_eq!(
+        q,
+        [
+            vec!["pacman", "-Q", "vivaldi"],
+            vec!["pacman", "-Q", "firefox"],
+            vec!["pacman", "-Q", "monitor-git", "monitor-rules", "ratd", "ratd-gui"],
+        ],
+        "the browsers to remove, then (after the removal) the ones to install, then every optional part's packages"
+    );
+    // the same answers as one call per name gave
+    assert!(f.out.contains(&"INFO removing the browsers not chosen: vivaldi".to_string()));
+    assert!(f.out.contains(&"INFO removing what was not chosen: monitor-git, monitor-rules".to_string()), "{:?}", f.out);
+    assert!(f.out.iter().any(|l| l.starts_with("INFO not on the installer") && l.ends_with("mice")), "ratd-gui is missing: {:?}", f.out);
+    // nothing to ask: no query at all
+    let live = Live::new();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0);
+    assert!(queries(&f).is_empty(), "{:?}", queries(&f));
+}
+
+/// When removing a list at once fails, each round asks once which are still installed, then removes them one by one.
+#[test]
+fn a_removal_one_by_one_asks_once_a_round() {
+    let live = Live::new();
+    live.dir.write("os/components.json", r#"{"components": [{"id": "monitor", "packages": ["monitor-git", "monitor-rules"]}]}"#);
+    let mut f = live.fake();
+    f.installed.extend(["monitor-git", "monitor-rules"].map(String::from));
+    f.fail.push(["pacman", "-Rns", "--noconfirm", "monitor-git", "monitor-rules"].map(String::from).to_vec());
+    let p = plan_with(&[("extras", "[]")]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let q = queries(&f);
+    assert_eq!(q.last().unwrap(), &["pacman", "-Q", "monitor-git", "monitor-rules"]);
+    let removals: Vec<Vec<String>> = f.program_calls("pacman").iter().map(|(a, _)| a[4..].to_vec()).filter(|a| a[1] == "-Rns").collect();
+    assert_eq!(removals.len(), 3, "together (failed), then each: {removals:?}");
+    assert!(!f.installed.iter().any(|i| i.starts_with("monitor")));
+}

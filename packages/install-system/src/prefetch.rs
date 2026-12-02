@@ -159,11 +159,14 @@ impl Ctx<'_> {
             self.say("ERROR", "getting packages ready needs root")?;
             return Ok(1);
         }
-        let names = {
-            let Ctx { os, sys, .. } = self;
-            let mut have = |x: &str| sys.run(&["pacman".to_string(), "-Q".into(), x.into()], None).is_ok_and(|r| r.code == 0);
-            wanted(choices, os, &mut have)
-        };
+        // every name wanted() asks about, then one pacman -Q for all of them (it asks about no more with the answers in hand)
+        let mut asked: Vec<String> = vec![];
+        wanted(choices, &self.os, &mut |x: &str| {
+            asked.push(x.to_string());
+            false
+        });
+        let have = self.installed_of(&asked, false).unwrap_or_default();
+        let names = wanted(choices, &self.os, &mut |x: &str| have.contains(x));
         if names.is_empty() {
             self.say("PREFETCH", "0 0")?;
             self.say("DONE", "")?;
