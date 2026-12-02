@@ -1654,8 +1654,69 @@ pub fn paint(
     (card, hits)
 }
 
+/// A switch turned (Wi-Fi, Bluetooth) whose new state the system has not reported yet: until it does, or until `until`, the
+/// card shows what was asked. Without this, a reading taken just before the click came in after it and flipped the switch
+/// back, and a later reading flipped it again, so it looked as if it had switched itself off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wish {
+    pub on: bool,
+    pub until: std::time::Instant,
+}
+
+impl Wish {
+    /// How long a wish is held at most: `nmcli radio wifi on` and `bluetoothctl power on` answer within a second or two.
+    pub const HOLD: std::time::Duration = std::time::Duration::from_secs(8);
+
+    pub fn new(on: bool, now: std::time::Instant) -> Self {
+        Wish { on, until: now + Self::HOLD }
+    }
+}
+
+/// Holds `wish` over a fresh reading `seen` (None: no adapter): a reading that agrees, or the time running out, ends the wish;
+/// until then the reading shows the state asked for.
+pub fn hold(wish: &mut Option<Wish>, seen: &mut Option<(bool, String)>, now: std::time::Instant) {
+    let Some(w) = *wish else { return };
+    match seen {
+        Some(s) if s.0 == w.on => *wish = None,
+        Some(s) if now < w.until => s.0 = w.on,
+        _ => *wish = None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A reading from before the click does not turn the switch back; the one that agrees ends the wish; a wish the system
+    /// never followed ends after its time, and the switch then shows the truth.
+    #[test]
+    fn a_turned_switch_keeps_its_state_until_the_system_agrees() {
+        let t0 = std::time::Instant::now();
+        let mut wish = Some(Wish::new(true, t0));
+        let mut old = Some((false, String::new()));
+        hold(&mut wish, &mut old, t0 + std::time::Duration::from_millis(300));
+        assert_eq!(old.as_ref().map(|s| s.0), Some(true), "the stale reading shows what was asked");
+        assert!(wish.is_some());
+        let mut agrees = Some((true, "Home".to_string()));
+        hold(&mut wish, &mut agrees, t0 + std::time::Duration::from_secs(1));
+        assert_eq!(wish, None, "the system said so: nothing more to hold");
+        // a radio that never came on: after the hold the reading is shown as it is
+        let mut wish = Some(Wish::new(true, t0));
+        let mut off = Some((false, String::new()));
+        hold(&mut wish, &mut off, t0 + Wish::HOLD + std::time::Duration::from_millis(1));
+        assert_eq!((wish, off.map(|s| s.0)), (None, Some(false)));
+        // the adapter went away
+        let mut wish = Some(Wish::new(false, t0));
+        let mut gone = None;
+        hold(&mut wish, &mut gone, t0);
+        assert_eq!((wish, gone), (None, None));
+        // no wish: the reading is left alone
+        let mut none = None;
+        let mut r = Some((false, String::new()));
+        hold(&mut none, &mut r, t0);
+        assert_eq!(r.map(|s| s.0), Some(false));
+    }
+
     #[test]
     fn the_spoken_part_drops_the_heard_line() {
         assert_eq!(spoken_part("Heard: \"what time is it\"\n\nIt is noon."), "It is noon.");
@@ -1675,8 +1736,6 @@ mod tests {
         assert!(s[p + 1].starts_with('{') && s[p + 1].ends_with('}'));
         assert_eq!(s.last(), Some(&"/run/user/1000/v/ask-1.wav"));
     }
-
-    use super::*;
 
     #[test]
     fn volume_lines() {

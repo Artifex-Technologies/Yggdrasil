@@ -460,6 +460,9 @@ struct App {
     wifi_history: bool,
     /// `yggdrasil-settings network:wifi=NAME`: that network's page, opened once the list is read.
     wifi_start: Option<String>,
+    /// The Wi-Fi switch as turned, until the change has run: a read of the page that was under way kept the old state and
+    /// turned the switch back for a moment, as if it had switched itself off.
+    wifi_wish: Option<bool>,
     /// Wi-Fi & Network > Devices: the list is open; the device whose page is open (its hardware address); the owner's own
     /// names; the name being typed.
     lan_open: bool,
@@ -668,6 +671,7 @@ impl App {
             wifi_scan: None,
             // `yggdrasil-settings network:known` opens Previously connected networks
             wifi_history: start_sub() == "known",
+            wifi_wish: None,
             wifi_start: std::env::args().nth(1).and_then(|a| {
                 let at = "network:wifi=".len();
                 (a.len() > at && a.is_char_boundary(at) && a[..at].eq_ignore_ascii_case("network:wifi=")).then(|| a[at..].to_string())
@@ -912,8 +916,11 @@ impl App {
                     });
                 }
                 Msg::About(v) => self.data.about = Some(v),
-                Msg::Network(v) => {
+                Msg::Network(mut v) => {
                     self.wifi_shown.update(std::time::Instant::now(), &v);
+                    if let Some(on) = self.wifi_wish {
+                        v.wifi_on = on;
+                    }
                     self.data.network = Some(*v);
                 }
                 Msg::Bluetooth(v) => self.data.bluetooth = Some(v),
@@ -1069,6 +1076,8 @@ impl App {
                     continue;
                 }
                 Msg::Done(page, r) => {
+                    // the change has run, so what is read from now on is the truth
+                    self.wifi_wish = None;
                     self.status = match r {
                         Ok(()) => String::new(),
                         Err(e) if e.is_empty() => "That did not work.".into(),

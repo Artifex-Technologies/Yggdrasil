@@ -376,6 +376,10 @@ impl App {
             }
         }
         if toggled {
+            self.wifi_wish = Some(wifi_on);
+            if let Some(n) = self.data.network.as_mut() {
+                n.wifi_on = wifi_on;
+            }
             let arg = if wifi_on { "on" } else { "off" };
             self.change(ctx, move || sys::act("nmcli", &["radio", "wifi", arg]));
         }

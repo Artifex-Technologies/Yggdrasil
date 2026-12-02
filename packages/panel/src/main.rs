@@ -454,6 +454,8 @@ struct State {
     assist_area: zones::Rect4,
     fy_active: Arc<AtomicBool>,
     fy_shared: Arc<std::sync::Mutex<fylgja::Snapshot>>,
+    /// The Wi-Fi and Bluetooth switches turned on the card, held until a reading agrees (fylgja::hold).
+    fy_wishes: (Option<fylgja::Wish>, Option<fylgja::Wish>),
     /// A volume slider being dragged: which one, its rectangle, and the last level and time sent.
     drag: Option<(fylgja::Slider, (f32, f32, f32, f32))>,
     drag_sent: (std::time::Instant, u32),
@@ -2806,6 +2808,7 @@ impl State {
                 let on = !self.model.fylgja.snap.wifi.as_ref().map(|w| w.0).unwrap_or(false);
                 if let Some(w) = &mut self.model.fylgja.snap.wifi {
                     w.0 = on;
+                    self.fy_wishes.0 = Some(fylgja::Wish::new(on, std::time::Instant::now()));
                     run(&["nmcli", "radio", "wifi", if on { "on" } else { "off" }]);
                 }
                 self.dirty = true;
@@ -2814,6 +2817,7 @@ impl State {
                 let on = !self.model.fylgja.snap.bt.as_ref().map(|b| b.0).unwrap_or(false);
                 if let Some(b) = &mut self.model.fylgja.snap.bt {
                     b.0 = on;
+                    self.fy_wishes.1 = Some(fylgja::Wish::new(on, std::time::Instant::now()));
                     run(&["bluetoothctl", "power", if on { "on" } else { "off" }]);
                 }
                 self.dirty = true;
@@ -4935,6 +4939,7 @@ fn main() {
         assist_area: (0.0, 0.0, 0.0, 0.0),
         fy_active: Arc::new(AtomicBool::new(false)),
         fy_shared: Arc::new(std::sync::Mutex::new(Default::default())),
+        fy_wishes: (None, None),
         drag: None,
         drag_sent: (std::time::Instant::now(), 101),
         dock_press: None,
@@ -5661,7 +5666,10 @@ impl State {
             self.dirty = true;
         }
         if matches!(self.popup, Some(Popup { kind: PopupKind::Fylgja(_), .. })) {
-            let snap = self.fy_shared.lock().map(|g| g.clone()).unwrap_or_default();
+            let mut snap = self.fy_shared.lock().map(|g| g.clone()).unwrap_or_default();
+            let now = std::time::Instant::now();
+            fylgja::hold(&mut self.fy_wishes.0, &mut snap.wifi, now);
+            fylgja::hold(&mut self.fy_wishes.1, &mut snap.bt, now);
             if snap != self.model.fylgja.snap && self.drag.is_none() {
                 self.model.fylgja.snap = snap;
                 self.dirty = true;
