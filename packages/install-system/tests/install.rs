@@ -3,7 +3,7 @@
 
 mod fake;
 
-use fake::{manual_plan, plan, plan_with, Disk, Live, ACCOUNT_PW, DISK_PW};
+use fake::{manual_plan, plain, plan, plan_with, Disk, Live, ACCOUNT_PW, DISK_PW};
 
 const DISK_TOOLS: [&str; 10] =
     ["wipefs", "sfdisk", "blkdiscard", "mkfs.btrfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "mkswap", "cryptsetup", "mount"];
@@ -22,10 +22,11 @@ fn the_whole_disk_unencrypted() {
     let live = Live::new();
     let mut f = live.fake();
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
-    let steps: Vec<&String> = f.out.iter().filter(|l| l.starts_with("STEP")).collect();
+    let out = plain(&f.out);
+    let steps: Vec<&String> = out.iter().filter(|l| l.starts_with("STEP")).collect();
     assert_eq!(steps.len(), 10);
     assert_eq!(steps[0], "STEP 1 10 Checking the computer");
-    assert_eq!(f.out.last().unwrap(), "DONE");
+    assert_eq!(out.last().unwrap(), "DONE");
     assert!(f.out.contains(&"INFO not encrypted (as chosen)".to_string()));
     assert!(f.out.contains(&"INFO copied 55%".to_string()));
     for d in devices_touched(&f) {
@@ -163,7 +164,7 @@ fn a_drive_without_discard_still_installs_encrypted() {
     let p = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
     assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
     assert!(f.out.contains(&"INFO the drive does not discard: the partition's old contents stay under the encryption".to_string()));
-    assert_eq!(f.out.last().unwrap(), "DONE");
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
 }
 
 #[test]
@@ -271,7 +272,7 @@ fn copied_into_memory() -> (Live, fake::Fake) {
 fn the_image_copied_into_memory_at_boot_is_installed() {
     let (live, mut f) = copied_into_memory();
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
-    assert_eq!(f.out.last().unwrap(), "DONE");
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
     assert_eq!(f.program_calls("unsquashfs")[0].0.last(), Some(&live.dir.path("copytoram/airootfs.sfs")));
 }
 
@@ -311,9 +312,10 @@ fn a_two_part_plan_prepares_the_disk_before_the_account_comes() {
     let mut f = live.fake();
     let full = plan().dumps();
     assert_eq!(live.run(&mut f, &[], &format!("{}\n{full}\n", first_part(&full))), 0, "{:?}", f.out);
-    let ready = f.out.iter().position(|l| l == "READY").expect("READY");
-    assert_eq!(f.out[ready - 1..ready + 2], ["STEP 7 10 Making the start-up image", "READY", "STEP 8 10 Setting up your account and apps"]);
-    assert_eq!(f.out.last().unwrap(), "DONE");
+    let out = plain(&f.out);
+    let ready = out.iter().position(|l| l == "READY").expect("READY");
+    assert_eq!(out[ready - 1..ready + 2], ["STEP 7 10 Making the start-up image", "READY", "STEP 8 10 Setting up your account and apps"]);
+    assert_eq!(out.last().unwrap(), "DONE");
     let unsquash = f.calls.iter().position(|(a, _)| a[0] == "unsquashfs").unwrap();
     let useradd = f.calls.iter().position(|(a, _)| a.get(4).map(String::as_str) == Some("useradd")).unwrap();
     assert!(unsquash < useradd);
@@ -470,7 +472,7 @@ fn no_internet_never_stops_the_install() {
     }
     let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\""), ("extras", r#"["razer"]"#)]);
     assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
-    assert_eq!(f.out.last().unwrap(), "DONE");
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
     assert!(f.out.contains(&"WARN could not install firefox (no internet?); Agora can install them later".to_string()), "{:?}", f.out);
     assert!(
         f.out.contains(&"INFO not on the installer, installed at the first login (needs the internet): razer".to_string()),
@@ -529,7 +531,7 @@ fn a_failure_anywhere_never_unmounts_the_live_dev() {
             let code = live.run(&mut f, &[], &encrypted);
             live_mounts_safe(&f, &live.target())
                 .unwrap_or_else(|e| panic!("call {k} failing ({call:?}), make-rslave failing {slave_fails}: {e}"));
-            assert!(code == 1 || (code == 0 && f.out.last().unwrap() == "DONE"), "call {k}: {code} {:?}", f.out.last());
+            assert!(code == 1 || (code == 0 && plain(&f.out).last().unwrap() == "DONE"), "call {k}: {code} {:?}", f.out.last());
         }
     }
 }
@@ -540,9 +542,10 @@ fn left_mounted_rather_than_unmounted_unsafely() {
     let mut f = live.fake();
     f.fail.push(vec!["mount".into(), "--make-rslave".into()]);
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0);
-    let n = f.out.len();
+    let out = plain(&f.out);
+    let n = out.len();
     assert_eq!(
-        f.out[n - 2..],
+        out[n - 2..],
         [format!("WARN the new system stays mounted at {} until the computer restarts", live.target()), "DONE".to_string()]
     );
     assert!(
@@ -670,4 +673,84 @@ fn only_the_live_accounts_permission_changes_hands() {
     // bytes that are not UTF-8 (an SSID can be anything) stay as they were
     let odd = b"[connection]\nid=\xff\xfe\npermissions=user:live:;\n";
     assert_eq!(network_for(odd, "ada"), b"[connection]\nid=\xff\xfe\npermissions=user:ada:;\n");
+}
+
+/// The timing record (LAB-65): `/var/log/yggdrasil-install-timing.json` in the new system, the same as the TIMING line.
+fn timing_of(live: &Live, f: &fake::Fake) -> install_system::pyjson::Py {
+    let file = live.read("var/log/yggdrasil-install-timing.json");
+    let line = f.out.iter().find_map(|l| l.strip_prefix("TIMING ")).expect("a TIMING line");
+    assert_eq!(file.trim_end(), line);
+    install_system::pyjson::loads(line, 20).unwrap()
+}
+
+#[test]
+fn the_install_is_timed_from_its_start_to_done() {
+    let live = Live::new();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    // STEP n N ms text: the milliseconds since the program started, never going back; DONE ms at the end
+    let mut last = 0;
+    for l in f.out.iter().filter(|l| l.starts_with("STEP ")) {
+        let ms: u64 = l.split(' ').nth(3).unwrap().parse().unwrap();
+        assert!(ms >= last, "{l}");
+        last = ms;
+    }
+    assert!(f.out[0].starts_with("STEP 1 10 0 "), "{}", f.out[0]);
+    let done: u64 = f.out.last().unwrap().strip_prefix("DONE ").unwrap().parse().unwrap();
+    assert!(done > last && done > fake::COPY_MS);
+    let t = timing_of(&live, &f);
+    let steps = t.at("steps").as_list().unwrap();
+    assert_eq!(steps.len(), 10);
+    assert_eq!(steps[4].at("name").as_str(), Some("Copying the system"));
+    assert!(steps[4].at("ms").whole().unwrap() >= fake::COPY_MS as i128, "the copy took the made-up 15 s");
+    let sum: i128 = steps.iter().map(|s| s.at("ms").whole().unwrap()).sum();
+    assert_eq!(sum, t.at("total_ms").whole().unwrap(), "the steps add up to the whole");
+    assert_eq!(t.at("waiting_ms").whole(), Some(0));
+    assert_eq!(t.at("install_to_done_ms"), t.at("total_ms"), "a whole plan: its start is the Install click");
+    assert!(done as i128 >= t.at("total_ms").whole().unwrap(), "DONE comes after the record (the unmount)");
+    let parts: Vec<&str> = t.at("parts").as_list().unwrap().iter().map(|p| p.at("name").as_str().unwrap()).collect();
+    assert!(parts.contains(&"start-up images (mkinitcpio)") && parts.contains(&"the system's last checks"), "{parts:?}");
+    // step names and milliseconds only: nothing of the disk, the account, the computer's name or the OS
+    let text = live.read("var/log/yggdrasil-install-timing.json");
+    for word in ["/dev", "vdz", "ada", "Ada", "test-pc", "Lisbon", "en_US", "Example", "UUID", ACCOUNT_PW] {
+        assert!(!text.contains(word), "{word} in {text}");
+    }
+    let keys = |p: &install_system::pyjson::Py| p.as_dict().unwrap().iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
+    assert_eq!(keys(&t), ["steps", "parts", "waiting_ms", "install_to_done_ms", "total_ms"]);
+    assert_eq!(keys(&steps[0]), ["step", "name", "ms"]);
+}
+
+/// With a two-part plan the program starts at the Disk page; the person then answers the later pages. The time from READY
+/// to the rest of the plan (the Install click) is waiting, in no step, and the Install click to the end is timed on its own.
+#[test]
+fn a_two_part_plan_times_the_wait_and_the_install_click() {
+    use std::io::Write;
+    let live = Live::new();
+    let mut f = live.fake();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    f.on_ready = Some(ready_tx);
+    let clock = f.clock.clone();
+    let (ours, mut window) = std::os::unix::net::UnixStream::pair().unwrap();
+    let full = plan().dumps();
+    let first = first_part(&full);
+    let sender = std::thread::spawn(move || {
+        window.write_all(format!("{first}\n").as_bytes()).unwrap();
+        ready_rx.recv().unwrap();
+        // the person spends 30 s on the later pages, then clicks Install
+        clock.fetch_add(30_000, std::sync::atomic::Ordering::SeqCst);
+        window.write_all(format!("{full}\n").as_bytes()).unwrap();
+    });
+    assert_eq!(live.run_from(&mut f, Box::new(ours)), 0, "{:?}", f.out);
+    sender.join().unwrap();
+    let t = timing_of(&live, &f);
+    assert_eq!(t.at("waiting_ms").whole(), Some(30_000));
+    let total = t.at("total_ms").whole().unwrap();
+    let steps = t.at("steps").as_list().unwrap();
+    let sum: i128 = steps.iter().map(|s| s.at("ms").whole().unwrap()).sum();
+    assert_eq!(sum + 30_000, total, "the wait is in no step");
+    assert!(steps[6].at("ms").whole().unwrap() < 30_000, "not in step 7's time either");
+    // from the Install click: steps 8 to 10 (and the check of the rest)
+    let after: i128 = steps[7..].iter().map(|s| s.at("ms").whole().unwrap()).sum();
+    let click = t.at("install_to_done_ms").whole().unwrap();
+    assert!(click >= after && click < after + 100, "{click} {after}");
 }

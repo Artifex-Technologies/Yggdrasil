@@ -227,8 +227,10 @@ page with made-up networks and joins nothing.
   (otherwise it stops: "the disk's choices changed after it was prepared"). Standard input ending first (the window closed)
   stops it there, unmounted. Without `"stage"`, the plan is the whole of standard input, as before, and the same ten steps run
   in one go.
-- It reports one line each, and the window shows them: `STEP n N text` (step n of N started), `INFO text`, `WARN text` (shown
-  as a note, the install goes on), `ERROR text` (it stopped), `READY` (a two-part plan's first part is done), `DONE`.
+- It reports one line each, and the window shows them: `STEP n N ms text` (step n of N started, ms milliseconds after the
+  program did; the window also reads `STEP n N text` from a program that does not time its steps), `INFO text`, `WARN text`
+  (shown as a note, the install goes on), `ERROR text` (it stopped), `READY` (a two-part plan's first part is done),
+  `TIMING {...}` (the timing record below; not shown), `DONE ms` (the milliseconds since it started).
 - `COMMAND --check` (with the plan on stdin) checks the plan without changing anything.
 - Browsers: the installer integration may name a list, `browsers = /usr/share/OS/installer-browsers.json`, holding
   `{"browsers": [{"id", "name", "note", "chosen"}, ...]}` (anything else in an entry, how to install it, is the OS's business).
@@ -265,6 +267,25 @@ with sudo; root stays locked; greetd as the login screen), builds the start-up i
 system's mkinitcpio uses), installs GRUB (plus the firmware's fallback path) with the OS's `boot_menu_theme`, and runs its
 `finish` program. Labyrinth's integration file names `labyrinth-install-cleanup`, `labyrinth-install-bootfinish` and
 `labyrinth-grub-theme` for those.
+
+**Timing.** The program's clock starts when it does. Each `STEP` line carries the milliseconds since then and `DONE` the
+total. Right before the new system is unmounted, the program writes `/var/log/yggdrasil-install-timing.json` into it (0644)
+and prints the same record as a `TIMING` line:
+
+```json
+{"steps": [{"step": 1, "name": "Checking the computer", "ms": 120}, ...],
+ "parts": [{"name": "start-up images (mkinitcpio)", "ms": 7410}, ...],
+ "waiting_ms": 0, "install_to_done_ms": 61200, "total_ms": 61200}
+```
+
+Step names and milliseconds only: no disk, size, account, computer name or anything else of the person or the computer. The
+parts are timed inside their steps: the OS's clean-up, the language, the start-up images, the account, the browsers, the
+optional parts, the boot loader, the boot menu and its theme, and the OS's last checks. With a two-part plan the program starts
+at the Disk page's confirmation and the person then answers the later pages: it reads the rest of the plan on a thread of its
+own as soon as the window sends it, so `waiting_ms` is the time from `READY` until the rest came (counted in no step) and
+`install_to_done_ms` runs from the Install click to the record (when Install was clicked before `READY`, the rest of steps 1
+to 7 is in it). With a whole plan the program starts at the Install click and both totals are the same. The unmount after
+the record (about a second) is only in `DONE`'s milliseconds.
 
 Tested (as Labyrinth's program) in a QEMU/OVMF virtual machine from the 2026-10-23 ISO: whole disk unencrypted (boots to a login, the account, groups,
 language, time zone and sudo as chosen) and encrypted (GRUB asks the password once). 2026-10-25: manual mode beside a

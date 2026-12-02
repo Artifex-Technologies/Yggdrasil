@@ -6,12 +6,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use install_system::install::Host;
 use install_system::py::R;
 use install_system::pyjson::{dict, int, s, Py};
-use install_system::sys::{Output, System};
+use install_system::sys::{Clock, Output, System};
 use install_system::Env;
 
 pub const GB: i128 = 1024 * 1024 * 1024;
@@ -128,7 +129,15 @@ pub struct Fake {
     pub failed: Vec<bool>,
     /// the package mirrors, for --prefetch
     pub mirror: Mirror,
+    /// the made-up clock (milliseconds): each program takes TICK, the copy COPY_MS
+    pub clock: Arc<AtomicU64>,
+    /// told when the program says READY (a test's stand-in for the window, sending the rest of the plan)
+    pub on_ready: Option<std::sync::mpsc::Sender<()>>,
 }
+
+/// How long each made-up program takes, and the copy.
+pub const TICK: u64 = 10;
+pub const COPY_MS: u64 = 15_000;
 
 /// The package mirrors as --prefetch meets them (through `nice ... pacman ...`).
 #[derive(Clone, Debug)]
@@ -190,6 +199,8 @@ impl Fake {
             fail_at: None,
             failed: vec![],
             mirror: Mirror { offline: false, medium_old: false, synced: false, avail: 8 * GB },
+            clock: Arc::new(AtomicU64::new(1_000_000)),
+            on_ready: None,
         }
     }
 
@@ -424,6 +435,7 @@ impl Fake {
 
 impl System for Fake {
     fn run(&mut self, argv: &[String], stdin: Option<&str>) -> R<Output> {
+        self.clock.fetch_add(TICK, Ordering::SeqCst);
         self.calls.push((argv.to_vec(), stdin.map(str::to_string)));
         let failing = self.fail_at == Some(self.calls.len() - 1);
         self.failed.push(failing);
@@ -481,6 +493,7 @@ impl System for Fake {
     }
 
     fn stream(&mut self, argv: &[String], line: &mut dyn FnMut(&str) -> R<Option<String>>) -> R<(i32, String)> {
+        self.clock.fetch_add(COPY_MS, Ordering::SeqCst);
         self.calls.push((argv.to_vec(), None));
         let failing = self.fail_at == Some(self.calls.len() - 1);
         self.failed.push(failing);
@@ -498,6 +511,11 @@ impl System for Fake {
 
     fn sleep(&mut self, _seconds: u64) {}
 
+    fn clock(&mut self) -> Clock {
+        let c = self.clock.clone();
+        Arc::new(move || c.load(Ordering::SeqCst))
+    }
+
     fn random(&mut self, n: usize) -> Vec<u8> {
         self.random_calls += 1;
         vec![0x5a; n]
@@ -513,6 +531,11 @@ impl System for Fake {
 
     fn out(&mut self, line: &str) -> R<()> {
         self.out.push(line.to_string());
+        if line == "READY" {
+            if let Some(tx) = &self.on_ready {
+                let _ = tx.send(());
+            }
+        }
         Ok(())
     }
 
@@ -599,7 +622,12 @@ impl Live {
     /// Runs the program: (exit code, the made-up computer afterwards).
     pub fn run(&self, fake: &mut Fake, args: &[&str], plan: &str) -> i32 {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        install_system::main_with(&args, &mut plan.as_bytes(), &self.env, self.host.clone(), fake)
+        install_system::main_with(&args, Box::new(std::io::Cursor::new(plan.as_bytes().to_vec())), &self.env, self.host.clone(), fake)
+    }
+
+    /// Runs the program with its standard input from `input` (a pipe a test writes to as the window would).
+    pub fn run_from(&self, fake: &mut Fake, input: Box<dyn std::io::Read + Send>) -> i32 {
+        install_system::main_with(&[], input, &self.env, self.host.clone(), fake)
     }
 
     /// --prefetch with these choices; `stop` says when standard input closed.
@@ -610,6 +638,20 @@ impl Live {
     pub fn read(&self, rest: &str) -> String {
         std::fs::read_to_string(format!("{}/{rest}", self.target())).unwrap_or_else(|e| panic!("{rest}: {e}"))
     }
+}
+
+/// The output without the milliseconds of `STEP n N ms text` and `DONE ms`, which follow the made-up clock.
+pub fn plain(out: &[String]) -> Vec<String> {
+    out.iter()
+        .map(|l| {
+            let w: Vec<&str> = l.splitn(5, ' ').collect();
+            match w.as_slice() {
+                ["STEP", n, total, ms, text] if ms.parse::<u64>().is_ok() => format!("STEP {n} {total} {text}"),
+                ["DONE", ms] if ms.parse::<u64>().is_ok() => "DONE".to_string(),
+                _ => l.clone(),
+            }
+        })
+        .collect()
 }
 
 /// A plan the window could send: the whole of /dev/vdz.

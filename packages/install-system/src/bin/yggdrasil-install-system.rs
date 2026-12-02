@@ -11,7 +11,7 @@ fn main() {
     }
     let code = install_system::main_with(
         &args,
-        &mut std::io::stdin().lock(),
+        Box::new(std::io::stdin()),
         &install_system::Env::from_process(),
         install_system::install::Host::real(),
         &mut install_system::sys::Real,

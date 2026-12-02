@@ -199,7 +199,7 @@ fn check(plan: &str) -> Result<(), TestCaseError> {
     prop_assert!([0, 1, 2].contains(&code));
     prop_assert!(!f.out.is_empty(), "every run says something");
     let last = f.out.last().unwrap();
-    prop_assert!(last == "DONE" || last.starts_with("ERROR "), "{}", last);
+    prop_assert!(last.starts_with("DONE ") || last.starts_with("ERROR "), "{}", last);
     if code == 2 {
         prop_assert!(f.calls.is_empty(), "a refused plan ran {:?}", f.calls.first());
         return Ok(());

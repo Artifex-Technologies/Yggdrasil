@@ -5,7 +5,7 @@
 
 use install_system::install::Host;
 use install_system::py::R;
-use install_system::sys::{Output, System};
+use install_system::sys::{Clock, Output, System};
 use libfuzzer_sys::fuzz_target;
 
 #[derive(Default)]
@@ -24,6 +24,9 @@ impl System for Nothing {
         Ok((1, String::new()))
     }
     fn sleep(&mut self, _seconds: u64) {}
+    fn clock(&mut self) -> Clock {
+        std::sync::Arc::new(|| 0)
+    }
     fn random(&mut self, n: usize) -> Vec<u8> {
         vec![0; n]
     }
@@ -63,11 +66,15 @@ fuzz_target!(|data: &[u8]| {
         prefetch: "/nonexistent".into(),
         pacman_db: "/nonexistent".into(),
         pacman_conf: "/nonexistent".into(),
+        copytoram: "/nonexistent".into(),
+        cmdline: "/nonexistent".into(),
+        pacman_gnupg: "/nonexistent".into(),
+        keys: "/nonexistent/keys".into(),
     };
     let env = install_system::Env { sfs: Some("/nonexistent".into()), target: Some("/nonexistent/target".into()) };
     let mut sys = Nothing::default();
-    let code = install_system::main_with(&[], &mut &data[..], &env, host, &mut sys);
+    let code = install_system::main_with(&[], Box::new(std::io::Cursor::new(data.to_vec())), &env, host, &mut sys);
     assert!([1, 2].contains(&code), "{code}");
     assert!(code != 2 || sys.calls == 0, "a refused plan ran a program");
-    assert!(sys.last == "DONE" || sys.last.starts_with("ERROR "), "{}", sys.last);
+    assert!(sys.last.starts_with("DONE") || sys.last.starts_with("ERROR "), "{}", sys.last);
 });

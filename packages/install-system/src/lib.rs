@@ -25,10 +25,12 @@
 //!                                                    {"browsers": [...], "extras": [...]} on one line; stops when stdin closes
 //! ```
 //!
-//! What it prints, one line each (the installer reads these): `STEP n N text` (step n of N has started), `INFO text`
-//! (something worth knowing), `WARN text` (something went wrong but the install goes on), `ERROR text` (the install stopped;
-//! nothing after this), `DONE` (finished: the computer can restart into the new system). Exit codes: 0 done, 2 a plan that is
-//! refused (nothing was done), 1 the install stopped (or it was not run as root).
+//! What it prints, one line each (the installer reads these): `STEP n N ms text` (step n of N has started, ms milliseconds
+//! after the program did), `INFO text` (something worth knowing), `WARN text` (something went wrong but the install goes on),
+//! `ERROR text` (the install stopped; nothing after this), `READY` (a two-part plan's first part is done), `TIMING {...}` (the
+//! timing record it also writes into the new system, src/timing.rs), `DONE ms` (finished: the computer can restart into the
+//! new system; `--check` says `DONE` alone). Exit codes: 0 done, 2 a plan that is refused (nothing was done), 1 the install
+//! stopped (or it was not run as root).
 //!
 //! The steps, what belongs to the operating system (its installer integration file and /etc/os-release) and the contract
 //! with the window are described in docs/INSTALLER.md. This is the Rust port of the Python script (kept in
@@ -45,6 +47,7 @@ pub mod prefetch;
 pub mod py;
 pub mod pyjson;
 pub mod sys;
+pub mod timing;
 
 use std::io::Read;
 
@@ -111,7 +114,7 @@ pub fn prefetch_with(line: &str, env: &Env, host: Host, sys: &mut dyn System, st
         Err(e) => return traceback(sys, e),
     };
     let dir = host.prefetch.clone();
-    let mut ctx = Ctx { os, host, sys, bound: false };
+    let mut ctx = Ctx::new(os, host, sys);
     let Ok(choices) = read_plan(line.trim().as_bytes()) else {
         return match ctx.say("ERROR", "the choices are not JSON") {
             Ok(()) => 2,
@@ -124,13 +127,16 @@ pub fn prefetch_with(line: &str, env: &Env, host: Host, sys: &mut dyn System, st
     }
 }
 
-/// A two-part plan's second line, read once steps 1 to 7 are done (`READY` says so): the whole plan, checked, and with every
-/// value of the first part unchanged (the disk is prepared for those). Standard input closing first (the window closed, or
-/// it went back to the Disk page) stops the install there.
-fn rest_of_plan(ctx: &mut Ctx, first: &Py, input: &mut dyn std::io::BufRead) -> R<Py> {
+/// A two-part plan's second line, read on a thread of its own as soon as it comes (the Install click, timed), and taken once
+/// steps 1 to 7 are done (`READY` says so): the whole plan, checked, and with every value of the first part unchanged (the
+/// disk is prepared for those). Standard input closing first (the window closed, or it went back to the Disk page) stops the
+/// install there.
+fn rest_of_plan(ctx: &mut Ctx, first: &Py, rest: &std::sync::mpsc::Receiver<(String, u64)>) -> R<Py> {
+    let ready = ctx.timing.now();
     ctx.say("READY", "")?;
-    let mut line = String::new();
-    let _ = input.read_line(&mut line);
+    let (line, at) = rest.recv().unwrap_or_default();
+    let came = ctx.timing.since_start(at);
+    ctx.timing.ready(ready, came);
     if line.trim().is_empty() {
         return install::stop("stopped before the rest of the choices came (the disk was prepared and the system copied)");
     }
@@ -155,14 +161,14 @@ fn rest_of_plan(ctx: &mut Ctx, first: &Py, input: &mut dyn std::io::BufRead) -> 
 
 /// The program: its arguments (without its own name), standard input, environment, the live system's places and the
 /// computer. Returns the exit code.
-pub fn main_with(args: &[String], stdin: &mut dyn Read, env: &Env, host: Host, sys: &mut dyn System) -> i32 {
+pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: Host, sys: &mut dyn System) -> i32 {
     let conf = conf::installer_integration(&host.integration_dirs.iter().map(String::as_str).collect::<Vec<_>>());
     let release = conf::os_release(&host.os_release);
     let os = match conf::configure(&conf, &release, env.sfs.as_deref(), env.target.as_deref()) {
         Ok(os) => os,
         Err(e) => return traceback(sys, e),
     };
-    let mut ctx = Ctx { os, host, sys, bound: false };
+    let mut ctx = Ctx::new(os, host, sys);
     let first = args.first().map(String::as_str);
     if first == Some("--disks") {
         return match ctx.disks() {
@@ -203,11 +209,21 @@ pub fn main_with(args: &[String], stdin: &mut dyn Read, env: &Env, host: Host, s
     }
     let two_part = plan.at("stage").as_str() == Some("disk");
     let first = plan.clone();
+    // the rest of a two-part plan: read as it comes, and when it came on the program's clock
+    let came = two_part.then(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let clock = ctx.timing.clock();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = std::io::BufRead::read_line(&mut input, &mut line);
+            let _ = tx.send((line, clock()));
+        });
+        rx
+    });
     let mut rest = |ctx: &mut Ctx| -> R<Py> {
-        if two_part {
-            rest_of_plan(ctx, &first, &mut input)
-        } else {
-            Ok(first.clone())
+        match &came {
+            Some(rx) => rest_of_plan(ctx, &first, rx),
+            None => Ok(first.clone()),
         }
     };
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctx.install(&plan, &mut rest)));

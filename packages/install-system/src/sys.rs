@@ -7,6 +7,9 @@ use std::process::{Command, Stdio};
 
 use crate::py::{decode, oserror, universal, Fail, R};
 
+/// A clock in milliseconds that only moves forward (from any starting point), readable from any thread.
+pub type Clock = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
+
 /// What subprocess.run(..., capture_output=True, text=True) gave back.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Output {
@@ -23,6 +26,8 @@ pub trait System {
     /// printed there and then (as out() prints); then its exit code and standard error.
     fn stream(&mut self, argv: &[String], line: &mut dyn FnMut(&str) -> R<Option<String>>) -> R<(i32, String)>;
     fn sleep(&mut self, seconds: u64);
+    /// The clock the install is timed with (timing.rs).
+    fn clock(&mut self) -> Clock;
     /// os.urandom(n)
     fn random(&mut self, n: usize) -> Vec<u8>;
     /// Whether pwd.getpwnam(login) finds an account.
@@ -119,6 +124,12 @@ impl System for Real {
 
     fn sleep(&mut self, seconds: u64) {
         std::thread::sleep(std::time::Duration::from_secs(seconds));
+    }
+
+    fn clock(&mut self) -> Clock {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let start = *START.get_or_init(std::time::Instant::now);
+        std::sync::Arc::new(move || start.elapsed().as_millis() as u64)
     }
 
     fn random(&mut self, n: usize) -> Vec<u8> {

@@ -5,8 +5,8 @@
 //!     command = /usr/local/bin/labyrinth-install-system
 //!
 //! It is run as root (pkexec), gets the choices as one JSON object on its standard input (so no password is ever on a command
-//! line), answers `--disks` with the disks it could install onto, and reports with one line each: `STEP n N text`, `INFO`,
-//! `WARN`, `ERROR text`, `DONE`. See docs/INSTALLER.md.
+//! line), answers `--disks` with the disks it could install onto, and reports with one line each: `STEP n N ms text` (ms, the
+//! milliseconds since it started, may be left out), `INFO`, `WARN`, `ERROR text`, `READY`, `DONE`. See docs/INSTALLER.md.
 
 mod network;
 mod partitions;
@@ -158,7 +158,16 @@ fn parse_report(line: &str) -> Option<Report> {
             let mut it = rest.splitn(3, ' ');
             let n = it.next()?.parse().ok()?;
             let total = it.next()?.parse().ok()?;
-            Some(Report::Step(n, total, it.next().unwrap_or("").to_string()))
+            // `STEP n N ms text`, or `STEP n N text` from a program that does not time its steps (a step's text never starts
+            // with a number)
+            let more = it.next().unwrap_or("");
+            let digits = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
+            let text = match more.split_once(' ') {
+                Some((ms, text)) if digits(ms) => text,
+                None if digits(more) => "",
+                _ => more,
+            };
+            Some(Report::Step(n, total, text.to_string()))
         }
         "INFO" => Some(Report::Info(rest.to_string())),
         "WARN" => Some(Report::Warn(rest.to_string())),
@@ -1968,6 +1977,15 @@ mod tests {
     #[test]
     fn reports_are_read() {
         assert_eq!(parse_report("STEP 3 9 Encrypting"), Some(Report::Step(3, 9, "Encrypting".into())));
+        // the milliseconds since the program started (yggdrasil-install-system since LAB-65) are not part of the text
+        assert_eq!(parse_report("STEP 3 9 4521 Encrypting"), Some(Report::Step(3, 9, "Encrypting".into())));
+        assert_eq!(
+            parse_report("STEP 7 10 61234 Making the start-up image"),
+            Some(Report::Step(7, 10, "Making the start-up image".into()))
+        );
+        assert_eq!(parse_report("STEP 1 10 0"), Some(Report::Step(1, 10, String::new())));
+        assert_eq!(parse_report("DONE 70412"), Some(Report::Done));
+        assert_eq!(parse_report("TIMING {\"steps\": []}"), None, "the timing record is for the log, not the window");
         assert!(boot_layout_note("us", "").is_none());
         assert!(boot_layout_note("fr", "").unwrap().contains("not fr"));
         assert!(boot_layout_note("us", "dvorak").unwrap().contains("us (dvorak)"));

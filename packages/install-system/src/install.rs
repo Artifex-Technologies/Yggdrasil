@@ -10,6 +10,7 @@ use crate::plan::MIB;
 use crate::py::{self, read_text, tail_chars, write_text, Fail, R};
 use crate::pyjson::{dict, loads, s, Int, Py, OTHER_NESTING};
 use crate::sys::{Output, System};
+use crate::timing::{self, Timing};
 
 /// Steps 1 to 7 need only what the pages up to the Disk page chose, so a two-part plan runs them while the person answers
 /// the rest (`READY` between them); the account and the apps come in step 8.
@@ -86,6 +87,8 @@ pub struct Ctx<'a> {
     pub sys: &'a mut dyn System,
     /// Whether the live system's /dev or /run/udev has been bound into the new system (unmount_all() then takes care).
     pub bound: bool,
+    /// The clock from the program's start, and what each step took (timing.rs).
+    pub timing: Timing,
 }
 
 fn strings(v: &[&str]) -> Vec<String> {
@@ -334,15 +337,44 @@ const MKFS: [(&str, &[&str]); 5] = [
 const LABELS: [(&str, &str); 6] =
     [("/home", "Home"), ("/boot/efi", "EFI"), ("swap", "swap"), ("/var", "Var"), ("/srv", "Srv"), ("/opt", "Opt")];
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
+    /// The program's work on this computer; the clock starts now.
+    pub fn new(os: Os, host: Host, sys: &'a mut dyn System) -> Ctx<'a> {
+        let timing = Timing::new(sys.clock());
+        Ctx { os, host, sys, bound: false, timing }
+    }
+
     /// print(f"{kind} {text}".rstrip(), flush=True)
     pub fn say(&mut self, kind: &str, text: &str) -> R<()> {
         let line = format!("{kind} {text}");
         self.sys.out(pycompat::rstrip(&line))
     }
 
+    /// `STEP n N ms text`: step n of N begins, ms milliseconds after the program started.
     fn step(&mut self, n: usize) -> R<()> {
-        self.say("STEP", &format!("{n} {} {}", STEPS.len(), STEPS[n - 1]))
+        let ms = self.timing.step(n, STEPS[n - 1]);
+        self.say("STEP", &format!("{n} {} {ms} {}", STEPS.len(), STEPS[n - 1]))
+    }
+
+    /// Runs `f` as a part of a step whose time is recorded on its own (timing.rs).
+    fn timed<T>(&mut self, name: &'static str, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let from = self.timing.now();
+        let r = f(self);
+        let ms = self.timing.now().saturating_sub(from);
+        self.timing.part(name, ms);
+        r
+    }
+
+    /// The timing record into the new system (root's, readable by all, like the rest of /var/log's files that hold no
+    /// secrets) and as a `TIMING` line. Never a reason to stop the install.
+    fn write_timing(&mut self) -> R<()> {
+        let record = self.timing.record(self.timing.now()).dumps();
+        let path = self.t(timing::FILE);
+        let written = py::makedirs(&py::dirname(&path)).and_then(|()| write_text(&path, &format!("{record}\n")));
+        if written.is_err() {
+            self.say("WARN", &format!("the install's timing could not be written to {}", timing::FILE))?;
+        }
+        self.say("TIMING", &record)
     }
 
     /// Runs a program; on failure (with `check`) stops the install with its error output.
@@ -740,7 +772,7 @@ impl Ctx<'_> {
         // and its kernels and start-up image presets put back
         match self.os.cleanup.clone() {
             Some(c) if py::exists(&self.t(&c)) => {
-                self.inside(&[c], None, true)?;
+                self.timed("the system's clean-up", |me| me.inside(&[c], None, true))?;
             }
             _ => self.say(
                 "WARN",
@@ -759,7 +791,7 @@ impl Ctx<'_> {
             let text = if commented { uncomment_locale(&text, &loc) } else { format!("{text}{loc} {charset}\n") };
             write_text(&gen, &text)?;
         }
-        self.inside(&strings(&["locale-gen"]), None, false)?;
+        self.timed("language (locale-gen)", |me| me.inside(&strings(&["locale-gen"]), None, false))?;
         write_text(&self.t("/etc/locale.conf"), &format!("LANG={loc}\n"))?;
         // keyboard: the text console (its own keymap names), and the desktop (X11's setting, which Yggdrasil's session reads)
         let layout = p.at("keymap").as_str().unwrap_or("").to_string();
@@ -1187,7 +1219,7 @@ FILES+=(/crypto_keyfile.bin)
             );
             write_text(&self.t(&format!("/etc/mkinitcpio.conf.d/{}-encrypt.conf", self.os.id)), &conf)?;
         }
-        self.inside(&strings(&["mkinitcpio", "-P"]), None, true)?;
+        self.timed("start-up images (mkinitcpio)", |me| me.inside(&strings(&["mkinitcpio", "-P"]), None, true))?;
         // the image holds the key: only root may read it
         let boot = self.t("/boot");
         for img in py::listdir(&boot)? {
@@ -1228,16 +1260,19 @@ FILES+=(/crypto_keyfile.bin)
         }
         write_text(&path, &text)?;
         let id = format!("--bootloader-id={}", self.os.name.replace(' ', "_"));
-        self.inside(&strings(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", &id, "--recheck"]), None, true)?;
-        // a second copy at the firmware's fallback path, for computers that forget boot entries; not on an EFI partition that
-        // was there before (Windows' own): its fallback is another system's
-        if fallback {
-            self.inside(&strings(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable"]), None, false)?;
-        }
+        self.timed("boot loader (grub-install)", |me| {
+            me.inside(&strings(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", &id, "--recheck"]), None, true)?;
+            // a second copy at the firmware's fallback path, for computers that forget boot entries; not on an EFI partition that
+            // was there before (Windows' own): its fallback is another system's
+            if fallback {
+                me.inside(&strings(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable"]), None, false)?;
+            }
+            Ok(())
+        })?;
         // the plain menu first (the theme's installer keeps a copy of it to fall back on), then the OS's own look, if it has one
-        self.inside(&strings(&["grub-mkconfig", "-o", "/boot/grub/grub.cfg"]), None, true)?;
+        self.timed("boot menu (grub-mkconfig)", |me| me.inside(&strings(&["grub-mkconfig", "-o", "/boot/grub/grub.cfg"]), None, true))?;
         if let Some(theme) = self.os.boot_theme.clone().filter(|t| py::exists(&self.t(t))) {
-            let r = self.inside(&[theme], None, false)?;
+            let r = self.timed("boot menu theme", |me| me.inside(&[theme], None, false))?;
             if r.code != 0 {
                 let said = if r.stderr.is_empty() { &r.stdout } else { &r.stderr };
                 let name = self.os.name.clone();
@@ -1325,10 +1360,10 @@ FILES+=(/crypto_keyfile.bin)
         // the rest of the choices: the same plan, or in a two-part plan the whole plan once the person clicked Install
         let p = &rest(self)?;
         self.step(8)?;
-        self.set_up_account(p)?;
+        self.timed("account", |me| me.set_up_account(p))?;
         self.use_prefetched()?;
-        self.set_up_browsers(p)?;
-        self.set_up_extras(p)?;
+        self.timed("browsers", |me| me.set_up_browsers(p))?;
+        self.timed("optional parts", |me| me.set_up_extras(p))?;
         self.step(9)?;
         // the firmware's fallback copy only on an EFI partition made for this system (erased or formatted now)
         let esp_formatted = plan.iter().find(|u| u.1 == "/boot/efi").is_some_and(|u| u.2.is_some());
@@ -1337,7 +1372,7 @@ FILES+=(/crypto_keyfile.bin)
         self.bootloader(encrypted, &crypt_uuid, esp_formatted)?;
         self.step(10)?;
         if let Some(finish) = self.os.finish.clone().filter(|f| py::exists(&self.t(f))) {
-            let r = self.inside(&[finish], None, false)?;
+            let r = self.timed("the system's last checks", |me| me.inside(&[finish], None, false))?;
             for line in pycompat::splitlines(&r.stdout) {
                 if line.contains("WARNING") {
                     let note = line.split_once("WARNING:").map_or(line, |(_, after)| after);
@@ -1349,11 +1384,14 @@ FILES+=(/crypto_keyfile.bin)
                 return stop(format!("the last checks of the new system failed: {}", tail_chars(pycompat::strip(said), 400)));
             }
         }
+        self.write_timing()?;
         if !self.unmount_all()? {
             let target = self.os.target.clone();
             self.say("WARN", &format!("the new system stays mounted at {target} until the computer restarts"))?;
         }
-        self.say("DONE", "")
+        // DONE with the milliseconds since the program started
+        let ms = self.timing.now();
+        self.say("DONE", &ms.to_string())
     }
 }
 
