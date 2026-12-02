@@ -267,8 +267,9 @@ with sudo; root stays locked; greetd as the login screen), builds the start-up i
 system's mkinitcpio uses; every kernel's at the same time, one `mkinitcpio -p` for each preset in `/etc/mkinitcpio.d`, each exit
 code checked, `mkinitcpio -P` where there is no preset; first every kernel's `vmlinuz` is put back in `/boot` as its package has
 it), installs GRUB (plus the firmware's fallback path) with the OS's `boot_menu_theme`, and runs its
-`finish` program. Labyrinth's integration file names `labyrinth-install-cleanup`, `labyrinth-install-bootfinish` and
-`labyrinth-grub-theme` for those.
+`finish` program. Labyrinth's integration file names `labyrinth-install-cleanup` and `labyrinth-install-bootfinish` for those,
+and no `boot_menu_theme`: its finishing program installs the menu's look itself, after its own GRUB settings and with other
+systems found (os-prober), so the menu is written twice (the plain one here, then the themed one) and os-prober runs once.
 
 **The image hook while the OS cleans up.** The OS's `cleanup` program may remove or install packages (Labyrinth removes the
 graphics drivers the computer does not need there). Each such pacman run would rebuild every start-up image through
