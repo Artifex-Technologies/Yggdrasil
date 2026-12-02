@@ -143,11 +143,20 @@ fn me() -> u32 {
     unsafe { libc::getuid() }
 }
 
+/// A stand-in program, written by a process of its own: a file this test process held open for writing would be inherited by a
+/// child another test thread forks at that moment, and running it would then fail with "Text file busy" (ETXTBSY: a CI run of
+/// dfe40b3, in a_cancelled_setup_is_stopped).
 fn executable(p: &Path, text: &str) {
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    std::fs::write(p, text).unwrap();
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut c = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(p)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(c.wait().unwrap().success(), "{} written", p.display());
 }
 
 /// The OS's integration folder (a packages integration naming `component`) and the administrator's, with the component tool.
