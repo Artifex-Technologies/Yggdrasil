@@ -154,7 +154,7 @@ The sign-in (clock, account, password) is on the **main display** only; every ot
   it, at most 1 KiB, every line a comment or one of the three keys once, with names of 1 to 64 printable characters and a
   connector of letters, digits and `-`. Anything else and the whole file is ignored (`yggdrasil_conf::display::parse_system`).
 - The screens are not moved to the places in monitors.lua at the login screen: with all but the main one black nothing shows
-  where they are (the greeter takes no pointer), and placing them would be an output configuration (a commit to the graphics
+  where they are (the pointer is used only for the main screen's buttons, the drop-downs and the keyboard), and placing them would be an output configuration (a commit to the graphics
   driver) at the login screen, the kind of change avoided on NVIDIA.
 - Tests: the main screen from made-up screen lists (no choice, a choice, a choice not connected, odd places), the copy's
   parser with hostile input, the helper's writing, and `packages/lock/tests/greeter_screens.rs`: the greeter in cage with
