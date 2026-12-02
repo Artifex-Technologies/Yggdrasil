@@ -57,7 +57,11 @@ among them hostile input for `account` (names, full names, passwords and caller 
 `parity/compare.py` runs each helper and its script on the same made-up worlds, in dry runs: the system tools are
 stand-ins that write down what they were asked, every file is in a scratch folder, and the root helpers run as "root" of a
 user namespace of their own (`unshare -rm`, see `parity/sandbox.sh`). Exit codes, output, the tools' calls (with what they
-read) and the files afterwards must be the same.
+read) and the files afterwards must be the same. The Rust game-fix asks Yggdrasil's compositor for the screens (yggdrasil-wm)
+where the script ran `hyprctl -j monitors`: a stand-in for the compositor's control socket answers `screens` from the same
+monitor list the hyprctl stand-in prints, and writes the hyprctl stand-in's line into the calls. What changed on purpose
+after the scripts left is read as intended (`INTENDED` in compare.py: game-fix's help names the compositor's list). On
+2026-12-01, with both: account 302, bootscreen 51, game-fix 466 and gpu-run 294 cases, all the same.
 
     cargo build --release && python3 parity/compare.py [--only account|bootscreen|game-fix|gpu-run] [-v]
 

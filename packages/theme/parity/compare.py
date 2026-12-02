@@ -46,18 +46,17 @@ def from_git(rev, *paths):
     return d
 
 
-class StandInHyprland:
-    """A stand-in Hyprland socket in a folder of its own: the Rust ygg-theme sets the pointer through yggdrasil-wm (`setcursor` on
-    the socket) where the script ran hyprctl. It writes the same line the hyprctl stand-in writes into the calls. Its signature
-    names no real Hyprland."""
+class StandInCompositor:
+    """A stand-in for Yggdrasil's compositor's control socket, in a folder of its own: the Rust ygg-theme sets the pointer
+    through yggdrasil-wm (`cursor-theme NAME SIZE`) where the script ran `hyprctl setcursor NAME SIZE`. It writes the line the
+    hyprctl stand-in writes into the calls, and answers every command with ok."""
 
     def __init__(self, calls):
         import socket
         import threading
         self.dir, self.calls, self.done = tempfile.mkdtemp(prefix="ygg-th-"), calls, False
-        os.makedirs(os.path.join(self.dir, "hypr", "parity"))
         self.sock = socket.socket(socket.AF_UNIX)
-        self.sock.bind(os.path.join(self.dir, "hypr", "parity", ".socket.sock"))
+        self.sock.bind(os.path.join(self.dir, "yggdrasil-compositor-parity.ctl"))
         self.sock.listen(4)
         self.sock.settimeout(0.2)
         self.thread = threading.Thread(target=self.serve, daemon=True)
@@ -72,22 +71,46 @@ class StandInHyprland:
             with c:
                 c.settimeout(0.5)
                 try:
-                    q = c.recv(4096).decode()
+                    q = c.recv(4096).decode().strip()
                 except OSError:
                     q = ""
-                if q.startswith("/"):
+                if q.startswith("cursor-theme "):
                     with open(self.calls, "a") as f:
-                        f.write("hyprctl" + "".join(f" [{a}]" for a in q[1:].split(" ")) + "\n")
-                c.sendall(b"ok")
+                        f.write("hyprctl [setcursor]" + "".join(f" [{a}]" for a in q.split(" ")[1:]) + "\n")
+                c.sendall(b"ok\n")
 
     def env(self):
-        return {"XDG_RUNTIME_DIR": self.dir, "HYPRLAND_INSTANCE_SIGNATURE": "parity"}
+        return {"XDG_RUNTIME_DIR": self.dir, "WAYLAND_DISPLAY": "parity"}
 
     def close(self):
         self.done = True
         self.thread.join()
         self.sock.close()
         shutil.rmtree(self.dir, ignore_errors=True)
+
+
+# What changed on purpose after the script left: the pointer's size (2026-11-13, 89a70b4). The script's help is read with the
+# new lines, and the Rust side's files and calls without what the size adds at its default, 24 (no case sets another).
+PY_INTENDED = [
+    (b"print the mouse pointer theme, or switch to NAME (an installed cursor theme)\n",
+     b"print the mouse pointer theme, or switch to NAME (an installed cursor theme)\n"
+     b"  ygg-theme cursor-size [N]                            print the pointer's size, or set it (24, 32, 48, 64 or 96)\n"),
+    (b"(style, accent, icons, cursor);", b"(style, accent, icons, cursor, cursor_size);"),
+]
+RS_SIZE = [
+    (b"gtk-cursor-theme-size=24\n", b""),
+    (b'Gtk/CursorThemeSize "24"\n', b""),
+    (b"gsettings [set] [org.gnome.desktop.interface] [cursor-size] [24]\n", b""),
+    (b" [XCURSOR_SIZE=24]\n", b"\n"),
+]
+
+
+def read_as(pairs, data):
+    for old, new in pairs:
+        data = data.replace(old, new)
+    return data
+
+
 STUB = """#!/bin/sh
 printf '%s' "$(basename "$0")" >> "$W/calls"; for a in "$@"; do printf ' [%s]' "$a" >> "$W/calls"; done; echo >> "$W/calls"
 """
@@ -150,6 +173,7 @@ def main():
     env = dict(os.environ, HOME=scratch, XDG_CONFIG_HOME=os.path.join(scratch, "c"), XDG_DATA_HOME=os.path.join(scratch, "d"))
     for args in prints:
         pr, rr = run([sys.executable, py] + args, env), run([rs] + args, env)
+        pr = (pr[0], read_as(PY_INTENDED, pr[1]), read_as(PY_INTENDED, pr[2]))
         counts["prints"] = counts.get("prints", 0) + 1
         if pr != rr:
             fails.append(("prints", args))
@@ -206,8 +230,8 @@ def main():
                             write(os.path.join(w, rel.replace("h/", "h/", 1)), text)
                         e = {"PATH": os.path.join(w, "bin") + (":/usr/bin:/bin" if tools else ""), "W": w, "HOME": os.path.join(w, "h"),
                              "XDG_CONFIG_HOME": os.path.join(w, "c"), "XDG_DATA_HOME": os.path.join(w, "d"), "YGG_THEME_KDE": kde, "LANG": "en_US.UTF-8"}
-                        # with the tools there, a stand-in Hyprland too (the Rust side sets the pointer on its socket)
-                        hypr = StandInHyprland(os.path.join(w, "calls")) if tools else None
+                        # with the tools there, a stand-in compositor too (the Rust side sets the pointer on its control socket)
+                        hypr = StandInCompositor(os.path.join(w, "calls")) if tools else None
                         if hypr:
                             e.update(hypr.env())
                         try:
@@ -215,7 +239,10 @@ def main():
                         finally:
                             if hypr:
                                 hypr.close()
-                        res[who] = (code, out, err, snapshot(w))
+                        snap = snapshot(w)
+                        if who == "rust":
+                            snap = {k: read_as(RS_SIZE, v) for k, v in snap.items()}
+                        res[who] = (code, out, err, snap)
                     counts["files"] = counts.get("files", 0) + 1
                     pr, rr = res["python"], res["rust"]
                     if pr != rr:

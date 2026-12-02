@@ -148,23 +148,33 @@ class Result:
         self.code, self.out, self.err, self.files = p.returncode, p.stdout, p.stderr, files
 
 
-class StandInHyprland:
-    """A stand-in Hyprland socket in a folder of its own (outside the world): the Rust game-fix asks the compositor through
-    yggdrasil-wm where the script ran hyprctl. It answers `j/monitors` as the hyprctl stand-in does ($HYPRCTL, else nothing)
-    and writes the same line into the calls, so both sides' calls stay comparable. Its signature names no real Hyprland."""
+class StandInCompositor:
+    """A stand-in for Yggdrasil's compositor's control socket, in a folder of its own (outside the world): the Rust game-fix
+    asks it for the screens through yggdrasil-wm where the script ran `hyprctl -j monitors`. Its `screens` answer is made from
+    the same monitor list the hyprctl stand-in prints ($HYPRCTL: each entry with a whole width and height becomes a screen; a
+    list that is not JSON gives none), and it writes the hyprctl stand-in's line into the calls, so both sides' calls stay
+    comparable. Every other command (`workspaces`, `transform`) is answered with nothing."""
 
-    def __init__(self, answer):
+    def __init__(self, monitors):
         import socket
         import threading
         self.dir = tempfile.mkdtemp(prefix="ygg-par-")
-        os.makedirs(os.path.join(self.dir, "hypr", "parity"))
         self.sock = socket.socket(socket.AF_UNIX)
-        self.sock.bind(os.path.join(self.dir, "hypr", "parity", ".socket.sock"))
+        self.sock.bind(os.path.join(self.dir, "yggdrasil-compositor-parity.ctl"))
         self.sock.listen(4)
         self.sock.settimeout(0.2)
-        self.answer, self.done = answer.encode(), False
+        self.monitors, self.done = monitors, False
         self.thread = threading.Thread(target=self.serve, daemon=True)
         self.thread.start()
+
+    def screens(self):
+        try:
+            ms = json.loads(self.monitors)
+        except ValueError:
+            return []
+        whole = lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 < v < 2**32
+        return [f"M{i}\t0,0\t{m['width']}x{m['height']}\t1\t0,0,0,0\t-" for i, m in enumerate(ms if isinstance(ms, list) else [])
+                if isinstance(m, dict) and whole(m.get("width")) and whole(m.get("height"))]
 
     def serve(self):
         while not self.done:
@@ -175,16 +185,18 @@ class StandInHyprland:
             with c:
                 c.settimeout(0.5)
                 try:
-                    q = c.recv(4096).decode()
+                    q = c.recv(4096).decode().strip()
                 except OSError:
                     q = ""
-                if q == "j/monitors":
+                lines = []
+                if q == "screens":
                     with open(os.path.join(WORLD, "calls"), "a") as f:
                         f.write("hyprctl [-j] [monitors]\n")
-                    c.sendall(self.answer)
+                    lines = self.screens()
+                c.sendall("".join(l + "\n" for l in lines).encode() + b"ok\n")
 
     def env(self):
-        return {"XDG_RUNTIME_DIR": self.dir, "HYPRLAND_INSTANCE_SIGNATURE": "parity"}
+        return {"XDG_RUNTIME_DIR": self.dir, "WAYLAND_DISPLAY": "parity"}
 
     def close(self):
         self.done = True
@@ -201,13 +213,13 @@ def run_once(build, argv, env, stdin, sandbox):
     e.update(extra_env)
     e.update(env)
     e = {k: v for k, v in e.items() if v is not None}
-    hypr = StandInHyprland(e.get("HYPRCTL", ""))
-    e.update(hypr.env())
+    comp = StandInCompositor(e.get("HYPRCTL", ""))
+    e.update(comp.env())
     try:
         cmd = (["unshare", "-rm", "sh", SANDBOX, WORLD] if sandbox else []) + argv
         p = subprocess.run(cmd, env=e, input=stdin, capture_output=True, timeout=120, cwd=WORLD)
     finally:
-        hypr.close()
+        comp.close()
     return Result(p, snapshot(WORLD))
 
 
@@ -215,9 +227,23 @@ FAILS = []
 COUNTS = {}
 
 
+# What changed on purpose after the scripts left: the script's text on the left is read as the right in its output.
+INTENDED = [
+    # game-fix asks Yggdrasil's compositor for the screens since Hyprland left (2026-11-29), and its help says so
+    (b"(the desktop's largest monitor: hyprctl, else xrandr;", b"(the desktop's largest monitor: the compositor's list, else xrandr;"),
+]
+
+
+def intended(data):
+    for old, new in INTENDED:
+        data = data.replace(old, new)
+    return data
+
+
 def compare(name, label, build, py_argv, rs_argv, env=None, stdin=b"", sandbox=False, allow=None):
     env = env or {}
     py = run_once(build, py_argv, env, stdin, sandbox)
+    py.out, py.err = intended(py.out), intended(py.err)
     rs = run_once(build, rs_argv, env, stdin, sandbox)
     COUNTS[name] = COUNTS.get(name, 0) + 1
     problems = []

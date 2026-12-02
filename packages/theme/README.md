@@ -18,10 +18,12 @@ time (no python-gobject), and replaces its colours as the script did; without li
 `cargo test` carries the script's tests over (the colour scheme, the GTK colours, ini files, apply with and without KDE
 programs). `parity/compare.py` ran both on the same inputs: every print command in many accents, GTK 4's own theme
 retinted in 47 accents dark and light, and apply and cursor on every combination of files that may be there before, with
-stand-ins for gsettings, systemctl, hyprctl and pkill (and, for the Rust side, which set the pointer through yggdrasil-wm, a
-stand-in Hyprland socket that wrote the same call down); output, calls and files had to be the same. That comparison was
-made while the desktop ran on Hyprland. Since 2026-11-29 `ygg-theme` gives the pointer to Yggdrasil's compositor (through
-yggdrasil-wm, its control socket's `cursor-theme`) where the script ran hyprctl, so that one call is no longer the script's.
+stand-ins for gsettings, systemctl, hyprctl and pkill; output, calls and files must be the same. `ygg-theme` gives the
+pointer to Yggdrasil's compositor (yggdrasil-wm, its control socket's `cursor-theme`) where the script ran `hyprctl
+setcursor`: a stand-in for that socket writes the hyprctl stand-in's line into the calls. The pointer's size came after
+the script (2026-11-13): its help lines are read into the script's help, and what the size adds at its default of 24 (the
+GTK and xsettingsd lines, `gsettings cursor-size`, `XCURSOR_SIZE`) is read out of the Rust side's files and calls. On
+2026-12-01: prints 132, retint 94 and files 540 cases, all the same.
 
 ## The default system font
 
