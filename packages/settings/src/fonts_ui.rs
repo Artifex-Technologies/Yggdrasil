@@ -1427,6 +1427,10 @@ mod tests {
         assert!(!texts.iter().any(|(t, _)| t == GHOSTTY_USE));
         // another code font: Ghostty keeps its font until it is chosen again
         p.click("Use", 0);
+        // the login screen's and GTK's steps run on their own threads and add or take away notes as they end, which moves the
+        // rows: wait for them, or the next click can land where the button was a frame before (a CI run of 855e506)
+        p.wait_for_login();
+        p.wait_for_gtk();
         assert_eq!(fonts::load_from(&p.app.font_lib.tools.mine).mono, Some("opendyslexic-mono"));
         assert_eq!(
             std::fs::read_to_string(g.join("config.ghostty")).unwrap(),
