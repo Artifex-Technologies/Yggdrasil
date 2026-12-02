@@ -133,6 +133,8 @@ pub struct Fake {
     pub clock: Arc<AtomicU64>,
     /// told when the program says READY (a test's stand-in for the window, sending the rest of the plan)
     pub on_ready: Option<std::sync::mpsc::Sender<()>>,
+    /// what systemd-detect-virt --vm says ("none": not a virtual machine)
+    pub virt: String,
 }
 
 /// How long each made-up program takes, and the copy.
@@ -201,6 +203,7 @@ impl Fake {
             mirror: Mirror { offline: false, medium_old: false, synced: false, avail: 8 * GB },
             clock: Arc::new(AtomicU64::new(1_000_000)),
             on_ready: None,
+            virt: "none".into(),
         }
     }
 
@@ -459,6 +462,13 @@ impl System for Fake {
                 }
             }
             "sfdisk" => self.sfdisk(rest, stdin),
+            "systemd-detect-virt" => {
+                if self.virt == "none" {
+                    out(1, "none\n", "")
+                } else {
+                    out(0, &format!("{}\n", self.virt), "")
+                }
+            }
             "wipefs" => {
                 if let Some(d) = self.disk(&argv[2]) {
                     d.table.clear();
@@ -574,6 +584,10 @@ impl Live {
         dir.write("firmware/efi/efivars/x", "");
         dir.write("resolv.conf", "# made up\n");
         dir.write("medium/airootfs.sfs", "squashfs\n");
+        // a real computer's firmware (an unattended install needs a virtual machine's)
+        dir.write("dmi/sys_vendor", "Example Computers\n");
+        dir.write("dmi/product_name", "Example Desktop\n");
+        dir.write("sys/block/vdz/serial", "TEST0001\n");
         // the live system's pacman: its installed list, the medium's package lists and its pacman.conf (for --prefetch)
         dir.write("pacman/local/ALPM_DB_VERSION", "9\n");
         dir.write("pacman/sync/core.db", "the medium's core list");
@@ -606,6 +620,9 @@ impl Live {
             cmdline: dir.path("cmdline"),
             pacman_gnupg: dir.path("gnupg"),
             keys: dir.path("keys"),
+            dmi: dir.path("dmi"),
+            sys_block: dir.path("sys/block"),
+            dev: dir.path("dev"),
         };
         let env = Env { sfs: Some(dir.path("medium/airootfs.sfs")), target: Some(dir.path("target")) };
         Live { dir, host, env }
@@ -623,6 +640,11 @@ impl Live {
     pub fn run(&self, fake: &mut Fake, args: &[&str], plan: &str) -> i32 {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         install_system::main_with(&args, Box::new(std::io::Cursor::new(plan.as_bytes().to_vec())), &self.env, self.host.clone(), fake)
+    }
+
+    /// `--unattended`.
+    pub fn unattended(&self, fake: &mut Fake) -> i32 {
+        install_system::unattended::main(&self.env, self.host.clone(), fake)
     }
 
     /// Runs the program with its standard input from `input` (a pipe a test writes to as the window would).

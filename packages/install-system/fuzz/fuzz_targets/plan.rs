@@ -70,6 +70,9 @@ fuzz_target!(|data: &[u8]| {
         cmdline: "/nonexistent".into(),
         pacman_gnupg: "/nonexistent".into(),
         keys: "/nonexistent/keys".into(),
+        dmi: "/nonexistent".into(),
+        sys_block: "/nonexistent".into(),
+        dev: "/nonexistent".into(),
     };
     let env = install_system::Env { sfs: Some("/nonexistent".into()), target: Some("/nonexistent/target".into()) };
     let mut sys = Nothing::default();

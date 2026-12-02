@@ -23,6 +23,8 @@
 //! yggdrasil-install-system --disks                  the disks it could install onto (JSON), with their partitions and free space
 //! yggdrasil-install-system --prefetch < choices      fetch beforehand what the install will download (src/prefetch.rs):
 //!                                                    {"browsers": [...], "extras": [...]} on one line; stops when stdin closes
+//! yggdrasil-install-system --unattended             virtual-machine tests only: the plan from a drive of its own
+//!                                                    (src/unattended.rs)
 //! ```
 //!
 //! What it prints, one line each (the installer reads these): `STEP n N ms text` (step n of N has started, ms milliseconds
@@ -48,6 +50,7 @@ pub mod py;
 pub mod pyjson;
 pub mod sys;
 pub mod timing;
+pub mod unattended;
 
 use std::io::Read;
 

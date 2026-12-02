@@ -9,6 +9,13 @@ fn main() {
             &mut install_system::sys::Real,
         ));
     }
+    if args.first().map(String::as_str) == Some("--unattended") {
+        std::process::exit(install_system::unattended::main(
+            &install_system::Env::from_process(),
+            install_system::install::Host::real(),
+            &mut install_system::sys::Real,
+        ));
+    }
     let code = install_system::main_with(
         &args,
         Box::new(std::io::stdin()),

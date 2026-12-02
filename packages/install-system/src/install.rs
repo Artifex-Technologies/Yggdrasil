@@ -59,6 +59,11 @@ pub struct Host {
     pub pacman_gnupg: String,
     /// a root-only folder in memory that holds an encrypted disk's key file until the new system has it
     pub keys: String,
+    /// the firmware's description of the computer (/sys/class/dmi/id), the block devices (/sys/block) and their nodes (/dev),
+    /// for --unattended
+    pub dmi: String,
+    pub sys_block: String,
+    pub dev: String,
 }
 
 impl Host {
@@ -77,6 +82,9 @@ impl Host {
             cmdline: "/proc/cmdline".into(),
             pacman_gnupg: "/etc/pacman.d/gnupg".into(),
             keys: "/run/yggdrasil-install-keys".into(),
+            dmi: "/sys/class/dmi/id".into(),
+            sys_block: "/sys/block".into(),
+            dev: "/dev".into(),
         }
     }
 }

@@ -1,0 +1,15 @@
+# The unattended install, for virtual-machine tests only (Yggdrasil's docs/INSTALLER.md, "An unattended install in a
+# virtual machine"). Nothing enables it: the kernel command line pulls it in with
+# systemd.wants=yggdrasil-install-unattended.service and must also say yggdrasil.install=unattended. The program then still
+# refuses anything but a virtual machine with the plan on a drive of its own (src/unattended.rs).
+[Unit]
+Description=Unattended install for a virtual-machine test
+ConditionKernelCommandLine=yggdrasil.install=unattended
+ConditionVirtualization=vm
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/yggdrasil-install-system --unattended
+StandardOutput=journal+console
+StandardError=journal+console

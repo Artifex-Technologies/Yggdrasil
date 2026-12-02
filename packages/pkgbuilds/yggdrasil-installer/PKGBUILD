@@ -51,4 +51,7 @@ check() {
 package() {
   install -Dm755 "$srcdir/target/release/yggdrasil-installer" "$pkgdir/usr/bin/yggdrasil-installer"
   install -Dm755 "$srcdir/target/release/yggdrasil-install-system" "$pkgdir/usr/bin/yggdrasil-install-system"
+  # the unattended install for virtual-machine tests: enabled nowhere, started only by the kernel command line
+  install -Dm644 "$_sys/units/yggdrasil-install-unattended.service" \
+    "$pkgdir/usr/lib/systemd/system/yggdrasil-install-unattended.service"
 }

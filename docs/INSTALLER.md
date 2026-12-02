@@ -299,3 +299,49 @@ chosen keyboard is not plain US. A GRUB keymap (`grub-kbdcomp`, with `ckbcomp` f
 for a test on real hardware.
 
 Calamares was removed from Labyrinth's ISO on 2026-11-07; this installer is the only one on the medium.
+
+## An unattended install in a virtual machine
+
+For timing and testing the install in a virtual machine only. `yggdrasil-install-system --unattended` reads a whole plan (the
+same JSON the window sends, without `"stage"`) from a drive of its own and gives it to the same program as if it had come on
+standard input: the same checks, steps, programs and files, no second install path. It refuses, with one `ERROR` line and
+nothing run, unless all of these hold:
+
+- the kernel command line has the word `yggdrasil.install=unattended`;
+- the firmware says the computer is a virtual machine (DMI's maker or product name: QEMU/KVM, VirtualBox, VMware, Hyper-V,
+  Xen, Parallels, Bochs), and so does `systemd-detect-virt --vm` where the medium has it;
+- exactly one virtio drive has the serial `yggdrasil-plan`, and it holds the plan from its first byte (ended by a zero byte or
+  the drive's end, within its first MiB);
+- the plan does not name that drive as the disk to install onto.
+
+Its unit, `yggdrasil-install-unattended.service` (in the yggdrasil-installer package), is enabled nowhere and has no
+`[Install]` section: it starts only when the kernel command line also says `systemd.wants=yggdrasil-install-unattended.service`,
+and its conditions repeat the boot parameter and a virtual machine. Its lines go to the journal and the console.
+
+From QEMU with OVMF. An archiso medium boots with systemd-boot, which adds the SMBIOS type 11 string
+`io.systemd.boot.kernel-cmdline-extra` to the kernel command line, so the boot menu is not edited:
+
+```sh
+# a whole plan for the virtual machine's first disk (/dev/vda)
+cat > plan.json <<'END'
+{"disk": "/dev/vda", "mode": "erase", "encrypt": false, "encrypt_password": "",
+ "user": {"name": "Test", "login": "test", "password": "test-password"},
+ "hostname": "vm-test", "timezone": "UTC", "locale": "en_US.UTF-8", "keymap": "us", "keymap_variant": ""}
+END
+cp plan.json plan.img && truncate -s 1M plan.img        # the plan drive: the JSON, then zero bytes
+qemu-img create -f qcow2 disk.qcow2 80G
+cp /usr/share/edk2/x64/OVMF_VARS.4m.fd vars.fd
+qemu-system-x86_64 -enable-kvm -cpu host -smp 6 -m 6G -machine q35 \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
+  -drive if=pflash,format=raw,file=vars.fd \
+  -drive file=disk.qcow2,if=virtio,format=qcow2 \
+  -drive file=plan.img,if=virtio,format=raw,readonly=on,serial=yggdrasil-plan \
+  -drive file=the-medium.iso,media=cdrom,if=none,id=cd0,readonly=on -device ide-cd,drive=cd0,bootindex=0 \
+  -smbios "type=11,value=io.systemd.boot.kernel-cmdline-extra=systemd.wants=yggdrasil-install-unattended.service yggdrasil.install=unattended"
+```
+
+The disk comes first, so it is `/dev/vda`, and the plan drive `/dev/vdb`. With a boot loader that does not read SMBIOS strings,
+add both words to the end of the boot entry's kernel line instead. On the live system, `journalctl -b -u
+yggdrasil-install-unattended -o cat` shows the install's lines; the `TIMING` line, and `/var/log/yggdrasil-install-timing.json`
+on the installed disk, hold the timing. The virtual machine stays up afterwards; started again without the medium, it boots the
+new system. Labyrinth's `scripts/vm/run-iso.sh` does all of this with `PLAN=plan.json`.

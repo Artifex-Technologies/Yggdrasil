@@ -32,6 +32,7 @@ docs/INSTALLER.md describes the plan, the steps and the contract with the window
 | `src/install.rs` | the steps |
 | `src/prefetch.rs` | `--prefetch`, and the install's use of what it fetched (tests: `tests/prefetch.rs`) |
 | `src/timing.rs` | the install's clock: the milliseconds on the `STEP` lines and the timing record |
+| `src/unattended.rs`, `units/` | `--unattended`, for virtual-machine tests only: the plan from a drive of its own (tests: `tests/unattended.rs`) |
 | `src/sys.rs` | running programs, the clock; the tests put a made-up computer in its place |
 
 ## Fixed in both
