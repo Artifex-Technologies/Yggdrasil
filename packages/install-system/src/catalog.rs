@@ -295,4 +295,31 @@ mod tests {
         assert_eq!(component_packages(odd.get("c").unwrap()), ["p"]);
         assert_eq!(component_name(&odd, "c"), "c");
     }
+
+    /// A package two parts list stays while one of them is kept or installed (Labyrinth's LAB-80: eSpeak NG is the screen
+    /// reader's voice and Sarina's phonemes), and goes when neither is chosen.
+    #[test]
+    fn a_package_a_chosen_part_shares_stays() {
+        let d = Dir::new();
+        let cat = entries(
+            Some(&written(
+                &d,
+                "e.json",
+                r#"{"extras": [{"id": "reader", "components": ["reader"]}, {"id": "assistant", "components": ["assistant"]}]}"#,
+            )),
+            "extras",
+        );
+        let comps = components(Some(&written(
+            &d,
+            "c.json",
+            r#"{"components": [{"id": "reader", "packages": ["orca", "espeak-ng"]}, {"id": "assistant", "packages": ["espeak-ng"], "pkgbuild": "assistant-git"}]}"#,
+        )));
+        let medium: HashSet<String> = ["orca", "espeak-ng", "assistant-git"].iter().map(|s| s.to_string()).collect();
+        let p = extras_plan(&cat, &sv(&["assistant"]), &comps, &medium);
+        assert_eq!((p.remove, p.keep, p.queue), (sv(&["orca"]), sv(&["assistant"]), vec![]));
+        let p = extras_plan(&cat, &sv(&["assistant"]), &comps, &["orca", "espeak-ng"].iter().map(|s| s.to_string()).collect());
+        assert_eq!((p.remove, p.queue), (sv(&["orca"]), sv(&["assistant"])), "installed at the first login: still wanted");
+        let p = extras_plan(&cat, &[], &comps, &medium);
+        assert_eq!(p.remove, sv(&["orca", "espeak-ng", "assistant-git"]));
+    }
 }
