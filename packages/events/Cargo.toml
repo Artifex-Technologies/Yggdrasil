@@ -1,0 +1,22 @@
+[package]
+name = "yggdrasil-events"
+version = "0.1.0"
+edition = "2021"
+description = "Event Viewer: the journal, the kernel's messages, sign-ins and sudo, and the package log, as Windows' Event Viewer"
+license = "MPL-2.0"
+
+[[bin]]
+name = "yggdrasil-events"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.36.2"
+yggdrasil-ui = { path = "../yggdrasil-ui" }
+# the integration files: a security monitor's own journal entries for the Security log (docs/INTEGRATIONS.md, `events`)
+yggdrasil-conf = { path = "../yggdrasil-conf" }
+# journalctl's JSON lines
+serde_json = "1.0.151"
+# the time of an entry in the computer's time zone, and pacman's log times (as Settings has it)
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# Export: the desktop's file chooser (the FileChooser portal) over D-Bus (already in the tree: eframe's accessibility uses it)
+zbus = "5"

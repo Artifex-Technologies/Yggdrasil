@@ -110,6 +110,7 @@ Each app's main keys; the link has all of them.
 | Color Picker (Win + Shift + C) | arrows move one pixel, wheel zooms, Enter or click picks, Esc cancels | [keys/colorpicker.md](keys/colorpicker.md) |
 | Screenshot, lock and login screens | screenshot: drag an area, click a window, Enter whole screen; lock: Enter unlocks, Esc clears; login: Tab another user, F2 session | [keys/lock-and-login.md](keys/lock-and-login.md) |
 | Authenticator | type to search, ↑ ↓ move, Enter copies the code | [keys/authenticator.md](keys/authenticator.md) |
+| Event Viewer | F5 read again, Ctrl + F find (Enter searches the whole log), ↑ ↓ move between entries | [keys/events.md](keys/events.md) |
 | Calculator | type the sum, Enter works it out, Esc clears | [keys/calculator.md](keys/calculator.md) |
 | Saga MD (Markdown) | Ctrl + E formatted / source, Ctrl + S save, Ctrl + O open, Alt + ← back, Ctrl + + / − / 0 text size | [keys/saga-md.md](keys/saga-md.md) |
 | Video player | Space or K play / pause, ← → or J / L step, ↑ ↓ volume, M mute, F full screen, O open | [keys/player.md](keys/player.md) |

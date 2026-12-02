@@ -49,6 +49,7 @@ declare -A ACTIONS=(
     [settings-font]="wait 20"
     [settings-fonts-installed]="wait 20"
     [taskmanager]="tap 474 265; wait 3; tap 735 430; wait 5"
+    [events-security]="tap 1100 395; wait 2"
     [minos-privacy-menu]="pointer 900 322; click right; wait 3"
     [calculator]="type 1299*12"
     [settings-software-update-available]="tap 816 425; wait 2"
@@ -142,6 +143,9 @@ shots() {
     shot minos-transfers-light          desktop app minos /home/example/Documents --demo-transfers
     shot taskmanager-processes          desktop app yggdrasil-taskmanager
     shot taskmanager                    desktop app yggdrasil-taskmanager
+    shot events                         desktop app yggdrasil-events --demo
+    shot events-security                desktop app yggdrasil-events --demo security
+    shot events-setup-light             desktop app yggdrasil-events --demo setup
     shot marketplace                    desktop app agora
     shot calculator                     desktop app yggdrasil-calculator
     shot saga-md                        desktop app saga-md "/home/example/Documents/Trip plan.md"
@@ -181,7 +185,7 @@ outside() {
     fi
     if [ $build = 1 ]; then
         local p
-        for p in compositor panel settings minos taskmanager market calculator saga-md installer lock agent-usage; do
+        for p in compositor panel settings minos taskmanager events market calculator saga-md installer lock agent-usage; do
             (cd "$repo/packages/$p" && cargo build --locked)
         done
         # the lock screen's test build (a stand-in password check) goes to a folder of its own, never mixed with the real one

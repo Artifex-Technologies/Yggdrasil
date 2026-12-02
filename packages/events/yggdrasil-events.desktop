@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Event Viewer
+GenericName=Log Viewer
+Comment=The system's logs: errors and warnings, sign-ins and sudo, updates, the kernel and each service
+Exec=yggdrasil-events
+Icon=yggdrasil-events
+Terminal=false
+Categories=System;Monitor;
+Keywords=events;logs;journal;journalctl;errors;warnings;kernel;dmesg;sudo;security;pacman;services;
+StartupWMClass=yggdrasil-events

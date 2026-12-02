@@ -1,0 +1,34 @@
+# Event Viewer: the journal, the kernel's messages, sign-ins and sudo, and the package log, as Windows' Event Viewer (packages/events).
+pkgname=yggdrasil-events
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Event Viewer: the journal, the kernel's messages, sign-ins and sudo, and the package log, as Windows' Event Viewer"
+arch=('x86_64')
+url="https://github.com/Artifex-Technologies/Yggdrasil"
+license=('MPL-2.0')
+depends=('gcc-libs' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libglvnd' 'fontconfig' 'systemd')
+optdepends=('xdg-desktop-portal: Export (the desktop'"'"'s file chooser)')
+makedepends=('cargo')
+options=('!lto')
+
+_src="$startdir/../../events"
+# The version is the system's (VERSION at the top of this repository); the build number counts the commits since that release
+# which touch the folders above, the crates they use and this recipe (scripts/package-version.sh, Labyrinth_OS docs/VERSIONING.md)
+. "$startdir/../../../scripts/package-version.sh"
+_version "$startdir" "$_src"
+
+build() {
+  cd "$_src"
+  cargo build --release --locked --target-dir "$srcdir/target"
+}
+
+check() {
+  cd "$_src"
+  cargo test --release --locked --target-dir "$srcdir/target"
+}
+
+package() {
+  install -Dm755 "$srcdir/target/release/yggdrasil-events" "$pkgdir/usr/bin/yggdrasil-events"
+  install -Dm644 "$_src/yggdrasil-events.desktop" "$pkgdir/usr/share/applications/yggdrasil-events.desktop"
+  install -Dm644 "$_src/yggdrasil-events.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/yggdrasil-events.svg"
+}

@@ -339,6 +339,28 @@ enum Action {
     ManageCloud,
     /// Menu > Settings...: Minos's own settings window (settings_win.rs).
     OpenSettings,
+    /// Menu > Event Viewer: the system's logs (yggdrasil-events), in a window of its own.
+    OpenEventViewer,
+}
+
+/// The Event Viewer, listed in the menu only when it is installed.
+const EVENT_VIEWER: &str = "/usr/bin/yggdrasil-events";
+
+/// Starts the Event Viewer in a process group of its own (it stays open when Minos closes); a thread waits for it, so it never
+/// lingers as a zombie.
+fn open_event_viewer() -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    let mut child = std::process::Command::new(EVENT_VIEWER)
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not open the Event Viewer: {e}"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 /// What the drive watcher and drive jobs report back.
@@ -3461,6 +3483,11 @@ impl App {
                     }
                 }
                 Action::OpenSettings => self.settings_win = Some(settings_win::SettingsWin::open()),
+                Action::OpenEventViewer => {
+                    if let Err(e) = open_event_viewer() {
+                        self.status = e;
+                    }
+                }
                 Action::Install(pkg) => {
                     if let Err(e) = run::install_in_terminal(&pkg) {
                         self.status = format!("Could not install {pkg}: {e}");
@@ -4537,6 +4564,12 @@ impl eframe::App for App {
                     ui.separator();
                     if ui.button("Settings...").clicked() {
                         actions.push(Action::OpenSettings);
+                    }
+                    // the system's tools: the Event Viewer, when it is installed
+                    if std::path::Path::new(EVENT_VIEWER).is_file()
+                        && ui.button("Event Viewer").on_hover_text("The system's logs: errors, sign-ins, updates").clicked()
+                    {
+                        actions.push(Action::OpenEventViewer);
                     }
                 });
                 ui.add_space(6.0);

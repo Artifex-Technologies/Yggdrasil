@@ -95,6 +95,7 @@ devices_look = /usr/bin/heimdalld lan look   # optional, with devices_scan: run 
 wifi_check = /usr/bin/heimdalld wifi-health --json   # optional: Wi-Fi & Network > Wi-Fi checks; Settings adds --speed for the download test; prints the report as JSON
 scan_exclude = %h/.config/labyrinth/scan-exclude   # optional: what the OS's automatic scans skip, one folder, file or pattern per line (# starts a comment line); Settings > Security lists it with Add and Remove
 switch.a_auto_quarantine = Move certain malware to quarantine automatically | ... | /usr/local/bin/labyrinth-security-setting auto-quarantine
+events = _SYSTEMD_UNIT=heimdall.service   # optional: journal matches (FIELD=value, space-separated) the Event Viewer adds to its Security log
 ```
 
 An alert is `{"time": RFC 3339, "detector_id", "severity": "info" | "warning" | "critical", "summary", "event": {"Fields": {...}}}`
@@ -107,6 +108,10 @@ characters, at most 120 characters, and at most 8 are shown. The panel turns the
 (Settings > Notifications chooses how many); Settings > Security gets a page named `name` with the state, alerts, new connections,
 the quarantine, the scan, what the automatic scans skip (`scan_exclude`: Settings edits the user's own file itself, keeping its
 comment lines, and leaves a file that is not UTF-8 alone), the declared controls and, while the assistant is contained, a "Restore and release" button, and what the monitor holds in its own quarantine with Release and It's malware. Each part appears only when its key is there.
+
+With `events`, the Event Viewer (`yggdrasil-events`) adds the monitor's own journal entries to its Security log: each word is a
+journal match, `FIELD=value` with an upper-case field name (any one of them matches); anything else is ignored, so the file can
+never hand journalctl an option.
 
 With `devices_scan`, Settings > Wi-Fi & Network gets **Devices** (under This Network, on the connected network's own page): `GET /v1/lan/devices` answers `{"networks": [{"uuid", "ssid",
 "last_scan", "devices": [{"mac", "ip", "name", "vendor", "model", "kind", "services", "private_mac", "first_seen",
