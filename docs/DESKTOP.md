@@ -310,8 +310,11 @@ resume configuration. That is a decision for you; see the end of this file.
   again. The on-screen keyboard (wvkbd from the AUR, Agora's "On-screen keyboard") shows while folded and no keyboard
   is plugged in by USB or Bluetooth (read from /sys, no input device is opened). It types through the compositor's
   zwp_virtual_keyboard_v1 (since 2026-12-01; the compositor's README, "Sandboxed programs" and "On-screen keyboards"), which
-  sandboxed programs are not offered. Settings > Displays: Lock rotation, and the
-  keyboard switch (~/.config/yggdrasil/tablet.conf). The turn direction and the touch
+  sandboxed programs are not offered. Super+Ctrl+O and the top bar's keyboard button show or hide it on demand, folded or
+  not, through `yggdrasil-osk` (the watcher is told `osk toggle`; the choice holds until the laptop is folded or opened again;
+  on a computer without tablet mode `yggdrasil-osk` keeps the keyboard itself until the next press; ACCESSIBILITY.md, item 8).
+  The lock screen asks the watcher (`keyboard?`) and shows its own keyboard while wvkbd is wanted. Settings > Displays: Lock
+  rotation, and the keyboard switch (~/.config/yggdrasil/tablet.conf). The turn direction and the touch
   turn have not been checked on a laptop yet.
 - **The dock with a finger** (2026-12-01): a tap is a left click (the app opens, comes forward or is minimized) and a long press
   (half a second) is the right click: the app's menu (new window, close, App settings, keep in dock). A finger cannot rest on an

@@ -10,20 +10,26 @@
 //!   and keeps the turn when Settings' file is read again: nothing needs turning twice.
 //! - The lock (Settings > Displays, `tablet lock on`): the screen stays as it is now. Kept in ~/.config/yggdrasil/tablet.conf.
 //! - The on-screen keyboard (wvkbd, an online component in Agora: "On-screen keyboard"): shown in tablet mode while no keyboard
-//!   is plugged in by USB or Bluetooth, closed otherwise. `keyboard = off` in tablet.conf never shows it.
+//!   is plugged in by USB or Bluetooth, closed otherwise. `keyboard = off` in tablet.conf never shows it there.
+//! - On demand (YGG-32): `osk toggle` on the socket (yggdrasil-osk: Super+Ctrl+O and the top bar's keyboard button) shows it or
+//!   hides it, whatever tablet mode says, until the laptop is folded or opened again. On a computer without tablet mode no
+//!   watcher runs, and yggdrasil-osk keeps the keyboard itself (a watcher with no screen to turn) until it is asked to hide it.
+//! - `keyboard?` on the socket answers `yes` while the keyboard is wanted: the lock screen then shows its own (packages/lock).
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
 use std::time::Duration;
 
 use yggdrasil_wm::own::Own;
 use yggdrasil_wm::Screen;
 
 /// The on-screen keyboard: wvkbd's international layout (from the AUR, through Agora's "On-screen keyboard").
-pub const OSK: &str = "/usr/bin/wvkbd-mobintl";
+pub const OSK: &str = yggdrasil_conf::osk::PROGRAM;
 
 /// Which way up the screen is held, as iio-sensor-proxy names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +138,8 @@ pub struct State {
     pub plugged_keyboard: bool,
     /// The turn the screen should have now (kept while locked).
     pub rotation: u32,
+    /// The keyboard shown (true) or hidden on demand (`osk toggle`), until tablet mode changes; None: as tablet mode says.
+    pub asked: Option<bool>,
 }
 
 impl State {
@@ -156,9 +164,10 @@ impl State {
         }
     }
 
-    /// The on-screen keyboard is shown: folded into a tablet (a switch said so), with no keyboard plugged in, not turned off.
+    /// The on-screen keyboard is shown: as asked on demand, else folded into a tablet (a switch said so), with no keyboard
+    /// plugged in, not turned off.
     pub fn keyboard(&self) -> bool {
-        self.has_switch && self.tablet && !self.plugged_keyboard && self.conf.keyboard
+        self.asked.unwrap_or(self.has_switch && self.tablet && !self.plugged_keyboard && self.conf.keyboard)
     }
 }
 
@@ -209,6 +218,8 @@ pub enum Event {
     Conf,
     /// A device came or went in /dev/input (a keyboard plugged in?).
     Inputs,
+    /// The on-screen keyboard on demand: shown (Some(true)), hidden, or the other way from now (None).
+    Osk(Option<bool>),
 }
 
 /// A line on the watcher's socket.
@@ -217,6 +228,9 @@ pub fn parse_command(line: &str) -> Option<Event> {
         "mode on" => Some(Event::Mode(true)),
         "mode off" => Some(Event::Mode(false)),
         "conf" => Some(Event::Conf),
+        "osk on" => Some(Event::Osk(Some(true))),
+        "osk off" => Some(Event::Osk(Some(false))),
+        "osk toggle" => Some(Event::Osk(None)),
         _ => None,
     }
 }
@@ -239,8 +253,8 @@ pub fn tell(runtime: &Path, line: &str) -> Result<bool, String> {
     }
 }
 
-/// Listens on the socket; each line it understands is passed on.
-pub fn listen(path: &Path, tx: Sender<Event>) -> std::io::Result<()> {
+/// Listens on the socket; each line it understands is passed on, and `keyboard?` is answered from `wants` (`yes` or `no`).
+pub fn listen(path: &Path, tx: Sender<Event>, wants: Arc<AtomicBool>) -> std::io::Result<()> {
     let _ = std::fs::remove_file(path);
     let l = UnixListener::bind(path)?;
     std::thread::spawn(move || {
@@ -250,6 +264,13 @@ pub fn listen(path: &Path, tx: Sender<Event>) -> std::io::Result<()> {
             let mut line = String::new();
             let _ = BufReader::new(std::io::Read::take(&c, 256)).read_line(&mut line);
             let answer = match parse_command(&line) {
+                None if line.trim() == "keyboard?" => {
+                    if wants.load(Ordering::Relaxed) {
+                        "yes\n"
+                    } else {
+                        "no\n"
+                    }
+                }
                 Some(e) => {
                     if tx.send(e).is_err() {
                         return;
@@ -383,6 +404,8 @@ pub struct Watcher {
     pub applied: Option<u32>,
     /// What went wrong last, said once.
     last_error: Option<String>,
+    /// The keyboard is wanted now (`keyboard?` on the socket).
+    pub wants: Arc<AtomicBool>,
 }
 
 impl Watcher {
@@ -392,7 +415,7 @@ impl Watcher {
         if let Some(a) = applied {
             state.rotation = a;
         }
-        Watcher { state, own, accel, osk, root, conf_path, applied, last_error: None }
+        Watcher { state, own, accel, osk, root, conf_path, applied, last_error: None, wants: Arc::new(AtomicBool::new(false)) }
     }
 
     fn note(&mut self, r: Result<(), String>) {
@@ -409,7 +432,14 @@ impl Watcher {
 
     pub fn handle(&mut self, e: Event) {
         match e {
-            Event::Mode(on) => self.state.tablet = on,
+            Event::Mode(on) => {
+                // folded or opened: tablet mode decides again
+                if on != self.state.tablet {
+                    self.state.asked = None;
+                }
+                self.state.tablet = on;
+            }
+            Event::Osk(want) => self.state.asked = Some(want.unwrap_or(!self.osk.shown())),
             Event::Orientation(o) => self.state.orientation = o,
             Event::Conf => self.state.conf = Conf::load(&self.conf_path),
             Event::Inputs => self.state.plugged_keyboard = crate::sysfs::plugged_keyboard(&self.root),
@@ -440,8 +470,55 @@ impl Watcher {
             }
         }
         let show = self.state.keyboard();
+        self.wants.store(show, Ordering::Relaxed);
         let r = self.osk.set(show);
         self.note(r);
+    }
+}
+
+/// On a computer where no watcher runs (no tablet mode): shows the on-screen keyboard and keeps it until `osk toggle` or `osk
+/// off` on the watcher's socket hides it (yggdrasil-osk pressed again), answering `keyboard?` meanwhile; then the socket goes.
+/// A watcher with no screen, sensor or keyboard list: nothing but the keyboard.
+pub fn hold(runtime: &Path, osk: Osk) -> Result<(), String> {
+    let state = State {
+        has_switch: false,
+        tablet: false,
+        orientation: None,
+        conf: Conf::default(),
+        plugged_keyboard: false,
+        rotation: 0,
+        asked: Some(true),
+    };
+    let mut w = Watcher::new(state, None, None, osk, PathBuf::new(), PathBuf::new());
+    let path = socket_path(runtime);
+    let (tx, rx) = std::sync::mpsc::channel();
+    listen(&path, tx, w.wants.clone()).map_err(|e| e.to_string())?;
+    let r = loop {
+        w.step();
+        if let Some(e) = w.last_error.take() {
+            break Err(e);
+        }
+        if !w.osk.shown() {
+            break Ok(());
+        }
+        match rx.recv() {
+            // tablet.conf is the watcher's: nothing here reads it
+            Ok(Event::Conf) => {}
+            Ok(e) => w.handle(e),
+            Err(_) => break Ok(()),
+        }
+    };
+    let _ = std::fs::remove_file(&path);
+    r
+}
+
+/// The top bar's keyboard button (`yggdrasil-osk --bar`, the add-on yggdrasil-osk.conf): the icon alone while wvkbd is installed,
+/// hidden ("off") while it is not.
+pub fn bar_json(installed: bool) -> &'static str {
+    if installed {
+        "{}"
+    } else {
+        r#"{"state": "off"}"#
     }
 }
 
@@ -471,7 +548,15 @@ mod tests {
     }
 
     fn yoga() -> State {
-        State { has_switch: true, tablet: false, orientation: None, conf: Conf::default(), plugged_keyboard: false, rotation: 0 }
+        State {
+            has_switch: true,
+            tablet: false,
+            orientation: None,
+            conf: Conf::default(),
+            plugged_keyboard: false,
+            rotation: 0,
+            asked: None,
+        }
     }
 
     /// A stand-in for the compositor's control socket: the laptop's screen (eDP-1, upright at first) and its turn; every
@@ -640,7 +725,49 @@ mod tests {
         assert_eq!(parse_command("mode on\n"), Some(Event::Mode(true)));
         assert_eq!(parse_command("mode off"), Some(Event::Mode(false)));
         assert_eq!(parse_command("conf"), Some(Event::Conf));
+        assert_eq!(parse_command("osk toggle"), Some(Event::Osk(None)));
+        assert_eq!(parse_command("osk on\n"), Some(Event::Osk(Some(true))));
+        assert_eq!(parse_command("osk off"), Some(Event::Osk(Some(false))));
         assert_eq!(parse_command("rm -rf"), None);
+    }
+
+    #[test]
+    fn the_keyboard_on_demand_toggles_over_what_tablet_mode_says_until_it_changes() {
+        let dir = std::env::temp_dir().join(format!("yggdrasil-tablet-osk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keyboard = Osk::new(vec!["/usr/bin/sleep".into(), "30".into()]);
+        let mut w = Watcher::new(yoga(), None, None, keyboard, dir.clone(), dir.join("tablet.conf"));
+        w.step();
+        assert!(!w.osk.shown() && !w.wants.load(Ordering::Relaxed), "a laptop: no keyboard");
+        // on demand: shown, then hidden again
+        w.handle(Event::Osk(None));
+        w.step();
+        assert!(w.osk.shown() && w.wants.load(Ordering::Relaxed), "toggled on");
+        w.handle(Event::Osk(None));
+        w.step();
+        assert!(!w.osk.shown(), "toggled off");
+        // folded: shown by tablet mode; a toggle hides it while folded, and folding again lets tablet mode decide
+        w.handle(Event::Mode(true));
+        w.step();
+        assert!(w.osk.shown());
+        w.handle(Event::Osk(None));
+        w.step();
+        assert!(!w.osk.shown() && !w.wants.load(Ordering::Relaxed), "hidden on demand in tablet mode");
+        w.handle(Event::Mode(true));
+        w.step();
+        assert!(!w.osk.shown(), "the same mode again changes nothing");
+        w.handle(Event::Mode(false));
+        w.handle(Event::Mode(true));
+        w.step();
+        assert!(w.osk.shown(), "folded again: tablet mode decides");
+        w.handle(Event::Osk(Some(true)));
+        w.step();
+        assert!(w.osk.shown(), "on is on");
+        w.handle(Event::Mode(false));
+        w.step();
+        assert!(!w.osk.shown(), "opened as a laptop: gone");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

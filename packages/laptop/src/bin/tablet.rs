@@ -34,7 +34,6 @@ fn watch() -> Result<(), String> {
     }
     let run = runtime()?;
     let (tx, rx) = mpsc::channel();
-    tablet::listen(&tablet::socket_path(&run), tx.clone()).map_err(|e| e.to_string())?;
     let own = yggdrasil_wm::Desk::detect().map(|d| d.0);
     let accel =
         if accel_here { zbus::blocking::Connection::system().ok().and_then(|c| Accel::new(&c).ok()).filter(|a| a.present()) } else { None };
@@ -50,9 +49,10 @@ fn watch() -> Result<(), String> {
         conf: Conf::load(&conf_path),
         plugged_keyboard: sysfs::plugged_keyboard(root),
         rotation: 0,
+        asked: None,
     };
     let mut w = Watcher::new(state, own, accel, Osk::new(vec![tablet::OSK.into()]), root.to_path_buf(), conf_path);
-    drop(tx);
+    tablet::listen(&tablet::socket_path(&run), tx, w.wants.clone()).map_err(|e| e.to_string())?;
     loop {
         w.step();
         let Ok(e) = rx.recv() else { return Ok(()) };

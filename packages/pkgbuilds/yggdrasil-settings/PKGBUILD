@@ -30,7 +30,7 @@ optdepends=('ufw: firewall page'
             'vulkan-tools: Games: the exact name of each card, so Proton draws on the chosen card'
             'lsfg-vk: Games: frame generation (Lossless Scaling), from Agora'
             'iio-sensor-proxy: a 2-in-1 turns its screen with the device (tablet mode)'
-            'wvkbd: the on-screen keyboard in tablet mode, from Agora'
+            'wvkbd: the on-screen keyboard (tablet mode, Super+Ctrl+O, the top bar button), from Agora'
             'fprintd: Users > Fingerprint, from Agora'
             'rclone: Apps > Minos > Cloud drives: signing in to a cloud drive and mounting it'
             'fuse3: Apps > Minos > Cloud drives: mounting a cloud drive (rclone mount)'
@@ -112,6 +112,10 @@ package() {
   # on a computer without an accelerometer or a tablet-mode switch); Settings > Displays' rotation lock
   install -Dm755 "$srcdir/target/release/tablet" "$pkgdir/usr/lib/yggdrasil/tablet"
   install -Dm644 "$_laptop/data/yggdrasil-tablet.desktop" "$pkgdir/etc/xdg/autostart/yggdrasil-tablet.desktop"
+  # the on-screen keyboard on demand: Super+Ctrl+O (the compositor runs yggdrasil-osk) and the top bar's keyboard button (a bar
+  # add-on, hidden while wvkbd is not installed); the watcher above shows and hides it when one runs, else yggdrasil-osk does
+  install -Dm755 "$srcdir/target/release/yggdrasil-osk" "$pkgdir/usr/bin/yggdrasil-osk"
+  install -Dm644 "$_laptop/data/yggdrasil-osk.conf" "$pkgdir/usr/share/yggdrasil/integrations/yggdrasil-osk.conf"
   # the fingerprint reader (Settings > Users; fprintd itself is Agora's "Fingerprint reader"): enrol, and fingerprint for sudo,
   # off until chosen; turning it on or off changes /etc/pam.d/sudo through pkexec with an administrator's password each time
   install -Dm755 "$srcdir/target/release/fingerprint" "$pkgdir/usr/lib/yggdrasil/fingerprint"

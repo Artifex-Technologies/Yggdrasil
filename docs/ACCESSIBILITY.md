@@ -119,7 +119,18 @@ is upgraded.
    at once in tablet mode with no keyboard plugged in): digits, letters, Shift, a page of symbols, Backspace, Space and Enter,
    pressed with a click or a tap, with the account's text size and high contrast; no key shows that it was pressed, and screen
    readers get the keys as buttons by name, never what was typed (LOCKSCREEN.md, LOGIN_SCREEN.md, "On-screen keyboard").
-   wvkbd cannot be opened on demand yet, and the password box has no keyboard.
+   **On demand** (2026-12-02): Super+Ctrl+O (as Win+Ctrl+O on Windows; the compositor's action `osk`) and the top bar's
+   keyboard button (the bar add-on "On-screen keyboard", shown while wvkbd is installed) show wvkbd, and hide it again. Both
+   run `yggdrasil-osk` (packages/laptop): on a 2-in-1 it tells the tablet watcher, which starts and ends wvkbd as it does in
+   tablet mode (an on-demand choice holds until the laptop is folded or opened again); on a computer without tablet mode
+   `yggdrasil-osk` keeps wvkbd itself, with the watcher's own code, until the next press. Without wvkbd a notification says
+   "No on-screen keyboard: install "On-screen keyboard" from Agora". The password box (polkit, an egui window) has a
+   **Keyboard** button while wvkbd is installed: wvkbd types into its field through the compositor's virtual keyboard. Proof:
+   in packages/laptop the watcher's toggle over tablet mode
+   (`the_keyboard_on_demand_toggles_over_what_tablet_mode_says_until_it_changes`) and the holder
+   (`without_a_watcher_the_keyboard_is_held_until_it_is_pressed_again`), with `sleep` standing in for wvkbd, and the lock's
+   question `keyboard?` on the watcher's socket; Super+Ctrl+O starting `yggdrasil-osk` on the headless compositor
+   (tests/keys.rs). Not tried on a real 2-in-1 yet; the password box's button is not covered by a test.
 
 ## Already fine
 

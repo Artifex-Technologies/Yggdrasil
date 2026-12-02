@@ -48,6 +48,7 @@ included.
 | Win + Alt + − | Magnifier: zoom out |
 | Win + Alt + 0 | Magnifier off |
 | Win + Alt + S | Screen reader (Orca) on or off |
+| Win + Ctrl + O | On-screen keyboard (again: hides it) |
 
 ## System
 

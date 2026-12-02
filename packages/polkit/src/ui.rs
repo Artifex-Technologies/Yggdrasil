@@ -338,11 +338,39 @@ fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, answer: &mut Op
             {
                 *answer = Some(None);
             }
+            // the on-screen keyboard (wvkbd) types into this box's field through the compositor's virtual keyboard: a button at
+            // the row's left end shows it or hides it again, while it is installed
+            if yggdrasil_conf::osk::installed() {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let kb = egui::Button::new(RichText::new("Keyboard").size(14.5))
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(vec2(96.0, 36.0));
+                    if ui.add(kb).on_hover_text("Show or hide the on-screen keyboard (Super+Ctrl+O)").clicked() {
+                        toggle_keyboard();
+                    }
+                });
+            }
         });
     } else {
         ui.label(RichText::new("Checking...").color(pal.dim));
     }
 }
+
+/// The on-screen keyboard shown, or hidden again: yggdrasil-osk (packages/laptop) does it, as Super+Ctrl+O does; started and
+/// waited for on a thread of its own (it may keep the keyboard until it is pressed again).
+fn toggle_keyboard() {
+    match std::process::Command::new(KEYBOARD_TOGGLE).spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => eprintln!("yggdrasil-polkit: cannot start {KEYBOARD_TOGGLE}: {e}"),
+    }
+}
+
+/// What the Keyboard button runs.
+const KEYBOARD_TOGGLE: &str = "/usr/bin/yggdrasil-osk";
 
 #[cfg(test)]
 mod tests {

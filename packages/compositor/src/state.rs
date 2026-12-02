@@ -2157,6 +2157,8 @@ impl App {
             Action::Exec(cmd) => self.spawn(&cmd),
             // the session's lock: logind asks the idle manager, which starts the lock screen (headless: no system bus, see headless.rs)
             Action::Lock => self.spawn("loginctl lock-session"),
+            // the on-screen keyboard: the tablet watcher's when one runs, else yggdrasil-osk keeps it (packages/laptop)
+            Action::Osk => self.spawn("yggdrasil-osk"),
             Action::Quit => self.quit(),
             Action::Close => {
                 if let Some(s) = current {

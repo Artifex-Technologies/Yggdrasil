@@ -16,8 +16,8 @@
 //!
 //! Actions: start, clipboard, assistant, calendar, fylgja N, close, maximize, restore, fullscreen, minimize, minimized (show the
 //! minimized windows, again: hide them), snap-left, snap-right, next-window, prev-window, task-view (Win+Tab: for now a hint
-//! that it is not available yet), toggle-float, workspace N, move-to-workspace N, next-workspace, prev-workspace, lock, quit,
-//! exec COMMAND, none. Modifiers: Super (or Logo, Win), Ctrl, Alt, Shift.
+//! that it is not available yet), toggle-float, workspace N, move-to-workspace N, next-workspace, prev-workspace, lock, osk (the
+//! on-screen keyboard: shown, again hidden, through yggdrasil-osk), quit, exec COMMAND, none. Modifiers: Super (or Logo, Win), Ctrl, Alt, Shift.
 
 use smithay::input::keyboard::{keysyms, xkb, ModifiersState};
 
@@ -53,6 +53,8 @@ pub enum Action {
     WorkspaceNext,
     WorkspacePrev,
     Lock,
+    /// The on-screen keyboard (wvkbd) shown, or hidden again: yggdrasil-osk (packages/laptop), which the tablet watcher shares.
+    Osk,
     Quit,
     Exec(String),
 }
@@ -117,6 +119,7 @@ pub fn parse_action(s: &str) -> Option<Action> {
         "next-workspace" => Action::WorkspaceNext,
         "prev-workspace" => Action::WorkspacePrev,
         "lock" => Action::Lock,
+        "osk" => Action::Osk,
         "quit" => Action::Quit,
         "exec" if !rest.is_empty() => Action::Exec(rest.to_string()),
         _ => return None,
@@ -202,10 +205,14 @@ pub fn describe(a: &Action) -> String {
         Action::WorkspaceNext => "Next desktop".into(),
         Action::WorkspacePrev => "Previous desktop".into(),
         Action::Lock => "Lock the screen".into(),
+        Action::Osk => OSK.into(),
         Action::Quit => "End the session".into(),
         Action::Exec(cmd) => format!("Run {cmd}"),
     }
 }
+
+/// The on-screen keyboard's words (Win+Ctrl+O on Windows too).
+const OSK: &str = "On-screen keyboard (again: hides it)";
 
 fn b(combo: &str, action: Action, desc: &str) -> Binding {
     let (mods, sym) = parse_combo(combo).expect("built-in shortcut");
@@ -263,6 +270,7 @@ pub fn defaults() -> Vec<Binding> {
         Binding { repeat: true, ..b("Super+Alt+minus", exec("yggdrasil-zoom out"), "Magnifier: zoom out") },
         b("Super+Alt+0", exec("yggdrasil-zoom off"), "Magnifier off"),
         b("Super+Alt+S", exec("yggdrasil-screen-reader"), "Screen reader (Orca) on or off"),
+        b("Super+Ctrl+O", Action::Osk, OSK),
         b("Ctrl+Control_L", exec("yggdrasil-panelctl cursor-tap"), FIND),
         b("Ctrl+Control_R", exec("yggdrasil-panelctl cursor-tap"), FIND),
         b("Super+Shift+Z", exec("yggdrasil-panelctl zones"), "Window zones for the window in front"),
@@ -426,6 +434,7 @@ mod tests {
         assert_eq!(parse_action("exec"), None);
         assert_eq!(parse_action("workspace 2"), Some(Action::Workspace(1)));
         assert_eq!(parse_action("task-view"), Some(Action::TaskView));
+        assert_eq!(parse_action("osk"), Some(Action::Osk));
         assert_eq!(parse_action("workspace 0"), None);
         assert_eq!(parse_action("dance"), None);
     }
@@ -476,7 +485,7 @@ mod tests {
     /// The table's size, and the keys that go on while held: the magnifier's two and the volume and brightness keys.
     #[test]
     fn the_table_has_its_size_and_the_keys_that_repeat() {
-        assert_eq!(as_listed().len(), 73);
+        assert_eq!(as_listed().len(), 74);
         let mut repeating: Vec<(u32, String)> = defaults().iter().filter(|b| b.repeat).map(listed).map(|(m, k, _, _)| (m, k)).collect();
         repeating.sort();
         let want: Vec<(u32, String)> = [

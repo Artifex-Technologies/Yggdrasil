@@ -171,7 +171,15 @@ fn folding_into_a_tablet_turns_the_screen_with_the_sensor_and_shows_the_keyboard
     let root = dir.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let conf_path = dir.join("config/tablet.conf");
-    let state = State { has_switch: true, tablet: false, orientation: None, conf: Conf::default(), plugged_keyboard: false, rotation: 0 };
+    let state = State {
+        has_switch: true,
+        tablet: false,
+        orientation: None,
+        conf: Conf::default(),
+        plugged_keyboard: false,
+        rotation: 0,
+        asked: None,
+    };
     let osk = Osk::new(vec!["/usr/bin/sleep".into(), "60".into()]);
     let mut w = Watcher::new(state, Some(own), Some(accel), osk, root.clone(), conf_path.clone());
     assert_eq!(w.applied, Some(0), "the screen's turn, as the compositor reports it");
@@ -334,12 +342,50 @@ fn the_switch_and_settings_reach_the_watcher_over_its_socket() {
     let dir = temp("socket");
     assert_eq!(laptop::tablet::tell(&dir, "mode on"), Ok(false), "no watcher running: nothing to tell, no error");
     let (tx, rx) = mpsc::channel();
-    laptop::tablet::listen(&laptop::tablet::socket_path(&dir), tx).unwrap();
+    let wants = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    laptop::tablet::listen(&laptop::tablet::socket_path(&dir), tx, wants.clone()).unwrap();
     assert_eq!(laptop::tablet::tell(&dir, "mode on"), Ok(true));
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(Event::Mode(true)));
     assert_eq!(laptop::tablet::tell(&dir, "conf"), Ok(true));
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(Event::Conf));
+    // the keyboard on demand (yggdrasil-osk), and the lock screen's question whether it is wanted (no event for that)
+    assert_eq!(laptop::tablet::tell(&dir, "osk toggle"), Ok(true));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(Event::Osk(None)));
+    let ask = || yggdrasil_wm::sock::request(&laptop::tablet::socket_path(&dir), b"keyboard?\n", Duration::from_secs(2));
+    assert_eq!(ask().as_deref().map(str::trim), Some("no"));
+    wants.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(ask().as_deref().map(str::trim), Some("yes"));
     assert_eq!(laptop::tablet::tell(&dir, "reboot"), Err("unknown command".into()));
     assert!(rx.try_recv().is_err(), "nothing passed on for a line it does not know");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// yggdrasil-osk on a computer without tablet mode (no watcher): it keeps the keyboard (a stand-in, sleep) shown and answers on
+/// the watcher's socket until it is pressed again, then the keyboard and the socket go.
+#[test]
+fn without_a_watcher_the_keyboard_is_held_until_it_is_pressed_again() {
+    let dir = temp("hold");
+    let held = {
+        let dir = dir.clone();
+        std::thread::spawn(move || laptop::tablet::hold(&dir, Osk::new(vec!["/usr/bin/sleep".into(), "30".into()])))
+    };
+    let sock = laptop::tablet::socket_path(&dir);
+    let ask = || yggdrasil_wm::sock::request(&sock, b"keyboard?\n", Duration::from_secs(2));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while ask().as_deref().map(str::trim) != Some("yes") {
+        assert!(std::time::Instant::now() < deadline, "the keyboard is held and said to be wanted");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // a second press: hidden, the holder ends and its socket goes
+    assert_eq!(laptop::tablet::tell(&dir, "osk toggle"), Ok(true));
+    assert_eq!(held.join().unwrap(), Ok(()));
+    assert!(!sock.exists(), "the socket is gone");
+    assert_eq!(laptop::tablet::tell(&dir, "osk toggle"), Ok(false), "nothing answers now: the next press holds it again");
+    // a keyboard that is not installed: said, nothing held
+    let r = laptop::tablet::hold(&dir, Osk::new(vec!["/nonexistent/wvkbd-mobintl".into()]));
+    assert!(r.unwrap_err().contains("Agora"));
+    assert!(!sock.exists());
+    assert_eq!(laptop::tablet::bar_json(false), r#"{"state": "off"}"#, "no button while it is not installed");
+    assert_eq!(laptop::tablet::bar_json(true), "{}", "the icon alone");
     let _ = std::fs::remove_dir_all(&dir);
 }

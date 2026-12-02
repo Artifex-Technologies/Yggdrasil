@@ -15,7 +15,7 @@ const BLUE: u32 = 0xff0000ff;
 const YELLOW: u32 = 0xffffff00;
 
 /// The programs the session's shortcuts start; each stand-in writes its name and arguments to `called` in the test's folder.
-const PROGRAMS: [&str; 13] = [
+const PROGRAMS: [&str; 14] = [
     "yggdrasil-panelctl",
     "yggdrasil-clipboard",
     "minos",
@@ -27,6 +27,7 @@ const PROGRAMS: [&str; 13] = [
     "yggdrasil-colorpicker",
     "yggdrasil-zoom",
     "yggdrasil-screen-reader",
+    "yggdrasil-osk",
     "yggdrasil-mediakey",
     "yggdrasil-lock",
 ];
@@ -131,6 +132,8 @@ fn every_key_runs_what_it_runs_in_the_session() {
         ("super+alt+minus", "yggdrasil-zoom out"),
         ("super+alt+0", "yggdrasil-zoom off"),
         ("super+alt+s", "yggdrasil-screen-reader"),
+        // the on-screen keyboard (wvkbd through yggdrasil-osk, which shows it or hides it again: YGG-32)
+        ("super+ctrl+o", "yggdrasil-osk"),
         ("super+shift+z", "yggdrasil-panelctl zones"),
         ("XF86AudioRaiseVolume", "yggdrasil-mediakey volume-up"),
         ("XF86AudioLowerVolume", "yggdrasil-mediakey volume-down"),
@@ -362,7 +365,7 @@ fn the_bindings_are_listed_with_the_docs_words() {
     let binds = desk.binds().expect("the bindings");
     assert!(binds.iter().any(|b| b.key == "Super_L" && b.release));
     let live = yggdrasil_conf::shortcuts::list(&binds);
-    assert_eq!(live.len(), 72);
+    assert_eq!(live.len(), 73);
     let mut ours: Vec<(String, String, &str)> =
         yggdrasil_conf::shortcuts::ranges(live).iter().map(|s| (s.keys.clone(), s.what.clone(), s.group)).collect();
     ours.sort();

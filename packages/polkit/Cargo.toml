@@ -18,6 +18,8 @@ serde_json = "1"
 # already in zbus's tree: runs the password exchange on its own thread so a cancel from polkit is heard meanwhile
 blocking = "1"
 yggdrasil-ui = { path = "../yggdrasil-ui" }
+# the on-screen keyboard's program, for the box's Keyboard button (YGG-32)
+yggdrasil-conf = { path = "../yggdrasil-conf" }
 
 [profile.release]
 opt-level = 2

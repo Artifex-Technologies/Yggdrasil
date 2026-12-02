@@ -2,7 +2,7 @@
 name = "yggdrasil-laptop"
 version = "0.1.0"
 edition = "2021"
-description = "A laptop's hardware for Yggdrasil: tablet mode and screen rotation on a 2-in-1 (the session's `tablet watch`, the switch's `tablet mode`, Settings' rotation lock) and the fingerprint reader (Settings > Users: enrol, and fingerprint for sudo, off until chosen, through pkexec)"
+description = "A laptop's hardware for Yggdrasil: tablet mode and screen rotation on a 2-in-1 (the session's `tablet watch`, the switch's `tablet mode`, Settings' rotation lock), the on-screen keyboard on demand (yggdrasil-osk) and the fingerprint reader (Settings > Users: enrol, and fingerprint for sudo, off until chosen, through pkexec)"
 license = "MPL-2.0"
 
 [lib]
@@ -17,6 +17,11 @@ path = "src/bin/tablet.rs"
 [[bin]]
 name = "fingerprint"
 path = "src/bin/fingerprint.rs"
+
+# the on-screen keyboard on demand (Super+Ctrl+O, the top bar's button): /usr/bin/yggdrasil-osk
+[[bin]]
+name = "yggdrasil-osk"
+path = "src/bin/yggdrasil-osk.rs"
 
 [dependencies]
 # the compositor (its control socket): the built-in screen's turn, its touchscreen and pen

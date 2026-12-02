@@ -4173,6 +4173,7 @@ dependencies = [
  "eframe",
  "libc",
  "serde_json",
+ "yggdrasil-conf",
  "yggdrasil-ui",
  "zbus",
  "zeroize",

@@ -23,6 +23,7 @@ pub mod keep_running;
 pub mod lighting;
 pub mod nightlight;
 pub mod notifyrules;
+pub mod osk;
 pub mod shortcuts;
 pub mod tiling;
 pub mod tools;
