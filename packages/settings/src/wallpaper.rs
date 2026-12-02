@@ -4,6 +4,10 @@
 //! The lock screen is the lock's own drawing (`yggdrasil-lock --preview`, the design in use, nothing locked); until it is
 //! ready a likeness drawn here stands in. The desktop is drawn here: the wallpaper, the top bar, a window with the accent's
 //! border, and the dock with the first pinned apps in the icon pack. Both are made again only when one of those changes.
+//!
+//! Under it the pictures to choose from (the one in use outlined in the accent with a tick), the folders they come from (the
+//! built-in ones and folders of my own, added with the desktop's file chooser and removed again) and the slideshow: the same
+//! settings file as the notch's Wallpaper section (`yggdrasil_conf::wallpapers`, wallpapers.conf), which the panel runs.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -104,7 +108,171 @@ fn clock() -> (String, String) {
     (now.strftime("%H:%M").to_string(), now.strftime("%A %-d %B").to_string())
 }
 
+/// The desktop's file chooser (the FileChooser portal; in Yggdrasil it is Minos), for a folder: Ok(None) when none was chosen.
+fn pick_folder() -> Result<Option<PathBuf>, String> {
+    use std::collections::HashMap;
+    use zbus::zvariant::{OwnedValue, Value};
+    let unreachable = |_| "The desktop's file chooser could not be reached.".to_string();
+    let conn = zbus::blocking::Connection::session().map_err(unreachable)?;
+    let token = format!("settings_wallpapers_{}", std::process::id());
+    let sender = conn.unique_name().ok_or("No name on the session bus.")?.trim_start_matches(':').replace('.', "_");
+    let request = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
+    let proxy = zbus::blocking::Proxy::new(&conn, "org.freedesktop.portal.Desktop", request, "org.freedesktop.portal.Request")
+        .map_err(unreachable)?;
+    let mut answers = proxy.receive_signal("Response").map_err(unreachable)?;
+    let mut opts: HashMap<&str, Value> = HashMap::new();
+    opts.insert("handle_token", Value::from(token.as_str()));
+    opts.insert("directory", Value::from(true));
+    opts.insert("accept_label", Value::from("Add"));
+    conn.call_method(
+        Some("org.freedesktop.portal.Desktop"),
+        "/org/freedesktop/portal/desktop",
+        Some("org.freedesktop.portal.FileChooser"),
+        "OpenFile",
+        &("", "Add a folder of wallpapers", opts),
+    )
+    .map_err(unreachable)?;
+    let Some(msg) = answers.next() else { return Ok(None) };
+    let (code, results): (u32, HashMap<String, OwnedValue>) = msg.body().deserialize().map_err(|e| e.to_string())?;
+    if code != 0 {
+        return Ok(None);
+    }
+    let uris: Vec<String> = results.get("uris").and_then(|v| Vec::<String>::try_from(v.clone()).ok()).unwrap_or_default();
+    Ok(yggdrasil_ui::dnd::parse_uri_list(&uris.join("\n")).into_iter().next())
+}
+
+/// The slideshow's times as the page offers them.
+const EVERY_LABELS: [&str; 5] = ["5 min", "15 min", "30 min", "1 hour", "1 day"];
+
 impl App {
+    /// Appearance > Wallpaper under the preview: the pictures (the one in use marked), the folders they come from, and the
+    /// slideshow. Gives the picture clicked; the folders and the slideshow are written here (wallpapers.conf).
+    pub(crate) fn wallpaper_choices(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        ctx: &egui::Context,
+        a: &sys::Appearance,
+    ) -> Option<String> {
+        let mut chosen = None;
+        let mut conf = a.wall_conf.clone();
+        let mut changed = false;
+        let mut add = false;
+        ui::group(ui, pal, Some("Wallpaper"), |ui| {
+            ui.add_space(6.0);
+            if a.wallpapers.is_empty() {
+                ui.label(egui::RichText::new("No wallpapers found: add a folder of your own below.").color(pal.dim));
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
+                for p in &a.wallpapers {
+                    let uri = format!("file://{}", p.display());
+                    let img = egui::Image::new(uri)
+                        .fit_to_exact_size(vec2(160.0, 90.0))
+                        .corner_radius(CornerRadius::same(8))
+                        .sense(Sense::click());
+                    let name = p.file_stem().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                    let current = a.wall_current.as_deref() == Some(p.as_path());
+                    let resp = ui.add(img);
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::Button,
+                            true,
+                            current,
+                            if current { format!("{name}, current") } else { name.clone() },
+                        )
+                    });
+                    if current {
+                        // the wallpaper now: an outline in the accent just outside it, and a tick in its corner
+                        let r = resp.rect.expand(3.0);
+                        let p = ui.painter();
+                        p.rect_stroke(r, CornerRadius::same(10), Stroke::new(2.5, pal.accent), egui::StrokeKind::Inside);
+                        let c = pos2(resp.rect.right() - 13.0, resp.rect.top() + 13.0);
+                        p.circle_filled(c, 9.0, pal.accent);
+                        let tick = [c + vec2(-4.0, 0.3), c + vec2(-1.2, 3.0), c + vec2(4.0, -2.6)];
+                        p.add(egui::Shape::line(tick.to_vec(), Stroke::new(1.8, pal.on_accent())));
+                    }
+                    if resp.on_hover_text(if current { format!("{name} (in use)") } else { name }).clicked() {
+                        chosen = Some(p.display().to_string());
+                    }
+                }
+            });
+            ui.add_space(6.0);
+        });
+        let on = conf.slideshow;
+        ui::group(ui, pal, Some("Folders"), |ui| {
+            // with the slideshow on, a switch on each folder: whether the slideshow takes its pictures
+            let in_show = |ui: &mut egui::Ui, conf: &mut yggdrasil_conf::wallpapers::Settings, f: Option<&std::path::Path>| {
+                let mut inside = conf.in_slideshow(f);
+                let changed = ui::switch(ui, pal, &mut inside).on_hover_text("Whether the slideshow shows its pictures").changed();
+                ui.label(egui::RichText::new("In the slideshow").color(pal.dim));
+                if changed {
+                    conf.set_in_slideshow(f, inside);
+                }
+                changed
+            };
+            ui::row(ui, pal, true, "Built-in pictures", Some("The pictures that come with the system"), |ui| {
+                if on && in_show(ui, &mut conf, None) {
+                    changed = true;
+                }
+            });
+            for f in a.wall_conf.folders.clone() {
+                let there = f.is_dir();
+                let detail = if there { f.display().to_string() } else { format!("Not found: {}", f.display()) };
+                ui::row(ui, pal, false, &yggdrasil_conf::wallpapers::folder_label(&f), Some(&detail), |ui| {
+                    if ui::icon_button(ui, pal, crate::icons::Icon::Trash, "Remove this folder", true, false).clicked() {
+                        conf.remove_folder(&f);
+                        changed = true;
+                    }
+                    if on && in_show(ui, &mut conf, Some(&f)) {
+                        changed = true;
+                    }
+                });
+            }
+            ui::row(ui, pal, false, "Add a folder", Some("Its pictures are offered with the built-in ones"), |ui| {
+                if ui::quiet(ui, pal, "Add a folder…").clicked() {
+                    add = true;
+                }
+            });
+        });
+        ui::group(ui, pal, Some("Slideshow"), |ui| {
+            let sub =
+                if on { "Changes the picture by itself, from the folders switched on above" } else { "Changes the picture by itself" };
+            ui::row(ui, pal, true, "Slideshow", Some(sub), |ui| {
+                if ui::switch(ui, pal, &mut conf.slideshow).changed() {
+                    changed = true;
+                }
+            });
+            if on {
+                ui::row(ui, pal, false, "Change the picture every", Some("Waits while a game is running"), |ui| {
+                    let at = yggdrasil_conf::wallpapers::EVERY.iter().position(|e| *e == conf.every).unwrap_or(2);
+                    if let Some(i) = ui::segmented(ui, pal, &EVERY_LABELS, at) {
+                        conf.every = yggdrasil_conf::wallpapers::EVERY[i];
+                        changed = true;
+                    }
+                });
+            }
+        });
+        if changed {
+            if let Some(ap) = self.data.appearance.as_mut() {
+                ap.wall_conf = conf.clone(); // shown at once; read again once it is written
+            }
+            self.change(ctx, move || conf.save());
+        }
+        if add {
+            self.change(ctx, || {
+                let Some(dir) = pick_folder()? else { return Ok(()) };
+                let mut c = yggdrasil_conf::wallpapers::Settings::load();
+                if c.add_folder(&dir) {
+                    c.save()
+                } else {
+                    Err(format!("{} is already listed, or is not a folder.", dir.display()))
+                }
+            });
+        }
+        chosen
+    }
+
     /// The preview card at the top of Appearance > Wallpaper.
     pub(crate) fn wallpaper_preview(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context, a: &sys::Appearance) {
         let key = Key {

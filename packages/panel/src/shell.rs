@@ -246,6 +246,8 @@ pub enum Action {
     TrayMore(Vec<String>),
     /// A bar add-on's pill: its card, by index into Model::addons.
     Addon(usize),
+    /// One of the notch's wallpapers (a screen reader's click on it in the Wallpaper section): make it the wallpaper.
+    Wallpaper(std::path::PathBuf),
 }
 
 #[derive(Clone, Debug)]

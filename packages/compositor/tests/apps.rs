@@ -21,8 +21,10 @@
 //! tests/apps-podman.sh runs these in a container with no devices and no network.
 //!
 //! Each program runs with nothing of the running desktop: an empty environment but for PATH=/usr/bin, the compositor's private
-//! runtime folder and home, its Wayland socket, a session bus of the test's own (no service activation), and an empty folder in
-//! place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice). It dies with the test.
+//! runtime folder and home, its Wayland socket, a session bus of the test's own (no service activation), and empty folders in
+//! place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice) and of /proc for the wallpaper
+//! slideshow's game-time check (YGGDRASIL_PANEL_PROC: a game running on the computer does not hold a test's slideshow). It dies
+//! with the test.
 
 mod common;
 
@@ -139,6 +141,8 @@ impl App {
         // desktop woke the panel under test
         let input = comp.dir.join("input");
         std::fs::create_dir_all(&input).unwrap();
+        let procs = comp.dir.join("proc");
+        std::fs::create_dir_all(&procs).unwrap();
         let mut cmd = Command::new(bin);
         cmd.args(args)
             .env_clear()
@@ -149,6 +153,7 @@ impl App {
             .env("RUST_BACKTRACE", "1")
             .env("XDG_RUNTIME_DIR", comp.dir.join("run"))
             .env("YGGDRASIL_PANEL_INPUT", &input)
+            .env("YGGDRASIL_PANEL_PROC", &procs)
             .env("WAYLAND_DISPLAY", comp.wayland.file_name().unwrap())
             // no bus at all unless the test gives its own: never the desktop's
             .env(
@@ -841,6 +846,8 @@ impl FakeMouse {
         use std::os::unix::ffi::OsStrExt;
         let input = comp.dir.join("input");
         std::fs::create_dir_all(&input).unwrap();
+        let procs = comp.dir.join("proc");
+        std::fs::create_dir_all(&procs).unwrap();
         let path = input.join("event0");
         let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
         // SAFETY: mkfifo reads a valid C string
@@ -1388,6 +1395,140 @@ fn the_notch_is_used_with_the_keyboard_alone() {
     comp.must("key Escape");
     wait_for(&comp, &mut p, 5, "the notch closed", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
     assert!(!comp.focus().starts_with("layer\tyggdrasil-popup"), "the keyboard is given back: {}", comp.focus());
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
+/// A picture of one colour.
+fn solid_png(path: &Path, (w, h): (u32, u32), (r, g, b): (u8, u8, u8)) {
+    let mut enc = png::Encoder::new(std::fs::File::create(path).unwrap(), w, h);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().unwrap().write_image_data(&[r, g, b].repeat((w * h) as usize)).unwrap();
+}
+
+/// The notch's Wallpaper section and the slideshow (YGG-214). A folder of my own named in wallpapers.conf is offered with the
+/// built-in pictures; the section opens on the page of the wallpaper in use, and that thumbnail is outlined in the accent (the
+/// others are not). With the slideshow on, a picture that came due while the panel was not running is put up as it starts,
+/// from my folder, but not while a game runs; and the panel then sits still (its one timer is minutes away).
+#[test]
+fn the_notch_marks_the_wallpaper_in_use_and_the_slideshow_changes_it() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(150, "the notch's wallpapers and the slideshow");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let bus = Bus::start(&comp.dir);
+    let home = comp.dir.join("home");
+    let conf = home.join(".config/yggdrasil");
+    std::fs::write(conf.join("dock"), NOTHING_PINNED).unwrap();
+    let walls = home.join("Walls");
+    std::fs::create_dir_all(&walls).unwrap();
+    const COLOURS: [(&str, (u8, u8, u8)); 3] =
+        [("a-red.png", (200, 40, 40)), ("b-green.png", (40, 200, 40)), ("c-blue.png", (40, 40, 200))];
+    for (name, c) in COLOURS {
+        solid_png(&walls.join(name), (32, 18), c);
+    }
+    let green = walls.join("b-green.png").display().to_string();
+    std::fs::write(conf.join("wallpaper"), format!("{green}\n")).unwrap();
+    std::fs::write(conf.join("wallpapers.conf"), format!("folder = {}\n", walls.display())).unwrap();
+    let start = || {
+        let mut p = App::start(&comp, &panel, Some(&bus), &[("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil")]);
+        wait_for(&comp, &mut p, 60, "the bar, the dock and the wallpaper", |c| {
+            let l = c.layers();
+            ["yggdrasil-panel", "yggdrasil-dock", "yggdrasil-wallpaper"].iter().all(|ns| layer(&l, ns).is_some_and(|x| x.size.0 > 0))
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !bus.has("org.yggdrasil.Panel") {
+            assert!(Instant::now() < deadline, "the panel's bus name: {}", p.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        p
+    };
+    let near = |a: (u8, u8, u8), b: (u8, u8, u8)| a.0.abs_diff(b.0) <= 3 && a.1.abs_diff(b.1) <= 3 && a.2.abs_diff(b.2) <= 3;
+    let mut p = start();
+
+    // the Wallpaper section, as its shortcut opens it
+    bus.call(&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel", "ShowFylgja", "u", "4"]).expect("ShowFylgja");
+    wait_for(&comp, &mut p, 10, "the notch open", |c| layer(&c.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0));
+    let top = layer(&comp.layers(), "yggdrasil-popup").map(|l| l.at.1).unwrap() as usize;
+    // each thumbnail by its colour, inside the black card (the wallpaper round it is green too, also past its round bottom
+    // corners): its left, top, right, bottom
+    let thumb = |pic: &Picture, c: (u8, u8, u8)| {
+        let card_h = (top..pic.h).take_while(|&y| pic.at(800 - 220 + 10, y) == (0, 0, 0)).count();
+        let mut b: Option<(usize, usize, usize, usize)> = None;
+        for y in top..top + card_h.saturating_sub(30) {
+            for x in 800 - 215..800 + 215 {
+                if near(pic.at(x, y), c) {
+                    b = Some(b.map_or((x, y, x, y), |b| (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y))));
+                }
+            }
+        }
+        b
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let pic = loop {
+        let pic = comp.screenshot("HEADLESS-1");
+        if COLOURS.iter().all(|(_, c)| thumb(&pic, *c).is_some_and(|b| b.2 - b.0 > 60)) {
+            break pic;
+        }
+        if Instant::now() > deadline {
+            keep_shot(&pic, "notch-wallpapers");
+            panic!("the thumbnails of my folder on the page shown: {}", p.log());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    keep_shot(&pic, "notch-wallpapers");
+    // 3 px outside the middle of its top edge and of its left edge: the accent round the green one, the black card round the others
+    let coloured = |c: (u8, u8, u8)| c.0.max(c.1).max(c.2) - c.0.min(c.1).min(c.2) > 40;
+    for (name, c) in COLOURS {
+        let b = thumb(&pic, c).unwrap();
+        let ring = [pic.at((b.0 + b.2) / 2, b.1 - 3), pic.at(b.0 - 3, (b.1 + b.3) / 2)];
+        if name == "b-green.png" {
+            assert!(ring.iter().all(|r| coloured(*r) && !near(*r, c)), "the wallpaper in use is outlined in the accent: {ring:?}");
+        } else {
+            assert!(ring.iter().all(|r| *r == (0, 0, 0)), "{name} is not outlined: {ring:?}");
+        }
+    }
+    comp.must("key Escape");
+    wait_for(&comp, &mut p, 5, "the notch closed", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
+    drop(p);
+
+    // the slideshow on, every 5 minutes, from my folder only; the last picture was put up long ago, so the next is due
+    std::fs::write(conf.join("wallpapers.conf"), format!("folder = {}\nslideshow = on\nevery = 5\nskip_built_in = yes\n", walls.display()))
+        .unwrap();
+    let state = home.join(".local/state/yggdrasil");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("wallpaper-slideshow"), "last = 1000\n").unwrap();
+    let chosen = || std::fs::read_to_string(conf.join("wallpaper")).unwrap_or_default().trim().to_string();
+    let centre = || comp.screenshot("HEADLESS-1").at(800, 450);
+
+    // a game runs (gamescope, in the panel's stand-in for /proc): the picture waits
+    let game = comp.dir.join("proc/4242");
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(game.join("cmdline"), b"gamescope\0-f\0").unwrap();
+    let p = start();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(chosen(), green, "no change while a game runs");
+    assert!(near(centre(), (40, 200, 40)), "still the green wallpaper");
+    drop(p);
+    std::fs::remove_dir_all(&game).unwrap();
+
+    // no game: the picture that was due comes as the panel starts, another one from my folder
+    let mut p = start();
+    wait_for(&comp, &mut p, 10, "the slideshow's change", |_| chosen() != green);
+    let now = chosen();
+    let (_, colour) = COLOURS.iter().find(|(n, _)| now.ends_with(n)).unwrap_or_else(|| panic!("a picture of my folder: {now}"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !near(centre(), *colour) {
+        assert!(Instant::now() < deadline, "the new wallpaper shows: {:?}, {}", centre(), p.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let place = std::fs::read_to_string(state.join("wallpaper-slideshow")).unwrap();
+    assert!(place.contains(&format!("shown = {green}")) && place.contains(&format!("shown = {now}")), "the round so far: {place}");
+    assert!(!place.contains("last = 1000"), "counted from the change: {place}");
+
+    // on, the panel sits still until the next picture is due
+    std::thread::sleep(Duration::from_secs(2));
+    let idle = wakeups(&p, 3000);
+    assert!(idle <= 6, "the slideshow on: {idle} wake-ups in 3 s");
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 

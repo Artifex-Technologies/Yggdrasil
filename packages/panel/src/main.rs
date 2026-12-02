@@ -30,6 +30,7 @@ mod osd;
 mod paint;
 mod previews;
 mod shell;
+mod slideshow;
 mod snwatcher;
 mod stats;
 mod status;
@@ -572,7 +573,11 @@ struct State {
     heard_tx: calloop::channel::Sender<String>,
     /// Each sentence of her answer as it is written.
     say_tx: calloop::channel::Sender<String>,
-    thumbs_started: bool,
+    /// The wallpaper slideshow's one timer and its place in the event loop (none while the slideshow is off), the settings it
+    /// last ran with (on, minutes), and the picture it last put up.
+    slide_timer: Option<(slideshow::Timer, calloop::RegistrationToken)>,
+    slide_seen: Option<(bool, u32)>,
+    slide_set: Option<String>,
     art_for: Option<String>,
     /// When the app folders last changed: the apps are read again when this does (an install or removal; looked at only without
     /// the folder watch).
@@ -1213,15 +1218,9 @@ impl State {
             fylgja::spawn_poller(self.fy_active.clone(), self.fy_shared.clone());
             stats::spawn_poller(self.fy_active.clone(), self.stats_wanted.clone(), self.stats_shared.clone());
             self.start_anim(true);
-            if !self.thumbs_started {
-                self.thumbs_started = true;
-                let scale = self.scale_of(self.surfs.last().unwrap()).ceil().max(1.0) as u32;
-                let walls = fylgja::wallpaper_list();
-                let map = Arc::new(std::sync::Mutex::new(HashMap::new()));
-                fylgja::spawn_thumbs(walls.clone(), (94 * scale, 53 * scale), map.clone());
-                self.model.fylgja.walls = walls;
-                self.model.fylgja.thumbs = Some(map);
-            }
+            // the pictures on offer, read again each time (a picture added to a folder shows), on the page of the one in use
+            self.list_wallpapers();
+            self.model.fylgja.wall_page = fylgja::page_of(&self.model.fylgja.walls, self.model.fylgja.wall_current.as_deref());
             self.dirty = true;
         }
         self.popup = Some(Popup { kind });
@@ -1251,6 +1250,7 @@ impl State {
             picker: false,
             mixer: false,
             night: false,
+            wall_menu: None,
             focus: None,
         }));
         true
@@ -1277,6 +1277,7 @@ impl State {
                 picker: false,
                 mixer: false,
                 night: false,
+                wall_menu: None,
                 focus: None,
             }));
         }
@@ -2001,6 +2002,9 @@ impl State {
                 if self.model.conf.own_wallpaper != old.own_wallpaper || self.model.conf.dock_pos != old.dock_pos {
                     self.built_for = None; // the wallpaper surface comes or goes, or the dock moves to another edge
                 }
+                if self.model.conf.own_wallpaper != old.own_wallpaper {
+                    self.slideshow_update(); // the slideshow runs only while the panel draws the wallpaper
+                }
                 self.model.notifs.dnd = self.model.conf.notify_dnd;
                 self.model.clock = clock_text(self.model.conf.clock_24h);
                 self.model.clock_secs = secs_text(self.model.conf.clock_24h);
@@ -2056,6 +2060,22 @@ impl State {
             }
             // Settings > Displays: the screens that tile
             "tiling" => self.layout_stale = true,
+            // the wallpaper chosen (here, in Settings, or by the slideshow)
+            "wallpaper" => {
+                if yggdrasil_conf::wallpaper() != self.slide_set {
+                    self.slideshow_restart(); // chosen by hand: the slideshow counts its time from now
+                }
+                self.wallpaper_changed();
+            }
+            // folders of my own and the slideshow (here or in Settings)
+            yggdrasil_conf::wallpapers::FILE => {
+                self.model.fylgja.wall_conf = yggdrasil_conf::wallpapers::Settings::load();
+                if matches!(self.popup, Some(Popup { kind: PopupKind::Fylgja(_), .. })) {
+                    self.list_wallpapers();
+                }
+                self.slideshow_update();
+                self.dirty = true;
+            }
             // Settings > Displays > Window zones: the mice are watched only while zones are on, and a sheet goes with them
             "zones.conf" => {
                 let on = zones::on();
@@ -2065,6 +2085,129 @@ impl State {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The pictures the notch's Wallpaper section offers: the built-in folders' and my own folders' (those that are there).
+    fn list_wallpapers(&mut self) {
+        let fy = &mut self.model.fylgja;
+        fy.walls = yggdrasil_conf::wallpapers::pictures(&fy.wall_conf);
+        fy.wall_page = fy.wall_page.min(fy.walls.len().div_ceil(fylgja::WALL_PAGE).max(1) - 1);
+    }
+
+    /// Another picture was chosen: the notch marks it and the wallpaper is drawn again with it (a screen that had no wallpaper,
+    /// because none was chosen, gets one).
+    fn wallpaper_changed(&mut self) {
+        let cur = yggdrasil_conf::wallpaper().map(std::path::PathBuf::from);
+        if cur == self.model.fylgja.wall_current {
+            return;
+        }
+        self.model.fylgja.wall_current = cur;
+        for s in &mut self.surfs {
+            s.stamp = None; // redraw the wallpaper with the new picture
+        }
+        let drawn_here = self.model.conf.own_wallpaper || yggdrasil_conf::own_session();
+        if drawn_here && !self.surfs.iter().any(|s| s.kind == Kind::Wallpaper) {
+            self.built_for = None;
+        }
+        self.dirty = true;
+    }
+
+    /// Changes wallpapers.conf from the notch: the notch shows it at once, the file is written (Settings follows it), and the
+    /// slideshow takes it up.
+    fn change_wallpapers(&mut self, f: impl FnOnce(&mut yggdrasil_conf::wallpapers::Settings)) {
+        let mut c = self.model.fylgja.wall_conf.clone();
+        f(&mut c);
+        if let Err(e) = c.save() {
+            eprintln!("yggdrasil-panel: the wallpaper settings were not saved: {e}");
+        }
+        self.model.fylgja.wall_conf = c;
+        self.list_wallpapers();
+        self.slideshow_update();
+        self.dirty = true;
+    }
+
+    /// Starts, moves or stops the wallpaper slideshow's timer after its settings changed (and once at start). Turned on, or
+    /// given another time, it counts from now; at start it goes on from where it was, so a picture that came due while the panel
+    /// was not running comes at once. Off (or while the panel does not draw the wallpaper) there is no timer.
+    fn slideshow_update(&mut self) {
+        let c = &self.model.fylgja.wall_conf;
+        let on = c.slideshow && (self.model.conf.own_wallpaper || yggdrasil_conf::own_session());
+        let seen = (on, c.every);
+        let before = self.slide_seen.replace(seen);
+        if !on {
+            if let Some((_, token)) = self.slide_timer.take() {
+                if let Some(h) = &self.handle {
+                    h.remove(token);
+                }
+            }
+            return;
+        }
+        let mut place = slideshow::Place::load();
+        if place.last == 0 || before.is_some_and(|b| b != seen) {
+            place.last = slideshow::now();
+            place.save();
+        }
+        self.slideshow_arm(slideshow::due(place.last, c.every));
+    }
+
+    /// The slideshow counts its time from now (a picture was chosen by hand).
+    fn slideshow_restart(&mut self) {
+        if self.slide_timer.is_none() {
+            return;
+        }
+        let mut place = slideshow::Place::load();
+        place.last = slideshow::now();
+        place.save();
+        self.slideshow_arm(slideshow::due(place.last, self.model.fylgja.wall_conf.every));
+    }
+
+    /// Sets the slideshow's timer for `at` (seconds since 1970), making it the first time.
+    fn slideshow_arm(&mut self, at: i64) {
+        if self.slide_timer.is_none() {
+            let Some(h) = self.handle.clone() else { return };
+            let Ok(timer) = slideshow::Timer::new() else { return };
+            let Ok(fd) = timer.poll_fd() else { return };
+            let source = calloop::generic::Generic::new(fd, calloop::Interest::READ, calloop::Mode::Level);
+            let Ok(token) = h.insert_source(source, |_, _, st: &mut State| {
+                st.slideshow_fire();
+                Ok(calloop::PostAction::Continue)
+            }) else {
+                return;
+            };
+            self.slide_timer = Some((timer, token));
+        }
+        if let Some((t, _)) = &self.slide_timer {
+            t.arm(at);
+        }
+    }
+
+    /// The slideshow's timer fired: the next picture, unless it is not time yet (the clock was set) or a game runs.
+    fn slideshow_fire(&mut self) {
+        let Some((t, _)) = &self.slide_timer else { return };
+        t.read();
+        let c = self.model.fylgja.wall_conf.clone();
+        let mut place = slideshow::Place::load();
+        let now = slideshow::now();
+        let due = slideshow::due(place.last, c.every);
+        let game = now >= due && slideshow::game_running();
+        match slideshow::on_fire(now, due, game) {
+            slideshow::Fire::Wait(at) => self.slideshow_arm(at),
+            slideshow::Fire::Change => {
+                let pool = yggdrasil_conf::wallpapers::slideshow_pictures(&c);
+                let current = yggdrasil_conf::wallpaper().map(std::path::PathBuf::from);
+                if let Some((pick, shown)) = slideshow::next(&pool, &place.shown, current.as_deref(), slideshow::roll()) {
+                    let pick = pick.display().to_string();
+                    if yggdrasil_conf::set_wallpaper(&pick).is_ok() {
+                        self.slide_set = Some(pick);
+                        place.shown = shown;
+                    }
+                }
+                place.last = now;
+                place.save();
+                self.wallpaper_changed();
+                self.slideshow_arm(slideshow::due(now, c.every));
+            }
         }
     }
 
@@ -2889,15 +3032,43 @@ impl State {
             FAct::Notif(a) => self.notif_act(a),
             FAct::Wall(p) => {
                 let _ = yggdrasil_conf::set_wallpaper(&p.display().to_string());
-                for s in &mut self.surfs {
-                    s.stamp = None; // redraw the wallpaper with the new picture
+                self.wallpaper_changed();
+                // chosen by hand: the slideshow counts its time from now
+                self.slideshow_restart();
+            }
+            FAct::WallPage(by) => {
+                let pages = self.model.fylgja.walls.len().div_ceil(fylgja::WALL_PAGE).max(1) as i32;
+                self.model.fylgja.wall_page = (self.model.fylgja.wall_page as i32 + by).rem_euclid(pages) as usize;
+                self.dirty = true;
+            }
+            FAct::WallMenu(menu) => {
+                if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut self.popup {
+                    st.wall_menu = if st.wall_menu == Some(menu) { None } else { Some(menu) };
                 }
                 self.dirty = true;
             }
-            FAct::WallPage(by) => {
-                let pages = self.model.fylgja.walls.len().div_ceil(8).max(1) as i32;
-                self.model.fylgja.wall_page = (self.model.fylgja.wall_page as i32 + by).rem_euclid(pages) as usize;
+            FAct::WallMenuClose => {
+                if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut self.popup {
+                    st.wall_menu = None;
+                }
                 self.dirty = true;
+            }
+            FAct::Slideshow => self.change_wallpapers(|c| c.slideshow = !c.slideshow),
+            FAct::Every(m) => {
+                if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut self.popup {
+                    st.wall_menu = None;
+                }
+                self.change_wallpapers(|c| c.every = m);
+            }
+            FAct::RemoveFolder(f) => self.change_wallpapers(|c| c.remove_folder(&f)),
+            FAct::InSlideshow(f) => self.change_wallpapers(|c| {
+                let on = c.in_slideshow(f.as_deref());
+                c.set_in_slideshow(f.as_deref(), !on);
+            }),
+            FAct::AddFolder => {
+                // the file chooser is a window of its own: the notch steps aside for it (and gives the keyboard back)
+                self.close_popup();
+                fylgja::add_folder();
             }
             FAct::TopToggle => {
                 self.model.fylgja.top_ram = !self.model.fylgja.top_ram;
@@ -3348,6 +3519,7 @@ impl State {
                 fylgja::KeyAct::CloseDropDown => {
                     st.picker = false;
                     st.night = false;
+                    st.wall_menu = None;
                 }
                 fylgja::KeyAct::Close => {
                     self.close_popup();
@@ -3720,6 +3892,12 @@ impl State {
                         self.start_max = sp.max_scroll;
                     }
                     Some(Popup { kind: PopupKind::Fylgja(st), .. }) => {
+                        if st.open && st.section == fylgja::WALLPAPER {
+                            let fy = &mut self.model.fylgja;
+                            let want = fylgja::wall_pages_shown(&fy.walls, fy.wall_page);
+                            let k = s.ceil().max(1.0) as u32;
+                            fy.thumbs.ask(&want, (94 * k, 53 * k));
+                        }
                         let (card, hits) = fylgja::paint(
                             &mut pix,
                             s,
@@ -3978,6 +4156,7 @@ impl State {
             }
             Action::ToastReply(id) => self.reply_start(id),
             Action::ToastSend(id) => self.reply_send(id),
+            Action::Wallpaper(p) => self.fylgja_act(fylgja::FHit { rect: (0.0, 0.0, 0.0, 0.0), act: fylgja::FAct::Wall(p) }, 0.0),
         }
     }
 
@@ -5175,7 +5354,9 @@ fn main() {
         voice_tx,
         heard_tx,
         say_tx,
-        thumbs_started: false,
+        slide_timer: None,
+        slide_seen: None,
+        slide_set: None,
         art_for: None,
         apps_stamp: apps::stamp(),
         appwatch: None,
@@ -5307,6 +5488,8 @@ fn main() {
     let (addons_tx, addons_rx) = calloop::channel::channel::<()>();
     addons::spawn(state.addons_shared.clone(), state.addons_now.clone(), addons_tx);
     state.model.fylgja.night = nightlight::load();
+    state.model.fylgja.wall_current = yggdrasil_conf::wallpaper().map(std::path::PathBuf::from);
+    state.model.fylgja.wall_conf = yggdrasil_conf::wallpapers::Settings::load();
     tray::spawn(tray_tx.clone());
     state.tray_tx = Some(tray_tx);
     event_loop
@@ -5566,6 +5749,7 @@ fn main() {
         appwatch::start(&event_loop.handle(), places, |st: &mut State, c| st.apps_or_icons_changed(c), move |e| look_every_4s(&h, e));
 
     state.handle = Some(event_loop.handle());
+    state.slideshow_update();
     state.arm_timers();
     let ran = event_loop.run(None, &mut state, |st| {
         st.arm_timers();

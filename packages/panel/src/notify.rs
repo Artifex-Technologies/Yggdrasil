@@ -498,7 +498,7 @@ pub fn sound_player() -> Option<&'static str> {
 }
 
 /// A `file://` address as a path (its %XX escapes undone); a plain path as it is.
-fn file_path(s: &str) -> Option<String> {
+pub(crate) fn file_path(s: &str) -> Option<String> {
     let Some(rest) = s.strip_prefix("file://") else { return s.starts_with('/').then(|| s.to_string()) };
     let b = rest.as_bytes();
     let mut out = Vec::with_capacity(b.len());

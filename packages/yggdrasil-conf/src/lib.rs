@@ -24,6 +24,7 @@ pub mod notifyrules;
 pub mod shortcuts;
 pub mod tiling;
 pub mod tools;
+pub mod wallpapers;
 pub mod zones;
 
 use std::path::PathBuf;

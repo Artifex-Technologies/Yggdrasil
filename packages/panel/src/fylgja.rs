@@ -5,7 +5,7 @@
 //! question for the assistant, and draws all of it. The parsing is separate from the commands so it can be
 //! tested.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,13 +18,14 @@ use serde_json::Value;
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::{Model, PowerAct, StartAct};
 use yggdrasil_conf::nightlight;
+use yggdrasil_conf::wallpapers;
 
 pub const SECTIONS: [&str; 6] = ["Controls", "Today", "Stats", "Notifications", "Wallpaper", "Power"];
 const CONTROLS: usize = 0;
 pub const NOTIFS: usize = 3;
-const WALLPAPER: usize = 4;
+pub const WALLPAPER: usize = 4;
 const POWER: usize = 5;
-const WALL_PAGE: usize = 8;
+pub const WALL_PAGE: usize = 8;
 
 /// Where the notch is: peeking (the small music card), open on a section, or showing the assistant's voice card.
 #[derive(Clone, Debug, Default)]
@@ -40,9 +41,20 @@ pub struct FyState {
     pub mixer: bool,
     /// Controls: Night Light's quick setting (the temperature) is dropped down from its tile.
     pub night: bool,
+    /// Wallpaper: the list of folders, or of the slideshow's times, dropped down under the section's buttons.
+    pub wall_menu: Option<WallMenu>,
     /// The section title the keyboard focus is on, shown as a ring once a key was used; None hides it (the mouse was used, or
     /// no key yet), and the keyboard then starts from the open section.
     pub focus: Option<usize>,
+}
+
+/// The Wallpaper section's drop-downs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WallMenu {
+    /// The folders the pictures come from: the built-in ones, mine (each can be removed), and "Add a folder…".
+    Folders,
+    /// How often the slideshow changes the picture.
+    Every,
 }
 
 /// What a key does in the notch (`key_act`).
@@ -75,7 +87,7 @@ pub fn key_act(st: &FyState, titles: bool, key: u32, shift: bool) -> KeyAct {
     const RIGHT: u32 = 106;
     const END: u32 = 107;
     if key == ESC {
-        let dropped = st.section == CONTROLS && (st.picker || st.night);
+        let dropped = (st.section == CONTROLS && (st.picker || st.night)) || (st.section == WALLPAPER && st.wall_menu.is_some());
         return if titles && dropped { KeyAct::CloseDropDown } else { KeyAct::Close };
     }
     if !titles {
@@ -161,9 +173,14 @@ pub struct FyData {
     pub voice: Voice,
     /// The cover of what is playing, ready to draw.
     pub art: Option<Pixmap>,
+    /// The pictures on offer (the built-in folders', then my own folders'), the page of them shown, and their small pictures.
     pub walls: Vec<PathBuf>,
     pub wall_page: usize,
-    pub thumbs: Option<Arc<Mutex<HashMap<PathBuf, Pixmap>>>>,
+    pub thumbs: Thumbs,
+    /// The picture that is the wallpaper now (marked among the thumbnails).
+    pub wall_current: Option<PathBuf>,
+    /// My own folders and the slideshow (wallpapers.conf).
+    pub wall_conf: wallpapers::Settings,
     /// The Stats section: its readings, which list of apps it shows, and the speed test.
     pub stats: crate::stats::StatsSnap,
     pub top_ram: bool,
@@ -581,47 +598,106 @@ fn round_corners(pm: &mut Pixmap, radius: f32) {
     }
 }
 
-/// The pictures Settings offers as wallpapers (the same folders).
-pub fn wallpaper_list() -> Vec<PathBuf> {
-    fn best_image(dir: &Path) -> Option<PathBuf> {
-        let mut best: Option<(u64, PathBuf)> = None;
-        for e in std::fs::read_dir(dir).ok()?.flatten() {
-            let p = e.path();
-            let stem = p.file_stem()?.to_string_lossy().to_string();
-            let px = stem.split_once('x').and_then(|(w, h)| Some(w.parse::<u64>().ok()? * h.parse::<u64>().ok()?)).unwrap_or(0);
-            if best.as_ref().map(|b| px > b.0).unwrap_or(true) {
-                best = Some((px, p));
-            }
-        }
-        best.map(|b| b.1)
-    }
-    let mut list = vec![];
-    for dir in yggdrasil_conf::integrations::wallpaper_dirs() {
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                let p = if p.is_dir() { best_image(&p.join("contents/images")).unwrap_or(p) } else { p };
-                if p.extension().map(|x| matches!(x.to_str(), Some("png" | "jpg" | "jpeg" | "webp"))).unwrap_or(false) {
-                    list.push(p);
-                }
-            }
-        }
-    }
-    list.sort();
-    list
+/// The wallpapers' small pictures, made in the background as a page of them is shown (that page and the next), so a folder of
+/// hundreds of pictures costs no more than the pages looked at. At most `THUMBS_KEPT` are kept.
+#[derive(Default)]
+pub struct Thumbs {
+    pub ready: Arc<Mutex<HashMap<PathBuf, Pixmap>>>,
+    asked: HashSet<PathBuf>,
+    /// The size they are made at, in pixels (the screen's scale changes it).
+    size: (u32, u32),
 }
 
-/// Makes the wallpapers' small pictures in the background; the notch draws what is ready.
-pub fn spawn_thumbs(list: Vec<PathBuf>, size: (u32, u32), into: Arc<Mutex<HashMap<PathBuf, Pixmap>>>) {
-    std::thread::spawn(move || {
-        for p in list {
-            if let Some(pm) = load_image(&p.display().to_string(), size.0, size.1, 6.0 * size.1 as f32 / 56.0) {
-                if let Ok(mut g) = into.lock() {
-                    g.insert(p, pm);
+const THUMBS_KEPT: usize = 48;
+
+impl Thumbs {
+    /// Makes the small pictures of `want` that are not made or being made yet, at `size`, in a thread of their own that ends when
+    /// they are done. The rest are let go once more than THUMBS_KEPT are kept.
+    pub fn ask(&mut self, want: &[PathBuf], size: (u32, u32)) {
+        if size != self.size {
+            self.size = size;
+            self.asked.clear();
+            if let Ok(mut g) = self.ready.lock() {
+                g.clear();
+            }
+        }
+        if self.asked.len() > THUMBS_KEPT {
+            self.asked.retain(|p| want.contains(p));
+            if let Ok(mut g) = self.ready.lock() {
+                g.retain(|p, _| want.contains(p));
+            }
+        }
+        let todo: Vec<PathBuf> = want.iter().filter(|p| !self.asked.contains(*p)).cloned().collect();
+        if todo.is_empty() {
+            return;
+        }
+        self.asked.extend(todo.iter().cloned());
+        let into = self.ready.clone();
+        std::thread::spawn(move || {
+            for p in todo {
+                if let Some(pm) = load_image(&p.display().to_string(), size.0, size.1, 6.0 * size.1 as f32 / 56.0) {
+                    if let Ok(mut g) = into.lock() {
+                        g.insert(p, pm);
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// The pictures of the page shown and of the next (whose small pictures are made ahead).
+pub fn wall_pages_shown(walls: &[PathBuf], page: usize) -> Vec<PathBuf> {
+    walls.iter().skip(page * WALL_PAGE).take(2 * WALL_PAGE).cloned().collect()
+}
+
+/// The page the picture `current` is on (the section opens there), or the first.
+pub fn page_of(walls: &[PathBuf], current: Option<&Path>) -> usize {
+    current.and_then(|c| walls.iter().position(|p| p == c)).map(|i| i / WALL_PAGE).unwrap_or(0)
+}
+
+/// Asks the desktop's file chooser (the FileChooser portal: in Yggdrasil it is Minos) for a folder, in the background, and adds
+/// it to my own folders; the panel takes it up from the settings file as it is written.
+pub fn add_folder() {
+    std::thread::spawn(|| match pick_folder() {
+        Some(dir) => {
+            let mut c = wallpapers::Settings::load();
+            if c.add_folder(&dir) {
+                if let Err(e) = c.save() {
+                    eprintln!("yggdrasil-panel: the folder of wallpapers was not kept: {e}");
                 }
             }
         }
+        None => eprintln!("yggdrasil-panel: no folder was chosen (or the desktop's file chooser could not be reached)"),
     });
+}
+
+fn pick_folder() -> Option<PathBuf> {
+    use zbus::zvariant::{OwnedValue, Value};
+    let conn = crate::bus::session().and_then(|b| b.build()).ok()?;
+    let token = format!("yggdrasil_panel_wallpapers_{}", std::process::id());
+    let sender = conn.unique_name()?.trim_start_matches(':').replace('.', "_");
+    let request = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
+    let proxy = zbus::blocking::Proxy::new(&conn, "org.freedesktop.portal.Desktop", request, "org.freedesktop.portal.Request").ok()?;
+    let mut answers = proxy.receive_signal("Response").ok()?;
+    let mut opts: HashMap<&str, Value> = HashMap::new();
+    opts.insert("handle_token", Value::from(token.as_str()));
+    opts.insert("directory", Value::from(true));
+    opts.insert("accept_label", Value::from("Add"));
+    conn.call_method(
+        Some("org.freedesktop.portal.Desktop"),
+        "/org/freedesktop/portal/desktop",
+        Some("org.freedesktop.portal.FileChooser"),
+        "OpenFile",
+        &("", "Add a folder of wallpapers", opts),
+    )
+    .ok()?;
+    let msg = answers.next()?;
+    let (code, results): (u32, HashMap<String, OwnedValue>) = msg.body().deserialize().ok()?;
+    if code != 0 {
+        return None;
+    }
+    let uris: Vec<String> = results.get("uris").and_then(|v| Vec::<String>::try_from(v.clone()).ok())?;
+    uris.first().and_then(|u| crate::notify::file_path(u)).map(PathBuf::from)
 }
 
 // ---------------------------------------------------------------- the assistant's voice (an `assistant` integration)
@@ -843,6 +919,19 @@ pub enum FAct {
     Wall(PathBuf),
     /// The wallpaper page: -1 back, +1 on.
     WallPage(i32),
+    /// The slideshow on or off.
+    Slideshow,
+    /// Opens or closes one of the Wallpaper section's drop-downs.
+    WallMenu(WallMenu),
+    /// A click on the card away from the open drop-down closes it.
+    WallMenuClose,
+    /// The slideshow's time, in minutes.
+    Every(u32),
+    /// Asks for a folder of my own with the desktop's file chooser.
+    AddFolder,
+    RemoveFolder(PathBuf),
+    /// The slideshow takes a folder's pictures or leaves them out (None: the built-in pictures).
+    InSlideshow(Option<PathBuf>),
     /// Open the full notch from the small card.
     Expand,
     /// The Controls tiles.
@@ -962,6 +1051,7 @@ pub fn card_size(m: &Model, st: &FyState) -> (f32, f32) {
             0 => (440.0, controls_height(m, st)),
             2 => (crate::stats::CARD_W, crate::stats::card_h(m)),
             NOTIFS => (440.0, 372.0),
+            WALLPAPER => (440.0, wallpaper_height(m, st)),
             _ => (440.0, 192.0),
         };
     }
@@ -1123,6 +1213,239 @@ fn thousands(n: u32) -> String {
         format!("{},{:03}", n / 1000, n % 1000)
     } else {
         n.to_string()
+    }
+}
+
+// ---------------------------------------------------------------- the Wallpaper section
+
+/// Where its parts are, below the card's top: the thumbnails, the row of buttons under them, and a drop-down's list.
+const WALL_GRID: f32 = 16.0;
+const WALL_ROW: f32 = 146.0;
+const WALL_MENU: f32 = 178.0;
+const MENU_ROW: f32 = 26.0;
+/// The folders of my own the drop-down lists (Settings lists them all).
+const FOLDERS_SHOWN: usize = 8;
+
+fn wall_menu_rows(m: &Model, menu: WallMenu) -> usize {
+    match menu {
+        WallMenu::Every => wallpapers::EVERY.len(),
+        // the built-in pictures, mine, and "Add a folder…"
+        WallMenu::Folders => m.fylgja.wall_conf.folders.len().min(FOLDERS_SHOWN) + 2,
+    }
+}
+
+/// The Wallpaper card's height: it grows while a drop-down hangs under its buttons.
+pub fn wallpaper_height(m: &Model, st: &FyState) -> f32 {
+    match st.wall_menu {
+        Some(menu) => 192f32.max(WALL_MENU + wall_menu_rows(m, menu) as f32 * MENU_ROW + 10.0 + 14.0),
+        None => 192.0,
+    }
+}
+
+/// The `i`th thumbnail's place on a page (four to a row, two rows), for a card at `card`.
+pub fn thumb_rect(card: (f32, f32, f32, f32), i: usize) -> (f32, f32, f32, f32) {
+    let inner = card.2 - 40.0;
+    let (tw, gap) = ((inner - 24.0) / 4.0, 8.0);
+    let th = tw * 9.0 / 16.0;
+    let (c, r) = (i % 4, i / 4);
+    (card.0 + 20.0 + c as f32 * (tw + gap), card.1 + WALL_GRID + r as f32 * (th + gap), tw, th)
+}
+
+/// The slideshow's time on its button: "15 min", "1 hour", "1 day".
+fn every_short(minutes: u32) -> String {
+    match minutes {
+        60 => "1 hour".into(),
+        1440 => "1 day".into(),
+        m => format!("{m} min"),
+    }
+}
+
+/// A tick: the mark of what is chosen (the fonts have no tick mark), centred on (x, y), `r` across from the middle.
+fn tick(pix: &mut Pixmap, s: f32, (x, y): (f32, f32), r: f32, c: Rgba) {
+    let pts = [(x - r, y + 0.1 * r), (x - 0.3 * r, y + 0.75 * r), (x + r, y - 0.65 * r)];
+    paint::stroke_lines(pix, &pts.map(|(px, py)| (px * s, py * s)), 0.32 * r * s, c);
+}
+
+/// A small chevron pointing down, centred on (x, y).
+fn chevron(pix: &mut Pixmap, s: f32, (x, y): (f32, f32), c: Rgba) {
+    let pts = [(x - 3.5, y - 1.5), (x, y + 2.0), (x + 3.5, y - 1.5)];
+    paint::stroke_lines(pix, &pts.map(|(px, py)| (px * s, py * s)), 1.4 * s, c);
+}
+
+/// A button with a label and a chevron (its drop-down), lit while the pointer is on it or its list is open.
+fn menu_button(pix: &mut Pixmap, s: f32, fonts: &Fonts, rect: (f32, f32, f32, f32), label: &str, lit: bool) {
+    paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 9.0 * s, (255, 255, 255, if lit { 34 } else { 16 }));
+    paint::draw_text(pix, &fonts.regular, 11.5 * s, (rect.0 + 11.0) * s, (rect.1 + rect.3 / 2.0) * s, WHITE, label);
+    chevron(pix, s, (rect.0 + rect.2 - 13.0, rect.1 + rect.3 / 2.0), DIM);
+}
+
+/// Wallpaper: a page of thumbnails (the current wallpaper's outlined in the accent with a tick), and under them the slideshow's
+/// switch and time, the folders the pictures come from, and the pages.
+#[allow(clippy::too_many_arguments)]
+fn paint_wallpaper(
+    pix: &mut Pixmap,
+    s: f32,
+    m: &Model,
+    st: &FyState,
+    card: (f32, f32, f32, f32),
+    pointer: (f32, f32),
+    fonts: &Fonts,
+    hits: &mut Vec<FHit>,
+) {
+    let (cx, cy, cw, ch) = card;
+    let (x0, inner) = (cx + 20.0, cw - 40.0);
+    let d = &m.fylgja;
+    let n = d.walls.len();
+    let pages = n.div_ceil(WALL_PAGE).max(1);
+    let page = d.wall_page.min(pages - 1);
+    if n == 0 {
+        let text = "No wallpapers found: add a folder of your own";
+        let tw = paint::text_width(&fonts.regular, 13.0 * s, text);
+        paint::draw_text(pix, &fonts.regular, 13.0 * s, (cx + cw / 2.0) * s - tw / 2.0, (cy + 74.0) * s, DIM, text);
+    }
+    let thumbs = d.thumbs.ready.lock().ok();
+    for (i, p) in d.walls.iter().skip(page * WALL_PAGE).take(WALL_PAGE).enumerate() {
+        let rect = thumb_rect(card, i);
+        match thumbs.as_ref().and_then(|t| t.get(p)) {
+            Some(pm) => paint::draw_pixmap(pix, pm, (rect.0 * s) as i32, (rect.1 * s) as i32),
+            None => paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 6.0 * s, (30, 30, 38, 255)),
+        }
+        if d.wall_current.as_deref() == Some(p.as_path()) {
+            // the wallpaper now: an outline in the accent just outside the picture, and a tick in its corner
+            let o = 3.0;
+            paint::stroke_rounded(
+                pix,
+                (rect.0 - o) * s,
+                (rect.1 - o) * s,
+                (rect.2 + 2.0 * o) * s,
+                (rect.3 + 2.0 * o) * s,
+                8.0 * s,
+                2.5 * s,
+                paint::accent(255),
+            );
+            let c = (rect.0 + rect.2 - 10.0, rect.1 + 10.0);
+            paint::fill_circle(pix, c.0 * s, c.1 * s, 7.5 * s, paint::accent(255));
+            tick(pix, s, c, 3.6, paint::on_accent());
+        } else if over(pointer, rect) && st.wall_menu.is_none() {
+            paint::stroke_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 6.0 * s, 2.0 * s, (255, 255, 255, 150));
+        }
+        hits.push(FHit { rect, act: FAct::Wall(p.clone()) });
+    }
+    drop(thumbs);
+
+    // the row of buttons: the slideshow (its switch, then its time), and on the right the folders and the pages
+    let ry = cy + WALL_ROW;
+    let on = d.wall_conf.slideshow;
+    let track = (x0, ry + 5.0, 30.0, 16.0);
+    paint::fill_rounded(
+        pix,
+        track.0 * s,
+        track.1 * s,
+        track.2 * s,
+        track.3 * s,
+        8.0 * s,
+        if on { paint::accent(255) } else { (70, 70, 84, 255) },
+    );
+    paint::fill_circle(pix, (track.0 + if on { 22.0 } else { 8.0 }) * s, (track.1 + 8.0) * s, 6.0 * s, WHITE);
+    let label = "Slideshow";
+    let lw = paint::text_width(&fonts.regular, 12.0 * s, label) / s;
+    paint::draw_text(pix, &fonts.regular, 12.0 * s, (x0 + 38.0) * s, (ry + 13.0) * s, WHITE, label);
+    hits.push(FHit { rect: (x0, ry, 38.0 + lw, 26.0), act: FAct::Slideshow });
+    let mut every_x = x0 + 38.0 + lw + 10.0;
+    if on {
+        let text = every_short(d.wall_conf.every);
+        let w = paint::text_width(&fonts.regular, 11.5 * s, &text) / s + 34.0;
+        let rect = (every_x, ry, w, 26.0);
+        menu_button(pix, s, fonts, rect, &text, st.wall_menu == Some(WallMenu::Every) || over(pointer, rect));
+        hits.push(FHit { rect, act: FAct::WallMenu(WallMenu::Every) });
+    } else {
+        every_x = x0;
+    }
+    let mut right = x0 + inner;
+    if pages > 1 {
+        for (label, by) in [("›", 1), ("‹", -1)] {
+            let rect = (right - 24.0, ry, 24.0, 26.0);
+            let lw = paint::text_width(&fonts.bold, 16.0 * s, label);
+            let c = if over(pointer, rect) { WHITE } else { DIM };
+            paint::draw_text(pix, &fonts.bold, 16.0 * s, (rect.0 + 12.0) * s - lw / 2.0, (ry + 13.0) * s, c, label);
+            hits.push(FHit { rect, act: FAct::WallPage(by) });
+            right -= 26.0;
+        }
+        right -= 4.0;
+    }
+    let text = "Folders";
+    let fw = paint::text_width(&fonts.regular, 11.5 * s, text) / s + 34.0;
+    let folders = (right - fw, ry, fw, 26.0);
+    menu_button(pix, s, fonts, folders, text, st.wall_menu == Some(WallMenu::Folders) || over(pointer, folders));
+    hits.push(FHit { rect: folders, act: FAct::WallMenu(WallMenu::Folders) });
+
+    // a drop-down under the buttons; a click elsewhere on the card closes it
+    let Some(menu) = st.wall_menu else { return };
+    hits.push(FHit { rect: (cx, cy, cw, ch), act: FAct::WallMenuClose });
+    let rows = wall_menu_rows(m, menu);
+    let lw = if menu == WallMenu::Folders { 290.0 } else { 190.0 };
+    let lx = if menu == WallMenu::Folders { (folders.0 + folders.2 - lw).max(x0) } else { every_x };
+    let (ly, lh) = (cy + WALL_MENU, rows as f32 * MENU_ROW + 10.0);
+    paint::fill_rounded(pix, lx * s, ly * s, lw * s, lh * s, 12.0 * s, (38, 38, 48, 255));
+    paint::stroke_rounded(pix, (lx + 0.5) * s, (ly + 0.5) * s, (lw - 1.0) * s, (lh - 1.0) * s, 12.0 * s, s, (255, 255, 255, 36));
+    let row = |i: usize| (lx + 5.0, ly + 5.0 + MENU_ROW * i as f32, lw - 10.0, MENU_ROW - 2.0);
+    let text_at = |pix: &mut Pixmap, x: f32, r: (f32, f32, f32, f32), c: Rgba, text: &str| {
+        let shown = fit(&fonts.regular, 11.5 * s, text, (r.0 + r.2 - x - 30.0) * s);
+        paint::draw_text(pix, &fonts.regular, 11.5 * s, x * s, (r.1 + r.3 / 2.0) * s, c, &shown);
+    };
+    let hover = |pix: &mut Pixmap, r: (f32, f32, f32, f32), fill: Option<Rgba>| {
+        if let Some(c) = fill.or_else(|| over(pointer, r).then_some((255, 255, 255, 24))) {
+            paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 8.0 * s, c);
+        }
+    };
+    match menu {
+        WallMenu::Every => {
+            for (i, &every) in wallpapers::EVERY.iter().enumerate() {
+                let r = row(i);
+                hover(pix, r, (every == d.wall_conf.every).then(|| paint::accent(90)));
+                text_at(pix, r.0 + 10.0, r, WHITE, &wallpapers::every_label(every));
+                hits.push(FHit { rect: r, act: FAct::Every(every) });
+            }
+        }
+        WallMenu::Folders => {
+            // with the slideshow on, a box before each folder: whether the slideshow takes its pictures
+            let mut folder_row = |pix: &mut Pixmap, i: usize, folder: Option<&PathBuf>, name: &str, there: bool| {
+                let r = row(i);
+                let removable = folder.is_some();
+                let body = (r.0, r.1, r.2 - if removable { 28.0 } else { 0.0 }, r.3);
+                hover(pix, body, None);
+                let mut tx = r.0 + 10.0;
+                if on {
+                    let inside = d.wall_conf.in_slideshow(folder.map(PathBuf::as_path));
+                    let b = (r.0 + 9.0, r.1 + r.3 / 2.0 - 7.0, 14.0, 14.0);
+                    if inside {
+                        paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 4.0 * s, paint::accent(255));
+                        tick(pix, s, (b.0 + 7.0, b.1 + 7.0), 3.4, paint::on_accent());
+                    } else {
+                        paint::stroke_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 4.0 * s, 1.5 * s, DIM);
+                    }
+                    hits.push(FHit { rect: body, act: FAct::InSlideshow(folder.cloned()) });
+                    tx = r.0 + 32.0;
+                }
+                let name = if there { name.to_string() } else { format!("{name} (not found)") };
+                text_at(pix, tx, body, if there { WHITE } else { DIM }, &name);
+                if let Some(f) = folder {
+                    let x = (r.0 + r.2 - 26.0, r.1, 26.0, r.3);
+                    let c = if over(pointer, x) { WHITE } else { DIM };
+                    let xw = paint::text_width(&fonts.regular, 14.0 * s, "×");
+                    paint::draw_text(pix, &fonts.regular, 14.0 * s, (x.0 + 13.0) * s - xw / 2.0, (x.1 + x.3 / 2.0) * s, c, "×");
+                    hits.push(FHit { rect: x, act: FAct::RemoveFolder(f.clone()) });
+                }
+            };
+            folder_row(pix, 0, None, "Built-in pictures", true);
+            for (i, f) in d.wall_conf.folders.iter().take(FOLDERS_SHOWN).enumerate() {
+                folder_row(pix, i + 1, Some(f), &wallpapers::folder_label(f), f.is_dir());
+            }
+            let r = row(rows - 1);
+            hover(pix, r, None);
+            text_at(pix, r.0 + if on { 32.0 } else { 10.0 }, r, WHITE, "Add a folder…");
+            hits.push(FHit { rect: r, act: FAct::AddFolder });
+        }
     }
 }
 
@@ -1539,7 +1862,6 @@ pub fn paint(
     // (the section titles are drawn by the bar, in the black band above this card)
     let section = st.section;
     let top = cy + 22.0;
-    let note = |pix: &mut Pixmap, text: &str| centred(pix, &fonts.regular, 13.0, top + 70.0, DIM, text);
 
     match section {
         0 => paint_controls(pix, s, m, st, card, pointer, fonts, icons, &mut hits),
@@ -1558,46 +1880,7 @@ pub fn paint(
                 hits.push(FHit { rect, act: FAct::Notif(act) });
             }
         }
-        WALLPAPER => {
-            let n = d.walls.len();
-            if n == 0 {
-                note(pix, "No wallpapers found");
-            } else {
-                let pages = n.div_ceil(WALL_PAGE);
-                let page = d.wall_page.min(pages - 1);
-                let thumbs = d.thumbs.as_ref().and_then(|t| t.lock().ok());
-                let (tw, th, gap) = ((inner - 3.0 * 8.0) / 4.0, ((inner - 24.0) / 4.0) * 9.0 / 16.0, 8.0);
-                for (i, p) in d.walls.iter().skip(page * WALL_PAGE).take(WALL_PAGE).enumerate() {
-                    let (c, r) = (i % 4, i / 4);
-                    let rect = (x0 + c as f32 * (tw + gap), top - 6.0 + r as f32 * (th + gap), tw, th);
-                    match thumbs.as_ref().and_then(|t| t.get(p)) {
-                        Some(pm) => paint::draw_pixmap(pix, pm, (rect.0 * s) as i32, (rect.1 * s) as i32),
-                        None => paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 6.0 * s, (30, 30, 38, 255)),
-                    }
-                    if over(pointer, rect) {
-                        paint::stroke_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 6.0 * s, 2.0 * s, paint::accent(255));
-                    }
-                    hits.push(FHit { rect, act: FAct::Wall(p.clone()) });
-                }
-                if pages > 1 {
-                    for (label, by, rect) in
-                        [("‹", -1, (cx + pad, cy + ch - 32.0, 28.0, 24.0)), ("›", 1, (cx + cw - pad - 28.0, cy + ch - 32.0, 28.0, 24.0))]
-                    {
-                        let lw = paint::text_width(&fonts.bold, 16.0 * s, label);
-                        paint::draw_text(
-                            pix,
-                            &fonts.bold,
-                            16.0 * s,
-                            (rect.0 + rect.2 / 2.0) * s - lw / 2.0,
-                            (rect.1 + rect.3 / 2.0) * s,
-                            if over(pointer, rect) { WHITE } else { DIM },
-                            label,
-                        );
-                        hits.push(FHit { rect, act: FAct::WallPage(by) });
-                    }
-                }
-            }
-        }
+        WALLPAPER => paint_wallpaper(pix, s, m, st, card, pointer, fonts, &mut hits),
         POWER => {
             let mut acts =
                 vec![("system-lock-screen-symbolic", "Lock", PowerAct::Lock), ("system-suspend-symbolic", "Sleep", PowerAct::Sleep)];
@@ -1823,5 +2106,159 @@ mod tests {
         assert_eq!(image_ext(b"\x89PNG\r\n\x1a\n"), Some("png"));
         assert_eq!(image_ext(b"RIFF\x00\x00\x00\x00WEBPVP8 "), Some("webp"));
         assert_eq!(image_ext(b"<html>not a picture"), None);
+    }
+
+    fn model() -> Model {
+        Model {
+            apps: vec![],
+            pinned: vec![],
+            wins: vec![],
+            clock: String::new(),
+            clock_secs: String::new(),
+            date: String::new(),
+            today: (2026, 12, 2),
+            user: String::new(),
+            notch_open: true,
+            fylgja: Default::default(),
+            notch_w: 440.0,
+            notch_tab: Some(WALLPAPER),
+            notch_focus: None,
+            notifs: Default::default(),
+            tray: vec![],
+            addons: vec![],
+            now_secs: 0,
+            hibernate: false,
+            conf: Default::default(),
+            dark: true,
+            status: Default::default(),
+            trash_full: false,
+            ask_lit: true,
+        }
+    }
+
+    /// Three pictures with their thumbnails ready (each one colour), the second the wallpaper now.
+    fn walls(m: &mut Model, size: (u32, u32)) {
+        m.fylgja.walls = (0..3).map(|i| PathBuf::from(format!("/w/{i}.png"))).collect();
+        m.fylgja.wall_current = Some(m.fylgja.walls[1].clone());
+        let mut g = m.fylgja.thumbs.ready.lock().unwrap();
+        for (p, c) in m.fylgja.walls.iter().zip([(200u8, 40u8, 40u8), (40, 200, 40), (40, 40, 200)]) {
+            let mut pm = Pixmap::new(size.0, size.1).unwrap();
+            pm.fill(paint::color((c.0, c.1, c.2, 255)));
+            g.insert(p.clone(), pm);
+        }
+    }
+
+    fn open_on_wallpaper() -> FyState {
+        FyState { section: WALLPAPER, open: true, ..Default::default() }
+    }
+
+    /// The wallpaper now is marked among the thumbnails: an outline in the accent just outside it and a tick in its corner; the
+    /// others have neither (YGG-214). The section opens on the page it is on.
+    #[test]
+    fn the_current_wallpaper_is_marked() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut m = model();
+        walls(&mut m, (94, 53));
+        let mut pix = Pixmap::new(1200, 420).unwrap();
+        let (card, hits) = paint(&mut pix, 1.0, &m, &open_on_wallpaper(), 1.0, (0.0, 0.0), &fonts, &mut icons);
+        let at = |x: f32, y: f32| {
+            let p = pix.pixel(x as u32, y as u32).unwrap().demultiply();
+            (p.red(), p.green(), p.blue())
+        };
+        let (ar, ag, ab, _) = paint::accent(255);
+        for (i, p) in m.fylgja.walls.iter().enumerate() {
+            let r = thumb_rect(card, i);
+            assert!(hits.iter().any(|h| h.rect == r && h.act == FAct::Wall(p.clone())), "each thumbnail can be clicked");
+            // just above the middle of its top edge, and just left of its left edge
+            let ring = [at(r.0 + r.2 / 2.0, r.1 - 3.0), at(r.0 - 3.0, r.1 + r.3 / 2.0)];
+            // the tick's corner: the accent's circle round a tick in the colour on the accent
+            let corner = at(r.0 + r.2 - 10.0 - 6.0, r.1 + 10.0);
+            if i == 1 {
+                assert!(ring.iter().all(|c| *c == (ar, ag, ab)), "the current one is outlined: {ring:?}");
+                assert_eq!(corner, (ar, ag, ab), "and has the tick's circle");
+            } else {
+                assert!(ring.iter().all(|c| *c == (0, 0, 0)), "the others are not: {ring:?}");
+                assert_ne!(corner, (ar, ag, ab));
+            }
+        }
+        // the page the section opens on is the one with the current picture
+        let many: Vec<PathBuf> = (0..20).map(|i| PathBuf::from(format!("/w/{i:02}.png"))).collect();
+        assert_eq!(page_of(&many, Some(Path::new("/w/13.png"))), 1);
+        assert_eq!(page_of(&many, Some(Path::new("/elsewhere.png"))), 0);
+        assert_eq!(page_of(&many, None), 0);
+        assert_eq!(wall_pages_shown(&many, 2).len(), 4, "the last page and no next");
+    }
+
+    /// The folders drop-down lists the built-in pictures, each folder of mine (one that is not there too, so it can be removed)
+    /// and "Add a folder…"; with the slideshow on, a box for each says whether the slideshow takes its pictures. The list a
+    /// folder adds is kept in the settings file, passed over while the folder is not there, and gone once it is removed.
+    #[test]
+    fn my_folders_are_listed_kept_and_removed() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let dir = std::env::temp_dir().join(format!("ygg-panel-walls-{}", std::process::id()));
+        let mine = dir.join("Walls");
+        let gone = dir.join("Unplugged");
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::write(mine.join("sea.jpg"), b"x").unwrap();
+        let mut m = model();
+        walls(&mut m, (94, 53));
+        let mut c = wallpapers::Settings::default();
+        assert!(c.add_folder(&mine), "added");
+        c.folders.push(gone.clone()); // added before, and its drive unplugged since
+        let kept = wallpapers::Settings::parse(&c.to_text());
+        assert_eq!(kept.folders, [mine.clone(), gone.clone()], "kept in the file");
+        let pics = wallpapers::pictures(&kept);
+        assert!(pics.contains(&mine.join("sea.jpg")), "its pictures are offered");
+        assert!(!pics.iter().any(|p| p.starts_with(&gone)), "a folder not there is passed over, not an error");
+        m.fylgja.wall_conf = kept.clone();
+        let mut st = FyState { wall_menu: Some(WallMenu::Folders), ..open_on_wallpaper() };
+        let mut pix = Pixmap::new(1200, 520).unwrap();
+        let (card, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &fonts, &mut icons);
+        let acts: Vec<&FAct> = hits.iter().map(|h| &h.act).collect();
+        assert!(acts.contains(&&FAct::RemoveFolder(mine.clone())) && acts.contains(&&FAct::RemoveFolder(gone.clone())));
+        assert!(acts.contains(&&FAct::AddFolder));
+        assert!(!acts.iter().any(|a| matches!(a, FAct::InSlideshow(_))), "no boxes while the slideshow is off");
+        assert_eq!(card.3, wallpaper_height(&m, &st), "the card grows to hold the list");
+        assert!(card.3 > 192.0);
+        // with the slideshow on: a box for the built-in pictures and for each of mine
+        m.fylgja.wall_conf.slideshow = true;
+        let (_, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &fonts, &mut icons);
+        let boxes = hits.iter().filter(|h| matches!(h.act, FAct::InSlideshow(_))).count();
+        assert_eq!(boxes, 3);
+        // the times drop-down: the five times, and a click away closes it
+        st.wall_menu = Some(WallMenu::Every);
+        let (_, hits) = paint(&mut pix, 1.0, &m, &st, 1.0, (0.0, 0.0), &fonts, &mut icons);
+        let times: Vec<u32> = hits.iter().filter_map(|h| if let FAct::Every(e) = h.act { Some(e) } else { None }).collect();
+        assert_eq!(times, wallpapers::EVERY);
+        assert!(hits.iter().any(|h| h.act == FAct::WallMenuClose));
+        assert_eq!(key_act(&st, true, 1, false), KeyAct::CloseDropDown, "Escape closes it first");
+        // removed: gone from the file and its pictures from the offer
+        let mut c = kept;
+        c.remove_folder(&mine);
+        assert_eq!(wallpapers::Settings::parse(&c.to_text()).folders, [gone]);
+        assert!(!wallpapers::pictures(&c).contains(&mine.join("sea.jpg")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A screen reader hears the pictures of the page shown by name, the wallpaper now as "current", and can click one.
+    #[test]
+    fn a_reader_hears_which_wallpaper_is_current() {
+        let mut m = model();
+        walls(&mut m, (4, 4));
+        let (update, actions) = crate::a11y::tree(&m, &[]);
+        let items: Vec<String> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.description() == Some("Wallpaper"))
+            .filter_map(|(_, n)| n.label().map(str::to_owned))
+            .collect();
+        assert_eq!(items, ["0", "1, current", "2"]);
+        assert!(actions.values().any(|a| *a == crate::shell::Action::Wallpaper(PathBuf::from("/w/1.png"))));
+        // the notch on another section: no such list
+        m.notch_tab = Some(1);
+        let (update, _) = crate::a11y::tree(&m, &[]);
+        assert!(!update.nodes.iter().any(|(_, n)| n.description() == Some("Wallpaper")));
     }
 }

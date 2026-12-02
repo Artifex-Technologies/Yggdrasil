@@ -256,7 +256,13 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   (`yggdrasil-lock --preview` of the design in use, 640x360, nothing locked; a likeness drawn by Settings stands in while it
   is made: the lock is a program, its design code is not a library Settings can call); the desktop is drawn by Settings (the
   top bar, a window with the accent's border, the dock with the first pinned apps in the icon pack). Both are made again
-  only when one of those changes, and dropped when the page is left.
+  only when one of those changes, and dropped when the page is left. Under it the pictures to choose from, the one in use
+  outlined in the accent with a tick (a screen reader hears it as "NAME, current"); **Folders**: the built-in pictures and
+  folders of my own (each with its path, "Not found" while it is not there, and a bin to remove it), and **Add a folder…**
+  through the desktop's file chooser; and **Slideshow**: on or off, every 5, 15 or 30 minutes, every hour or once a day, and
+  with it on a switch on each folder, whether the slideshow takes its pictures. These are the notch's Wallpaper section's
+  choices and file (`~/.config/yggdrasil/wallpapers.conf`, `yggdrasil-conf`'s `wallpapers.rs`): a change in either shows in
+  the other, and the panel runs the slideshow ([FYLGJA.md](FYLGJA.md), "Wallpaper").
 
 - **Appearance > Fonts** (`src/fonts_ui.rs`, since 2026-11-18; `yggdrasil-settings appearance:fonts`), laid out like Windows
   11's Fonts page since my first try of it the same evening: **Add fonts** at the top (the drop area and "Browse and install
@@ -567,7 +573,7 @@ About only when switched on, have no picture.
 | **Appearance › Fonts › Text**: the fonts for text, each with a line in it, and Use (for you and the login screen). | ![Settings > Appearance > Fonts > Text](../assets/screenshots/settings-font-text.png) |
 | **Appearance › Fonts › Code and terminals**: the same for terminals and code. | ![Settings > Appearance > Fonts > Code and terminals](../assets/screenshots/settings-font-code.png) |
 | **Appearance > Fonts**, further down: the installed fonts as cards, each with a sample, and the search box. | ![Settings > Appearance > Fonts, the installed fonts](../assets/screenshots/settings-fonts-installed.png) |
-| **Appearance > Wallpaper**: the lock screen and the desktop previewed side by side, the wallpapers below. | ![Settings > Appearance > Wallpaper](../assets/screenshots/settings-wallpaper.png) |
+| **Appearance > Wallpaper**: the lock screen and the desktop previewed side by side, the wallpapers below (the one in use marked), then the folders and the slideshow. | ![Settings > Appearance > Wallpaper](../assets/screenshots/settings-wallpaper.png) |
 | **Appearance > Lock screen**: the designs with their previews. | ![Settings > Appearance > Lock screen](../assets/screenshots/settings-lock-screen-designs.png) |
 | **Cloud Storage**: the cloud drives Minos lists, each with its state and an (i) to its own page (`system.json`'s made-up drives). | ![Settings > Cloud Storage](../assets/screenshots/settings-cloud-drives.png) |
 | **Cloud Storage, a drive's page** (its (i)): kind, folder, state, Mount / Unmount, At sign-in, Remove. | ![Settings > Cloud Storage > a drive](../assets/screenshots/settings-cloud-drive-page.png) |

@@ -44,6 +44,8 @@ yggdrasil-conf = { path = "../yggdrasil-conf" }
 yggdrasil-wm = { path = "../wm" }
 # which link carries the internet (the bar's network icon: a phone's USB link shows as the phone)
 yggdrasil-netjoin = { path = "../netjoin" }
+# game time: the wallpaper slideshow waits while a game runs (the same look through /proc as the chores'; no dependencies)
+yggdrasil-gametime = { path = "../gametime" }
 
 [profile.release]
 opt-level = 2

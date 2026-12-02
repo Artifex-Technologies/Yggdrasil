@@ -7,7 +7,8 @@
 # reads the tree from the registry's desktop down (walk_atspi.py). It checks that the bar has the start button, the first
 # desktop, the clock (which opens the calendar), the notifications button and the test's own add-on; the dock its pinned app and
 # the trash; the pop-up and the kept list the notification; every button the "click" action; that a reader's click on the
-# start button opens the start menu; and that the reader's focus follows the arrow keys along Fylgja's section titles.
+# start button opens the start menu; that the reader's focus follows the arrow keys along Fylgja's section titles; and that
+# Fylgja's Wallpaper section lists its pictures, the one in use as "current".
 #
 #   tests/a11y/panel_a11y.sh [path/to/yggdrasil-panel]
 #       default panel: target/debug/yggdrasil-panel; Yggdrasil's compositor: $YGGDRASIL_COMPOSITOR, else
@@ -103,6 +104,12 @@ ctl() { "${in_test[@]}" "$comp" ctl --socket "$ctl_sock" "$@"; }
 # the dock: one app pinned, the test's own
 printf 'ygg-a11y-test\n' > "$W/home/.config/yggdrasil/dock"
 printf '[Desktop Entry]\nType=Application\nName=Test App\nExec=true\n' > "$W/home/.local/share/applications/ygg-a11y-test.desktop"
+# the notch's wallpapers: a folder of the test's own (its pictures need not load: a reader hears their names), one in use
+mkdir -p "$W/home/Walls"
+: > "$W/home/Walls/a-test.png"
+: > "$W/home/Walls/b-test.png"
+printf 'folder = %s\n' "$W/home/Walls" > "$W/home/.config/yggdrasil/wallpapers.conf"
+printf '%s\n' "$W/home/Walls/b-test.png" > "$W/home/.config/yggdrasil/wallpaper"
 # the bar: one add-on, the test's own, with a fixed text (nothing run)
 printf 'kind = bar-item\nname = Test add-on\ntext = 42\n' > "$W/addons/ygg-a11y-test.conf"
 "${in_test[@]}" WAYLAND_DISPLAY="$sock" YGGDRASIL_PANEL_INPUT="$W/input" YGGDRASIL_PANEL_ADDONS="$W/addons" \
@@ -189,6 +196,16 @@ for _ in $(seq 50); do
     sleep 0.1
 done
 check "no focus left in the panel once the notch closed (${reader:-nothing})" [ -z "$reader" ]
+
+# the notch's Wallpaper section (YGG-214): the pictures of the page shown by name, the wallpaper in use saying "current"
+bus call org.yggdrasil.Panel /Panel org.yggdrasil.Panel ShowFylgja u 4 > /dev/null
+for _ in $(seq 50); do
+    walk > "$W/tree" 2> /dev/null && grep -q 'list "Fylgja, Wallpaper"' "$W/tree" && break
+    sleep 0.1
+done
+check "the wallpaper in use says so" under 'list "Fylgja, Wallpaper"' 'list item "b-test, current" - Wallpaper actions=click'
+check "another wallpaper does not" under 'list "Fylgja, Wallpaper"' 'list item "a-test" - Wallpaper actions=click'
+ctl key Escape > /dev/null
 
 running() { kill -0 "$panel_pid" 2> /dev/null; }
 check "the panel is still running" running

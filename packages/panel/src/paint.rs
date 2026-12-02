@@ -116,6 +116,26 @@ pub fn stroke_arc(pix: &mut Pixmap, cx: f32, cy: f32, r: f32, width: f32, frac: 
     }
 }
 
+/// A line through `pts` (not closed), with round ends and joins: a tick, a chevron.
+pub fn stroke_lines(pix: &mut Pixmap, pts: &[(f32, f32)], width: f32, c: Rgba) {
+    let mut pb = PathBuilder::new();
+    for (i, &(x, y)) in pts.iter().enumerate() {
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    if let Some(path) = pb.finish() {
+        let mut paint = Paint::default();
+        paint.set_color(color(c));
+        paint.anti_alias = true;
+        let stroke =
+            tiny_skia::Stroke { width, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+        pix.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+}
+
 pub fn fill_circle(pix: &mut Pixmap, cx: f32, cy: f32, r: f32, c: Rgba) {
     fill_rounded(pix, cx - r, cy - r, r * 2.0, r * 2.0, r, c);
 }

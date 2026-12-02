@@ -3037,22 +3037,7 @@ impl App {
         }
         if self.app_sub == AppSub::Wallpaper {
             self.wallpaper_preview(ui, pal, ctx, &a);
-            ui::group(ui, pal, Some("Wallpaper"), |ui| {
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    for p in &a.wallpapers {
-                        let uri = format!("file://{}", p.display());
-                        let img = egui::Image::new(uri)
-                            .fit_to_exact_size(vec2(160.0, 90.0))
-                            .corner_radius(CornerRadius::same(8))
-                            .sense(Sense::click());
-                        if ui.add(img).on_hover_text(p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()).clicked() {
-                            wallpaper = Some(p.display().to_string());
-                        }
-                    }
-                });
-                ui.add_space(6.0);
-            });
+            wallpaper = self.wallpaper_choices(ui, pal, ctx, &a);
         }
         if conf_changed {
             self.change(ctx, move || conf.save());

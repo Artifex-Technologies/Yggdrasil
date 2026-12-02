@@ -28,6 +28,7 @@ const BAR: NodeId = NodeId(2);
 const DOCK: NodeId = NodeId(3);
 const TOASTS: NodeId = NodeId(4);
 const LIST: NodeId = NodeId(5);
+const WALLPAPERS: NodeId = NodeId(6);
 
 /// What a reader says for an area: (role, name, extra description). None = not worth exposing.
 pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
@@ -93,6 +94,8 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
             button(if t.title.is_empty() { t.id.clone() } else { t.title.clone() })
         }
         Action::TrayMore(_) => button("More notification area icons".into()),
+        // listed from the model (`wallpaper_list`), not from a surface's areas
+        Action::Wallpaper(_) => None,
     }
 }
 
@@ -169,14 +172,51 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)]) -> (TreeUpdate, HashMap<u64, 
     nodes.push((DOCK, part_node(Role::Toolbar, "Dock", dock, false)));
     nodes.push((TOASTS, part_node(Role::Log, "New notifications", toasts, true)));
     nodes.push((LIST, part_node(Role::List, "Kept notifications", list_kids, false)));
+    let mut kids = vec![BAR, DOCK, TOASTS, LIST];
+    if m.notch_tab == Some(crate::fylgja::WALLPAPER) {
+        let walls = wallpaper_list(m);
+        let ids: Vec<NodeId> = walls.iter().map(|(id, _, _)| *id).collect();
+        for (id, node, action) in walls {
+            nodes.push((id, node));
+            table.insert(id.0, action);
+        }
+        nodes.push((WALLPAPERS, part_node(Role::List, "Fylgja, Wallpaper", ids, false)));
+        kids.push(WALLPAPERS);
+    }
     let mut root = Node::new(Role::Window);
     root.set_label("Desktop");
-    root.set_children(vec![BAR, DOCK, TOASTS, LIST]);
+    root.set_children(kids);
     nodes.push((ROOT, root));
     let focus = focus_of(m.notch_focus, |id| nodes.iter().any(|(i, _)| *i == id));
     let mut t = TreeInfo::new(ROOT);
     t.toolkit_name = Some("yggdrasil-panel".into());
     (TreeUpdate { nodes, tree: Some(t), tree_id: TreeId::ROOT, focus }, table)
+}
+
+/// The notch's Wallpaper section for a reader: the pictures on the page shown, by file name, the wallpaper now saying
+/// "current"; a reader's click on one makes it the wallpaper.
+fn wallpaper_list(m: &Model) -> Vec<(NodeId, Node, Action)> {
+    let fy = &m.fylgja;
+    let pages = fy.walls.len().div_ceil(crate::fylgja::WALL_PAGE).max(1);
+    let page = fy.wall_page.min(pages - 1);
+    fy.walls
+        .iter()
+        .skip(page * crate::fylgja::WALL_PAGE)
+        .take(crate::fylgja::WALL_PAGE)
+        .map(|p| {
+            let action = Action::Wallpaper(p.clone());
+            let mut n = Node::new(Role::ListItem);
+            let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let current = fy.wall_current.as_deref() == Some(p.as_path());
+            n.set_label(if current { format!("{name}, current") } else { name });
+            n.set_description("Wallpaper");
+            if current {
+                n.set_selected(true);
+            }
+            n.add_action(AkAction::Click);
+            (id_of(&action), n, action)
+        })
+        .collect()
 }
 
 /// Where the reader's focus is: on the notch's section title the keyboard focus is on (`Model::notch_focus`), when the tree has

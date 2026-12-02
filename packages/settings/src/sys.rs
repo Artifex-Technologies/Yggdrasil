@@ -1041,27 +1041,17 @@ pub struct Appearance {
     pub cursor: String,
     pub dark: bool,
     pub accent: Option<[u8; 3]>,
+    /// The pictures on offer (the built-in folders', then my own folders'), the one in use, and the folders and the slideshow.
     pub wallpapers: Vec<std::path::PathBuf>,
+    pub wall_current: Option<std::path::PathBuf>,
+    pub wall_conf: yggdrasil_conf::wallpapers::Settings,
     pub panel: yggdrasil_conf::PanelConf,
 }
 
 pub fn appearance() -> Appearance {
     let look = yggdrasil_conf::appearance::load();
     let accent = look.accent;
-    let mut wallpapers = vec![];
-    for dir in yggdrasil_conf::integrations::wallpaper_dirs() {
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                // Plasma wallpaper packages keep their pictures in contents/images.
-                let p = if p.is_dir() { best_image(&p.join("contents/images")).unwrap_or(p) } else { p };
-                if p.extension().map(|x| matches!(x.to_str(), Some("png" | "jpg" | "jpeg" | "webp"))).unwrap_or(false) {
-                    wallpapers.push(p);
-                }
-            }
-        }
-    }
-    wallpapers.sort();
+    let wall_conf = yggdrasil_conf::wallpapers::Settings::load();
     Appearance {
         icon_packs: icon_packs(),
         icon_theme: current_icon_theme(),
@@ -1069,23 +1059,11 @@ pub fn appearance() -> Appearance {
         cursor: current_cursor(),
         dark: look.dark,
         accent,
-        wallpapers,
+        wallpapers: yggdrasil_conf::wallpapers::pictures(&wall_conf),
+        wall_current: yggdrasil_conf::wallpaper().map(std::path::PathBuf::from),
+        wall_conf,
         panel: yggdrasil_conf::PanelConf::load(),
     }
-}
-
-/// The largest picture in a Plasma wallpaper package's images folder (named like 3840x2160.png).
-fn best_image(dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    let mut best: Option<(u64, std::path::PathBuf)> = None;
-    for e in std::fs::read_dir(dir).ok()?.flatten() {
-        let p = e.path();
-        let stem = p.file_stem()?.to_string_lossy().to_string();
-        let px = stem.split_once('x').and_then(|(w, h)| Some(w.parse::<u64>().ok()? * h.parse::<u64>().ok()?)).unwrap_or(0);
-        if best.as_ref().map(|b| px > b.0).unwrap_or(true) {
-            best = Some((px, p));
-        }
-    }
-    best.map(|b| b.1)
 }
 
 // ---------------------------------------------------------------- Power
