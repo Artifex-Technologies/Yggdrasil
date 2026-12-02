@@ -31,7 +31,7 @@ cd "$repo/packages/compositor"
 cargo build --locked
 tests=$(cargo test --locked --no-run --test apps --test behaviour --test tools --test keys --test look --test outputs --test places \
         --test capture --test pointer --test input --message-format=json 2>/dev/null |
-    grep -o '"executable":"[^"]*/deps/[^"]*"' | sed 's/"executable":"//; s/"$//')
+    grep -E '"profile":\{[^}]*"test":true' | grep -o '"executable":"[^"]*"' | sed 's/"executable":"//; s/"$//')
 [ -n "$tests" ] || { echo "apps-podman: the test programs were not built" >&2; exit 2; }
 
 if ! podman image exists "$image"; then
