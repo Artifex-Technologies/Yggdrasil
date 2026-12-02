@@ -1,7 +1,8 @@
 //! Cloud Storage in the sidebar (YGG-170): every cloud drive Settings > Cloud Storage keeps
 //! (`yggdrasil_clouddrives`), with its state. The list is read again when the settings folder changes (Settings wrote it); whether
 //! a drive is mounted is read from /proc/self/mountinfo by a thread every few seconds, and only a change wakes the window.
-//! rclone itself is never asked: mounting and unmounting go through the drive's systemd user unit, on a thread.
+//! Mounting and unmounting go through the drive's systemd user unit, on a thread. What a mounted drive holds is asked of rclone
+//! (`rclone about`, YGG-182) on a thread of its own, at most every five minutes a drive, and shown as its row's bar.
 
 use super::*;
 use std::sync::Mutex;
@@ -9,12 +10,16 @@ use yggdrasil_clouddrives::{self as cd, Drive, Kind, Sys};
 
 /// How often the mount table is looked at while there are remotes to watch.
 const WATCH_EVERY: Duration = Duration::from_secs(3);
+/// How often a mounted drive is asked what it holds (it goes to the service).
+const USAGE_EVERY: Duration = Duration::from_secs(5 * 60);
 
 enum Msg {
     /// The watched mount points that are mounted now.
     Mounted(Vec<PathBuf>),
     /// A mount or unmount finished: the drive, and what went wrong.
     Done(String, Result<(), String>),
+    /// What a drive holds (None: its service does not say).
+    Usage(String, Option<cd::Usage>),
 }
 
 pub(crate) struct CloudDrives {
@@ -29,6 +34,9 @@ pub(crate) struct CloudDrives {
     /// The mount points the watcher looks for (shared with it); its thread starts with the first remote.
     watched: Arc<Mutex<Vec<PathBuf>>>,
     watcher: bool,
+    /// What each mounted drive holds, and when each was last asked.
+    usage: BTreeMap<String, cd::Usage>,
+    asked: BTreeMap<String, Instant>,
 }
 
 impl CloudDrives {
@@ -43,6 +51,8 @@ impl CloudDrives {
             rx,
             watched: Default::default(),
             watcher: false,
+            usage: BTreeMap::new(),
+            asked: BTreeMap::new(),
         };
         c.reload_list();
         c.mounted = cd::mount_points(&cd::Real.mountinfo()).into_iter().filter(|m| c.list.iter().any(|d| d.path() == m)).collect();
@@ -92,6 +102,14 @@ impl CloudDrives {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Mounted(now) => self.mounted = now,
+                Msg::Usage(name, u) => match u {
+                    Some(u) => {
+                        self.usage.insert(name, u);
+                    }
+                    None => {
+                        self.usage.remove(&name);
+                    }
+                },
                 Msg::Done(name, res) => {
                     let wants_open = self.busy.remove(&name).unwrap_or(false);
                     match res {
@@ -117,7 +135,35 @@ impl CloudDrives {
                 }
             }
         }
+        self.ask_usage(ctx);
         (open, say)
+    }
+
+    /// Asks each mounted remote what it holds, on a thread, when it was not asked in the last USAGE_EVERY.
+    fn ask_usage(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        for d in &self.list {
+            let mounted = matches!(d.kind, Kind::Remote { .. }) && self.mounted.iter().any(|m| m == d.path());
+            if !mounted || self.asked.get(&d.name).is_some_and(|t| now.duration_since(*t) < USAGE_EVERY) {
+                continue;
+            }
+            self.asked.insert(d.name.clone(), now);
+            let (tx, c, name) = (self.tx.clone(), ctx.clone(), d.name.clone());
+            std::thread::spawn(move || {
+                let u = cd::about(&cd::Real, &name);
+                if tx.send(Msg::Usage(name, u)).is_ok() {
+                    c.request_repaint();
+                }
+            });
+        }
+    }
+
+    /// A mounted drive's bar and its words ("5 GB used of 15 GB"), when its service says.
+    fn usage_of(&self, d: &Drive) -> (Option<f32>, Option<String>) {
+        match self.usage.get(&d.name) {
+            Some(u) => usage_view(u),
+            None => (None, None),
+        }
     }
 
     pub(crate) fn state(&self, d: &Drive) -> cd::State {
@@ -150,6 +196,17 @@ impl CloudDrives {
             let _ = tx.send(Msg::Done(d.name.clone(), res));
             c.request_repaint();
         });
+    }
+}
+
+/// The bar (how full, 0 to 1) and the words for what a drive holds.
+fn usage_view(u: &cd::Usage) -> (Option<f32>, Option<String>) {
+    match u.total {
+        Some(t) => (
+            Some((u.used as f64 / t as f64).clamp(0.0, 1.0) as f32),
+            Some(format!("{} used of {}", listing::human_size(u.used), listing::human_size(t))),
+        ),
+        None => (None, Some(format!("{} used", listing::human_size(u.used)))),
     }
 }
 
@@ -191,8 +248,11 @@ impl App {
             } else {
                 d.label().to_string()
             };
+            let (full, held) = if state == cd::State::Mounted { self.cloud_drives.usage_of(d) } else { (None, None) };
+            // the bar turns red when the drive is nearly full, as a disk's does
+            let bar = full.map(|f| (f, if f > 0.9 { pal.red } else { pal.accent }));
             let r = if state.usable() {
-                side_row(ui, pal, Icon::Cloud, pal.dim, provider_icons(d.provider()), &label, selected, None)
+                side_row(ui, pal, Icon::Cloud, pal.dim, provider_icons(d.provider()), &label, selected, bar)
             } else {
                 ui.scope(|ui| {
                     ui.multiply_opacity(0.5);
@@ -214,7 +274,10 @@ impl App {
             let kind = d.provider().map(cd::provider_label).unwrap_or("Folder kept by a sync app");
             let tip = match (error, state) {
                 (Some(e), _) => format!("{kind}: {e}"),
-                (None, s) if s.usable() => format!("{kind}: {}\n{}", s.label(), d.path().display()),
+                (None, s) if s.usable() => match &held {
+                    Some(h) => format!("{kind}: {}, {h}\n{}", s.label(), d.path().display()),
+                    None => format!("{kind}: {}\n{}", s.label(), d.path().display()),
+                },
                 (None, cd::State::Missing) => format!("{kind}: the folder {} is not there", d.path().display()),
                 (None, s) => format!("{kind}: {}. Click or right-click > Mount", s.label()),
             };
@@ -257,5 +320,22 @@ impl App {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drives_usage_is_a_bar_and_words() {
+        let gb = 1 << 30;
+        let (bar, words) = usage_view(&cd::Usage { used: 5 * gb, total: Some(15 * gb) });
+        assert!((bar.unwrap() - 1.0 / 3.0).abs() < 1e-6);
+        assert_eq!(words.unwrap(), format!("{} used of {}", listing::human_size(5 * gb), listing::human_size(15 * gb)));
+        let (bar, words) = usage_view(&cd::Usage { used: gb, total: None });
+        assert!(bar.is_none(), "no quota: no bar");
+        assert_eq!(words.unwrap(), format!("{} used", listing::human_size(gb)));
+        assert_eq!(usage_view(&cd::Usage { used: 20, total: Some(10) }).0, Some(1.0), "never past full");
     }
 }

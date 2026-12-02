@@ -319,7 +319,10 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   it): every cloud drive as a row with its kind, its folder and its state ("Mounted", "Not mounted", an error) and an (i), as
   the Wi-Fi list has. The row or its (i) opens the drive's own page (the header shows "Cloud Storage › its name"): its kind, its
   folder with Open in Minos, its state, Mount / Unmount and "At sign-in" (rclone remotes), and Remove (asks first; removes the
-  rclone sign-in and the mount service, never files in the cloud). **Add a cloud drive**: "What to add" is a drop-down of
+  rclone sign-in and the mount service, never files in the cloud). In Minos's sidebar a mounted drive shows how full it is as
+  its row's bar (red past 90 %), and its hover text says "5 GB used of 15 GB" (since 2026-12-01, YGG-182). That figure is
+  `rclone about REMOTE: --json`, asked on a thread of its own at most every five minutes a drive and never on a frame. A
+  service without quotas shows only what is used, and no bar. **Add a cloud drive**: "What to add" is a drop-down of
   Proton Drive, Google Drive, OneDrive, Dropbox, Box, WebDAV / Nextcloud, S3, an existing rclone remote, or a folder a sync app
   keeps. The sign-in is the provider's own through rclone: the browser for Google Drive, OneDrive, Dropbox and Box (what rclone
   prints is shown on the page), rclone's own questions in a terminal for the others. Without rclone the page says so and shows

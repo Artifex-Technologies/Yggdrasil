@@ -708,6 +708,32 @@ pub fn sign_in_args(name: &str, p: &Provider) -> Vec<String> {
     v
 }
 
+/// What a remote holds and, where its service says, can hold (`rclone about`, YGG-182).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Usage {
+    pub used: u64,
+    pub total: Option<u64>,
+}
+
+/// `rclone about REMOTE: --json`: `used` (else total minus free), `total` where the service gives one. None when it says
+/// nothing usable (a backend without quotas answers `{}`).
+pub fn parse_about(json: &str) -> Option<Usage> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let n = |k: &str| v.get(k).and_then(|x| x.as_u64());
+    let total = n("total").filter(|t| *t > 0);
+    let used = n("used").or_else(|| Some(total? - n("free")?.min(total?)))?;
+    Some(Usage { used, total })
+}
+
+/// Asks rclone what a remote holds: it goes to the service, so it is for a thread of its own, never a frame. A name that
+/// could be read as an option is not asked.
+pub fn about(sys: &dyn Sys, name: &str) -> Option<Usage> {
+    if name.is_empty() || name.starts_with('-') {
+        return None;
+    }
+    sys.run("rclone", &["about", &format!("{name}:"), "--json", "--ask-password=false"]).and_then(|t| parse_about(&t))
+}
+
 /// Terminals a terminal sign-in can run in: (program, the arguments before the command). `$TERMINAL` first when it is one.
 const TERMINALS: [(&str, &[&str]); 7] = [
     ("ghostty", &["-e"]),
@@ -1046,5 +1072,24 @@ mod tests {
         assert!(!c[3].contains("rm -rf"));
         assert_eq!(in_terminal(&argv, Some("xterm"), &only(&["xterm", "foot"])).unwrap()[..2], ["xterm", "-e"]);
         assert!(in_terminal(&argv, None, &only(&[])).is_none());
+    }
+
+    /// YGG-182: what rclone about answers, read; a backend without quotas says nothing.
+    #[test]
+    fn a_remotes_usage_is_read_from_rclone_about() {
+        assert_eq!(
+            parse_about(r#"{"total":16106127360,"used":5368709120,"trashed":0,"other":0,"free":10737418240}"#),
+            Some(Usage { used: 5_368_709_120, total: Some(16_106_127_360) })
+        );
+        assert_eq!(parse_about(r#"{"total":100,"free":30}"#), Some(Usage { used: 70, total: Some(100) }), "used from total and free");
+        assert_eq!(parse_about(r#"{"used":42}"#), Some(Usage { used: 42, total: None }), "no quota");
+        assert_eq!(parse_about("{}"), None);
+        assert_eq!(parse_about("not json"), None);
+        let fake = Fake {
+            answers: [("rclone about GoogleDrive: --json --ask-password=false".to_string(), r#"{"used":7,"total":9}"#.to_string())].into(),
+            ..Default::default()
+        };
+        assert_eq!(about(&fake, "GoogleDrive"), Some(Usage { used: 7, total: Some(9) }));
+        assert_eq!(about(&fake, "-x"), None, "never an option");
     }
 }
