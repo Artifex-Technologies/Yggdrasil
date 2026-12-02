@@ -742,6 +742,7 @@ impl Live {
             dev: dir.path("dev"),
             meminfo: dir.path("meminfo"),
             medium_check: dir.path("run-install"),
+            boot_medium: dir.path("bootmnt"),
         };
         let env = Env { sfs: Some(dir.path("medium/airootfs.sfs")), target: Some(dir.path("target")) };
         Live { dir, host, env }

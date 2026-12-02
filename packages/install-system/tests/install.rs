@@ -1138,3 +1138,191 @@ fn a_boot_entry_that_cannot_be_written_stops_the_install() {
     assert_eq!(f.out.last().unwrap(), "ERROR efibootmgr -q -c failed: failed (made up)");
     assert!(f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"]), "unmounted");
 }
+
+// ------------------------------------------------ a package's files in /boot from the install medium (Labyrinth LAB-82)
+
+const MEMTEST_X64: &str = "boot/memtest86+/memtest86x64.efi";
+const MEMTEST_IA32: &str = "boot/memtest86+/memtest86ia32.efi";
+const MEMTEST_TIME: u64 = 1792253187;
+
+fn memtest_file(path: &str) -> String {
+    format!("the {path} image\n")
+}
+
+/// A live system whose installer integration says `boot_files_from_medium = NAMES`, and whose image has memtest86+-efi's
+/// record (its desc, and its mtree as pacman keeps it, gzip) for its two .efi files, owned by whoever runs the test, but not the
+/// files (mkarchiso empties the image's /boot). What the medium has is up to each test (`live.dir`'s `bootmnt`).
+fn with_memtest(names: &str) -> Live {
+    use sha2::Digest;
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    let live = Live::new();
+    let conf = std::fs::read_to_string(live.dir.path("share/integrations/example-installer.conf")).unwrap();
+    live.dir.write("share/integrations/example-installer.conf", &format!("{conf}boot_files_from_medium = {names}\n"));
+    let me = std::fs::metadata(live.target()).unwrap();
+    let mut mtree = format!(
+        "#mtree\n/set type=file uid={} gid={} mode=644\n./.PKGINFO time={MEMTEST_TIME}.0 size=1 sha256digest={}\n./boot time={MEMTEST_TIME}.0 mode=755 type=dir\n./boot/memtest86+ time={MEMTEST_TIME}.0 mode=755 type=dir\n",
+        me.uid(),
+        me.gid(),
+        "0".repeat(64)
+    );
+    for path in [MEMTEST_IA32, MEMTEST_X64] {
+        let data = memtest_file(path);
+        mtree.push_str(&format!(
+            "./{path} time={MEMTEST_TIME}.0 size={} sha256digest={:x}\n",
+            data.len(),
+            sha2::Sha256::digest(data.as_bytes())
+        ));
+    }
+    mtree.push_str(&format!("./etc/grub.d/60_memtest86+-efi time={MEMTEST_TIME}.0 mode=755 size=1 sha256digest={}\n", "0".repeat(64)));
+    let record = format!("{}/var/lib/pacman/local/memtest86+-efi-9.00-1", live.target());
+    std::fs::create_dir_all(&record).unwrap();
+    std::fs::write(
+        format!("{record}/desc"),
+        "%NAME%\nmemtest86+-efi\n\n%VERSION%\n9.00-1\n\n%DESC%\nAdvanced memory diagnostic tool EFI version\n",
+    )
+    .unwrap();
+    let mut gz = flate2::write::GzEncoder::new(std::fs::File::create(format!("{record}/mtree")).unwrap(), flate2::Compression::default());
+    gz.write_all(mtree.as_bytes()).unwrap();
+    gz.finish().unwrap();
+    live
+}
+
+/// The medium's copy of these files (archiso's boot mount, `Host::boot_medium`).
+fn on_the_medium(live: &Live, paths: &[&str]) {
+    for p in paths {
+        live.dir.write(&format!("bootmnt/{p}"), &memtest_file(p));
+    }
+}
+
+fn memtest_lines(f: &fake::Fake) -> Vec<String> {
+    f.out.iter().filter(|l| l.contains("memtest")).cloned().collect()
+}
+
+const MEMTEST_LATER: &str = "memtest86+-efi's next update brings them, or now: sudo pacman -S memtest86+-efi";
+
+/// The files the image lacks come from the medium, checked against the package's record and with its mode and time (as
+/// `pacman -Qkk` checks them), before the boot menu is written: GRUB's memtest86+ entry is there from the first start.
+#[test]
+fn a_packages_boot_files_come_from_the_medium_checked_against_its_record() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let live = with_memtest("memtest86+-efi");
+    on_the_medium(&live, &[MEMTEST_IA32, MEMTEST_X64]);
+    let mut f = live.fake();
+    f.watch.push(("grub-mkconfig".into(), MEMTEST_X64.into()));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    for p in [MEMTEST_IA32, MEMTEST_X64] {
+        assert_eq!(live.read(p), memtest_file(p));
+        let m = std::fs::metadata(format!("{}/{p}", live.target())).unwrap();
+        assert_eq!((m.permissions().mode() & 0o7777, m.mtime()), (0o644, MEMTEST_TIME as i64), "{p}: the record's mode and time");
+    }
+    let dir = std::fs::metadata(format!("{}/boot/memtest86+", live.target())).unwrap();
+    assert_eq!(dir.permissions().mode() & 0o7777, 0o755, "the folder as the record has it");
+    assert!(!std::path::Path::new(&format!("{}/{MEMTEST_X64}.part", live.target())).exists());
+    assert_eq!(f.seen, [("grub-mkconfig".to_string(), Some(memtest_file(MEMTEST_X64)))], "in place when the menu is written");
+    assert_eq!(
+        memtest_lines(&f),
+        ["INFO memtest86+-efi: /boot/memtest86+/memtest86ia32.efi, /boot/memtest86+/memtest86x64.efi taken from the install medium, checked against the package's record (size, SHA-256, mode, owner, time)"]
+    );
+    assert!(live.read("var/log/yggdrasil-install-timing.json").contains("boot files from the install medium"));
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+}
+
+/// A file the medium does not have is left out with a note that says how it comes later; the rest is copied and the
+/// install goes on.
+#[test]
+fn a_boot_file_the_medium_lacks_is_a_note_and_the_install_goes_on() {
+    let live = with_memtest("memtest86+-efi");
+    on_the_medium(&live, &[MEMTEST_X64]);
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert_eq!(live.read(MEMTEST_X64), memtest_file(MEMTEST_X64));
+    assert!(!std::path::Path::new(&format!("{}/{MEMTEST_IA32}", live.target())).exists());
+    assert_eq!(
+        memtest_lines(&f),
+        [
+            "INFO memtest86+-efi: /boot/memtest86+/memtest86x64.efi taken from the install medium, checked against the package's record (size, SHA-256, mode, owner, time)".to_string(),
+            format!("WARN memtest86+-efi (Advanced memory diagnostic tool EFI version): /boot/memtest86+/memtest86ia32.efi not copied, as the install medium does not have them; {MEMTEST_LATER}"),
+        ]
+    );
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+}
+
+/// Started from memory (archiso's copytoram), the medium is not mounted: nothing is copied, and the note says so and how the
+/// files come.
+#[test]
+fn started_from_memory_the_note_says_how_the_boot_files_come() {
+    let live = with_memtest("memtest86+-efi");
+    std::fs::create_dir_all(&live.host.copytoram).unwrap();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert!(!std::path::Path::new(&format!("{}/boot/memtest86+", live.target())).exists(), "no folder without its files");
+    assert_eq!(
+        memtest_lines(&f),
+        [format!("WARN memtest86+-efi (Advanced memory diagnostic tool EFI version): /boot/memtest86+/memtest86ia32.efi, /boot/memtest86+/memtest86x64.efi not copied, as this live system runs from memory, so the install medium is not mounted; {MEMTEST_LATER}")]
+    );
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+}
+
+/// A file on the medium that is not the record's (another content, or another size) keeps none of the package's files: the
+/// one already copied and the folder made for it go too.
+#[test]
+fn a_boot_file_that_is_not_the_records_keeps_none() {
+    let good = memtest_file(MEMTEST_X64);
+    let longer = format!("{good}more");
+    for (x64, why) in [
+        (good.replace("image", "IMAGE"), "its SHA-256 is not the record's".to_string()),
+        (longer.clone(), format!("its size is {} bytes, the record's {}", longer.len(), good.len())),
+    ] {
+        let live = with_memtest("memtest86+-efi");
+        on_the_medium(&live, &[MEMTEST_IA32]);
+        live.dir.write(&format!("bootmnt/{MEMTEST_X64}"), &x64);
+        let mut f = live.fake();
+        f.watch.push(("grub-mkconfig".into(), MEMTEST_IA32.into()));
+        assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+        assert!(!std::path::Path::new(&format!("{}/boot/memtest86+", live.target())).exists(), "{why}: nothing of it stays");
+        assert_eq!(f.seen, [("grub-mkconfig".to_string(), None)]);
+        assert_eq!(
+            memtest_lines(&f),
+            [format!("WARN memtest86+-efi (Advanced memory diagnostic tool EFI version): /boot/memtest86+/memtest86x64.efi from the install medium does not match the package's record ({why}), so none of its files were kept in /boot; {MEMTEST_LATER}")]
+        );
+        assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+    }
+}
+
+/// Only the packages the OS names, and only those installed in the new system: one that is not is said.
+#[test]
+fn only_the_packages_the_os_names_and_has() {
+    let live = with_memtest("");
+    on_the_medium(&live, &[MEMTEST_IA32, MEMTEST_X64]);
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert!(!std::path::Path::new(&format!("{}/boot/memtest86+", live.target())).exists(), "not named: not copied");
+    assert!(memtest_lines(&f).is_empty(), "{:?}", f.out);
+    assert!(!live.read("var/log/yggdrasil-install-timing.json").contains("boot files"));
+    let live = with_memtest("edk2-shell");
+    on_the_medium(&live, &[MEMTEST_IA32, MEMTEST_X64]);
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert!(f
+        .out
+        .contains(&"INFO edk2-shell is not installed in the new system: none of its files are taken from the install medium".to_string()));
+    assert!(!std::path::Path::new(&format!("{}/boot/memtest86+", live.target())).exists());
+}
+
+/// A record that cannot be read copies nothing, with a note.
+#[test]
+fn a_record_that_cannot_be_read_copies_nothing() {
+    let live = with_memtest("memtest86+-efi");
+    on_the_medium(&live, &[MEMTEST_IA32, MEMTEST_X64]);
+    // plain text, not the gzip pacman keeps
+    std::fs::write(format!("{}/var/lib/pacman/local/memtest86+-efi-9.00-1/mtree", live.target()), "#mtree\n/set type=file mode=644\n")
+        .unwrap();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert!(!std::path::Path::new(&format!("{}/boot/memtest86+", live.target())).exists());
+    assert_eq!(
+        memtest_lines(&f),
+        [format!("WARN memtest86+-efi (Advanced memory diagnostic tool EFI version): its record could not be read (invalid gzip header), so nothing was copied into /boot; {MEMTEST_LATER}")]
+    );
+}

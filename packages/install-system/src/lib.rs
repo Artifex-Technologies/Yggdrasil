@@ -42,6 +42,7 @@
 //! messages, the same programs with the same arguments in the same order, the same files and exit codes (parity/compare.py
 //! runs both, the script taken from git).
 
+pub mod boot_files;
 pub mod catalog;
 pub mod conf;
 pub mod disks;

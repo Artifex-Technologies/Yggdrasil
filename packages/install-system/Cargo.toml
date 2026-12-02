@@ -20,8 +20,11 @@ libc = "0.2"
 yggdrasil-pycompat = { path = "../pycompat" }
 # the system font chosen on the Font page: the choices and their fontconfig file
 yggdrasil-conf = { path = "../yggdrasil-conf" }
-# --check-medium: the system image against mkarchiso's airootfs.sha512
+# --check-medium: the system image against mkarchiso's airootfs.sha512; boot_files_from_medium: a file against its package's
+# SHA-256
 sha2 = "0.10"
+# boot_files_from_medium: a package's record (pacman's gzip-compressed mtree), read with the pure-Rust inflate (miniz_oxide)
+flate2 = "1.1"
 
 [dev-dependencies]
 # property tests: random plans (the checks never panic; a refused plan never runs a disk command)

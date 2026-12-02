@@ -11,6 +11,9 @@ from there), with the same interface:
 - since 2026-11-14 (Rust only, nothing the script did): `--prefetch`, the packages the install will download fetched
   beforehand while the window's choices are made (`src/prefetch.rs`; docs/INSTALLER.md), and the install taking them from
   there;
+- since 2026-12-02 (Rust only): the files a package keeps in /boot that the system image lacks, copied from the live medium
+  and checked against the package's record, for the packages the OS names (`boot_files_from_medium`; `src/boot_files.rs`;
+  docs/INSTALLER.md);
 - the same lines out (`STEP n N text`, `INFO`, `WARN`, `ERROR`, `DONE`) and exit codes (0 done, 2 a refused plan, 1 stopped
   or not root); since 2026-12-01 `STEP n N ms text` and `DONE ms` carry the milliseconds since the program started, and a
   `TIMING` line and `/var/log/yggdrasil-install-timing.json` in the new system say what each step took (`src/timing.rs`;
@@ -32,6 +35,7 @@ docs/INSTALLER.md describes the plan, the steps and the contract with the window
 | `src/install.rs` | the steps |
 | `src/prefetch.rs` | `--prefetch`, and the install's use of what it fetched (tests: `tests/prefetch.rs`) |
 | `src/timing.rs` | the install's clock: the milliseconds on the `STEP` lines and the timing record |
+| `src/boot_files.rs` | `boot_files_from_medium`: a package's files in /boot from the live medium, checked against its record (pacman's mtree) as `pacman -Qkk` checks them (tests: the module's own and `tests/install.rs`) |
 | `src/medium.rs` | `--check-medium`: the medium's image read and checked while the pages are answered, and the install's refusal of a damaged one (tests: `tests/medium.rs`) |
 | `src/unattended.rs`, `units/` | `--unattended`, for virtual-machine tests only: the plan from a drive of its own (tests: `tests/unattended.rs`) |
 | `src/sys.rs` | running programs, the clock; the tests put a made-up computer in its place |

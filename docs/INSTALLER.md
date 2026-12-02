@@ -45,6 +45,7 @@ only, in one call (`mount --rbind --make-rslave`), and the cleanup makes everyth
 | `check_medium` | `yes`: the window runs `COMMAND --check-medium` (with pkexec) as it opens: the medium's image is read and checked while the person chooses (below) | the medium is not checked |
 | `components` | what each optional part installs and switches on | |
 | `first_login` | where chosen parts the medium lacks are written down (`{"user", "components"}`) for the OS's own first-login program | they are left for Agora |
+| `boot_files_from_medium` | packages (names, space between) whose files in /boot the system image lacks and the install medium carries at the same path: copied from the medium and checked against the package's record (below) | such a package stays without its /boot files until its next update |
 
 Paths are absolute, without `..`.
 
@@ -305,6 +306,24 @@ ends, so no later pacman skips the hook: the browsers and optional parts of step
 to the kernel or what an image holds rebuilds them as usual. `60-mkinitcpio-remove.hook` is never masked. Since that hook
 would also have copied an updated kernel into `/boot`, the install puts every kernel's `vmlinuz` back right before the images
 are built.
+
+**A package's files in /boot from the medium.** mkarchiso empties the system image's /boot (the live medium starts its kernel
+from the medium itself), so a package with files there comes into the new system recorded but without them: Labyrinth's
+memtest86+-efi, whose GRUB entry ("Memory Tester (memtest86+)") appears only when `/boot/memtest86+/memtest86x64.efi` is
+there. mkarchiso also puts memtest86+'s .efi files on the medium, in its own `/boot/memtest86+`, which archiso mounts at
+`/run/archiso/bootmnt`. For each package `boot_files_from_medium` names that the new system has, right before the boot menu
+is written (step 9), every plain file under /boot in the package's record (its mtree in `/var/lib/pacman/local`, gzip as
+pacman keeps it) that the new system lacks is copied from the same path under `/run/archiso/bootmnt` (no link followed),
+given the record's owner, mode and time, and checked as `pacman -Qkk` checks it (size, SHA-256, mode, owner, time) before it
+takes its name; a folder it needs is made with the record's owner and mode. An `INFO` line names the files copied. A file
+that is not the record's keeps none of the package's files (those already copied and the folders made for them are removed
+again), and a file the medium lacks is left out: both are `WARN` lines, so the window keeps them as notes, and they say how
+the files come later (the package's next update, or `sudo pacman -S NAME` now). Started with archiso's `copytoram` (the image
+copied into memory at boot, which unmounts the medium), nothing can be copied, and the note says so. The install never stops
+for it. Tested on the made-up computer (the files copied and checked before the menu is written, a file the medium lacks, a
+start from memory, a file that is not the record's, a record that cannot be read), and with memtest86+-efi 9.00's own record
+and files in a user namespace: afterwards `pacman --root NEW -Qkk memtest86+-efi` found both .efi files as the package has
+them.
 
 **Timing.** The program's clock starts when it does. Each `STEP` line carries the milliseconds since then and `DONE` the
 total. Right before the new system is unmounted, the program writes `/var/log/yggdrasil-install-timing.json` into it (0644)

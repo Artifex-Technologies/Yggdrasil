@@ -75,6 +75,9 @@ pub struct Host {
     /// /proc/meminfo, and the root-only folder in memory where --check-medium leaves its verdict (medium.rs)
     pub meminfo: String,
     pub medium_check: String,
+    /// where archiso mounts the install medium itself (/run/archiso/bootmnt: its own /boot beside the image's folder); not
+    /// mounted when archiso copied the image into memory (`copytoram`)
+    pub boot_medium: String,
 }
 
 impl Host {
@@ -98,6 +101,7 @@ impl Host {
             dev: "/dev".into(),
             meminfo: "/proc/meminfo".into(),
             medium_check: "/run/yggdrasil-install".into(),
+            boot_medium: "/run/archiso/bootmnt".into(),
         }
     }
 }
@@ -315,7 +319,7 @@ pub fn network_for(data: &[u8], login: &str) -> Vec<u8> {
 }
 
 /// An error as the script words it (its OSError's strerror): no file name, which here could be a network's.
-fn why(e: &std::io::Error) -> String {
+pub(crate) fn why(e: &std::io::Error) -> String {
     e.raw_os_error().map(py::strerror).unwrap_or_else(|| e.to_string())
 }
 
@@ -562,7 +566,7 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
-    fn t(&self, rest: &str) -> String {
+    pub(crate) fn t(&self, rest: &str) -> String {
         format!("{}{rest}", self.os.target)
     }
 
@@ -1616,6 +1620,10 @@ FILES+=(/crypto_keyfile.bin)
         self.timed("browsers", |me| me.set_up_browsers(p))?;
         self.timed("optional parts", |me| me.set_up_extras(p))?;
         self.step(9)?;
+        // the files mkarchiso left out of the image's /boot, before the menu that names them is written (boot_files.rs)
+        if !self.os.boot_files_from_medium.is_empty() {
+            self.timed("boot files from the install medium", |me| me.boot_files_from_medium())?;
+        }
         self.boot_menu()?;
         // the firmware's boot entry only now: an install stopped before the Install click (or before this) changed nothing there
         let esp = plan.iter().find(|u| u.1 == "/boot/efi").map(|u| arg(&u.0)).transpose()?.unwrap_or_default();

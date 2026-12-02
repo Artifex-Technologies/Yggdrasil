@@ -22,6 +22,13 @@ controller). Since 2026-12-02 an entry may also say `chosen_if_cmdline`, a word 
 (`/proc/cmdline`, whole words) that ticks it in the installer; the installed system's device offers ignore it. An older
 Yggdrasil ticks nothing by it. Used by: Labyrinth OS's `accessibility` entry (`accessibility=on`, its boot entry with speech).
 
+Since 2026-12-02 the installer integration may say `boot_files_from_medium`, package names: the files each keeps in /boot that
+the system image lacks (mkarchiso empties its /boot) are copied from the same path on the live medium (archiso's
+`/run/archiso/bootmnt`) before the boot menu is written, and kept only when they are what the package's record says
+([INSTALLER.md](INSTALLER.md)). An older Yggdrasil ignores the key: the package stays without those files until its next
+update. Used by: Labyrinth OS's installer integration (`memtest86+-efi`, so GRUB's memory tester entry is there from the first
+start).
+
 ### The assistant's update verdict (`update_verdict` in an `assistant` integration file)
 
 A file whose first line is `approved` or `held`, then one `name old -> new` line per update tried; Settings > General >

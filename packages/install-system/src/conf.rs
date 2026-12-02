@@ -125,6 +125,8 @@ pub struct Os {
     pub extras_file: Option<String>,
     pub components_file: Option<String>,
     pub first_login_file: Option<String>,
+    /// Packages whose files in /boot are taken from the live medium (boot_files.rs): mkarchiso leaves the image's /boot empty.
+    pub boot_files_from_medium: Vec<String>,
     /// What GRUB is set up with, in order: a short menu and no submenu or recovery entries.
     pub grub_defaults: Vec<(String, String)>,
 }
@@ -148,6 +150,7 @@ impl Default for Os {
             extras_file: None,
             components_file: None,
             first_login_file: None,
+            boot_files_from_medium: vec![],
             grub_defaults: [
                 ("GRUB_TIMEOUT", "2"),
                 // the first entry, not the last one chosen: remembering means GRUB writing its grubenv file, which it cannot do
@@ -217,6 +220,11 @@ pub fn configure(conf: &Conf, release: &Conf, env_sfs: Option<&str>, env_target:
     os.extras_file = absolute(conf.get("extras"));
     os.components_file = absolute(conf.get("components"));
     os.first_login_file = absolute(conf.get("first_login"));
+    os.boot_files_from_medium = pycompat::split(conf.text("boot_files_from_medium"))
+        .into_iter()
+        .filter(|n| crate::boot_files::package_name(n))
+        .map(str::to_string)
+        .collect();
     os.grub_defaults.push(("GRUB_DISTRIBUTOR".into(), os.name.clone()));
     Ok(os)
 }
@@ -275,6 +283,7 @@ mod tests {
             ("groups", "users wheel"),
             ("min_size_gb", "40"),
             ("first_login", "/var/lib/n/first.json"),
+            ("boot_files_from_medium", "memtest86+-efi ../x Bad"),
         ]);
         let os = configure(&conf, &release, None, None).unwrap();
         assert_eq!((os.name.as_str(), os.id.as_str()), ("LykanOS", "lykanos"));
@@ -287,6 +296,7 @@ mod tests {
         assert_eq!(os.groups, ["users", "wheel"]);
         assert_eq!(os.min_bytes, 40 * GIB);
         assert_eq!(os.first_login_file.as_deref(), Some("/var/lib/n/first.json"));
+        assert_eq!(os.boot_files_from_medium, ["memtest86+-efi"], "package names only");
         assert_eq!(os.grub_defaults.last().unwrap(), &("GRUB_DISTRIBUTOR".to_string(), "LykanOS".to_string()));
         let os = configure(&Conf::default(), &Conf::from_pairs(&[("NAME", "Labyrinth OS"), ("ID", "labyrinth")]), None, None).unwrap();
         assert_eq!(os.name, "Labyrinth", "os-release's name without the ' OS'");
@@ -308,6 +318,7 @@ mod tests {
         assert_eq!((os.name.as_str(), os.id.as_str()), ("Linux", "linux"));
         assert_eq!(os.cleanup, None);
         assert_eq!(os.browsers_file, None);
+        assert!(os.boot_files_from_medium.is_empty());
         assert_eq!(
             configure(&Conf::from_pairs(&[("min_size_gb", "\u{b2}")]), &Conf::default(), None, None),
             Err(Fail::Crash("invalid literal for int() with base 10: '\u{b2}'".into()))

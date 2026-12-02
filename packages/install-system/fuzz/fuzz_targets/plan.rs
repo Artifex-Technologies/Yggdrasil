@@ -82,6 +82,7 @@ fuzz_target!(|data: &[u8]| {
         dev: "/nonexistent".into(),
         meminfo: "/nonexistent".into(),
         medium_check: "/nonexistent".into(),
+        boot_medium: "/nonexistent".into(),
     };
     let env = install_system::Env { sfs: Some("/nonexistent".into()), target: Some("/nonexistent/target".into()) };
     let mut sys = Nothing::default();
