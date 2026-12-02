@@ -1248,7 +1248,6 @@ impl State {
             section: 0,
             open: true,
             pinned: false,
-            voice_ui: false,
             picker: false,
             mixer: false,
             night: false,
@@ -1275,7 +1274,6 @@ impl State {
                 section,
                 open: true,
                 pinned: true,
-                voice_ui: false,
                 picker: false,
                 mixer: false,
                 night: false,
@@ -2561,7 +2559,7 @@ impl State {
             _ => (false, 0.0),
         };
         let (tab, focus) = match &self.popup {
-            Some(Popup { kind: PopupKind::Fylgja(st), .. }) if fylgja::titles(&self.model, st) => (Some(st.section), st.focus),
+            Some(Popup { kind: PopupKind::Fylgja(st), .. }) if fylgja::titles(st) => (Some(st.section), st.focus),
             _ => (None, None),
         };
         // looking at the notification list reads it
@@ -2766,9 +2764,7 @@ impl State {
             Some(PopupKind::Calendar { offset }) => *offset = (*offset + by).clamp(-1200, 1200),
             Some(PopupKind::Fylgja(st)) => {
                 st.focus = None; // the mouse is in use: no keyboard focus ring
-                if st.voice_ui {
-                    // the voice card has nothing to scroll
-                } else if !st.open {
+                if !st.open {
                     st.open = true; // the wheel opens the full notch at its first section
                     st.section = 0;
                 } else if st.section == fylgja::NOTIFS && self.pointer_pos.1 > 40.0 {
@@ -2903,7 +2899,6 @@ impl State {
                 self.model.fylgja.wall_page = (self.model.fylgja.wall_page as i32 + by).rem_euclid(pages) as usize;
                 self.dirty = true;
             }
-            FAct::VoiceStop => self.send_recording(),
             FAct::TopToggle => {
                 self.model.fylgja.top_ram = !self.model.fylgja.top_ram;
                 self.dirty = true;
@@ -3342,7 +3337,7 @@ impl State {
         // Fylgja: the arrows move the focus along the section titles, Enter or Space opens one, Escape closes (fylgja::key_act)
         if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &self.popup {
             let shift = self.xkb.as_ref().is_some_and(|x| x.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE));
-            let act = fylgja::key_act(st, fylgja::titles(&self.model, st), key, shift);
+            let act = fylgja::key_act(st, fylgja::titles(st), key, shift);
             let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut self.popup else { return };
             match act {
                 fylgja::KeyAct::Focus(i) => st.focus = Some(i),
@@ -5864,7 +5859,7 @@ impl State {
                 self.dirty = true;
             }
             // the small card with nothing playing has nothing to show: put it away
-            let nothing = matches!(&self.popup, Some(Popup { kind: PopupKind::Fylgja(f), .. }) if !f.open && !f.pinned && !f.voice_ui)
+            let nothing = matches!(&self.popup, Some(Popup { kind: PopupKind::Fylgja(f), .. }) if !f.open && !f.pinned)
                 && self.model.fylgja.snap.ready
                 && self.model.fylgja.snap.media.is_none();
             if nothing {

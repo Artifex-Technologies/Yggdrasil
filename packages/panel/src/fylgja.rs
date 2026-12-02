@@ -34,8 +34,6 @@ pub struct FyState {
     pub open: bool,
     /// Opened by a shortcut: it stays until Esc or a click outside, instead of closing when the pointer leaves.
     pub pinned: bool,
-    /// The assistant's voice card is showing (a question is being recorded, answered or has failed).
-    pub voice_ui: bool,
     /// Controls: the list of sound outputs is dropped down from the Audio tile.
     pub picker: bool,
     /// Controls: the volume's mixer (every app playing sound) is dropped down under the volume bar.
@@ -847,7 +845,6 @@ pub enum FAct {
     WallPage(i32),
     /// Open the full notch from the small card.
     Expand,
-    VoiceStop,
     /// The Controls tiles.
     Wifi,
     WifiMore,
@@ -950,25 +947,16 @@ const FAINT: Rgba = (60, 60, 72, 255);
 
 /// Whether there is anything to show: the small card only appears when something is playing.
 pub fn visible(m: &Model, st: &FyState) -> bool {
-    st.open || st.voice_ui || m.fylgja.snap.media.is_some()
+    st.open || m.fylgja.snap.media.is_some()
 }
 
-/// Whether the section titles are showing in the bar: the full notch is open and the assistant's voice card is not over it.
-pub fn titles(m: &Model, st: &FyState) -> bool {
-    st.open && !(st.voice_ui && m.fylgja.voice != Voice::Idle)
+/// Whether the section titles are showing in the bar: the full notch is open.
+pub fn titles(st: &FyState) -> bool {
+    st.open
 }
 
 /// The card's size in logical pixels for what it is showing.
 pub fn card_size(m: &Model, st: &FyState) -> (f32, f32) {
-    if st.voice_ui && m.fylgja.voice != Voice::Idle {
-        let h = match &m.fylgja.voice {
-            Voice::Listening(_) => 128.0,
-            Voice::Thinking(h) if !h.is_empty() => 118.0,
-            Voice::Thinking(_) => 96.0,
-            _ => 130.0,
-        };
-        return (440.0, h);
-    }
     if st.open {
         return match st.section {
             0 => (440.0, controls_height(m, st)),
@@ -1513,74 +1501,6 @@ pub fn paint(
         let tw = paint::text_width(font, size * s, text);
         paint::draw_text(pix, font, size * s, (cx + cw / 2.0) * s - tw / 2.0, y * s, c, text);
     };
-
-    // ---- the assistant's voice card
-    if st.voice_ui && d.voice != Voice::Idle {
-        match &d.voice {
-            Voice::Listening(secs) => {
-                // a pulse that breathes with the seconds
-                let r = if secs % 2 == 0 { 9.0 } else { 7.0 };
-                paint::fill_circle(pix, (x0 + 14.0) * s, (cy + 34.0) * s, (r + 7.0) * s, paint::accent(70));
-                paint::fill_circle(pix, (x0 + 14.0) * s, (cy + 34.0) * s, r * s, paint::accent(255));
-                paint::draw_text(
-                    pix,
-                    &fonts.bold,
-                    15.0 * s,
-                    (x0 + 42.0) * s,
-                    (cy + 34.0) * s,
-                    WHITE,
-                    &format!("Listening…  {}:{:02}", secs / 60, secs % 60),
-                );
-                paint::draw_text(
-                    pix,
-                    &fonts.regular,
-                    12.0 * s,
-                    x0 * s,
-                    (cy + 72.0) * s,
-                    DIM,
-                    "Ask your question. Press the shortcut again to send it, Esc to cancel.",
-                );
-                let b = (x0 + inner - 74.0, cy + ch - 40.0, 74.0, 28.0);
-                paint::fill_rounded(
-                    pix,
-                    b.0 * s,
-                    b.1 * s,
-                    b.2 * s,
-                    b.3 * s,
-                    10.0 * s,
-                    if over(pointer, b) { (150, 110, 232, 255) } else { paint::accent(255) },
-                );
-                let lw = paint::text_width(&fonts.bold, 12.5 * s, "Send");
-                paint::draw_text(pix, &fonts.bold, 12.5 * s, (b.0 + b.2 / 2.0) * s - lw / 2.0, (b.1 + b.3 / 2.0) * s, WHITE, "Send");
-                hits.push(FHit { rect: b, act: FAct::VoiceStop });
-            }
-            Voice::Thinking(heard) => {
-                paint::fill_circle(pix, (x0 + 14.0) * s, (cy + 40.0) * s, 7.0 * s, paint::accent(255));
-                paint::draw_text(
-                    pix,
-                    &fonts.bold,
-                    15.0 * s,
-                    (x0 + 42.0) * s,
-                    (cy + 40.0) * s,
-                    WHITE,
-                    &format!("{} is thinking…", crate::assistant::name()),
-                );
-                if !heard.is_empty() {
-                    paint::draw_text(
-                        pix,
-                        &fonts.regular,
-                        12.5 * s,
-                        x0 * s,
-                        (cy + 76.0) * s,
-                        DIM,
-                        &fit(&fonts.regular, 12.5 * s, heard, inner * s),
-                    );
-                }
-            }
-            Voice::Idle => {}
-        }
-        return (card, hits);
-    }
 
     // ---- the small card: what is playing
     if !st.open {
