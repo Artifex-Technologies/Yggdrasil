@@ -33,7 +33,7 @@ only, in one call (`mount --rbind --make-rslave`), and the cleanup makes everyth
 | --- | --- | --- |
 | `name` | the OS's name in messages, the boot menu, the EFI entry and the disk labels | `NAME` in os-release, less " OS" |
 | `medium` | the squashfs to copy | `/run/archiso/bootmnt/<ID>/x86_64/airootfs.sfs` (`ID` from os-release, archiso's `install_dir`); when archiso copied it into memory at boot (`copytoram`) and unmounted the stick, `/run/archiso/copytoram/airootfs.sfs`, and the stick is still kept off the disk list (found by `archisosearchuuid`) |
-| `cleanup` | a program run inside the new system first, taking away what belongs to the live medium (its account, its automatic sign-in, its no-password rules) | a warning: the new system keeps them |
+| `cleanup` | a program run inside the new system first, taking away what belongs to the live medium (its account, its automatic sign-in, its no-password rules); a failure stops the install, a `WARNING:` line in its output becomes a note. While it runs, the start-up image's pacman hook is masked (below) | a warning: the new system keeps them |
 | `finish` | a program run inside the new system last; a failure stops the install, a `WARNING:` line in its output becomes a note | nothing |
 | `boot_menu_theme` | a program run inside after the plain boot menu is written | the plain menu |
 | `kernel_options` | the kernel's options in GRUB | `quiet` |
@@ -265,9 +265,21 @@ Argon2 single-threaded: measured in a VM on my PC, GRUB opened this disk in 3.8 
 medium (`unsquashfs`), sets it up inside (the OS's `cleanup` program, language, keyboard, time zone, name, the account in `wheel`
 with sudo; root stays locked; greetd as the login screen), builds the start-up images (`sd-encrypt` or `encrypt`, whichever the
 system's mkinitcpio uses; every kernel's at the same time, one `mkinitcpio -p` for each preset in `/etc/mkinitcpio.d`, each exit
-code checked, `mkinitcpio -P` where there is no preset), installs GRUB (plus the firmware's fallback path) with the OS's `boot_menu_theme`, and runs its
+code checked, `mkinitcpio -P` where there is no preset; first every kernel's `vmlinuz` is put back in `/boot` as its package has
+it), installs GRUB (plus the firmware's fallback path) with the OS's `boot_menu_theme`, and runs its
 `finish` program. Labyrinth's integration file names `labyrinth-install-cleanup`, `labyrinth-install-bootfinish` and
 `labyrinth-grub-theme` for those.
+
+**The image hook while the OS cleans up.** The OS's `cleanup` program may remove or install packages (Labyrinth removes the
+graphics drivers the computer does not need there). Each such pacman run would rebuild every start-up image through
+mkinitcpio's pacman hook, and the images are built in the next step anyway. So while `cleanup` runs, the new system's own `/run`
+(a fresh tmpfs, gone at the unmount) holds `/run/yggdrasil-install/hooks/90-mkinitcpio-install.hook`, a link to `/dev/null`;
+an OS program that finds that folder gives its pacman `--hookdir /etc/pacman.d/hooks --hookdir /run/yggdrasil-install/hooks`
+(the second folder's hook of the same name wins, and a link to `/dev/null` masks it). The folder is removed when `cleanup`
+ends, so no later pacman skips the hook: the browsers and optional parts of step 8 come after the images, and a change there
+to the kernel or what an image holds rebuilds them as usual. `60-mkinitcpio-remove.hook` is never masked. Since that hook
+would also have copied an updated kernel into `/boot`, the install puts every kernel's `vmlinuz` back right before the images
+are built.
 
 **Timing.** The program's clock starts when it does. Each `STEP` line carries the milliseconds since then and `DONE` the
 total. Right before the new system is unmounted, the program writes `/var/log/yggdrasil-install-timing.json` into it (0644)

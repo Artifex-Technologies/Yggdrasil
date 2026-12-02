@@ -139,6 +139,12 @@ pub struct Fake {
     pub virt: String,
     /// the groups of jobs run at the same time (System::together), as they were asked
     pub together: Vec<Vec<Vec<Vec<String>>>>,
+    /// a look into the new system while a program runs in it: (program, path in the new system)
+    pub watch: Vec<(String, String)>,
+    /// what was seen then: (program, the path's link target or text, None when it was not there)
+    pub seen: Vec<(String, Option<String>)>,
+    /// argv prefixes (inside the new system: the program's own argv) that print this on standard output and exit 0
+    pub answers: Vec<(Vec<String>, String)>,
 }
 
 /// How long each made-up program takes, and the copy.
@@ -168,6 +174,9 @@ pub fn medium() -> Vec<(String, String)> {
         ("etc/mkinitcpio.conf", "HOOKS=(base systemd autodetect modconf kms keyboard sd-vconsole block filesystems fsck)\n"),
         ("etc/xdg/mimeapps.list", "[Default Applications]\ntext/html=vivaldi-stable.desktop\n"),
         ("boot/initramfs-linux.img", "image\n"),
+        ("boot/vmlinuz-linux", "the kernel\n"),
+        ("usr/lib/modules/6.99-1-example/pkgbase", "linux\n"),
+        ("usr/lib/modules/6.99-1-example/vmlinuz", "the kernel\n"),
         ("boot/initramfs-linux-lts.img", "image\n"),
         ("etc/mkinitcpio.d/linux.preset", "PRESETS=('default')\n"),
         ("etc/mkinitcpio.d/linux-lts.preset", "PRESETS=('default')\n"),
@@ -212,6 +221,9 @@ impl Fake {
             on_ready: None,
             virt: "none".into(),
             together: vec![],
+            watch: vec![],
+            seen: vec![],
+            answers: vec![],
         }
     }
 
@@ -455,9 +467,19 @@ impl System for Fake {
         let failing = self.fail_at == Some(self.calls.len() - 1);
         self.failed.push(failing);
         let own = if argv[0] == "chroot" { &argv[4..] } else { argv };
+        for (prog, path) in &self.watch {
+            if argv[0] == "chroot" && own.first() == Some(prog) {
+                let p = format!("{}/{path}", self.target);
+                let seen = std::fs::read_link(&p).map(|l| l.to_string_lossy().into_owned()).or_else(|_| std::fs::read_to_string(&p)).ok();
+                self.seen.push((prog.clone(), seen));
+            }
+        }
         if failing || self.fail.iter().any(|f| own.starts_with(f)) {
             *self.failed.last_mut().unwrap() = true;
             return Ok(out(1, "", "failed (made up)\n"));
+        }
+        if let Some((_, said)) = self.answers.iter().find(|(prefix, _)| own.starts_with(prefix)) {
+            return Ok(out(0, said, ""));
         }
         let rest = &argv[1..];
         Ok(match argv[0].as_str() {

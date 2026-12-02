@@ -30,6 +30,13 @@ const MIN_ROOT: i128 = 20 * GIB;
 const MIN_ESP: i128 = 260 * MIB;
 const SUBVOLUMES: [(&str, &str); 4] = [("@", ""), ("@home", "home"), ("@cache", "var/cache"), ("@log", "var/log")];
 const INSIDE_PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin";
+/// A folder of pacman hooks inside the new system's own /run (a fresh tmpfs, gone at the unmount) that masks the start-up
+/// image's hook while the OS's clean-up runs: a pacman of the OS given `--hookdir /etc/pacman.d/hooks --hookdir HOOKS` (only
+/// when this folder exists) then leaves the images alone, since step 7 builds them all anyway (Labyrinth LAB-66).
+pub const HOOKS: &str = "/run/yggdrasil-install/hooks";
+/// The hook masked there (a link to /dev/null). 60-mkinitcpio-remove.hook stays: no kernel is removed.
+pub const IMAGE_HOOK: &str = "90-mkinitcpio-install.hook";
+
 /// Where NetworkManager keeps the networks it joins (with their passwords), on the live system and on the new one.
 pub const NM_CONNECTIONS: &str = "/etc/NetworkManager/system-connections";
 
@@ -362,6 +369,44 @@ impl<'a> Ctx<'a> {
     fn step(&mut self, n: usize) -> R<()> {
         let ms = self.timing.step(n, STEPS[n - 1]);
         self.say("STEP", &format!("{n} {} {ms} {}", STEPS.len(), STEPS[n - 1]))
+    }
+
+    /// The OS's programs' `WARNING:` lines as notes (the install goes on).
+    fn say_warnings(&mut self, stdout: &str) -> R<()> {
+        for line in pycompat::splitlines(stdout) {
+            if line.contains("WARNING") {
+                let note = line.split_once("WARNING:").map_or(line, |(_, after)| after);
+                self.say("WARN", pycompat::strip(note))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Every installed kernel back in /boot as its package has it (`/usr/lib/modules/VERSION/vmlinuz` to
+    /// `/boot/vmlinuz-PKGBASE`, for kernels with a package base), right before the images are built: a kernel the OS's
+    /// clean-up updated while the image hook was masked left its old copy in /boot, which that hook would have replaced.
+    fn kernels_to_boot(&mut self) -> R<()> {
+        let modules = self.t("/usr/lib/modules");
+        let mut dirs = py::listdir(&modules).unwrap_or_default();
+        dirs.sort();
+        for d in dirs {
+            let dir = py::join(&modules, &d);
+            let (Ok(base), Ok(kernel)) = (std::fs::read(py::join(&dir, "pkgbase")), std::fs::read(py::join(&dir, "vmlinuz"))) else {
+                continue;
+            };
+            let base = String::from_utf8_lossy(&base).trim().to_string();
+            let ok = !base.is_empty() && base.bytes().all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c));
+            let dst = self.t(&format!("/boot/vmlinuz-{base}"));
+            if !ok || std::fs::read(&dst).is_ok_and(|have| have == kernel) {
+                continue;
+            }
+            let part = format!("{dst}.part");
+            write_bytes(&part, &kernel)
+                .and_then(|()| py::chmod(&part, 0o644))
+                .and_then(|()| std::fs::rename(&part, &dst).map_err(|e| py::oserror(&e, &dst)))?;
+            self.say("INFO", &format!("the kernel in /boot follows its package: {base}"))?;
+        }
+        Ok(())
     }
 
     /// Runs `f` as a part of a step whose time is recorded on its own (timing.rs).
@@ -813,7 +858,19 @@ impl<'a> Ctx<'a> {
         // and its kernels and start-up image presets put back
         match self.os.cleanup.clone() {
             Some(c) if py::exists(&self.t(&c)) => {
-                self.timed("the system's clean-up", |me| me.inside(&[c], None, true))?;
+                let hooks = self.t(HOOKS);
+                py::makedirs(&hooks)?;
+                py::symlink("/dev/null", &py::join(&hooks, IMAGE_HOOK))?;
+                let r = self.timed("the system's clean-up", |me| me.inside(&[c], None, false));
+                // the mask goes whatever happened: no pacman after this one skips the image hook
+                std::fs::remove_dir_all(&hooks).map_err(|e| py::oserror(&e, &hooks))?;
+                let r = r?;
+                self.say_warnings(&r.stdout)?;
+                if r.code != 0 {
+                    // as a failing program always stopped it here (its name and error output)
+                    let argv = self.inside_argv(&[self.os.cleanup.clone().unwrap_or_default()]);
+                    checked(&argv, r)?;
+                }
             }
             _ => self.say(
                 "WARN",
@@ -1223,6 +1280,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn initramfs(&mut self, encrypted: bool) -> R<()> {
+        self.kernels_to_boot()?;
         py::makedirs(&self.t("/etc/mkinitcpio.conf.d"))?;
         if encrypted {
             let hook = if self.systemd_initramfs()? { "sd-encrypt" } else { "encrypt" };
@@ -1417,12 +1475,7 @@ FILES+=(/crypto_keyfile.bin)
         self.step(10)?;
         if let Some(finish) = self.os.finish.clone().filter(|f| py::exists(&self.t(f))) {
             let r = self.timed("the system's last checks", |me| me.inside(&[finish], None, false))?;
-            for line in pycompat::splitlines(&r.stdout) {
-                if line.contains("WARNING") {
-                    let note = line.split_once("WARNING:").map_or(line, |(_, after)| after);
-                    self.say("WARN", pycompat::strip(note))?;
-                }
-            }
+            self.say_warnings(&r.stdout)?;
             if r.code != 0 {
                 let said = if r.stdout.is_empty() { &r.stderr } else { &r.stdout };
                 return stop(format!("the last checks of the new system failed: {}", tail_chars(pycompat::strip(said), 400)));
@@ -1437,6 +1490,12 @@ FILES+=(/crypto_keyfile.bin)
         let ms = self.timing.now();
         self.say("DONE", &ms.to_string())
     }
+}
+
+/// A file's bytes, written anew (no link followed: an old file or link there is replaced).
+fn write_bytes(path: &str, data: &[u8]) -> R<()> {
+    let _ = std::fs::remove_file(path);
+    std::fs::write(path, data).map_err(|e| py::oserror(&e, path))
 }
 
 /// A program's output, or the install stopped with its error output when it did not exit 0.

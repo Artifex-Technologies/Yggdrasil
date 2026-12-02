@@ -852,3 +852,61 @@ fn a_failed_image_build_stops_the_install() {
     }
     assert!(f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"]), "unmounted");
 }
+
+/// LAB-66 step 6: while the OS's clean-up runs (Labyrinth removes the drivers this computer does not need there), the start-up
+/// image's pacman hook is masked in the new system's /run; the mask is gone before the images are built and before any
+/// later pacman; the kernels in /boot follow their packages before the images are built.
+#[test]
+fn the_image_hook_is_masked_only_while_the_cleanup_runs() {
+    let live = Live::new();
+    let mut f = live.fake();
+    let hook = "run/yggdrasil-install/hooks/90-mkinitcpio-install.hook";
+    for prog in ["/usr/local/bin/example-install-cleanup", "mkinitcpio", "pacman", "/usr/local/bin/example-install-finish"] {
+        f.watch.push((prog.into(), hook.into()));
+    }
+    f.watch.push(("mkinitcpio".into(), "boot/vmlinuz-linux".into()));
+    // the clean-up updated the kernel package while the hook was masked: /boot still has the old one
+    f.medium.retain(|(p, _)| p != "boot/vmlinuz-linux");
+    f.medium.push(("boot/vmlinuz-linux".into(), "the old kernel\n".into()));
+    f.installed.push("monitor-git".into());
+    let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\""), ("extras", "[]")]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let seen = |prog: &str, what: Option<&str>| f.seen.iter().filter(|(p, s)| p == prog && s.as_deref() == what).count();
+    assert_eq!(seen("/usr/local/bin/example-install-cleanup", Some("/dev/null")), 1, "{:?}", f.seen);
+    assert_eq!(seen("mkinitcpio", Some("/dev/null")), 0, "{:?}", f.seen);
+    assert_eq!(seen("pacman", Some("/dev/null")), 0, "step 8's pacman keeps the hook: {:?}", f.seen);
+    assert_eq!(seen("/usr/local/bin/example-install-finish", None), 1, "{:?}", f.seen);
+    assert_eq!(seen("mkinitcpio", Some("the kernel\n")), 2, "both builds saw the package's kernel: {:?}", f.seen);
+    assert_eq!(live.read("boot/vmlinuz-linux"), "the kernel\n");
+    assert!(f.out.contains(&"INFO the kernel in /boot follows its package: linux".to_string()), "{:?}", f.out);
+    assert!(!std::path::Path::new(&format!("{}/run/yggdrasil-install", live.target())).join("hooks").exists());
+    // a kernel already in place is left alone, and one with an odd package base is passed over
+    let live = Live::new();
+    let mut f = live.fake();
+    f.medium.push(("usr/lib/modules/6.99-2-odd/pkgbase".into(), "../x\n".into()));
+    f.medium.push(("usr/lib/modules/6.99-2-odd/vmlinuz".into(), "odd\n".into()));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert!(!f.out.iter().any(|l| l.contains("follows its package")), "{:?}", f.out);
+    assert!(!std::path::Path::new(&format!("{}/boot/vmlinuz-../x", live.target())).exists());
+}
+
+/// The clean-up's WARNING lines are notes, as the finishing program's are; a failing clean-up still stops the install, and
+/// its mask goes with it.
+#[test]
+fn the_cleanup_warns_or_stops() {
+    let live = Live::new();
+    let mut f = live.fake();
+    f.answers.push((
+        vec!["/usr/local/bin/example-install-cleanup".into()],
+        "example-install-cleanup: restored kernels\nexample-install-cleanup: WARNING: hardware setup did not finish\n".into(),
+    ));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert!(f.out.contains(&"WARN hardware setup did not finish".to_string()), "{:?}", f.out);
+    let live = Live::new();
+    let mut f = live.fake();
+    f.fail.push(vec!["/usr/local/bin/example-install-cleanup".into()]);
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    assert_eq!(f.out.last().unwrap(), "ERROR /usr/local/bin/example-install-cleanup failed: failed (made up)");
+    assert!(!std::path::Path::new(&format!("{}/run/yggdrasil-install/hooks", live.target())).exists());
+    assert!(f.program_calls("mkinitcpio").is_empty());
+}
