@@ -260,26 +260,11 @@ fn the_power_buttons_and_the_picture_of_an_account_without_one_are_on_the_main_d
     std::thread::sleep(Duration::from_secs(1));
     drop(g);
     assert_eq!(std::fs::read_to_string(&log).unwrap_or_default(), "poweroff\n");
-    let _ = std::fs::remove_dir_all(&tmp);
-}
+    std::fs::remove_file(&log).unwrap();
 
-/// The on-screen keyboard (YGG-32): a click on its button beside the field draws the keyboard along the bottom of the main
-/// display, and nowhere else.
-#[cfg(feature = "test-auth")]
-#[test]
-fn the_on_screen_keyboard_shows_on_the_main_display() {
-    if !tools() {
-        return;
-    }
-    let tmp = std::env::temp_dir().join(format!("ygg-greeter-osk-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
-    let chosen = tmp.join("display.conf");
-    std::fs::write(&chosen, "main_connector = HEADLESS-2\n").unwrap();
-    Command::new("chmod").args(["644"]).arg(&chosen).status().unwrap();
-    let log = tmp.join("power.log");
-    let log_s = log.to_str().unwrap();
-    // the bottom 200 rows of the middle (main) screen's middle half, where the keyboard goes
+    // the on-screen keyboard (YGG-32): a click on its button beside the field (Ctrl+O in the test's keys clicks it where it was
+    // drawn) draws the keyboard along the bottom of the main display, and nowhere else; no power button is pressed. (Here, in
+    // turn, rather than in a test of its own: another cage at the same time slows CI's.)
     let bottom = |p: &(usize, usize, Vec<u8>)| -> Vec<u8> {
         let (w, h, rgb) = (p.0, p.1, &p.2);
         let sw = w / SCREENS;
@@ -289,16 +274,12 @@ fn the_on_screen_keyboard_shows_on_the_main_display() {
         }
         out
     };
-    let g = Greeter::start(&tmp, "osk-hidden", &chosen, &[("YGGDRASIL_GREETER_TEST_POWER", log_s)]);
-    let bare = g.wait_for(|_| true);
-    drop(g);
-    assert!(bare.0 > 0, "the login screen was drawn");
     let g = Greeter::start(&tmp, "osk", &chosen, &[("YGGDRASIL_GREETER_TEST_POWER", log_s), ("YGGDRASIL_GREETER_TEST_KEYS", "\u{f}")]);
     let differ = |p: &(usize, usize, Vec<u8>)| bottom(p).chunks(3).zip(bottom(&bare).chunks(3)).filter(|(a, b)| a != b).count();
-    let shown = g.wait_for(|p| differ(p) > 20_000);
+    let keyboard = g.wait_for(|p| differ(p) > 20_000);
     drop(g);
-    assert!(differ(&shown) > 20_000, "the keyboard is drawn along the bottom ({} pixels differ)", differ(&shown));
-    let lit = lit_per_screen(shown.0, shown.1, &shown.2);
+    assert!(differ(&keyboard) > 20_000, "the keyboard is drawn along the bottom ({} pixels differ)", differ(&keyboard));
+    let lit = lit_per_screen(keyboard.0, keyboard.1, &keyboard.2);
     assert!(lit[0] == 0 && lit[1] > 0 && lit[2] == 0, "on the main display only: lit pixels per screen {lit:?}");
     assert!(!log.exists(), "no power button was pressed");
     let _ = std::fs::remove_dir_all(&tmp);

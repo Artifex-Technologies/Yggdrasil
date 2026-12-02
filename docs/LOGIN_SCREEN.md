@@ -83,9 +83,10 @@ The login screen has the lock screen's own keyboard ([LOCKSCREEN.md](LOCKSCREEN.
 display, and its keys are pressed with a click or a finger's tap (the greeter takes the touchscreen for this and the power
 buttons). The power buttons move up above it while it shows. The login screen cannot tell whether a 2-in-1 is folded into a
 tablet (the tablet watcher runs in a signed-in session), so here the button is the only way to show it. Screen readers get the
-button and the keys as on the lock screen. Test: `the_on_screen_keyboard_shows_on_the_main_display` in
-`tests/greeter_screens.rs` (the test build in cage: Ctrl+O in `YGGDRASIL_GREETER_TEST_KEYS` clicks the button where it was
-drawn; the keyboard drawn along the bottom of the main display, the other screens still black, no power button pressed).
+button and the keys as on the lock screen. Test: the last part of
+`the_power_buttons_and_the_picture_of_an_account_without_one_are_on_the_main_display` in `tests/greeter_screens.rs` (the test
+build in cage: Ctrl+O in `YGGDRASIL_GREETER_TEST_KEYS` clicks the button where it was drawn; the keyboard drawn along the
+bottom of the main display, the other screens still black, no power button pressed).
 
 ## Several screens (2026-11-13)
 
