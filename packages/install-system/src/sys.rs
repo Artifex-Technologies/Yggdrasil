@@ -10,6 +10,13 @@ use crate::py::{decode, oserror, universal, Fail, R};
 /// A clock in milliseconds that only moves forward (from any starting point), readable from any thread.
 pub type Clock = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
 
+/// A job of `System::together`: its programs' outputs, as far as it got, and its milliseconds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Job {
+    pub outputs: Vec<Output>,
+    pub ms: u64,
+}
+
 /// What subprocess.run(..., capture_output=True, text=True) gave back.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Output {
@@ -22,6 +29,9 @@ pub trait System {
     /// subprocess.run(argv, input=stdin, capture_output=True, text=True): without `stdin` the program shares this one's (read
     /// to its end by then).
     fn run(&mut self, argv: &[String], stdin: Option<&str>) -> R<Output>;
+    /// Several jobs at the same time, each a list of programs run one after the other (the next only when the one before it
+    /// exited 0); waits for every job. The programs read nothing (standard input is /dev/null). Each job's outputs and time.
+    fn together(&mut self, jobs: &[Vec<Vec<String>>]) -> R<Vec<Job>>;
     /// A program whose standard output is followed line by line: `line` gets each as it comes, and what it gives back is
     /// printed there and then (as out() prints); then its exit code and standard error.
     fn stream(&mut self, argv: &[String], line: &mut dyn FnMut(&str) -> R<Option<String>>) -> R<(i32, String)>;
@@ -57,22 +67,59 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or_else(|| -status.signal().unwrap_or(1))
 }
 
+/// One program, its output captured: `stdin` its text, or (None) this program's own standard input when `share`, else
+/// /dev/null.
+fn run_one(argv: &[String], stdin: Option<&str>, share: bool) -> R<Output> {
+    let mut c = command(argv)?;
+    let input = match stdin {
+        Some(_) => Stdio::piped(),
+        None if share => Stdio::inherit(),
+        None => Stdio::null(),
+    };
+    c.stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().map_err(|e| oserror(&e, &argv[0]))?;
+    if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        let text = text.to_string();
+        // from a thread, so a program that writes a lot before it reads cannot block us both; one that never reads is fine
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(text.as_bytes());
+        });
+    }
+    let out = child.wait_with_output().map_err(|e| oserror(&e, &argv[0]))?;
+    let stdout = universal(&decode(&out.stdout)?);
+    let stderr = universal(&decode(&out.stderr)?);
+    Ok(Output { code: exit_code(out.status), stdout, stderr })
+}
+
 impl System for Real {
     fn run(&mut self, argv: &[String], stdin: Option<&str>) -> R<Output> {
-        let mut c = command(argv)?;
-        c.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::inherit() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = c.spawn().map_err(|e| oserror(&e, &argv[0]))?;
-        if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            let text = text.to_string();
-            // from a thread, so a program that writes a lot before it reads cannot block us both; one that never reads is fine
-            std::thread::spawn(move || {
-                let _ = pipe.write_all(text.as_bytes());
-            });
-        }
-        let out = child.wait_with_output().map_err(|e| oserror(&e, &argv[0]))?;
-        let stdout = universal(&decode(&out.stdout)?);
-        let stderr = universal(&decode(&out.stderr)?);
-        Ok(Output { code: exit_code(out.status), stdout, stderr })
+        run_one(argv, stdin, true)
+    }
+
+    fn together(&mut self, jobs: &[Vec<Vec<String>>]) -> R<Vec<Job>> {
+        let threads: Vec<_> = jobs
+            .iter()
+            .cloned()
+            .map(|job| {
+                std::thread::spawn(move || -> R<Job> {
+                    let from = std::time::Instant::now();
+                    let mut outputs = vec![];
+                    for argv in &job {
+                        let r = run_one(argv, None, false)?;
+                        let failed = r.code != 0;
+                        outputs.push(r);
+                        if failed {
+                            break;
+                        }
+                    }
+                    Ok(Job { outputs, ms: from.elapsed().as_millis() as u64 })
+                })
+            })
+            .collect();
+        // every job is waited for, also after one has failed
+        let done: Vec<R<Job>> =
+            threads.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(Fail::Crash("a program could not be followed".into())))).collect();
+        done.into_iter().collect()
     }
 
     fn stream(&mut self, argv: &[String], line: &mut dyn FnMut(&str) -> R<Option<String>>) -> R<(i32, String)> {
@@ -170,5 +217,33 @@ impl System for Real {
 
     fn err(&mut self, line: &str) {
         let _ = writeln!(std::io::stderr(), "{line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Harmless programs only: the jobs run side by side, each stops at its first failure, and none reads this one's input.
+    #[test]
+    fn jobs_together() {
+        let from = std::time::Instant::now();
+        let done = Real
+            .together(&[
+                vec![argv(&["sleep", "0.4"]), argv(&["sh", "-c", "echo one"])],
+                vec![argv(&["sleep", "0.4"]), argv(&["false"]), argv(&["sh", "-c", "echo never"])],
+                vec![argv(&["cat"])],
+            ])
+            .unwrap();
+        assert!(from.elapsed() < std::time::Duration::from_millis(750), "side by side: {:?}", from.elapsed());
+        assert_eq!(done[0].outputs.iter().map(|o| o.code).collect::<Vec<_>>(), [0, 0]);
+        assert_eq!(done[0].outputs[1].stdout, "one\n");
+        assert_eq!(done[1].outputs.iter().map(|o| o.code).collect::<Vec<_>>(), [0, 1], "stopped at the failure");
+        assert_eq!(done[2].outputs[0], Output { code: 0, stdout: String::new(), stderr: String::new() }, "stdin is /dev/null");
+        assert!(done[0].ms >= 400);
     }
 }

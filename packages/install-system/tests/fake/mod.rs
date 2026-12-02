@@ -12,10 +12,12 @@ use std::sync::Arc;
 use install_system::install::Host;
 use install_system::py::R;
 use install_system::pyjson::{dict, int, s, Py};
-use install_system::sys::{Clock, Output, System};
+use install_system::sys::{Clock, Job, Output, System};
 use install_system::Env;
 
 pub const GB: i128 = 1024 * 1024 * 1024;
+/// The search path programs inside the new system get (install.rs).
+pub const INSIDE_PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin";
 pub const MIB: i128 = 1024 * 1024;
 pub const ACCOUNT_PW: &str = "pw-ACCOUNT-1";
 pub const DISK_PW: &str = "pw-DISK-secret-2";
@@ -135,6 +137,8 @@ pub struct Fake {
     pub on_ready: Option<std::sync::mpsc::Sender<()>>,
     /// what systemd-detect-virt --vm says ("none": not a virtual machine)
     pub virt: String,
+    /// the groups of jobs run at the same time (System::together), as they were asked
+    pub together: Vec<Vec<Vec<Vec<String>>>>,
 }
 
 /// How long each made-up program takes, and the copy.
@@ -164,6 +168,9 @@ pub fn medium() -> Vec<(String, String)> {
         ("etc/mkinitcpio.conf", "HOOKS=(base systemd autodetect modconf kms keyboard sd-vconsole block filesystems fsck)\n"),
         ("etc/xdg/mimeapps.list", "[Default Applications]\ntext/html=vivaldi-stable.desktop\n"),
         ("boot/initramfs-linux.img", "image\n"),
+        ("boot/initramfs-linux-lts.img", "image\n"),
+        ("etc/mkinitcpio.d/linux.preset", "PRESETS=('default')\n"),
+        ("etc/mkinitcpio.d/linux-lts.preset", "PRESETS=('default')\n"),
         ("usr/lib/systemd/system/greetd.service", "[Unit]\n"),
         ("usr/share/systemd/kbd-model-map", "uk\tgb\tpc105\t-\tx\nde-latin1\tde\tpc105\t-\tx\n"),
         ("usr/local/bin/example-install-cleanup", "#!/bin/sh\n"),
@@ -204,6 +211,7 @@ impl Fake {
             clock: Arc::new(AtomicU64::new(1_000_000)),
             on_ready: None,
             virt: "none".into(),
+            together: vec![],
         }
     }
 
@@ -504,6 +512,25 @@ impl System for Fake {
             "df" => out(0, &format!("Avail\n{}\n", self.mirror.avail), ""),
             _ => out(0, "", ""),
         })
+    }
+
+    /// The jobs one after the other (each program written down as `run` does), each stopping at its first failure.
+    fn together(&mut self, jobs: &[Vec<Vec<String>>]) -> R<Vec<Job>> {
+        self.together.push(jobs.to_vec());
+        let mut done = vec![];
+        for job in jobs {
+            let mut outputs = vec![];
+            for argv in job {
+                let r = self.run(argv, None)?;
+                let failed = r.code != 0;
+                outputs.push(r);
+                if failed {
+                    break;
+                }
+            }
+            done.push(Job { ms: TICK * outputs.len() as u64, outputs });
+        }
+        Ok(done)
     }
 
     fn stream(&mut self, argv: &[String], line: &mut dyn FnMut(&str) -> R<Option<String>>) -> R<(i32, String)> {

@@ -811,3 +811,44 @@ fn a_removal_one_by_one_asks_once_a_round() {
     assert_eq!(removals.len(), 3, "together (failed), then each: {removals:?}");
     assert!(!f.installed.iter().any(|i| i.starts_with("monitor")));
 }
+
+/// Every kernel's start-up image at the same time (LAB-66 step 5): one `mkinitcpio -p PRESET` per preset, side by side, each
+/// exit code checked, the images root's alone afterwards.
+#[test]
+fn the_start_up_images_are_built_together() {
+    use std::os::unix::fs::PermissionsExt;
+    let live = Live::new();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    let jobs: Vec<Vec<String>> = f.together[0].iter().map(|job| job.iter().map(|a| a[4..].join(" ")).collect()).collect();
+    assert_eq!(jobs, [vec!["mkinitcpio -p linux"], vec!["mkinitcpio -p linux-lts"]], "two jobs side by side");
+    assert!(!f.program_calls("mkinitcpio").iter().any(|(a, _)| a.contains(&"-P".to_string())), "no mkinitcpio -P");
+    for img in ["initramfs-linux.img", "initramfs-linux-lts.img"] {
+        let mode = std::fs::metadata(format!("{}/boot/{img}", live.target())).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{img}");
+    }
+    // no preset to name (another system): mkinitcpio -P as before
+    let live = Live::new();
+    let mut f = live.fake();
+    f.medium.retain(|(path, _)| !path.starts_with("etc/mkinitcpio.d/"));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert_eq!(
+        f.together[0],
+        [vec![["chroot", &live.target(), "/usr/bin/env", fake::INSIDE_PATH, "mkinitcpio", "-P"].map(String::from).to_vec()]]
+    );
+}
+
+/// One image that cannot be built stops the install, after every build has ended; nothing of step 8 or later runs.
+#[test]
+fn a_failed_image_build_stops_the_install() {
+    let live = Live::new();
+    let mut f = live.fake();
+    f.fail.push(["mkinitcpio", "-p", "linux"].map(String::from).to_vec());
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    assert_eq!(f.out.last().unwrap(), "ERROR mkinitcpio -p linux failed: failed (made up)");
+    assert_eq!(f.program_calls("mkinitcpio").len(), 2, "the other build still ran to its end");
+    for later in ["useradd", "grub-install", "grub-mkconfig"] {
+        assert!(f.program_calls(later).is_empty(), "{later}");
+    }
+    assert!(f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"]), "unmounted");
+}

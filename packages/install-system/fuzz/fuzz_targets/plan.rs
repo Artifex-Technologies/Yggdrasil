@@ -5,7 +5,7 @@
 
 use install_system::install::Host;
 use install_system::py::R;
-use install_system::sys::{Clock, Output, System};
+use install_system::sys::{Clock, Job, Output, System};
 use libfuzzer_sys::fuzz_target;
 
 #[derive(Default)]
@@ -18,6 +18,9 @@ impl System for Nothing {
     fn run(&mut self, _argv: &[String], _stdin: Option<&str>) -> R<Output> {
         self.calls += 1;
         Ok(Output { code: 1, stdout: String::new(), stderr: "not run\n".into() })
+    }
+    fn together(&mut self, jobs: &[Vec<Vec<String>>]) -> R<Vec<Job>> {
+        Ok(jobs.iter().map(|job| Job { outputs: job.iter().take(1).map(|argv| self.run(argv, None).unwrap()).collect(), ms: 0 }).collect())
     }
     fn stream(&mut self, _argv: &[String], _line: &mut dyn FnMut(&str) -> R<Option<String>>) -> R<(i32, String)> {
         self.calls += 1;

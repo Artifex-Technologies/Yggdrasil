@@ -263,8 +263,9 @@ once), and slot 1 the password, PBKDF2 calibrated to 2 s, because GRUB opens the
 Argon2 single-threaded: measured in a VM on my PC, GRUB opened this disk in 3.8 s and cryptsetup's default Argon2id slot in
 10.6 s; the key file waits in a root-only folder in `/run` until the new system has it), btrfs with `@`, `@home`, `@cache`, `@log`, copies the system from the
 medium (`unsquashfs`), sets it up inside (the OS's `cleanup` program, language, keyboard, time zone, name, the account in `wheel`
-with sudo; root stays locked; greetd as the login screen), builds the start-up image (`sd-encrypt` or `encrypt`, whichever the
-system's mkinitcpio uses), installs GRUB (plus the firmware's fallback path) with the OS's `boot_menu_theme`, and runs its
+with sudo; root stays locked; greetd as the login screen), builds the start-up images (`sd-encrypt` or `encrypt`, whichever the
+system's mkinitcpio uses; every kernel's at the same time, one `mkinitcpio -p` for each preset in `/etc/mkinitcpio.d`, each exit
+code checked, `mkinitcpio -P` where there is no preset), installs GRUB (plus the firmware's fallback path) with the OS's `boot_menu_theme`, and runs its
 `finish` program. Labyrinth's integration file names `labyrinth-install-cleanup`, `labyrinth-install-bootfinish` and
 `labyrinth-grub-theme` for those.
 

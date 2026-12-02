@@ -9,7 +9,7 @@ use crate::disks::{arg, free_space, get, index, iterate, part, to_int, Disk};
 use crate::plan::MIB;
 use crate::py::{self, read_text, tail_chars, write_text, Fail, R};
 use crate::pyjson::{dict, loads, s, Int, Py, OTHER_NESTING};
-use crate::sys::{Output, System};
+use crate::sys::{Job, Output, System};
 use crate::timing::{self, Timing};
 
 /// Steps 1 to 7 need only what the pages up to the Disk page chose, so a two-part plan runs them while the person answers
@@ -388,12 +388,8 @@ impl<'a> Ctx<'a> {
     /// Runs a program; on failure (with `check`) stops the install with its error output.
     pub fn run(&mut self, argv: &[String], stdin: Option<&str>, check: bool) -> R<Output> {
         let r = self.sys.run(argv, stdin)?;
-        if check && r.code != 0 {
-            // the program, not the chroot and search path around it
-            let shown: &[String] = if argv.first().map(String::as_str) == Some("chroot") { argv.get(4..).unwrap_or(&[]) } else { argv };
-            let head = shown[..shown.len().min(3)].join(" ");
-            let said = if r.stderr.is_empty() { &r.stdout } else { &r.stderr };
-            return stop(format!("{head} failed: {}", tail_chars(pycompat::strip(said), 400)));
+        if check {
+            return checked(argv, r);
         }
         Ok(r)
     }
@@ -405,9 +401,21 @@ impl<'a> Ctx<'a> {
     /// Runs a program inside the new system (chroot), with the system's full search path: pkexec gives the installer one
     /// without /usr/local/bin, where an OS keeps its own helpers (a finishing program once found no menu theme there).
     pub fn inside(&mut self, argv: &[String], stdin: Option<&str>, check: bool) -> R<Output> {
+        let full = self.inside_argv(argv);
+        self.run(&full, stdin, check)
+    }
+
+    /// A program's arguments as run inside the new system.
+    fn inside_argv(&self, argv: &[String]) -> Vec<String> {
         let mut full = strings(&["chroot", &self.os.target, "/usr/bin/env", INSIDE_PATH]);
         full.extend_from_slice(argv);
-        self.run(&full, stdin, check)
+        full
+    }
+
+    /// Jobs inside the new system at the same time (`System::together`), each a list of programs.
+    fn inside_together(&mut self, jobs: &[Vec<Vec<String>>]) -> R<Vec<Job>> {
+        let full: Vec<Vec<Vec<String>>> = jobs.iter().map(|job| job.iter().map(|argv| self.inside_argv(argv)).collect()).collect();
+        self.sys.together(&full)
     }
 
     fn inside_code(&mut self, argv: &[&str]) -> R<i32> {
@@ -1235,7 +1243,27 @@ FILES+=(/crypto_keyfile.bin)
             );
             write_text(&self.t(&format!("/etc/mkinitcpio.conf.d/{}-encrypt.conf", self.os.id)), &conf)?;
         }
-        self.timed("start-up images (mkinitcpio)", |me| me.inside(&strings(&["mkinitcpio", "-P"]), None, true))?;
+        // every kernel's image at the same time, one `mkinitcpio -p PRESET` each (Labyrinth LAB-66: 7.65 s for two instead of
+        // 14.6 s one after the other); each build has its own work folder and image, and every exit code is checked
+        let mut presets: Vec<String> = match py::listdir(&self.t("/etc/mkinitcpio.d")) {
+            Ok(names) => {
+                names.into_iter().filter_map(|n| n.strip_suffix(".preset").map(str::to_string)).filter(|n| !n.is_empty()).collect()
+            }
+            Err(_) => vec![],
+        };
+        presets.sort();
+        let jobs: Vec<Vec<Vec<String>>> = if presets.is_empty() {
+            // no preset to name: mkinitcpio's own -P, as before
+            vec![vec![strings(&["mkinitcpio", "-P"])]]
+        } else {
+            presets.iter().map(|p| vec![strings(&["mkinitcpio", "-p", p])]).collect()
+        };
+        let done = self.timed("start-up images (mkinitcpio)", |me| me.inside_together(&jobs))?;
+        for (job, result) in jobs.iter().zip(&done) {
+            for (argv, out) in job.iter().zip(&result.outputs) {
+                checked(&self.inside_argv(argv), out.clone())?;
+            }
+        }
         // the image holds the key: only root may read it
         let boot = self.t("/boot");
         for img in py::listdir(&boot)? {
@@ -1409,6 +1437,18 @@ FILES+=(/crypto_keyfile.bin)
         let ms = self.timing.now();
         self.say("DONE", &ms.to_string())
     }
+}
+
+/// A program's output, or the install stopped with its error output when it did not exit 0.
+fn checked(argv: &[String], r: Output) -> R<Output> {
+    if r.code != 0 {
+        // the program, not the chroot and search path around it
+        let shown: &[String] = if argv.first().map(String::as_str) == Some("chroot") { argv.get(4..).unwrap_or(&[]) } else { argv };
+        let head = shown[..shown.len().min(3)].join(" ");
+        let said = if r.stderr.is_empty() { &r.stdout } else { &r.stderr };
+        return stop(format!("{head} failed: {}", tail_chars(pycompat::strip(said), 400)));
+    }
+    Ok(r)
 }
 
 /// A manual plan against the disk as it is now: the partitions it names exist and are not in use, the new ones fit in free
