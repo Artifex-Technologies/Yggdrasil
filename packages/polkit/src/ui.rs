@@ -156,17 +156,49 @@ impl eframe::App for App {
     }
 }
 
-/// A padlock in a rounded accent square.
+/// The outline of a shield in `r`: a flat top with rounded corners, straight sides for the upper part, then curving in to a
+/// point at the bottom middle. Convex, so egui fills it as one polygon; the points run clockwise.
+fn shield_outline(r: Rect) -> Vec<egui::Pos2> {
+    let (l, t, w, h) = (r.left(), r.top(), r.width(), r.height());
+    let round = w * 0.12;
+    let shoulder = t + h * 0.5;
+    let tip = pos2(r.center().x, r.bottom());
+    let mut pts = vec![];
+    // the top left corner, then the top right one
+    for k in 0..=4 {
+        let a = std::f32::consts::PI * (1.0 + k as f32 / 8.0);
+        pts.push(pos2(l + round + round * a.cos(), t + round + round * a.sin()));
+    }
+    for k in 4..=8 {
+        let a = std::f32::consts::PI * (1.0 + k as f32 / 8.0);
+        pts.push(pos2(l + w - round + round * a.cos(), t + round + round * a.sin()));
+    }
+    // down the right side, then a curve to the tip (a quadratic Bezier through the side's foot)
+    pts.push(pos2(l + w, shoulder));
+    let ctrl = pos2(l + w, t + h * 0.84);
+    for k in 1..=10 {
+        let u = k as f32 / 10.0;
+        let (a, b, c) = ((1.0 - u) * (1.0 - u), 2.0 * u * (1.0 - u), u * u);
+        pts.push(pos2(a * (l + w) + b * ctrl.x + c * tip.x, a * shoulder + b * ctrl.y + c * tip.y));
+    }
+    // and back up the left side, the same curve mirrored
+    let n = pts.len();
+    let mirror: Vec<egui::Pos2> = pts[n - 11..n - 1].iter().rev().map(|p| pos2(2.0 * r.center().x - p.x, p.y)).collect();
+    pts.extend(mirror);
+    pts.push(pos2(l, shoulder));
+    pts
+}
+
+/// A shield lock in a rounded accent square: the shackle of a padlock over a shield, with a keyhole.
 fn padlock(ui: &mut egui::Ui, pal: &theme::Palette, size: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     let p = ui.painter();
     p.rect_filled(r, CornerRadius::same((size * 0.26) as u8), pal.accent);
     let ink = pal.on_accent();
     let c = r.center();
-    let body = Rect::from_center_size(c + vec2(0.0, size * 0.1), vec2(size * 0.44, size * 0.32));
-    p.rect_filled(body, CornerRadius::same(4), ink);
-    // the shackle: half a ring above the body
-    let (cx, cy, rad) = (c.x, body.top(), size * 0.15);
+    let body = Rect::from_min_max(pos2(c.x - size * 0.24, c.y - size * 0.08), pos2(c.x + size * 0.24, c.y + size * 0.34));
+    // the shackle: half a ring whose legs go into the shield's top
+    let (cx, cy, rad) = (c.x, body.top() + size * 0.02, size * 0.135);
     let pts: Vec<egui::Pos2> = (0..=16)
         .map(|k| {
             let a = std::f32::consts::PI * (1.0 + k as f32 / 16.0);
@@ -174,7 +206,11 @@ fn padlock(ui: &mut egui::Ui, pal: &theme::Palette, size: f32) {
         })
         .collect();
     p.add(egui::Shape::line(pts, Stroke::new(size * 0.07, ink)));
-    p.circle_filled(body.center(), size * 0.045, pal.accent);
+    p.add(egui::Shape::convex_polygon(shield_outline(body), ink, Stroke::NONE));
+    // the keyhole: a round top and a short slot under it
+    let hole = pos2(c.x, body.top() + body.height() * 0.36);
+    p.circle_filled(hole, size * 0.055, pal.accent);
+    p.rect_filled(Rect::from_min_max(pos2(c.x - size * 0.022, hole.y), pos2(c.x + size * 0.022, hole.y + size * 0.12)), 1.0, pal.accent);
 }
 
 fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, answer: &mut Option<Option<String>>) {
@@ -338,5 +374,33 @@ mod tests {
     #[test]
     fn other_actions_are_left_to_the_details() {
         assert_eq!(describe("org.freedesktop.timedate1.set-time", "", ""), None);
+    }
+}
+
+#[cfg(test)]
+mod shield_tests {
+    use super::*;
+
+    /// The shield is one convex shape, mirror-symmetric, flat on top and pointed at the bottom middle.
+    #[test]
+    fn the_shield_is_convex_symmetric_and_pointed() {
+        let r = Rect::from_min_max(pos2(10.0, 20.0), pos2(32.0, 40.0));
+        let pts = shield_outline(r);
+        let n = pts.len();
+        // convex: every turn goes the same way
+        let turn = |a: egui::Pos2, b: egui::Pos2, c: egui::Pos2| (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+        let signs: Vec<bool> =
+            (0..n).map(|i| turn(pts[i], pts[(i + 1) % n], pts[(i + 2) % n])).filter(|t| t.abs() > 1e-4).map(|t| t > 0.0).collect();
+        assert!(signs.iter().all(|s| *s == signs[0]), "{pts:?}");
+        // inside its rectangle, touching the top, both sides and the bottom
+        assert!(pts.iter().all(|p| r.expand(1e-3).contains(*p)));
+        let lowest = pts.iter().fold(pts[0], |m, p| if p.y > m.y { *p } else { m });
+        assert!((lowest.x - r.center().x).abs() < 1e-3 && (lowest.y - r.bottom()).abs() < 1e-3, "the point: {lowest:?}");
+        assert!(pts.iter().any(|p| (p.y - r.top()).abs() < 1e-3));
+        // mirror-symmetric about the middle
+        for p in &pts {
+            let m = pos2(2.0 * r.center().x - p.x, p.y);
+            assert!(pts.iter().any(|q| (q.x - m.x).abs() < 0.05 && (q.y - m.y).abs() < 0.05), "no mirror for {p:?}");
+        }
     }
 }
