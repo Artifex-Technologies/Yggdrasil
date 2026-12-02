@@ -1077,6 +1077,10 @@ fn the_grips_of_an_x11_window_lie_over_its_own_shadow() {
         (at.dst_x as i32, at.dst_y as i32, size.width as i32, size.height as i32)
     };
     comp.wait(10, "the window shown", |c| c.window("X11grips").is_some_and(|w| w.rect() == (80, 80, 300, 200)));
+    // and drawn: an X11 window is listed when it maps, before XWayland pairs it with its Wayland surface, and until then it
+    // has no grips (free_floating needs the surface), so a press in between was lost (YGG-207); a person cannot press a
+    // window's edge before it shows either
+    comp.wait(10, "the window drawn", |c| c.screenshot("HEADLESS-1").at(200, 180) == (255, 0, 0));
     // 3 pixels right of the window: its right grip (the compositor's are 6 pixels wide), dragged 30 pixels further right
     comp.must("pointer 383 180");
     comp.must("press");
