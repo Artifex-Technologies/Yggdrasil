@@ -134,7 +134,8 @@ static WORKER: OnceLock<Sender<Job>> = OnceLock::new();
 
 /// Takes pictures of these windows (keys are the panel's window ids) through the standard capture protocols, at once and then
 /// about once a second while this card stays open, on one connection for the opening; each one goes to `send`. A window that
-/// gives no picture is not asked again in this round. Nothing runs once the card has closed.
+/// gives no picture is not asked again in this round, nor is one wanted `once` (a minimized one) after its picture. Nothing
+/// runs once the card has closed.
 pub fn spawn_pictures(wants: Vec<crate::capture::Want>, box_w: u32, box_h: u32, send: impl Fn(String, Pixmap) + Send + 'static) {
     if wants.is_empty() {
         return;
@@ -185,7 +186,7 @@ fn pictures_for(job: Job, rx: &Receiver<Job>) -> Option<Job> {
         if pass.is_err() {
             return None;
         }
-        wants.retain(|w| got.contains(&w.key));
+        wants.retain(|w| got.contains(&w.key) && !w.once);
         // a second until the next pictures; another card opening ends this one at once
         match rx.recv_timeout(Duration::from_millis(1000)) {
             Ok(j) => return Some(j),
@@ -311,8 +312,8 @@ pub fn paint(
             );
             hits.push((xr, RowAct::CloseWin(wi)));
         }
-        // the picture, centred in its box: the app's icon until it arrives, and for a window that gives none (a minimized one is
-        // not asked; one minimized while the card is open keeps its last picture, dimmed)
+        // the picture, centred in its box: the app's icon until it arrives, and for a window that gives none; a minimized
+        // window's (its last picture) dimmed
         let (bx, by) = (tile.0 + (tile.2 - THUMB_W) / 2.0, tile.1 + HEAD_H);
         paint::fill_rounded(pix, bx * s, by * s, THUMB_W * s, THUMB_H * s, 6.0 * s, well);
         match thumbs.get(&win.uuid) {
@@ -321,7 +322,6 @@ pub fn paint(
                 let (tx, ty) = (bx + (THUMB_W - tw) / 2.0, by + (THUMB_H - th) / 2.0);
                 paint::draw_pixmap(pix, t, (tx * s) as i32, (ty * s) as i32);
                 if win.minimized() {
-                    // minimized since the card opened: its last picture, dimmed
                     paint::fill_rounded(pix, tx * s, ty * s, tw * s, th * s, 0.0, (bg.0, bg.1, bg.2, 150));
                 }
             }

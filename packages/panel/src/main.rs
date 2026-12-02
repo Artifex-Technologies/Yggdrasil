@@ -2921,8 +2921,8 @@ impl State {
             return;
         }
         // a picture of each window, in the background (the cards show the app's icon until it arrives): the standard capture
-        // protocols, refreshed while the card is open. A minimized window is not asked: it keeps its icon and its tag, and a
-        // compositor that does not draw minimized windows would keep the pictures waiting on it
+        // protocols, refreshed while the card is open. A minimized window is asked once: it is not drawn, so its last picture
+        // stays as it is (the card dims it under its tag)
         // the list grows with the text size: so do its pictures
         let scale = self.outputs.get(&output).map(|o| o.scale).unwrap_or(1).max(1) as f32 * paint::zoom(&self.model.conf);
         let (bw, bh) = previews::thumb_box();
@@ -2931,8 +2931,8 @@ impl State {
             .wins
             .iter()
             .filter_map(|&i| self.model.wins.get(i))
-            .filter(|w| w.uuid.starts_with("wlr-") && !w.minimized())
-            .map(|w| capture::Want { key: w.uuid.clone(), app_id: w.app_id.clone(), title: w.title.clone() })
+            .filter(|w| w.uuid.starts_with("wlr-"))
+            .map(|w| capture::Want { key: w.uuid.clone(), app_id: w.app_id.clone(), title: w.title.clone(), once: w.minimized() })
             .collect();
         let tx = self.thumb_tx.clone();
         self.click_output = Some(output);

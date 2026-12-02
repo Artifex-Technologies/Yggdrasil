@@ -412,6 +412,20 @@ fn an_x11_windows_picture_is_copied_for_the_docks_preview() {
         "opaque, as the panel draws it (alpha of the first pixels: {:?})",
         bytes.chunks(4).take(4).map(|p| p[3]).collect::<Vec<_>>()
     );
+
+    // minimized, it gives its last picture at once to the list's next opening (a connection of its own), as a Wayland window
+    // does (tests/capture.rs): XWayland keeps its picture, the compositor draws it on its own
+    comp.must(&format!("minimize {}", client_of(&comp, "X11copy")));
+    comp.wait(10, "the X11 window minimized", |c| c.window("X11copy").is_some_and(|w| w.has("minimized")));
+    let mut p = comp.connect();
+    let _list = p.toplevel_list();
+    let listed = p.listed("X11copy").expect("the minimized X11 window is listed");
+    let asked = Instant::now();
+    let (i, session) = p.capture_window(&listed.handle);
+    let f = p.begin_copy(i, &session, (300, 200), 0);
+    let (pic, _) = p.end_copy(f, 5.0).expect("the minimized X11 window's copy");
+    assert!(asked.elapsed() < Duration::from_millis(700), "within the panel's wait for a picture: {:?}", asked.elapsed());
+    assert_eq!(pic.count((0, 0, 300, 200), (255, 0, 0)), 300 * 200, "its last picture, all of it red");
 }
 
 #[test]

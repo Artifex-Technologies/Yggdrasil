@@ -122,6 +122,74 @@ fn windows_are_listed_and_copied_on_their_own() {
     assert_eq!(p.end_copy(f, 5.0).err(), Some(Some(STOPPED)));
 }
 
+/// How long the panel gives a window to deliver its picture (`PER_WINDOW` in packages/panel/src/capture.rs).
+const PANEL_WAIT: Duration = Duration::from_millis(700);
+
+/// The dock's window list shows a minimized window's last picture (YGG-88). The compositor keeps nothing of its own for it: the
+/// program's last buffer, which its surface holds until the program commits another anyway, is drawn on its own, and a session's
+/// first copy is made at once, so no copy waits for a frame that a window out of sight never draws. Asked as the panel asks: on
+/// a connection made after the window was minimized (the panel makes one each time the list opens), a session for each
+/// picture, each within the panel's wait.
+#[test]
+fn a_minimized_window_gives_its_last_picture_at_once() {
+    let _l = limit(60, "a minimized window's picture");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let mut c = comp.connect();
+    let w = c.window("test.min", "Minimized");
+    let size = c.draw(&w, (320, 240), GREEN);
+    let size = (size.0 as u32, size.1 as u32);
+    let id = client_id(&comp, "test.min");
+    let minimize = |what: &str| {
+        comp.must(&format!("minimize {id}"));
+        comp.wait(10, what, |c| c.window("test.min").is_some_and(|i| i.has("minimized")));
+    };
+    minimize("the window minimized");
+    let shot = comp.screenshot("HEADLESS-1");
+    assert_eq!(shot.count((0, 0, 1280, 720), RGB_GREEN), 0, "out of sight: nothing of it on the screen");
+
+    // one opening of the list: a new connection, the window list, a session and its copy, within the panel's wait
+    let picture = |colour: (u8, u8, u8), what: &str| {
+        let mut p = comp.connect();
+        let _list = p.toplevel_list();
+        let listed = p.listed("test.min").unwrap_or_else(|| panic!("{what}: the window listed: {:?}", p.state.listed));
+        let asked = std::time::Instant::now();
+        let (i, s) = p.capture_window(&listed.handle);
+        assert_eq!(p.state.caps[i].size, Some(size), "{what}: its size");
+        let f = p.begin_copy(i, &s, size, XRGB);
+        let (pic, _) = p.end_copy(f, 5.0).unwrap_or_else(|e| panic!("{what}: no copy ({e:?})"));
+        let took = asked.elapsed();
+        assert!(took < PANEL_WAIT, "{what}: the copy took {took:?}");
+        assert_eq!(pic.count((0, 0, size.0 as i32, size.1 as i32), colour), (size.0 * size.1) as usize, "{what}: its last picture");
+    };
+    picture(RGB_GREEN, "minimized");
+    // a program may draw while out of sight: its newest picture is the one copied
+    c.draw(&w, (320, 240), BLUE);
+    picture(RGB_BLUE, "drawn again while minimized");
+    // brought back, drawn and minimized again, ten times: each time its newest picture, at once
+    for k in 0..10 {
+        comp.must(&format!("activate {id}"));
+        comp.wait(10, "the window brought back", |c| c.window("test.min").is_some_and(|i| !i.has("minimized")));
+        let (argb, rgb) = if k % 2 == 0 { (RED, RGB_RED) } else { (YELLOW, RGB_YELLOW) };
+        c.draw(&w, (320, 240), argb);
+        minimize("the window minimized again");
+        picture(rgb, &format!("minimized again ({k})"));
+    }
+
+    // closed while minimized: its session stops, and a copy asked of it fails as stopped
+    let mut p = comp.connect();
+    let _list = p.toplevel_list();
+    let listed = p.listed("test.min").expect("the window listed");
+    let (i, s) = p.capture_window(&listed.handle);
+    w.toplevel.destroy();
+    w.xdg.destroy();
+    w.surface.destroy();
+    c.roundtrip();
+    comp.wait(10, "the window gone", |c| c.window("test.min").is_none());
+    p.until("its session stopped", |st| st.caps[i].stopped);
+    let f = p.begin_copy(i, &s, size, XRGB);
+    assert_eq!(p.end_copy(f, 5.0).err(), Some(Some(STOPPED)));
+}
+
 #[test]
 fn a_window_is_copied_at_its_screens_scale_and_never_while_locked() {
     let _l = limit(60, "copies at scale 2, locked");

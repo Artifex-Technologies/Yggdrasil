@@ -1068,6 +1068,46 @@ fn the_docks_window_list_shows_pictures_of_the_windows() {
     }
     let reds = pic.count(card, (255, 0, 0)) as i64;
     assert!(rx / reds < gx / n, "red left of green in the picture");
+
+    // minimized, the list's next opening shows its last picture too, dimmed under its tag (until 2026-12-02 a minimized window
+    // was not asked and its tile kept the app's icon): red still left of green, neither of them pure any more
+    comp.must("pointer 800 120");
+    wait_for(&comp, &mut p, 5, "the window list gone once the pointer left", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
+    let clients = comp.must("clients");
+    let id = clients.iter().find(|l| l.split('\t').nth(1) == Some("test.viewer")).and_then(|l| l.split('\t').next()).unwrap();
+    comp.must(&format!("minimize {id}"));
+    comp.wait(10, "the window minimized", |c| c.window("test.viewer").is_some_and(|i| i.has("minimized")));
+    comp.must(&format!("pointer {} {}", x - 3, y));
+    comp.must(&format!("pointer {x} {y}"));
+    wait_for(&comp, &mut p, 10, "the window list again", |c| layer(&c.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0));
+    // a pixel of the dimmed red (or green): that channel well above the other two; their number and the sum of their columns
+    let tinted = |pic: &Picture, ch: usize| {
+        let (mut n, mut sum) = (0i64, 0i64);
+        for yy in card.1..card.1 + card.3 {
+            for xx in card.0..card.0 + card.2 {
+                let (r, g, b) = pic.at(xx as usize, yy as usize);
+                let px = [r as i32, g as i32, b as i32];
+                if (0..3).all(|o| o == ch || px[ch] >= px[o] + 60) {
+                    n += 1;
+                    sum += xx as i64;
+                }
+            }
+        }
+        (n, sum)
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (pic, (rn, rs), (gn, gs)) = loop {
+        let pic = comp.screenshot("HEADLESS-1");
+        let (red, green) = (tinted(&pic, 0), tinted(&pic, 1));
+        if red.0 > 3000 && green.0 > 3000 {
+            break (pic, red, green);
+        }
+        assert!(Instant::now() < deadline, "the minimized window's picture in the card: {red:?} {green:?}\npanel: {}", p.log());
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    keep_shot(&pic, "dock-minimized-window-preview");
+    assert_eq!(pic.count(card, (255, 0, 0)) + pic.count(card, (0, 255, 0)), 0, "dimmed: no pure red or green left");
+    assert!(rs / rn < gs / gn, "red left of green in the minimized window's picture");
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 

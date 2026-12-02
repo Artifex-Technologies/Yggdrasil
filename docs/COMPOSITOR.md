@@ -683,6 +683,14 @@ The compositor:
   few kB each); the pointer's pictures (the shapes of the theme in use, at the sizes in use); the X11 windows left alone (64 ids);
   the closing windows' pictures (while they shrink away); the switcher's cards and icons (while it is open); the keys held, the
   touch points and the queued key actions; the lists read from the config files.
+- Nothing for a minimized window's picture (the dock's window list shows it since 2026-12-02): its surface keeps the program's
+  last buffer until the program commits another, shown or not, as every surface does (Smithay's renderer state, and on the GPU
+  the texture made from it), and a copy draws the window on its own from that; a session's first copy is made at once, so it
+  never waits for a frame that a window out of sight does not draw. The buffer goes as it always did, with the next commit or
+  with the surface. Measured headless (debug build, a 1280x720 window, the least of five readings, two runs): 44.6-44.8 MB
+  resident shown and the same minimized (+0 kB), +0 kB after 30 pictures of it minimized and +4-8 kB after 20 more restores
+  and minimizes with a picture each; the window's 3.5 MB buffer (shared memory) is mapped all along, shown or minimized. A
+  copy took 67 ms from asking for the session to the picture, shown or minimized alike (the panel gives a window 0.7 s).
 - Kept on purpose, one a program rather than a window: the windows' places (`~/.local/state/yggdrasil/window-places`, a line a
   program) and the X11 programs' own icons (a file a window class). They grow with the programs used, not with the windows opened.
 
@@ -692,7 +700,8 @@ The panel:
 - The dock's window list's pictures: kept only while the list is open, and one that comes after it closed is dropped (YGG-88). They
   are taken on one thread for the panel's whole life (until YGG-88 a new thread every time the list opened) on one connection to the
   compositor an opening (before: a new one every second), a window at a time with 0.7 s to answer; a window that gives none is not
-  asked again in that opening, a minimized one is not asked at all (it keeps its icon and its tag), and each picture is shrunk a row
+  asked again in that opening, a minimized one only once an opening (its last picture, dimmed under its tag: it is not drawn, so
+  it does not change out of sight; until 2026-12-02 it was not asked and kept the app's icon), and each picture is shrunk a row
   at a time from the compositor's shared memory (before: copied whole and then held again as numbers for the first pass, 2 MB and
   more a window, every second).
 - Icons: drawn once for a name, a size and a colour, up to 16 MB, then the least recently used go (YGG-88: every notification's
@@ -739,8 +748,9 @@ ones open a menu (xdg_popup) and close it again, one in ten is destroyed before 
 program that ends with its window (and maybe its menu) still showing; on the X11 side menus and tooltips (override-redirect),
 windows hidden and shown again, and programs that end with their window showing. Meanwhile it clicks the dock icons of four
 windows that stay all along (a click focuses, minimizes or goes to the next window of the app), rests on one until its window
-list shows (with its window pictures), holds Alt and presses Tab, taps Alt+Tab and clicks in the middle of the screen; the
-churned windows belong to those four programs and to three others whose icons come and go. A control request every 10 ms and
+list shows (with its window pictures), holds Alt and presses Tab, taps Alt+Tab, clicks in the middle of the screen, and
+minimizes one of them, rests on its icon until its window list shows (with the minimized window's last picture) and brings it
+back (since 2026-12-02); the churned windows belong to those four programs and to three others whose icons come and go. A control request every 10 ms and
 a small surface on the overlay layer that draws itself again at every frame callback, as a video does, watch the compositor
 all along.
 
@@ -773,6 +783,11 @@ checked by `packages/panel/tests/leak-stress.sh`). Measured on this PC after the
 panel grew by 0.25, 0.26, -0.01 and 0.36 MB, by 0.22 and 0.31 MB with glibc's threshold fixed as well ("Lightness"), and by 0.25
 MB over 30 rounds; its files by none and its mappings by -2 to +2; the panel before the change fails it (+28 MB). The margin of 3 MB is eight times the most measured and a tenth of the growth it is
 for. Known limitation: a leak in the panel smaller than about 2.5 kB a window stays within the 3 MB.
+
+Minimized windows' pictures (2026-12-02): with the step that minimizes a resident, opens its window list and brings it back
+(12 times a run), the panel that pictures minimized windows grew by 0.23 and 0.17 MB and the compositor by 0.03 and 0.23 MB
+(files +1 and +2, mappings +1 and +2); the panel before, which left them out, by 0.55 MB and the compositor by 0.35 MB in the
+same churn (debug builds, runs of 20 rounds, alternating).
 
 
 ## The bake-off (set up 2026-10-23)

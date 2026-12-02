@@ -3,8 +3,9 @@
 //!
 //! A [`Capturer`] is one connection of its own, on the thread that takes the pictures (the panel's event loop is never held up),
 //! opened when the dock's window list opens and kept until it closes; each pass finds the windows by app id and title, copies
-//! each into shared memory once, and shrinks it to a thumbnail a row at a time. A window the compositor does not draw may never
-//! deliver a frame: every wait has a deadline, and then it simply has no picture.
+//! each into shared memory once, and shrinks it to a thumbnail a row at a time. Yggdrasil's compositor copies a minimized window
+//! at once from the last picture it drew; on a compositor that waits for a window it does not draw to draw again, the frame may
+//! never come: every wait has a deadline, and then the window simply has no picture.
 
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
@@ -51,12 +52,14 @@ struct Cap {
     frame: Option<bool>,
 }
 
-/// One window to picture: a key the caller knows it by, and how the compositor names it.
+/// One window to picture: a key the caller knows it by, how the compositor names it, and whether one picture is enough (a
+/// minimized window: it is not drawn, so its picture stays the last one it drew).
 #[derive(Clone, Debug)]
 pub struct Want {
     pub key: String,
     pub app_id: String,
     pub title: String,
+    pub once: bool,
 }
 
 /// Which listed window each wanted one is: same app id and title, the n-th of several with the same title for the n-th wanted;
@@ -381,7 +384,7 @@ mod tests {
     use super::*;
 
     fn want(key: &str, app: &str, title: &str) -> Want {
-        Want { key: key.into(), app_id: app.into(), title: title.into() }
+        Want { key: key.into(), app_id: app.into(), title: title.into(), once: false }
     }
 
     #[test]

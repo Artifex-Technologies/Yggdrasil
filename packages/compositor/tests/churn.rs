@@ -1,8 +1,9 @@
 //! The compositor under churn (YGG-87): hundreds of windows opened and closed fast, Wayland ones and X11 ones through XWayland,
 //! many living under a tenth of a second as Steam's do, menus opened and closed on them, programs ending with their windows
-//! still showing, while the dock is clicked and rested on (its window list takes pictures of the windows) and Alt+Tab switches,
-//! with the panel running and the animations on, as the desktop has them. The laptop's dock froze for about 18 s on 2026-11-20
-//! while I switched and closed windows fast; nothing checked the compositor's memory or its answers under such a load.
+//! still showing, while the dock is clicked and rested on (its window list takes pictures of the windows, minimized ones too) and
+//! Alt+Tab switches, with the panel running and the animations on, as the desktop has them. The laptop's dock froze for about
+//! 18 s on 2026-11-20 while I switched and closed windows fast; nothing checked the compositor's memory or its answers under
+//! such a load.
 //!
 //! It fails when, against a baseline taken after a warm-up (the caches filled, XWayland started):
 //! - the compositor's memory (VmRSS), its open files or its mappings, each taken once a round has settled, grew past a margin;
@@ -173,6 +174,8 @@ struct Waits {
     lists: u64,
     lists_missed: u64,
     lists_moving: u64,
+    /// window lists opened on a minimized resident (its last picture taken while it was out of sight)
+    lists_minimized: u64,
 }
 
 impl Waits {
@@ -464,12 +467,31 @@ fn rest_on_icon(comp: &Compositor, i: usize) -> Option<Option<Duration>> {
     None
 }
 
+/// The pointer away from the dock, and the window list closed before what comes next (so the next rest is timed from its own
+/// start).
+fn leave_list(comp: &Compositor) {
+    comp.must("pointer 800 300");
+    let away = Instant::now();
+    while list_open(comp) && away.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The control socket's number for a resident Wayland window (its `clients` line: number, app id, title, ...).
+fn resident_number(comp: &Compositor, app_id: &str) -> Option<String> {
+    comp.must("clients").iter().find_map(|l| {
+        let f: Vec<&str> = l.split('\t').collect();
+        (f.len() > 2 && f[1] == app_id && f[2] == "resident").then(|| f[0].to_string())
+    })
+}
+
 /// What a hurried person does while the windows churn, until `done`: clicks the residents' dock icons (a click focuses an
 /// app's window, minimizes it when it has the focus, or goes to its next window), rests on one until its window list shows (the
-/// time it takes is measured), switches with Alt+Tab (held, and quick) and clicks in the middle of the screen.
+/// time it takes is measured), switches with Alt+Tab (held, and quick), clicks in the middle of the screen, and minimizes a
+/// resident, rests on its icon until its window list shows (with the minimized window's last picture) and brings it back.
 fn hurry(comp: &Compositor, residents: usize, rng: &mut Rng, done: &AtomicBool, waits: &Mutex<Waits>) {
     while !done.load(Ordering::SeqCst) {
-        match rng.below(8) {
+        match rng.below(9) {
             0..=2 => {
                 if let Some((x, y)) = dock_slot(comp, rng.below(residents)) {
                     comp.must(&format!("pointer {x} {y}"));
@@ -480,12 +502,7 @@ fn hurry(comp: &Compositor, residents: usize, rng: &mut Rng, done: &AtomicBool, 
                 let shown = rest_on_icon(comp, rng.below(residents));
                 waits.lock().unwrap().list(shown);
                 std::thread::sleep(rng.ms(100, 400));
-                comp.must("pointer 800 300");
-                // closed before the next rest, so that one is timed from its own start
-                let away = Instant::now();
-                while list_open(comp) && away.elapsed() < Duration::from_secs(2) {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
+                leave_list(comp);
             }
             4 => {
                 comp.must("key-down alt");
@@ -498,9 +515,24 @@ fn hurry(comp: &Compositor, residents: usize, rng: &mut Rng, done: &AtomicBool, 
             5 => {
                 comp.must("key alt+Tab");
             }
-            _ => {
+            6 | 7 => {
                 comp.must(&format!("pointer {} {}", 500 + rng.below(600), 200 + rng.below(400)));
                 comp.must("click left");
+            }
+            _ => {
+                // the Wayland residents are the dock's first icons, in the order they opened
+                let i = rng.below(RESIDENTS.len());
+                if let Some(id) = resident_number(comp, RESIDENTS[i]) {
+                    comp.must(&format!("minimize {id}"));
+                    let shown = rest_on_icon(comp, i);
+                    let mut w = waits.lock().unwrap();
+                    w.lists_minimized += shown.is_some_and(|s| s.is_some()) as u64;
+                    w.list(shown);
+                    drop(w);
+                    std::thread::sleep(rng.ms(100, 400));
+                    leave_list(comp);
+                    comp.must(&format!("activate {id}"));
+                }
             }
         };
         std::thread::sleep(rng.ms(30, 120));
@@ -736,11 +768,12 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
     println!("churn: longest wait for a control request {:?} in round {} ({} requests; allowed {STALL:?})", w.ctl.0, w.ctl.1, w.ctl_n);
     println!("churn: longest gap between frames {:?} in round {} ({} frames; allowed {FRAME_GAP:?})", w.frame.0, w.frame.1, w.frames);
     println!(
-        "churn: the dock's window list showed {:?} to {:?} after resting on an icon, {} times; {} times not (allowed none, and \
-         {LIST_WAIT:?}); {} rests given up while the dock kept moving",
+        "churn: the dock's window list showed {:?} to {:?} after resting on an icon, {} times ({} of them on a minimized \
+         resident, brought back after); {} times not (allowed none, and {LIST_WAIT:?}); {} rests given up while the dock kept moving",
         w.list_min.unwrap_or_default(),
         w.list.0,
         w.lists,
+        w.lists_minimized,
         w.lists_missed,
         w.lists_moving
     );
