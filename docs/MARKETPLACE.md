@@ -91,6 +91,7 @@ Since 2026-12-01 the Updates page says which updates Update all will hold back. 
 (installed by hand with yay, for example) is no longer counted with the rest, which would show it as waiting forever. It is
 listed under **Held back** with the reason: it was installed outside Agora, so its updates are held back, and an AUR package of
 the same name cannot replace it. Each such package has two choices:
+
 - **Update it from the AUR from now on** adds it to Agora's own list (`~/.local/state/agora/aur-installed`, the same list an
   install from the AUR goes to). The next Update all takes it.
 - **Keep holding it back** is remembered in `~/.local/state/agora/aur-kept`. The row stays, marked "kept back, as you chose",
