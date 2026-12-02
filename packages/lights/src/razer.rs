@@ -4,7 +4,10 @@
 //! What a device offers is read from its introspection (OpenRazer gives each device only the interfaces and methods it has),
 //! so a zone or an effect shows only where the device has it: the whole device (`razer.device.lighting.brightness` and
 //! `.chroma`), the logo, the scroll wheel, the backlight and the left and right strips (`.logo`, `.scroll`, `.backlight`,
-//! `.left`, `.right`, their methods named with the zone: getLogoBrightness, setScrollStatic ...).
+//! `.left`, `.right`, their methods named with the zone: getLogoBrightness, setScrollStatic ...). The ripple is the daemon's
+//! own drawing and sits on `razer.device.lighting.custom` (setRipple, setRippleRandomColour); breathing and stars have their
+//! two-colour and random forms beside the one-colour one (setBreathDual, setBreathRandom, setStarlightDual,
+//! setStarlightRandom), each offered only where the device lists it.
 //!
 //! Every call has a time limit (the connection's method timeout), and all of it runs on a background thread (peripherals.rs):
 //! a daemon that hangs holds up nothing. The daemon is never started from here: when it is not running, nothing is asked.
@@ -13,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use serde::Deserialize;
-use yggdrasil_conf::lighting::Speed;
+use yggdrasil_conf::lighting::{Colours, Speed};
 use zbus::blocking::{proxy, Connection, Proxy};
 use zbus::proxy::CacheProperties;
 
@@ -131,7 +134,7 @@ impl Effect {
         }
     }
 
-    /// The setter without the zone's word (`ZoneKind::method` adds it).
+    /// The setter without the zone's word (`ZoneKind::method` adds it), for one colour.
     fn setter(self) -> &'static str {
         match self {
             Effect::Off => "setNone",
@@ -145,6 +148,28 @@ impl Effect {
         }
     }
 
+    /// The setter for two colours or random ones, where OpenRazer has one.
+    fn setter_for(self, colours: Colours) -> Option<&'static str> {
+        match (self, colours) {
+            (_, Colours::One) => Some(self.setter()),
+            (Effect::Breathing, Colours::Two) => Some("setBreathDual"),
+            (Effect::Breathing, Colours::Random) => Some("setBreathRandom"),
+            (Effect::Starlight, Colours::Two) => Some("setStarlightDual"),
+            (Effect::Starlight, Colours::Random) => Some("setStarlightRandom"),
+            (Effect::Ripple, Colours::Random) => Some("setRippleRandomColour"),
+            _ => None,
+        }
+    }
+
+    /// The interface its setters are on, in a zone: the zone's own, but the daemon's ripple is on `.custom`.
+    fn iface(self, zone: ZoneKind) -> &'static str {
+        if self == Effect::Ripple && zone == ZoneKind::Main {
+            "razer.device.lighting.custom"
+        } else {
+            zone.effects_iface()
+        }
+    }
+
     /// Takes a colour.
     pub fn coloured(self) -> bool {
         matches!(self, Effect::Static | Effect::Breathing | Effect::Reactive | Effect::Starlight | Effect::Ripple)
@@ -155,17 +180,24 @@ impl Effect {
         matches!(self, Effect::Reactive | Effect::Starlight)
     }
 
-    /// OpenRazer's name for the effect running (getEffect); None for one not offered here (custom, a wheel ...).
-    fn from_name(name: &str) -> Option<Effect> {
+    /// OpenRazer's name for the effect running (getEffect), with its colours; None for one not offered here (custom, a
+    /// wheel, three colours ...).
+    fn from_name(name: &str) -> Option<(Effect, Colours)> {
+        let (one, two, random) = (Colours::One, Colours::Two, Colours::Random);
         match name {
-            "none" => Some(Effect::Off),
-            "static" => Some(Effect::Static),
-            "spectrum" => Some(Effect::Spectrum),
-            "breathSingle" | "breathDual" | "breathTriple" | "breathRandom" => Some(Effect::Breathing),
-            "wave" => Some(Effect::Wave),
-            "reactive" => Some(Effect::Reactive),
-            "starlightSingle" | "starlightDual" | "starlightRandom" => Some(Effect::Starlight),
-            "ripple" | "rippleRandomColour" => Some(Effect::Ripple),
+            "none" => Some((Effect::Off, one)),
+            "static" => Some((Effect::Static, one)),
+            "spectrum" => Some((Effect::Spectrum, one)),
+            "breathSingle" => Some((Effect::Breathing, one)),
+            "breathDual" => Some((Effect::Breathing, two)),
+            "breathRandom" => Some((Effect::Breathing, random)),
+            "wave" => Some((Effect::Wave, one)),
+            "reactive" => Some((Effect::Reactive, one)),
+            "starlightSingle" => Some((Effect::Starlight, one)),
+            "starlightDual" => Some((Effect::Starlight, two)),
+            "starlightRandom" => Some((Effect::Starlight, random)),
+            "ripple" => Some((Effect::Ripple, one)),
+            "rippleRandomColour" => Some((Effect::Ripple, random)),
             _ => None,
         }
     }
@@ -185,6 +217,16 @@ pub struct Zone {
     pub effect: Option<Effect>,
     #[serde(default)]
     pub color: [u8; 3],
+    /// The running effect's colours (one, two: `color2` the second, or random ones).
+    #[serde(skip)]
+    pub colours: Colours,
+    #[serde(default)]
+    pub color2: [u8; 3],
+    /// The effects it also has with two colours, and with random ones (breathing, stars, a ripple's random colours).
+    #[serde(default)]
+    pub two: Vec<Effect>,
+    #[serde(default)]
+    pub random: Vec<Effect>,
     /// The running effect's speed as OpenRazer numbers it (1 the fastest), and the way a wave runs (1 to the right, 2 to the
     /// left); None when the device does not say.
     #[serde(default)]
@@ -220,12 +262,43 @@ impl Motion {
     }
 }
 
+/// The colours an effect is shown in: one, two (`first`, then `second`) or random ones (neither used).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Paint {
+    pub colours: Colours,
+    pub first: [u8; 3],
+    pub second: [u8; 3],
+}
+
+impl Paint {
+    pub fn one(c: [u8; 3]) -> Paint {
+        Paint { colours: Colours::One, first: c, second: [0; 3] }
+    }
+}
+
 impl Zone {
-    /// Whether the zone already shows this: the effect, its colour where it has one, its speed or a wave's way where it has
-    /// them. A speed or a way the device does not tell counts as not shown, so it is sent.
-    pub fn shows(&self, effect: Effect, colour: [u8; 3], motion: Motion) -> bool {
+    /// Whether it has this effect in these colours.
+    pub fn has(&self, effect: Effect, colours: Colours) -> bool {
+        self.effects.contains(&effect)
+            && match colours {
+                Colours::One => true,
+                Colours::Two => self.two.contains(&effect),
+                Colours::Random => self.random.contains(&effect),
+            }
+    }
+
+    /// Whether the zone already shows this: the effect, its colours where it has them, its speed or a wave's way where it
+    /// has them. A speed or a way the device does not tell counts as not shown, so it is sent.
+    pub fn shows(&self, effect: Effect, paint: Paint, motion: Motion) -> bool {
+        let colours_shown = !effect.coloured()
+            || (self.colours == paint.colours
+                && match paint.colours {
+                    Colours::One => self.color == paint.first,
+                    Colours::Two => self.color == paint.first && self.color2 == paint.second,
+                    Colours::Random => true,
+                });
         self.effect == Some(effect)
-            && (!effect.coloured() || self.color == colour)
+            && colours_shown
             && (!effect.has_speed() || self.speed == Some(motion.speed_number() as i32))
             && (effect != Effect::Wave || self.wave_dir == Some(motion.wave_number()))
     }
@@ -275,7 +348,7 @@ const RIPPLE_REFRESH: f64 = 0.05;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     Brightness(ZoneKind, f64),
-    Effect(ZoneKind, Effect, [u8; 3], Motion),
+    Effect(ZoneKind, Effect, Paint, Motion),
     Dpi(u32),
     Poll(u32),
 }
@@ -362,15 +435,23 @@ fn read_device(bus: &Connection, id: &str) -> Option<Device> {
     for z in ZoneKind::ALL {
         let (bi, ei) = (z.brightness_iface(), z.effects_iface());
         let brightness = if has(bi, &z.method("getBrightness")) { call::<f64>(bus, id, bi, &z.method("getBrightness")) } else { None };
-        let effects: Vec<Effect> = Effect::ALL.into_iter().filter(|e| has(ei, &z.method(e.setter()))).collect();
+        let offered = |c: Colours| -> Vec<Effect> {
+            Effect::ALL.into_iter().filter(|e| e.setter_for(c).is_some_and(|s| has(e.iface(z), &z.method(s)))).collect()
+        };
+        let effects = offered(Colours::One);
         if brightness.is_none() && effects.is_empty() {
             continue;
         }
-        let effect = if has(ei, &z.method("getEffect")) {
+        // a second colour or random ones only for an effect the zone has with one
+        let (two, random) = (offered(Colours::Two), offered(Colours::Random));
+        let (two, random) =
+            (two.into_iter().filter(|e| effects.contains(e)).collect(), random.into_iter().filter(|e| effects.contains(e)).collect());
+        let running = if has(ei, &z.method("getEffect")) {
             call::<String>(bus, id, ei, &z.method("getEffect")).and_then(|n| Effect::from_name(&n))
         } else {
             None
         };
+        let (effect, colours) = (running.map(|r| r.0), running.map(|r| r.1).unwrap_or_default());
         let colors: Vec<u8> = if has(ei, &z.method("getEffectColors")) {
             call(bus, id, ei, &z.method("getEffectColors")).unwrap_or_default()
         } else {
@@ -380,9 +461,14 @@ fn read_device(bus: &Connection, id: &str) -> Option<Device> {
             [r, g, b, ..] => [*r, *g, *b],
             _ => [0, 255, 0],
         };
+        let color2 = match colors.as_slice() {
+            [_, _, _, r, g, b, ..] => [*r, *g, *b],
+            _ => [0; 3],
+        };
         let number = |method: &str| if has(ei, &z.method(method)) { call::<i32>(bus, id, ei, &z.method(method)) } else { None };
         let (speed, wave_dir) = (number("getEffectSpeed"), number("getWaveDir"));
-        zones.push(Zone { kind: z, brightness: brightness.map(|b| b.clamp(0.0, 100.0)), effects, effect, color, speed, wave_dir });
+        let brightness = brightness.map(|b| b.clamp(0.0, 100.0));
+        zones.push(Zone { kind: z, brightness, effects, effect, color, colours, color2, two, random, speed, wave_dir });
     }
     let dpi = if has("razer.device.dpi", "getDPI") && has("razer.device.dpi", "setDPI") {
         let now: Vec<i32> = call(bus, id, "razer.device.dpi", "getDPI").unwrap_or_default();
@@ -441,16 +527,25 @@ pub fn apply_on(bus: &Connection, id: &str, change: &Change) -> Result<(), Strin
             let b = b.clamp(0.0, 100.0);
             object(bus, &p, z.brightness_iface())?.call::<_, _, ()>(z.method("setBrightness").as_str(), &(b,))
         }
-        Change::Effect(z, e, [r, g, b], motion) => {
-            let o = object(bus, &p, z.effects_iface())?;
-            let m = z.method(e.setter());
-            match e {
-                Effect::Static | Effect::Breathing => o.call::<_, _, ()>(m.as_str(), &(*r, *g, *b)),
-                Effect::Wave => o.call::<_, _, ()>(m.as_str(), &(motion.wave_number(),)),
-                Effect::Off | Effect::Spectrum => o.call::<_, _, ()>(m.as_str(), &()),
-                Effect::Reactive | Effect::Starlight => o.call::<_, _, ()>(m.as_str(), &(*r, *g, *b, motion.speed_number())),
+        Change::Effect(z, e, paint, motion) => {
+            let Some(setter) = e.setter_for(paint.colours) else {
+                return Err(format!("{} has no such colours.", e.label()));
+            };
+            let o = object(bus, &p, e.iface(*z))?;
+            let m = z.method(setter);
+            let ([r, g, b], [r2, g2, b2], speed) = (paint.first, paint.second, motion.speed_number());
+            match (e, paint.colours) {
+                (Effect::Wave, _) => o.call::<_, _, ()>(m.as_str(), &(motion.wave_number(),)),
+                (Effect::Off | Effect::Spectrum, _) => o.call::<_, _, ()>(m.as_str(), &()),
+                (Effect::Breathing, Colours::Two) => o.call::<_, _, ()>(m.as_str(), &(r, g, b, r2, g2, b2)),
+                (Effect::Breathing, Colours::Random) => o.call::<_, _, ()>(m.as_str(), &()),
+                (Effect::Static | Effect::Breathing, _) => o.call::<_, _, ()>(m.as_str(), &(r, g, b)),
+                (Effect::Starlight, Colours::Two) => o.call::<_, _, ()>(m.as_str(), &(r, g, b, r2, g2, b2, speed)),
+                (Effect::Starlight, Colours::Random) => o.call::<_, _, ()>(m.as_str(), &(speed,)),
+                (Effect::Reactive | Effect::Starlight, _) => o.call::<_, _, ()>(m.as_str(), &(r, g, b, speed)),
                 // the ring's refresh, in seconds: the daemon's own usual value
-                Effect::Ripple => o.call::<_, _, ()>(m.as_str(), &(*r, *g, *b, RIPPLE_REFRESH)),
+                (Effect::Ripple, Colours::Random) => o.call::<_, _, ()>(m.as_str(), &(RIPPLE_REFRESH,)),
+                (Effect::Ripple, _) => o.call::<_, _, ()>(m.as_str(), &(r, g, b, RIPPLE_REFRESH)),
             }
         }
         Change::Dpi(d) => {
@@ -468,8 +563,9 @@ pub fn apply_on(bus: &Connection, id: &str, change: &Change) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     //! A made-up OpenRazer daemon on a private peer-to-peer D-Bus connection (a socket pair in this process): no bus, no real
-    //! daemon, no device is touched. A keyboard (the whole device: brightness and five effects) and a mouse (logo and scroll
-    //! wheel zones without breathing, DPI, polling rate, battery), as the daemon offers them.
+    //! daemon, no device is touched. A keyboard (the whole device: brightness, every effect, breathing and stars also in two
+    //! colours and random ones, the ripple on its own interface with random colours) and a mouse (logo and scroll wheel zones
+    //! without breathing, DPI, polling rate, battery), as the daemon offers them (read from OpenRazer 3.12's source).
     use super::*;
     use std::sync::{Arc, Mutex};
 
@@ -550,7 +646,7 @@ mod tests {
         }
         #[zbus(name = "getEffectColors")]
         fn get_effect_colors(&self) -> Vec<u8> {
-            vec![255, 0, 128, 0, 0, 0, 0, 0, 0]
+            vec![255, 0, 128, 1, 2, 3, 0, 0, 0]
         }
         #[zbus(name = "setNone")]
         fn set_none(&self) {
@@ -568,6 +664,14 @@ mod tests {
         fn set_breath_single(&self, r: u8, g: u8, b: u8) {
             self.0.lock().unwrap().push(format!("setBreathSingle {r} {g} {b}"));
         }
+        #[zbus(name = "setBreathDual")]
+        fn set_breath_dual(&self, r: u8, g: u8, b: u8, r2: u8, g2: u8, b2: u8) {
+            self.0.lock().unwrap().push(format!("setBreathDual {r} {g} {b} {r2} {g2} {b2}"));
+        }
+        #[zbus(name = "setBreathRandom")]
+        fn set_breath_random(&self) {
+            self.0.lock().unwrap().push("setBreathRandom".into());
+        }
         #[zbus(name = "setWave")]
         fn set_wave(&self, d: i32) {
             self.0.lock().unwrap().push(format!("setWave {d}"));
@@ -580,9 +684,15 @@ mod tests {
         fn set_starlight_single(&self, r: u8, g: u8, b: u8, speed: u8) {
             self.0.lock().unwrap().push(format!("setStarlightSingle {r} {g} {b} {speed}"));
         }
-        #[zbus(name = "setRipple")]
-        fn set_ripple(&self, r: u8, g: u8, b: u8, refresh: f64) {
-            self.0.lock().unwrap().push(format!("setRipple {r} {g} {b} {refresh}"));
+        // OpenRazer's own signature: two colours and the speed, one byte each
+        #[allow(clippy::too_many_arguments)]
+        #[zbus(name = "setStarlightDual")]
+        fn set_starlight_dual(&self, r: u8, g: u8, b: u8, r2: u8, g2: u8, b2: u8, speed: u8) {
+            self.0.lock().unwrap().push(format!("setStarlightDual {r} {g} {b} {r2} {g2} {b2} {speed}"));
+        }
+        #[zbus(name = "setStarlightRandom")]
+        fn set_starlight_random(&self, speed: u8) {
+            self.0.lock().unwrap().push(format!("setStarlightRandom {speed}"));
         }
         #[zbus(name = "getEffectSpeed")]
         fn get_effect_speed(&self) -> i32 {
@@ -591,6 +701,21 @@ mod tests {
         #[zbus(name = "getWaveDir")]
         fn get_wave_dir(&self) -> i32 {
             1
+        }
+    }
+
+    /// The daemon's own drawings (OpenRazer puts the ripple here, not on `.chroma`).
+    struct Custom(Log);
+
+    #[zbus::interface(name = "razer.device.lighting.custom")]
+    impl Custom {
+        #[zbus(name = "setRipple")]
+        fn set_ripple(&self, r: u8, g: u8, b: u8, refresh: f64) {
+            self.0.lock().unwrap().push(format!("setRipple {r} {g} {b} {refresh}"));
+        }
+        #[zbus(name = "setRippleRandomColour")]
+        fn set_ripple_random(&self, refresh: f64) {
+            self.0.lock().unwrap().push(format!("setRippleRandomColour {refresh}"));
         }
     }
 
@@ -715,6 +840,8 @@ mod tests {
                 .unwrap()
                 .serve_at(kbd, Chroma(l.clone()))
                 .unwrap()
+                .serve_at(kbd, Custom(l.clone()))
+                .unwrap()
                 .serve_at(mse, Misc { name: "Example Mouse", kind: "mouse", log: l.clone() })
                 .unwrap()
                 .serve_at(mse, Logo(l.clone()))
@@ -746,7 +873,10 @@ mod tests {
         assert_eq!(kbd.zones.len(), 1);
         let z = &kbd.zones[0];
         assert_eq!((z.kind, z.brightness, z.effect, z.color), (ZoneKind::Main, Some(80.0), Some(Effect::Breathing), [255, 0, 128]));
-        assert_eq!(z.effects, Effect::ALL, "every effect the device has, in order");
+        assert_eq!(z.effects, Effect::ALL, "every effect the device has, in order (the ripple from its own interface)");
+        assert_eq!(z.two, [Effect::Breathing, Effect::Starlight], "with two colours");
+        assert_eq!(z.random, [Effect::Breathing, Effect::Starlight, Effect::Ripple], "with random ones");
+        assert_eq!((z.colours, z.color2), (Colours::One, [1, 2, 3]), "breathSingle; the second of the colours it keeps");
         assert_eq!((z.speed, z.wave_dir), (Some(2), Some(1)), "the running effect's speed and a wave's way, as the device numbers them");
 
         let mouse = &list[1];
@@ -760,6 +890,7 @@ mod tests {
         assert_eq!(logo.effects, [Effect::Off, Effect::Static, Effect::Spectrum], "no breathing where the device has none");
         assert_eq!((logo.effect, logo.color, logo.brightness), (Some(Effect::Static), [0, 200, 255], Some(40.0)));
         assert_eq!((logo.speed, logo.wave_dir), (None, None), "a zone that tells neither");
+        assert!(logo.two.is_empty() && logo.random.is_empty());
         let scroll = &mouse.zones[1];
         assert_eq!((scroll.effects.as_slice(), scroll.effect, scroll.brightness), ([Effect::Wave].as_slice(), None, Some(0.0)));
     }
@@ -772,45 +903,70 @@ mod tests {
             effects: vec![],
             effect: Some(effect),
             color,
+            colours: Colours::One,
+            color2: [0; 3],
+            two: vec![],
+            random: vec![],
             speed,
             wave_dir,
         };
+        let one = Paint::one;
         let (m, fast, left) =
             (Motion::default(), Motion { speed: Speed::Fast, leftwards: false }, Motion { speed: Speed::Medium, leftwards: true });
-        assert!(z(Effect::Static, [1, 2, 3], None, None).shows(Effect::Static, [1, 2, 3], fast), "one colour has no speed");
-        assert!(!z(Effect::Static, [1, 2, 3], None, None).shows(Effect::Static, [3, 2, 1], m));
-        assert!(z(Effect::Spectrum, [0; 3], None, None).shows(Effect::Spectrum, [9; 3], m), "no colour of its own");
-        assert!(z(Effect::Reactive, [1; 3], Some(2), None).shows(Effect::Reactive, [1; 3], m));
-        assert!(!z(Effect::Reactive, [1; 3], Some(2), None).shows(Effect::Reactive, [1; 3], fast), "another speed");
-        assert!(!z(Effect::Starlight, [1; 3], None, None).shows(Effect::Starlight, [1; 3], m), "a speed it does not tell is sent");
-        assert!(z(Effect::Wave, [0; 3], None, Some(1)).shows(Effect::Wave, [5; 3], m));
-        assert!(!z(Effect::Wave, [0; 3], None, Some(1)).shows(Effect::Wave, [5; 3], left), "the other way");
-        assert!(z(Effect::Ripple, [1; 3], None, None).shows(Effect::Ripple, [1; 3], fast), "a ripple has no speed here");
+        assert!(z(Effect::Static, [1, 2, 3], None, None).shows(Effect::Static, one([1, 2, 3]), fast), "one colour has no speed");
+        assert!(!z(Effect::Static, [1, 2, 3], None, None).shows(Effect::Static, one([3, 2, 1]), m));
+        assert!(z(Effect::Spectrum, [0; 3], None, None).shows(Effect::Spectrum, one([9; 3]), m), "no colour of its own");
+        assert!(z(Effect::Reactive, [1; 3], Some(2), None).shows(Effect::Reactive, one([1; 3]), m));
+        assert!(!z(Effect::Reactive, [1; 3], Some(2), None).shows(Effect::Reactive, one([1; 3]), fast), "another speed");
+        assert!(!z(Effect::Starlight, [1; 3], None, None).shows(Effect::Starlight, one([1; 3]), m), "a speed it does not tell is sent");
+        assert!(z(Effect::Wave, [0; 3], None, Some(1)).shows(Effect::Wave, one([5; 3]), m));
+        assert!(!z(Effect::Wave, [0; 3], None, Some(1)).shows(Effect::Wave, one([5; 3]), left), "the other way");
+        assert!(z(Effect::Ripple, [1; 3], None, None).shows(Effect::Ripple, one([1; 3]), fast), "a ripple has no speed here");
         assert_eq!((fast.speed_number(), m.speed_number(), Motion { speed: Speed::Slow, leftwards: false }.speed_number()), (1, 2, 3));
         assert_eq!((m.wave_number(), left.wave_number()), (1, 2));
+        // two colours: both must match, and the zone must run them as two; random ones need no colour
+        let two = Paint { colours: Colours::Two, first: [1; 3], second: [2; 3] };
+        let mut dual = z(Effect::Breathing, [1; 3], None, None);
+        assert!(!dual.shows(Effect::Breathing, two, m), "it breathes in one colour");
+        dual.colours = Colours::Two;
+        assert!(!dual.shows(Effect::Breathing, two, m), "the second colour differs");
+        dual.color2 = [2; 3];
+        assert!(dual.shows(Effect::Breathing, two, m));
+        assert!(!dual.shows(Effect::Breathing, one([1; 3]), m), "one colour asked, two shown");
+        let random = Paint { colours: Colours::Random, first: [9; 3], second: [8; 3] };
+        dual.colours = Colours::Random;
+        assert!(dual.shows(Effect::Breathing, random, m), "random ones: the colours kept do not matter");
     }
 
     #[test]
     fn changes_reach_the_right_zone() {
         let w = world();
         apply_on(&w.bus, "KBD0001", &Change::Brightness(ZoneKind::Main, 55.0)).unwrap();
-        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Static, [1, 2, 3], Motion::default())).unwrap();
-        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Breathing, [4, 5, 6], Motion::default())).unwrap();
-        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Wave, [0, 0, 0], Motion::default())).unwrap();
-        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Off, [0, 0, 0], Motion::default())).unwrap();
+        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Static, Paint::one([1, 2, 3]), Motion::default())).unwrap();
+        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Breathing, Paint::one([4, 5, 6]), Motion::default())).unwrap();
+        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Wave, Paint::one([0, 0, 0]), Motion::default())).unwrap();
+        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Off, Paint::one([0, 0, 0]), Motion::default())).unwrap();
         // a wave the other way, and the effects with a speed: OpenRazer's 1 is the fastest
         let (fast, slow, left) = (
             Motion { speed: Speed::Fast, leftwards: false },
             Motion { speed: Speed::Slow, leftwards: false },
             Motion { speed: Speed::Medium, leftwards: true },
         );
-        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Wave, [0, 0, 0], left)).unwrap();
-        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Reactive, [1, 2, 3], fast)).unwrap();
-        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Starlight, [4, 5, 6], slow)).unwrap();
-        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Starlight, [4, 5, 6], Motion::default())).unwrap();
-        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Ripple, [7, 8, 9], Motion::default())).unwrap();
+        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Wave, Paint::one([0, 0, 0]), left)).unwrap();
+        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Reactive, Paint::one([1, 2, 3]), fast)).unwrap();
+        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Starlight, Paint::one([4, 5, 6]), slow)).unwrap();
+        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Starlight, Paint::one([4, 5, 6]), Motion::default())).unwrap();
+        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Ripple, Paint::one([7, 8, 9]), Motion::default())).unwrap();
+        // two colours and random ones
+        let two = Paint { colours: Colours::Two, first: [1, 2, 3], second: [4, 5, 6] };
+        let random = Paint { colours: Colours::Random, ..two };
+        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Breathing, two, Motion::default())).unwrap();
+        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Breathing, random, Motion::default())).unwrap();
+        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Starlight, two, fast)).unwrap();
+        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Starlight, random, slow)).unwrap();
+        apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Ripple, random, Motion::default())).unwrap();
         apply_on(&w.bus, "MSE0001", &Change::Brightness(ZoneKind::Logo, 250.0)).unwrap();
-        apply_on(&w.bus, "MSE0001", &Change::Effect(ZoneKind::Logo, Effect::Static, [9, 8, 7], Motion::default())).unwrap();
+        apply_on(&w.bus, "MSE0001", &Change::Effect(ZoneKind::Logo, Effect::Static, Paint::one([9, 8, 7]), Motion::default())).unwrap();
         apply_on(&w.bus, "MSE0001", &Change::Dpi(3200)).unwrap();
         apply_on(&w.bus, "MSE0001", &Change::Poll(1000)).unwrap();
         assert_eq!(
@@ -826,6 +982,11 @@ mod tests {
                 "setStarlightSingle 4 5 6 3",
                 "setStarlightSingle 4 5 6 2",
                 "setRipple 7 8 9 0.05",
+                "setBreathDual 1 2 3 4 5 6",
+                "setBreathRandom",
+                "setStarlightDual 1 2 3 4 5 6 1",
+                "setStarlightRandom 3",
+                "setRippleRandomColour 0.05",
                 "setLogoBrightness 100",
                 "setLogoStatic 9 8 7",
                 "setDPI 3200 3200",
@@ -833,10 +994,15 @@ mod tests {
             ]
         );
         assert!(
-            apply_on(&w.bus, "MSE0001", &Change::Effect(ZoneKind::Logo, Effect::Breathing, [1, 1, 1], Motion::default())).is_err(),
+            apply_on(&w.bus, "MSE0001", &Change::Effect(ZoneKind::Logo, Effect::Breathing, Paint::one([1, 1, 1]), Motion::default()))
+                .is_err(),
             "not offered"
         );
         assert!(apply_on(&w.bus, "../x", &Change::Dpi(800)).is_err());
+        assert!(
+            apply_on(&w.bus, "KBD0001", &Change::Effect(ZoneKind::Main, Effect::Reactive, two, Motion::default())).is_err(),
+            "reactive has one colour only"
+        );
     }
 
     #[test]

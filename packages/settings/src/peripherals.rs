@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
-use yggdrasil_conf::lighting::{self, Effect as LightEffect, Light, LightingConf, Speed as LightSpeed};
+use yggdrasil_conf::lighting::{self, Colours, Effect as LightEffect, Light, LightingConf, Speed as LightSpeed};
 use yggdrasil_ui::theme::Palette;
 use yggdrasil_wm::input::{self, Accel, InputConf, Pointer};
 
@@ -159,10 +159,11 @@ pub struct State {
     razer_read: Instant,
     /// A worker that makes the Razer changes in the order asked (started at the first one).
     razer_tx: Option<Sender<(String, Change)>>,
-    /// Lighting: the choice as the page shows it, the text in each colour field (by device name; "" is every device), and
-    /// since when a change waits to be saved and sent (a colour being picked settles first).
+    /// Lighting: the choice as the page shows it, the text in each colour field (by device name, "" for every device, and
+    /// whether it is the second colour), and since when a change waits to be saved and sent (a colour being picked settles
+    /// first).
     lighting: Option<LightingConf>,
-    light_text: std::collections::HashMap<String, String>,
+    light_text: std::collections::HashMap<(String, bool), String>,
     light_dirty: Option<Instant>,
     layout: Option<Layout>,
     lights_off: bool,
@@ -315,9 +316,9 @@ impl State {
             if let Some(d) = list.iter_mut().find(|d| d.id == id) {
                 match &change {
                     Change::Brightness(z, b) => d.zones.iter_mut().filter(|x| x.kind == *z).for_each(|x| x.brightness = Some(*b)),
-                    Change::Effect(z, e, c, m) => d.zones.iter_mut().filter(|x| x.kind == *z).for_each(|x| {
+                    Change::Effect(z, e, paint, m) => d.zones.iter_mut().filter(|x| x.kind == *z).for_each(|x| {
                         x.effect = Some(*e);
-                        x.color = *c;
+                        (x.colours, x.color, x.color2) = (paint.colours, paint.first, paint.second);
                         if e.has_speed() {
                             x.speed = Some(m.speed_number() as i32);
                         }
@@ -770,8 +771,11 @@ impl State {
         });
         // the colours in use: the last few chosen, then what the devices show now
         let mut recent = conf.recent.clone();
-        for c in devices.iter().flat_map(|d| d.zones.iter()).filter(|z| z.effect.is_some_and(|e| e != razer::Effect::Off)).map(|z| z.color)
-        {
+        let shown = devices.iter().flat_map(|d| d.zones.iter()).filter(|z| z.effect.is_some_and(|e| e.coloured()));
+        for c in shown.flat_map(|z| {
+            let second = (z.colours == Colours::Two).then_some(z.color2);
+            (z.colours != Colours::Random).then_some(z.color).into_iter().chain(second)
+        }) {
             if !recent.contains(&c) {
                 recent.push(c);
             }
@@ -779,10 +783,9 @@ impl State {
         let own_colour = !conf.match_accent;
         if conf.together {
             let mut l = conf.all;
-            let text = self.light_text.entry(String::new()).or_default();
             // every effect is offered; a device without the one chosen shows the nearest it has, and is named
             let without: Vec<&str> = devices.iter().filter(|d| !lights::plan::offers(d, l.effect)).map(|d| d.name.as_str()).collect();
-            let note = (!without.is_empty() && l.effect != LightEffect::Off).then(|| {
+            let mut note = (!without.is_empty() && l.effect != LightEffect::Off).then(|| {
                 format!(
                     "{} {} no such effect and {} the nearest",
                     without.join(", "),
@@ -790,19 +793,38 @@ impl State {
                     plural(&without, "shows", "show")
                 )
             });
-            let row =
-                LightRow { salt: "", title: "Every device", own_colour, accent, recent: &recent, offered: LightEffect::ALL.to_vec(), note };
-            light_rows(ui, pal, &row, &mut l, text);
+            // and one that has it, but not in two colours or random ones, shows it in one
+            let one_only: Vec<&str> = devices
+                .iter()
+                .filter(|d| l.shown_colours() != Colours::One && lights::plan::offers(d, l.effect))
+                .filter(|d| !lights::plan::colours_offered(d, l.effect).contains(&l.shown_colours()))
+                .map(|d| d.name.as_str())
+                .collect();
+            if !one_only.is_empty() {
+                let line = format!("{} {} it in one colour", one_only.join(", "), plural(&one_only, "shows", "show"));
+                note = Some(note.map_or(line.clone(), |n| format!("{n}; {line}")));
+            }
+            let row = LightRow {
+                salt: "",
+                title: "Every device",
+                own_colour,
+                accent,
+                recent: &recent,
+                offered: LightEffect::ALL.to_vec(),
+                colours: l.effect.colours().to_vec(),
+                note,
+            };
+            light_rows(ui, pal, &row, &mut l, &mut self.light_text);
             conf.all = l;
         } else {
             for d in &devices {
                 let mut l = conf.devices.get(&d.name).copied().unwrap_or(conf.all);
-                let text = self.light_text.entry(d.name.clone()).or_default();
                 // a device by itself is offered what it has (and what it shows now, should that be none of them)
                 let offered: Vec<LightEffect> =
                     LightEffect::ALL.into_iter().filter(|e| lights::plan::offers(d, *e) || *e == l.effect).collect();
-                let row = LightRow { salt: &d.name, title: &d.name, own_colour, accent, recent: &recent, offered, note: None };
-                light_rows(ui, pal, &row, &mut l, text);
+                let colours = lights::plan::colours_offered(d, l.effect);
+                let row = LightRow { salt: &d.name, title: &d.name, own_colour, accent, recent: &recent, offered, colours, note: None };
+                light_rows(ui, pal, &row, &mut l, &mut self.light_text);
                 if conf.devices.contains_key(&d.name) || l != conf.all {
                     conf.devices.insert(d.name.clone(), l);
                 }
@@ -834,8 +856,8 @@ impl State {
         if !conf.match_accent {
             let shown: Vec<[u8; 3]> = if conf.together { vec![conf.all] } else { conf.devices.values().copied().collect() }
                 .into_iter()
-                .filter(|l| l.effect.coloured())
-                .map(|l| l.colour)
+                .filter(|l| l.effect.coloured() && l.shown_colours() != Colours::Random)
+                .flat_map(|l| std::iter::once(l.colour).chain((l.shown_colours() == Colours::Two).then_some(l.colour2)))
                 .collect();
             for c in shown {
                 conf.remember(c);
@@ -995,6 +1017,8 @@ struct LightRow<'a> {
     recent: &'a [[u8; 3]],
     /// The effects to choose from.
     offered: Vec<LightEffect>,
+    /// The colours the chosen effect can be shown in (one; two, random).
+    colours: Vec<Colours>,
     /// Said under the effect (which devices show something else).
     note: Option<String>,
 }
@@ -1007,9 +1031,16 @@ fn plural<'a>(of: &[&str], one: &'a str, many: &'a str) -> &'a str {
     }
 }
 
-/// One light's rows: effect (with its speed, or a wave's direction), colour (a picker, a field for a colour code, the
-/// colours in use) and brightness.
-fn light_rows(ui: &mut egui::Ui, pal: &Palette, row: &LightRow, l: &mut Light, text: &mut String) {
+/// One light's rows: effect (with its speed, or a wave's direction), how many colours, the colour (a picker, a field for a
+/// colour code, the colours in use) and the second one, and brightness. `texts`: each colour field's text, by device name and
+/// whether it is the second colour.
+fn light_rows(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    row: &LightRow,
+    l: &mut Light,
+    texts: &mut std::collections::HashMap<(String, bool), String>,
+) {
     let (salt, own_colour, accent, recent) = (row.salt, row.own_colour, row.accent, row.recent);
     ui::group(ui, pal, Some(row.title), |ui| {
         ui::row(ui, pal, true, "Effect", row.note.as_deref(), |ui| {
@@ -1040,40 +1071,45 @@ fn light_rows(ui: &mut egui::Ui, pal: &Palette, row: &LightRow, l: &mut Light, t
                 }
             });
         }
-        if l.effect.coloured() {
+        // one colour, two or random ones, where the effect (and the device) has more than one way
+        let shown = if row.colours.contains(&l.shown_colours()) { l.shown_colours() } else { Colours::One };
+        if row.colours.len() > 1 {
+            let sub = match shown {
+                Colours::One => None,
+                Colours::Two => {
+                    Some(if l.effect == LightEffect::Breathing { "A breath in each by turns" } else { "Each light in one of them" })
+                }
+                Colours::Random => Some("A new colour each time"),
+            };
+            ui::row(ui, pal, false, "Colours", sub, |ui| {
+                let labels: Vec<&str> = row.colours.iter().map(|c| c.label()).collect();
+                let now = row.colours.iter().position(|c| *c == shown).unwrap_or(0);
+                if let Some(i) = ui::segmented(ui, pal, &labels, now) {
+                    l.colours = row.colours[i];
+                }
+            });
+        }
+        if l.effect.coloured() && shown != Colours::Random {
             let sub = if own_colour {
                 "A code works too: #7c54d6, 124,84,214, rgb(124 84 214), hsl(258 62% 59%)"
             } else {
                 "The desktop's accent colour"
             };
-            ui::row(ui, pal, false, "Colour", Some(sub), |ui| {
+            let title = if shown == Colours::Two { "First colour" } else { "Colour" };
+            ui::row(ui, pal, false, title, Some(sub), |ui| {
                 if !own_colour {
-                    swatch(ui, accent, 22.0);
+                    ui::swatch(ui, accent, 22.0);
                     ui.label(lighting::hex(accent));
                     return;
                 }
-                // right to left: the picker, the code, the colours used last
-                if egui::color_picker::color_edit_button_srgb(ui, &mut l.colour).on_hover_text("Pick a colour").changed() {
-                    *text = lighting::hex(l.colour);
-                }
-                if text.is_empty() {
-                    *text = lighting::hex(l.colour);
-                }
-                let field = ui.add(egui::TextEdit::singleline(text).desired_width(150.0).hint_text("#7c54d6"));
-                if field.changed() {
-                    if let Some(c) = lighting::parse_colour(text) {
-                        l.colour = c;
-                    }
-                }
-                if field.lost_focus() && lighting::parse_colour(text).is_none() {
-                    *text = lighting::hex(l.colour);
-                }
-                for c in recent.iter().rev() {
-                    if swatch(ui, *c, 18.0).on_hover_text(lighting::hex(*c)).clicked() {
-                        l.colour = *c;
-                        *text = lighting::hex(*c);
-                    }
-                }
+                let text = texts.entry((salt.to_string(), false)).or_default();
+                ui::colour_picker(ui, ("light-colour", salt), &mut l.colour, text, recent);
+            });
+        }
+        if l.effect.coloured() && shown == Colours::Two {
+            ui::row(ui, pal, false, "Second colour", None, |ui| {
+                let text = texts.entry((salt.to_string(), true)).or_default();
+                ui::colour_picker(ui, ("light-colour2", salt), &mut l.colour2, text, recent);
             });
         }
         if l.effect != LightEffect::Off {
@@ -1084,13 +1120,6 @@ fn light_rows(ui: &mut egui::Ui, pal: &Palette, row: &LightRow, l: &mut Light, t
             });
         }
     });
-}
-
-/// A small square of a colour, to click.
-fn swatch(ui: &mut egui::Ui, c: [u8; 3], side: f32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
-    ui.painter().rect_filled(rect, 4.0, egui::Color32::from_rgb(c[0], c[1], c[2]));
-    resp
 }
 
 /// The compositor's mice, one per mouse.
@@ -1189,6 +1218,54 @@ fn parse_xkb(text: &str) -> Layouts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rows one light shows, drawn headless: their texts, top to bottom.
+    fn rows(row: &LightRow, l: &mut Light) -> Vec<String> {
+        let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
+        let mut texts = std::collections::HashMap::new();
+        let drawn = ui::headless::frame(&ctx, vec![], |ui| light_rows(ui, &pal, row, l, &mut texts));
+        drawn.into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// Breathing offers one colour, two and random ones: two shows a first and a second colour, each with its picker; random
+    /// shows none; an effect with one colour only has no such row. While the lights follow the desktop, the first colour is the
+    /// accent and the second is still picked.
+    #[test]
+    fn a_light_shows_two_colours_or_random_ones_where_its_effect_has_them() {
+        let recent = [[255, 0, 0]];
+        let row = |colours: &[Colours], own_colour| LightRow {
+            salt: "",
+            title: "Every device",
+            own_colour,
+            accent: [0x7c, 0x54, 0xd6],
+            recent: &recent,
+            offered: LightEffect::ALL.to_vec(),
+            colours: colours.to_vec(),
+            note: None,
+        };
+        let mut l = Light { effect: LightEffect::Breathing, colours: Colours::Two, colour2: [0, 0, 255], ..Light::of([0, 255, 0]) };
+        let texts = rows(&row(&Colours::ALL, true), &mut l);
+        let has = |t: &str| texts.iter().any(|x| x == t);
+        assert!(has("Colours") && has("Two") && has("Random") && has("A breath in each by turns"), "{texts:?}");
+        assert!(has("First colour") && has("Second colour") && !has("Colour"));
+        assert!(has("#00ff00") && has("#0000ff"), "each colour's code in its field: {texts:?}");
+        // following the desktop: the accent first, the second still my own
+        let texts = rows(&row(&Colours::ALL, false), &mut l);
+        assert!(texts.iter().any(|t| t == "#7c54d6") && texts.iter().any(|t| t == "Second colour"), "{texts:?}");
+        // random: no colour to pick
+        l.colours = Colours::Random;
+        let texts = rows(&row(&Colours::ALL, true), &mut l);
+        assert!(texts.iter().any(|t| t == "A new colour each time"));
+        assert!(!texts.iter().any(|t| t.ends_with("olour") && t != "Colours" && t != "One colour"), "{texts:?}");
+        // a device whose breathing has one colour only: no choice, one colour, though two were chosen for every device
+        l.colours = Colours::Two;
+        let texts = rows(&row(&[Colours::One], true), &mut l);
+        assert!(!texts.iter().any(|t| t == "Colours" || t == "Second colour") && texts.iter().any(|t| t == "Colour"), "{texts:?}");
+        // reactive has one colour: no such row
+        l.effect = LightEffect::Reactive;
+        let texts = rows(&row(LightEffect::Reactive.colours(), true), &mut l);
+        assert!(!texts.iter().any(|t| t == "Colours") && texts.iter().any(|t| t == "Colour"), "{texts:?}");
+    }
 
     /// The desktop fixture's device offers: one to install, one answered "Don't ask again"; junk is no offer.
     #[test]

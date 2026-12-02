@@ -8,13 +8,16 @@
 //! match_accent = 1           the lights take the desktop's accent colour (Appearance); 0: the colour below
 //! together = 1               one choice for every device; 0: a device with a section of its own shows that
 //! effect = static            off, static, spectrum, breathing, wave, reactive, stars or ripple
+//! colours = one             one, two or random: how many colours an effect that takes more than one shows (breathing,
+//!                            stars: two or random; ripple: random)
 //! colour = #7c54d6           any form `parse_colour` reads
+//! colour2 = #36b8d6          the second colour, with `colours = two`
 //! brightness = 100           0 to 100
 //! speed = medium             slow, medium or fast (reactive: how long a key stays lit; stars: how fast they come and go)
 //! direction = right          right or left (which way a wave runs)
 //! recent = #7c54d6 #ff8800   the colours chosen last, newest first (the picker's "Currently used")
 //! [Example Keyboard]         one device, by its name
-//! effect = wave              what that device shows instead (the five keys above)
+//! effect = wave              what that device shows instead (the seven keys above)
 //! ```
 
 use std::collections::BTreeMap;
@@ -100,7 +103,54 @@ impl Effect {
     pub fn has_direction(self) -> bool {
         self == Effect::Wave
     }
+
+    /// The colours it can show: one (and two, or random ones, where the effect has them); none for an effect that runs
+    /// through all colours.
+    pub fn colours(self) -> &'static [Colours] {
+        match self {
+            Effect::Breathing | Effect::Stars => &Colours::ALL,
+            Effect::Ripple => &[Colours::One, Colours::Random],
+            Effect::Static | Effect::Reactive => &[Colours::One],
+            Effect::Off | Effect::Spectrum | Effect::Wave => &[],
+        }
+    }
 }
+
+/// How many colours an effect shows: one, two (a breath in each by turns; stars in either), or random ones.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Colours {
+    #[default]
+    One,
+    Two,
+    Random,
+}
+
+impl Colours {
+    pub const ALL: [Colours; 3] = [Colours::One, Colours::Two, Colours::Random];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Colours::One => "one",
+            Colours::Two => "two",
+            Colours::Random => "random",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Colours> {
+        Colours::ALL.into_iter().find(|c| c.word() == s)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Colours::One => "One",
+            Colours::Two => "Two",
+            Colours::Random => "Random",
+        }
+    }
+}
+
+/// The second colour until one is chosen: a blue-green beside Labyrinth's purple.
+pub const SECOND: [u8; 3] = [0x36, 0xb8, 0xd6];
 
 /// How fast an effect that has a speed runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,6 +190,9 @@ impl Speed {
 pub struct Light {
     pub effect: Effect,
     pub colour: [u8; 3],
+    /// One colour, two (`colour2` the second) or random ones, for an effect that has them (`Effect::colours`).
+    pub colours: Colours,
+    pub colour2: [u8; 3],
     /// 0 to 100.
     pub brightness: u8,
     /// For an effect that has one (`Effect::has_speed`).
@@ -150,7 +203,24 @@ pub struct Light {
 
 impl Light {
     pub fn of(colour: [u8; 3]) -> Light {
-        Light { effect: Effect::Static, colour, brightness: 100, speed: Speed::Medium, leftwards: false }
+        Light {
+            effect: Effect::Static,
+            colour,
+            colours: Colours::One,
+            colour2: SECOND,
+            brightness: 100,
+            speed: Speed::Medium,
+            leftwards: false,
+        }
+    }
+
+    /// The colours shown: the ones chosen where the effect has them, else one.
+    pub fn shown_colours(&self) -> Colours {
+        if self.effect.colours().contains(&self.colours) {
+            self.colours
+        } else {
+            Colours::One
+        }
     }
 }
 
@@ -286,6 +356,16 @@ impl LightingConf {
                         light.colour = col;
                     }
                 }
+                "colour2" | "color2" => {
+                    if let Some(col) = parse_colour(v) {
+                        light.colour2 = col;
+                    }
+                }
+                "colours" | "colors" => {
+                    if let Some(c) = Colours::parse(v) {
+                        light.colours = c;
+                    }
+                }
                 "brightness" => {
                     if let Ok(b) = v.parse::<f64>() {
                         if b.is_finite() {
@@ -317,9 +397,11 @@ impl LightingConf {
     pub fn text(&self) -> String {
         let light = |l: &Light| {
             format!(
-                "effect = {}\ncolour = {}\nbrightness = {}\nspeed = {}\ndirection = {}\n",
+                "effect = {}\ncolours = {}\ncolour = {}\ncolour2 = {}\nbrightness = {}\nspeed = {}\ndirection = {}\n",
                 l.effect.word(),
+                l.colours.word(),
                 hex(l.colour),
+                hex(l.colour2),
                 l.brightness,
                 l.speed.word(),
                 if l.leftwards { "left" } else { "right" }
@@ -365,7 +447,7 @@ impl LightingConf {
     }
 
     /// What a device shows: its own section when devices are set one by one, else what every device shows; in the desktop's
-    /// accent colour (`accent`) while the lights follow it.
+    /// accent colour (`accent`) while the lights follow it (a second colour stays the one chosen).
     pub fn light_for(&self, device: &str, accent: [u8; 3]) -> Light {
         let mut l = if self.together { self.all } else { self.devices.get(device).copied().unwrap_or(self.all) };
         if self.match_accent {
@@ -464,6 +546,41 @@ mod tests {
         // a file from before these keys, and values that are none: medium, left to right
         let old = LightingConf::parse("effect = wave\nspeed = warp\ndirection = up\n");
         assert_eq!((old.all.speed, old.all.leftwards), (Speed::Medium, false));
+    }
+
+    #[test]
+    fn two_colours_and_random_ones_are_kept_where_the_effect_has_them() {
+        for c in Colours::ALL {
+            assert_eq!(Colours::parse(c.word()), Some(c));
+            assert!(!c.label().is_empty());
+        }
+        assert_eq!(Effect::Breathing.colours(), Colours::ALL);
+        assert_eq!(Effect::Stars.colours(), Colours::ALL);
+        assert_eq!(Effect::Ripple.colours(), [Colours::One, Colours::Random], "OpenRazer's ripple: one colour or random ones");
+        assert_eq!(Effect::Reactive.colours(), [Colours::One]);
+        assert!(Effect::Wave.colours().is_empty() && Effect::Spectrum.colours().is_empty() && Effect::Off.colours().is_empty());
+        for e in Effect::ALL {
+            assert_eq!(e.coloured(), !e.colours().is_empty(), "{e:?}");
+        }
+        let c = LightingConf::parse(
+            "effect = breathing\ncolours = two\ncolour = #ff0000\ncolour2 = rgb(0 0 255)\n[Example Mouse]\neffect = stars\ncolours = random\n[Example Pad]\ncolors = many\ncolor2 = nonsense\n",
+        );
+        assert_eq!((c.all.colours, c.all.colour, c.all.colour2), (Colours::Two, [255, 0, 0], [0, 0, 255]));
+        assert_eq!(c.devices["Example Mouse"], Light { effect: Effect::Stars, colours: Colours::Random, ..c.all });
+        assert_eq!(c.devices["Example Pad"], c.all, "a word that is none, a colour that is none: left out");
+        assert_eq!(LightingConf::parse(&c.text()), c, "kept when written back");
+        // the colours shown: the ones chosen where the effect has them
+        assert_eq!(c.all.shown_colours(), Colours::Two);
+        assert_eq!(Light { effect: Effect::Ripple, ..c.all }.shown_colours(), Colours::One, "a ripple has no second colour");
+        assert_eq!(Light { effect: Effect::Static, colours: Colours::Random, ..c.all }.shown_colours(), Colours::One);
+        // a file from before: one colour, the second one the default
+        let old = LightingConf::parse("effect = breathing\ncolour = #ff0000\n");
+        assert_eq!((old.all.colours, old.all.colour2), (Colours::One, SECOND));
+        // following the desktop's colour: the first is the accent, the second stays mine
+        let mut c = c;
+        c.match_accent = true;
+        let l = c.light_for("Example Keyboard", [1, 2, 3]);
+        assert_eq!((l.colour, l.colour2, l.colours), ([1, 2, 3], [0, 0, 255], Colours::Two));
     }
 
     #[test]

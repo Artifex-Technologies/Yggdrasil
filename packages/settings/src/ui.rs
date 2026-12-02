@@ -411,3 +411,133 @@ pub fn field(ui: &mut egui::Ui, pal: &Palette, text: &mut String, hint: &str, wi
         })
         .inner
 }
+
+/// The colour picker, laid out right to left in a row's control (Peripherals > Lighting, the accent in Appearance): egui's own
+/// picker (a saturation and brightness square, a hue slider, the colour beside the one it had), a field that takes a colour as
+/// people write one (`yggdrasil_conf::lighting::parse_colour`: `#7c54d6`, `124,84,214`, `hsl(258 62% 59%)` ...) and the
+/// `recent` colours to click. `text` is the field's text, which the page keeps between frames. True when the colour changed
+/// (on every step of a drag: a page that sends the colour somewhere waits for it to rest).
+pub fn colour_picker(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    colour: &mut [u8; 3],
+    text: &mut String,
+    recent: &[[u8; 3]],
+) -> bool {
+    use yggdrasil_conf::lighting::{hex, parse_colour};
+    let before = *colour;
+    ui.push_id(salt, |ui| {
+        if egui::color_picker::color_edit_button_srgb(ui, colour).on_hover_text("Pick a colour").changed() {
+            *text = hex(*colour);
+        }
+        if text.is_empty() {
+            *text = hex(*colour);
+        }
+        let field = ui.add(egui::TextEdit::singleline(text).desired_width(150.0).hint_text("#7c54d6"));
+        if field.changed() {
+            if let Some(c) = parse_colour(text) {
+                *colour = c;
+            }
+        }
+        if field.lost_focus() && parse_colour(text).is_none() {
+            *text = hex(*colour);
+        }
+        for c in recent.iter().rev() {
+            if swatch(ui, *c, 18.0).on_hover_text(hex(*c)).clicked() {
+                *colour = *c;
+                *text = hex(*c);
+            }
+        }
+    });
+    *colour != before
+}
+
+/// A small square of a colour, to click.
+pub fn swatch(ui: &mut egui::Ui, c: [u8; 3], side: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+    ui.painter().rect_filled(rect, 4.0, Color32::from_rgb(c[0], c[1], c[2]));
+    resp
+}
+
+/// Driving a page headless in tests: one frame at a time, its texts read back.
+#[cfg(test)]
+pub mod headless {
+    use eframe::egui;
+
+    /// One frame of `draw` in a window of 1100 x 2400 points: the texts drawn, top to bottom, with where they are.
+    pub fn frame(ctx: &egui::Context, events: Vec<egui::Event>, draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Rect)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 2400.0))),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, draw);
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut texts = vec![];
+        for s in &out.shapes {
+            walk(&s.shape, &mut texts);
+        }
+        out.drop_without_applying_deltas();
+        texts.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+        texts
+    }
+
+    /// The events of a press and a release at `at`, each for a frame of its own (after one that moves the pointer there).
+    pub fn click(at: egui::Pos2) -> [Vec<egui::Event>; 3] {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)]]
+    }
+
+    /// Where the first text that reads `label` is drawn.
+    pub fn at(texts: &[(String, egui::Rect)], label: &str) -> egui::Pos2 {
+        texts.iter().find(|(t, _)| t == label).unwrap_or_else(|| panic!("{label:?} not drawn: {texts:?}")).1.center()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The picker's field: a code typed in any form people write one is the colour; a code that is none changes nothing and
+    /// goes back to the colour's own when the field is left.
+    #[test]
+    fn the_colour_picker_reads_a_code() {
+        let ctx = egui::Context::default();
+        let (mut colour, mut text, mut changed) = ([0x7c, 0x54, 0xd6], String::new(), false);
+        let frame = |events: Vec<egui::Event>, colour: &mut [u8; 3], text: &mut String, changed: &mut bool| {
+            headless::frame(&ctx, events, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    *changed |= colour_picker(ui, "test", colour, text, &[[255, 0, 0]]);
+                });
+            })
+        };
+        let texts = frame(vec![], &mut colour, &mut text, &mut changed);
+        assert_eq!(text, "#7c54d6", "the field starts with the colour's code");
+        for events in headless::click(headless::at(&texts, "#7c54d6")) {
+            frame(events, &mut colour, &mut text, &mut changed);
+        }
+        let all =
+            egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        frame(vec![all.clone(), egui::Event::Text("hsl(0 100% 50%)".into())], &mut colour, &mut text, &mut changed);
+        assert_eq!((colour, changed), ([255, 0, 0], true), "{text}");
+        changed = false;
+        frame(vec![all, egui::Event::Text("purple-ish".into())], &mut colour, &mut text, &mut changed);
+        assert_eq!((colour, changed), ([255, 0, 0], false), "no colour: nothing changes");
+        // leaving the field (a click elsewhere) puts the colour's code back
+        for events in headless::click(egui::pos2(5.0, 2000.0)) {
+            frame(events, &mut colour, &mut text, &mut changed);
+        }
+        assert_eq!(text, "#ff0000");
+    }
+}

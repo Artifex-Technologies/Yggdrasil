@@ -402,7 +402,11 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     one colour, spectrum, breathing, wave (with its direction), and a keyboard's own: reactive (a key lights when pressed)
     and stars, each with a speed, and ripple (a ring from the key pressed; drawn by OpenRazer's daemon); and a brightness. A
     device by itself is offered the effects it has; with every device together all are offered, and the row names the
-    devices that show the nearest they have instead (one colour on a mouse for reactive). **All devices together** (on by default) is one choice for
+    devices that show the nearest they have instead (one colour on a mouse for reactive). **Colours** (2026-12-01): breathing
+    and stars in one colour, two (a breath in each by turns; each star in one of them) or random ones, and a ripple in one
+    or random ones, where the device has that form (my keyboard has all of them); with two, a second picker under the first.
+    While the lights follow the desktop the first colour is the accent and the second is my own. A device that has the effect
+    in one colour only shows it in the first, and the row names it. **All devices together** (on by default) is one choice for
     every light; off, each device has its own. A change is sent to the devices once the picker has come to rest, and saved
     in `~/.config/yggdrasil/lighting.conf` (its form: `packages/yggdrasil-conf/src/lighting.rs`), which the lighting service
     ([packages/lights](../packages/lights/README.md)) shows again at every sign-in and on a device that is plugged in. With no

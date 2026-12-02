@@ -29,6 +29,20 @@
             124,
             84,
             214
+          ],
+          "two": [
+            "breathing",
+            "starlight"
+          ],
+          "random": [
+            "breathing",
+            "starlight",
+            "ripple"
+          ],
+          "color2": [
+            54,
+            184,
+            214
           ]
         }
       ],
