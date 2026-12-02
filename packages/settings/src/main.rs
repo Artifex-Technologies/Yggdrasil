@@ -27,6 +27,7 @@ mod games;
 mod general;
 mod ghostty;
 mod gpu;
+mod holds_ui;
 mod icons;
 mod laptop_ui;
 mod limbo_ui;
@@ -671,6 +672,8 @@ struct App {
     fans_panel: Option<fans::Panel>,
     /// Security > Limbo (`security:limbo`): dropped when the page is left.
     limbo_panel: Option<limbo_ui::Panel>,
+    /// Security's Remote-access holds group (Heimdall's): read when the page opens, dropped when it is left.
+    holds_panel: Option<holds_ui::Panel>,
     /// Cloud Storage (`yggdrasil-settings cloud`, Minos's sidebar opens it): dropped when the page is left.
     cloud_panel: Option<clouddrives_ui::Panel>,
     /// Power > Graphics card: the unlock's confirmation while open (with the date of Sarina's last backup), and its checkbox.
@@ -879,6 +882,7 @@ impl App {
             power_fans: matches!(start_sub().as_str(), "cooling" | "fans"),
             fans_panel: None,
             limbo_panel: None,
+            holds_panel: None,
             cloud_panel: None,
             unlock_confirm: None,
             unlock_read: false,
@@ -1272,6 +1276,9 @@ impl eframe::App for App {
         }
         if !(self.page == Page::Security && self.sec_sub == SecSub::Limbo) {
             self.limbo_panel = None;
+        }
+        if !(self.page == Page::Security && self.sec_sub == SecSub::Main) {
+            self.holds_panel = None;
         }
         if self.page != Page::CloudStorage {
             self.cloud_panel = None;
@@ -3929,6 +3936,9 @@ impl App {
         }
         ui.add_space(8.0);
         self.private_mic_group(ui, pal, ctx, true);
+        // Heimdall's holds on an unapproved remote-access tool: the switch, each hold and Release (holds_ui.rs)
+        ui.add_space(8.0);
+        self.holds_panel.get_or_insert_with(|| holds_ui::Panel::new(ctx)).show(ui, pal, ctx);
         if let Some(s) = open {
             self.sec_sub = s;
             self.logins = None;

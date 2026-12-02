@@ -8,8 +8,9 @@
 //! starts; a command not listed gets no answer) and none is started, every change (`sys::act`) is refused, and the Wi-Fi
 //! scan is `scan` (yggdrasil-wifiscan's fixture lines) instead of the radio's. Settings > Peripherals lists `razer` instead of
 //! asking OpenRazer's daemon (none when it is missing: as if OpenRazer were not installed), takes the programs in `tools` as
-//! the ones installed, and the compositor's devices from `run`'s `yggdrasil-compositor ctl devices`. Release builds never read
-//! it. Examples: packages/settings/tests/fixtures/wifi.json, peripherals.json.
+//! the ones installed, and the compositor's devices from `run`'s `yggdrasil-compositor ctl devices`. `files` stands in for the
+//! files a page reads where it says so. Release builds never read it. Examples: packages/settings/tests/fixtures/wifi.json,
+//! peripherals.json, holds.json.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -31,6 +32,11 @@ pub struct Fixture {
     /// Settings > Peripherals > Camera: made-up cameras (their names) instead of /sys/class/video4linux.
     #[serde(default)]
     pub cameras: Vec<String>,
+    /// Made-up files, by path: a string is the file's text, any other JSON is the file (as JSON). Read instead of the real
+    /// ones where a page says so (Security > Remote-access holds: Heimdall's switch, its records and its unit); a path not
+    /// listed is missing.
+    #[serde(default)]
+    pub files: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -70,6 +76,14 @@ impl Fixture {
             return Some(v.clone());
         }
         self.run.iter().find(|(k, _)| k.strip_suffix('*').is_some_and(|p| line.starts_with(p))).map(|(_, v)| v.clone())
+    }
+
+    /// A made-up file's text; None when it has no such file.
+    pub fn file(&self, path: &str) -> Option<String> {
+        self.files.get(path).map(|v| match v {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        })
     }
 }
 

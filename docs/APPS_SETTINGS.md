@@ -215,6 +215,36 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   and keeps any other key; Heimdall's guard follows it by itself; Minos and Agora read it when they need it
   (`yggdrasil-ui/src/privacy_prefs.rs`). A made-up system (the screenshots' fixture) shows every switch on and changes nothing.
 
+- **Remote-access holds** (`src/holds_ui.rs`, 2026-12-02): a group of its own at the end of Security, for Heimdall's
+  holds (Heimdall's docs/REMOTE_ACCESS.md, "Phase 4: holds"). With holds on, a critical alert about a remote-access tool I
+  have not approved (AnyDesk, TeamViewer, Sunshine, Tailscale, a tunnel such as ngrok, and the rest of Heimdall's list), or
+  about a command-and-control implant, makes Heimdall hold the tool: its services stopped and disabled, its connections
+  cut, its program moved into quarantine. Nothing is deleted.
+  - **The switch**, "Hold unapproved remote-access tools", off by default. Turning it on first says plainly what a hold does
+    and that the tools I use must be approved first (`sudo heimdalld remote approve ID`; `heimdalld remote list` shows the
+    IDs), with Turn on and Cancel. Turn on runs Heimdall's own commands through pkexec (the administrator's password; argv,
+    no shell): `systemctl enable --now heimdall-respond.path` when that unit does not run (a new install enables it, so
+    this is only for a Heimdall from before holds, and the card says the password is asked twice then), then `tee
+    /etc/heimdall/remote-access-holds.json` with `{ "auto_hold": true }` on its input. Off writes `false` the same way; what
+    is held stays held. When the switch is on but the unit does not run, a row says nothing is held and offers Start it.
+  - **Each hold**: the tool, its kind, when it was held, why (the alert), and each step in plain words: the service stopped
+    and disabled (and how it was before), the connections and listening sockets cut (they cannot be put back), the program
+    moved into quarantine (its mode and owner) or not moved, with the error of a step that failed. Holds still in place come
+    first, then the five newest released ones.
+  - **Release** on each hold, and **Release all** when more than one is held: `pkexec /usr/bin/heimdalld respond release
+    ID|all`. The outcome is said under the card from the exit code: 0 released (with Heimdall's own lines: what was enabled
+    and started again, which program is back), 1 a step could not be undone so the hold stays (Release again tries the
+    rest), 2 no such hold any more. Closing the password box says nothing.
+  - **Read** as my own account when the Security page opens and after each change, never on a timer (the page's usual
+    re-reading leaves this group alone): the switch file (on only when it says `"auto_hold": true`, as Heimdall reads it), the
+    records `/var/lib/heimdall-holds/holds.json` (readable by all; `heimdalld respond list` prints the same as text only), and
+    `systemctl is-active heimdall-respond.path`. Without Heimdall the group says "Heimdall is not installed"; a Heimdall
+    without the holds unit says it has no holds yet. Either way nothing is offered.
+  - A made-up system (`tests/fixtures/holds.json`: holds on, one hold released, one with a program that could not be moved,
+    one fully held) shows the group and changes nothing. The tests read it, check every line the group says, and run the
+    switch and Release against a stand-in pkexec that writes down each command line and what it read, so the command lines
+    are checked against Heimdall's contract; pkexec and sudo are never run.
+
 - **Appearance > Accent color** (`src/main.rs`, `accent_own_row`): the ten colours to click, and since 2026-12-01 **A color of
   your own**, the same picker as Peripherals > Lighting (`ui::colour_picker`: the saturation and brightness square with a hue
   slider, and a field that takes `#7c54d6`, `7c54d6`, `124,84,214`, `rgb(124 84 214)` or `hsl(258 62% 59%)`). Applying an
@@ -545,7 +575,7 @@ About only when switched on, have no picture.
 | **Apps**: Default Apps and Optional software on a card at the top, then every installed app A to Z under its letter, with a search. | ![Settings > Apps](../assets/screenshots/settings-apps-list.png) |
 | **Apps > Default Apps**: what opens each kind of file. | ![Settings > Apps > Default Apps](../assets/screenshots/settings-default-apps.png) |
 | **Games**: graphics cards, game fixes, frame generation per game. | ![Settings > Games](../assets/screenshots/settings-games.png) |
-| **Security**: the security monitor, the password logs, the distress password, Limbo, the private microphone. | ![Settings > Security](../assets/screenshots/settings-security.png) |
+| **Security**: the security monitor, the password logs, the distress password, Limbo, the private microphone, Heimdall's remote-access holds. | ![Settings > Security](../assets/screenshots/settings-security.png) |
 | **Security > Privacy**: the private microphone and the privacy pack's four switches. | ![Settings > Security > Privacy](../assets/screenshots/settings-security-privacy.png) |
 | **Security > Distress password**: it opens only after your account password. | ![Settings > Security > Distress password](../assets/screenshots/settings-distress-open.png) |
 | **Security > Distress password, the settings**: the password, and how many times within how long. | ![Settings > Security > Distress password, the settings](../assets/screenshots/settings-distress.png) |

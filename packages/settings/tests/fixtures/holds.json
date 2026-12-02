@@ -1,0 +1,55 @@
+{
+  "tools": ["heimdalld"],
+  "run": {
+    "systemctl is-active heimdall-respond.path": "active\n"
+  },
+  "files": {
+    "/usr/lib/systemd/system/heimdall-respond.path": "[Path]\nDirectoryNotEmpty=/var/lib/heimdall/hold-requests\n",
+    "/etc/heimdall/remote-access-holds.json": "{ \"auto_hold\": true }\n",
+    "/var/lib/heimdall-holds/holds.json": {
+      "holds": [
+        {
+          "id": "1",
+          "provider": "cloudflared",
+          "name": "Cloudflare Tunnel",
+          "kind": "tunnel",
+          "reason": "Cloudflare Tunnel's interface came up, and it is not approved",
+          "held": "2026-11-28T10:02:11.25Z",
+          "status": "released",
+          "released": "2026-11-28T10:30:00Z",
+          "steps": [
+            {"what": "unit", "unit": "cloudflared.service", "enabled": "enabled", "active": "active", "stop": true, "disable": true, "done": true},
+            {"what": "program", "path": "/opt/cloudflared/cloudflared", "mode": 493, "uid": 0, "gid": 0, "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", "done": true}
+          ]
+        },
+        {
+          "id": "2",
+          "provider": "ngrok",
+          "name": "ngrok",
+          "kind": "tunnel",
+          "reason": "ngrok connected out, and it is not approved",
+          "held": "2026-12-01T20:40:00Z",
+          "status": "held",
+          "steps": [
+            {"what": "connections", "path": "/home/example/.local/bin/ngrok", "pid": 3131, "sockets": ["tcp 192.0.2.41:50112 203.0.113.7:443"], "done": true},
+            {"what": "program", "path": "/home/example/.local/bin/ngrok", "mode": 493, "uid": 1000, "gid": 1000, "sha256": "", "done": false, "error": "rename /home/example/.local/bin/ngrok: device or resource busy"}
+          ]
+        },
+        {
+          "id": "3",
+          "provider": "anydesk",
+          "name": "AnyDesk",
+          "kind": "remote-desktop",
+          "reason": "AnyDesk is installed and running, and it is not approved",
+          "held": "2026-12-01T22:15:04.5Z",
+          "status": "held",
+          "steps": [
+            {"what": "unit", "unit": "anydesk.service", "enabled": "enabled", "active": "active", "stop": true, "disable": true, "done": true},
+            {"what": "connections", "path": "/opt/anydesk/anydesk", "pid": 4242, "sockets": ["tcp 192.0.2.41:41234 203.0.113.7:443", "tcp 0.0.0.0:7070 *"], "done": true},
+            {"what": "program", "path": "/opt/anydesk/anydesk", "mode": 493, "uid": 0, "gid": 0, "sha256": "abababababababababababababababababababababababababababababababab", "done": true}
+          ]
+        }
+      ]
+    }
+  }
+}

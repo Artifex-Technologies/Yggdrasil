@@ -53,8 +53,13 @@ pub fn technique_url(id: &str) -> Option<String> {
 
 /// An observed name made safe to show: no control or direction characters, at most 120 characters.
 fn plain_name(s: &str) -> String {
+    plain_text(s, 120)
+}
+
+/// Text from outside made safe to show: no control or direction characters, at most `max` characters, no spaces around it.
+pub fn plain_text(s: &str, max: usize) -> String {
     let direction = |c: char| matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    let kept: String = s.chars().filter(|c| !c.is_control() && !direction(*c)).take(120).collect();
+    let kept: String = s.chars().filter(|c| !c.is_control() && !direction(*c)).take(max).collect();
     kept.trim().to_string()
 }
 
