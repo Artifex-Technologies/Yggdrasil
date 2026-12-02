@@ -248,8 +248,8 @@ page with made-up networks and joins nothing.
   `{"browsers": [{"id", "name", "note", "chosen"}, ...]}` (anything else in an entry, how to install it, is the OS's business).
   With a list, the plan also carries `"browsers": [ids chosen]` and `"default_browser": id`; without one there is no Browsers page
   and the plan says nothing about browsers.
-- Optional parts (Labyrinth: "Optional software", with the groups "AI and security" (Sarina, Heimdall) and "Devices" (Logitech,
-  gaming mice, Razer, Corsair, Xbox controllers, HP printers)): the integration may name `extras = /usr/share/OS/installer-extras.json`,
+- Optional parts (Labyrinth: "Optional software", with the groups "AI and security" (Sarina, Heimdall), "Devices" (Logitech,
+  gaming mice, Razer, Corsair, Xbox controllers, HP printers, firmware updates) and "This laptop"): the integration may name `extras = /usr/share/OS/installer-extras.json`,
   holding `{"title", "intro", "extras": [{"id", "name", "note", "group", "chosen" | "chosen_if_exists": "/absolute/path" |
   "chosen_if_usb": ["1532", ...] (+ "usb_kind") | "chosen_if_machine": {...}}, ...]}`. One page, titled by the file, shows each with a
   switch, under its group's heading (entries of a group listed together, in the file's order); an entry starts switched on when

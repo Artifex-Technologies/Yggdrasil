@@ -330,15 +330,20 @@ pub fn run(program: &str, args: &[String], mut on_line: impl FnMut(&str)) -> Fin
     Finished { code, said }
 }
 
-/// What the page says when an update of `name` ended. `after`: the list read again, when it could be.
-pub fn update_outcome(name: &str, f: &Finished, after: Option<&Listing>) -> (String, bool) {
+/// What the page says when the update of `before` (the device as the page showed it) ended. `after`: the list read again,
+/// when it could be. fwupdmgr ends well also when it skipped the device (a problem that came up meanwhile, such as the
+/// charger pulled out): the device still on its old version says so.
+pub fn update_outcome(before: &Device, f: &Finished, after: Option<&Listing>) -> (String, bool) {
+    let name = before.name.as_str();
+    let same = |d: &&Device| d.id == before.id || d.name == before.name;
     match f.code {
         Some(0) => {
-            let waits = after.is_some_and(|l| l.pending.iter().any(|d| d.name == name));
-            if waits {
-                (format!("{name}: the firmware is written at the next restart. Restart the computer to finish."), false)
-            } else {
-                (format!("{name}: the new firmware is installed."), false)
+            if after.is_some_and(|l| l.pending.iter().any(|d| same(&d))) {
+                return (format!("{name}: the firmware is written at the next restart. Restart the computer to finish."), false);
+            }
+            match after.and_then(|l| l.updates.iter().find(same)).filter(|d| d.version == before.version) {
+                Some(d) => (format!("{name} was not updated: {}.", d.blocked().unwrap_or_else(|| "fwupd left it as it was".into())), true),
+                None => (format!("{name}: the new firmware is installed."), false),
             }
         }
         Some(2) => (format!("Nothing to install for {name}: it has this firmware already, or waits for a restart."), false),
@@ -489,6 +494,11 @@ impl State {
         self.confirm = None;
         self.progress = None;
         self.job = Some(job.clone());
+        // the device as the page shows it, to tell afterwards whether its firmware changed
+        let before = match (&job, &self.data.listing) {
+            (Job::Update(id, _), Some(Ok(l))) => l.updates.iter().find(|d| &d.id == id).cloned(),
+            _ => None,
+        };
         let (tx, c) = (self.tx.clone(), ctx.clone());
         if crate::fixture::get().is_some() {
             let _ = tx.send(Msg::Done("A made-up system (a fixture): nothing is changed.".into(), true, None));
@@ -513,7 +523,8 @@ impl State {
                     let f = run(FWUPDMGR, &update_args(&id), on_line);
                     let after = read();
                     let listing = after.listing.as_ref().and_then(|l| l.as_ref().ok());
-                    let (text, err) = update_outcome(&name, &f, listing);
+                    let before = before.unwrap_or(Device { id, name, ..Default::default() });
+                    let (text, err) = update_outcome(&before, &f, listing);
                     Msg::Done(text, err, Some(after))
                 }
                 Job::Install => {
@@ -821,12 +832,29 @@ mod tests {
         assert_eq!(progress("No updatable devices"), None);
         assert_eq!(progress("Failed: no route to host"), None);
         let ok = Finished { code: Some(0), said: String::new() };
-        let waiting = Listing { pending: vec![Device { name: "System Firmware".into(), ..Default::default() }], ..Default::default() };
-        assert!(update_outcome("System Firmware", &ok, Some(&waiting)).0.contains("Restart the computer to finish"));
-        assert_eq!(update_outcome("Dock", &ok, Some(&Listing::default())), ("Dock: the new firmware is installed.".into(), false));
+        let dev = |name: &str, version: &str| Device {
+            id: "1111111111111111111111111111111111111111".into(),
+            name: name.into(),
+            version: version.into(),
+            ..Default::default()
+        };
+        let bios = dev("System Firmware", "0.1.30");
+        let waiting = Listing { pending: vec![dev("System Firmware", "0.1.30")], ..Default::default() };
+        assert!(update_outcome(&bios, &ok, Some(&waiting)).0.contains("Restart the computer to finish"));
+        let dock = dev("Dock", "1.0");
+        assert_eq!(update_outcome(&dock, &ok, Some(&Listing::default())), ("Dock: the new firmware is installed.".into(), false));
+        let newer_still = Listing { updates: vec![dev("Dock", "1.1")], ..Default::default() };
+        assert!(!update_outcome(&dock, &ok, Some(&newer_still)).1, "updated, and LVFS has a newer one still");
+        let skipped =
+            Listing { updates: vec![Device { problems: vec!["require-ac-power".into()], ..dev("Dock", "1.0") }], ..Default::default() };
+        assert_eq!(
+            update_outcome(&dock, &ok, Some(&skipped)),
+            ("Dock was not updated: Plug in the charger first.".into(), true),
+            "fwupdmgr ends well when it skipped the device"
+        );
         let refused = Finished { code: Some(1), said: "Request dismissed".into() };
-        assert_eq!(update_outcome("Dock", &refused, None), ("Dock was not updated: Request dismissed".into(), true));
-        assert!(!update_outcome("Dock", &Finished { code: Some(2), said: String::new() }, None).1, "nothing to do is no error");
+        assert_eq!(update_outcome(&dock, &refused, None), ("Dock was not updated: Request dismissed".into(), true));
+        assert!(!update_outcome(&dock, &Finished { code: Some(2), said: String::new() }, None).1, "nothing to do is no error");
         assert!(!refresh_outcome(&Finished { code: Some(2), said: String::new() }).1, "fetched within the day: fwupd's own rule");
         assert!(refresh_outcome(&Finished { code: Some(101), said: "Failed to download".into() }).1);
     }

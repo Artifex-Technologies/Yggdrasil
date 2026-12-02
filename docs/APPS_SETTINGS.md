@@ -70,8 +70,10 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
       computer and never fetches the list by itself. fwupd asks polkit with its own actions: an active local user may
       install firmware LVFS signed without a password (`update-internal-trusted`, `update-hotplug-trusted`); anything else asks
       for an administrator's password through the desktop's password box. Without a terminal fwupdmgr asks nothing and writes
-      its progress ("Downloading…: 45.0%"), which the page shows as a bar; then it says how it ended (installed; written at
-      the next restart; or fwupd's own reason) and reads the list again.
+      its progress ("Downloading…: 45.0%"), which the page shows as a bar; then it reads the list again and says how it
+      ended: installed; written at the next restart; not updated, with the reason, when the device is still on its old
+      version (fwupdmgr ends well when it skipped a device, say because the charger was pulled out meanwhile); or fwupd's
+      own error.
     - **Refresh** runs `fwupdmgr refresh`, which downloads the list from LVFS, and only when pressed; the page says so under
       the button. fwupd itself does not fetch a list that is less than a day old ("already fetched within the last day").
     - Without fwupd (no `/usr/bin/fwupdmgr`), one line points to Agora's "Firmware updates" component (Open in Agora), with
