@@ -647,8 +647,8 @@ fn untint(dev: &mut Device) {
 /// The commands, for an unknown one's answer: this backend's own (`command`), the common ones (control.rs) and the tools'
 /// (wmctl.rs). `the_usage_names_every_command` holds it complete.
 const USAGE: &str = "outputs, scale NAME S, power NAME on|off, switches, lid open|closed, tablet-mode on|off, resumed, input, main, \
-                     pointer-look, windows, focus, free, workspace, lock, switcher, watch, quit; for the tools: clients, active, \
-                     workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
+                     pointer-look, windows, focus, free, workspace, lock, switcher, hint, watch, quit; for the tools: clients, \
+                     active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, \
                      paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, ctm, \
                      transform [NAME N], exit";

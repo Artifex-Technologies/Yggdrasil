@@ -349,6 +349,8 @@ pub struct App {
     switcher_hold: Mods,
     /// A mouse button pressed on the switcher: its release is not passed on either.
     switcher_button: Option<u32>,
+    /// The hint while it shows (switcher.rs): Alt+Tab with no window open, Win+Tab; None (nothing kept or timed) otherwise.
+    hint: Option<switcher::Hint>,
     current_ws: usize,
     /// How many workspaces there are now: `WORKSPACES_KEPT` and the ones made past them (at most `WORKSPACES`).
     ws_count: usize,
@@ -1114,6 +1116,7 @@ impl App {
             switcher: None,
             switcher_hold: Mods::default(),
             switcher_button: None,
+            hint: None,
             current_ws: 0,
             ws_count: WORKSPACES_KEPT,
             ws_conf: tiling::parse(&std::fs::read_to_string(tiling::config_path()).unwrap_or_default()),
@@ -1704,6 +1707,10 @@ impl App {
             self.opened_at.retain(|x| x != s);
             if let Some(sw) = &mut self.switcher {
                 sw.forget(s);
+                if sw.entries.is_empty() {
+                    // its last window went: nothing is left to choose
+                    self.switcher = None;
+                }
             }
             self.bars.remove(s);
             self.saved.retain(|(x, _)| x != s);
@@ -2198,6 +2205,7 @@ impl App {
                 self.switcher = None;
             }
             Action::CommitSwitcher => self.commit_switcher(),
+            Action::TaskView => self.show_hint("Task view is not available yet"),
             Action::ToggleFloat => {
                 if let Some(s) = current {
                     self.toggle_floating(&s);
@@ -2409,7 +2417,7 @@ impl App {
     }
 
     /// Alt+Tab: open the switcher (or move on in it). The card used last comes first, and the first Tab chooses the one before
-    /// it (Shift+Tab the last).
+    /// it (Shift+Tab the last); a single card is chosen either way. With no window at all, a hint says so.
     fn cycle(&mut self, dir: i32) {
         self.wake();
         match &mut self.switcher {
@@ -2420,17 +2428,55 @@ impl App {
             }
             None => {
                 let entries = self.switcher_entries();
-                if entries.len() < 2 {
+                if entries.is_empty() {
+                    self.show_hint("No windows open");
                     return;
                 }
-                let i = if dir > 0 { 1 } else { entries.len() - 1 };
-                let output = match self.focused_surface().and_then(|s| self.shown_window(&s)) {
-                    Some(w) => self.window_output(&w),
-                    None => self.output_at(self.pointer_location),
-                };
-                self.switcher = Some(switcher::Switcher::new(entries, i, output, accent()));
+                // one card is shown too (as Windows does), chosen; letting go of Alt then brings its window forward
+                let i = if dir > 0 { 1.min(entries.len() - 1) } else { entries.len() - 1 };
+                self.end_hint();
+                self.switcher = Some(switcher::Switcher::new(entries, i, self.switcher_output(), accent()));
             }
         }
+    }
+
+    /// The screen the switcher and the hint show on: the one of the window with the keyboard, else the one under the pointer.
+    fn switcher_output(&self) -> Output {
+        match self.focused_surface().and_then(|s| self.shown_window(&s)) {
+            Some(w) => self.window_output(&w),
+            None => self.output_at(self.pointer_location),
+        }
+    }
+
+    /// Show a short line for `switcher::HINT_TIME` (a hint showing already gives way to it): drawn when it appears and once
+    /// more when it goes, with one timer to end it.
+    fn show_hint(&mut self, text: &str) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        self.end_hint();
+        let ends = self.loop_handle.insert_source(Timer::from_duration(switcher::HINT_TIME), |_, _, app| {
+            // the timer is spent (dropped here): the hint goes without removing it again
+            if app.hint.take().is_some() {
+                app.wake();
+            }
+            TimeoutAction::Drop
+        });
+        if let Ok(timer) = ends {
+            self.hint = Some(switcher::Hint::new(text, self.switcher_output(), timer));
+            self.wake();
+        }
+    }
+
+    /// The hint goes now (the switcher opened, the screen locked), its timer with it.
+    fn end_hint(&mut self) {
+        if let Some(h) = self.hint.take() {
+            self.loop_handle.remove(h.timer);
+            self.wake();
+        }
+    }
+
+    /// The hint's line while one shows, for the control socket.
+    pub fn hint_info(&self) -> Vec<String> {
+        self.hint.iter().map(|h| h.text.clone()).collect()
     }
 
     /// The switcher's cards, most recently used first: every window, those of a group (`groups`) together on one card at the
@@ -2794,8 +2840,8 @@ impl App {
 
     /// What is drawn this frame, front to back: panels on the top layers, the windows with their title bars, then the layers behind.
     /// One output's part: everything is placed relative to the output's own corner and drawn at its scale (the nested window has
-    /// one output at 0,0 with scale 1; the headless backend may have several, side by side, at any scale). The switcher shows on
-    /// the screen that had the keyboard's window when it opened, the profile question on the first output.
+    /// one output at 0,0 with scale 1; the headless backend may have several, side by side, at any scale). The switcher and the
+    /// hint show on the screen that had the keyboard's window when they opened, the profile question on the first output.
     pub fn scene<R: Draw>(&mut self, renderer: &mut R, output: &Output) -> Vec<R::Elem>
     where
         R::TextureId: Send + Clone + 'static,
@@ -2845,6 +2891,9 @@ impl App {
                 render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(renderer, icon, p, scale, 1.0, Kind::Unspecified),
                 p,
             ));
+        }
+        if let Some(h) = self.hint.as_mut().filter(|h| h.output == *output) {
+            out.extend(switcher::hint_elements(renderer, h, self.fonts.as_ref()));
         }
         if primary {
             if let Some((ws, sel)) = self.chooser {
@@ -4278,6 +4327,7 @@ impl SessionLockHandler for App {
         // From now on nothing of the session is drawn or receives input. Confirmed at once: the screen is already only the lock's.
         self.locked = true;
         self.switcher = None;
+        self.end_hint();
         confirmation.lock();
         let kb = self.keyboard.clone();
         kb.set_focus(self, None, SERIAL_COUNTER.next_serial());

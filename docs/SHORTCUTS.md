@@ -22,6 +22,7 @@ included.
 | Win + T | Tile or float the window |
 | Alt + Tab | Next window |
 | Alt + Shift + Tab | Previous window |
+| Win + Tab | Task view of the windows (not available yet) |
 | Win + Shift + Z | Window zones for the window in front |
 
 ## Desktops

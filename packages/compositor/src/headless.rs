@@ -42,6 +42,7 @@
 //!   lock                         "locked" or "unlocked", then one line per lock surface: output and size
 //!   main                         the main screen's name (control.rs)
 //!   switcher                     the window switcher's cards while it is open (control.rs)
+//!   hint                         the hint's line while one shows (control.rs)
 //!   frames                       how many frames were drawn since the start: "drawn N" (screens drawn with something changed
 //!                                on them) and "passes N" (times the screens were looked at); for tests that nothing is drawn
 //!                                while nothing changes. Then "game NAME N" for each output: the commits of the full screen
@@ -276,7 +277,7 @@ pub struct Headless {
 /// (wmctl.rs).
 const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, add-output WxH[@S] [NAME], remove-output NAME, \
                      refuse-mode NAME WxH[@HZ], unplug NAME, replug NAME, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
-                     lock, switcher, frames, key COMBO..., key-down COMBO, key-up COMBO, type TEXT, pointer X Y, click [BUTTON], \
+                     lock, switcher, hint, frames, key COMBO..., key-down COMBO, key-up COMBO, type TEXT, pointer X Y, click [BUTTON], \
                      press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], input, touch-down ID X Y, \
                      touch-move ID X Y, touch-up ID, touch-cancel, clock [stop|run|+MS], watch, quit; for the tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \

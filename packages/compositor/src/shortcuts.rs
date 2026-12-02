@@ -15,9 +15,9 @@
 //!     Super+Q = none                # removes a built-in binding
 //!
 //! Actions: start, clipboard, assistant, calendar, fylgja N, close, maximize, restore, fullscreen, minimize, minimized (show the
-//! minimized windows, again: hide them), snap-left, snap-right, next-window, prev-window, toggle-float, workspace N,
-//! move-to-workspace N, next-workspace, prev-workspace, lock, quit, exec COMMAND, none. Modifiers: Super (or Logo, Win), Ctrl,
-//! Alt, Shift.
+//! minimized windows, again: hide them), snap-left, snap-right, next-window, prev-window, task-view (Win+Tab: for now a hint
+//! that it is not available yet), toggle-float, workspace N, move-to-workspace N, next-workspace, prev-workspace, lock, quit,
+//! exec COMMAND, none. Modifiers: Super (or Logo, Win), Ctrl, Alt, Shift.
 
 use smithay::input::keyboard::{keysyms, xkb, ModifiersState};
 
@@ -44,6 +44,8 @@ pub enum Action {
     CommitSwitcher,
     /// Escape while the switcher is open.
     CancelSwitcher,
+    /// Win+Tab's task view. Not built yet: a hint says so (state.rs, `show_hint`).
+    TaskView,
     /// Float or tile the focused window on a tiling workspace.
     ToggleFloat,
     Workspace(usize),
@@ -108,6 +110,7 @@ pub fn parse_action(s: &str) -> Option<Action> {
         "snap-right" => Action::SnapRight,
         "next-window" => Action::NextWindow,
         "prev-window" => Action::PrevWindow,
+        "task-view" => Action::TaskView,
         "toggle-float" => Action::ToggleFloat,
         "workspace" => Action::Workspace(rest.parse::<usize>().ok()?.checked_sub(1)?),
         "move-to-workspace" => Action::MoveToWorkspace(rest.parse::<usize>().ok()?.checked_sub(1)?),
@@ -192,6 +195,7 @@ pub fn describe(a: &Action) -> String {
         Action::NextWindow => "Switch windows".into(),
         Action::PrevWindow => "Switch windows, backwards".into(),
         Action::CommitSwitcher | Action::CancelSwitcher => "Window switcher".into(),
+        Action::TaskView => "Task view of the windows (not available yet)".into(),
         Action::ToggleFloat => "Float or tile the window".into(),
         Action::Workspace(n) => format!("Desktop {}", n + 1),
         Action::MoveToWorkspace(n) => format!("Move the window to desktop {}", n + 1),
@@ -242,6 +246,7 @@ pub fn defaults() -> Vec<Binding> {
         b("Super+T", Action::ToggleFloat, "Tile or float the window"),
         b("Alt+Tab", Action::NextWindow, "Next window"),
         b("Alt+Shift+Tab", Action::PrevWindow, "Previous window"),
+        b("Super+Tab", Action::TaskView, "Task view of the windows (not available yet)"),
         b("Super+Ctrl+Left", Action::WorkspacePrev, "Previous desktop"),
         b("Super+Ctrl+Right", Action::WorkspaceNext, "Next desktop"),
     ];
@@ -420,6 +425,7 @@ mod tests {
         assert_eq!(parse_action("fylgja 4"), Some(Action::Fylgja(4)));
         assert_eq!(parse_action("exec"), None);
         assert_eq!(parse_action("workspace 2"), Some(Action::Workspace(1)));
+        assert_eq!(parse_action("task-view"), Some(Action::TaskView));
         assert_eq!(parse_action("workspace 0"), None);
         assert_eq!(parse_action("dance"), None);
     }
@@ -470,7 +476,7 @@ mod tests {
     /// The table's size, and the keys that go on while held: the magnifier's two and the volume and brightness keys.
     #[test]
     fn the_table_has_its_size_and_the_keys_that_repeat() {
-        assert_eq!(as_listed().len(), 72);
+        assert_eq!(as_listed().len(), 73);
         let mut repeating: Vec<(u32, String)> = defaults().iter().filter(|b| b.repeat).map(listed).map(|(m, k, _, _)| (m, k)).collect();
         repeating.sort();
         let want: Vec<(u32, String)> = [

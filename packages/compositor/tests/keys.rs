@@ -362,7 +362,7 @@ fn the_bindings_are_listed_with_the_docs_words() {
     let binds = desk.binds().expect("the bindings");
     assert!(binds.iter().any(|b| b.key == "Super_L" && b.release));
     let live = yggdrasil_conf::shortcuts::list(&binds);
-    assert_eq!(live.len(), 71);
+    assert_eq!(live.len(), 72);
     let mut ours: Vec<(String, String, &str)> =
         yggdrasil_conf::shortcuts::ranges(live).iter().map(|s| (s.keys.clone(), s.what.clone(), s.group)).collect();
     ours.sort();
@@ -428,6 +428,19 @@ fn id_of(comp: &Compositor, app: &str) -> String {
 
 fn frames_drawn(comp: &Compositor) -> u64 {
     comp.must("frames")[0].strip_prefix("drawn ").unwrap().parse().unwrap()
+}
+
+/// The frames drawn once the compositor has stopped drawing (two looks 150 ms apart agree).
+fn settled_frames(comp: &Compositor) -> u64 {
+    let mut last = frames_drawn(comp);
+    loop {
+        std::thread::sleep(Duration::from_millis(150));
+        let now = frames_drawn(comp);
+        if now == last {
+            return now;
+        }
+        last = now;
+    }
 }
 
 #[test]
@@ -613,17 +626,7 @@ fn the_switcher_draws_only_when_something_changes_and_nothing_once_closed() {
     let b = c.window("test.b", "B");
     c.draw(&b, (400, 300), YELLOW);
     comp.wait(10, "B has the keyboard", |c| focused_app(c) == "test.b");
-    let settle = || {
-        let mut last = frames_drawn(&comp);
-        loop {
-            std::thread::sleep(Duration::from_millis(150));
-            let now = frames_drawn(&comp);
-            if now == last {
-                return now;
-            }
-            last = now;
-        }
-    };
+    let settle = || settled_frames(&comp);
     let idle = settle();
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(frames_drawn(&comp), idle, "nothing drawn while nothing changes");
@@ -652,6 +655,125 @@ fn the_switcher_draws_only_when_something_changes_and_nothing_once_closed() {
     assert!(closed > after, "drawn once more to take it away");
     std::thread::sleep(Duration::from_millis(1000));
     assert_eq!(frames_drawn(&comp), closed, "nothing drawn once closed");
+}
+
+/// The switcher's dark panel (switcher.rs, `PANEL`): what the hint is drawn in.
+const PANEL: (u8, u8, u8) = (18, 18, 26);
+
+#[test]
+fn alt_tab_with_no_window_says_so_for_a_moment() {
+    let _l = limit(60, "Alt+Tab with no window");
+    let comp = switcher_compositor("1280x720");
+    let hint = |c: &Compositor| c.must("hint");
+    // the hint's panel in the middle of the screen (no fonts here: the panel alone, 180 x 44)
+    let panel = |c: &Compositor| c.screenshot("HEADLESS-1").count((540, 330, 200, 60), PANEL);
+    assert!(hint(&comp).is_empty(), "no hint at the start");
+    let idle = settled_frames(&comp);
+
+    // Alt+Tab with no window: no switcher, a hint, drawn once
+    let shown = Instant::now();
+    comp.must("key alt+Tab");
+    assert_eq!(hint(&comp), ["No windows open"]);
+    assert!(cards(&comp).is_empty(), "no switcher");
+    let drawn = settled_frames(&comp);
+    assert!(drawn > idle, "the hint was drawn");
+    std::thread::sleep(Duration::from_millis(300));
+    // (a machine slow enough to have reached its end meanwhile has drawn the frame that took it away)
+    if !hint(&comp).is_empty() {
+        assert_eq!(frames_drawn(&comp), drawn, "nothing more drawn while it shows");
+        assert!(panel(&comp) > 6000, "the panel in the middle of the screen");
+    }
+    // gone after its time: drawn once more to take it away, then nothing
+    comp.wait(5, "the hint gone", |c| c.must("hint").is_empty());
+    let took = shown.elapsed();
+    assert!(took >= Duration::from_millis(1400) && took < Duration::from_secs(4), "it showed {took:?}");
+    let gone = settled_frames(&comp);
+    assert!(gone > drawn, "drawn once more to take it away");
+    assert_eq!(panel(&comp), 0, "nothing left of it");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(frames_drawn(&comp), gone, "nothing drawn once it has gone");
+
+    // Alt+Shift+Tab says the same; the switcher opening takes its place at once
+    comp.must("key alt+shift+Tab");
+    assert_eq!(hint(&comp), ["No windows open"]);
+    let mut c = comp.connect();
+    let _input = c.input();
+    let a = c.window("test.a", "A");
+    c.draw(&a, (400, 300), BLUE);
+    comp.wait(10, "A has the keyboard", |c| focused_app(c) == "test.a");
+    comp.must("key-down alt");
+    comp.must("key Tab");
+    assert!(hint(&comp).is_empty(), "the switcher took its place");
+    assert_eq!(cards(&comp).len(), 1);
+    comp.must("key-up alt");
+}
+
+#[test]
+fn alt_tab_with_one_window_shows_its_card() {
+    let _l = limit(60, "Alt+Tab with one window");
+    let comp = switcher_compositor("1280x720");
+    let mut c = comp.connect();
+    let _input = c.input();
+    let a = c.window("test.a", "A");
+    c.draw(&a, (400, 300), BLUE);
+    comp.wait(10, "A has the keyboard", |c| focused_app(c) == "test.a");
+    let only_a = (vec!["test.a".to_string()], "test.a".to_string());
+
+    // Alt+Tab and Alt+Shift+Tab: the switcher with A's card, chosen; Tab stays on it; letting go of Alt keeps A
+    for keys in ["Tab", "shift+Tab"] {
+        comp.must("key-down alt");
+        comp.must(&format!("key {keys}"));
+        let cs = cards(&comp);
+        assert_eq!(cs.len(), 1, "{cs:?}");
+        assert!(cs[0].2.is_some(), "the card is shown: {cs:?}");
+        assert_eq!(order(&comp), only_a);
+        assert!(comp.must("hint").is_empty(), "no hint");
+        comp.must("key Tab");
+        assert_eq!(order(&comp), only_a, "Tab goes round to the same card");
+        comp.must("key-up alt");
+        assert!(cards(&comp).is_empty(), "closed");
+        assert_eq!(focused_app(&comp), "test.a");
+    }
+
+    // minimized: Alt+Tab brings it back with the keyboard
+    comp.must(&format!("minimize {}", id_of(&comp, "test.a")));
+    comp.wait(10, "A minimized", |c| c.window("test.a").is_some_and(|w| w.has("minimized")));
+    comp.must("key alt+Tab");
+    comp.wait(10, "A back", |c| c.window("test.a").is_some_and(|w| !w.has("minimized")));
+    assert_eq!(focused_app(&comp), "test.a");
+
+    // the window closes while the switcher is open: nothing is left to choose, the switcher closes too
+    comp.must("key-down alt");
+    comp.must("key Tab");
+    assert_eq!(cards(&comp).len(), 1);
+    a.toplevel.destroy();
+    a.xdg.destroy();
+    a.surface.destroy();
+    c.roundtrip();
+    comp.wait(10, "the switcher closed", |c| cards(c).is_empty());
+    comp.must("key-up alt");
+    assert!(comp.windows().is_empty());
+}
+
+#[test]
+fn win_tab_says_the_task_view_is_not_available_yet() {
+    let _l = limit(60, "Win+Tab");
+    let (comp, log) = with_stand_ins(&["--size", "1280x720"]);
+    let mut c = comp.connect();
+    let (_k, _p) = c.input();
+    let w = c.window("test.w", "W");
+    c.draw(&w, (300, 200), BLUE);
+    c.until("the keyboard", |s| s.kb_focus.is_some());
+    let before = c.state.keys.len();
+    // Win+Tab: a hint, no switcher; Tab coming between keeps Win from opening the start menu
+    runs_nothing(&comp, &log, "super+Tab");
+    assert_eq!(comp.must("hint"), ["Task view is not available yet"]);
+    assert!(comp.must("switcher").is_empty());
+    // Win reaches the program (a modifier always does), Tab does not
+    c.roundtrip();
+    let keys: Vec<u32> = c.state.keys[before..].iter().map(|(_, k)| *k).collect();
+    assert_eq!(keys, [125]);
+    comp.wait(5, "the hint gone", |c| c.must("hint").is_empty());
 }
 
 #[test]

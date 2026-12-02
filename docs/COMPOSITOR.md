@@ -214,6 +214,12 @@ Switching windows should feel as good as on Windows 11, in Yggdrasil's own look 
   more. The group card shows their pictures where they are on the screen, side by side, titled "Group | TITLE and N other
   windows" with the icon of the one used last; choosing it brings them all forward, the one used last in front with the
   keyboard. Every other window, minimized ones and those on other desktops included, is a card of its own.
+- **One window, or none** (2026-12-01): Alt + Tab is never silent. With one window (or one group) the panel opens with its one
+  card, chosen, as on Windows; letting go of Alt keeps it in front, or brings it back when it was minimized. With no window at
+  all, a hint says "No windows open": a small panel in the switcher's dark style with one line, centred on the screen the
+  switcher would use, for 1.5 s. Win + Tab shows the hint "Task view is not available yet" the same way. A hint is one picture
+  drawn when it appears, ended by one timer; the screen is drawn when it appears and once more when it goes, and nothing of it
+  is drawn, kept or timed while no hint shows. The control socket's `hint` gives its line while one shows.
 - **The look**: Yggdrasil's dark panel and cards, the accent chosen in Settings > Appearance (else the operating system's, else
   Yggdrasil's purple) as the chosen card's outline, rounded corners as on the windows. The icon is the one the app's desktop
   entry names (found from the window's app id, then the entry's StartupWMClass, as the dock finds it), from the icon pack chosen
@@ -230,16 +236,19 @@ Switching windows should feel as good as on Windows 11, in Yggdrasil's own look 
   two rounds): closed and still, 0 ms of CPU and no frame; open over still windows, 10 ms (the opening frame: the cards, the
   icons looked up, the panel) and 1 frame; one window drawing about 20 times a second, 90 ms closed and 110-120 ms open (2.2-2.4 %
   of a core), the same number of frames either way.
-- Win + Tab (the deck) is not built; the grid's layout and moves are plain functions of the cards' shapes and the screen's
-  size (`switcher::grid`), for its flat grid to use too.
+- Win + Tab (the deck) is not built: it shows the hint above. The grid's layout and moves are plain functions of the cards'
+  shapes and the screen's size (`switcher::grid`), for its flat grid to use too.
 
-Proof: `tests/keys.rs`, four tests in CI's `rust` and `compositor-headless` jobs: the order (most recent first), Tab and
+Proof: `tests/keys.rs`, in CI's `rust` and `compositor-headless` jobs: the order (most recent first), Tab and
 Shift + Tab going round, Alt + Shift + Tab opening on the oldest, Escape cancelling, the arrows and Enter, switching on Alt's
 release; a minimized window brought back, a click on a card, a click outside; the snapped pair as one group card (wider than a
 tall window's, each window's colour on its side, a PNG snapshot `tests/snapshots/switcher-grid.png`) brought forward together;
 the frames drawn (the control socket's `frames`): none while open over still windows, a window's new picture showing on its
-card, one frame to close it and none after. The headless tests run without fonts (fontconfig is given an empty configuration),
-so the snapshot is the same on every machine; the titles are drawn when a font is found.
+card, one frame to close it and none after; one window's single card (kept, brought back from minimized, the switcher closing
+when the window closes); with no window the hint (its line, its panel in the middle of the screen, drawn when it appears and
+nothing more while it shows, gone after its time with one frame more and none after, gone at once when the switcher opens) and
+Win + Tab's. The headless tests run without fonts (fontconfig is given an empty configuration), so the snapshot is the same on
+every machine; the titles are drawn when a font is found.
 
 Known limitations: there is no blur or dimming behind the panel (too dear for the software renderer); minimized windows and
 windows on other desktops show the last picture they drew (they are not asked for new ones); hovering a card does not choose

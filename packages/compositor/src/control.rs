@@ -12,6 +12,7 @@
 //!                                primary)
 //!   switcher                     the window switcher while it is open: one line per card, "*" (chosen) or "-", the app ids
 //!                                of its windows (comma separated), its place and size (empty when out of sight); tab separated
+//!   hint                         the hint's line while one shows (Alt+Tab with no window open, Win+Tab), else nothing
 //!   watch                        the connection stays open and gets "desktops" whenever the desktops change (the panel)
 //!   quit                         end the compositor
 //! The headless backend adds its test commands (sizes, screens plugged in, screenshots, input made inside the compositor, the
@@ -156,6 +157,7 @@ fn command(words: &[&str], app: &mut App, extra: Extra, usage: &str) -> Result<V
         ["focus"] => Ok(vec![app.focus_info()]),
         ["main"] => Ok(vec![app.output.name()]),
         ["switcher"] => Ok(app.switcher_info()),
+        ["hint"] => Ok(app.hint_info()),
         ["free"] => Ok(app
             .space
             .outputs()

@@ -1,4 +1,5 @@
-//! The window switcher (Alt+Tab), and the profile question asked when an empty workspace opens.
+//! The window switcher (Alt+Tab), the hint shown when a key has nothing to show, and the profile question asked when an empty
+//! workspace opens.
 //!
 //! The switcher: while Alt is held, every window is a card in rows that wrap and stay centred on the screen with the keyboard
 //! (on a panel of Yggdrasil's dark style): a title bar with the app's icon and the window's title over a small live picture of
@@ -487,6 +488,77 @@ pub fn grid_of(sw: &Switcher, cards: &[Card]) -> Grid {
     grid(&aspects, crate::state::logical_size(&sw.output), sw.index)
 }
 
+// ------------------------------------------------------------------ the hint
+
+/// How long a hint shows.
+pub const HINT_TIME: std::time::Duration = std::time::Duration::from_millis(1500);
+/// The hint's panel: its height, the room on each side of its line, its least width, and the line's size.
+const HINT_H: i32 = 44;
+const HINT_PAD: i32 = 22;
+const HINT_MIN_W: i32 = 180;
+const HINT_TEXT: f32 = 15.0;
+
+/// A short line shown for a moment when a key has nothing to show (Alt+Tab with no window open, Win+Tab): one rounded panel
+/// in the switcher's style with the line in it, centred on the screen the switcher would use. Its picture is drawn once (again
+/// only when the screen's scale or size changes); the hint, its picture and its timer go when it ends.
+pub struct Hint {
+    pub text: String,
+    pub output: Output,
+    /// The timer that ends it.
+    pub timer: smithay::reexports::calloop::RegistrationToken,
+    /// The picture, and the scale (its bits: a key compared exactly) and size it was drawn at.
+    art: Option<(u64, Size<i32, Logical>, MemoryRenderBuffer)>,
+}
+
+impl Hint {
+    pub fn new(text: &str, output: Output, timer: smithay::reexports::calloop::RegistrationToken) -> Hint {
+        Hint { text: text.to_string(), output, timer, art: None }
+    }
+}
+
+/// Where a hint's panel goes on a screen of `screen` (relative to its corner), for a line `text_w` wide: centred, as wide as
+/// the line and its padding (at least `HINT_MIN_W`, at most the screen less its margins).
+pub fn hint_rect(text_w: f32, screen: Size<i32, Logical>) -> Rectangle<i32, Logical> {
+    let max_w = (screen.w - 2 * MARGIN).max(HINT_MIN_W);
+    let w = (text_w.ceil() as i32 + 2 * HINT_PAD).clamp(HINT_MIN_W, max_w);
+    Rectangle::new(((screen.w - w) / 2, (screen.h - HINT_H) / 2).into(), (w, HINT_H).into())
+}
+
+/// The hint's panel of `size` at `scale`: the switcher's dark panel with the line in the middle (left out without a font).
+fn hint_art(fonts: Option<&Fonts>, text: &str, size: Size<i32, Logical>, scale: f64) -> MemoryRenderBuffer {
+    let f = scale as f32;
+    let (pw, ph) = art_px(size, scale);
+    let mut pix = Pixmap::new(pw, ph).expect("hint size");
+    let (w, h) = (pw as f32, ph as f32);
+    fill_rounded(&mut pix, 0.0, 0.0, w, h, PANEL_RADIUS as f32 * f, (PANEL[0], PANEL[1], PANEL[2], PANEL[3]));
+    if let Some(fonts) = fonts {
+        let size = HINT_TEXT * f;
+        let line = clip(fonts, size, text, w - 2.0 * HINT_PAD as f32 * f);
+        let x = (w - text_width(&fonts.regular, size, &line)) / 2.0;
+        draw_text(&mut pix, &fonts.regular, size, x, h / 2.0, TEXT, &line);
+    }
+    to_buffer(&pix)
+}
+
+/// What the hint draws on its screen: its panel.
+pub fn hint_elements<R>(renderer: &mut R, hint: &mut Hint, fonts: Option<&Fonts>) -> Vec<R::Elem>
+where
+    R: Draw,
+    R::TextureId: Send + Clone + 'static,
+{
+    let s = hint.output.current_scale().fractional_scale();
+    let text_w = fonts.map(|f| text_width(&f.regular, HINT_TEXT, &hint.text)).unwrap_or(0.0);
+    let r = hint_rect(text_w, crate::state::logical_size(&hint.output));
+    if hint.art.as_ref().is_none_or(|(k, size, _)| *k != s.to_bits() || *size != r.size) {
+        hint.art = Some((s.to_bits(), r.size, hint_art(fonts, &hint.text, r.size, s)));
+    }
+    let Some((_, _, buf)) = &hint.art else { return vec![] };
+    let px = art_px(r.size, s);
+    let src = Rectangle::from_size((px.0 as f64, px.1 as f64).into());
+    let loc = RectF::of(r).physical((0, 0).into(), s).loc;
+    picture_element(renderer, loc, buf, src, r.size).map(R::Elem::from).into_iter().collect()
+}
+
 // ------------------------------------------------------------------ the profile question
 
 const CHOOSER_PAD: i32 = 18;
@@ -644,6 +716,17 @@ mod tests {
         assert_eq!(r, RectF { x: 60.0, y: 20.0, w: 100.0, h: 100.0 });
         let (r, k) = fit(room, (50, 20).into());
         assert_eq!((k, r.w, r.h), (1.0, 50.0, 20.0));
+    }
+
+    #[test]
+    fn a_hint_is_centred_and_as_wide_as_its_line() {
+        let r = hint_rect(300.0, screen());
+        assert_eq!(r.size, (300 + 2 * HINT_PAD, HINT_H).into());
+        assert_eq!(r.loc.x * 2 + r.size.w, 1920);
+        assert_eq!(r.loc.y * 2 + r.size.h, 1080);
+        // no font: the least width; a line too long for the screen: the screen less its margins
+        assert_eq!(hint_rect(0.0, screen()).size.w, HINT_MIN_W);
+        assert_eq!(hint_rect(5000.0, (640, 480).into()).size.w, 640 - 2 * MARGIN);
     }
 
     #[test]
