@@ -1,6 +1,10 @@
-//! A screen's colour matrix (CTM), set by a program through hyprland-ctm-control-v1: the protocol hyprsunset speaks, and so
-//! Settings' Night Light and the notch's tile (yggdrasil_conf::nightlight runs hyprsunset with its schedule and fade) work on
-//! this compositor.
+//! A screen's colour matrix (CTM): the desktop's own tint, and one a program sets through hyprland-ctm-control-v1.
+//!
+//! - **The desktop's tint** (YGG-219): Night Light (yggdrasil_conf::nightlight, run by the panel and Settings) sets one matrix
+//!   for every screen through the control socket (`ctm set M0 ... M8`, `ctm clear`; wmctl.rs). It holds for screens plugged
+//!   in later too, and setting the one in force again changes nothing (nothing is drawn for it).
+//! - **hyprland-ctm-control-v1** stays for other programs (hyprsunset, if someone runs it): its matrices are multiplied with
+//!   the desktop's tint, per screen.
 //!
 //! - One program at a time: the first manager bound while none is counts; another is told `blocked` (version 2) and what it
 //!   sets is ignored. When the one that counts goes, every screen is back to no tint.
@@ -38,8 +42,37 @@ pub const IDENTITY: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
 pub struct Ctm {
     /// the manager whose matrices count
     active: Option<Weak<HyprlandCtmControlManagerV1>>,
-    /// each tinted screen's matrix, by name (a screen not listed has none)
+    /// each tinted screen's matrix set through the protocol, by name (a screen not listed has none)
     pub current: Vec<(String, [f64; 9])>,
+    /// the desktop's own tint for every screen (Night Light), set through the control socket
+    pub own: Option<[f64; 9]>,
+}
+
+/// The product of two matrices (row by row).
+pub fn times(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
+    let mut m = [0.0; 9];
+    for r in 0..3 {
+        for c in 0..3 {
+            m[r * 3 + c] = (0..3).map(|k| a[r * 3 + k] * b[k * 3 + c]).sum();
+        }
+    }
+    m
+}
+
+/// `ctm set`'s nine numbers: each finite, from 0 to 1 (a gamma table cannot brighten).
+pub fn parse_matrix(words: &[&str]) -> Result<[f64; 9], String> {
+    if words.len() != 9 {
+        return Err(format!("nine numbers, row by row (got {})", words.len()));
+    }
+    let mut m = [0.0; 9];
+    for (i, w) in words.iter().enumerate() {
+        let v: f64 = w.parse().map_err(|_| format!("{w}: not a number"))?;
+        if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+            return Err(format!("{w}: from 0 to 1"));
+        }
+        m[i] = v;
+    }
+    Ok(m)
 }
 
 /// One manager's side: told it is blocked, and the matrices set since its last commit.
@@ -65,9 +98,22 @@ pub fn ramp(factor: f64, len: usize) -> Vec<u16> {
 }
 
 impl App {
-    /// A screen's matrix now (identity when it has none).
+    /// A screen's matrix now: a program's (through the protocol) times the desktop's own tint; identity when it has neither.
     pub fn ctm_of(&self, name: &str) -> [f64; 9] {
-        self.ctm.current.iter().find(|(n, _)| n == name).map(|(_, m)| *m).unwrap_or(IDENTITY)
+        let program = self.ctm.current.iter().find(|(n, _)| n == name).map(|(_, m)| *m).unwrap_or(IDENTITY);
+        match self.ctm.own {
+            Some(own) => times(&program, &own),
+            None => program,
+        }
+    }
+
+    /// The desktop's tint for every screen (`ctm set` / `ctm clear`); the same one again changes nothing.
+    pub fn set_own_ctm(&mut self, m: Option<[f64; 9]>) {
+        let m = m.filter(|m| *m != IDENTITY);
+        if self.ctm.own != m {
+            self.ctm.own = m;
+            self.wake();
+        }
     }
 
     /// Every screen's matrix (`ctm`): its name and the nine numbers, row by row.
@@ -149,6 +195,17 @@ impl Dispatch<HyprlandCtmControlManagerV1, Mutex<Pending>> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_desktops_tint_is_nine_numbers_and_multiplies_a_programs() {
+        assert_eq!(parse_matrix(&["1", "0", "0", "0", "0.8", "0", "0", "0", "0.5"]), Ok([1.0, 0.0, 0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 0.5]));
+        assert!(parse_matrix(&["1"; 8]).is_err());
+        assert!(parse_matrix(&["1", "0", "0", "0", "1.5", "0", "0", "0", "1"]).is_err(), "no brighter than full");
+        assert!(parse_matrix(&["1", "0", "0", "0", "NaN", "0", "0", "0", "1"]).is_err());
+        let warm = [1.0, 0.0, 0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 0.5];
+        assert_eq!(times(&IDENTITY, &warm), warm);
+        assert_eq!(channels(&times(&warm, &warm)), [1.0, 0.6400000000000001, 0.25]);
+    }
 
     #[test]
     fn a_tint_becomes_a_gamma_table_for_each_colour() {

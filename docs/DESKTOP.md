@@ -262,7 +262,7 @@ write-once-and-reload. **Not tested, because it needs the real machine:**
   - **Heimdall's alerts** were asked for every 5 s over its local API (24-30 wake-ups a minute). Since 2026-11-30 the panel
     waits on Heimdall's `GET /v1/alerts/wait` instead, which answers when an alert is raised: one request a minute while
     nothing happens. A Heimdall from before that is asked every 5 s as before.
-  - The Night Light keeper (yggdrasil-conf, shared with Settings) looks at hyprsunset every 30 s.
+  - Night Light (yggdrasil-conf, shared with Settings) works out the tint once a minute and sends it only when it changed.
 - Which monitor games use when fullscreen, and workspace assignment per monitor.
 
 ## Optional software

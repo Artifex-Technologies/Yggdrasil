@@ -116,7 +116,7 @@ pub struct FyData {
     pub stats: crate::stats::StatsSnap,
     pub top_ram: bool,
     pub speed: Arc<Mutex<crate::stats::Speed>>,
-    /// Night Light's settings, as the Controls show them (yggdrasil_conf::nightlight keeps them in hyprsunset.conf).
+    /// Night Light's settings, as the Controls show them (yggdrasil_conf::nightlight keeps them in nightlight.conf).
     pub night: nightlight::Settings,
 }
 

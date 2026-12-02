@@ -554,3 +554,34 @@ fn night_light_sets_a_screens_colour_matrix_one_program_at_a_time() {
     bad.set_ctm_for_output(&c2.wl_outputs[0], -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
     assert!(c2.queue.roundtrip(&mut c2.state).is_err(), "refused");
 }
+
+/// Night Light's own way (YGG-219): one tint for every screen through the control socket, a screen plugged in later gets it
+/// too, a program's matrix through the protocol is multiplied with it, and `ctm clear` takes it off.
+#[test]
+fn the_desktops_tint_is_set_through_the_control_socket_for_every_screen() {
+    use common::ctm_proto::hyprland_ctm_control_manager_v1::HyprlandCtmControlManagerV1;
+    let _l = limit(60, "the desktop's tint");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let none = "1.000 0.000 0.000 0.000 1.000 0.000 0.000 0.000 1.000";
+    let warm = "1.000 0.000 0.000 0.000 0.750 0.000 0.000 0.000 0.500";
+    comp.must("ctm set 1 0 0 0 0.75 0 0 0 0.5");
+    assert_eq!(comp.must("ctm"), [format!("HEADLESS-1\t{warm}")]);
+    // a screen plugged in later has it at once
+    comp.must("add-output 800x600 EXTRA");
+    assert_eq!(comp.must("ctm"), [format!("HEADLESS-1\t{warm}"), format!("EXTRA\t{warm}")]);
+    // a program's matrix is multiplied with it
+    let mut c = comp.connect();
+    let m: HyprlandCtmControlManagerV1 = c.globals.bind(&c.qh, 2..=2, 0usize).expect("hyprland-ctm-control-v1");
+    m.set_ctm_for_output(&c.wl_outputs[0], 1.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0);
+    m.commit();
+    c.roundtrip();
+    assert_eq!(comp.must("ctm")[0], "HEADLESS-1\t1.000 0.000 0.000 0.000 0.375 0.000 0.000 0.000 0.500");
+    m.destroy();
+    c.roundtrip();
+    // bad numbers are refused and change nothing; clear takes it off everywhere
+    assert!(comp.ctl("ctm set 1 0 0 0 2 0 0 0 1").is_err());
+    assert!(comp.ctl("ctm set 1 0 0").is_err());
+    assert_eq!(comp.must("ctm")[0], format!("HEADLESS-1\t{warm}"));
+    comp.must("ctm clear");
+    assert_eq!(comp.must("ctm"), [format!("HEADLESS-1\t{none}"), format!("EXTRA\t{none}")]);
+}

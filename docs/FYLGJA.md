@@ -31,27 +31,25 @@ of its own since 2026-10-25: `yggdrasil-clipboard` (Super+V), see [packages/clip
 
 ## Night Light
 
-Done by hyprsunset (a program of the Hyprland project; Yggdrasil's compositor serves the protocol it sets the colours through,
-`packages/compositor/src/ctm.rs`). The code is shared by the notch and Settings > Displays (the same settings, shown as rows
-there): `packages/yggdrasil-conf/src/nightlight.rs`. hyprsunset is spoken to on its own socket
-(`$XDG_RUNTIME_DIR/hypr/.hyprsunset.sock`) and found in `/proc`; no other program (`pgrep`) is started to ask it anything.
-The settings are kept in `~/.config/hypr/hyprsunset.conf`, whose first line holds them as they are shown
-(`# yggdrasil: temperature=… schedule=… fade=… minutes=…`); a file of the user's own found there is moved to
-`hyprsunset.conf.before-yggdrasil` the first time. The panel starts hyprsunset when the session starts and starts it again if it
-stops (checked every 30 seconds).
+Yggdrasil's own code since 2026-12-01 (YGG-219; hyprsunset, of the Hyprland project, did it until then), shared by the notch and
+Settings > Displays (the same settings, shown as rows there): `packages/yggdrasil-conf/src/nightlight.rs`. What the screen shows
+is worked out from the settings and the clock; the tint is a colour matrix (the light's colour at that temperature, red, green
+and blue each scaled by its share) that the compositor puts into every screen's gamma table, set through its control socket
+(`ctm set`, through yggdrasil-wm; `packages/compositor/src/ctm.rs`), and screens plugged in later get it too. One thread in the
+panel (and one in Settings while it is open) sends it when it changes and wakes at most once a minute; nothing else is started.
+The settings are kept in `~/.config/yggdrasil/nightlight.conf` (`key = value` lines); the old `~/.config/hypr/hyprsunset.conf`'s
+first line is read once when that file is not there yet.
 
-- Without a schedule the switch turns the light on and off and it stays that way, also after signing in (one profile at midnight).
-- With a schedule the switch overrides it until the schedule's next change. A fade is written out as a staircase of one-minute
-  profiles, evenly spaced in mireds (adapted from omarchy-nightlight); the turn-on time is when the screen starts warming, the
-  turn-off time when it starts cooling. Switching the light off inside the lit stretch of a schedule with a fade stops
-  hyprsunset until the fade out has ended (`~/.local/state/yggdrasil/nightlight-off-until`), since the staircase would warm
-  it again a minute later.
-- A new temperature shows at once while the light is on; the restart hyprsunset needs to take it into its profiles waits until
-  the light is off, so the screen does not flash.
+- Without a schedule the switch turns the light on and off and it stays that way, also after signing in.
+- With a schedule the light is on from the turn-on time to the turn-off time. With the fade it eases in from the turn-on time
+  and out from the turn-off time over its minutes, a step a minute, evenly in mireds (the idea from omarchy-nightlight). The
+  switch overrides the schedule until it would next change the light: on until the end of the next fade out, off until the
+  next turn-on (`~/.local/state/yggdrasil/nightlight-override`).
+- A new temperature or schedule shows at once.
 
 ## Not verified yet
 
-- Wi-Fi and Bluetooth toggles with a real adapter (the VM has none), Night Light against a running hyprsunset (the file it writes, the fade steps and the drop-down's drawing are tested, and Settings' rows were seen in the session; hyprsunset itself was not installed on the machine it was built on), Dark mode from the tile, choosing another sound output (the VM has one), seeking by clicking the progress bar (not built: it is display only)
+- Wi-Fi and Bluetooth toggles with a real adapter (the VM has none), Night Light on a real screen since it is Yggdrasil's own (the schedule, the fades, the hand switch and the file are tested, and the compositor's tint through its control socket headless), Dark mode from the tile, choosing another sound output (the VM has one), seeking by clicking the progress bar (not built: it is display only)
 - Media buttons and the volume sliders against a real player (the VM has no audio; a stand-in player
   showed the card, cover and buttons drawing correctly).
 - Per-app volume rows.

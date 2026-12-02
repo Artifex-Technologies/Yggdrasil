@@ -218,6 +218,11 @@ impl Desk {
         self.0.set_pointer_timeout(secs)
     }
 
+    /// Night Light's tint for every screen (a colour matrix, row by row; None: no tint). False when the compositor did not take it.
+    pub fn set_tint(&self, m: Option<[f64; 9]>) -> bool {
+        self.0.set_tint(m)
+    }
+
     /// The magnifier: how many times larger the screen is drawn about the pointer (1: off).
     pub fn zoom(&self) -> Option<f32> {
         self.0.zoom()

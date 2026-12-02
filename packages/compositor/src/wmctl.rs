@@ -43,6 +43,7 @@
 //!                               ones the control socket moves (Settings > Peripherals offers settings per mouse by these names)
 //!   pointer-held                what a game's constraint does to the pointer now: locked, confined or free (constraints.rs)
 //!   ctm                         each screen's colour matrix (Night Light, ctm.rs): its name and nine numbers, row by row
+//!   ctm set M0 .. M8 | clear    the desktop's tint for every screen, those plugged in later too (Night Light; YGG-219)
 //!   transform [NAME N]          a screen's turn (wl_output's numbers: 0 upright, 1 to 3 turned 90° counter-clockwise each
 //!                               step, 4 to 7 mirrored); without them each screen's name and turn (tab separated)
 //!   exit                        end the session (yggdrasil-logout, once every window has closed)
@@ -101,6 +102,14 @@ pub fn command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, Stri
             vec![]
         }),
         ["ctm"] => Ok(app.ctm_lines()),
+        ["ctm", "clear"] => {
+            app.set_own_ctm(None);
+            Ok(vec![])
+        }
+        ["ctm", "set", m @ ..] => crate::ctm::parse_matrix(m).map(|m| {
+            app.set_own_ctm(Some(m));
+            vec![]
+        }),
         ["pointer-held"] => Ok(vec![app.pointer_held().unwrap_or("free").to_string()]),
         ["transform"] => Ok(app.transforms()),
         ["transform", name, n] => n

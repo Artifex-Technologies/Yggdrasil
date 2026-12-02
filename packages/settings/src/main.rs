@@ -621,7 +621,7 @@ struct App {
     refresher: Option<refresh::Refresher>,
     /// A file in the settings folder was written (refresh::watch_config): the text size and the look are read again
     config_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Displays > Night Light: its settings, whether it is on now, and the thread that runs hyprsunset (read when first shown).
+    /// Displays > Night Light: its settings, whether it is on now, and the thread that keeps the tint (read when first shown).
     night: Option<(nightlight::Settings, bool, Sender<nightlight::Cmd>)>,
     /// Settings > Displays: the display selected, a drag in the arrangement box, "Keep these display settings?".
     displays_ui: displays_ui::State,
@@ -2400,10 +2400,16 @@ impl App {
         });
     }
 
-    /// Displays > Night Light: the same settings as the notch's drop-down; yggdrasil_conf::nightlight writes them and runs hyprsunset.
+    /// Displays > Night Light: the same settings as the notch's drop-down; yggdrasil_conf::nightlight writes them and sets the tint.
     fn night_light(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         use nightlight::{fmt_time, MAX_FADE, MAX_TEMP, MIN_FADE, MIN_TEMP};
-        let (n, on, tx) = self.night.get_or_insert_with(|| (nightlight::load(), nightlight::is_on(), nightlight::spawn()));
+        let (n, on, tx) = self.night.get_or_insert_with(|| {
+            (
+                nightlight::load(),
+                nightlight::is_on(),
+                nightlight::spawn(Box::new(|m| yggdrasil_wm::Desk::detect().is_some_and(|d| d.set_tint(m)))),
+            )
+        });
         let before = n.clone();
         let mut toggled = None;
         ui::group(ui, pal, Some("Night Light"), |ui| {

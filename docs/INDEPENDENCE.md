@@ -4,8 +4,9 @@
 > nothing of KDE is started, called or linked). Until 2026-11-29 Yggdrasil ran as a session on Hyprland 0.57; since then it runs only on its
 > own compositor (`yggdrasil-compositor`, `packages/compositor`, on Smithay; the session's start is in `packages/session`), and the Hyprland
 > session, its configuration and the tools' Hyprland side are gone from the code. No package recipe depends on Hyprland
-> (`packages/pkgbuilds`); one program of the Hyprland project is still used, `hyprsunset`, the Night Light helper (`yggdrasil-panel` depends
-> on it; the compositor serves the protocol it speaks, hyprland-ctm-control-v1, whose file comes from hyprland-protocols). Part 1 below
+> (`packages/pkgbuilds`), and no program of the Hyprland project is used: Night Light is Yggdrasil's own since 2026-12-01 (YGG-219;
+> hyprsunset did it until then). The compositor still serves hyprland-ctm-control-v1 (its protocol file comes from hyprland-protocols)
+> for a program that speaks it, multiplied with the desktop's own tint. Part 1 below
 > is kept as the record of the audit of 2026-10-23; each "Now" note says what was true on its date, the latest one what is true today.
 > Kept on purpose: the tray protocol's standard `org.kde` names and `X-KDE` autostart keys other programs
 > use. **Since 2026-11-08 nothing of ours reads a KDE settings file:** the accent and the icon pack are in `appearance.conf`, the tiling

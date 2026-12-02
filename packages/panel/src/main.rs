@@ -465,7 +465,7 @@ struct State {
     /// A finger on an app in the dock that is not pinned: it is clicked when the finger lifts (a tap), so a long press can list
     /// the app's windows instead (pinned apps wait for the release anyway, in `dock_press`, as they can be dragged).
     dock_tap: Option<String>,
-    /// The thread that runs hyprsunset (Night Light).
+    /// Night Light's thread: it keeps the screens' tint as the settings and the clock say (yggdrasil_conf::nightlight).
     night_tx: std::sync::mpsc::Sender<nightlight::Cmd>,
     /// Nothing was playing when the small card was last asked for: do not ask again for a few seconds.
     peek_blocked: Option<std::time::Instant>,
@@ -4944,7 +4944,7 @@ fn main() {
         drag_sent: (std::time::Instant::now(), 101),
         dock_press: None,
         dock_tap: None,
-        night_tx: nightlight::spawn(),
+        night_tx: nightlight::spawn(Box::new(|m| yggdrasil_wm::Desk::detect().is_some_and(|d| d.set_tint(m)))),
         peek_blocked: None,
         osd: None,
         confirm: None,

@@ -94,6 +94,10 @@ impl Own {
         }
     }
 
+    pub fn set_tint(&self, m: Option<[f64; 9]>) -> bool {
+        self.act(&tint_command(m))
+    }
+
     pub fn send_to_desktop(&self, window: &str, to: &str) {
         if let (Some(w), Ok(to)) = (id(window), to.parse::<u32>()) {
             self.act(&format!("send {w} {to}"));
@@ -334,6 +338,14 @@ pub fn parse_screen(index: usize, line: &str, workspace: Option<i64>) -> Option<
     })
 }
 
+/// `ctm set M0 .. M8` (numbers kept to 4 places, each from 0 to 1) or `ctm clear`.
+pub fn tint_command(m: Option<[f64; 9]>) -> String {
+    match m {
+        Some(m) => format!("ctm set {}", m.iter().map(|v| format!("{:.4}", v.clamp(0.0, 1.0))).collect::<Vec<_>>().join(" ")),
+        None => "ctm clear".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,5 +398,14 @@ mod tests {
         assert_eq!(parse_workspaces(&lines), Desktops { ids: vec![1, 2, 3], at: 1 }, "an empty one exists while it is shown");
         assert_eq!(id("12"), Some("12"));
         assert_eq!(id("1; quit"), None);
+    }
+
+    #[test]
+    fn the_tint_is_one_command() {
+        assert_eq!(tint_command(None), "ctm clear");
+        assert_eq!(
+            tint_command(Some([1.0, 0.0, 0.0, 0.0, 0.75, 0.0, 0.0, 0.0, 1.2])),
+            "ctm set 1.0000 0.0000 0.0000 0.0000 0.7500 0.0000 0.0000 0.0000 1.0000"
+        );
     }
 }
