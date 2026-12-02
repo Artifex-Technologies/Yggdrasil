@@ -222,11 +222,16 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   cut, its program moved into quarantine. Nothing is deleted.
   - **The switch**, "Hold unapproved remote-access tools", off by default. Turning it on first says plainly what a hold does
     and that the tools I use must be approved first (`sudo heimdalld remote approve ID`; `heimdalld remote list` shows the
-    IDs), with Turn on and Cancel. Turn on runs Heimdall's own commands through pkexec (the administrator's password; argv,
-    no shell): `systemctl enable --now heimdall-respond.path` when that unit does not run (a new install enables it, so
-    this is only for a Heimdall from before holds, and the card says the password is asked twice then), then `tee
-    /etc/heimdall/remote-access-holds.json` with `{ "auto_hold": true }` on its input. Off writes `false` the same way; what
-    is held stays held. When the switch is on but the unit does not run, a row says nothing is held and offers Start it.
+    IDs), with Turn on and Cancel. Turn on runs `pkexec /usr/bin/heimdalld respond on` (argv, no shell): one password box,
+    with the message of Heimdall's own polkit action (`org.heimdall.respond`: changing whether Heimdall holds remote-access
+    tools I have not approved, or releasing a hold), and Heimdall enables and starts `heimdall-respond.path` itself where it
+    does not run. Off runs `heimdalld respond off`; what is held stays held. When the switch is on but the unit does not
+    run, a row says nothing is held and offers Start it, which runs `heimdalld respond on` again. A Heimdall from before
+    that command (it came with Heimdall d97d0d1, 2026-12-02) has no
+    `/usr/share/polkit-1/actions/org.heimdall.respond.policy`, which is how Settings tells it apart; for it the switch
+    keeps the two steps that Heimdall documented, each through pkexec:
+    `systemctl enable --now heimdall-respond.path` when that unit does not run (the card then says the password is asked
+    twice), then `tee /etc/heimdall/remote-access-holds.json` with `{ "auto_hold": true }` (or `false`) on its input.
   - **Each hold**: the tool, its kind, when it was held, why (the alert), and each step in plain words: the service stopped
     and disabled (and how it was before), the connections and listening sockets cut (they cannot be put back), the program
     moved into quarantine (its mode and owner) or not moved, with the error of a step that failed. Holds still in place come
@@ -241,9 +246,10 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     `systemctl is-active heimdall-respond.path`. Without Heimdall the group says "Heimdall is not installed"; a Heimdall
     without the holds unit says it has no holds yet. Either way nothing is offered.
   - A made-up system (`tests/fixtures/holds.json`: holds on, one hold released, one with a program that could not be moved,
-    one fully held) shows the group and changes nothing. The tests read it, check every line the group says, and run the
-    switch and Release against a stand-in pkexec that writes down each command line and what it read, so the command lines
-    are checked against Heimdall's contract; pkexec and sudo are never run.
+    one fully held, a Heimdall with its own switch) shows the group and changes nothing. The tests read it, check every
+    line the group says, and run the switch (for a current Heimdall and for one from before its own switch), Start it and
+    Release against a stand-in pkexec that writes down each command line and what it read, so the command lines are
+    checked against Heimdall's contract; pkexec and sudo are never run.
 
 - **Appearance > Accent color** (`src/main.rs`, `accent_own_row`): the ten colours to click, and since 2026-12-01 **A color of
   your own**, the same picker as Peripherals > Lighting (`ui::colour_picker`: the saturation and brightness square with a hue

@@ -5,6 +5,7 @@
   },
   "files": {
     "/usr/lib/systemd/system/heimdall-respond.path": "[Path]\nDirectoryNotEmpty=/var/lib/heimdall/hold-requests\n",
+    "/usr/share/polkit-1/actions/org.heimdall.respond.policy": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<policyconfig><action id=\"org.heimdall.respond\"/></policyconfig>\n",
     "/etc/heimdall/remote-access-holds.json": "{ \"auto_hold\": true }\n",
     "/var/lib/heimdall-holds/holds.json": {
       "holds": [
