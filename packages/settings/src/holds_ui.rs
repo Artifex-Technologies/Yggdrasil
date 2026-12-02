@@ -1,8 +1,8 @@
 //! Settings > Security > Remote-access holds: Heimdall's holds on a remote-access tool I have not approved (Heimdall's
 //! docs/REMOTE_ACCESS.md, "Phase 4: holds (HEI-14)", and its docs/CONTRACTS.md, "Remote-access holds"). Off unless switched
 //! on; on, a critical alert about such a tool, or about a command-and-control implant, makes Heimdall's root unit stop and
-//! disable the tool's services, pause a copy of it started outside any service, cut its connections and move its program
-//! into quarantine. Nothing is deleted.
+//! disable the tool's system services, pause a copy of it started outside any service or running as a user service, cut its
+//! connections and move its program into quarantine. Nothing is deleted.
 //!
 //! - **Read**, by any account, when the Security page opens and after each change made here (nothing polls): the switch
 //!   `/etc/heimdall/remote-access-holds.json` (on when it says `{"auto_hold": true}`; missing, unreadable or anything else is
@@ -312,8 +312,11 @@ pub fn step_text(s: &Step) -> String {
         }
         "process" => {
             let at = if s.unit.is_empty() { String::new() } else { format!(" in {}", plain_text(&s.unit, 120)) };
+            // Heimdall pauses a copy outside any service (a scope, or no unit) or in a user service (HEI-94), so a paused
+            // copy's unit that is a service is a user service
+            let place = if s.unit.ends_with(".service") { "a user service" } else { "outside any service" };
             let did = if s.done { "paused; Release lets it run again" } else { "not paused" };
-            format!("Program {path} (process {}{at}, outside any service): {did}{failed}", s.pid)
+            format!("Program {path} (process {}{at}, {place}): {did}{failed}", s.pid)
         }
         "connections" => {
             let n = s.sockets;
@@ -892,6 +895,9 @@ mod tests {
         );
         let not = Step { what: "process".into(), path: "/opt/x".into(), pid: 9, error: "no such process".into(), ..Step::default() };
         assert_eq!(step_text(&not), "Program /opt/x (process 9, outside any service): not paused (failed: no such process)");
+        let user =
+            Step { what: "process".into(), path: "/opt/x".into(), pid: 12, unit: "run-u42.service".into(), done: true, ..Step::default() };
+        assert_eq!(step_text(&user), "Program /opt/x (process 12 in run-u42.service, a user service): paused; Release lets it run again");
         assert_eq!(step_text(&Step { what: "later".into(), ..Step::default() }), "later", "a step of a newer Heimdall is named");
     }
 
