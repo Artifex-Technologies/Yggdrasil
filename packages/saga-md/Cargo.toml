@@ -11,8 +11,9 @@ path = "src/main.rs"
 
 [dependencies]
 yggdrasil-ui = { path = "../yggdrasil-ui" }
-eframe = "0.36.2"
-egui_extras = { version = "0.36.2", features = ["file", "image", "svg"] }
+# eframe's features as packages/yggdrasil-ui/Cargo.toml lists them (no system_fonts, no winit title bars)
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "wgpu", "x11"] }
+egui_extras = { version = "0.38.0", features = ["file", "image", "svg"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 zbus = "5"

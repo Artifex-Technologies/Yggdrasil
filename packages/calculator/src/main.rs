@@ -285,7 +285,7 @@ impl Calc {
 // ---------------------------------------------------------------- drawing
 
 fn key_button(ui: &mut egui::Ui, pal: &Palette, rect: Rect, key: Key, angle: Angle) -> bool {
-    let id = ui.id().with(key.label).with(rect.min.x as i32).with(rect.min.y as i32);
+    let id = ui.scope_id().with(key.label).with(rect.min.x as i32).with(rect.min.y as i32);
     let resp = ui.interact(rect, id, Sense::click());
     let (fill, text) = match key.style {
         Style::Digit => (pal.field, pal.text),
@@ -422,7 +422,7 @@ impl eframe::App for Calc {
                 let before = self.expr.clone();
                 let edit = egui::TextEdit::singleline(&mut self.expr)
                     .font(font)
-                    .horizontal_align(Align::RIGHT)
+                    .align(Align2::RIGHT_CENTER)
                     .frame(egui::Frame::new())
                     .desired_width(f32::INFINITY)
                     .margin(Margin::symmetric(8, 4));

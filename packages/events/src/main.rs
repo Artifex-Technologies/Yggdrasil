@@ -716,7 +716,7 @@ fn side_row(ui: &mut egui::Ui, pal: &Palette, text: &str, selected: bool) -> egu
         FontId::proportional(13.5),
         ink,
     );
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, text));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, text));
     resp
 }
 
@@ -736,7 +736,7 @@ fn level_chip(ui: &mut egui::Ui, pal: &Palette, l: Level, on: bool) -> egui::Res
     let ink = if on { pal.text } else { pal.dim };
     level_icon(p, egui::pos2(rect.left() + 14.0, rect.center().y), l, if on { colour } else { pal.dim });
     p.text(egui::pos2(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, l.name(), font, ink);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, l.name()));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, l.name()));
     resp
 }
 

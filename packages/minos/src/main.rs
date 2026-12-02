@@ -98,7 +98,7 @@ const STRIP_PROBES_ID: &str = "minos-strip-probes";
 
 /// The answer `ask` gave for this file as it is now, or None while it is asked (on a thread, the first time).
 fn probe(ui: &egui::Ui, id: &str, path: &Path, stamp: (u64, Option<std::time::SystemTime>), ask: fn(&Path) -> bool) -> Option<bool> {
-    let probes = ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Probes>(egui::Id::new(id)).clone());
+    let probes = ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Probes>(egui::Id::unique(id)).clone());
     let known = probes.lock().ok().and_then(|m| m.get(path).filter(|(s, _)| *s == stamp).map(|(_, a)| *a));
     match known {
         Some(a) => a,
@@ -775,7 +775,7 @@ const CUT_OPACITY: f32 = 0.4;
 
 /// Whether `p` is cut (waiting to be pasted somewhere).
 fn is_cut(ctx: &egui::Context, p: &Path) -> bool {
-    ctx.data(|d| d.get_temp::<Arc<std::collections::HashSet<PathBuf>>>(egui::Id::new(CUT_ID))).is_some_and(|s| s.contains(p))
+    ctx.data(|d| d.get_temp::<Arc<std::collections::HashSet<PathBuf>>>(egui::Id::unique(CUT_ID))).is_some_and(|s| s.contains(p))
 }
 const RENAME_RESULT_ID: &str = "minos-rename-result";
 
@@ -783,11 +783,12 @@ const RENAME_RESULT_ID: &str = "minos-rename-result";
 /// the new name, Esc, a click elsewhere or another window drops it (the outcome goes to the App through the egui data, see `ui`).
 fn inline_rename(ui: &mut egui::Ui, pal: &Palette, e: &Entry) -> bool {
     let ctx = ui.ctx().clone();
-    let Some(mut d) = ctx.data(|d| d.get_temp::<Option<RenameDlg>>(egui::Id::new(RENAME_ID))).flatten().filter(|d| d.path == e.path) else {
+    let Some(mut d) = ctx.data(|d| d.get_temp::<Option<RenameDlg>>(egui::Id::unique(RENAME_ID))).flatten().filter(|d| d.path == e.path)
+    else {
         return false;
     };
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new("minos-rename-seen"), true));
-    let id = egui::Id::new(("minos-rename-edit", e.path.clone()));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("minos-rename-seen"), true));
+    let id = egui::Id::unique(("minos-rename-edit", e.path.clone()));
     if d.fresh {
         // select the name without its extension, like other file managers
         let stem = if e.is_dir {
@@ -819,9 +820,9 @@ fn inline_rename(ui: &mut egui::Ui, pal: &Palette, e: &Entry) -> bool {
         None
     };
     if let Some(res) = result {
-        ctx.data_mut(|data| data.insert_temp(egui::Id::new(RENAME_RESULT_ID), res));
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(RENAME_RESULT_ID), res));
     }
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new(RENAME_ID), Some(d)));
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(RENAME_ID), Some(d)));
     true
 }
 
@@ -846,12 +847,12 @@ fn entry_interact(
         // a second click follows quickly (that is a double click, and opens it). So the rename waits a moment.
         let was_only_selected = selected.len() == 1 && selected.contains(&e.path);
         let now = ctx.input(|i| i.time);
-        let pending_id = egui::Id::new("minos-rename-pending");
+        let pending_id = egui::Id::unique("minos-rename-pending");
         if r.clicked() {
             ctx.data_mut(|d| d.remove::<(PathBuf, f64)>(pending_id));
             if !m.shift && !m.command && was_only_selected && e.usage.is_none() {
                 let on_name = ctx
-                    .data(|d| d.get_temp::<Rect>(egui::Id::new(("minos-name-rect", e.path.clone()))))
+                    .data(|d| d.get_temp::<Rect>(egui::Id::unique(("minos-name-rect", e.path.clone()))))
                     .zip(r.interact_pointer_pos())
                     .map(|(rect, p)| rect.contains(p))
                     .unwrap_or(false);
@@ -881,7 +882,7 @@ fn entry_interact(
         }
     }
     if r.double_clicked() {
-        ctx.data_mut(|d| d.remove::<(PathBuf, f64)>(egui::Id::new("minos-rename-pending")));
+        ctx.data_mut(|d| d.remove::<(PathBuf, f64)>(egui::Id::unique("minos-rename-pending")));
         if e.is_dir || archive::is_archive_file(&e.path) {
             actions.push(Action::Go(cx.pi, e.path.clone()));
         } else {
@@ -901,7 +902,7 @@ fn entry_interact(
     if e.is_dir {
         // folders on screen this frame, for drops that arrive from other windows
         ctx.data_mut(|d| {
-            d.get_temp_mut_or_default::<Vec<(Rect, PathBuf)>>(egui::Id::new("minos-drop-rows")).push((r.interact_rect, e.path.clone()))
+            d.get_temp_mut_or_default::<Vec<(Rect, PathBuf)>>(egui::Id::unique("minos-drop-rows")).push((r.interact_rect, e.path.clone()))
         });
         if egui::DragAndDrop::has_payload_of_type::<DragPaths>(ctx) && r.contains_pointer() {
             ctx.layer_painter(r.layer_id).rect_stroke(
@@ -1421,7 +1422,7 @@ fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, actions: 
             }
             // Holding files over another tab for a moment opens it, so they can go into one of its folders.
             if !active && egui::DragAndDrop::has_payload_of_type::<DragPaths>(ui.ctx()) {
-                let key = egui::Id::new(("minos-tab-hover", pi, i));
+                let key = egui::Id::unique(("minos-tab-hover", pi, i));
                 if resp.contains_pointer() {
                     let now = ui.input(|inp| inp.time);
                     let since: f64 = ui.ctx().data_mut(|d| *d.get_temp_mut_or_insert_with(key, || now));
@@ -1459,7 +1460,7 @@ fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, actions: 
         let at = ctx.input(|inp| inp.pointer.latest_pos());
         let outside = at.is_none_or(|p| !window.shrink(2.0).contains(p));
         if let (Some(at), Some(t)) = (at, pane.tabs.get(d.1)) {
-            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("minos-tab-drag")));
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("minos-tab-drag")));
             let text = if outside && pane.tabs.len() > 1 { format!("{}  (new window)", tab_title(&t.dir())) } else { tab_title(&t.dir()) };
             let galley = painter.layout_no_wrap(text, FontId::proportional(13.5), pal.text);
             let r = Rect::from_min_size(at + vec2(12.0, 8.0), galley.size() + vec2(16.0, 8.0));
@@ -1495,6 +1496,14 @@ fn crumbs(dir: &Path) -> Vec<(String, PathBuf)> {
     v
 }
 
+/// The room around a table's cells: half the item spacing on each side, so neighbouring cells are the item spacing apart as
+/// the columns are fitted (`columns::fit`), and the first column's text lines up with the pane (`edge_margin(false)`). egui
+/// laid tables out this way until 0.37, which gave them a margin of their own.
+fn cell_margin(ui: &egui::Ui) -> egui::Margin {
+    let half = ui.spacing().item_spacing / 2.0;
+    egui::Margin::symmetric(half.x as i8, half.y as i8)
+}
+
 /// The address bar: clickable path segments (also drop targets); click the empty part to type a path.
 fn breadcrumb(ui: &mut egui::Ui, pal: &Palette, t: &mut TabView, pi: usize, width: f32, actions: &mut Vec<Action>) {
     let (rect, bg) = ui.allocate_exact_size(vec2(width.max(60.0), 30.0), Sense::click());
@@ -1504,7 +1513,9 @@ fn breadcrumb(ui: &mut egui::Ui, pal: &Palette, t: &mut TabView, pi: usize, widt
     if t.editing {
         let inner = rect.shrink2(vec2(8.0, 3.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
-        let id = egui::Id::new(("minos-address", pi));
+        // the field as tall as its text, centred in the bar (egui gives a text field a button's height at least since 0.37)
+        child.spacing_mut().interact_size.y = 0.0;
+        let id = egui::Id::unique(("minos-address", pi));
         if t.edit_fresh {
             // the whole path selected, ready to copy or type over; focus first, or egui drops the selection (see inline_rename)
             let mut state = egui::TextEdit::load_state(child.ctx(), id).unwrap_or_default();
@@ -1620,7 +1631,7 @@ fn fitted_widths(ui: &egui::Ui, pi: usize, shown: &[Entry], order: &[usize]) -> 
     let print = listed().fold(order.len() as u64, |h, e| {
         h.rotate_left(7) ^ e.size ^ ((e.name.len() as u64) << 32) ^ u64::from(e.is_dir) ^ u64::from(e.usage.is_some()) << 1
     });
-    let id = egui::Id::new(("minos-fit", pi));
+    let id = egui::Id::unique(("minos-fit", pi));
     if let Some((p, w)) = ui.ctx().data(|d| d.get_temp::<(u64, [f32; 3])>(id)) {
         if p == print {
             return w;
@@ -1758,7 +1769,7 @@ fn draw_pane(
     let mut new_sort = sort;
     // a keyboard move asks for its row to be scrolled into view
     let want_row: Option<usize> = ui.ctx().data_mut(|d| {
-        let id = egui::Id::new("minos-scroll-row");
+        let id = egui::Id::unique("minos-scroll-row");
         match d.get_temp::<(usize, usize)>(id) {
             Some((p, r)) if p == cx.pi => {
                 d.remove::<(usize, usize)>(id);
@@ -1774,9 +1785,9 @@ fn draw_pane(
     let mut bg_area = ui.available_rect_before_wrap();
     bg_area.max.y -= 26.0; // the item count below the list
                            // a drag on it draws a box that selects what it covers (YGG-77)
-    let bg = ui.interact(bg_area, ui.id().with(("minos-list-bg", cx.pi)), Sense::click_and_drag());
+    let bg = ui.interact(bg_area, ui.scope_id().with(("minos-list-bg", cx.pi)), Sense::click_and_drag());
     let drag_scroll = drag_scrolls(ui.ctx());
-    ui.ctx().data_mut(|d| d.remove::<Vec<(Rect, PathBuf)>>(egui::Id::new(("minos-item-rects", cx.pi))));
+    ui.ctx().data_mut(|d| d.remove::<Vec<(Rect, PathBuf)>>(egui::Id::unique(("minos-item-rects", cx.pi))));
     let read_only = in_pc || in_archive;
     bg.context_menu(|ui| {
         if ui.add_enabled(clip_has && !read_only, egui::Button::new("Paste")).clicked() {
@@ -1838,13 +1849,14 @@ fn draw_pane(
                     if !inline_rename(ui, &pal, e) {
                         let lr = ui.add(egui::Label::new(name_text(e, st, &pal)).selectable(false));
                         ui.ctx().data_mut(|d| {
-                            d.insert_temp(egui::Id::new(("minos-name-rect", e.path.clone())), lr.rect.expand2(vec2(6.0, 4.0)))
+                            d.insert_temp(egui::Id::unique(("minos-name-rect", e.path.clone())), lr.rect.expand2(vec2(6.0, 4.0)))
                         });
                     }
                 });
             };
             if in_pc {
-                let mut tb = TableBuilder::new(ui);
+                let margin = cell_margin(ui);
+                let mut tb = TableBuilder::new(ui).cell_margin(margin).edge_margin(false);
                 if let Some(r) = want_row {
                     tb = tb.scroll_to_row(r, None);
                 }
@@ -1924,8 +1936,11 @@ fn draw_pane(
                 // A dragged edge stays for the session; other columns, a folder whose widest date, type or size differs, or
                 // a pane too narrow for them start fitted again (the widths are the table's id).
                 let salt: Vec<u32> = cols.iter().map(|c| *c as u32).chain(widths.iter().map(|w| *w as u32)).collect();
+                let margin = cell_margin(ui);
                 let mut tb = TableBuilder::new(ui)
                     .id_salt(("details", salt))
+                    .cell_margin(margin)
+                    .edge_margin(false)
                     .striped(true)
                     .resizable(true)
                     .sense(Sense::click_and_drag())
@@ -2001,7 +2016,7 @@ fn draw_pane(
         ViewMode::Gallery => {
             let size = GALLERY_SIZES[st.gallery_size.min(GALLERY_SIZES.len() - 1)];
             let per_row = (ui.available_width() / (size + 12.0 + ui.spacing().item_spacing.x)).floor().max(1.0) as usize;
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("minos-cols"), per_row));
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("minos-cols"), per_row));
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .scroll_source(egui::containers::scroll_area::ScrollSource { drag: drag_scroll, ..Default::default() })
@@ -2019,7 +2034,7 @@ fn draw_pane(
                             let e = &shown[i];
                             let cell = vec2(size + 12.0, size + 34.0);
                             let (rect, _) = ui.allocate_exact_size(cell, Sense::hover());
-                            let r = ui.interact(rect, ui.id().with(("cell", pos)), Sense::click_and_drag());
+                            let r = ui.interact(rect, ui.scope_id().with(("cell", pos)), Sense::click_and_drag());
                             if selected.contains(&e.path) {
                                 ui.painter().rect_filled(rect, CornerRadius::same(8), pal.select);
                             } else if r.hovered() {
@@ -2059,7 +2074,7 @@ fn draw_pane(
                                 pos2(rect.left() + 2.0, rect.bottom() - 28.0),
                                 pos2(rect.right() - 2.0, rect.bottom() - 4.0),
                             );
-                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("minos-name-rect", e.path.clone())), name_rect));
+                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("minos-name-rect", e.path.clone())), name_rect));
                             // a child that takes no room in the wrapping row: a scope would, and push the next cell down
                             let mut name_ui = ui.new_child(UiBuilder::new().max_rect(name_rect));
                             let editing = inline_rename(&mut name_ui, &pal, e);
@@ -2086,10 +2101,10 @@ fn draw_pane(
     // the box (YGG-77): from where the drag on empty space began to the pointer, selecting what it covers as it moves
     {
         let ctx = ui.ctx().clone();
-        let box_id = egui::Id::new(("minos-box", cx.pi));
+        let box_id = egui::Id::unique(("minos-box", cx.pi));
         // a finger draws a box only after a double tap (one finger drags to scroll); the mouse always does
         let finger_ok =
-            !ctx.input(|i| i.any_touches()) || ctx.data(|d| d.get_temp::<Taps>(egui::Id::new("minos-taps"))).is_some_and(|t| t.armed);
+            !ctx.input(|i| i.any_touches()) || ctx.data(|d| d.get_temp::<Taps>(egui::Id::unique("minos-taps"))).is_some_and(|t| t.armed);
         if bg.drag_started() && finger_ok {
             if let Some(start) = ctx.input(|i| i.pointer.press_origin()) {
                 let base = if ctx.input(|i| i.modifiers.command) { selected.clone() } else { BTreeSet::new() };
@@ -2101,7 +2116,7 @@ fn draw_pane(
                 if let Some(now) = ctx.input(|i| i.pointer.interact_pos()) {
                     let area = Rect::from_two_pos(b.start, now);
                     let items: Vec<(Rect, PathBuf)> =
-                        ctx.data(|d| d.get_temp(egui::Id::new(("minos-item-rects", cx.pi)))).unwrap_or_default();
+                        ctx.data(|d| d.get_temp(egui::Id::unique(("minos-item-rects", cx.pi)))).unwrap_or_default();
                     *selected = box_covers(&items, area, &b.base);
                     *anchor = None;
                     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, box_id));
@@ -2545,7 +2560,7 @@ impl App {
     /// Drag and drop with other windows (see dnd.rs): start a drag out when the pointer leaves with files,
     /// and take what is dropped on this window.
     fn pump_dnd(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        let id = egui::Id::new("minos-drop-rows");
+        let id = egui::Id::unique("minos-drop-rows");
         let rows: Vec<(Rect, PathBuf)> = ctx.data_mut(|d| d.get_temp::<Vec<(Rect, PathBuf)>>(id)).unwrap_or_default();
         ctx.data_mut(|d| d.insert_temp(id, Vec::<(Rect, PathBuf)>::new()));
         if !self.dnd_tried {
@@ -2594,7 +2609,7 @@ impl App {
         if let Some(at) = self.ext_hover {
             let pt = pos2(at.0, at.1);
             if let Some((rect, _)) = rows.iter().find(|(r, _)| r.contains(pt)) {
-                ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("minos-ext-hover"))).rect_stroke(
+                ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("minos-ext-hover"))).rect_stroke(
                     *rect,
                     6,
                     egui::Stroke::new(2.0, accent_colour()),
@@ -2691,7 +2706,7 @@ impl App {
             }
             let mut open = true;
             egui::Window::new(format!("Scrub location sounds: {}", job.name))
-                .id(egui::Id::new(("minos-scrub", job.id)))
+                .id(egui::Id::unique(("minos-scrub", job.id)))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0 - 120.0 * i as f32))
@@ -2904,7 +2919,7 @@ impl App {
             }
             let mut open = true;
             egui::Window::new(format!("Remove hidden info: {}", job.name))
-                .id(egui::Id::new(("minos-strip", job.id)))
+                .id(egui::Id::unique(("minos-strip", job.id)))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0 - 120.0 * (below + i) as f32))
@@ -3087,7 +3102,7 @@ impl App {
             return;
         };
         let (mut go, mut cancel) = (false, false);
-        egui::Window::new(format!("Format {}", d.display_name())).id(egui::Id::new("minos-format")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+        egui::Window::new(format!("Format {}", d.display_name())).id(egui::Id::unique("minos-format")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.label(format!("{}{} ({})", if d.model.is_empty() { String::new() } else { format!("{} ", d.model) }, listing::human_size(d.size), d.name));
             ui.add_space(6.0);
             ui.label("File system");
@@ -3310,7 +3325,8 @@ impl App {
                 Action::KeyNav(p, nav, extend) => {
                     self.focus = p;
                     let gallery = self.st.view == ViewMode::Gallery;
-                    let cols = if gallery { ctx.data(|d| d.get_temp::<usize>(egui::Id::new("minos-cols"))).unwrap_or(1).max(1) } else { 1 };
+                    let cols =
+                        if gallery { ctx.data(|d| d.get_temp::<usize>(egui::Id::unique("minos-cols"))).unwrap_or(1).max(1) } else { 1 };
                     // in the details list Left goes to the parent folder and Right into the selected folder
                     if !gallery && matches!(nav, Nav::Left) {
                         queue.push_front(Action::Up(p));
@@ -3358,11 +3374,11 @@ impl App {
                         t.anchor = Some(to);
                     }
                     t.cursor = Some(t.shown()[order[to]].path.clone());
-                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("minos-scroll-row"), (p, to)));
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("minos-scroll-row"), (p, to)));
                 }
                 Action::TypeFind(p, typed) => {
                     let now = ctx.input(|i| i.time);
-                    let id = egui::Id::new("minos-typefind");
+                    let id = egui::Id::unique("minos-typefind");
                     let (mut buf, at) = ctx.data(|d| d.get_temp::<(String, f64)>(id)).unwrap_or_default();
                     if now - at > 1.0 {
                         buf.clear();
@@ -3388,7 +3404,7 @@ impl App {
                         t.selected.insert(path.clone());
                         t.anchor = Some(k);
                         t.cursor = Some(path);
-                        ctx.data_mut(|d| d.insert_temp(egui::Id::new("minos-scroll-row"), (p, k)));
+                        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("minos-scroll-row"), (p, k)));
                     }
                 }
                 Action::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -4098,7 +4114,7 @@ impl App {
             // the favorite being dragged follows the pointer
             if let (Some(d), Some(at)) = (egui::DragAndDrop::payload::<DragFav>(ui.ctx()), ui.ctx().pointer_interact_pos()) {
                 if let Some(path) = self.st.favorites.get(d.0) {
-                    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("minos-fav-drag"));
+                    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("minos-fav-drag"));
                     let painter = ui.ctx().layer_painter(layer);
                     let text = places::label_for(path);
                     let galley = painter.layout_no_wrap(text, FontId::proportional(13.5), pal.text);
@@ -4679,9 +4695,9 @@ impl eframe::App for App {
         }
 
         ctx.data_mut(|d| {
-            d.insert_temp(egui::Id::new(RENAME_ID), self.rename.clone());
-            d.remove::<Option<(PathBuf, String)>>(egui::Id::new(RENAME_RESULT_ID));
-            d.insert_temp(egui::Id::new("minos-rename-seen"), false);
+            d.insert_temp(egui::Id::unique(RENAME_ID), self.rename.clone());
+            d.remove::<Option<(PathBuf, String)>>(egui::Id::unique(RENAME_RESULT_ID));
+            d.insert_temp(egui::Id::unique("minos-rename-seen"), false);
         });
         let clip_has = self.clipboard.is_some();
         // what is cut and not yet pasted: drawn faded (as on Windows), until it is pasted or another copy or cut replaces it
@@ -4689,7 +4705,7 @@ impl eframe::App for App {
             Some((v, true)) => v.iter().cloned().collect(),
             _ => Default::default(),
         });
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new(CUT_ID), cut));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(CUT_ID), cut));
         let focus = self.focus;
         if let Some(pk) = self.picker.as_mut() {
             let cur = self.panes[focus].tabs[self.panes[focus].active].dir();
@@ -4713,7 +4729,7 @@ impl eframe::App for App {
                         );
                         let field_w = (ui.available_width() - filter_w - if filter_w > 0.0 { 10.0 } else { 0.0 }).max(120.0);
                         if pk.save {
-                            ui.add_sized([field_w, 28.0], egui::TextEdit::singleline(&mut pk.name).vertical_align(Align::Center));
+                            ui.add_sized([field_w, 28.0], egui::TextEdit::singleline(&mut pk.name).align(Align2::LEFT_CENTER));
                         } else {
                             let shown = if pk.dir {
                                 if sel.len() == 1 && sel[0].1 {
@@ -4731,7 +4747,7 @@ impl eframe::App for App {
                             let mut text = shown;
                             ui.add_sized(
                                 [field_w, 28.0],
-                                egui::TextEdit::singleline(&mut text).interactive(false).vertical_align(Align::Center),
+                                egui::TextEdit::singleline(&mut text).interactive(false).align(Align2::LEFT_CENTER),
                             );
                         }
                         if pk.filters.len() > 1 {
@@ -4808,9 +4824,9 @@ impl eframe::App for App {
         if self.rename.is_some() {
             let (cur, seen, res) = ctx.data(|d| {
                 (
-                    d.get_temp::<Option<RenameDlg>>(egui::Id::new(RENAME_ID)).flatten(),
-                    d.get_temp::<bool>(egui::Id::new("minos-rename-seen")).unwrap_or(false),
-                    d.get_temp::<Option<(PathBuf, String)>>(egui::Id::new(RENAME_RESULT_ID)),
+                    d.get_temp::<Option<RenameDlg>>(egui::Id::unique(RENAME_ID)).flatten(),
+                    d.get_temp::<bool>(egui::Id::unique("minos-rename-seen")).unwrap_or(false),
+                    d.get_temp::<Option<(PathBuf, String)>>(egui::Id::unique(RENAME_RESULT_ID)),
                 )
             });
             if let Some(res) = res {
@@ -4828,9 +4844,9 @@ impl eframe::App for App {
             }
         }
         // a click on a name that was waiting out the double-click time now starts renaming
-        if let Some((p, at)) = ctx.data(|d| d.get_temp::<(PathBuf, f64)>(egui::Id::new("minos-rename-pending"))) {
+        if let Some((p, at)) = ctx.data(|d| d.get_temp::<(PathBuf, f64)>(egui::Id::unique("minos-rename-pending"))) {
             if ctx.input(|i| i.time) - at > 0.45 {
-                ctx.data_mut(|d| d.remove::<(PathBuf, f64)>(egui::Id::new("minos-rename-pending")));
+                ctx.data_mut(|d| d.remove::<(PathBuf, f64)>(egui::Id::unique("minos-rename-pending")));
                 actions.push(Action::Rename(p));
             } else {
                 ctx.request_repaint_after(Duration::from_millis(100));
@@ -4921,7 +4937,7 @@ impl eframe::App for App {
         self.pump_dnd(&ctx, _frame);
         if let Some(p) = egui::DragAndDrop::payload::<DragPaths>(&ctx) {
             if let Some(pos) = ctx.pointer_latest_pos() {
-                egui::Area::new("minos-drag-ghost".into())
+                egui::Area::new(egui::Id::unique("minos-drag-ghost"))
                     .order(egui::Order::Tooltip)
                     .fixed_pos(pos + vec2(14.0, 14.0))
                     .interactable(false)
@@ -5279,7 +5295,7 @@ mod session {
 /// so rows are given as their top and the table's row height.
 fn record_item(ctx: &egui::Context, pi: usize, rect: Rect, path: &Path) {
     ctx.data_mut(|d| {
-        d.get_temp_mut_or_default::<Vec<(Rect, PathBuf)>>(egui::Id::new(("minos-item-rects", pi))).push((rect, path.to_path_buf()))
+        d.get_temp_mut_or_default::<Vec<(Rect, PathBuf)>>(egui::Id::unique(("minos-item-rects", pi))).push((rect, path.to_path_buf()))
     });
 }
 
@@ -5333,7 +5349,7 @@ impl Taps {
 /// not drawing a box (a mouse drag on empty space draws one, even on a computer with a touchscreen).
 fn drag_scrolls(ctx: &egui::Context) -> egui::containers::scroll_area::DragScroll {
     use egui::containers::scroll_area::DragScroll;
-    let id = egui::Id::new("minos-taps");
+    let id = egui::Id::unique("minos-taps");
     let mut taps: Taps = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
     let touching = ctx.input(|i| {
         for e in &i.events {

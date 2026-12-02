@@ -252,7 +252,7 @@ fn card(ui: &mut egui::Ui, pal: &Palette, lib: &mut Library, f: &Family, width: 
     match lib.textures.get(&f.name) {
         Some(Some(tex)) => {
             // as much of the line as the card has room for (the rest cut off, not squeezed)
-            let size = tex.size_vec2() / ppp;
+            let size = tex.resolution_vec2() / ppp;
             let w = size.x.min(inner.width());
             let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(w / size.x.max(1.0), 1.0));
             child.add(egui::Image::new(tex).uv(uv).maintain_aspect_ratio(false).fit_to_exact_size(vec2(w, size.y)).tint(pal.text));

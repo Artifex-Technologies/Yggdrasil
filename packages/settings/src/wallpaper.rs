@@ -176,7 +176,7 @@ impl App {
                     let resp = ui.add(img);
                     resp.widget_info(|| {
                         egui::WidgetInfo::selected(
-                            egui::WidgetType::Button,
+                            egui::Role::Button,
                             true,
                             current,
                             if current { format!("{name}, current") } else { name.clone() },

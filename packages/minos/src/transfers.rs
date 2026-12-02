@@ -395,7 +395,7 @@ impl Transfers {
         let mut cancel_running = false;
         let mut cancel_queued: Option<u64> = None;
         let mut dismiss: Option<u64> = None;
-        egui::Area::new(egui::Id::new("minos-transfers"))
+        egui::Area::new(egui::Id::unique("minos-transfers"))
             .order(egui::Order::Foreground)
             .anchor(Align2::RIGHT_BOTTOM, vec2(-12.0, -(above + 8.0)))
             .show(ctx, |ui| {

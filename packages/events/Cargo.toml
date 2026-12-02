@@ -10,7 +10,8 @@ name = "yggdrasil-events"
 path = "src/main.rs"
 
 [dependencies]
-eframe = "0.36.2"
+# eframe's features as packages/yggdrasil-ui/Cargo.toml lists them (no system_fonts, no winit title bars)
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "wgpu", "x11"] }
 yggdrasil-ui = { path = "../yggdrasil-ui" }
 # the integration files: a security monitor's own journal entries for the Security log (docs/INTEGRATIONS.md, `events`)
 yggdrasil-conf = { path = "../yggdrasil-conf" }

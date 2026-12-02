@@ -805,7 +805,7 @@ impl Panel {
         let Some(d) = self.confirm_remove.clone() else { return };
         let (mut go, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
         egui::Window::new(format!("Remove {}?", d.label()))
-            .id(egui::Id::new("cloud-remove"))
+            .id(egui::Id::unique("cloud-remove"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))

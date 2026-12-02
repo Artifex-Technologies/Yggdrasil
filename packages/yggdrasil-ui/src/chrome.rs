@@ -82,7 +82,9 @@ pub fn window_controls(ui: &mut egui::Ui, pal: &Palette) {
     for (i, (colour, tip)) in buttons.iter().enumerate() {
         let cx = area.left() + 5.0 + BUTTON / 2.0 + i as f32 * (BUTTON + GAP);
         let rect = Rect::from_center_size(pos2(cx, y), vec2(BUTTON, BUTTON));
-        let resp = ui.interact(rect.expand(3.0), ui.id().with(("window-button", i)), Sense::click()).on_hover_text(*tip);
+        let resp = ui.interact(rect.expand(3.0), ui.scope_id().with(("window-button", i)), Sense::click()).on_hover_text(*tip);
+        // a button to screen readers, named as its tooltip
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *tip));
         let p = ui.painter();
         p.circle_filled(rect.center(), BUTTON / 2.0, *colour);
         p.circle_stroke(rect.center(), BUTTON / 2.0, Stroke::new(0.5, Color32::from_black_alpha(60)));
@@ -178,7 +180,7 @@ pub fn outline(ctx: &egui::Context, pal: &Palette) {
         return;
     }
     let rect = ctx.viewport_rect().shrink(0.5);
-    ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("window-outline"))).rect_stroke(
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("window-outline"))).rect_stroke(
         rect,
         0.0,
         Stroke::new(1.0, pal.border),

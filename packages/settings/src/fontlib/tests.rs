@@ -5,7 +5,7 @@ use super::*;
 use std::os::unix::fs::PermissionsExt;
 
 fn font_bytes() -> Vec<u8> {
-    eframe::egui::FontDefinitions::default().font_data["Ubuntu-Light"].font.to_vec()
+    eframe::egui::FontDefinitions::default().font_data["Ubuntu-Light"].bytes().to_vec()
 }
 
 fn tmp(tag: &str) -> PathBuf {

@@ -745,7 +745,7 @@ impl App {
                 (j.frac.unwrap_or(0.0).max(start) + 0.10 * (1.0 - (-since / 5.0).exp())).min(0.97)
             }
         };
-        ctx.animate_value_with_time(egui::Id::new(("bar", &j.id)), target, 0.5)
+        ctx.animate_value_with_time(egui::Id::unique(("bar", &j.id)), target, 0.5)
     }
 
     fn page_history(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {

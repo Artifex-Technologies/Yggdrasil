@@ -228,7 +228,7 @@ impl Picker {
                 let c = Pos2::new(rect.right() - 24.0, rect.bottom() - 58.0 + k as f32 * 34.0);
                 let r = Rect::from_center_size(c, vec2(28.0, 28.0));
                 let off = factor < 1.0 && self.view.zoom <= 1.0;
-                let b = ui.interact(r, ui.id().with(("tz-zoom", k)), if off { Sense::hover() } else { Sense::click() });
+                let b = ui.interact(r, ui.scope_id().with(("tz-zoom", k)), if off { Sense::hover() } else { Sense::click() });
                 let fill = if b.hovered() && !off {
                     pal.hover
                 } else if light {
@@ -322,6 +322,8 @@ impl Picker {
             .corner_radius(CornerRadius::same(10))
             .inner_margin(egui::Margin::symmetric(10, 7))
             .show(ui, |ui| {
+                // as tall as its text inside this frame (egui gives a text field a button's height at least since 0.37)
+                ui.spacing_mut().interact_size.y = 0.0;
                 ui.add_enabled(
                     opts.enabled,
                     egui::TextEdit::singleline(&mut self.search)
@@ -384,7 +386,7 @@ impl Picker {
                 let chosen = cur_group == Some(g);
                 // the zone in use is what its row shows, unless a search found another city of it
                 let shows = if chosen && self.search.trim().is_empty() { cur.unwrap_or(m) } else { m };
-                let resp = ui.interact(r, ui.id().with(("tz-row", g)), if opts.enabled { Sense::click() } else { Sense::hover() });
+                let resp = ui.interact(r, ui.scope_id().with(("tz-row", g)), if opts.enabled { Sense::click() } else { Sense::hover() });
                 let body = r.shrink2(vec2(0.0, 2.0));
                 if chosen {
                     p.rect_filled(body, CornerRadius::same(8), pal.select);

@@ -547,10 +547,10 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(bg)).show(ui, |ui| {
             // the picture, as large as fits
-            let video = ui.interact(full, ui.id().with("video"), Sense::click());
+            let video = ui.interact(full, ui.scope_id().with("video"), Sense::click());
             if let Some(n) = &self.now {
                 if let Some(t) = &n.tex {
-                    let size = t.size_vec2();
+                    let size = t.resolution_vec2();
                     let k = (full.width() / size.x).min(full.height() / size.y);
                     let r = Rect::from_center_size(full.center(), size * k);
                     ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);

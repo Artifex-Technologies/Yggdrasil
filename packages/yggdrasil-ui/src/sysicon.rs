@@ -163,7 +163,7 @@ fn render(path: &Path, px: u32) -> Option<ColorImage> {
 }
 
 fn cache(ctx: &Context) -> Arc<Mutex<Cache>> {
-    ctx.data_mut(|d| d.get_temp_mut_or_insert_with::<Arc<Mutex<Cache>>>(egui::Id::new("yggdrasil-sysicons"), Default::default).clone())
+    ctx.data_mut(|d| d.get_temp_mut_or_insert_with::<Arc<Mutex<Cache>>>(egui::Id::unique("yggdrasil-sysicons"), Default::default).clone())
 }
 
 /// Paint the first icon of `names` that exists in the theme into `rect`. False if none does.

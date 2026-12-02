@@ -311,7 +311,7 @@ mod tests {
         let chosen = render(world, &v, w, h, 1.0, &colors, Some(-7 * 3600));
         let px = |img: &ColorImage, lon: f32, lat: f32| {
             let (x, y) = v.to_px(w as f32, h as f32, lon, lat);
-            img.pixels[y as usize * w + x as usize]
+            img.pixels()[y as usize * w + x as usize]
         };
         // Colorado: land, orange in the -07:00 band
         assert_eq!(px(&plain, -105.5, 39.0), colors.land);

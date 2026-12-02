@@ -10,7 +10,13 @@ name = "yggdrasil_ui"
 path = "src/lib.rs"
 
 [dependencies]
-eframe = "0.36.2"
+# eframe's default features less two: system_fonts (a scan of every installed font at each start, for glyphs our fonts lack)
+# and winit's own (client-side title bars drawn by winit; Yggdrasil's compositor draws a window's controls itself).
+# Every app here names the same list: Cargo turns a dependency's defaults on when any crate asks for them
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "wgpu", "x11"] }
+# egui itself (the one eframe uses) for its own emoji and symbol fonts behind the system font (fonts.rs): since 0.37 they are a
+# feature of their own, which eframe leaves off (it would take emoji from the system font scan instead)
+egui = { version = "0.38.0", default-features = false, features = ["monochrome_emoji_fonts"] }
 yggdrasil-conf = { path = "../yggdrasil-conf" }
 # a finger's drag moves and resizes the window through the compositor (touchmove.rs)
 yggdrasil-wm = { path = "../wm" }

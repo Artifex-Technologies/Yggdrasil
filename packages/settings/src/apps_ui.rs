@@ -345,7 +345,7 @@ impl App {
                 );
                 // clicking the name toggles it too (the part of the row left of the controls)
                 let name_area = Rect::from_min_max(pos2(left, top), pos2(left + (ui.available_width() - 260.0).max(120.0), top + 44.0));
-                if ui.interact(name_area, ui.id().with("net-name"), Sense::click()).clicked() {
+                if ui.interact(name_area, ui.scope_id().with("net-name"), Sense::click()).clicked() {
                     net = Some(if allowed { NetMode::Block } else { NetMode::Allow });
                 }
                 if a.net != NetMode::Block {

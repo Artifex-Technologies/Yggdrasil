@@ -21,7 +21,8 @@ yggdrasil-tzpicker = { path = "../tzpicker" }
 # the Network step: joining a network (the password over D-Bus, never on a command line) and the adapters and networks in
 # range, shared with Settings
 yggdrasil-netjoin = { path = "../netjoin" }
-eframe = "0.36.2"
+# eframe's features as packages/yggdrasil-ui/Cargo.toml lists them (no system_fonts, no winit title bars)
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "wgpu", "x11"] }
 serde_json = "1.0.151"
 
 [profile.release]

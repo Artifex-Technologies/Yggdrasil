@@ -462,7 +462,7 @@ impl App {
         let avail = ui.available_rect_before_wrap();
         let area = Rect::from_min_max(avail.min, avail.max - vec2(0.0, 24.0));
         // a drag across the board is a move, like a swipe
-        let resp = ui.interact(area, ui.id().with("board"), Sense::drag());
+        let resp = ui.interact(area, ui.scope_id().with("board"), Sense::drag());
         if resp.drag_started() {
             self.drag_from = resp.interact_pointer_pos();
         }

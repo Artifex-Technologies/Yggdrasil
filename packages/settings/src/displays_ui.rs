@@ -316,7 +316,7 @@ fn arrangement(ui: &mut egui::Ui, pal: &Palette, outs: &[Output], st: &mut State
         let n = displays::number_of(outs, &o.name);
         let size = (r.height() * 0.45).clamp(12.0, 44.0);
         painter.text(r.center(), egui::Align2::CENTER_CENTER, n.to_string(), egui::FontId::proportional(size), text);
-        ui.interact(r, ui.id().with(("display", &o.name)), Sense::click_and_drag())
+        ui.interact(r, ui.scope_id().with(("display", &o.name)), Sense::click_and_drag())
     };
     let mut pick: Option<String> = None;
     let mut drag_from: Option<(String, egui::Pos2, egui::Rect)> = None;

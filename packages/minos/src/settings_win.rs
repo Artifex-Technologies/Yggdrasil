@@ -27,7 +27,7 @@ impl SettingsWin {
         let c = &mut self.conf;
         let error = &self.error;
         egui::Window::new("Minos settings")
-            .id(egui::Id::new("minos-settings"))
+            .id(egui::Id::unique("minos-settings"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)

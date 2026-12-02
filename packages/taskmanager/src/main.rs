@@ -505,7 +505,7 @@ fn header(ui: &mut egui::Ui, pal: &Palette, cols: &[Column], totals: &HashMap<Co
     let mut x = rect.left();
     for (col, cw) in cols.iter().zip(w) {
         let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(cw, h));
-        let mut resp = ui.interact(cell, ui.id().with(("hdr", col.title)), Sense::click());
+        let mut resp = ui.interact(cell, ui.scope_id().with(("hdr", col.title)), Sense::click());
         if let Some(tip) = col.tip {
             resp = resp.on_hover_text(tip);
         }
@@ -1094,7 +1094,7 @@ impl eframe::App for App {
         // the properties of a process
         if let Some(pid) = self.props {
             let p = data.procs.iter().find(|p| p.pid == pid).cloned();
-            let resp = egui::Modal::new(egui::Id::new("props")).show(&ctx, |ui| {
+            let resp = egui::Modal::new(egui::Id::unique("props")).show(&ctx, |ui| {
                 ui.set_width(560.0);
                 let Some(p) = p else {
                     ui.label("That process has ended.");
@@ -1179,7 +1179,7 @@ impl eframe::App for App {
         if let Some(cf) = &self.confirm {
             let (title, text) = (cf.title.clone(), cf.text.clone());
             let mut decided: Option<bool> = None;
-            let resp = egui::Modal::new(egui::Id::new("confirm")).show(&ctx, |ui| {
+            let resp = egui::Modal::new(egui::Id::unique("confirm")).show(&ctx, |ui| {
                 ui.set_width(440.0);
                 ui.label(RichText::new(&title).size(17.0).strong());
                 ui.add_space(8.0);
@@ -1208,7 +1208,7 @@ impl eframe::App for App {
         // Run new task
         let mut close_run = false;
         if let Some(run) = &mut self.run {
-            let resp = egui::Modal::new(egui::Id::new("run")).show(&ctx, |ui| {
+            let resp = egui::Modal::new(egui::Id::unique("run")).show(&ctx, |ui| {
                 ui.set_width(460.0);
                 ui.label(RichText::new("Run new task").size(17.0).strong());
                 ui.add_space(6.0);
@@ -1257,7 +1257,7 @@ impl eframe::App for App {
                 let galley = ctx.fonts_mut(|f| f.layout_no_wrap(msg.clone(), FontId::proportional(13.0), pal.text));
                 let w = galley.size().x + 28.0;
                 let rect = Rect::from_center_size(pos2(r.center().x + 100.0, r.bottom() - 30.0), vec2(w, 30.0));
-                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("note")));
+                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("note")));
                 painter.rect(rect, CornerRadius::same(8), pal.field, Stroke::new(1.0, pal.border), StrokeKind::Inside);
                 painter.galley(rect.center() - galley.size() / 2.0, galley, pal.text);
                 ctx.request_repaint_after(Duration::from_millis(500));

@@ -958,7 +958,7 @@ impl App {
             )
         };
         let (mut go, mut cancel) = (false, false);
-        let shown = egui::Modal::new(egui::Id::new("erase-question")).show(ctx, |ui| {
+        let shown = egui::Modal::new(egui::Id::unique("erase-question")).show(ctx, |ui| {
             ui.set_width(440.0);
             ui.label(RichText::new(&title).size(18.0).strong());
             ui.add_space(8.0);
@@ -1176,7 +1176,7 @@ fn pick_list(
     height: f32,
     label: impl Fn(&str) -> String,
 ) {
-    let seen = egui::Id::new(("pick-list-shown", id));
+    let seen = egui::Id::unique(("pick-list-shown", id));
     let first = !ui.ctx().data(|d| d.get_temp::<bool>(seen).unwrap_or(false));
     egui::ScrollArea::vertical().id_salt(id).max_height(height).show(ui, |ui| {
         for it in items {

@@ -290,9 +290,11 @@ pub fn apply(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>) {
     apply_opacity(ctx, dark, accent, 100)
 }
 
-/// `apply`, with the window's backgrounds `pct` percent opaque (for a see-through window).
+/// `apply`, with the window's backgrounds `pct` percent opaque (for a see-through window). Every app applies its look every
+/// frame, so this also names the window for screen readers (`name_window`).
 pub fn apply_opacity(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>, pct: u32) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new(LOOK_ID), (dark, accent, pct)));
+    name_window(ctx);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(LOOK_ID), (dark, accent, pct)));
     let p = palette_for(dark, accent).translucent(pct);
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.all_styles_mut(|style| {
@@ -318,6 +320,11 @@ pub fn apply_opacity(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>, p
         v.widgets.hovered.bg_fill = p.hover;
         v.widgets.active.weak_bg_fill = p.select;
         v.widgets.active.bg_fill = p.select;
+        if dark {
+            // egui 0.36's marks on the dark style (a drop-down's arrow, a scroll bar, a check mark): 0.37 made them brighter
+            v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, Color32::from_gray(180));
+            v.widgets.hovered.fg_stroke = egui::Stroke::new(1.5, Color32::from_gray(240));
+        }
         if p.high_contrast {
             // every button and field outlined, not told apart by a faint fill alone
             let line = egui::Stroke::new(1.0, p.border);
@@ -328,6 +335,9 @@ pub fn apply_opacity(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>, p
         v.window_corner_radius = CornerRadius::same(12);
         v.menu_corner_radius = CornerRadius::same(10);
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        // egui 0.36's button padding and widget height, which every page is laid out for (egui 0.37 made both larger)
+        style.spacing.button_padding = egui::vec2(4.0, 1.0);
+        style.spacing.interact_size = egui::vec2(40.0, 18.0);
         // Anything clickable (buttons, links like "Show details", rows) shows the pointing hand; text is not selectable, so it never
         // shows the typing cursor. Text boxes still show it, where typing happens.
         style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
@@ -347,13 +357,25 @@ pub fn apply_accessibility(ctx: &egui::Context) {
     apply_settings(ctx, &yggdrasil_conf::PanelConf::load());
 }
 
+/// Screen readers name the window after its title: egui leaves the root of its accessibility tree (the window) without a
+/// name. Nothing is done while no screen reader listens (egui builds no tree then).
+fn name_window(ctx: &egui::Context) {
+    let root = egui::accesskit_root_id();
+    if !ctx.has_accesskit_node(root) {
+        return;
+    }
+    if let Some(title) = ctx.input(|i| i.viewport().title.clone()) {
+        ctx.accesskit_node_builder(root, |node| node.set_label(title));
+    }
+}
+
 /// The arguments of the last `apply_opacity`, kept in the context so a change of contrast can apply the look again.
 const LOOK_ID: &str = "yggdrasil-look";
 
 /// Text size, reduced motion and high contrast from `c`, and the system font.
 fn apply_settings(ctx: &egui::Context, c: &yggdrasil_conf::PanelConf) {
     if set_high_contrast(c.high_contrast) {
-        if let Some((dark, accent, pct)) = ctx.data(|d| d.get_temp::<(bool, Option<[u8; 3]>, u32)>(egui::Id::new(LOOK_ID))) {
+        if let Some((dark, accent, pct)) = ctx.data(|d| d.get_temp::<(bool, Option<[u8; 3]>, u32)>(egui::Id::unique(LOOK_ID))) {
             apply_opacity(ctx, dark, accent, pct);
         }
         ctx.request_repaint();
@@ -373,7 +395,7 @@ const CURSOR_BLINK_FOR: f64 = 10.0;
 
 /// Stops the text cursor blinking once nothing has happened for `CURSOR_BLINK_FOR`, and starts it again at the next input.
 fn cursor_rest(ctx: &egui::Context) {
-    let last_id = egui::Id::new("yggdrasil-last-input");
+    let last_id = egui::Id::unique("yggdrasil-last-input");
     let (now, active) = ctx.input(|i| (i.time, !i.events.is_empty() || i.pointer.is_moving() || i.pointer.any_down()));
     let last: f64 = if active {
         ctx.data_mut(|d| d.insert_temp(last_id, now));
@@ -382,7 +404,7 @@ fn cursor_rest(ctx: &egui::Context) {
         ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(last_id, || now))
     };
     let blink = now - last < CURSOR_BLINK_FOR;
-    let on_id = egui::Id::new("yggdrasil-cursor-blinks");
+    let on_id = egui::Id::unique("yggdrasil-cursor-blinks");
     if ctx.data(|d| d.get_temp::<bool>(on_id)) != Some(blink) {
         ctx.data_mut(|d| d.insert_temp(on_id, blink));
         ctx.all_styles_mut(|s| s.visuals.text_cursor.blink = blink);
@@ -418,7 +440,7 @@ fn changed_on(watch: Option<&'static Watch>, ctx: &egui::Context, who: &str) -> 
         }
     }
     let now = w.changes.load(std::sync::atomic::Ordering::Acquire);
-    let id = egui::Id::new(("yggdrasil-settings-seen", who));
+    let id = egui::Id::unique(("yggdrasil-settings-seen", who));
     let seen: Option<u64> = ctx.data(|d| d.get_temp(id));
     if seen == Some(now) {
         return false;

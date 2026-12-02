@@ -1285,7 +1285,7 @@ impl eframe::App for App {
         if let Some(p) = self.pending.clone() {
             let name = self.doc.as_ref().map(|d| d.name()).unwrap_or_default();
             let mut choice: Option<u8> = None;
-            let resp = egui::Modal::new(egui::Id::new("unsaved")).show(&ctx, |ui| {
+            let resp = egui::Modal::new(egui::Id::unique("unsaved")).show(&ctx, |ui| {
                 ui.set_width(420.0);
                 ui.label(RichText::new(format!("Save the changes to {name}?")).size(17.0).strong());
                 ui.add_space(8.0);
@@ -1333,7 +1333,7 @@ impl eframe::App for App {
                 self.note = None;
             } else {
                 let screen = ctx.viewport_rect();
-                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("note")));
+                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("note")));
                 let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), FontId::proportional(13.0), pal.text));
                 let r = Rect::from_min_size(screen.right_bottom() - galley.size() - vec2(36.0, 30.0), galley.size() + vec2(20.0, 12.0));
                 painter.rect_filled(r, CornerRadius::same(8), pal.sidebar);

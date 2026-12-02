@@ -407,6 +407,8 @@ pub fn field(ui: &mut egui::Ui, pal: &Palette, text: &mut String, hint: &str, wi
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
+            // as tall as its text inside this frame (egui gives a text field a button's height at least since 0.37)
+            ui.spacing_mut().interact_size.y = 0.0;
             ui.add(egui::TextEdit::singleline(text).password(secret).hint_text(hint).frame(egui::Frame::NONE).desired_width(width))
         })
         .inner

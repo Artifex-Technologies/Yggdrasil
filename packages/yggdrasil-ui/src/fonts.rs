@@ -16,8 +16,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{self, FontData, FontDefinitions, FontFamily, FontTweak};
 use eframe::epaint::text::VariationCoords;
+// egui named directly, not through eframe: its emoji fonts are a feature of its own (Cargo.toml)
+use egui::{self, FontData, FontDefinitions, FontFamily, FontTweak};
 use yggdrasil_conf::fonts::Choice;
 
 /// The bold family (see `want_bold`).
@@ -270,7 +271,7 @@ mod tests {
         let defs = FontDefinitions::default();
         let write = |name: &str, key: &str| {
             let p = dir.join(name);
-            std::fs::write(&p, &defs.font_data[key].font[..]).unwrap();
+            std::fs::write(&p, defs.font_data[key].bytes()).unwrap();
             p
         };
         (write("Regular.ttf", "Ubuntu-Light"), write("Mono.ttf", "Hack"), dir)
@@ -305,7 +306,7 @@ mod tests {
         assert_eq!(m[0], "system-mono");
         assert_eq!(&m[1..], &own.families[&FontFamily::Monospace][..]);
         assert_eq!(d.families[&bold()][..2], ["system-bold".to_string(), "system-regular".to_string()]);
-        assert_eq!(d.font_data["system-regular"].font.len(), std::fs::metadata(&regular).unwrap().len() as usize);
+        assert_eq!(d.font_data["system-regular"].bytes().len(), std::fs::metadata(&regular).unwrap().len() as usize);
         assert!(own.font_data.keys().all(|k| d.font_data.contains_key(k)), "egui's own fonts are all still there");
         // a static font gets no weight setting
         assert_eq!(d.font_data["system-regular"].tweak.coords, VariationCoords::default());

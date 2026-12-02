@@ -69,7 +69,7 @@ pub(crate) fn nav_bar(
         }
         if t.search_open {
             let ctx = ui.ctx().clone();
-            let area = egui::Area::new(egui::Id::new(("minos-search", pi)))
+            let area = egui::Area::new(egui::Id::unique(("minos-search", pi)))
                 .order(egui::Order::Foreground)
                 .fixed_pos(pos2(magnifier.rect.right() - 250.0, magnifier.rect.bottom() + 4.0))
                 .show(&ctx, |ui| {
@@ -295,7 +295,7 @@ pub(crate) fn command_bar(
         }
         if t.filter_open {
             let ctx = ui.ctx().clone();
-            let area = egui::Area::new(egui::Id::new(("minos-filter", pi)))
+            let area = egui::Area::new(egui::Id::unique(("minos-filter", pi)))
                 .order(egui::Order::Foreground)
                 .fixed_pos(pos2(b.rect.right() - 250.0, b.rect.bottom() + 4.0))
                 .show(&ctx, |ui| {
@@ -443,7 +443,7 @@ impl PropsDlg {
         let size = self.size_line();
         let contains = self.contains_line();
         egui::Window::new(format!("Properties: {title}"))
-            .id(egui::Id::new("minos-properties"))
+            .id(egui::Id::unique("minos-properties"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)

@@ -10,7 +10,8 @@ name = "yggdrasil_tzpicker"
 path = "src/lib.rs"
 
 [dependencies]
-eframe = "0.36.2"
+# eframe's features as packages/yggdrasil-ui/Cargo.toml lists them (no system_fonts, no winit title bars)
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "wgpu", "x11"] }
 yggdrasil-ui = { path = "../yggdrasil-ui" }
 # each zone's offset now and over the coming year, from the system's tz database (/usr/share/zoneinfo)
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-zoneinfo"] }

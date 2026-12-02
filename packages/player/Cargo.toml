@@ -21,7 +21,8 @@ app = ["dep:yggdrasil-ui", "dep:eframe", "dep:zbus"]
 
 [dependencies]
 yggdrasil-ui = { path = "../yggdrasil-ui", optional = true }
-eframe = { version = "0.36.2", optional = true }
+# eframe's features as packages/yggdrasil-ui/Cargo.toml lists them (no system_fonts, no winit title bars)
+eframe = { version = "0.38.0", optional = true, default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "wgpu", "x11"] }
 zbus = { version = "5", optional = true }
 
 [profile.release]

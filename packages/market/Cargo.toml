@@ -15,8 +15,9 @@ yggdrasil-conf = { path = "../yggdrasil-conf" }
 yggdrasil-updates = { path = "../updates" }
 # the sudo stand-in's broker and request handling: Agora answers its own installs' requests for administrator rights
 yggdrasil-agora-helpers = { path = "../agora-helpers" }
-eframe = "0.36.2"
-egui_extras = { version = "0.36.2", features = ["file", "image", "svg"] }
+# eframe's features as packages/yggdrasil-ui/Cargo.toml lists them (no system_fonts, no winit title bars)
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "wgpu", "x11"] }
+egui_extras = { version = "0.38.0", features = ["file", "image", "svg"] }
 yggdrasil-ui = { path = "../yggdrasil-ui" }
 roxmltree = "0.21.1"
 serde_json = "1.0.151"

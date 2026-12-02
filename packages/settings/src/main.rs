@@ -1397,7 +1397,8 @@ impl eframe::App for App {
                         .hint_text("Search settings")
                         .desired_width(f32::INFINITY)
                         .margin(vec2(8.0, 6.0)),
-                );
+                )
+                .accessible_name("Search settings");
                 ui.add_space(8.0);
                 let q = self.search.to_lowercase();
                 let developer_on = yggdrasil_conf::PanelConf::load().developer;
@@ -1435,6 +1436,8 @@ impl eframe::App for App {
                         // the open page's row is a filled pill in the accent colour (a page inside it lights its parent's)
                         let sel = self.page == p || q.is_empty() && parent(self.page) == Some(p);
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+                        // to screen readers a button named after the page, selected while its page is open
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, sel, name));
                         if sel {
                             ui.painter().rect_filled(rect, CornerRadius::same(10), pal.accent);
                         } else if resp.hovered() {
@@ -5294,7 +5297,7 @@ fn page_shortcuts(ui: &mut egui::Ui, pal: &Palette) {
     // Yggdrasil's session: the shortcuts as the compositor has them right now, with their own descriptions, grouped, with a search
     if sys::session() {
         let list = live_shortcuts();
-        let qid = egui::Id::new("shortcut-search");
+        let qid = egui::Id::unique("shortcut-search");
         let mut query = ui.data_mut(|d| d.get_temp::<String>(qid)).unwrap_or_default();
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search shortcuts").desired_width(320.0));
@@ -5537,7 +5540,7 @@ fn notify_rules(ui: &mut egui::Ui, pal: &Palette) {
     use yggdrasil_conf::notifyrules::{parse_time, seen_apps, show_time, NotifyRules};
     let mut rules = NotifyRules::load();
     let before = rules.clone();
-    let id = egui::Id::new("notify-quiet-times");
+    let id = egui::Id::unique("notify-quiet-times");
     let (mut from, mut to) =
         ui.data_mut(|d| d.get_temp::<(String, String)>(id)).unwrap_or_else(|| (show_time(rules.quiet_from), show_time(rules.quiet_to)));
     ui.add_space(8.0);

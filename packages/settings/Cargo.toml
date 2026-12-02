@@ -10,8 +10,9 @@ name = "yggdrasil-settings"
 path = "src/main.rs"
 
 [dependencies]
-eframe = "0.36.2"
-egui_extras = { version = "0.36.2", features = ["file", "image", "svg"] }
+# eframe's features as packages/yggdrasil-ui/Cargo.toml lists them (no system_fonts, no winit title bars)
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "wgpu", "x11"] }
+egui_extras = { version = "0.38.0", features = ["file", "image", "svg"] }
 # never called directly: egui_extras' "image" loader decodes only the formats switched on here (app icons, pictures)
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 yggdrasil-ui = { path = "../yggdrasil-ui" }
@@ -48,7 +49,7 @@ serde = { version = "1", features = ["derive"] }
 libc = "0.2"
 # Appearance > Fonts: a font added there is read as a font before it is installed, and each installed family's sample line is
 # drawn (skrifa: egui's own font reader; tiny-skia: the shared look's SVG renderer). Both already in the tree
-skrifa = "0.44"
+skrifa = "0.49"
 tiny-skia = "0.12"
 # Date & time's map and short list of time zones (shared with the installer)
 yggdrasil-tzpicker = { path = "../tzpicker" }
