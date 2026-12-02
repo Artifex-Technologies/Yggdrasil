@@ -602,6 +602,11 @@ About only when switched on, have no picture.
     with 37099a0). Not yet looked at on screen.
   - **Start, Stop, Free space** on the person's own guests: run as the person; when Limbo answers `password_required` the
     same command runs again through pkexec. A held guest has no buttons; its row says "held by Heimdall".
+  - **Snapshots…** on a stopped guest that has a disk of its own (since 2026-12-01, Limbo's LIM-21; needs a Limbo with
+    37bdb43). The window lists the guest's snapshots, oldest first, with their times in UTC (`limbo instance snapshots NAME
+    --json`, as the person). Take a snapshot now is greyed out at Limbo's limit of 8. Each snapshot has Go back… (what
+    changed since is deleted; the snapshot stays) and Forget…, and both ask first (`limbo instance snapshot | restore |
+    forget-snapshot`, through pkexec when Limbo asks for the password). Not yet looked at on screen.
   - **Network** of each own guest (root's choice, so always through pkexec; from its next start): No network, Internet only,
     or Listed addresses. A guest on listed addresses shows each one (address, protocol, port, from the effective `allow` list
     Limbo gives) with Remove, and a field to add one (`ADDRESS:tcp|udp:PORT`, IPv6 and `/BITS` too). `--allow` replaces the

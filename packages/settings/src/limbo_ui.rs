@@ -274,6 +274,7 @@ pub fn wants_password(out: &str) -> bool {
 
 enum Msg {
     Shown(Option<Shown>),
+    Snaps(String, Result<Vec<Snap>, String>),
     Done(Result<(), String>),
     Report(Result<std::path::PathBuf, String>),
 }
@@ -290,6 +291,10 @@ pub struct Panel {
     lic_key: String,
     adding: bool,
     free_confirm: Option<String>,
+    /// The guest whose snapshots window is open and its list (None while it loads), and a "go back" (true) or "forget"
+    /// being asked about: (guest, snapshot, go back).
+    snaps: Option<(String, Option<SnapList>)>,
+    snap_confirm: Option<(String, String, bool)>,
     /// Where the last report was saved.
     saved: Option<String>,
     /// The address being typed for each guest's list, and the guest whose first address is being asked for (it is not on
@@ -429,6 +434,8 @@ impl Panel {
             lic_key: String::new(),
             adding: false,
             free_confirm: None,
+            snaps: None,
+            snap_confirm: None,
             saved: None,
             allow_text: Default::default(),
             allow_for: None,
@@ -450,6 +457,25 @@ impl Panel {
         });
     }
 
+    /// A guest's snapshots (LIM-21: `limbo instance snapshots NAME --json`, as the person: listing needs no password).
+    fn load_snaps(&mut self, ctx: &egui::Context, name: String) {
+        self.snaps = Some((name.clone(), None));
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = Command::new(LIMBO)
+                .args(["instance", "snapshots", &name, "--json"])
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|_| "Limbo is not installed".to_string())
+                .and_then(|o| {
+                    let out = String::from_utf8_lossy(&o.stdout).to_string();
+                    parse_snaps(&out).ok_or_else(|| one_line(&out))
+                });
+            let _ = tx.send(Msg::Snaps(name, r));
+            ctx.request_repaint();
+        });
+    }
+
     fn act(&mut self, ctx: &egui::Context, args: Vec<String>, root: bool, stdin: Option<String>) {
         self.busy = true;
         self.status.clear();
@@ -464,6 +490,13 @@ impl Panel {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Shown(s) => self.shown = s,
+                Msg::Snaps(name, list) => {
+                    if let Some((open, l)) = &mut self.snaps {
+                        if *open == name {
+                            *l = Some(list);
+                        }
+                    }
+                }
                 Msg::Done(r) => {
                     self.busy = false;
                     self.defaults = None;
@@ -471,6 +504,9 @@ impl Panel {
                         self.status = e;
                     }
                     self.load(ctx);
+                    if let Some(name) = self.snaps.as_ref().map(|(n, _)| n.clone()) {
+                        self.load_snaps(ctx, name);
+                    }
                 }
                 Msg::Report(r) => {
                     self.busy = false;
@@ -507,6 +543,7 @@ impl Panel {
             }
         };
         let mut job: Option<(Vec<String>, bool, Option<String>)> = None;
+        let mut open_snaps: Option<String> = None;
         ui::group(ui, pal, Some("Now"), |ui| {
             ui::row(ui, pal, true, "Limbo", Some(&format!("Version {}", status.version)), |ui| {
                 ui.label("Running");
@@ -650,6 +687,14 @@ impl Panel {
                         if i.own_bytes > 0 && ui.add_enabled(can, egui::Button::new("Free space…")).clicked() {
                             self.free_confirm = Some(i.name.clone());
                         }
+                        if i.own_bytes > 0
+                            && ui
+                                .add_enabled(can, egui::Button::new("Snapshots…"))
+                                .on_hover_text("Keep the guest as it is now, and go back to that later")
+                                .clicked()
+                        {
+                            open_snaps = Some(i.name.clone());
+                        }
                     }
                 });
                 let listed = i.network == "allowlist";
@@ -786,15 +831,153 @@ impl Panel {
                 self.free_confirm = None;
             }
         }
+        if let Some(name) = open_snaps {
+            self.load_snaps(ctx, name);
+        }
+        if let Some(a) = self.snapshots_window(ctx) {
+            job = Some((a, false, None));
+        }
         if let Some((args, root, stdin)) = job {
             self.act(ctx, args, root, stdin);
         }
+    }
+
+    /// The snapshots window: the list, oldest first, each with Go back and Forget (both asked first), and Take a snapshot
+    /// now. The command to run, if one was chosen.
+    fn snapshots_window(&mut self, ctx: &egui::Context) -> Option<Vec<String>> {
+        let (name, list) = self.snaps.clone()?;
+        let s = |x: &[&str]| x.iter().map(|a| a.to_string()).collect::<Vec<String>>();
+        let mut run = None;
+        let mut close = false;
+        egui::Window::new(format!("Snapshots of {name}"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label("A snapshot keeps this guest's disk as it is now. Going back to one deletes what changed since.");
+                ui.add_space(6.0);
+                match &list {
+                    None => {
+                        ui.label("Reading…");
+                    }
+                    Some(Err(e)) => {
+                        ui.label(e);
+                    }
+                    Some(Ok(l)) => {
+                        if l.is_empty() {
+                            ui.label("No snapshots yet.");
+                        }
+                        for sn in l {
+                            ui.horizontal(|ui| {
+                                ui.label(taken_text(&sn.taken));
+                                if ui.add_enabled(!self.busy, egui::Button::new("Go back…")).clicked() {
+                                    self.snap_confirm = Some((name.clone(), sn.id.clone(), true));
+                                }
+                                if ui.add_enabled(!self.busy, egui::Button::new("Forget…")).clicked() {
+                                    self.snap_confirm = Some((name.clone(), sn.id.clone(), false));
+                                }
+                            });
+                        }
+                        ui.add_space(6.0);
+                        let full = l.len() >= MAX_SNAPSHOTS;
+                        ui.horizontal(|ui| {
+                            let take = ui.add_enabled(!self.busy && !full, egui::Button::new("Take a snapshot now"));
+                            let take = if full { take.on_disabled_hover_text("It keeps 8 at most: forget one first") } else { take };
+                            if take.clicked() {
+                                run = Some(s(&["instance", "snapshot", &name]));
+                            }
+                            if ui.button("Close").clicked() {
+                                close = true;
+                            }
+                        });
+                    }
+                }
+                if list.as_ref().is_none_or(|l| l.is_err()) && ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        if let Some((guest, id, back)) = self.snap_confirm.clone() {
+            let mut done = false;
+            let title = if back { format!("Go back to the snapshot of {guest}?") } else { "Forget this snapshot?".to_string() };
+            egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 40.0)).show(
+                ctx,
+                |ui| {
+                    ui.label(if back {
+                        "Everything the guest changed since this snapshot is deleted. The snapshot stays."
+                    } else {
+                        "The guest stays as it is now; this point can no longer be gone back to."
+                    });
+                    ui.horizontal(|ui| {
+                        let label = if back { "Go back" } else { "Forget" };
+                        if ui.button(label).clicked() {
+                            let verb = if back { "restore" } else { "forget-snapshot" };
+                            run = Some(s(&["instance", verb, &guest, &id, "--yes"]));
+                            done = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            done = true;
+                        }
+                    });
+                },
+            );
+            if done {
+                self.snap_confirm = None;
+            }
+        }
+        if close {
+            self.snaps = None;
+            self.snap_confirm = None;
+        }
+        run
+    }
+}
+
+/// A guest's snapshots as read, or why they could not be.
+type SnapList = Result<Vec<Snap>, String>;
+
+/// The most snapshots a guest keeps (Limbo's own limit).
+const MAX_SNAPSHOTS: usize = 8;
+
+/// One snapshot of a guest's disk, as `limbo instance snapshots NAME --json` lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snap {
+    pub id: String,
+    pub taken: String,
+}
+
+/// `{"snapshots": [{"id": ..., "taken": ...}]}`; None for anything else (an error, an older Limbo).
+pub fn parse_snaps(text: &str) -> Option<Vec<Snap>> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    v["snapshots"]
+        .as_array()?
+        .iter()
+        .map(|s| Some(Snap { id: s["id"].as_str()?.to_string(), taken: s["taken"].as_str()?.to_string() }))
+        .collect()
+}
+
+/// "2026-12-01T12:00:00Z" as "2026-12-01 12:00 UTC" (what is shown; anything else as it came).
+pub fn taken_text(t: &str) -> String {
+    match (t.get(0..10), t.get(11..16)) {
+        (Some(d), Some(hm)) if t.ends_with('Z') && t.as_bytes().get(10) == Some(&b'T') => format!("{d} {hm} UTC"),
+        _ => t.to_string(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LIM-21: the snapshot list as Limbo answers it, and the time as shown.
+    #[test]
+    fn a_guests_snapshots_are_read_and_their_times_shown() {
+        let l = parse_snaps(r#"{"snapshots":[{"id":"limbo-20261201T120000Z","taken":"2026-12-01T12:00:00Z"}]}"#).unwrap();
+        assert_eq!(l, [Snap { id: "limbo-20261201T120000Z".into(), taken: "2026-12-01T12:00:00Z".into() }]);
+        assert_eq!(parse_snaps(r#"{"snapshots":[]}"#), Some(vec![]));
+        assert_eq!(parse_snaps(r#"{"code":"not_found"}"#), None);
+        assert_eq!(parse_snaps(r#"{"snapshots":[{"id":5}]}"#), None);
+        assert_eq!(taken_text("2026-12-01T12:00:00Z"), "2026-12-01 12:00 UTC");
+        assert_eq!(taken_text("yesterday"), "yesterday");
+    }
 
     const SHOW: &str = r#"{"status": {"version": "1.0.0", "running": true, "kvm": true, "ask_password": true,
         "space": {"total_bytes": 21474836480, "images_bytes": 8589934592, "guests_bytes": 1073741824, "evidence_bytes": 0, "exchange_bytes": 4096},
