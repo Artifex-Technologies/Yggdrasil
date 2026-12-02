@@ -1,19 +1,27 @@
 #!/bin/bash
-# The panel with a finger (YGG-79): every tap after a popover closed under the finger still counts, a popover goes when it is
-# closed, and a long press on a dock app lists its windows without also tapping the app.
+# The panel with a finger (YGG-79, YGG-147): every tap after a popover closed under the finger still counts, a popover goes when
+# it is closed, and a long press on a dock app is its right click: the app's menu opens (without also tapping the app), its
+# entries answer a tap, and its "Show windows" lists the app's windows, which a finger cannot rest on the icon to get.
 #
 # Found on the laptop (2026-11-19 and 20): a tap outside a popover closes it while the finger is down, the compositor then sends
 # no `up` for the gone surface, and the panel took the finger as still down and ignored the next touch (the dock "ignored
-# clicks"); a long press on a dock app minimized it as its window list opened.
+# clicks"); a long press on a dock app minimized it as its window list opened. And on 2026-11-25: a long press listed the
+# windows, so a finger had no way to the app's menu (new window, close, keep in dock).
 #
 #   packages/panel/tests/touch.sh [path/to/yggdrasil-panel]
 #       default panel: target/debug/yggdrasil-panel; Yggdrasil's compositor: $YGGDRASIL_COMPOSITOR, else
 #       target/debug/yggdrasil-compositor
-#   TOUCH_APP=/usr/bin/yggdrasil-calculator TOUCH_APP_X=1121 ... also the dock checks with that program's window (X: its icon)
+#   TOUCH_APP=/usr/bin/yggdrasil-calculator ... also the window list, with that program's window (its icon is found in the dock;
+#       TOUCH_APP_X and TOUCH_APP_Y put the finger elsewhere)
+#
+# The dock shows two apps of the test's own, pinned and never started (desktop entries in the test's home folder), so the menu
+# is checked with no program running: the first app's last entry, Remove from dock, is tapped and the dock file must change (the
+# second stays pinned: with none left the dock would fall back to the system's list).
 #
 # Runs in Yggdrasil's compositor in its headless mode with its own runtime folder, Wayland socket, session bus and home folder,
-# and an empty folder in place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice); WAYLAND_DISPLAY,
-# DISPLAY and the rest are cleared first, so it never touches the running desktop. Needs dbus-daemon.
+# and an empty folder in place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice) and of the bar
+# add-ons' folder (YGGDRASIL_PANEL_ADDONS: the computer's add-ons are never run); WAYLAND_DISPLAY, DISPLAY and the rest are
+# cleared first, so it never touches the running desktop. Needs dbus-daemon.
 # Exit status: 0 passed, 1 failed, 2 something needed is missing.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -24,12 +32,18 @@ for b in "$panel" "$comp"; do [ -x "$b" ] || { echo "touch.sh: missing $b (cargo
 command -v dbus-daemon > /dev/null || { echo "touch.sh: needs dbus-daemon"; exit 2; }
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/ygg-touch.XXXXXX")
-mkdir -p "$W/run" "$W/home" "$W/input"
+mkdir -p "$W/run" "$W/home" "$W/input" "$W/addons"
 chmod 0700 "$W/run"
 export HOME=$W/home XDG_RUNTIME_DIR=$W/run XDG_CONFIG_HOME=$W/home/.config YGGDRASIL_PANEL_INPUT=$W/input
+export YGGDRASIL_PANEL_ADDONS=$W/addons
 export LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 XDG_CURRENT_DESKTOP=Yggdrasil XDG_SESSION_TYPE=wayland
 unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$W/no-system-bus
+mkdir -p "$W/home/.config/yggdrasil" "$W/home/.local/share/applications"
+for a in touch-test touch-keep; do
+    printf '[Desktop Entry]\nType=Application\nName=%s\nExec=/bin/true\n' "$a" > "$W/home/.local/share/applications/$a.desktop"
+done
+printf 'touch-test\ntouch-keep\n' > "$W/home/.config/yggdrasil/dock"
 cat > "$W/bus.conf" <<EOF
 <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig><type>session</type><listen>unix:path=$W/bus</listen>
@@ -64,10 +78,28 @@ tap() { ctl touch-down 0 "$1" "$2" > /dev/null; sleep 0.12; ctl touch-up 0 > /de
 hold() { ctl touch-down 0 "$1" "$2" > /dev/null; sleep 1.6; ctl touch-up 0 > /dev/null; }
 pull() { ctl touch-down 0 960 10 > /dev/null; sleep 0.1; ctl touch-move 0 960 150 > /dev/null; sleep 0.1
     ctl touch-move 0 960 400 > /dev/null; sleep 0.1; ctl touch-up 0 > /dev/null; }
+check() { # check WHAT STATUS: 0 passed
+    if [ "$2" = 0 ]; then echo "ok    $1"; else echo "FAIL  $1"; fails=$((fails + 1)); fi
+}
+# a layer surface's place and size (`ctl layers`: tab-separated output, namespace, layer, X,Y, WxH, keyboard): "X Y W H"
+layer() { ctl layers | awk -F'\t' -v n="$1" '$2 == n { split($4, p, ","); split($5, s, "x"); print p[1], p[2], s[1], s[2]; exit }'; }
+# the centre of the dock's Nth icon (0: the first): the dock's padding (14 px at the side, 9 above), 44 px icons 10 px apart
+icon() { local x y; read -r x y _ < <(layer yggdrasil-dock); echo $((x + 14 + $1 * 54 + 22)) $((y + 9 + 22)); }
+# the lower edge of the open popover: the dock's menus and the window list hang 4 px above it
+popup_bottom() { local y h; read -r _ y _ h < <(layer yggdrasil-popup); echo $((y + h)); }
+# the window of app id $app is minimized (`ctl clients`: tab-separated id, app id, title, place, size, desktop, states, ...)
+minimized() { ctl clients | awk -F'\t' -v a="$app" '$2 == a { print $7 }' | grep -q minimized; }
+# the first test app is out of the dock file, the second still in it
+unpinned() { ! grep -qx touch-test "$1" && grep -qx touch-keep "$1"; }
 
-# the seat gets its touch screen with the first touch, and the panel starts listening a moment later: two on the empty
-# desktop first
-tap 300 600; sleep 1; tap 300 600; sleep 1
+# the seat gets its touch screen with the first touch, and the panel starts listening a moment later (later still while it is
+# starting on a busy computer: two taps on the empty desktop were now and then not enough): taps on the empty desktop and the
+# start button until the start menu opens, then one away
+for _ in $(seq 10); do
+    tap 300 600; sleep 1
+    tap 22 14; sleep 0.8
+    if [ "$(popup)" = open ]; then tap 1500 600; sleep 0.8; break; fi
+done
 tap 22 14; expect open "a tap on the start button"
 tap 1500 600; expect closed "a tap away (right of the start menu)"
 tap 22 14; expect open "the next tap on the start button (the one that was ignored)"
@@ -77,18 +109,38 @@ tap 300 600; expect closed "a tap away"
 tap 960 12; expect open "a tap on the notch"
 tap 300 600; expect closed "a tap away"
 
+# the test's own first app, pinned and not running: a long press opens its menu (an app with no windows has no window list, so
+# the popover is the menu), and a tap on its last entry, Remove from dock, takes it out of the dock
+read -r x y < <(icon 0)
+hold "$x" "$y"; expect open "a long press on a pinned app that is not running: its menu"
+bottom=$(popup_bottom)
+# the menu's rows are 30 px from 6 px inside the card: the last one's middle is 4 + 6 + 15 px above the popover's edge
+tap "$x" $((bottom - 25)); expect closed "a tap on the menu's Remove from dock"
+unpinned "$W/home/.config/yggdrasil/dock"; check "Remove from dock took that app, and only that one, out of the dock file" $?
+
 if [ -n "${TOUCH_APP:-}" ]; then
     "$TOUCH_APP" > /dev/null 2>&1 &
     pids+=($!)
     sleep 3
-    x=${TOUCH_APP_X:?TOUCH_APP_X: where its dock icon is} y=${TOUCH_APP_Y:-1040}
-    hold "$x" "$y"; expect open "a long press on its dock icon"
-    # `ctl clients`: tab-separated, the window's states (maximized, minimized, ...) in the ninth column
-    if [ "$(ctl clients | cut -f9 | grep -c minimized)" = 0 ]; then echo "ok    the long press left the app as it was"; else
-        echo "FAIL  the long press also minimized the app"; fails=$((fails + 1)); fi
+    # after the pinned app left in the dock: its second icon
+    read -r x y < <(icon 1)
+    x=${TOUCH_APP_X:-$x} y=${TOUCH_APP_Y:-$y}
+    app=$(ctl clients | awk -F'\t' 'NR == 1 { print $2 }')
+    win=$(ctl clients | awk -F'\t' 'NR == 1 { print $1 }')
+    hold "$x" "$y"; expect open "a long press on its dock icon: its menu"
+    ! minimized; check "the long press left the app as it was (not minimized)" $?
     tap 300 300; expect closed "a tap away"
-    hold "$x" "$y"; expect open "the next long press"
-    tap 300 300; expect closed "a tap away"
+    # minimized, the app comes back only through a tap: on its icon, or on its window in the list
+    ctl minimize "$win" > /dev/null
+    minimized; check "the app is minimized" $?
+    hold "$x" "$y"; expect open "the next long press: its menu again"
+    minimized; check "the long press did not bring the app back" $?
+    bottom=$(popup_bottom)
+    # Show windows, the first of a running app's five rows and a separator (9 px): 4 + 6 + 4 * 30 + 9 + 15 px above the edge
+    tap "$x" $((bottom - 154)); expect open "a tap on Show windows: the window list"
+    # its one window's tile: the card (a 176 px tile, 8 px around it) hangs 4 px above the edge, centred over the icon
+    tap "$x" $((bottom - 100)); expect closed "a tap on its window in the list"
+    ! minimized; check "the tap on its window brought the app back" $?
 fi
 
 if ! kill -0 "${pids[2]}" 2>/dev/null; then echo "FAIL  the panel died"; tail -20 "$W/panel.log"; exit 1; fi

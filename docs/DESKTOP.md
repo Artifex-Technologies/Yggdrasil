@@ -313,6 +313,11 @@ resume configuration. That is a decision for you; see the end of this file.
   sandboxed programs are not offered. Settings > Displays: Lock rotation, and the
   keyboard switch (~/.config/yggdrasil/tablet.conf). The turn direction and the touch
   turn have not been checked on a laptop yet.
+- **The dock with a finger** (2026-12-01): a tap is a left click (the app opens, comes forward or is minimized) and a long press
+  (half a second) is the right click: the app's menu (new window, close, App settings, keep in dock). A finger cannot rest on an
+  icon the way the pointer does to list the app's windows, so while the app runs its menu starts with **Show windows**, which
+  opens that list (with the mouse too). A pinned app slid along the dock within that half second still moves to another place.
+  `packages/panel/tests/touch.sh` checks it on the headless compositor.
 - **Fingerprint reader** (2026-11-13): fprintd and libfprint are an online component (Agora's "Fingerprint reader"; the
   installer ticks it when a reader libfprint supports is plugged in). Settings > Users > Fingerprint enrols a finger (fprintd
   asks for your password through the polkit agent) and removes them. **Fingerprint for sudo** is a switch there, off until you

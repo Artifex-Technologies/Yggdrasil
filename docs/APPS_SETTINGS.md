@@ -832,7 +832,6 @@ namespace); `sudo bash tests/appnet_ask/kernel_log_check.sh` (the real kernel lo
 
 - Flatpak apps: no per-app Location or "which other apps it can see" here (Flatpak has its own permissions).
 - No network usage per app (the running time is counted).
-- The dock has no right-click "App settings" entry; `yggdrasil-settings apps:ID` opens an app's page.
 - Software Update: the updates count as validated only when an assistant writes the `update_verdict` file (docs/INTEGRATIONS.md);
   there are no advanced options (check automatically, update source, AUR updates).
 - The network kind ("This network is") is your choice only: Heimdall's suggestion is not shown, and a new network that cannot

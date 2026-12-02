@@ -462,9 +462,13 @@ struct State {
     /// A pinned dock app pressed with the left button: its id, where the press was (on the dock, logical pixels) and whether it
     /// is being dragged. Released without moving it is a click; dragged along the dock it moves to another place.
     dock_press: Option<(String, (f32, f32), bool)>,
-    /// A finger on an app in the dock that is not pinned: it is clicked when the finger lifts (a tap), so a long press can list
-    /// the app's windows instead (pinned apps wait for the release anyway, in `dock_press`, as they can be dragged).
+    /// A finger on an app in the dock that is not pinned: it is clicked when the finger lifts (a tap), so a long press can open
+    /// the app's menu instead (pinned apps wait for the release anyway, in `dock_press`, as they can be dragged).
     dock_tap: Option<String>,
+    /// A finger held on a dock app: its id, when it went down, where the app's menu hangs and the screen. Held for `HOLD` it is
+    /// the right click (YGG-147): the app's menu opens, and the press is not also a tap. Lifting, sliding off the app or
+    /// dragging it along the dock ends it.
+    dock_hold: Option<(String, Instant, f32, u32)>,
     /// Night Light's thread: it keeps the screens' tint as the settings and the clock say (yggdrasil_conf::nightlight).
     night_tx: std::sync::mpsc::Sender<nightlight::Cmd>,
     /// Nothing was playing when the small card was last asked for: do not ask again for a few seconds.
@@ -805,12 +809,17 @@ fn hand_main_display_to_login_screen(choice: Option<&yggdrasil_conf::display::Ma
     });
 }
 
-/// A dock app's right-click menu: open it (a new window while it runs), close it, its page in Settings, keep it in the dock or
-/// remove it.
+/// A dock app's menu (a right click, or a finger held on it): while it runs its windows (the list a pointer resting on it
+/// shows, which a finger cannot rest to get), then open it (a new window while it runs), close it, its page in Settings, keep
+/// it in the dock or remove it.
 fn dock_menu_items(running: bool, pinned: bool) -> Vec<tray::MenuItem> {
     let mk =
         |id: i32, label: &str| tray::MenuItem { id, label: label.into(), enabled: true, separator: false, checked: None, children: vec![] };
-    let mut menu = vec![mk(1, if running { "New window" } else { "Open" })];
+    let mut menu = vec![];
+    if running {
+        menu.push(mk(5, "Show windows"));
+    }
+    menu.push(mk(1, if running { "New window" } else { "Open" }));
     if running {
         menu.push(mk(2, "Close"));
     }
@@ -2274,8 +2283,13 @@ impl State {
                 }
             }
             RowAct::Choose(key, id) if key.starts_with("dock:") => {
+                // where the menu hung: the window list ("Show windows") takes its place
+                let anchor = match &self.popup {
+                    Some(Popup { kind: PopupKind::Tray(p), .. }) => p.anchor_x,
+                    _ => 0.0,
+                };
                 self.close_popup();
-                self.dock_menu_choose(&key["dock:".len()..], id);
+                self.dock_menu_choose(&key["dock:".len()..], id, anchor);
             }
             RowAct::Choose(key, id) => {
                 if let Some(it) = self.model.tray.iter().find(|t| t.key == key) {
@@ -2481,7 +2495,7 @@ impl State {
         }
     }
 
-    /// Right click on a dock app: its menu above the dock.
+    /// Right click (or a finger held) on a dock app: its menu above the dock.
     fn open_dock_menu(&mut self, app_id: &str, x: f32, output: u32) {
         if app_id == shell::TRASH_ID {
             return;
@@ -2524,8 +2538,14 @@ impl State {
         self.dirty = true;
     }
 
-    fn dock_menu_choose(&mut self, app_id: &str, choice: i32) {
+    /// An entry of a dock app's menu was chosen; `anchor` is where the menu hung.
+    fn dock_menu_choose(&mut self, app_id: &str, choice: i32, anchor: f32) {
         match choice {
+            5 => {
+                if let Some(out) = self.click_output.or_else(|| self.dock_output()) {
+                    self.open_windows_popup(app_id, anchor, out);
+                }
+            }
             1 => {
                 if let Some(app) = self.model.apps.iter().find(|a| a.id == app_id) {
                     apps::launch(app);
@@ -3933,8 +3953,10 @@ impl State {
             if moved.abs() < 8.0 {
                 return;
             }
-            // the window list that was about to open (or is open) steps aside for the drag
+            // the window list that was about to open (or is open), and the menu a held finger was about to open, step aside
+            // for the drag
             self.dock_hover = None;
+            self.dock_hold = None;
             if self.windows_popup_open() {
                 self.close_popup();
             }
@@ -3958,6 +3980,18 @@ impl State {
             self.dirty = true;
         } else {
             self.click(Action::Dock(id));
+        }
+    }
+
+    /// A finger held on a dock app moved: once it is off the app it holds it no longer, and no menu opens.
+    fn hold_moved(&mut self) {
+        let Some((held, ..)) = &self.dock_hold else { return };
+        let Some(i) = self.pointer_surface else { return };
+        let s = self.scale_of(&self.surfs[i]);
+        let (x, y) = self.pointer_pos;
+        let under = self.surfs[i].hits.iter().position(|h| h.contains(x * s, y * s));
+        if self.dock_item_at(i, under).is_none_or(|(id, _)| &id != held) {
+            self.dock_hold = None;
         }
     }
 
@@ -4327,6 +4361,7 @@ impl Dispatch<WlTouch, ()> for State {
             }
             wl_touch::Event::Cancel if state.touch_id.take().is_some() => {
                 state.dock_tap = None;
+                state.dock_hold = None;
                 if state.fy_pull.is_some() {
                     state.pull_released();
                     state.touch_lifted();
@@ -4365,9 +4400,17 @@ impl State {
 }
 
 impl State {
+    /// A finger is on one of the panel's surfaces. Not just `touch_id`: a finger whose surface went while it was down (a
+    /// popover closed under it) gets no `up`, and the pointer is not to be taken for a finger until the next touch.
+    fn finger_down(&self) -> bool {
+        self.touch_id.is_some() && self.touch_surf.is_some_and(|t| self.surfs.iter().any(|s| s.id == t))
+    }
+
     /// A finger was lifted: unlike a pointer, nothing is under it any more, so nothing stays highlighted (the dock's icon, the
     /// bar's buttons, the notch). Only the highlight: a pointer Leave would also start closing the window previews a tap opened.
+    /// Nothing is held any more either (a finger whose `up` never came, its surface gone, ends here too).
     fn touch_lifted(&mut self) {
+        self.dock_hold = None;
         if self.popup.is_none() {
             self.tab_hover = false;
         }
@@ -4419,6 +4462,7 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                     state.drag_apply(false);
                     return;
                 }
+                state.hold_moved();
                 if state.dock_press.is_some() {
                     state.dock_drag_moved();
                     return;
@@ -4621,6 +4665,12 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                             if let Some(hit) = state.surfs[i].hits.get(h).cloned() {
                                 // a pinned dock app may be dragged to another place: its click waits for the release
                                 if let Action::Dock(id) = &hit.action {
+                                    // a finger held on it is the right click: its menu opens after HOLD (the trash has none)
+                                    if state.finger_down() && id != shell::TRASH_ID {
+                                        let out = state.surfs[i].output;
+                                        state.dock_hold =
+                                            state.dock_item_at(i, Some(h)).map(|(id, along)| (id, Instant::now(), along, out));
+                                    }
                                     if state.model.pinned.contains(id) {
                                         state.dock_press = Some((id.clone(), state.pointer_pos, false));
                                         return;
@@ -4944,6 +4994,7 @@ fn main() {
         drag_sent: (std::time::Instant::now(), 101),
         dock_press: None,
         dock_tap: None,
+        dock_hold: None,
         night_tx: nightlight::spawn(Box::new(|m| yggdrasil_wm::Desk::detect().is_some_and(|d| d.set_tint(m)))),
         peek_blocked: None,
         osd: None,
@@ -5449,6 +5500,8 @@ const TICKS: [(Tick, Duration); 4] = [
 
 /// Resting on a dock app this long (as Windows does) lists its windows.
 const HOVER: Duration = Duration::from_millis(400);
+/// A finger held on a dock app this long is a long press: the app's menu opens, as with a right click.
+const HOLD: Duration = Duration::from_millis(500);
 
 impl State {
     fn tick_wanted(&self, t: Tick) -> bool {
@@ -5479,13 +5532,16 @@ impl State {
     }
 
     /// The next moment something waits for: a held key's next repeat (start menu), Snap Assist after a drop, listening again in a
-    /// conversation, the dock's window list after resting on an app, and that list closing after the pointer left it.
+    /// conversation, the dock's window list after the pointer rested on an app, that list closing after the pointer left it, and
+    /// a dock app's menu after a finger was held on it.
     fn next_deadline(&mut self) -> Option<Instant> {
         if self.repeat.is_some() && !matches!(self.popup, Some(Popup { kind: PopupKind::Start(_), .. })) {
             self.repeat = None;
         }
-        let hover = self.dock_hover.as_ref().filter(|_| self.popup.is_none()).map(|(_, since, _, _)| *since + HOVER);
-        [self.repeat.map(|(_, at)| at), self.assist_after.as_ref().map(|(_, _, at)| *at), self.listen_at, hover, self.preview_close]
+        // a finger does not rest the way a pointer does: held, it opens the app's menu instead (dock_hold)
+        let hover = self.dock_hover.as_ref().filter(|_| self.popup.is_none() && !self.finger_down()).map(|(_, since, _, _)| *since + HOVER);
+        let hold = self.dock_hold.as_ref().map(|(_, since, _, _)| *since + HOLD);
+        [self.repeat.map(|(_, at)| at), self.assist_after.as_ref().map(|(_, _, at)| *at), self.listen_at, hover, self.preview_close, hold]
             .into_iter()
             .flatten()
             .min()
@@ -5515,18 +5571,23 @@ impl State {
             self.listen_at = None;
             self.after_speech();
         }
-        if self.popup.is_none() {
+        if self.popup.is_none() && !self.finger_down() {
             if let Some((id, at, x, out)) = self.dock_hover.clone() {
                 if now >= at + HOVER {
                     self.dock_hover = None;
-                    // a finger held on the icon asked for its windows: lifting it is not also a tap on the icon (it minimized
-                    // or raised the app as the list opened)
-                    if self.touch_id.is_some() {
-                        self.dock_press = None;
-                        self.dock_tap = None;
-                    }
                     self.open_windows_popup(&id, x, out);
                 }
+            }
+        }
+        // a finger held on a dock app: its menu, as a right click opens it (its "Show windows" is the window list). Lifting
+        // the finger is not also a tap on the app (that minimized or raised it as the menu opened).
+        if let Some((id, since, x, out)) = self.dock_hold.clone() {
+            if now >= since + HOLD {
+                self.dock_hold = None;
+                self.dock_press = None;
+                self.dock_tap = None;
+                self.dock_hover = None;
+                self.open_dock_menu(&id, x, out);
             }
         }
         if self.preview_close.is_some_and(|t| now >= t) {
@@ -5744,10 +5805,32 @@ mod layout_tests {
         let running = labels(super::dock_menu_items(true, true));
         assert_eq!(
             running,
-            [(1, "New window".to_string()), (2, "Close".into()), (4, "App settings".into()), (3, "Remove from dock".into())]
+            [
+                (5, "Show windows".to_string()),
+                (1, "New window".into()),
+                (2, "Close".into()),
+                (4, "App settings".into()),
+                (3, "Remove from dock".into())
+            ]
         );
         assert!(labels(super::dock_menu_items(false, false)).contains(&(4, "App settings".into())));
         assert_eq!(super::app_settings_command("org.example.Mail"), ["setsid", "-f", "yggdrasil-settings", "apps:org.example.Mail"]);
+    }
+
+    /// A finger cannot rest on a dock app to list its windows (YGG-147): a long press opens the app's menu, as a right click
+    /// does, so the list is the menu's first entry while the app runs; an app that does not run has no windows to show.
+    #[test]
+    fn a_dock_apps_menu_shows_its_windows_while_it_runs() {
+        let ids = |m: Vec<super::tray::MenuItem>| m.iter().filter(|i| !i.separator).map(|i| i.id).collect::<Vec<_>>();
+        for pinned in [true, false] {
+            assert_eq!(ids(super::dock_menu_items(true, pinned)).first(), Some(&5));
+            assert!(!ids(super::dock_menu_items(false, pinned)).contains(&5));
+        }
+        let shut = super::dock_menu_items(false, true);
+        assert_eq!(
+            shut.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect::<Vec<_>>(),
+            ["Open", "App settings", "Remove from dock"]
+        );
     }
 
     #[test]

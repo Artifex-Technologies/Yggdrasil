@@ -125,11 +125,15 @@ rounds, about 490 MB). The same in the rootless podman container (`--podman`): m
 comparison headless sway in that container: main 12, pass; leaky 617, fail.
 
 **The panel with a finger** (`packages/panel/tests/touch.sh`, the same CI job, 2026-11-22): taps through the compositor's headless
-`touch-down`/`touch-up` on the start button, the notch (tap and pull) and away from each popover, and with `TOUCH_APP` a long press
-on that program's dock icon. It holds the laptop's touch bugs fixed: a tap outside a popover closes it while the finger is down,
-the compositor sends no `up` for the gone surface, and the panel had taken the finger as still down and ignored the next touch; a
-long press on a dock app minimized it as its window list opened. Proof: the panel before the fix fails "the next tap on the start
-button" and "a tap on the notch"; with it all pass (and the dock checks with the Calculator).
+`touch-down`/`touch-up` on the start button, the notch (tap and pull) and away from each popover; a long press on a dock app of
+the test's own (pinned, never started) and a tap on its menu's Remove from dock; and with `TOUCH_APP` a long press on that
+program's dock icon, then its window minimized and brought back through the menu's Show windows. It holds the laptop's touch bugs
+fixed: a tap outside a popover closes it while the finger is down, the compositor sends no `up` for the gone surface, and the
+panel had taken the finger as still down and ignored the next touch; a long press on a dock app minimized it as its window list
+opened; and a long press listed the windows, so a finger had no way to the app's menu (YGG-147). Proof: the panel before the fix
+fails "the next tap on the start button" and "a tap on the notch"; with it all pass (and the dock checks with the Calculator).
+The panel before YGG-147 (2026-12-01) fails the three menu checks with no program running, and 6 of the 20 checks with the
+Calculator; with it all pass.
 
 **2026-11-12: Yggdrasil's own programs are tested on it** (details, the full list of commands and tests, what the desktop does
 on it and its known limitations: [packages/compositor/README.md](../packages/compositor/README.md)). The control
