@@ -96,7 +96,8 @@ fn passwords_only_on_standard_input() {
     // the password only for its own key slot (before the copy, steps 1 to 7 need only the Disk page and those before it),
     // then the account (step 8)
     assert_eq!(seen, ["luksAddKey", "chpasswd"]);
-    // the key file's slot first (PBKDF2 at 1000 rounds), then the password's (calibrated to 2 s), opened with the key file
+    // the key file's slot first (PBKDF2 at 1000 rounds), then the password's (Argon2id on one thread, at most 512 MiB,
+    // calibrated to 2 s: GRUB runs Argon2 on one thread; Labyrinth LAB-68), opened with the key file
     let key = format!("{}/crypto_keyfile.bin", live.host.keys);
     let crypt: Vec<&Vec<String>> = f.program_calls("cryptsetup").into_iter().map(|(a, _)| a).collect();
     assert_eq!(
@@ -107,7 +108,9 @@ fn passwords_only_on_standard_input() {
     );
     assert_eq!(
         crypt[1].join(" "),
-        format!("cryptsetup luksAddKey --batch-mode --pbkdf pbkdf2 --iter-time 2000 --key-file {key} /dev/vdz2 -")
+        format!(
+            "cryptsetup luksAddKey --batch-mode --pbkdf argon2id --pbkdf-parallel 1 --pbkdf-memory 524288 --iter-time 2000 --key-file {key} /dev/vdz2 -"
+        )
     );
     assert_eq!(crypt[2].join(" "), format!("cryptsetup open --key-file {key} /dev/vdz2 example-root"));
     assert!(!crypt.iter().skip(3).any(|a| a[1] == "luksAddKey"), "no key slot added later: {crypt:?}");
@@ -964,7 +967,8 @@ fn only_a_missing_language_is_built() {
 
 /// LAB-66 step 9: GRUB goes onto the EFI partition while the images build (its two calls one after the other: they share
 /// /boot/grub/x86_64-efi), after GRUB's settings are written (grub-install reads GRUB_ENABLE_CRYPTODISK); the menu waits
-/// for both.
+/// for both. No --modules on an encrypted install: grub-install builds luks2 into the image, and luks2 brings argon2 for
+/// the password slot (LAB-68).
 #[test]
 fn grub_is_installed_while_the_images_build() {
     let live = Live::new();

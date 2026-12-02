@@ -12,8 +12,8 @@ license=('MPL-2.0')
 depends=('gcc-libs' 'glibc' 'polkit' 'systemd'
          # the Network step: the adapters and networks (nmcli) and joining one (its D-Bus API)
          'networkmanager'
-         # what yggdrasil-install-system runs
-         'util-linux' 'cryptsetup' 'btrfs-progs' 'dosfstools' 'squashfs-tools' 'grub' 'efibootmgr')
+         # what yggdrasil-install-system runs; GRUB 2.14 or later, whose luks2 opens the password's Argon2id key slot
+         'util-linux' 'cryptsetup' 'btrfs-progs' 'dosfstools' 'squashfs-tools' 'grub>=2:2.14' 'efibootmgr')
 optdepends=('e2fsprogs: ext4 for partitions chosen by hand'
             'xfsprogs: XFS for partitions chosen by hand'
             'flatpak: browsers from Flathub on the Browsers page')

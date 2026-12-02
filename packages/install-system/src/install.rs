@@ -762,10 +762,13 @@ impl<'a> Ctx<'a> {
         }
         // LUKS2, two key slots, the key file's first. Slot 0 opens with a random key file that the start-up image carries, so
         // the password is typed once (in GRUB): 32768 random bits, so PBKDF2 at its minimum of 1000 rounds (made in 0.05 s,
-        // opened at once at every start; with the password slot first that unlock took 4 s). Slot 1 is the password: PBKDF2,
-        // calibrated by cryptsetup to 2 s while the processor is idle (before the copy). GRUB runs Argon2 single-threaded:
-        // cryptsetup's default Argon2id slot (four threads) took 10.6 s to open in GRUB on my PC, this PBKDF2 one 3.8 s. GRUB
-        // tries the typed password on slot 0 first, which fails in milliseconds.
+        // opened at once at every start; with the password slot first that unlock took 4 s). No guessing cost helps a key
+        // nobody can guess, and GRUB tries the typed password on slot 0 first, which fails in milliseconds; an Argon2id slot 0
+        // would add its whole cost in GRUB and again in the start-up image. Slot 1 is the password: Argon2id, so every guess
+        // at a stolen disk's password costs memory as well as time, calibrated by cryptsetup to 2 s while the processor is
+        // idle (before the copy), one thread and at most 512 MiB (cryptsetup lowers it where too little memory is free).
+        // GRUB (2.14 and later) runs Argon2 on one thread: measured in a VM on my PC (GRUB 2.16, KVM), this slot opened in
+        // 3.5 s, also with 1 GB of memory; PBKDF2 at 2 s in 3.9 s; cryptsetup's default Argon2id (four threads, 1 GiB) 10.6 s.
         let key = self.new_key_file()?;
         let label = format!("{}-crypt", self.os.name.replace(' ', "_"));
         self.run(
@@ -794,7 +797,11 @@ impl<'a> Ctx<'a> {
                 "luksAddKey",
                 "--batch-mode",
                 "--pbkdf",
-                "pbkdf2",
+                "argon2id",
+                "--pbkdf-parallel",
+                "1",
+                "--pbkdf-memory",
+                "524288",
                 "--iter-time",
                 "2000",
                 "--key-file",
@@ -1465,6 +1472,9 @@ FILES+=(/crypto_keyfile.bin)
         }
         let mut values = self.os.grub_defaults.clone();
         values.push(("GRUB_CMDLINE_LINUX_DEFAULT".into(), format!("'{}'", options.join(" "))));
+        // With it, grub-install finds /boot/grub on the LUKS2 disk and builds cryptodisk, luks2 and the cipher's and hash's
+        // modules into its image; luks2 needs argon2 (moddep.lst: luks2, argon2, gcry_kdf, gcry_blake2), so the password
+        // slot's Argon2id opens without --modules
         if encrypted {
             values.push(("GRUB_ENABLE_CRYPTODISK".into(), "y".into()));
         }

@@ -14,6 +14,10 @@ from there), with the same interface:
 - since 2026-12-02 (Rust only): the files a package keeps in /boot that the system image lacks, copied from the live medium
   and checked against the package's record, for the packages the OS names (`boot_files_from_medium`; `src/boot_files.rs`;
   docs/INSTALLER.md);
+- since 2026-11-26 (Rust only): an encrypted disk's key slots, the key file's made first with luksFormat and the password's
+  added before the copy, and since 2026-12-02 the password's slot is Argon2id (docs/INSTALLER.md, "The encrypted disk's key
+  slots"), so `parity/compare.py`'s encrypted installs differ from the script there (its cryptsetup stand-in knows the
+  script's calls);
 - the same lines out (`STEP n N text`, `INFO`, `WARN`, `ERROR`, `DONE`) and exit codes (0 done, 2 a refused plan, 1 stopped
   or not root); since 2026-12-01 `STEP n N ms text` and `DONE ms` carry the milliseconds since the program started, and a
   `TIMING` line and `/var/log/yggdrasil-install-timing.json` in the new system say what each step took (`src/timing.rs`;

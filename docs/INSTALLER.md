@@ -276,11 +276,8 @@ to make room automatically ("install alongside"), and partitions on more than on
 `yggdrasil-install-system` checks the computer (UEFI, the disk not in use, at least `min_size_gb`), writes a GPT with a 1 GiB EFI
 partition and the rest for the system (then `udevadm settle`, and each partition it is about to use looked for every 50 ms,
 up to 10 s, until its device is the kernel's; no fixed wait), optionally LUKS2 (the partition's old contents discarded first with `blkdiscard`, where the drive supports it, since
-neither luksFormat nor mkfs's TRIM inside the encryption clears them; two key slots, made before the copy: slot 0 a random
-4096-byte key file that the start-up image carries, so the password is typed once, in GRUB (PBKDF2 at 1000 rounds, opened at
-once), and slot 1 the password, PBKDF2 calibrated to 2 s, because GRUB opens the disk at every start to read /boot and runs
-Argon2 single-threaded: measured in a VM on my PC, GRUB opened this disk in 3.8 s and cryptsetup's default Argon2id slot in
-10.6 s; the key file waits in a root-only folder in `/run` until the new system has it), btrfs with `@`, `@home`, `@cache`, `@log`, copies the system from the
+neither luksFormat nor mkfs's TRIM inside the encryption clears them; two key slots, made before the copy, as the next
+paragraph says; the key file waits in a root-only folder in `/run` until the new system has it), btrfs with `@`, `@home`, `@cache`, `@log`, copies the system from the
 medium (`unsquashfs`), sets it up inside (the OS's `cleanup` program, language (built with `localedef` only when the image's
 `localedef --list-archive` lacks it, and then only that one; `/etc/locale.gen` still lists it), keyboard, time zone, name, the account in `wheel`
 with sudo; root stays locked; greetd as the login screen), builds the start-up images (`sd-encrypt` or `encrypt`, whichever the
@@ -295,6 +292,22 @@ label and folder, N the EFI partition's number; none when an entry the firmware 
 and runs its `finish` program. Labyrinth's integration file names `labyrinth-install-cleanup` and `labyrinth-install-bootfinish` for those,
 and no `boot_menu_theme`: its finishing program installs the menu's look itself, after its own GRUB settings and with other
 systems found (os-prober), so the menu is written twice (the plain one here, then the themed one) and os-prober runs once.
+
+**The encrypted disk's key slots.** GRUB opens the disk at every start to read `/boot`, with the password typed there, and the
+start-up image opens it again with a key file, so the password is typed once. Slot 0 is that key file: 4096 random bytes the
+start-up image carries, PBKDF2 at its minimum of 1000 rounds (opened at once). No guessing cost helps a key nobody can guess,
+and GRUB tries the typed password on slot 0 first, which fails in milliseconds; an Argon2id slot 0 would add its whole cost in
+GRUB and again in the start-up image. Slot 1 is the password: Argon2id on one thread with at most 512 MiB of memory, calibrated
+by cryptsetup to 2 s (`--pbkdf argon2id --pbkdf-parallel 1 --pbkdf-memory 524288 --iter-time 2000`), since 2026-12-02. Every
+guess at a stolen disk's password then costs half a gibibyte of memory as well as the time, so guessing on graphics cards,
+which speeds PBKDF2 up many times over, gains little. GRUB (2.14 and later) runs Argon2 on one thread; measured in a VM on my
+PC (GRUB 2.16, KVM), it opened this slot in 3.5 s, a PBKDF2 slot calibrated to 2 s in 3.9 s, and cryptsetup's default
+Argon2id (four threads, 1 GiB) in 10.6 s. grub-install needs no `--modules` for it: it builds `luks2` into its image for a
+disk it finds encrypted, and `luks2` brings `argon2` (with `gcry_kdf` and `gcry_blake2`), so the recipe depends on GRUB 2.14
+or later. Memory: at the password prompt GRUB needs the slot's memory free in one piece below 4 GiB; a VM with 1 GiB of
+memory opened it in the same 3.5 s, the least I tested. The 512 MiB is a ceiling: cryptsetup lowers it on a computer with
+too little memory free while it installs. Systems installed by an earlier installer keep the PBKDF2 password slot they were
+made with: nothing changes an installed disk's slots.
 
 **The image hook while the OS cleans up.** The OS's `cleanup` program may remove or install packages (Labyrinth removes the
 graphics drivers the computer does not need there). Each such pacman run would rebuild every start-up image through
