@@ -585,3 +585,58 @@ fn the_desktops_tint_is_set_through_the_control_socket_for_every_screen() {
     comp.must("ctm clear");
     assert_eq!(comp.must("ctm"), [format!("HEADLESS-1\t{none}"), format!("EXTRA\t{none}")]);
 }
+
+/// Settings > Accessibility's colour filters (filter.rs, panel.conf's `color_filter`), drawn by the compositor through its
+/// shader where a screen has no colour matrix of its own: headless with OpenGL ES (Mesa's software device; skipped without
+/// it), two screens, each covered by a panel of one colour. The filter in panel.conf when the compositor starts is in force
+/// from the first frame (as after a sign-in); each screen's pixel is the filter's matrix times its colour; another filter or
+/// none is drawn the moment the file changes; a screen plugged in later is filtered too; nothing is drawn while nothing changes.
+#[test]
+fn a_colour_filter_draws_every_screen_through_its_matrix_at_once() {
+    if !smithay::backend::egl::EGLDevice::enumerate().is_ok_and(|mut all| all.any(|d| d.is_software())) {
+        eprintln!("no software EGL device (Mesa): skipped");
+        return;
+    }
+    let _l = limit(90, "the colour filters");
+    let choose = |dir: &std::path::Path, filter: &str| {
+        let conf = format!("reduce_motion = yes\ncolor_filter = {filter}\n");
+        std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), conf).unwrap();
+    };
+    let comp = Compositor::start_env(&["--outputs", "2", "--size", "320x200"], &[("YGGDRASIL_COMPOSITOR_RENDERER", "gles")], |dir| {
+        choose(dir, "greyscale")
+    });
+    let mut c = comp.connect();
+    let all = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+    for (output, colour) in [(0, RED), (1, BLUE)] {
+        let l = c.layer_with(output, Layer::Background, &format!("test-{output}"), all, (0, 0), -1, KeyboardInteractivity::None);
+        c.draw_layer(&l, colour);
+    }
+    let pixel = |name: &str| comp.screenshot(name).at(160, 100);
+    let near = |have: (u8, u8, u8), want: (u8, u8, u8)| {
+        let d = |a: u8, b: u8| a.abs_diff(b) <= 1;
+        assert!(d(have.0, want.0) && d(have.1, want.1) && d(have.2, want.2), "{have:?}, the filter makes {want:?}");
+    };
+    // greyscale: the grey of each colour's lightness (Rec. 709: red 0.2126 of full, blue 0.0722)
+    near(pixel("HEADLESS-1"), (54, 54, 54));
+    near(pixel("HEADLESS-2"), (18, 18, 18));
+    // a screen plugged in now: its background (0.05, 0.05, 0.08) as a grey too
+    comp.must("add-output 200x100 EXTRA");
+    let (r, g, b) = comp.screenshot("EXTRA").at(100, 50);
+    assert!(r == g && g == b && r.abs_diff(13) <= 1, "({r}, {g}, {b}): the background in grey");
+    // nothing changes: nothing is drawn (the filter's pass included)
+    let drawn = |comp: &Compositor| comp.must("frames")[0].clone();
+    let before = drawn(&comp);
+    std::thread::sleep(Duration::from_millis(300));
+    pixel("HEADLESS-1");
+    assert_eq!(drawn(&comp), before, "drawn again with nothing changed");
+    // protanopia, chosen as Settings does (the file, then `reload`): red keeps its red with green and blue added, blue stays
+    choose(&comp.dir, "protanopia");
+    comp.must("reload");
+    near(pixel("HEADLESS-1"), (255, 130, 157));
+    near(pixel("HEADLESS-2"), (0, 0, 255));
+    // and off: the colours as the programs drew them
+    choose(&comp.dir, "none");
+    comp.must("reload");
+    assert_eq!(pixel("HEADLESS-1"), (255, 0, 0));
+    assert_eq!(pixel("HEADLESS-2"), (0, 0, 255));
+}

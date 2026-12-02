@@ -528,6 +528,65 @@ fn idle_cost() {
     }
 }
 
+/// The colour filter's shader pass (src/filter.rs) against no filter, headless with OpenGL ES (Mesa's software device, llvmpipe:
+/// it draws on the CPU, so its numbers are the most a GPU's pass could cost): with a bar, a dock and three windows at
+/// 1920x1080, the compositor's CPU time for the window in front drawn anew (800x600, 60 frames) with no filter and with
+/// greyscale, three times each, alternating; then 5 s idle with the filter on. The headless backend reads every changed
+/// frame back from the GPU, the same with and without the filter. Not part of the normal run (it only measures; best with a
+/// release build in YGGDRASIL_COMPOSITOR): `cargo test --test look -- --ignored --nocapture filter_cost`.
+#[test]
+#[ignore]
+fn filter_cost() {
+    let _l = limit(180, "filter cost");
+    let comp = Compositor::start_env(&["--size", "1920x1080"], &[("YGGDRASIL_COMPOSITOR_RENDERER", "gles")], |_| {});
+    let mut c = comp.connect();
+    let bar = c.layer_with(0, Layer::Top, "test-bar", Anchor::Top | Anchor::Left | Anchor::Right, (0, 28), 28, KeyboardInteractivity::None);
+    c.draw_layer(&bar, 0xff202030);
+    let dock = c.layer_with(0, Layer::Top, "test-dock", Anchor::Bottom, (640, 70), 70, KeyboardInteractivity::None);
+    c.draw_layer(&dock, 0xff303040);
+    let mut wins = vec![];
+    for (i, colour) in [BLUE, YELLOW, BLUE].into_iter().enumerate() {
+        let w = c.window(&format!("test.w{i}"), "W");
+        c.draw(&w, (800, 600), colour);
+        wins.push(w);
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    c.roundtrip();
+    let pid = comp.child.id();
+    let choose = |filter: &str| {
+        let conf = format!("reduce_motion = yes\ncolor_filter = {filter}\n");
+        std::fs::write(comp.dir.join("home/.config/yggdrasil/panel.conf"), conf).unwrap();
+        comp.must("reload");
+    };
+    let size = comp.window("test.w2").unwrap().size;
+    let pictures = [c.buffer(size.0, size.1, YELLOW), c.buffer(size.0, size.1, BLUE)];
+    for _ in 0..3 {
+        for filter in ["none", "greyscale"] {
+            choose(filter);
+            std::thread::sleep(Duration::from_millis(300));
+            c.roundtrip();
+            let (t0, _, _) = cost(pid);
+            for i in 0..60 {
+                wins[2].surface.attach(Some(&pictures[i % 2]), 0, 0);
+                wins[2].surface.damage_buffer(0, 0, size.0, size.1);
+                wins[2].surface.commit();
+                c.roundtrip();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            c.roundtrip();
+            std::thread::sleep(Duration::from_millis(100));
+            let (t1, rss, _) = cost(pid);
+            println!("colour filter {filter}: an 800x600 window drawn 60 times: {} us a frame, {rss} kB resident", (t1 - t0) / 60);
+        }
+    }
+    choose("greyscale");
+    std::thread::sleep(Duration::from_secs(1));
+    let (t0, _, _) = cost(pid);
+    std::thread::sleep(Duration::from_secs(5));
+    let (t1, _, _) = cost(pid);
+    println!("idle with the filter on: {} us over 5 s", t1 - t0);
+}
+
 /// The magnifier (YGG-6): `zoom 2` draws the screen under the pointer twice as large about the pointer (the point under it stays
 /// where it is). A layer's picture, a window's picture, its rounded clip and its border all grow together; `zoom 1` puts the
 /// screen back as it was, pixel for pixel.

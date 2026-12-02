@@ -50,10 +50,14 @@
 //!   left-handed buttons and a touchpad's taps, click method, scrolling and the rest per device and per kind (input.rs), and
 //!   its scroll factor is applied here. The touchscreen and the pen are the laptop screen's (touch.rs).
 //! - **The control socket** (control.rs) is there too, for Yggdrasil's own tools (yggdrasil-wm); it makes no input.
-//! - **Ending**: `ctl quit`, SIGTERM, SIGINT or SIGHUP end it cleanly: the CRTCs it tinted (Night Light) get a straight gamma
-//!   table back so the next session is not tinted, the session is closed and the console comes back. The same tint comes off
-//!   before Ctrl+Alt+Fn switches to another terminal (the console or another session there is not tinted) and goes back on
-//!   when this one shows again; a switch made from elsewhere (chvt) is noticed only once the seat is gone, too late for the GPU.
+//! - **Colours** (`colours`): Night Light's tint (ctm.rs) and the colour filter (filter.rs). A screen drawn with OpenGL ES whose
+//!   CRTC has a colour matrix (the `CTM` property; `YGGDRASIL_COMPOSITOR_CTM=0` leaves it alone) gets both as one matrix there,
+//!   its gamma table straight; otherwise the tint goes into the gamma table and a filter is drawn through a shader pass
+//!   (no direct scanout while it is on). Software drawing (pixman, Safe Mode) shows no filter.
+//! - **Ending**: `ctl quit`, SIGTERM, SIGINT or SIGHUP end it cleanly: the CRTCs it tinted (Night Light, a colour filter) get a
+//!   straight gamma table and no colour matrix back so the next session is not tinted, the session is closed and the console
+//!   comes back. The same tint comes off before Ctrl+Alt+Fn switches to another terminal (the console or another session there
+//!   is not tinted) and goes back on when this one shows again; a switch made from elsewhere (chvt) is noticed only once the seat is gone, too late for the GPU.
 //!
 //! - **Waiting for programs' GPUs** (sync.rs): a commit with a GPU buffer is applied once the buffer is drawn, through
 //!   explicit sync (linux-drm-syncobj-v1, which NVIDIA needs) where the GPU can, the buffer's own fences otherwise.
@@ -200,6 +204,14 @@ struct Screen {
     /// the tint its CRTC's gamma table has (red, green, blue scale; ctm.rs); None: not set yet, or to be set again (after a
     /// terminal had the screen, which may have reset it)
     gamma: Option<[f64; 3]>,
+    /// its CRTC's colour matrix property (CTM), when it has one and the screen is drawn with OpenGL ES: Night Light and the
+    /// colour filter go there as one matrix (`colours`); None: the tint goes into the gamma table, a filter through a shader
+    ctm: Option<property::Handle>,
+    /// the matrix its CTM has; None: not set yet, or to be set again (a terminal had the screen; the kernel's legacy gamma
+    /// call clears the CTM on an atomic driver)
+    matrix: Option<[f64; 9]>,
+    /// the colour filter's shader pass, while a filter is on and the CRTC has no CTM
+    filter: crate::filter::Screen,
     /// variable refresh can be switched on this screen without a modeset (the monitor and the GPU say so)
     vrr_capable: bool,
     /// what programs on this screen are told to allocate their GPU buffers as (linux-dmabuf feedback): the renderer's
@@ -392,6 +404,7 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
             if let Ok(mut b) = u.try_borrow_mut() {
                 for s in b.devices.values_mut().flat_map(|d| d.screens.values_mut()) {
                     s.gamma = None;
+                    s.matrix = None;
                     s.dirty = true;
                 }
             }
@@ -457,6 +470,7 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
                         s.dirty = true;
                         s.off = false;
                         s.gamma = None;
+                        s.matrix = None;
                         match &s.drm {
                             Out::Gles(o) => o.reset_buffers(),
                             Out::Pixman(o) => o.reset_buffers(),
@@ -610,40 +624,157 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Before the session lets a GPU go: every CRTC it tinted (Night Light) gets a straight gamma table back, and one of its CRTCs
-/// without a gamma table has a colour matrix (CTM) or degamma table someone left on it cleared, so the session after this one
-/// (another compositor, the console) is not tinted: the kernel keeps a CRTC's colour tables for whoever takes the GPU next.
-/// Gamescope clears them on exit the same way. (On an atomic driver the kernel's legacy gamma call also clears the CTM and
-/// degamma table.) Also before a switch to another virtual terminal (`App::vt_switch`). A CRTC set straight is no longer counted
-/// as tinted.
+/// Before the session lets a GPU go: every CRTC it tinted (Night Light, a colour filter) gets a straight gamma table and no
+/// colour matrix (CTM) back, and one of its CRTCs without a gamma table has a colour matrix or degamma table someone left on it
+/// cleared, so the session after this one (another compositor, the console) is not tinted: the kernel keeps a CRTC's colour
+/// tables for whoever takes the GPU next. Gamescope clears them on exit the same way. (On an atomic driver the kernel's legacy
+/// gamma call also clears the CTM and degamma table; the CTM is cleared by itself too, for a driver whose gamma call does not.)
+/// Also before a switch to another virtual terminal (`App::vt_switch`). A CRTC set straight is no longer counted as tinted.
 fn untint(dev: &mut Device) {
     let drm = gpu_drm(&dev.gpu);
     let crtcs: HashSet<crtc::Handle> = dev.screens.keys().chain(&dev.tinted).copied().collect();
     for crtc in crtcs {
         let what = dev.screens.get(&crtc).map(|s| s.output.name()).unwrap_or_else(|| format!("{crtc:?}"));
         let len = drm.get_crtc(crtc).map(|c| c.gamma_length() as usize).unwrap_or(0);
-        if len >= 2 {
-            if dev.tinted.contains(&crtc) {
-                let straight = crate::ctm::ramp(1.0, len);
-                match drm.set_gamma(crtc, &straight, &straight, &straight) {
-                    Ok(()) => {
-                        eprintln!("yggdrasil-compositor: {what}: tint taken off");
-                        dev.tinted.remove(&crtc);
-                    }
-                    Err(e) => eprintln!("yggdrasil-compositor: {what}: the tint was not taken off: {e}"),
+        let tinted = dev.tinted.contains(&crtc);
+        let mut straight = true;
+        if len >= 2 && tinted {
+            let table = crate::ctm::ramp(1.0, len);
+            match drm.set_gamma(crtc, &table, &table, &table) {
+                Ok(()) => eprintln!("yggdrasil-compositor: {what}: tint taken off"),
+                Err(e) => {
+                    eprintln!("yggdrasil-compositor: {what}: the tint was not taken off: {e}");
+                    straight = false;
                 }
             }
-            continue;
         }
         for name in ["CTM", "DEGAMMA_LUT"] {
+            if len >= 2 && !(tinted && name == "CTM") {
+                continue;
+            }
             if let Some((p, _)) = property(drm, crtc, name).filter(|(_, v)| *v != 0) {
                 match drm.set_property(crtc, p.handle(), 0) {
                     Ok(()) => eprintln!("yggdrasil-compositor: {what}: {name} cleared"),
-                    Err(e) => eprintln!("yggdrasil-compositor: {what}: {name} not cleared: {e}"),
+                    Err(e) => {
+                        eprintln!("yggdrasil-compositor: {what}: {name} not cleared: {e}");
+                        straight = false;
+                    }
                 }
             }
         }
+        if straight {
+            dev.tinted.remove(&crtc);
+        }
     }
+}
+
+/// Where a screen's colours go, from Night Light's tint (ctm.rs) and the colour filter's matrix (filter.rs; None without one,
+/// and always in software drawing): the gamma table's scale for red, green and blue; the CRTC's colour matrix (CTM) when it has
+/// one; and the matrix for the shader pass. With a CTM both go there as one matrix, the filter first and then the tint (a warm
+/// grey at night), the gamma table straight: the GPU applies it as it scans out, so nothing more is drawn and direct scanout
+/// stays. Without one the tint goes into the gamma table and the filter is drawn, which comes to the same: the gamma table
+/// scales what the shader made.
+fn colour_plan(tint: &[f64; 9], filter: Option<[f64; 9]>, ctm: bool) -> ([f64; 3], Option<[f64; 9]>, Option<[f64; 9]>) {
+    match ctm {
+        true => ([1.0; 3], Some(crate::ctm::times(tint, &filter.unwrap_or(crate::ctm::IDENTITY))), None),
+        false => (crate::ctm::channels(tint), None, filter),
+    }
+}
+
+/// A screen's colours on its CRTC (`colour_plan`), set when they changed; the filter's matrix is given back for the shader
+/// pass. A CTM the driver refuses is not tried again: the screen goes without one from then on.
+fn colours(dev: &mut Device, crtc: crtc::Handle, app: &App) -> Option<[f64; 9]> {
+    let gles = matches!(dev.gpu, Gpu::Gles { .. });
+    let drm = gpu_drm(&dev.gpu);
+    let s = dev.screens.get_mut(&crtc)?;
+    let name = s.output.name();
+    let tint = app.ctm_of(&name);
+    let filter = app.filter_matrix().filter(|_| gles);
+    loop {
+        let (want, matrix, shader) = colour_plan(&tint, filter, s.ctm.is_some());
+        if s.gamma != Some(want) {
+            let len = drm.get_crtc(crtc).map(|c| c.gamma_length() as usize).unwrap_or(0);
+            let r = if len < 2 {
+                Err("the screen has no gamma table".to_string())
+            } else {
+                let [r, g, bl] = want.map(|f| crate::ctm::ramp(f, len));
+                drm.set_gamma(crtc, &r, &g, &bl).map_err(|e| e.to_string())
+            };
+            match r {
+                Ok(()) => {
+                    // (the legacy gamma call cleared the CTM on an atomic driver: set again below)
+                    s.matrix = None;
+                    if want != [1.0; 3] {
+                        dev.tinted.insert(crtc);
+                    }
+                }
+                // said once: tried again only when the tint changes or the screen comes back from a terminal
+                Err(e) => eprintln!("yggdrasil-compositor: {name}: no tint: {e}"),
+            }
+            s.gamma = Some(want);
+        }
+        let (Some(prop), Some(m)) = (s.ctm, matrix) else {
+            if s.gamma == Some([1.0; 3]) && s.matrix.is_none_or(|m| m == crate::ctm::IDENTITY) {
+                dev.tinted.remove(&crtc);
+            }
+            return shader;
+        };
+        if s.matrix == Some(m) {
+            return None;
+        }
+        match set_ctm(drm, crtc, prop, &m) {
+            Ok(()) => {
+                s.matrix = Some(m);
+                if m == crate::ctm::IDENTITY {
+                    dev.tinted.remove(&crtc);
+                } else {
+                    dev.tinted.insert(crtc);
+                }
+                return None;
+            }
+            Err(e) => {
+                eprintln!(
+                    "yggdrasil-compositor: {name}: its colour matrix (CTM) was refused ({e}): Night Light in the gamma table and a \
+                     colour filter through a shader from now on"
+                );
+                let _ = drm.set_property(crtc, prop, 0);
+                s.ctm = None;
+                s.matrix = None;
+            }
+        }
+    }
+}
+
+/// Put a matrix (row by row) on a CRTC's colour matrix (CTM): a blob of nine S31.32 numbers (ctm.rs `kms_ctm`); none at all
+/// for identity. The CRTC keeps its own reference to the blob once it is set, so ours goes at once (none is left behind for
+/// each change).
+fn set_ctm(drm: &DrmDevice, crtc: crtc::Handle, prop: property::Handle, m: &[f64; 9]) -> Result<(), String> {
+    if *m == crate::ctm::IDENTITY {
+        return drm.set_property(crtc, prop, 0).map_err(|e| e.to_string());
+    }
+    let property::Value::Blob(blob) = drm.create_property_blob(&crate::ctm::kms_ctm(m)).map_err(|e| format!("its blob: {e}"))? else {
+        return Err("the kernel gave no blob".into());
+    };
+    let set = drm.set_property(crtc, prop, blob).map_err(|e| e.to_string());
+    let _ = drm.destroy_property_blob(blob);
+    set
+}
+
+/// What the log says of a screen's colours when it is set up (`colours`).
+fn colour_way(ctm: bool, gles: bool) -> &'static str {
+    match (ctm, gles) {
+        (true, _) => "Night Light and a colour filter through its CRTC's colour matrix (CTM)",
+        (false, true) => "no colour matrix (CTM) on its CRTC: Night Light in its gamma table, a colour filter drawn through a shader",
+        (false, false) => "drawn in software: Night Light in its gamma table, no colour filter",
+    }
+}
+
+/// Whether a CRTC's own colour matrix (CTM) is used: `YGGDRASIL_COMPOSITOR_CTM` 0 (no, off, false) leaves it alone, so Night
+/// Light goes into the gamma table and a colour filter through the shader, for a driver that shows the CTM badly and to
+/// compare the two ways with one restart.
+fn ctm_allowed() -> bool {
+    thread_local!(static A: bool = crate::switched_on(std::env::var("YGGDRASIL_COMPOSITOR_CTM").ok().as_deref()));
+    A.with(|a| *a)
 }
 
 /// The commands, for an unknown one's answer: this backend's own (`command`), the common ones (control.rs) and the tools'
@@ -1196,6 +1327,8 @@ fn scan(
             Gpu::Gles { renderer, .. } => Some(renderer.dmabuf_formats()),
             Gpu::Pixman { .. } => None,
         };
+        // the CRTC's own colour matrix, for Night Light and the colour filter (not in software drawing)
+        let ctm = property(drm, crtc, "CTM").map(|(p, _)| p.handle()).filter(|_| render_formats.is_some() && ctm_allowed());
         let mut made = set_up(&mut dev.gpu, crtc, start, conn.handle(), &output, planes.clone());
         // a fast mode the GPU refuses at this first modeset (two fast monitors can need more than it has together): the
         // screen's own mode on the CRTC, so it still gets a picture. The output keeps asking the refused one until its first
@@ -1241,6 +1374,7 @@ fn scan(
                     mode.size.h,
                     mode.refresh as f64 / 1000.0
                 );
+                eprintln!("yggdrasil-compositor: {name}: {}", colour_way(ctm.is_some(), render_formats.is_some()));
                 dev.screens.insert(
                     crtc,
                     Screen {
@@ -1256,6 +1390,9 @@ fn scan(
                         dirty: true,
                         not_before: Instant::now(),
                         gamma: None,
+                        ctm,
+                        matrix: None,
+                        filter: Default::default(),
                         vrr_capable,
                         feedback,
                         direct: None,
@@ -1776,7 +1913,7 @@ macro_rules! pointer_element {
 /// queued, the elements' states, the element that went to the screen directly, when the one that did in the last frame
 /// no longer does, why, and, while a full screen window (`$full`) is copied rather than sent directly, why (`why_held`).
 macro_rules! frame {
-    ($cache:expr, $app:expr, $renderer:expr, $out:expr, $screen:expr, $elem:ty, $flags:expr, $full:expr) => {{
+    ($cache:expr, $app:expr, $renderer:expr, $out:expr, $screen:expr, $elem:ty, $flags:expr, $full:expr, $filter:expr) => {{
         let output = $screen.output.clone();
         let mut elements: Vec<$elem> = vec![];
         if let Some(p) = pointer_element!($cache, $app, $renderer, &output) {
@@ -1784,13 +1921,13 @@ macro_rules! frame {
         }
         // the pointer is the first element when there is one
         let pointers = elements.len();
-        let clear = if $app.locked {
-            elements.extend($app.lock_elements(&mut **$renderer, &output).into_iter().map(Into::into));
-            BLACK
+        let (shown, clear): (Vec<$elem>, _) = if $app.locked {
+            ($app.lock_elements(&mut **$renderer, &output).into_iter().map(Into::into).collect(), BLACK)
         } else {
-            elements.extend($app.scene(&mut **$renderer, &output));
-            BACKGROUND
+            ($app.scene(&mut **$renderer, &output), BACKGROUND)
         };
+        // through the colour filter's shader while one is on and the CRTC has no colour matrix (the pointer stays outside)
+        elements.extend(crate::state::Draw::filtered(&mut $screen.filter, &mut **$renderer, &output, $filter, shown, clear));
         match $out.render_frame(&mut **$renderer, &elements, clear, $flags) {
             Ok(r) => {
                 let direct = match &r.primary_element {
@@ -1801,8 +1938,10 @@ macro_rules! frame {
                     (None, Some(was)) => {
                         let el = elements.iter().find(|e| e.id() == was);
                         let scale = output.current_scale().fractional_scale();
+                        // a window in the colour filter's pass is not among the elements: the filter is why
+                        let filtered = elements.iter().find_map(|e| e.change().filter(|c| *c == crate::look::Change::Filtered));
                         Some(why_composited(
-                            el.and_then(|e| e.change()),
+                            el.and_then(|e| e.change()).or(filtered),
                             el.is_some_and(|e| covers(e.geometry(scale.into()), &output)),
                             r.states.element_render_state(was.clone()),
                         ))
@@ -1954,32 +2093,8 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
     let b = &mut *guard;
     let lid_closed = b.switches.lid_closed();
     let dev = b.devices.get_mut(&node)?;
-    // the screen's tint (Night Light) into its CRTC's gamma table, when it changed
-    let want = crate::ctm::channels(&app.ctm_of(&dev.screens.get(&crtc).map(|s| s.output.name()).unwrap_or_default()));
-    if dev.screens.get(&crtc).is_some_and(|s| s.gamma != Some(want)) {
-        let drm = gpu_drm(&dev.gpu);
-        let len = drm.get_crtc(crtc).map(|c| c.gamma_length() as usize).unwrap_or(0);
-        let r = if len < 2 {
-            Err("the screen has no gamma table".to_string())
-        } else {
-            let [r, g, bl] = want.map(|f| crate::ctm::ramp(f, len));
-            drm.set_gamma(crtc, &r, &g, &bl).map_err(|e| e.to_string())
-        };
-        if r.is_ok() {
-            if want == [1.0; 3] {
-                dev.tinted.remove(&crtc);
-            } else {
-                dev.tinted.insert(crtc);
-            }
-        }
-        if let Some(s) = dev.screens.get_mut(&crtc) {
-            if let Err(e) = r {
-                // said once: tried again only when the tint changes or the screen comes back from a terminal
-                eprintln!("yggdrasil-compositor: {}: no tint: {e}", s.output.name());
-            }
-            s.gamma = Some(want);
-        }
-    }
+    // the screen's tint and colour filter on its CRTC, when they changed; the filter's matrix for a shader pass
+    let shader = colours(dev, crtc, app);
     let screen = dev.screens.get_mut(&crtc)?;
     screen.dirty = false;
     if dark(app, &screen.output, lid_closed && screen.internal) {
@@ -2066,10 +2181,10 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
     }
     let result = match (&mut dev.gpu, &mut screen.drm) {
         (Gpu::Gles { renderer, .. }, Out::Gles(out)) => {
-            frame!(b.pointer, app, renderer, out, screen, Elem, frame_flags(scanout_allowed(), full), full)
+            frame!(b.pointer, app, renderer, out, screen, Elem, frame_flags(scanout_allowed(), full), full, shader)
         }
         (Gpu::Pixman { renderer, .. }, Out::Pixman(out)) => {
-            frame!(b.pointer, app, renderer, out, screen, PixElem, frame_flags(scanout_allowed(), full), full)
+            frame!(b.pointer, app, renderer, out, screen, PixElem, frame_flags(scanout_allowed(), full), full, None)
         }
         _ => Err("the screen and its GPU do not match".into()),
     };
@@ -2272,6 +2387,28 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn night_light_and_a_colour_filter_go_into_the_ctm_as_one_matrix_or_into_the_gamma_table_and_a_shader() {
+        use super::colour_plan;
+        use crate::ctm::{times, IDENTITY};
+        let warm = [1.0, 0.0, 0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 0.5];
+        let grey = crate::filter::matrix(yggdrasil_conf::ColorFilter::Greyscale).unwrap();
+        // with a CTM: one matrix, the filter first and then the tint (a warm grey: each grey row scaled by its colour's
+        // warmth), the gamma table straight, no shader
+        let (gamma, ctm, shader) = colour_plan(&warm, Some(grey), true);
+        assert_eq!((gamma, shader), ([1.0; 3], None));
+        let m = ctm.unwrap();
+        assert_eq!(m, times(&warm, &grey));
+        assert!((0..3).all(|c| (m[3 + c] - 0.8 * grey[3 + c]).abs() < 1e-12 && (m[6 + c] - 0.5 * grey[6 + c]).abs() < 1e-12));
+        assert_ne!(m, times(&grey, &warm), "not a grey of the warm picture: that would lose the tint");
+        // neither: the identity there (no blob), nothing else
+        assert_eq!(colour_plan(&IDENTITY, None, true), ([1.0; 3], Some(IDENTITY), None));
+        // without one: the tint in the gamma table, the filter drawn; the two together are the same matrix as above
+        let (gamma, ctm, shader) = colour_plan(&warm, Some(grey), false);
+        assert_eq!((gamma, ctm, shader), ([1.0, 0.8, 0.5], None, Some(grey)));
+        assert_eq!(colour_plan(&warm, None, false), ([1.0, 0.8, 0.5], None, None));
+    }
+
     #[test]
     fn variable_refresh_follows_full_screen_unless_told_otherwise() {
         use super::{parse_vrr, vrr_wanted, VrrPolicy};

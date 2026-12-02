@@ -85,7 +85,9 @@ it has run on hardware yet. Each part and its check:
     yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S]]... [--run COMMAND ...]
 
 (`--backend headless` is the same.) No window, no screen, no GPU and no input devices: each output is a picture in memory, drawn with
-Smithay's software renderer (pixman), so it runs in a CI container. Source: `src/headless.rs`.
+Smithay's software renderer (pixman), so it runs in a CI container. Source: `src/headless.rs`. Since 2026-12-02
+`YGGDRASIL_COMPOSITOR_RENDERER=gles` draws the screens with OpenGL ES on Mesa's software device instead (still no GPU), each
+changed frame read back into its picture: the hardware backend's way of drawing, for the colour filters' shader (below).
 - **Outputs**: `--outputs 2 --size 1600x900 --scale 1.5` gives two alike, `--output 1600x900 --output 1280x720@1.5` one of each;
   default one 1920x1080 at scale 1. They are named HEADLESS-1, HEADLESS-2 ... and sit side by side from 0,0. Each is a wl_output
   (version 4, with its name) and an xdg-output with its logical size and place.
@@ -579,6 +581,54 @@ headless tests run in CI the whole time.
 
 Debugging: `YGGDRASIL_COMPOSITOR_DEBUG=1` prints pointer positions, button presses and move requests. To drive it from a script, move the host pointer
 with `ydotool` in small steps (the host accelerates movement by about 1.7x) and read the positions it prints.
+
+## Colour filters (2026-12-02, YGG-209)
+
+Settings > Accessibility's colour filters left with Hyprland on 2026-11-29: they were its screen shaders. They are back, done by
+this compositor (`packages/compositor/src/filter.rs`): greyscale, protanopia, deuteranopia and tritanopia, chosen in Settings
+(panel.conf's `color_filter`, which the compositor reads as the file is written, so a choice shows at once and again after a
+sign-in). Every step of the old shaders was linear (colour to the eye's cone responses, the missing cone made from the other
+two, back to colour, what was lost moved into channels the person tells apart), so each filter is one 3x3 matrix; a unit test
+holds the matrices to the old shaders' steps on sample colours.
+
+A filter mixes colours (grey is all three; the colour-blind ones move red into green and blue), which the CRTC's gamma table,
+where Night Light's tint went, cannot do: it scales each colour by itself. So I decided on this, in this order:
+- **The GPU's own colour matrix** (the CRTC's KMS `CTM` property) wherever the screen's CRTC has one and the screen is drawn with
+  OpenGL ES. It costs nothing to draw and keeps direct scanout, because the display hardware applies it as it scans the picture
+  out. Night Light moves into it too, one matrix: the filter first and then the tint (a warm grey at night, not the grey of a
+  warm picture), and the gamma table stays straight. I chose one matrix over the filter in the CTM and the tint in the gamma table
+  because the kernel's legacy gamma call, which Night Light uses, clears the CTM on atomic drivers: the two would have to be
+  set in a fixed order every time either changed. One matrix is one call, it is exact for any tint (the gamma table holds only
+  the scale of each colour), and a session ending clears it as it clears the gamma table. The numbers go to the kernel as
+  S31.32 sign-magnitude fixed point (not two's complement), unit-tested. A CTM the driver refuses (a number out of its range)
+  is not tried again on that screen: it goes the second way from then on, and the log says so. Each screen's line at its
+  set-up says which way it goes. `YGGDRASIL_COMPOSITOR_CTM=0` leaves the CTM alone, to compare the two ways with a restart.
+- **A shader pass** where the CRTC has none (and nested, and headless with OpenGL ES): the screen is drawn into a picture of
+  its own on the GPU (the size of the screen: 8 MB at 1920x1080 while a filter is on, freed when it goes off), and that picture
+  through the filter's shader onto the screen; only what changed is drawn, both times. Night Light stays in the gamma table,
+  which scales what the shader made: the same matrix as above. **While a filter is on and the screen has no CTM, no window goes
+  to that screen directly (direct scanout ends)**: a full screen game is copied through the pass every frame, and the log's
+  reason says the filter. The pointer is not filtered this way (it stays on its own plane, or is drawn over the picture).
+- **Nothing in software drawing** (pixman: Safe Mode, a machine without OpenGL ES), Settings says so under the filters. Safe
+  Mode is for getting a broken desktop back, so it does not use the CTM either.
+
+Screen copies (grim, the portal, Sunshine) are drawn again from the windows, so they carry neither the filter nor Night Light.
+
+Proof: unit tests (the matrices, the CTM's encoding, where the tint and the filter go, and the shader pass on Mesa's software
+OpenGL ES: four colours through each filter read back as the matrix makes them, only what changed drawn again, the picture
+freed with the filter off); `tests/outputs.rs` `a_colour_filter_draws_every_screen_through_its_matrix_at_once` (headless with
+OpenGL ES, two screens and a third plugged in: a filtered pixel on each, greyscale from the file at the start, protanopia and
+off the moment the file changes, nothing drawn while nothing changes). In the test machine (virgl, which has no CTM, so the
+shader way, 2026-12-02): the whole screen grey with greyscale (Settings' purple accent 124,84,214 became 102,102,102), the
+accent 124,104,239 with protanopia, as the matrices make them, each the moment the file was written; idle 0.00 ms of CPU in 20 s
+with the filter on and off; with software drawing (`YGGDRASIL_COMPOSITOR_RENDERER=pixman`) the colours as they are and the
+log line saying no filter. The CTM way has not been seen on a real GPU yet.
+
+Its cost, headless (release build, 1920x1080 with a bar, a dock and three windows, `tests/look.rs filter_cost`, two runs of three
+rounds each, alternating; llvmpipe draws on the CPU, so these are the most a GPU's pass could cost, and the headless backend reads
+every changed frame back, with or without the filter): an 800x600 window drawn anew took 80.7-84.1 ms of CPU a frame with no
+filter and 86.8-89.1 ms with greyscale, across llvmpipe's 16 threads on this PC; with llvmpipe on one thread (`LP_NUM_THREADS=0`) 17.9-18.4
+against 22.3-22.7 ms, about 4.4 ms more for the pass. Idle with the filter on: 0 µs of CPU in 5 s, nothing drawn.
 
 ## Lightness (a rule for all of Yggdrasil)
 Yggdrasil must stay as light and quick as the features allow, on any machine, including old and small ones. For the compositor that means: nothing is drawn while

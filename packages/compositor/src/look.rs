@@ -738,6 +738,8 @@ pub enum Change {
     Rounded,
     /// cut off at its window's edge (the program drew outside its window: a shadow of its own)
     Cut,
+    /// drawn through a colour filter's shader with the rest of the screen (filter.rs: a screen without a colour matrix of its own)
+    Filtered,
 }
 
 impl std::fmt::Display for Change {
@@ -747,6 +749,7 @@ impl std::fmt::Display for Change {
             Change::Faded => "the compositor fades it (an animation)",
             Change::Rounded => "the compositor rounds its corners",
             Change::Cut => "the compositor cuts off what the program draws outside its window",
+            Change::Filtered => "a colour filter is on and the screen's CRTC has no colour matrix: the screen is drawn through a shader",
         })
     }
 }
@@ -1175,7 +1178,6 @@ pub(crate) mod storage {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
     use smithay::backend::renderer::element::surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement};
     use smithay::backend::renderer::element::{Kind, RenderElement, UnderlyingStorage};
     use smithay::backend::renderer::gles::GlesRenderer;
@@ -1284,18 +1286,7 @@ pub(crate) mod storage {
     /// The GPU renderer on Mesa's software OpenGL ES (llvmpipe, through its software EGL device: no GPU, no screen); None, and
     /// the test skipped, where there is none.
     pub(crate) fn software_gles() -> Option<GlesRenderer> {
-        let Some(device) = EGLDevice::enumerate().ok().and_then(|mut all| all.find(|d| d.is_software())) else {
-            eprintln!("no software EGL device (Mesa): skipped");
-            return None;
-        };
-        // SAFETY: the test makes no EGL display outside Smithay, which tracks its own; the context keeps the display
-        let Ok(display) = (unsafe { EGLDisplay::new(device) }) else {
-            eprintln!("the software EGL device gave no display: skipped");
-            return None;
-        };
-        let context = EGLContext::new(&display).expect("an EGL context");
-        // SAFETY: the context is current only on the test's thread
-        Some(unsafe { GlesRenderer::new(context) }.expect("OpenGL ES"))
+        crate::headless::software_gles().map_err(|e| eprintln!("{e}: skipped")).ok()
     }
 
     #[test]

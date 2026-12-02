@@ -429,7 +429,9 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     says installing needs a newer Heimdall privacy package and takes nothing.
 
 - **Accessibility** (`src/accessibility.rs`, near the top of the sidebar; Appearance keeps a row to it): text and control
-  size, high contrast, pointer size, zoom, reduce motion, "Use these at the login screen too" (the text size and high
+  size, high contrast, colour filters (greyscale, protanopia, deuteranopia, tritanopia: panel.conf's `color_filter`, which the
+  compositor draws every screen through at once; a line says software drawing shows none), pointer size, zoom, reduce motion,
+  "Use these at the login screen too" (the text size and high
   contrast for the login screen, through its root helper: LOGIN_SCREEN.md), and rows to key repeat and the on-screen
   keyboard. What each does and what is still missing: docs/ACCESSIBILITY.md.
 

@@ -26,6 +26,7 @@ mod corners;
 mod ctm;
 mod deco;
 mod draw;
+mod filter;
 mod grabs;
 mod headless;
 mod icons;
@@ -393,6 +394,7 @@ fn run_nested(
 
     serve(&event_loop, display, &mut app, run, true)?;
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
+    let mut filter = filter::Screen::default();
     let start = std::time::Instant::now();
     let mut dh2 = dh.clone();
     event_loop.handle().insert_source(winit, move |event, _, app| match event {
@@ -406,21 +408,15 @@ fn run_nested(
             let damage: Option<Vec<Rectangle<i32, smithay::utils::Physical>>> = {
                 let age = backend.buffer_age().unwrap_or(0);
                 let Ok((renderer, mut fb)) = backend.bind() else { return };
-                let d = if app.locked {
-                    // While the session is locked only the locker's own picture is drawn: nothing of the session shows.
-                    let elements = app.lock_elements(renderer, &output);
-                    damage_tracker
-                        .render_output(renderer, &mut fb, age, &elements, [0.0f32, 0.0, 0.0, 1.0])
-                        .ok()
-                        .and_then(|r| r.damage.cloned())
+                // While the session is locked only the locker's own picture is drawn: nothing of the session shows.
+                let (elements, clear): (Vec<state::Elem>, [f32; 4]) = if app.locked {
+                    (app.lock_elements(renderer, &output).into_iter().map(Into::into).collect(), [0.0, 0.0, 0.0, 1.0])
                 } else {
-                    let elements = app.scene(renderer, &output);
-                    damage_tracker
-                        .render_output(renderer, &mut fb, age, &elements, [0.05f32, 0.05, 0.08, 1.0])
-                        .ok()
-                        .and_then(|r| r.damage.cloned())
+                    (app.scene(renderer, &output), [0.05, 0.05, 0.08, 1.0])
                 };
-                d
+                // through the colour filter's shader while one is on (filter.rs)
+                let elements = filter.through(renderer, &output, app.filter_matrix(), elements, clear);
+                damage_tracker.render_output(renderer, &mut fb, age, &elements, clear).ok().and_then(|r| r.damage.cloned())
             };
             // only what changed is sent on; a frame with no change at all is not even submitted
             if let Some(d) = &damage {

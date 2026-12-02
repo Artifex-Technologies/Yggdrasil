@@ -126,6 +126,39 @@ impl AlertLevel {
     }
 }
 
+/// A colour filter the compositor draws every screen through (Settings > Accessibility).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColorFilter {
+    None,
+    /// Shades of grey only.
+    Greyscale,
+    /// For red-blindness: what reds lose moved into colours a protanope sees.
+    Protanopia,
+    /// For green-blindness.
+    Deuteranopia,
+    /// For blue-yellow blindness.
+    Tritanopia,
+}
+
+impl ColorFilter {
+    pub const ALL: [ColorFilter; 5] =
+        [ColorFilter::None, ColorFilter::Greyscale, ColorFilter::Protanopia, ColorFilter::Deuteranopia, ColorFilter::Tritanopia];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ColorFilter::None => "none",
+            ColorFilter::Greyscale => "greyscale",
+            ColorFilter::Protanopia => "protanopia",
+            ColorFilter::Deuteranopia => "deuteranopia",
+            ColorFilter::Tritanopia => "tritanopia",
+        }
+    }
+
+    pub fn parse(v: &str) -> Option<ColorFilter> {
+        ColorFilter::ALL.into_iter().find(|f| f.as_str() == v)
+    }
+}
+
 /// The least opaque Minos may be made, so it stays readable.
 pub const MINOS_OPACITY_MIN: u32 = 30;
 
@@ -175,6 +208,9 @@ pub struct PanelConf {
     pub reduce_motion: bool,
     /// The desktop's own apps, the panel and the lock screen in black and white with strong lines (Settings > Accessibility).
     pub high_contrast: bool,
+    /// The colour filter the compositor draws the screens through (Settings > Accessibility; the compositor reads it as the
+    /// file is written).
+    pub color_filter: ColorFilter,
     /// The assistant says its answer aloud after a spoken question (Super+S).
     pub assistant_speaks: bool,
     /// The colours of the voice island wave: 0 copper, 1 Siri, 2 the accent purple (the default).
@@ -218,6 +254,7 @@ impl Default for PanelConf {
             text_scale: 100,
             reduce_motion: false,
             high_contrast: false,
+            color_filter: ColorFilter::None,
             assistant_speaks: true,
             voice_wave: 2,
             security_alerts: AlertLevel::Warning,
@@ -302,6 +339,7 @@ impl PanelConf {
                 "assistant_speaks" | "sarina_speaks" => c.assistant_speaks = !matches!(v, "no" | "false" | "off" | "0"),
                 "reduce_motion" => c.reduce_motion = matches!(v, "yes" | "true" | "on" | "1"),
                 "high_contrast" => c.high_contrast = matches!(v, "yes" | "true" | "on" | "1"),
+                "color_filter" => c.color_filter = ColorFilter::parse(v).unwrap_or(c.color_filter),
                 "own_wallpaper" => c.own_wallpaper = matches!(v, "yes" | "true" | "on" | "1"),
                 "minos_first_window" => {
                     c.minos_first_window = StartIn::parse(v).filter(|x| *x != StartIn::Here).unwrap_or(c.minos_first_window)
@@ -327,7 +365,7 @@ impl PanelConf {
     pub fn to_text(&self) -> String {
         format!(
             "# How the top bar and dock look. Edited by Settings (Appearance).\n\
-             dock_pos = {}\ndock_icon = {}\ndock_gap = {}\nclock_24h = {}\nstart_theme = {}\ndock_opacity = {}\ndock_color = {}\nbar_opacity = {}\nbar_color = {}\nclipboard_history = {}\nsearch_subfolders = {}\nshow_hidden = {}\ndrive_status = {}\ndeveloper = {}\nnotify_toasts = {}\nnotify_pane = {}\nnotify_dnd = {}\nnotify_sound = {}\nown_wallpaper = {}\ntext_scale = {}\nreduce_motion = {}\nhigh_contrast = {}\nassistant_speaks = {}\nvoice_wave = {}\nsecurity_alerts = {}\nminos_first_window = {}\nminos_more_windows = {}\nminos_new_tab = {}\nminos_transparent = {}\nminos_opacity = {}\n",
+             dock_pos = {}\ndock_icon = {}\ndock_gap = {}\nclock_24h = {}\nstart_theme = {}\ndock_opacity = {}\ndock_color = {}\nbar_opacity = {}\nbar_color = {}\nclipboard_history = {}\nsearch_subfolders = {}\nshow_hidden = {}\ndrive_status = {}\ndeveloper = {}\nnotify_toasts = {}\nnotify_pane = {}\nnotify_dnd = {}\nnotify_sound = {}\nown_wallpaper = {}\ntext_scale = {}\nreduce_motion = {}\nhigh_contrast = {}\ncolor_filter = {}\nassistant_speaks = {}\nvoice_wave = {}\nsecurity_alerts = {}\nminos_first_window = {}\nminos_more_windows = {}\nminos_new_tab = {}\nminos_transparent = {}\nminos_opacity = {}\n",
             match self.dock_pos {
                 DockPos::Bottom => "bottom",
                 DockPos::Left => "left",
@@ -354,6 +392,7 @@ impl PanelConf {
             self.text_scale,
             if self.reduce_motion { "yes" } else { "no" },
             if self.high_contrast { "yes" } else { "no" },
+            self.color_filter.as_str(),
             if self.assistant_speaks { "yes" } else { "no" },
             self.voice_wave,
             self.security_alerts.as_str(),
@@ -444,6 +483,7 @@ mod tests {
             text_scale: 150,
             reduce_motion: true,
             high_contrast: true,
+            color_filter: ColorFilter::Deuteranopia,
             assistant_speaks: false,
             voice_wave: 2,
             security_alerts: AlertLevel::Critical,
@@ -476,5 +516,8 @@ mod tests {
         assert!(PanelConf::parse("").search_subfolders && !PanelConf::parse("search_subfolders = no").search_subfolders);
         assert_eq!(PanelConf::parse("dock_pos = left").dock_pos, DockPos::Left);
         assert_eq!(PanelConf::parse("dock_pos = sideways").dock_pos, DockPos::Bottom);
+        assert_eq!(PanelConf::parse("color_filter = tritanopia").color_filter, ColorFilter::Tritanopia);
+        assert_eq!(PanelConf::parse("color_filter = ../x").color_filter, ColorFilter::None, "only the filters there are");
+        assert!(ColorFilter::ALL.iter().all(|f| ColorFilter::parse(f.as_str()) == Some(*f)));
     }
 }

@@ -16,7 +16,8 @@ the last updates, with or without the network, and the same password as always.
 - **No start-up programs.** The autostart folder and the session's other services are not started. The panel, the password
   box and the idle watch run, so the screen still locks.
 - **Software drawing.** The compositor draws without the graphics driver and programs are pointed at Mesa's software
-  drawing. When the compositor cannot start that way it is started once more with the driver.
+  drawing. When the compositor cannot start that way it is started once more with the driver. The colour filters
+  (Settings > Accessibility) are not shown in software drawing; Night Light still is.
 - **The network off**, unless the entry with network was chosen: networking is switched off before the desktop starts and
   back on when the session ends. Should the computer lose power in between, the next sign-in of any kind switches it back
   on. A network that was already off stays off. Where Heimdall holds the network off until someone signs in ("Connect

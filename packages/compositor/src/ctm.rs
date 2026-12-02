@@ -9,9 +9,10 @@
 //! - One program at a time: the first manager bound while none is counts; another is told `blocked` (version 2) and what it
 //!   sets is ignored. When the one that counts goes, every screen is back to no tint.
 //! - A commit sets every screen at once: the ones it named to their matrix, the others to none (identity).
-//! - The hardware backend puts a screen's matrix into its CRTC's gamma table (udev.rs): each colour is scaled by its row of the
-//!   matrix (`channels`), exact for the diagonal matrices hyprsunset sends for a colour temperature, and costs nothing to draw.
-//!   Headless, the matrices are only kept, for `ctl ctm` and the tests.
+//! - The hardware backend puts a screen's matrix, times the colour filter's (filter.rs), into its CRTC's own colour matrix (the
+//!   `CTM` property, as `kms_ctm` encodes it) where the CRTC has one and the screen is drawn with OpenGL ES; elsewhere into its
+//!   gamma table (udev.rs): each colour scaled by its row of the matrix (`channels`), exact for the diagonal matrices of a
+//!   colour temperature. Either costs nothing to draw. Headless, the matrices are only kept, for `ctl ctm` and the tests.
 //!
 //! protocols/hyprland-ctm-control-v1.xml is hyprland-protocols' (BSD-3-Clause, its notice inside the file).
 use crate::state::App;
@@ -97,6 +98,22 @@ pub fn ramp(factor: f64, len: usize) -> Vec<u16> {
     (0..len).map(|i| ((i as f64 / last) * factor.clamp(0.0, 1.0) * 65535.0).round() as u16).collect()
 }
 
+/// A number as the kernel's colour matrix (struct drm_color_ctm) takes it: S31.32 sign-magnitude fixed point, not two's
+/// complement: the top bit the sign, then the magnitude's 31 bits of whole number and 32 of fraction.
+pub fn s31_32(v: f64) -> u64 {
+    let magnitude = (v.abs().min(2147483647.0) * 4294967296.0).round() as u64;
+    if v < 0.0 && magnitude != 0 {
+        magnitude | 1 << 63
+    } else {
+        magnitude
+    }
+}
+
+/// A matrix (row by row) as a CTM blob's nine numbers, row by row as the kernel reads them (out = M x in).
+pub fn kms_ctm(m: &[f64; 9]) -> [u64; 9] {
+    m.map(s31_32)
+}
+
 impl App {
     /// A screen's matrix now: a program's (through the protocol) times the desktop's own tint; identity when it has neither.
     pub fn ctm_of(&self, name: &str) -> [f64; 9] {
@@ -105,6 +122,11 @@ impl App {
             Some(own) => times(&program, &own),
             None => program,
         }
+    }
+
+    /// The colour filter's matrix (filter.rs), None without one.
+    pub fn filter_matrix(&self) -> Option<[f64; 9]> {
+        crate::filter::matrix(self.filter)
     }
 
     /// The desktop's tint for every screen (`ctm set` / `ctm clear`); the same one again changes nothing.
@@ -225,5 +247,30 @@ mod tests {
         assert_eq!(*ramp(1.0, 1024).last().unwrap(), 65535);
         // no tint is a straight table, each step its own value: what a CRTC gets back when the session ends (udev.rs: untint)
         assert!(ramp(1.0, 256).iter().enumerate().all(|(i, v)| usize::from(*v) == i * 257));
+    }
+
+    #[test]
+    fn a_colour_matrix_goes_to_the_kernel_in_s31_32_sign_magnitude() {
+        const ONE: u64 = 1 << 32;
+        const MINUS: u64 = 1 << 63;
+        assert_eq!(s31_32(1.0), ONE);
+        assert_eq!(s31_32(0.5), 1 << 31);
+        assert_eq!(s31_32(0.0), 0);
+        assert_eq!(s31_32(-0.0), 0, "no negative zero");
+        // the sign is the top bit and the magnitude stays as it is: not two's complement
+        assert_eq!(s31_32(-1.0), MINUS | ONE);
+        assert_eq!(s31_32(-0.25), MINUS | 1 << 30);
+        assert_ne!(s31_32(-1.0), (-(ONE as i64)) as u64);
+        // whole numbers above 1 and fractions to 2^-32 (the tritanopia filter has 3.36)
+        assert_eq!(s31_32(3.0), 3 * ONE);
+        let v = 3.36558;
+        let back = (s31_32(v) as f64) / ONE as f64;
+        assert!((back - v).abs() <= 0.5 / ONE as f64, "{back}");
+        let back = -((s31_32(-v) & !MINUS) as f64) / ONE as f64;
+        assert!((back + v).abs() <= 0.5 / ONE as f64);
+        // the largest magnitude there is, never spilling into the sign
+        assert_eq!(s31_32(1e12) & MINUS, 0);
+        assert_eq!(kms_ctm(&IDENTITY), [ONE, 0, 0, 0, ONE, 0, 0, 0, ONE]);
+        assert_eq!(kms_ctm(&[0.0, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0])[1], MINUS | 1 << 31, "row by row");
     }
 }

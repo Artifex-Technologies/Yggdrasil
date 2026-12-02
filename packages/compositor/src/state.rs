@@ -79,6 +79,8 @@ smithay::render_elements! {
     Clipped = crate::look::Clipped<GlesRenderer>,
     Piece = crate::look::Piece<GlesRenderer>,
     Strip = crate::look::Strip,
+    /// the screen drawn through a colour filter's shader (filter.rs)
+    Filter = crate::filter::FilterElement,
 }
 
 smithay::render_elements! {
@@ -97,6 +99,7 @@ impl Elem {
         match self {
             Elem::Clipped(c) => c.change(),
             Elem::Opaque(o) => o.change(),
+            Elem::Filter(_) => Some(crate::look::Change::Filtered),
             _ => None,
         }
     }
@@ -110,6 +113,7 @@ impl Elem {
             Elem::Clipped(_) => "a window",
             Elem::Piece(_) => "a window's border, corner or shadow",
             Elem::Strip(_) => "a solid strip (a border or the window switcher)",
+            Elem::Filter(_) => "the screen's picture through the colour filter",
             _ => "something else",
         }
     }
@@ -157,6 +161,16 @@ pub trait Draw:
         opaque: bool,
         shape: crate::look::Shape,
     ) -> Vec<Self::Elem>;
+    /// What a screen shows of its `elements` with the colour filter's `matrix` (none: no filter): drawn through the shader pass
+    /// (filter.rs). Software drawing has no filter: the elements as they are.
+    fn filtered(
+        pass: &mut crate::filter::Screen,
+        renderer: &mut Self,
+        output: &Output,
+        matrix: Option<[f64; 9]>,
+        elements: Vec<Self::Elem>,
+        clear: [f32; 4],
+    ) -> Vec<Self::Elem>;
 }
 
 impl Draw for GlesRenderer {
@@ -176,6 +190,17 @@ impl Draw for GlesRenderer {
             None => els.into_iter().map(|e| Elem::Clipped(crate::look::Clipped::new(e, shape))).collect(),
         }
     }
+
+    fn filtered(
+        pass: &mut crate::filter::Screen,
+        renderer: &mut Self,
+        output: &Output,
+        matrix: Option<[f64; 9]>,
+        elements: Vec<Elem>,
+        clear: [f32; 4],
+    ) -> Vec<Elem> {
+        pass.through(renderer, output, matrix, elements, clear)
+    }
 }
 
 impl Draw for PixmanRenderer {
@@ -189,6 +214,17 @@ impl Draw for PixmanRenderer {
         shape: crate::look::Shape,
     ) -> Vec<PixElem> {
         els.into_iter().map(|e| PixElem::Clipped(crate::look::Clipped::new(e, shape))).collect()
+    }
+
+    fn filtered(
+        _: &mut crate::filter::Screen,
+        _: &mut Self,
+        _: &Output,
+        _: Option<[f64; 9]>,
+        els: Vec<PixElem>,
+        _: [f32; 4],
+    ) -> Vec<PixElem> {
+        els
     }
 }
 
@@ -465,6 +501,8 @@ pub struct App {
     pub clock: crate::look::Clock,
     /// the screens' colour matrices (ctm.rs: Night Light)
     pub ctm: crate::ctm::Ctm,
+    /// the colour filter every screen is drawn through (panel.conf, Settings > Accessibility; filter.rs)
+    pub filter: yggdrasil_conf::ColorFilter,
     pub closing: Vec<crate::look::Closing>,
     /// The backend takes a closing window's last picture from the screen (headless); without that there is no closing animation.
     pub pictures_of_closing: bool,
@@ -1179,6 +1217,7 @@ impl App {
             look_stamps: [None, None],
             clock: Default::default(),
             ctm: Default::default(),
+            filter: yggdrasil_conf::ColorFilter::None,
             closing: vec![],
             pictures_of_closing: false,
         }
@@ -2348,11 +2387,17 @@ impl App {
             let (b, _) = shortcuts::load(&std::fs::read_to_string(shortcuts::config_path()).unwrap_or_default());
             self.bindings = b;
         }
-        // the accent, the style and "reduce motion" (appearance.conf, panel.conf)
+        // the accent, the style and "reduce motion" (appearance.conf, panel.conf), and the colour filter (panel.conf)
         let look_t = crate::look::Look::files().map(|f| f.and_then(stamp));
         if look_t != self.look_stamps {
             self.look_stamps = look_t;
             self.pointer_files_changed();
+            let filter = yggdrasil_conf::PanelConf::load().color_filter;
+            if filter != self.filter {
+                eprintln!("yggdrasil-compositor: colour filter: {}", filter.as_str());
+                self.filter = filter;
+                self.wake();
+            }
             let look = crate::look::Look::load();
             if look != self.look {
                 let gaps = (look.gaps_in, look.gaps_out, look.border) != (self.look.gaps_in, self.look.gaps_out, self.look.border);

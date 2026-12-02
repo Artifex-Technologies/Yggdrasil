@@ -1,5 +1,15 @@
 # Accessibility audit (2026-10-16)
 
+**Status 2026-12-02 (YGG-209):** the colour filters are back in Settings > Accessibility, done by Yggdrasil's compositor:
+greyscale, and red-green (protanopia), green-red (deuteranopia) and blue-yellow (tritanopia), the same Daltonize corrections
+the Hyprland screen shaders made until 2026-11-29, now each one colour matrix (`packages/compositor/src/filter.rs`). Settings
+writes panel.conf's `color_filter`; the compositor reads it as the file is written, so a choice is in force at once and again
+at the next sign-in, on every screen and on one plugged in later. Where a screen's graphics card has a colour matrix of its own
+(the CTM), the filter goes there with Night Light's tint as one matrix and costs nothing to draw; elsewhere the compositor
+draws the screen through a shader. With software drawing (Safe Mode) there is no filter, and the page says so. Proof: the
+matrices held to the old shaders' steps, and a filtered pixel read on two screens headless (`tests/outputs.rs`,
+`a_colour_filter_draws_every_screen_through_its_matrix_at_once`); not yet seen on a real screen.
+
 **Status 2026-12-02 (YGG-29):** Settings > Accessibility's text size, high contrast and reduce motion reach the panel and the
 lock screen, not only the egui apps. The bar, the start menu (both themes), Fylgja, the calendar and the Notification Center,
 notification pop-ups, tray and dock menus, the window lists, add-on cards, the volume pill, the log-out card, the shortcuts card

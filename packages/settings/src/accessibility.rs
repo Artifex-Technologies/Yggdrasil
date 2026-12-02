@@ -6,20 +6,35 @@
 //! - Zoom: the magnifier around the pointer (the compositor's `zoom`, through yggdrasil-wm), the same one Super+Alt+= / - / 0
 //!   change.
 //! - Pointer size (`ygg-theme cursor-size`: the compositor at once, programs as they start, everything at the next sign-in).
+//! - Colour filters: greyscale and three for colour blindness (panel.conf's `color_filter`), which the compositor draws every
+//!   screen through as the file is written (its packages/compositor/src/filter.rs: the GPU's own colour matrix where it has
+//!   one, else a shader). Software drawing (Safe Mode) shows none: the page says so.
 //! - Links to key repeat (Keyboard) and the on-screen keyboard (tablet mode, Displays).
 //! - "Use these at the login screen too": the login screen cannot read anyone's home folder, so this hands it the text size
 //!   and high contrast (yggdrasil_conf::greeter) through the root helper the panel already uses for the login screen's main
 //!   display (`pkexec /usr/lib/yggdrasil/greeter-display --accessibility SIZE on|off`; polkit: yes without a password for an
 //!   account signed in here), again whenever either changes while it is on; off removes the login screen's copy.
 //!
-//! Left out because nothing can do them yet: colour filters (the compositor has none), sticky, slow and bounce keys, mono
-//! audio (PipeWire needs a filter chain set up for it).
+//! Left out because nothing can do them yet: sticky, slow and bounce keys, mono audio (PipeWire needs a filter chain set up for
+//! it).
 
 use eframe::egui;
 use yggdrasil_conf::greeter::{self, Access};
+use yggdrasil_conf::ColorFilter;
 use yggdrasil_ui::theme::Palette;
 
 use crate::{loading, peripherals, sys, ui, App, Page};
+
+/// A colour filter's title and what it is for.
+pub fn filter_words(f: ColorFilter) -> (&'static str, &'static str) {
+    match f {
+        ColorFilter::None => ("Off", "For colour blindness, or to see the screen in grey"),
+        ColorFilter::Greyscale => ("Greyscale", "Shades of grey only"),
+        ColorFilter::Protanopia => ("Red-green (protanopia)", "Reds made easier to tell from greens"),
+        ColorFilter::Deuteranopia => ("Green-red (deuteranopia)", "Greens made easier to tell from reds"),
+        ColorFilter::Tritanopia => ("Blue-yellow (tritanopia)", "Blues made easier to tell from yellows"),
+    }
+}
 
 /// The pointer sizes ygg-theme takes.
 pub const CURSOR_SIZES: [u32; 5] = [24, 32, 48, 64, 96];
@@ -83,7 +98,8 @@ impl App {
         let Some(st) = self.data.access.clone() else { return loading(ui) };
         let mut conf = yggdrasil_conf::PanelConf::load();
         let mut conf_changed = false;
-        let mut motion_changed = false;
+        // the compositor is to read the file again at once (reduce motion: its window animations; a colour filter)
+        let mut reload = false;
         // the text size or high contrast changed (what the login screen's copy holds)
         let mut look_changed = false;
         let mut login_screen: Option<bool> = None;
@@ -124,6 +140,18 @@ impl App {
                     }
                 },
             );
+            let (title, about) = filter_words(conf.color_filter);
+            ui::row(ui, pal, false, "Colour filters", Some(about), |ui| {
+                egui::ComboBox::from_id_salt("colour-filter").selected_text(title).width(220.0).show_ui(ui, |ui| {
+                    for f in ColorFilter::ALL {
+                        if ui.selectable_label(f == conf.color_filter, filter_words(f).0).clicked() && f != conf.color_filter {
+                            conf.color_filter = f;
+                            conf_changed = true;
+                            reload = true;
+                        }
+                    }
+                });
+            });
             ui::row(ui, pal, false, "Pointer size", None, |ui| {
                 let labels: Vec<String> = CURSOR_SIZES.iter().map(|s| s.to_string()).collect();
                 let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
@@ -171,7 +199,7 @@ impl App {
                 |ui| {
                     if ui::switch(ui, pal, &mut conf.reduce_motion).changed() {
                         conf_changed = true;
-                        motion_changed = true;
+                        reload = true;
                     }
                 },
             );
@@ -212,7 +240,8 @@ impl App {
         ui::footnote(
             ui,
             pal,
-            "Not here yet: colour filters, sticky, slow and bounce keys, and mono audio. \
+            "Colour filters need the graphics card's drawing: in Safe Mode, or wherever the desktop draws in software, they \
+             are not shown. Not here yet: sticky, slow and bounce keys, and mono audio. \
              Super+Alt+S starts or stops the screen reader (Orca) when it is installed.",
         );
         // while the login screen uses this account's choice, it follows each change
@@ -220,8 +249,8 @@ impl App {
         if conf_changed {
             self.change(ctx, move || {
                 conf.save()?;
-                // the compositor reads the setting again, so its window animations follow
-                if motion_changed {
+                // the compositor reads the file again now (it would within a tenth of a second by itself)
+                if reload {
                     if let Some(d) = sys::desk() {
                         d.reload()?;
                     }
@@ -274,5 +303,13 @@ mod tests {
         let mut c = yggdrasil_conf::PanelConf::default();
         (c.text_scale, c.high_contrast) = (200, false);
         assert_eq!(Access::of(&c), Access { text_scale: 200, high_contrast: false });
+    }
+
+    #[test]
+    fn every_colour_filter_has_a_title_of_its_own_and_says_what_it_is_for() {
+        let titles: std::collections::HashSet<&str> = ColorFilter::ALL.iter().map(|f| filter_words(*f).0).collect();
+        assert_eq!(titles.len(), ColorFilter::ALL.len());
+        assert!(ColorFilter::ALL.iter().all(|f| !filter_words(*f).1.is_empty()));
+        assert_eq!(filter_words(ColorFilter::None).0, "Off");
     }
 }

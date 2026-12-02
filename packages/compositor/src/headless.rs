@@ -7,6 +7,13 @@
 //!       --output WxH@S   one output of its own size and scale; repeat for more (instead of --outputs/--size/--scale)
 //!   (`--backend headless` is the same as `--headless`.)
 //!
+//! With YGGDRASIL_COMPOSITOR_RENDERER=gles the screens are drawn with OpenGL ES instead, on Mesa's software device (llvmpipe:
+//! still no GPU) and read back into their pictures after each frame that changed something: the hardware backend's way of
+//! drawing, the colour filter's shader pass (filter.rs) with it. A window drawn on its own (a copy of it, its top strip) stays
+//! pixman's. While a filter is on, a screen's picture and the copies made from it are the screen as it shows, filter and
+//! all (on the hardware a copy is drawn again without it), and a window closes without its animation (its last picture
+//! would be filtered twice).
+//!
 //! It expects a private XDG_RUNTIME_DIR (a test's own folder) and refuses the shared /run/user/UID one unless
 //! YGGDRASIL_COMPOSITOR_SHARED_RUNTIME=1; WAYLAND_DISPLAY, DISPLAY and the other compositors' variables are cleared before
 //! anything starts, so nothing it starts can reach the running desktop. XWayland is left out unless YGGDRASIL_COMPOSITOR_XWAYLAND=1.
@@ -86,8 +93,9 @@ use std::time::{Duration, Instant};
 
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
+use smithay::backend::renderer::gles::{GlesRenderbuffer, GlesRenderer};
 use smithay::backend::renderer::pixman::PixmanRenderer;
-use smithay::backend::renderer::{Bind, Offscreen};
+use smithay::backend::renderer::{Bind, ExportMem, Offscreen};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
@@ -252,10 +260,19 @@ struct Screen {
     drawn: bool,
     /// something on it changed since a copy that waits for a change (copy_with_damage) was last made
     changed: bool,
+    /// drawn with OpenGL ES: the picture on the GPU it is drawn into, and the colour filter's pass
+    gl: Option<GlScreen>,
+}
+
+struct GlScreen {
+    target: GlesRenderbuffer,
+    filter: crate::filter::Screen,
 }
 
 pub struct Headless {
     renderer: PixmanRenderer,
+    /// OpenGL ES on Mesa's software device (YGGDRASIL_COMPOSITOR_RENDERER=gles): the screens are drawn with it
+    gl: Option<Box<GlesRenderer>>,
     /// a picture for each output in the space (screens that are switched off or gone have none)
     screens: Vec<Screen>,
     /// the number the next screen plugged in gets (HEADLESS-n; never one used before)
@@ -319,11 +336,31 @@ fn new_image(renderer: &mut PixmanRenderer, o: &Output) -> Result<Image<'static,
         .map_err(|e| format!("cannot make a {}x{} picture: {e}", size.w, size.h))
 }
 
+/// OpenGL ES on Mesa's software device (llvmpipe, through its software EGL device): no GPU and no screen.
+pub fn software_gles() -> Result<GlesRenderer, String> {
+    use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
+    let device = EGLDevice::enumerate().ok().and_then(|mut all| all.find(|d| d.is_software())).ok_or("no software EGL device (Mesa)")?;
+    // SAFETY: the display is made once here and kept by the context, which the renderer keeps
+    let display = unsafe { EGLDisplay::new(device) }.map_err(|e| format!("the software EGL device gave no display: {e}"))?;
+    let context = EGLContext::new(&display).map_err(|e| format!("EGL context: {e}"))?;
+    // SAFETY: the context is current only on this thread
+    unsafe { GlesRenderer::new(context) }.map_err(|e| format!("OpenGL ES: {e}"))
+}
+
 impl Headless {
     fn new(next: usize) -> Result<Headless, String> {
         let renderer = PixmanRenderer::new().map_err(|e| format!("the software renderer did not start: {e}"))?;
+        let gl = match std::env::var("YGGDRASIL_COMPOSITOR_RENDERER").as_deref() {
+            Ok("gles" | "gl") => {
+                let gl = software_gles().map_err(|e| format!("OpenGL ES was asked for and did not start: {e}"))?;
+                eprintln!("yggdrasil-compositor: headless: the screens drawn with OpenGL ES (Mesa's software device)");
+                Some(Box::new(gl))
+            }
+            _ => None,
+        };
         Ok(Headless {
             renderer,
+            gl,
             screens: vec![],
             next,
             pending: false,
@@ -350,6 +387,7 @@ impl Headless {
                     damage: OutputDamageTracker::from_output(o),
                     drawn: false,
                     changed: true,
+                    gl: None,
                 }),
                 Err(e) => eprintln!("yggdrasil-compositor: {e}"),
             }
@@ -360,8 +398,10 @@ impl Headless {
     fn render(&mut self, app: &mut App) {
         self.sync(app);
         self.passes += 1;
-        // a window that has just closed: its last picture, from the screen, for its closing animation
-        for c in app.closing.iter_mut().filter(|c| c.picture.is_none()) {
+        // a window that has just closed: its last picture, from the screen, for its closing animation (not while the screens are
+        // drawn through a colour filter: the picture would be filtered twice)
+        let filtered = self.gl.is_some() && app.filter_matrix().is_some();
+        for c in app.closing.iter_mut().filter(|c| c.picture.is_none() && !filtered) {
             if let Some((rect, picture)) = self.picture_of(c.rect, app.look.border) {
                 c.rect = rect;
                 c.picture = Some(picture);
@@ -376,6 +416,7 @@ impl Headless {
                         s.image = img;
                         s.damage = OutputDamageTracker::from_output(&s.output);
                         s.drawn = false;
+                        s.gl = None;
                     }
                     Err(e) => {
                         eprintln!("yggdrasil-compositor: {e}");
@@ -384,6 +425,16 @@ impl Headless {
                 }
             }
             let age = if s.drawn { 1 } else { 0 };
+            if let Some(gl) = self.gl.as_deref_mut() {
+                let done = draw_gl(gl, s, app, age);
+                s.drawn = done.is_some();
+                self.drawn += done.unwrap_or(false) as u64;
+                s.changed |= done.unwrap_or(false) || age == 0;
+                if done == Some(true) && !app.capture.sessions.is_empty() {
+                    app.capture_output_changed(&s.output, false);
+                }
+                continue;
+            }
             let Ok(mut target) = self.renderer.bind(&mut s.image) else { continue };
             let changed = |r: Result<smithay::backend::renderer::damage::RenderOutputResult<'_>, _>| match r {
                 Ok(r) => Some(r.damage.is_some_and(|d| !d.is_empty())),
@@ -618,6 +669,50 @@ impl Headless {
     fn screen(&self, name: &str) -> Option<&Screen> {
         self.screens.iter().find(|s| s.output.name() == name)
     }
+}
+
+/// One screen drawn with OpenGL ES: its elements (through the colour filter's shader while one is on: filter.rs) into its
+/// picture on the GPU, read back into its picture in memory when something changed. Some(something changed), or None when it
+/// could not be drawn.
+fn draw_gl(gl: &mut GlesRenderer, s: &mut Screen, app: &mut App, age: usize) -> Option<bool> {
+    let size = s.output.current_mode()?.size;
+    if s.gl.is_none() {
+        match gl.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into()) {
+            Ok(target) => s.gl = Some(GlScreen { target, filter: Default::default() }),
+            Err(e) => {
+                eprintln!("yggdrasil-compositor: {}: no picture for it on the GPU: {e}", s.output.name());
+                return None;
+            }
+        }
+    }
+    let g = s.gl.as_mut()?;
+    let (elements, clear): (Vec<state::Elem>, [f32; 4]) = if !app.power.is_on(&s.output) {
+        (vec![], [0.0, 0.0, 0.0, 1.0])
+    } else if app.locked {
+        (app.lock_elements(gl, &s.output).into_iter().map(Into::into).collect(), [0.0, 0.0, 0.0, 1.0])
+    } else {
+        (app.scene(gl, &s.output), [0.05, 0.05, 0.08, 1.0])
+    };
+    let elements = g.filter.through(gl, &s.output, app.filter_matrix(), elements, clear);
+    let mut fb = gl.bind(&mut g.target).ok()?;
+    let changed = s.damage.render_output(gl, &mut fb, age, &elements, clear).ok()?.damage.is_some_and(|d| !d.is_empty());
+    if changed {
+        // XRGB8888's own order where the GPU reads it, else GL's RGBA, swapped (readback.rs)
+        let region = smithay::utils::Rectangle::from_size((size.w, size.h).into());
+        let (mapping, rgba) = match gl.copy_framebuffer(&fb, region, Fourcc::Argb8888) {
+            Ok(m) => (m, false),
+            Err(_) => (gl.copy_framebuffer(&fb, region, Fourcc::Abgr8888).ok()?, true),
+        };
+        let (w, h) = (size.w as usize, size.h as usize);
+        let data = crate::readback::to_xrgb(gl.map_texture(&mapping).ok()?, w, h, rgba);
+        let stride = s.image.stride();
+        // SAFETY: the picture is `h` rows `stride` bytes apart (made at this size), and nothing else reads or writes it now
+        let into = unsafe { std::slice::from_raw_parts_mut(s.image.data() as *mut u8, stride * s.image.height()) };
+        for (y, row) in data.chunks(w * 4).enumerate().take(h) {
+            into[y * stride..y * stride + w * 4].copy_from_slice(row);
+        }
+    }
+    Some(changed)
 }
 
 /// An output's picture: XRGB8888, rows `stride` bytes apart.
