@@ -82,6 +82,32 @@ jobs:
           su ci -c "cd '$GITHUB_WORKSPACE' && packages/panel/tests/leak-stress.sh --compositor yggdrasil target/debug/yggdrasil-panel"
       - name: The panel with a finger (headless yggdrasil-compositor, YGG-79)
         run: su ci -c "cd '$GITHUB_WORKSPACE' && packages/panel/tests/touch.sh target/debug/yggdrasil-panel"
+  # Windows churning on the own compositor with the panel running (packages/compositor/tests/churn.rs, YGG-87): hundreds of
+  # Wayland and X11 windows opened and closed fast, most living under 100 ms as Steam's do, menus on them and programs ending
+  # with their windows showing, while the dock is clicked and rested on and Alt+Tab switches. Fails when the compositor's memory,
+  # open files or mappings grew past a margin after the warm-up, a control request or a frame waited over 500 ms, or the dock's
+  # window list did not open. The test is built as root, as the other jobs build, and run by a normal account.
+  compositor-churn:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Tools
+        # xorg-xwayland: the X11 windows; dbus: the panel's session bus; fontconfig and ttf-dejavu: the panel's text
+        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig dbus ttf-dejavu pixman mesa libinput seatd xorg-xwayland
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
+        with:
+          persist-credentials: false
+      - name: Build the panel, the compositor and the test
+        run: |
+          (cd packages/panel && cargo build --locked)
+          (cd packages/compositor && cargo test --locked --no-run --test churn 2>&1) | tee "$RUNNER_TEMP/churn-build.log"
+          sed -n 's/^ *Executable tests\/churn\.rs (\(.*\))$/\1/p' "$RUNNER_TEMP/churn-build.log" > "$RUNNER_TEMP/churn-bin"
+          test -x "$(cat "$RUNNER_TEMP/churn-bin")"
+      - name: Churn (headless yggdrasil-compositor, the panel, XWayland, a session bus of its own)
+        timeout-minutes: 15
+        run: |
+          useradd -m ci && chown -R ci "$GITHUB_WORKSPACE"
+          su ci -c "cd '$GITHUB_WORKSPACE/packages/compositor' && YGGDRASIL_TEST_PANEL='$GITHUB_WORKSPACE/target/debug/yggdrasil-panel' YGGDRASIL_TEST_APPS_REQUIRED=1 '$(cat "$RUNNER_TEMP/churn-bin")' --ignored --nocapture"
   # Yggdrasil's own programs on its own compositor, headless (packages/compositor/tests/apps.rs): the panel (bar, dock, wallpaper,
   # a notification, the start menu taking the keyboard), Settings drawn in software, the lock screen (its test-auth build only,
   # never PAM) covering two outputs; and the protocol tests (tests/behaviour.rs) with grim required. No GPU, no input device: the

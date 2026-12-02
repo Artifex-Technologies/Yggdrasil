@@ -1,0 +1,745 @@
+//! The compositor under churn (YGG-87): hundreds of windows opened and closed fast, Wayland ones and X11 ones through XWayland,
+//! many living under a tenth of a second as Steam's do, menus opened and closed on them, programs ending with their windows
+//! still showing, while the dock is clicked and rested on (its window list takes pictures of the windows) and Alt+Tab switches,
+//! with the panel running and the animations on, as the desktop has them. The laptop's dock froze for about 18 s on 2026-11-20
+//! while I switched and closed windows fast; nothing checked the compositor's memory or its answers under such a load.
+//!
+//! It fails when, against a baseline taken after a warm-up (the caches filled, XWayland started):
+//! - the compositor's memory (VmRSS), its open files or its mappings, each taken once a round has settled, grew past a margin;
+//! - a churned window is still listed once its round is over, or the dock does not come back to its size;
+//! - the control socket left a request unanswered longer than a stall threshold (the input made through it waits the same);
+//! - a frame was late: a small surface that draws itself again at every frame callback (as a video does) waited longer than the
+//!   threshold for one;
+//! - the dock's window list took too long to open on an icon rested on, or the panel or the compositor ended.
+//!
+//! Not part of the normal run (about two minutes): CI's compositor-churn job runs it; by hand, from packages/compositor, with
+//! the panel built (packages/panel: cargo build):
+//!   YGGDRASIL_TEST_PANEL=$PWD/../../target/debug/yggdrasil-panel cargo test --test churn -- --ignored --nocapture
+//! YGGDRASIL_CHURN_ROUNDS=N  measured rounds (default 20). The X11 half needs Xwayland; without it only Wayland windows churn,
+//! unless YGGDRASIL_TEST_APPS_REQUIRED is set (CI), which then fails.
+//!
+//! The panel runs as in tests/apps.rs, with one difference: its PATH is a folder of the test's own holding only fc-match (its
+//! fonts), so a click that lands on the trash or on an app with no window starts nothing.
+
+mod common;
+
+use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use common::*;
+use wayland_client::protocol::{wl_buffer::WlBuffer, wl_shm, wl_surface::WlSurface};
+use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
+use wayland_protocols::xdg::shell::client::xdg_positioner::{Anchor as PAnchor, Gravity};
+use wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface;
+use x11rb::connection::Connection as _;
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, CreateWindowAux, PropMode, WindowClass};
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+/// What the compositor may hold more after the measured rounds than after the warm-up, and how long it may keep a control
+/// request or a frame waiting while the churn runs (measured: see docs/COMPOSITOR.md, "Under churn").
+const RSS_MARGIN_KB: u64 = 6144;
+const FILES_MARGIN: usize = 8;
+const MAPS_MARGIN: usize = 8;
+const STALL: Duration = Duration::from_millis(500);
+const FRAME_GAP: Duration = Duration::from_millis(500);
+/// From resting on a dock icon to its window list showing: the panel waits 400 ms on purpose.
+const LIST_WAIT: Duration = Duration::from_millis(3000);
+
+/// glibc's allocator for the compositor: a fixed threshold above which allocations are mapped of their own (and given back
+/// when freed), and the heap's free top given back above it. By default the threshold grows to the largest block freed so far,
+/// up to 32 MB, so a window's closing picture (up to 2 MB here) once freed lands in the heap afterwards and stays resident; the
+/// resident size then wobbled by over 4 MB from round to round with nothing leaking (measured: docs/COMPOSITOR.md).
+const MALLOC: [(&str, &str); 1] = [("GLIBC_TUNABLES", "glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072")];
+
+/// The Wayland and X11 windows each round makes.
+const WAYLAND_PER_ROUND: usize = 36;
+const X11_PER_ROUND: usize = 24;
+
+/// The programs that stay all along (their dock icons are clicked) and the ones that come and go with the churn (their icons
+/// come and go too). A fixed set: the compositor keeps a window's place per program, so new names every round would grow it.
+const RESIDENTS: [&str; 3] = ["ygg-churn-a", "ygg-churn-b", "ygg-churn-c"];
+const X11_RESIDENT: &str = "ygg-churn-x";
+const CHURN_ONLY: [&str; 3] = ["ygg-churn-1", "ygg-churn-2", "ygg-churn-3"];
+
+/// The heartbeat surface's frame callbacks are counted under this index (tests/common counts them per index).
+const HEARTBEAT: usize = usize::MAX;
+
+impl Dispatch<XdgPopup, usize> for State {
+    fn event(st: &mut Self, _: &XdgPopup, event: xdg_popup::Event, i: &usize, _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_popup::Event::Configure { width, height, .. } = event {
+            st.wins[*i].size = (width, height);
+        }
+    }
+}
+
+/// A small xorshift: the same churn on every run.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Rng {
+        Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    }
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn ms(&mut self, lo: u64, hi: u64) -> Duration {
+        Duration::from_millis(lo + self.next() % (hi - lo + 1))
+    }
+    fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.below(of.len())]
+    }
+}
+
+// ------------------------------------------------------------------ what is measured
+
+/// The compositor's memory and what it holds open, from /proc.
+#[derive(Clone, Copy, Debug)]
+struct Mem {
+    rss: u64,
+    anon: u64,
+    shmem: u64,
+    files: usize,
+    maps: usize,
+}
+
+fn mem(pid: u32) -> Mem {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).expect("the compositor's status");
+    let kb = |key: &str| -> u64 {
+        status.lines().find_map(|l| l.strip_prefix(key)).and_then(|v| v.split_whitespace().next()?.parse().ok()).unwrap_or(0)
+    };
+    let files = std::fs::read_dir(format!("/proc/{pid}/fd")).map(|d| d.count()).unwrap_or(0);
+    let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).map(|m| m.lines().count()).unwrap_or(0);
+    Mem { rss: kb("VmRSS:"), anon: kb("RssAnon:"), shmem: kb("RssShmem:"), files, maps }
+}
+
+/// The least of five readings over a second: a control request of the prober's open at a reading is one file more, and the
+/// allocator's wobble is smaller in its lowest reading.
+fn settled_mem(pid: u32) -> Mem {
+    let mut m = mem(pid);
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(250));
+        let n = mem(pid);
+        m = Mem {
+            rss: m.rss.min(n.rss),
+            anon: m.anon.min(n.anon),
+            shmem: m.shmem.min(n.shmem),
+            files: m.files.min(n.files),
+            maps: m.maps.min(n.maps),
+        };
+    }
+    m
+}
+
+impl Mem {
+    /// The readings in words, for the test's report.
+    fn told(&self) -> String {
+        format!(
+            "{} kB resident ({} anonymous, {} shared), {} files open, {} mappings",
+            self.rss, self.anon, self.shmem, self.files, self.maps
+        )
+    }
+}
+
+/// The longest waits seen, and in which round.
+#[derive(Default)]
+struct Waits {
+    round: usize,
+    ctl: (Duration, usize),
+    ctl_n: u64,
+    frame: (Duration, usize),
+    frames: u64,
+    list: (Duration, usize),
+    list_min: Option<Duration>,
+    lists: u64,
+    lists_missed: u64,
+    lists_moving: u64,
+}
+
+impl Waits {
+    fn ctl(&mut self, d: Duration) {
+        self.ctl_n += 1;
+        if d > self.ctl.0 {
+            self.ctl = (d, self.round);
+        }
+    }
+    fn frame(&mut self, d: Duration) {
+        self.frames += 1;
+        if d > self.frame.0 {
+            self.frame = (d, self.round);
+        }
+    }
+    /// A rest on a dock icon: Some(Some(time)) the list showed, Some(None) it did not, None the dock kept moving.
+    fn list(&mut self, d: Option<Option<Duration>>) {
+        let Some(d) = d else {
+            self.lists_moving += 1;
+            return;
+        };
+        let Some(d) = d else {
+            self.lists_missed += 1;
+            return;
+        };
+        self.lists += 1;
+        self.list_min = Some(self.list_min.map_or(d, |m| m.min(d)));
+        if d > self.list.0 {
+            self.list = (d, self.round);
+        }
+    }
+    /// Start counting afresh (after the warm-up), in round `round`.
+    fn reset(&mut self, round: usize) {
+        *self = Waits { round, ..Waits::default() };
+    }
+}
+
+// ------------------------------------------------------------------ Wayland windows
+
+/// A picture of one colour, in a buffer the test destroys itself (a buffer left alive keeps the compositor's mapping of it).
+fn picture(c: &Client, (w, h): (i32, i32), argb: u32) -> WlBuffer {
+    let (pool, f) = c.pool(w * h * 4);
+    (&f).write_all(&argb.to_le_bytes().repeat((w * h) as usize)).unwrap();
+    let b = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &c.qh, ());
+    pool.destroy();
+    b
+}
+
+/// The window shown at the size it was given, else `size`; its picture.
+fn show(c: &mut Client, w: &Window, size: (i32, i32), argb: u32) -> WlBuffer {
+    let given = c.state.wins[w.index].size;
+    let size = if given.0 > 0 && given.1 > 0 { given } else { size };
+    let b = picture(c, size, argb);
+    w.surface.attach(Some(&b), 0, 0);
+    w.surface.damage_buffer(0, 0, size.0, size.1);
+    w.surface.commit();
+    b
+}
+
+/// A window's menu (an xdg_popup) and its picture.
+struct Menu {
+    popup: XdgPopup,
+    xdg: XdgSurface,
+    surface: WlSurface,
+    buf: WlBuffer,
+    until: Instant,
+}
+
+fn open_menu(c: &mut Client, parent: &Window, life: Duration) -> Menu {
+    let index = c.state.wins.len();
+    c.state.wins.push(Win::default());
+    let surface = c.compositor.create_surface(&c.qh, ());
+    let xdg = c.wm_base.get_xdg_surface(&surface, &c.qh, index);
+    let pos = c.wm_base.create_positioner(&c.qh, ());
+    pos.set_size(180, 140);
+    pos.set_anchor_rect(40, 30, 1, 1);
+    pos.set_anchor(PAnchor::TopLeft);
+    pos.set_gravity(Gravity::BottomRight);
+    let popup = xdg.get_popup(Some(&parent.xdg), &pos, &c.qh, index);
+    pos.destroy();
+    surface.commit();
+    c.until("a menu's configure", |s| s.wins[index].configured);
+    let buf = picture(c, (180, 140), 0xff30_3040);
+    surface.attach(Some(&buf), 0, 0);
+    surface.damage_buffer(0, 0, 180, 140);
+    surface.commit();
+    Menu { popup, xdg, surface, buf, until: Instant::now() + life }
+}
+
+fn close_menu(m: Menu) {
+    m.popup.destroy();
+    m.xdg.destroy();
+    m.surface.destroy();
+    m.buf.destroy();
+}
+
+/// A churned window: its toplevel, its picture, its menu while one is open, and when it goes.
+struct Churned {
+    w: Window,
+    buf: WlBuffer,
+    menu: Option<Menu>,
+    until: Instant,
+}
+
+fn close(x: Churned) {
+    if let Some(m) = x.menu {
+        close_menu(m);
+    }
+    x.w.toplevel.destroy();
+    x.w.xdg.destroy();
+    x.w.surface.destroy();
+    x.buf.destroy();
+}
+
+/// The windows and menus whose time is up go.
+fn close_due(live: &mut Vec<Churned>, all: bool) {
+    let now = Instant::now();
+    for x in live.iter_mut() {
+        if x.menu.as_ref().is_some_and(|m| all || m.until <= now) {
+            close_menu(x.menu.take().unwrap());
+        }
+    }
+    let (gone, keep): (Vec<_>, Vec<_>) = std::mem::take(live).into_iter().partition(|x| all || x.until <= now);
+    *live = keep;
+    gone.into_iter().for_each(close);
+}
+
+/// One round of Wayland windows from `c` (and programs of their own on `socket`), overlapping: most live under 100 ms, some up
+/// to 600 ms, a fifth with a menu; one in ten never shows (destroyed before its first picture), one in ten belongs to a program
+/// that ends while its window (and maybe its menu) shows.
+fn wayland_round(c: &mut Client, socket: &Path, rng: &mut Rng) {
+    let ids: Vec<&str> = RESIDENTS.iter().chain(CHURN_ONLY.iter()).copied().collect();
+    let mut live: Vec<Churned> = vec![];
+    for k in 0..WAYLAND_PER_ROUND {
+        let id = rng.pick(&ids);
+        let size = (200 + rng.below(600) as i32, 150 + rng.below(450) as i32);
+        let colour = 0xff00_0000 | (rng.next() as u32 & 0x00ff_ffff);
+        match rng.below(10) {
+            0 => {
+                let w = c.window(id, &format!("never shown {k}"));
+                w.toplevel.destroy();
+                w.xdg.destroy();
+                w.surface.destroy();
+            }
+            1 => {
+                let mut p = Client::connect(socket);
+                let w = p.window(id, &format!("its program ends {k}"));
+                let _buf = show(&mut p, &w, size, colour);
+                let _menu = (rng.below(2) == 0).then(|| open_menu(&mut p, &w, Duration::ZERO));
+                p.roundtrip();
+                std::thread::sleep(rng.ms(0, 80));
+                // the connection goes with everything on it, nothing destroyed first
+            }
+            kind => {
+                let w = c.window(id, &format!("churn {k}"));
+                let buf = show(c, &w, size, colour);
+                let life = if kind <= 6 { rng.ms(5, 95) } else { rng.ms(150, 600) };
+                let menu = (kind >= 8).then(|| open_menu(c, &w, rng.ms(10, 120)));
+                live.push(Churned { w, buf, menu, until: Instant::now() + life });
+            }
+        }
+        c.roundtrip();
+        close_due(&mut live, false);
+        c.roundtrip();
+        std::thread::sleep(rng.ms(5, 40));
+    }
+    while !live.is_empty() {
+        close_due(&mut live, false);
+        c.roundtrip();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// ------------------------------------------------------------------ X11 windows
+
+fn x11_window(x: &RustConnection, root: u32, class: &str, size: (u16, u16), over: bool) -> u32 {
+    let win = x.generate_id().unwrap();
+    let aux = CreateWindowAux::new().background_pixel(0x0040_8020).override_redirect(over as u32);
+    x.create_window(0, win, root, 30, 30, size.0, size.1, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+    let wm_class = format!("{class}\0{class}\0");
+    x.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, wm_class.as_bytes()).unwrap();
+    x.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, b"churn").unwrap();
+    win
+}
+
+/// One round of X11 windows: overlapping, most living under 100 ms (Steam's), some up to 500 ms, override-redirect menus and
+/// tooltips, windows hidden and shown again, and programs that end with their window showing.
+fn x11_round(x: &RustConnection, root: u32, display: &str, rng: &mut Rng) {
+    let classes: Vec<&str> = [X11_RESIDENT].iter().chain(CHURN_ONLY.iter()).copied().collect();
+    let mut live: Vec<(u32, Instant)> = vec![];
+    for _ in 0..X11_PER_ROUND {
+        let class = rng.pick(&classes);
+        let size = (200 + rng.below(500) as u16, 150 + rng.below(350) as u16);
+        match rng.below(10) {
+            0 => {
+                // a menu or a tooltip: override-redirect, shown and taken away
+                let w = x11_window(x, root, class, (160, 120), true);
+                x.map_window(w).unwrap();
+                x.flush().unwrap();
+                std::thread::sleep(rng.ms(10, 80));
+                x.unmap_window(w).unwrap();
+                x.destroy_window(w).unwrap();
+            }
+            1 => {
+                // hidden and shown again, then gone
+                let w = x11_window(x, root, class, size, false);
+                x.map_window(w).unwrap();
+                x.flush().unwrap();
+                std::thread::sleep(rng.ms(20, 80));
+                x.unmap_window(w).unwrap();
+                x.flush().unwrap();
+                std::thread::sleep(rng.ms(5, 40));
+                x.map_window(w).unwrap();
+                live.push((w, Instant::now() + rng.ms(20, 200)));
+            }
+            2 => {
+                // a program of its own that ends with its window showing
+                let (p, screen) = x11rb::connect(Some(display)).expect("an X11 program connects");
+                let proot = p.setup().roots[screen].root;
+                let w = x11_window(&p, proot, class, size, false);
+                p.map_window(w).unwrap();
+                p.flush().unwrap();
+                std::thread::sleep(rng.ms(10, 120));
+                drop(p);
+            }
+            kind => {
+                let w = x11_window(x, root, class, size, false);
+                x.map_window(w).unwrap();
+                let life = if kind <= 7 { rng.ms(5, 95) } else { rng.ms(150, 500) };
+                live.push((w, Instant::now() + life));
+            }
+        }
+        x.flush().unwrap();
+        let now = Instant::now();
+        live.retain(|&(w, until)| {
+            let keep = until > now;
+            if !keep {
+                x.destroy_window(w).unwrap();
+            }
+            keep
+        });
+        x.flush().unwrap();
+        std::thread::sleep(rng.ms(5, 40));
+    }
+    for (w, until) in live {
+        std::thread::sleep(until.saturating_duration_since(Instant::now()));
+        x.destroy_window(w).unwrap();
+        x.flush().unwrap();
+    }
+    // every request done (the X server answers in order)
+    x.get_input_focus().unwrap().reply().unwrap();
+}
+
+// ------------------------------------------------------------------ the dock and Alt+Tab
+
+/// The middle of the dock's slot `i` (14 in, then an icon as tall as the dock less 24 and a gap of 10 per slot).
+fn dock_slot(comp: &Compositor, i: usize) -> Option<(i32, i32)> {
+    let dock = layer(&comp.layers(), "yggdrasil-dock").cloned()?;
+    let icon = dock.size.1 - 24;
+    Some((dock.at.0 + 14 + i as i32 * (icon + 10) + icon / 2, dock.at.1 + 9 + icon / 2))
+}
+
+fn list_open(comp: &Compositor) -> bool {
+    layer(&comp.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0)
+}
+
+/// Rest the pointer on the dock's slot `i` until its window list shows: how long that took from the last time the pointer was
+/// put on the icon (the dock moves when an app's icon comes or goes, and a person follows the icon), or None when the dock
+/// stood still for LIST_WAIT with no list. A dock that never stood still that long in 10 s counts as neither.
+fn rest_on_icon(comp: &Compositor, i: usize) -> Option<Option<Duration>> {
+    let start = Instant::now();
+    let mut placed: Option<((i32, i32), Instant)> = None;
+    while start.elapsed() < Duration::from_secs(10) {
+        let at = dock_slot(comp, i)?;
+        if placed.is_none_or(|(p, _)| p != at) {
+            comp.must(&format!("pointer {} {}", at.0 - 3, at.1));
+            comp.must(&format!("pointer {} {}", at.0, at.1));
+            placed = Some((at, Instant::now()));
+        }
+        let since = placed.unwrap().1.elapsed();
+        if list_open(comp) {
+            return Some(Some(since));
+        }
+        if since > LIST_WAIT {
+            return Some(None);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+/// What a hurried person does while the windows churn, until `done`: clicks the residents' dock icons (a click focuses an
+/// app's window, minimizes it when it has the focus, or goes to its next window), rests on one until its window list shows (the
+/// time it takes is measured), switches with Alt+Tab (held, and quick) and clicks in the middle of the screen.
+fn hurry(comp: &Compositor, residents: usize, rng: &mut Rng, done: &AtomicBool, waits: &Mutex<Waits>) {
+    while !done.load(Ordering::SeqCst) {
+        match rng.below(8) {
+            0..=2 => {
+                if let Some((x, y)) = dock_slot(comp, rng.below(residents)) {
+                    comp.must(&format!("pointer {x} {y}"));
+                    comp.must("click left");
+                }
+            }
+            3 => {
+                let shown = rest_on_icon(comp, rng.below(residents));
+                waits.lock().unwrap().list(shown);
+                std::thread::sleep(rng.ms(100, 400));
+                comp.must("pointer 800 300");
+                // closed before the next rest, so that one is timed from its own start
+                let away = Instant::now();
+                while list_open(comp) && away.elapsed() < Duration::from_secs(2) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            4 => {
+                comp.must("key-down alt");
+                for _ in 0..1 + rng.below(3) {
+                    comp.must("key Tab");
+                    std::thread::sleep(rng.ms(20, 120));
+                }
+                comp.must("key-up alt");
+            }
+            5 => {
+                comp.must("key alt+Tab");
+            }
+            _ => {
+                comp.must(&format!("pointer {} {}", 500 + rng.below(600), 200 + rng.below(400)));
+                comp.must("click left");
+            }
+        };
+        std::thread::sleep(rng.ms(30, 120));
+    }
+    comp.must("pointer 800 300");
+}
+
+// ------------------------------------------------------------------ the watchers
+
+/// Dispatch what has come, then wait up to `timeout` for more and dispatch that.
+fn pump(c: &mut Client, timeout: Duration) {
+    c.queue.dispatch_pending(&mut c.state).expect("dispatch");
+    let _ = c.conn.flush();
+    if let Some(guard) = c.queue.prepare_read() {
+        let mut fd = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one pollfd that lives through the call
+        if unsafe { libc::poll(&mut fd, 1, timeout.as_millis() as i32) } > 0 {
+            let _ = guard.read();
+        }
+    }
+    c.queue.dispatch_pending(&mut c.state).expect("dispatch");
+}
+
+/// A small surface on the overlay layer that draws itself again at every frame callback, as a video does: the gaps between
+/// its callbacks are the compositor's frames as a program sees them. Its client also holds the resident windows, and answers
+/// their configures meanwhile.
+fn heartbeat(mut c: Client, hb: LayerSurf, stop: &AtomicBool, waits: &Mutex<Waits>) {
+    let bufs = [picture(&c, (16, 16), 0xffff_00ff), picture(&c, (16, 16), 0xff00_ffff)];
+    let mut last: Option<Instant> = None;
+    let mut i = 0;
+    while !stop.load(Ordering::SeqCst) {
+        let before = c.state.frames.get(&HEARTBEAT).copied().unwrap_or(0);
+        hb.surface.frame(&c.qh, HEARTBEAT);
+        hb.surface.attach(Some(&bufs[i % 2]), 0, 0);
+        hb.surface.damage_buffer(0, 0, 16, 16);
+        hb.surface.commit();
+        i += 1;
+        while c.state.frames.get(&HEARTBEAT).copied().unwrap_or(0) == before && !stop.load(Ordering::SeqCst) {
+            pump(&mut c, Duration::from_millis(50));
+        }
+        let now = Instant::now();
+        if let (Some(l), false) = (last, stop.load(Ordering::SeqCst)) {
+            waits.lock().unwrap().frame(now - l);
+        }
+        last = Some(now);
+    }
+}
+
+/// A control request every 10 ms: how long each waits for its answer.
+fn prober(comp: &Compositor, stop: &AtomicBool, waits: &Mutex<Waits>) {
+    while !stop.load(Ordering::SeqCst) {
+        let t = Instant::now();
+        let r = comp.ctl("frames");
+        let d = t.elapsed();
+        assert!(r.is_ok(), "the control socket did not answer: {r:?} after {d:?}");
+        waits.lock().unwrap().ctl(d);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// ------------------------------------------------------------------ the test
+
+/// Sets its flag when dropped: at the end of a scope, and when a panic leaves it (the threads waiting on the flag end, so the
+/// failure is told at once instead of at the time limit).
+struct Raise<'a>(&'a AtomicBool);
+
+impl Drop for Raise<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The PATH the panel gets: a folder with only fc-match in it.
+fn panel_path(dir: &Path) -> String {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fc = std::env::var_os("PATH")
+        .and_then(|p| std::env::split_paths(&p).map(|d| d.join("fc-match")).find(|f| f.is_file()))
+        .expect("fc-match (fontconfig) for the panel's fonts");
+    std::os::unix::fs::symlink(fc, bin.join("fc-match")).unwrap();
+    bin.display().to_string()
+}
+
+#[test]
+#[ignore]
+fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_stall() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let rounds: usize = std::env::var("YGGDRASIL_CHURN_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(20).max(1);
+    let x11 = xwayland_installed();
+    assert!(x11 || std::env::var_os("YGGDRASIL_TEST_APPS_REQUIRED").is_none(), "Xwayland is not installed");
+    let _l = limit(120 + 20 * rounds as u64, "windows churning");
+    // the desktop as it is by default: animations on (no "reduce motion"), nothing pinned in the dock
+    let setup = |dir: &Path| {
+        std::fs::remove_file(dir.join("home/.config/yggdrasil/panel.conf")).unwrap();
+        std::fs::write(dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    };
+    let (comp, display) = if x11 {
+        let (comp, d) = with_xwayland_env(&["--size", "1600x900"], &MALLOC, setup);
+        (comp, Some(d))
+    } else {
+        (Compositor::start_env(&["--size", "1600x900"], &MALLOC, setup), None)
+    };
+    let pid = comp.child.id();
+    let bus = Bus::start(&comp.dir);
+    let path = panel_path(&comp.dir);
+    let env = [("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil"), ("PATH", path.as_str())];
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, 60, "the bar and the dock", |c| {
+        let l = c.layers();
+        ["yggdrasil-panel", "yggdrasil-dock"].iter().all(|ns| layer(&l, ns).is_some_and(|x| x.size.0 > 0))
+    });
+    println!("churn: {} measured rounds of {WAYLAND_PER_ROUND} Wayland and {} X11 windows", rounds, if x11 { X11_PER_ROUND } else { 0 });
+
+    // the residents, and the heartbeat on the overlay layer at the left edge (out of the way of the dock and the clicks)
+    let mut hb = comp.connect();
+    let _residents: Vec<(Window, WlBuffer)> = RESIDENTS
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let w = hb.window(id, "resident");
+            let b = show(&mut hb, &w, (500 + 60 * i as i32, 360), 0xff20_4060 + 0x30 * i as u32);
+            hb.roundtrip();
+            (w, b)
+        })
+        .collect();
+    let beat = hb.layer_with(0, Layer::Overlay, "ygg-churn-heartbeat", Anchor::Left, (16, 16), 0, KeyboardInteractivity::None);
+    let x = display.as_deref().map(|d| {
+        let (x, screen) = x11rb::connect(Some(d)).expect("connect to XWayland");
+        let root = x.setup().roots[screen].root;
+        let w = x11_window(&x, root, X11_RESIDENT, (520, 380), false);
+        x.map_window(w).unwrap();
+        x.flush().unwrap();
+        (x, root)
+    });
+    let resident_count = RESIDENTS.len() + x.is_some() as usize;
+    comp.wait(20, "the residents listed", |c| c.windows().len() == resident_count);
+    wait_for(&comp, &mut p, 20, "the residents in the dock", |c| {
+        // nothing pinned: one icon per resident, then the trash
+        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + (resident_count as i32 + 1) * (d.size.1 - 24 + 10) - 10)
+    });
+    let dock_width = layer(&comp.layers(), "yggdrasil-dock").unwrap().size.0;
+
+    let stop = AtomicBool::new(false);
+    let waits = Mutex::new(Waits::default());
+    let mut wc = comp.connect();
+    let mut rng = Rng::new(87);
+    let warmup = 3;
+    let mut base = None;
+    let mut last = None;
+    let mut windows = 0;
+    std::thread::scope(|s| {
+        // a failing round ends the watchers too (the scope waits for them)
+        let _stop = Raise(&stop);
+        s.spawn(|| heartbeat(hb, beat, &stop, &waits));
+        s.spawn(|| prober(&comp, &stop, &waits));
+        for round in 1..=warmup + rounds {
+            let started = Instant::now();
+            let done = AtomicBool::new(false);
+            let mut wr = Rng::new(rng.next());
+            let mut xr = Rng::new(rng.next());
+            let mut ir = Rng::new(rng.next());
+            std::thread::scope(|r| {
+                let _done = Raise(&done);
+                let hurried = r.spawn(|| hurry(&comp, resident_count, &mut ir, &done, &waits));
+                let xs = match (&x, display.as_deref()) {
+                    (Some((xc, root)), Some(d)) => {
+                        let (root, xr) = (*root, &mut xr);
+                        Some(r.spawn(move || x11_round(xc, root, d, xr)))
+                    }
+                    _ => None,
+                };
+                wayland_round(&mut wc, &comp.wayland, &mut wr);
+                if let Some(h) = xs {
+                    h.join().expect("the X11 windows");
+                }
+                done.store(true, Ordering::SeqCst);
+                hurried.join().expect("the dock and Alt+Tab");
+            });
+            windows += WAYLAND_PER_ROUND + if x.is_some() { X11_PER_ROUND } else { 0 };
+            let churned = started.elapsed();
+            // settled: every churned window gone, the dock back at its size (the panel caught up), the animations over
+            comp.wait(10, "only the residents left", |c| c.windows().len() == resident_count);
+            wait_for(&comp, &mut p, 10, "the dock back at its size", |c| {
+                layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == dock_width) && !list_open(c)
+            });
+            std::thread::sleep(Duration::from_millis(1000));
+            assert!(p.running(), "the panel ended in round {round}: {}", p.log());
+            let m = settled_mem(pid);
+            if round == warmup {
+                println!(
+                    "churn: after the warm-up ({warmup} rounds, {windows} windows): {}; the panel {} kB",
+                    m.told(),
+                    mem(p.child.id()).rss
+                );
+                let w = waits.lock().unwrap();
+                println!("churn: (warm-up: longest control request {:?}, longest frame gap {:?})", w.ctl.0, w.frame.0);
+                drop(w);
+                waits.lock().unwrap().reset(1);
+                base = Some(m);
+            } else if let Some(b) = base {
+                println!(
+                    "churn: round {}: churned {:.1} s; {} kB resident ({:+}), {} files ({:+}), {} mappings ({:+}); the panel {} kB",
+                    round - warmup,
+                    churned.as_secs_f64(),
+                    m.rss,
+                    m.rss as i64 - b.rss as i64,
+                    m.files,
+                    m.files as i64 - b.files as i64,
+                    m.maps,
+                    m.maps as i64 - b.maps as i64,
+                    mem(p.child.id()).rss
+                );
+                last = Some(m);
+                waits.lock().unwrap().round = round + 1 - warmup;
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+    });
+
+    let base = base.unwrap();
+    let end = last.unwrap();
+    let w = waits.into_inner().unwrap();
+    println!("churn: after {rounds} more rounds ({windows} windows in all): {}", end.told());
+    println!(
+        "churn: growth {:+} kB resident (allowed {RSS_MARGIN_KB}), {:+} files (allowed {FILES_MARGIN}), {:+} mappings (allowed {MAPS_MARGIN})",
+        end.rss as i64 - base.rss as i64,
+        end.files as i64 - base.files as i64,
+        end.maps as i64 - base.maps as i64
+    );
+    println!("churn: longest wait for a control request {:?} in round {} ({} requests; allowed {STALL:?})", w.ctl.0, w.ctl.1, w.ctl_n);
+    println!("churn: longest gap between frames {:?} in round {} ({} frames; allowed {FRAME_GAP:?})", w.frame.0, w.frame.1, w.frames);
+    println!(
+        "churn: the dock's window list showed {:?} to {:?} after resting on an icon, {} times; {} times not (allowed none, and \
+         {LIST_WAIT:?}); {} rests given up while the dock kept moving",
+        w.list_min.unwrap_or_default(),
+        w.list.0,
+        w.lists,
+        w.lists_missed,
+        w.lists_moving
+    );
+    assert!(p.running(), "the panel ended: {}", p.log());
+    assert!(end.rss <= base.rss + RSS_MARGIN_KB, "the compositor grew by {} kB over {rounds} rounds", end.rss - base.rss);
+    assert!(end.files <= base.files + FILES_MARGIN, "the compositor holds {} more files open", end.files - base.files);
+    assert!(end.maps <= base.maps + MAPS_MARGIN, "the compositor holds {} more mappings", end.maps - base.maps);
+    assert!(w.ctl.0 <= STALL, "a control request waited {:?} (round {})", w.ctl.0, w.ctl.1);
+    assert!(w.frame.0 <= FRAME_GAP, "a frame came {:?} after the one before (round {})", w.frame.0, w.frame.1);
+    assert!(w.lists_missed == 0 && w.list.0 <= LIST_WAIT, "the dock's window list took {:?} (round {})", w.list.0, w.list.1);
+}

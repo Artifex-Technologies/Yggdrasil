@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -1777,4 +1777,192 @@ pub fn maximized_in((x, y, w, h): (i32, i32, i32, i32)) -> (i32, i32, i32, i32) 
 /// The colour the compositor clears its background with (0.05, 0.05, 0.08), as the screenshot has it.
 pub fn background(pic: &Picture) -> (u8, u8, u8) {
     pic.at(pic.w - 1, pic.h - 1)
+}
+
+// ------------------------------------------------------------------ Yggdrasil's own programs (tests/apps.rs, tests/churn.rs)
+//
+// Each program runs with nothing of the running desktop: an empty environment but for PATH=/usr/bin (a test may give its own),
+// the compositor's private runtime folder and home, its Wayland socket, a session bus of the test's own (no service
+// activation), and empty folders in place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice) and
+// of /proc for the wallpaper slideshow's game-time check (YGGDRASIL_PANEL_PROC). It dies with the test.
+
+/// The dock's file for "nothing pinned": an app that is not installed (the dock leaves it out). A file with no app at all
+/// falls back to the system's default list (/usr/share/yggdrasil/dock), which a machine with Yggdrasil installed has.
+pub const NOTHING_PINNED: &str = "ygg-test-nothing-pinned\n";
+
+/// A program named by a variable, or None (the test is skipped) unless every program is required.
+pub fn program(var: &str) -> Option<PathBuf> {
+    match std::env::var_os(var).map(PathBuf::from) {
+        Some(p) if p.is_file() => Some(p),
+        Some(p) => panic!("{var}={}: no such program", p.display()),
+        None => {
+            assert!(std::env::var_os("YGGDRASIL_TEST_APPS_REQUIRED").is_none(), "{var} is not set");
+            eprintln!("skipped: {var} is not set");
+            None
+        }
+    }
+}
+
+/// A session bus of the test's own: no service files, so nothing installed is ever started by it.
+pub struct Bus {
+    pub child: Child,
+    pub address: String,
+}
+
+impl Bus {
+    pub fn start(dir: &Path) -> Bus {
+        let socket = dir.join("bus");
+        let conf = dir.join("bus.conf");
+        std::fs::write(
+            &conf,
+            format!(
+                r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path={}</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#,
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let mut cmd = Command::new("/usr/bin/dbus-daemon");
+        cmd.arg(format!("--config-file={}", conf.display())).arg("--nofork").env_clear().stdout(Stdio::null()).stderr(Stdio::null());
+        let child = dies_with_test(&mut cmd).spawn().expect("dbus-daemon (the dbus package) runs");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !socket.exists() {
+            assert!(Instant::now() < deadline, "the test's session bus did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Bus { child, address: format!("unix:path={}", socket.display()) }
+    }
+
+    /// busctl on this bus: the answer's text.
+    pub fn call(&self, args: &[&str]) -> Result<String, String> {
+        let mut cmd = Command::new("/usr/bin/busctl");
+        cmd.arg(format!("--address={}", self.address)).args(args).env_clear().env("PATH", "/usr/bin");
+        let out = dies_with_test(&mut cmd).output().map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).into_owned())
+        }
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.call(&["status", name]).is_ok()
+    }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// One of Yggdrasil's programs inside the compositor.
+pub struct App {
+    pub child: Child,
+    pub log: PathBuf,
+}
+
+impl App {
+    pub fn start(comp: &Compositor, bin: &Path, bus: Option<&Bus>, env: &[(&str, &str)]) -> App {
+        App::start_with(comp, bin, bus, env, &[])
+    }
+
+    /// [`App::start`] with arguments.
+    pub fn start_with(comp: &Compositor, bin: &Path, bus: Option<&Bus>, env: &[(&str, &str)], args: &[&str]) -> App {
+        let name = bin.file_name().unwrap().to_string_lossy().into_owned();
+        let log = comp.dir.join(format!("{name}.log"));
+        let home = comp.dir.join("home");
+        // the panel follows the mouse buttons of the input devices: given the computer's own, every click and drag at the running
+        // desktop woke the panel under test
+        let input = comp.dir.join("input");
+        std::fs::create_dir_all(&input).unwrap();
+        let procs = comp.dir.join("proc");
+        std::fs::create_dir_all(&procs).unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin")
+            .env("HOME", &home)
+            .env("USER", "yggdrasil-test")
+            .env("LANG", "C.UTF-8")
+            .env("RUST_BACKTRACE", "1")
+            .env("XDG_RUNTIME_DIR", comp.dir.join("run"))
+            .env("YGGDRASIL_PANEL_INPUT", &input)
+            .env("YGGDRASIL_PANEL_PROC", &procs)
+            .env("WAYLAND_DISPLAY", comp.wayland.file_name().unwrap())
+            // no bus at all unless the test gives its own: never the desktop's
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                bus.map(|b| b.address.clone()).unwrap_or_else(|| format!("unix:path={}/no-bus", comp.dir.display())),
+            )
+            .envs(env.iter().copied())
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(&log).unwrap())
+            .stderr(std::fs::File::options().append(true).open(&log).unwrap());
+        let child = dies_with_test(&mut cmd).spawn().unwrap_or_else(|e| panic!("{name} starts: {e}"));
+        App { child, log }
+    }
+
+    pub fn log(&self) -> String {
+        let mut s = String::new();
+        let _ = std::fs::File::open(&self.log).and_then(|mut f| f.read_to_string(&mut s));
+        s
+    }
+
+    pub fn running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Wait for it to end on its own: its exit code.
+    pub fn wait_exit(&mut self, secs: u64) -> Option<i32> {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < deadline {
+            if let Ok(Some(st)) = self.child.try_wait() {
+                return st.code();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        None
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Wait until a program's surfaces are listed, failing with its log.
+pub fn wait_for(comp: &Compositor, app: &mut App, secs: u64, what: &str, done: impl Fn(&Compositor) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while !done(comp) {
+        if !app.running() || Instant::now() > deadline {
+            panic!(
+                "{what}: {}\nlayers: {:?}\nwindows: {:?}\nits log:\n{}\ncompositor log:\n{}",
+                if app.running() { "timed out" } else { "the program ended" },
+                comp.ctl("layers"),
+                comp.ctl("windows"),
+                app.log(),
+                comp.log_tail(20)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The layer surface with this namespace, if one is listed.
+pub fn layer<'a>(layers: &'a [LayerInfo], ns: &str) -> Option<&'a LayerInfo> {
+    layers.iter().find(|l| l.namespace == ns)
 }

@@ -656,6 +656,50 @@ their own, plus about 26 MB while libnvidia-ml is initialised (the NVIDIA driver
 reads /dev/kmsg instead of keeping a journalctl child (about 46 MB). The Python versions were about 40 MB each with swap counted.
 
 
+## Under churn: memory and stalls (YGG-87, 2026-12-02)
+
+On 2026-11-20 the laptop's dock froze for about 18 s while I switched and closed windows fast, and nothing checked the
+compositor's memory or its answers under such a load. `packages/compositor/tests/churn.rs` does now: CI's `compositor-churn`
+job runs it on every push, and by hand it is the line at the top of the file (about 100 s). It runs on the headless compositor
+with the panel (a session bus of its own; its PATH holds only fc-match, so a click that lands on the trash or on an app with no
+window starts nothing) and with the animations on, as the desktop has them. Each round opens and closes 36 Wayland windows and
+24 X11 windows through XWayland, overlapping: most live 5-95 ms, as Steam's do, the others up to 600 ms; a fifth of the Wayland
+ones open a menu (xdg_popup) and close it again, one in ten is destroyed before its first picture and one in ten belongs to a
+program that ends with its window (and maybe its menu) still showing; on the X11 side menus and tooltips (override-redirect),
+windows hidden and shown again, and programs that end with their window showing. Meanwhile it clicks the dock icons of four
+windows that stay all along (a click focuses, minimizes or goes to the next window of the app), rests on one until its window
+list shows (with its window pictures), holds Alt and presses Tab, taps Alt+Tab and clicks in the middle of the screen; the
+churned windows belong to those four programs and to three others whose icons come and go. A control request every 10 ms and
+a small surface on the overlay layer that draws itself again at every frame callback, as a video does, watch the compositor
+all along.
+
+After three rounds of warm-up (XWayland started, the caches filled) the compositor's resident memory, open files and mappings
+are the baseline. After each of the 20 rounds that follow (1,200 windows) the test waits until only the four windows are left
+and the dock has its size back, then takes the least of five readings over a second. It fails when the memory grew by more
+than 6 MB, the files or the mappings by more than 8, a control request waited or a frame came more than 500 ms late, or the
+window list did not show within 3 s of resting on an icon (when the dock moves under the pointer, the pointer follows the
+icon, as a person would).
+
+Measured on this PC (debug builds, five runs): the memory grew by 2.2, 0.7, 2.1, 2.6 and 1.6 MB, the files and the mappings by
+0-2; the longest control request waited 58-68 ms and the longest gap between frames was 79-88 ms (both in the same round of a
+run: the churn is the same every time), and the window list showed 20-490 ms after the pointer came to rest (the panel waits
+400 ms on purpose). In a run of 30 rounds the memory grew by 2.3-2.4 MB from round 13 on and no further. The test gives the
+compositor glibc's allocator settings `mmap_threshold` and `trim_threshold` at 128 kB: by default glibc raises its threshold to
+the largest block freed so far, so the closing pictures (up to 2 MB here) land in the heap once freed and stay resident, and the
+memory then wobbled by up to 4.3 MB from round to round with nothing leaking.
+
+The proof that it catches what it is for, with changes made only for the proof and never committed: every closed window kept
+(a copy of it left in memory in `window_gone`, about 8 kB of state each; the programs' buffers still went) grew the compositor
+by 9.7 MB over the 20 rounds, about 0.5 MB a round, and the test failed; a 700 ms sleep at every 150th window closed made a
+control request wait 711 ms and a frame come 731 ms late, and the test failed. A leaked buffer or connection shows as a file or
+a mapping each, so 9 of them fail it. Known limitation: a leak smaller than about 5 kB a window stays within the 6 MB.
+
+What it found: nothing in the compositor; its memory comes back and the longest wait under this load is 60-90 ms in a debug
+build. The panel's own memory, printed each round and not checked here (its buffers are checked by
+`packages/panel/tests/leak-stress.sh`), grew from about 48 MB to 78-84 MB over the 1,380 windows, most of it in the first ten
+rounds.
+
+
 ## The bake-off (set up 2026-10-23)
 
 Decision rule (owner, 2026-10-23): the compositor was to be chosen by measurement on this machine's real games and a CAD model,
