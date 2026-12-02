@@ -79,7 +79,6 @@ GetCapabilities, which is how such an app knows it may.
 - One layout only: the macOS-style top bar and dock (no Windows-style taskbar).
 - A reply is typed on the pop-up only: the kept list (Fylgja's section and the pane) shows no reply field, as it shows no
   buttons either.
-- No notification sound, and images or avatars that apps send (`image-data`) are not shown.
 - Heimdall's alerts can show twice when Heimdall replays its session's alerts after a restart.
 
 ## Quiet hours and pop-ups by app (2026-11-07)
