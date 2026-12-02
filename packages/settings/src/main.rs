@@ -5138,9 +5138,9 @@ const OWN_SHORTCUTS: &str =
 #   Alt+Tab = next-window         one of the actions below\n\
 #   Super+Q = none                removes a built-in shortcut\n\
 #\n\
-# Actions: start, clipboard, assistant, calendar, close, maximize, restore, fullscreen, minimize, minimized, snap-left,\n\
-# snap-right, next-window, prev-window, toggle-float, workspace N, move-to-workspace N, next-workspace, prev-workspace,\n\
-# lock, quit, exec COMMAND, none. Modifiers: Super (or Win), Ctrl, Alt, Shift.\n";
+# Actions: start, clipboard, assistant, calendar, fylgja N, close, maximize, restore, fullscreen, minimize, minimized,\n\
+# snap-left, snap-right, next-window, prev-window, task-view, toggle-float, workspace N, move-to-workspace N,\n\
+# next-workspace, prev-workspace, lock, quit, exec COMMAND, none. Modifiers: Super (or Win), Ctrl, Alt, Shift.\n";
 
 /// Color Picker (packages/colorpicker, Win + Shift + C): the format a pick is copied in, and the last picks, each copied again by a
 /// click. The format is `color_format` in ~/.config/yggdrasil/tools.conf; the history ~/.local/state/yggdrasil/colors.txt.
