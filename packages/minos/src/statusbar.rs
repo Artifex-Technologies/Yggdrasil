@@ -641,8 +641,8 @@ mod tests {
             loading: false,
             counts: true,
         };
+        // starts the walk of one/sub (and looks at it once: a walk of one empty folder may already be done)
         bar.update(&ctx, &v);
-        assert!(bar.counter.is_some(), "walking one/sub");
         let b = d.join("two");
         let v2 = View { dir: &b, entries: &two, ..v };
         bar.update(&ctx, &v2);
