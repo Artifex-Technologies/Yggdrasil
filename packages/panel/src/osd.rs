@@ -41,7 +41,16 @@ pub fn paint(pix: &mut Pixmap, s: f32, st: &OsdState, fonts: &Fonts, icons: &mut
     pix.fill(paint::color((0, 0, 0, 0)));
     let (w, h) = (pix.width() as f32 / s, pix.height() as f32 / s);
     paint::fill_rounded(pix, 0.0, 0.0, w * s, h * s, 14.0 * s, (0, 0, 0, 255));
-    paint::stroke_rounded(pix, 0.5 * s, 0.5 * s, (w - 1.0) * s, (h - 1.0) * s, 14.0 * s, s, (255, 255, 255, 30));
+    paint::stroke_rounded(
+        pix,
+        0.5 * s,
+        0.5 * s,
+        (w - 1.0) * s,
+        (h - 1.0) * s,
+        14.0 * s,
+        s,
+        paint::hc_or((255, 255, 255, 30), paint::HC_LINE),
+    );
     let px = (22.0 * s) as u32;
     if let Some(ic) = icons.get_tinted(icon_for(st), px, (255, 255, 255, 255)) {
         paint::draw_pixmap(pix, ic, (18.0 * s) as i32, ((h - 22.0) / 2.0 * s) as i32);

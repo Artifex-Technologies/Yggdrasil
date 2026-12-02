@@ -854,12 +854,85 @@ fn run(cmd: &[&str]) {
 }
 
 impl State {
-    /// The scale to draw a surface at: the fractional one the compositor prefers, else its screen's whole-number scale.
-    fn scale_of(&self, s: &Surf) -> f32 {
+    /// The scale of a surface's buffer: the fractional one the compositor prefers, else its screen's whole-number scale.
+    fn buffer_scale_of(&self, s: &Surf) -> f32 {
         if s.fscale > 0.0 {
             return s.fscale;
         }
         self.outputs.get(&s.output).map(|o| o.scale).unwrap_or(1).max(1) as f32
+    }
+
+    /// How much bigger a surface's content is drawn for Settings > Accessibility's text size (`paint::zoom`): the bar, the
+    /// pop-ups, the menus and cards, the volume pill, the log-out card and the voice island (it grows out of the bar's notch).
+    /// Their sizes, the pointer and what they draw are then in units of that many logical pixels. The dock keeps its own icon
+    /// size (Settings > Dock), and the wallpaper, the zones sheet, the snap assist (laid out on the compositor's windows), the
+    /// spotlight and a display's number are not text.
+    fn zoom_of(&self, s: &Surf) -> f32 {
+        let zoomed = match s.kind {
+            Kind::Bar { .. } | Kind::Toast | Kind::Osd | Kind::Confirm | Kind::Cheat | Kind::Voice => true,
+            Kind::Popup => !matches!(self.popup, Some(Popup { kind: PopupKind::Zones(_) | PopupKind::Assist(_), .. })),
+            Kind::Dock | Kind::Wallpaper | Kind::Finder | Kind::Identify(_) => false,
+        };
+        if zoomed {
+            paint::zoom(&self.model.conf)
+        } else {
+            1.0
+        }
+    }
+
+    /// The scale to draw a surface at: its buffer's, times its zoom.
+    fn scale_of(&self, s: &Surf) -> f32 {
+        self.buffer_scale_of(s) * self.zoom_of(s)
+    }
+
+    /// A size in the zoomed surfaces' own units (`zoom_of`) in logical pixels, for the compositor.
+    fn zoomed(&self, w: u32, h: u32) -> (u32, u32) {
+        let z = paint::zoom(&self.model.conf);
+        ((w as f32 * z).round() as u32, (h as f32 * z).round() as u32)
+    }
+
+    /// The text size changed (Settings > Accessibility): the bar, the pop-ups, the volume pill, the log-out card and the voice
+    /// island ask for their new sizes (the bar reserves its new height), and an open menu or card closes (it was laid out for
+    /// the old one).
+    fn rezoom(&mut self) {
+        if self.popup.is_some() {
+            self.close_popup();
+        }
+        self.art_for = None; // the cover of what is playing, loaded again at the new size
+        let bar = shell::bar_h(&self.model.conf);
+        for i in 0..self.surfs.len() {
+            let want = match self.surfs[i].kind {
+                Kind::Bar { .. } => (0, bar),
+                Kind::Toast => self.zoomed(notify::TOAST_W, notify::surface_h()),
+                Kind::Osd => self.zoomed(osd::WIDTH, osd::HEIGHT),
+                Kind::Confirm => self.zoomed(confirm::WIDTH, confirm::HEIGHT),
+                Kind::Voice => (0, self.zoomed(voicewave::WIDTH, voicewave::HEIGHT).1),
+                _ => continue,
+            };
+            let s = &mut self.surfs[i];
+            if s.want == want {
+                continue;
+            }
+            s.want = want;
+            if want.0 > 0 {
+                s.w = want.0;
+            }
+            s.h = want.1;
+            if let Some(layer) = &s.layer {
+                layer.set_size(want.0, want.1);
+                if matches!(s.kind, Kind::Bar { .. }) {
+                    layer.set_exclusive_zone(want.1 as i32);
+                }
+            }
+            s.wl.commit();
+        }
+        self.dirty = true;
+    }
+
+    /// A place on the surface under the pointer (logical pixels, as Wayland gives it) in that surface's own units (`zoom_of`).
+    fn own_units(&self, x: f64, y: f64) -> (f32, f32) {
+        let z = self.pointer_surface.and_then(|i| self.surfs.get(i)).map(|s| self.zoom_of(s)).unwrap_or(1.0);
+        (x as f32 / z, y as f32 / z)
     }
 
     /// Ask for the fractional scale and a viewport on a surface, once; without them the whole-number scale is used.
@@ -1078,10 +1151,10 @@ impl State {
         let Some(out) = self.outputs.get(&output) else { return };
         let wl = self.compositor.create_surface(&self.qh, ());
         let layer = self.layer_shell.get_layer_surface(&wl, Some(&out.wl), Layer::Top, "yggdrasil-panel".into(), &self.qh, id);
-        let size = (0, shell::BAR_H);
+        let size = (0, shell::bar_h(&self.model.conf));
         layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
         layer.set_size(size.0, size.1);
-        layer.set_exclusive_zone(shell::BAR_H as i32);
+        layer.set_exclusive_zone(size.1 as i32);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
         self.surfs.push(Surf {
@@ -1181,7 +1254,7 @@ impl State {
         } else {
             0
         };
-        let h = if full_h > 0 { full_h.saturating_sub(shell::BAR_H + strut) } else { 0 };
+        let h = if full_h > 0 { full_h.saturating_sub(shell::bar_h(&self.model.conf) + strut) } else { 0 };
         layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
         layer.set_size(0, h);
         // 0, not -1: the surface keeps out of the bar's reserved strip. With -1 it is laid out over the bar (what the protocol
@@ -1557,7 +1630,9 @@ impl State {
         // A surface that spans the screen's top edge sits flush against it (a small centred one is pushed down below the bar's
         // reserved strip by KWin), so it spans the width, is see-through and takes no clicks, and the pill is drawn in its middle.
         layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
-        layer.set_size(0, voicewave::HEIGHT);
+        // as much bigger as the notch it grows out of
+        let (vw, vh) = self.zoomed(voicewave::WIDTH, voicewave::HEIGHT);
+        layer.set_size(0, vh);
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         // it takes no clicks: they go to whatever is under it
@@ -1571,9 +1646,9 @@ impl State {
             output,
             wl,
             layer: Some(layer),
-            w: voicewave::WIDTH,
-            h: voicewave::HEIGHT,
-            want: (voicewave::WIDTH, voicewave::HEIGHT),
+            w: vw,
+            h: vh,
+            want: (0, vh),
             gap: 0,
             configured: false,
             bufs: vec![],
@@ -1641,7 +1716,8 @@ impl State {
         } else {
             0.0
         };
-        v.shown += (target - v.shown) * 0.22;
+        // reduce motion: it is there, or gone, at once
+        v.shown = if paint::reduce_motion() { target } else { v.shown + (target - v.shown) * 0.22 };
         if mode.is_none() && v.shown < 0.03 {
             self.viz = None;
             self.viz_alive.store(false, Ordering::Release);
@@ -1883,7 +1959,8 @@ impl State {
             let wl = self.compositor.create_surface(&self.qh, ());
             let layer = self.layer_shell.get_layer_surface(&wl, Some(&out.wl), Layer::Overlay, "yggdrasil-osd".into(), &self.qh, id);
             layer.set_anchor(Anchor::Bottom);
-            layer.set_size(osd::WIDTH, osd::HEIGHT);
+            let (ow, oh) = self.zoomed(osd::WIDTH, osd::HEIGHT);
+            layer.set_size(ow, oh);
             layer.set_exclusive_zone(0);
             // KWin puts a surface anchored to the bottom above the dock's reserved room; with the dock
             // on a side there is none, so the margin has to make the room
@@ -1942,7 +2019,8 @@ impl State {
         let wl = self.compositor.create_surface(&self.qh, ());
         let layer = self.layer_shell.get_layer_surface(&wl, Some(&out.wl), Layer::Overlay, "yggdrasil-confirm".into(), &self.qh, id);
         // no anchor: centred on the screen
-        layer.set_size(confirm::WIDTH, confirm::HEIGHT);
+        let (cw, ch) = self.zoomed(confirm::WIDTH, confirm::HEIGHT);
+        layer.set_size(cw, ch);
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         wl.commit();
@@ -1952,9 +2030,9 @@ impl State {
             output,
             wl,
             layer: Some(layer),
-            w: confirm::WIDTH,
-            h: confirm::HEIGHT,
-            want: (confirm::WIDTH, confirm::HEIGHT),
+            w: cw,
+            h: ch,
+            want: (cw, ch),
             gap: 0,
             configured: false,
             bufs: vec![],
@@ -2000,6 +2078,12 @@ impl State {
             "panel.conf" => {
                 let old = self.model.conf;
                 self.model.conf = PanelConf::load();
+                // Settings > Accessibility: high contrast and reduce motion from now on (the icons' cache keeps each colour apart),
+                // the text size by asking for new sizes
+                paint::set_access(&self.model.conf);
+                if paint::zoom(&self.model.conf) != paint::zoom(&old) {
+                    self.rezoom();
+                }
                 if self.model.conf.own_wallpaper != old.own_wallpaper || self.model.conf.dock_pos != old.dock_pos {
                     self.built_for = None; // the wallpaper surface comes or goes, or the dock moves to another edge
                 }
@@ -2320,7 +2404,7 @@ impl State {
         if have.is_none() {
             let Some(output) = self.dock_output() else { return };
             let Some(out) = self.outputs.get(&output) else { return };
-            let (w, h) = (notify::TOAST_W, notify::surface_h());
+            let (w, h) = self.zoomed(notify::TOAST_W, notify::surface_h());
             let id = self.next_surf;
             self.next_surf += 1;
             let wl = self.compositor.create_surface(&self.qh, ());
@@ -2458,7 +2542,7 @@ impl State {
     /// A tray icon was clicked: tell its app (the screen position is just under the icon).
     fn tray_click(&mut self, key: &str, kind: &'static str) {
         let Some(it) = self.model.tray.iter().find(|t| t.key == key).cloned() else { return };
-        let (x, y) = (self.pointer_pos.0 as i32, shell::BAR_H as i32);
+        let (x, y) = ((self.pointer_pos.0 * paint::zoom(&self.model.conf)) as i32, shell::bar_h(&self.model.conf) as i32);
         // an item with a dbusmenu gets the desktop's own menu (themed, placed under the bar); the rest are asked to show theirs.
         // A left click opens it too: many apps (Solaar, Sunshine, Vivaldi's background icon) do nothing on Activate, and their
         // menu is what there is to click (as on Windows and in GNOME's tray)
@@ -2603,6 +2687,16 @@ impl State {
 
     /// Starts Fylgja sliding down (`opening`) or back up, redrawing for as long as it takes.
     fn start_anim(&mut self, opening: bool) {
+        if paint::reduce_motion() {
+            // reduce motion: no slide, it is open or gone at once
+            self.fy_anim = None;
+            self.fy_pull = None;
+            if !opening {
+                self.close_popup();
+            }
+            self.dirty = true;
+            return;
+        }
         self.fy_anim = Some((std::time::Instant::now(), opening));
         let tx = self.anim_tx.clone();
         std::thread::spawn(move || {
@@ -2659,14 +2753,20 @@ impl State {
             return; // closed meanwhile (Escape)
         }
         let ms = |left: f32| Duration::from_millis((fylgja::SLIDE_MS as f32 * (1.0 - left.clamp(0.0, 1.0).cbrt())) as u64);
-        if !moved || f >= 0.3 {
-            // ease(t) = f: t = SLIDE_MS * (1 - cbrt(1 - f))
+        let settle = !moved || f >= 0.3;
+        if settle {
             self.start_anim(true);
-            self.fy_anim = Some((Instant::now().checked_sub(ms(1.0 - f)).unwrap_or_else(Instant::now), true));
         } else {
-            // 1 - ease(t) = f: t = SLIDE_MS * (1 - cbrt(f))
             self.retract_fylgja();
-            self.fy_anim = Some((Instant::now().checked_sub(ms(f)).unwrap_or_else(Instant::now), false));
+        }
+        if !paint::reduce_motion() {
+            self.fy_anim = Some(if settle {
+                // ease(t) = f: t = SLIDE_MS * (1 - cbrt(1 - f))
+                (Instant::now().checked_sub(ms(1.0 - f)).unwrap_or_else(Instant::now), true)
+            } else {
+                // 1 - ease(t) = f: t = SLIDE_MS * (1 - cbrt(f))
+                (Instant::now().checked_sub(ms(f)).unwrap_or_else(Instant::now), false)
+            });
         }
         self.dirty = true;
     }
@@ -2823,7 +2923,8 @@ impl State {
         // a picture of each window, in the background (the cards show the app's icon until it arrives): the standard capture
         // protocols, refreshed while the card is open. A minimized window is not asked: it keeps its icon and its tag, and a
         // compositor that does not draw minimized windows would keep the pictures waiting on it
-        let scale = self.outputs.get(&output).map(|o| o.scale).unwrap_or(1).max(1) as f32;
+        // the list grows with the text size: so do its pictures
+        let scale = self.outputs.get(&output).map(|o| o.scale).unwrap_or(1).max(1) as f32 * paint::zoom(&self.model.conf);
         let (bw, bh) = previews::thumb_box();
         let (bw, bh) = ((bw * scale.max(1.0)) as u32, (bh * scale.max(1.0)) as u32);
         let wants: Vec<capture::Want> = item
@@ -3702,10 +3803,11 @@ impl State {
         let (dw, dh) = (dock.0 as i32, dock.1 as i32);
         let area = self.area_of(output).map(|(x, y, w, h)| (x, y, w as i32, h as i32)).unwrap_or((0, 0, 1920, 1080));
         let (ox, oy, ow, oh) = area;
+        let bar = shell::bar_h(&self.model.conf) as i32;
         match self.model.conf.dock_pos {
             DockPos::Bottom => (ox + (ow - dw) / 2, oy + oh - dh - gap),
-            DockPos::Left => (ox + gap, oy + shell::BAR_H as i32 + (oh - shell::BAR_H as i32 - dh) / 2),
-            DockPos::Right => (ox + ow - dw - gap, oy + shell::BAR_H as i32 + (oh - shell::BAR_H as i32 - dh) / 2),
+            DockPos::Left => (ox + gap, oy + bar + (oh - bar - dh) / 2),
+            DockPos::Right => (ox + ow - dw - gap, oy + bar + (oh - bar - dh) / 2),
         }
     }
 
@@ -3765,8 +3867,10 @@ impl State {
             return;
         }
         self.scale_surface(i);
+        // the buffer is `bs` times the surface; what is in it is drawn `s` times its own units (bigger with the text size)
+        let bs = self.buffer_scale_of(&self.surfs[i]);
         let s = self.scale_of(&self.surfs[i]);
-        let (pw, ph) = ((w as f32 * s).round() as u32, (h as f32 * s).round() as u32);
+        let (pw, ph) = ((w as f32 * bs).round() as u32, (h as f32 * bs).round() as u32);
         let wall_path = if kind == Kind::Wallpaper { yggdrasil_conf::wallpaper() } else { None };
         if kind == Kind::Wallpaper {
             let key = (wall_path.clone().unwrap_or_default(), pw, ph);
@@ -3839,10 +3943,10 @@ impl State {
                 for h in &hits {
                     if matches!(h.action, Action::ToastOpen(_)) {
                         region.add(
-                            (h.rect.0 / s) as i32,
-                            (h.rect.1 / s) as i32,
-                            (h.rect.2 / s).ceil() as i32,
-                            (h.rect.3 / s).ceil() as i32,
+                            (h.rect.0 / bs) as i32,
+                            (h.rect.1 / bs) as i32,
+                            (h.rect.2 / bs).ceil() as i32,
+                            (h.rect.3 / bs).ceil() as i32,
                         );
                     }
                 }
@@ -4048,7 +4152,7 @@ impl State {
         match &surf.frac {
             // the buffer is `s` times the surface; the viewport says how big the surface is
             Some((_, vp)) => vp.set_destination(w as i32, h as i32),
-            None => surf.wl.set_buffer_scale(s.round().max(1.0) as i32),
+            None => surf.wl.set_buffer_scale(bs.round().max(1.0) as i32),
         }
         surf.wl.attach(Some(&b.buffer), 0, 0);
         surf.wl.damage_buffer(0, 0, pw as i32, ph as i32);
@@ -4236,7 +4340,8 @@ impl State {
         } else {
             origin.0 as f32 + (hit.rect.0 + hit.rect.2 / 2.0) / s
         };
-        Some((id, along))
+        // where the menu or window list hangs, in the pop-up's own units (it grows with the text size; the dock does not)
+        Some((id, along / paint::zoom(&self.model.conf)))
     }
 
     /// The pointer moved with a pinned dock app pressed: once it has gone a few pixels along the dock the app is dragged, and
@@ -4628,10 +4733,10 @@ impl Dispatch<WlTouch, ()> for State {
                 pointer_event(state, wl_pointer::Event::Enter { serial, surface, surface_x: x, surface_y: y });
                 // what is under the finger now decides, not what was under the last touch: Enter can stop early (while Fylgja
                 // or the window previews follow the pointer) and leave the notch's flag from before
-                state.hover_at(x as f32, y as f32);
+                state.hover_at(state.pointer_pos.0, state.pointer_pos.1);
                 // on the notch: the finger pulls Fylgja down (in any mode: laptop, tent or tablet)
                 if state.tab_hover && state.popup.is_none() {
-                    state.start_pull(y as f32);
+                    state.start_pull(state.pointer_pos.1);
                     return;
                 }
                 pointer_event(
@@ -4641,7 +4746,7 @@ impl Dispatch<WlTouch, ()> for State {
             }
             wl_touch::Event::Motion { time, id, x, y } if state.touch_id == Some(id) => {
                 if state.fy_pull.is_some() {
-                    state.pull_moved(y as f32);
+                    state.pull_moved(state.own_units(x, y).1);
                     return;
                 }
                 pointer_event(state, wl_pointer::Event::Motion { time, surface_x: x, surface_y: y });
@@ -4730,12 +4835,12 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
         match event {
             wl_pointer::Event::Enter { serial, surface, surface_x, surface_y } => {
                 state.pointer_surface = state.surf_index(&surface);
-                state.pointer_pos = (surface_x as f32, surface_y as f32);
+                state.pointer_pos = state.own_units(surface_x, surface_y);
                 state.set_cursor(serial);
                 if state.fylgja_pointer_moved() || state.preview_pointer_moved() {
                     return;
                 }
-                state.hover_at(surface_x as f32, surface_y as f32);
+                state.hover_at(state.pointer_pos.0, state.pointer_pos.1);
             }
             wl_pointer::Event::Leave { .. } => {
                 if state.popup.is_none() {
@@ -4757,7 +4862,7 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                 }
             }
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
-                state.pointer_pos = (surface_x as f32, surface_y as f32);
+                state.pointer_pos = state.own_units(surface_x, surface_y);
                 if state.drag.is_some() {
                     state.drag_apply(false);
                     return;
@@ -4780,7 +4885,7 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                 if matches!(state.popup, Some(Popup { kind: PopupKind::Assist(_), .. })) {
                     state.dirty = true; // the tile under the pointer lights up
                 }
-                state.hover_at(surface_x as f32, surface_y as f32)
+                state.hover_at(state.pointer_pos.0, state.pointer_pos.1)
             }
             wl_pointer::Event::AxisSource { axis_source } => {
                 state.axis_wheel = matches!(axis_source, WEnum::Value(wl_pointer::AxisSource::Wheel))
@@ -5185,6 +5290,7 @@ fn main() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     fix_the_allocators_threshold();
     paint::refresh_accent();
+    paint::set_access(&PanelConf::load());
     let Some(fonts) = paint::Fonts::load() else {
         eprintln!("yggdrasil-panel: no sans-serif font found (fc-match)");
         std::process::exit(1);

@@ -57,8 +57,17 @@ pub fn words(act: PowerAct, left: u64) -> (&'static str, String, &'static str) {
 pub fn paint(pix: &mut Pixmap, s: f32, c: &Confirm, hover: Option<usize>, fonts: &Fonts) -> Vec<Hit> {
     pix.fill(paint::color((0, 0, 0, 0)));
     let (w, h) = (pix.width() as f32 / s, pix.height() as f32 / s);
-    paint::fill_rounded(pix, 0.0, 0.0, w * s, h * s, 18.0 * s, (16, 16, 22, 248));
-    paint::stroke_rounded(pix, 0.5 * s, 0.5 * s, (w - 1.0) * s, (h - 1.0) * s, 18.0 * s, s, (255, 255, 255, 30));
+    paint::fill_rounded(pix, 0.0, 0.0, w * s, h * s, 18.0 * s, paint::hc_or((16, 16, 22, 248), (0, 0, 0, 255)));
+    paint::stroke_rounded(
+        pix,
+        0.5 * s,
+        0.5 * s,
+        (w - 1.0) * s,
+        (h - 1.0) * s,
+        18.0 * s,
+        s,
+        paint::hc_or((255, 255, 255, 30), paint::HC_LINE),
+    );
     let (title, line, now) = words(c.act, c.left());
     paint::draw_text(pix, &fonts.bold, 19.0 * s, 26.0 * s, 40.0 * s, (240, 240, 245, 255), title);
     paint::draw_text(pix, &fonts.regular, 13.5 * s, 26.0 * s, 72.0 * s, (210, 210, 220, 255), &line);
@@ -68,7 +77,7 @@ pub fn paint(pix: &mut Pixmap, s: f32, c: &Confirm, hover: Option<usize>, fonts:
         12.0 * s,
         26.0 * s,
         96.0 * s,
-        (150, 150, 165, 255),
+        paint::hc_or((150, 150, 165, 255), paint::HC_DIM),
         "Open programs are asked to close first, so they can save.",
     );
     // the time left, as a thin bar
@@ -91,11 +100,36 @@ pub fn paint(pix: &mut Pixmap, s: f32, c: &Confirm, hover: Option<usize>, fonts:
         cancel_w * s,
         bh * s,
         10.0 * s,
-        if hover == Some(0) { (255, 255, 255, 40) } else { (255, 255, 255, 18) },
+        match (hover == Some(0), paint::high_contrast()) {
+            (true, false) => (255, 255, 255, 40),
+            (false, false) => (255, 255, 255, 18),
+            (true, true) => paint::HC_HOVER,
+            (false, true) => paint::HC_TILE,
+        },
     );
+    if paint::high_contrast() {
+        paint::stroke_rounded(
+            pix,
+            (cancel_r.0 + 0.5) * s,
+            (by + 0.5) * s,
+            (cancel_w - 1.0) * s,
+            (bh - 1.0) * s,
+            10.0 * s,
+            s,
+            paint::HC_LINE,
+        );
+    }
     paint::draw_text(pix, &fonts.regular, 13.0 * s, (cancel_r.0 + 18.0) * s, (by + bh / 2.0) * s, (235, 235, 240, 255), "Cancel");
     paint::fill_rounded(pix, now_r.0 * s, by * s, now_w * s, bh * s, 10.0 * s, paint::accent(if hover == Some(1) { 255 } else { 220 }));
-    paint::draw_text(pix, &fonts.bold, 13.0 * s, (now_r.0 + 18.0) * s, (by + bh / 2.0) * s, (255, 255, 255, 255), now);
+    paint::draw_text(
+        pix,
+        &fonts.bold,
+        13.0 * s,
+        (now_r.0 + 18.0) * s,
+        (by + bh / 2.0) * s,
+        paint::hc_or((255, 255, 255, 255), paint::on_accent()),
+        now,
+    );
     hits
 }
 

@@ -503,6 +503,69 @@ fn the_lock_screen_covers_both_outputs_and_unlocks_with_the_password() {
     assert!(comp.screenshot("HEADLESS-1").count((0, 0, 1280, 720), RGB_BLUE) > 0);
 }
 
+/// Settings > Accessibility reaches the bar (YGG-29): at a text size of 150 % it is half as tall again and reserves that, high
+/// contrast draws its pills opaque black whatever their opacity, and both follow panel.conf as it is written (no restart).
+#[test]
+fn the_bar_follows_the_text_size_and_high_contrast() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(90, "the bar's text size and contrast");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let bus = Bus::start(&comp.dir);
+    let conf = comp.dir.join("home/.config/yggdrasil");
+    std::fs::write(conf.join("dock"), NOTHING_PINNED).unwrap();
+    std::fs::write(conf.join("panel.conf"), "text_scale = 150\nhigh_contrast = yes\nbar_opacity = 0\n").unwrap();
+    let mut p = App::start(&comp, &panel, Some(&bus), &[("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil")]);
+    wait_for(&comp, &mut p, 60, "a bar 42 high", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|b| b.size == (1600, 42)));
+    // the date and time pill, right at the end of the bar: black, though the bar is set to be see-through (a few pixels in
+    // from its right end, clear of the lettering)
+    let pill = |c: &Compositor| c.screenshot("HEADLESS-1").at(1600 - 12 - 4, 21);
+    comp.wait(10, "the clock's pill drawn black", |c| pill(c) == (0, 0, 0));
+    // a window keeps clear of the taller bar
+    let mut c = comp.connect();
+    let w = c.window("test.viewer", "Viewer");
+    w.toplevel.set_maximized();
+    c.draw(&w, (400, 300), BLUE);
+    let info = settle(&comp, &mut c, &w, "test.viewer", BLUE);
+    assert!(info.rect().1 >= 42, "a maximized window starts under the bar: {info:?}");
+
+    // back to the usual size and colours: taken up as the file is written
+    std::fs::write(conf.join("panel.conf"), "text_scale = 100\nhigh_contrast = no\nbar_opacity = 0\n").unwrap();
+    wait_for(&comp, &mut p, 10, "the bar back to 28 high", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|b| b.size == (1600, 28)));
+    comp.wait(10, "the clock's pill see-through again", |c| c.screenshot("HEADLESS-1").at(1600 - 8 - 4, 14) != (0, 0, 0));
+    assert!(p.running(), "the panel still runs: {}", p.log());
+}
+
+/// The lock screen draws with the signed-in account's own Settings > Accessibility (YGG-29): with high contrast it is black
+/// and white (no wallpaper, no wash over it), and it still unlocks.
+#[test]
+fn the_lock_screen_follows_the_accounts_high_contrast() {
+    let Some(lock) = program("YGGDRASIL_TEST_LOCK") else { return };
+    let bytes = std::fs::read(&lock).unwrap();
+    assert!(
+        bytes.windows(28).any(|w| w == b"YGGDRASIL_LOCK_TEST_PASSWORD"),
+        "{} is not a test-auth build (cargo build --features test-auth): refused",
+        lock.display()
+    );
+    let _l = limit(60, "the lock screen in high contrast");
+    let comp = Compositor::start(&["--output", "1280x720"]);
+    let conf = comp.dir.join("home/.config/yggdrasil");
+    std::fs::write(conf.join("panel.conf"), "text_scale = 150\nhigh_contrast = yes\n").unwrap();
+    let mut l = App::start(&comp, &lock, None, &[("YGGDRASIL_LOCK_TEST_PASSWORD", "correct horse")]);
+    wait_for(&comp, &mut l, 60, "locked and drawn", |c| {
+        let s = c.must("lock");
+        s.len() == 2 && s[0] == "locked" && !s[1].ends_with("\t0x0")
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let pic = comp.screenshot("HEADLESS-1");
+    let all = (0, 0, 1280, 720);
+    let black = 1.0 - pic.share_not(all, (0, 0, 0));
+    assert!(black > 0.8, "the lock screen is black in high contrast: {:.0} % of it", black * 100.0);
+    assert!(pic.count(all, (255, 255, 255)) > 500, "with white on it (the time, the name, the field's outline)");
+    comp.must("type correct horse");
+    comp.must("key Return");
+    assert_eq!(l.wait_exit(20), Some(0), "the lock ends after the right password: {}", l.log());
+}
+
 /// A bar (32, reserved) and a dock (64, reserved) of the test's own, as the panel makes them.
 fn bar_and_dock(c: &mut Client) -> (LayerSurf, LayerSurf) {
     let bar = c.layer_with(0, Layer::Top, "test-bar", Anchor::Top | Anchor::Left | Anchor::Right, (0, 32), 32, KeyboardInteractivity::None);

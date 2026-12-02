@@ -21,9 +21,18 @@ const TILE_W: f32 = 96.0;
 const CHIP_FONT: f32 = 8.0;
 
 const WHITE: Rgba = (255, 255, 255, 255);
-const DIM: Rgba = (150, 150, 165, 255);
-const FAINT: Rgba = (52, 52, 62, 255);
-const TILE: Rgba = (26, 26, 32, 255);
+/// Dim text (with high contrast `paint::HC_DIM`).
+fn dim() -> Rgba {
+    paint::hc_or((150, 150, 165, 255), paint::HC_DIM)
+}
+/// Faint lines and tracks (with high contrast `paint::HC_LINE`, lines at 3:1).
+fn faint() -> Rgba {
+    paint::hc_or((52, 52, 62, 255), paint::HC_LINE)
+}
+/// A tile on the black card (with high contrast `paint::HC_TILE`).
+fn tile() -> Rgba {
+    paint::hc_or((26, 26, 32, 255), paint::HC_TILE)
+}
 const LILAC: Rgba = (206, 150, 232, 255);
 const GREEN: Rgba = (138, 204, 150, 255);
 
@@ -563,9 +572,9 @@ fn gauge(
     chips: &[String],
 ) {
     let (x, y, w, h) = rect;
-    paint::fill_rounded(pix, x * s, y * s, w * s, h * s, 14.0 * s, TILE);
+    paint::fill_rounded(pix, x * s, y * s, w * s, h * s, 14.0 * s, tile());
     let (cx, cy, r) = (x + w / 2.0, y + (w - 58.0) / 2.0 + 29.0, 26.0);
-    paint::stroke_arc(pix, cx * s, cy * s, r * s, 6.0 * s, 1.0, FAINT);
+    paint::stroke_arc(pix, cx * s, cy * s, r * s, 6.0 * s, 1.0, faint());
     paint::stroke_arc(pix, cx * s, cy * s, r * s, 6.0 * s, frac.clamp(0.0, 1.0), color);
     let tw = paint::text_width(&fonts.bold, 14.0 * s, label_pct);
     paint::draw_text(pix, &fonts.bold, 14.0 * s, cx * s - tw / 2.0, cy * s, WHITE, label_pct);
@@ -576,7 +585,7 @@ fn gauge(
     for (i, l) in lines.iter().take(2).enumerate() {
         let l = fit(&fonts.regular, 8.5 * s, l, (w - 8.0) * s);
         let lw = paint::text_width(&fonts.regular, 8.5 * s, &l);
-        paint::draw_text(pix, &fonts.regular, 8.5 * s, cx * s - lw / 2.0, (y + 101.0 + 11.0 * i as f32) * s, DIM, &l);
+        paint::draw_text(pix, &fonts.regular, 8.5 * s, cx * s - lw / 2.0, (y + 101.0 + 11.0 * i as f32) * s, dim(), &l);
     }
     // the chips side by side, centred, a new row when they would not fit
     for (r, row) in chip_rows(chips).iter().enumerate() {
@@ -591,7 +600,7 @@ fn gauge(
 
 fn small_tile(pix: &mut Pixmap, s: f32, fonts: &Fonts, rect: (f32, f32, f32, f32), label: &str, value: &str) {
     let (x, y, w, h) = rect;
-    paint::fill_rounded(pix, x * s, y * s, w * s, h * s, 12.0 * s, TILE);
+    paint::fill_rounded(pix, x * s, y * s, w * s, h * s, 12.0 * s, tile());
     let mut size = 12.0;
     while size > 9.0 && paint::text_width(&fonts.bold, size * s, value) > (w - 16.0) * s {
         size -= 0.5;
@@ -602,7 +611,7 @@ fn small_tile(pix: &mut Pixmap, s: f32, fonts: &Fonts, rect: (f32, f32, f32, f32
         9.0 * s,
         (x + 10.0) * s,
         (y + 12.0) * s,
-        DIM,
+        dim(),
         &fit(&fonts.bold, 9.0 * s, &label.to_uppercase(), (w - 16.0) * s),
     );
     paint::draw_text(pix, &fonts.bold, size * s, (x + 10.0) * s, (y + 29.0) * s, WHITE, &fit(&fonts.bold, size * s, value, (w - 16.0) * s));
@@ -695,8 +704,8 @@ pub fn paint(
     {
         // what comes in and what goes out, side by side (the type shrinks a little if the pair is wide)
         let (nx, ny) = (x0 + tw + 6.0, by);
-        paint::fill_rounded(pix, nx * s, ny * s, tw * s, 44.0 * s, 12.0 * s, TILE);
-        paint::draw_text(pix, &fonts.bold, 9.0 * s, (nx + 10.0) * s, (ny + 12.0) * s, DIM, "NETWORK");
+        paint::fill_rounded(pix, nx * s, ny * s, tw * s, 44.0 * s, 12.0 * s, tile());
+        paint::draw_text(pix, &fonts.bold, 9.0 * s, (nx + 10.0) * s, (ny + 12.0) * s, dim(), "NETWORK");
         let avail = tw - 20.0;
         let (mut down, mut up) = (fmt_rate_short(st.down_bps), fmt_rate_short(st.up_bps));
         let mut size = 10.5;
@@ -718,7 +727,7 @@ pub fn paint(
         for (icon, text) in [("go-down-symbolic", &down), ("go-up-symbolic", &up)] {
             // the arrow is smaller than the number beside it
             let isz = (size - 3.0).max(5.0);
-            if let Some(ic) = icons.get_tinted(icon, (isz * s) as u32, DIM) {
+            if let Some(ic) = icons.get_tinted(icon, (isz * s) as u32, dim()) {
                 paint::draw_pixmap(pix, ic, (x * s) as i32, ((ry - isz / 2.0) * s) as i32);
             }
             x += isz + 2.0;
@@ -730,8 +739,8 @@ pub fn paint(
 
     // right column: the apps using the most
     let rx = x0 + left_w + 6.0;
-    paint::fill_rounded(pix, rx * s, y0 * s, rw * s, 112.0 * s, 14.0 * s, TILE);
-    paint::draw_text(pix, &fonts.regular, 9.5 * s, (rx + 12.0) * s, (y0 + 13.0) * s, DIM, "Top apps");
+    paint::fill_rounded(pix, rx * s, y0 * s, rw * s, 112.0 * s, 14.0 * s, tile());
+    paint::draw_text(pix, &fonts.regular, 9.5 * s, (rx + 12.0) * s, (y0 + 13.0) * s, dim(), "Top apps");
     // CPU | RAM: the one in use is lit, a click on either switches
     let seg = (rx + rw - 12.0 - 70.0, y0 + 4.0, 70.0, 18.0);
     paint::fill_rounded(pix, seg.0 * s, seg.1 * s, seg.2 * s, seg.3 * s, 9.0 * s, (40, 40, 50, 255));
@@ -746,7 +755,7 @@ pub fn paint(
             9.0 * s,
             (seg.0 + 35.0 * i as f32 + 17.5) * s - lw / 2.0,
             (seg.1 + 9.0) * s,
-            if lit { WHITE } else { DIM },
+            if lit { WHITE } else { dim() },
             label,
         );
     }
@@ -769,7 +778,7 @@ pub fn paint(
         }
         let value = if d.top_ram { fmt_mb(a.rss_mb) } else { format!("{:.0}%", a.cpu) };
         let vw = paint::text_width(&fonts.regular, 9.5 * s, &value);
-        paint::draw_text(pix, &fonts.regular, 9.5 * s, (rx + rw - 12.0) * s - vw, ry * s, DIM, &value);
+        paint::draw_text(pix, &fonts.regular, 9.5 * s, (rx + rw - 12.0) * s - vw, ry * s, dim(), &value);
         paint::draw_text(
             pix,
             &fonts.bold,
@@ -780,7 +789,7 @@ pub fn paint(
             &fit(&fonts.bold, 10.0 * s, name, (rx + rw - 12.0 - tx) * s - vw - 8.0 * s),
         );
         let frac = (if d.top_ram { a.rss_mb as f32 } else { a.cpu }) / maxv;
-        paint::fill_rounded(pix, tx * s, (ry + 6.0) * s, (rx + rw - 12.0 - tx) * s, 2.0 * s, 1.0 * s, FAINT);
+        paint::fill_rounded(pix, tx * s, (ry + 6.0) * s, (rx + rw - 12.0 - tx) * s, 2.0 * s, 1.0 * s, faint());
         paint::fill_rounded(
             pix,
             tx * s,
@@ -794,22 +803,22 @@ pub fn paint(
 
     // the speed test
     let sy = y0 + 118.0;
-    paint::fill_rounded(pix, rx * s, sy * s, rw * s, (th + 50.0 - 118.0) * s, 14.0 * s, TILE);
+    paint::fill_rounded(pix, rx * s, sy * s, rw * s, (th + 50.0 - 118.0) * s, 14.0 * s, tile());
     let speed = d.speed.lock().map(|g| g.clone()).unwrap_or_default();
     let head = match &speed {
         Speed::Done { at, .. } => format!("Internet speed · {}", fmt_ago(at.elapsed().as_secs())),
         Speed::Running(phase) => format!("Internet speed · {phase}…"),
         _ => "Internet speed".to_string(),
     };
-    paint::draw_text(pix, &fonts.regular, 9.5 * s, (rx + 12.0) * s, (sy + 12.0) * s, DIM, &head);
+    paint::draw_text(pix, &fonts.regular, 9.5 * s, (rx + 12.0) * s, (sy + 12.0) * s, dim(), &head);
     match &speed {
         Speed::Done { down_mbps, up_mbps, .. } => {
             paint::draw_text(pix, &fonts.bold, 17.0 * s, (rx + 12.0) * s, (sy + 34.0) * s, WHITE, &format!("{down_mbps:.0}"));
             let w1 = paint::text_width(&fonts.bold, 17.0 * s, &format!("{down_mbps:.0}")) / s;
-            paint::draw_text(pix, &fonts.regular, 9.0 * s, (rx + 14.0 + w1) * s, (sy + 34.0) * s, DIM, "Mbps down");
+            paint::draw_text(pix, &fonts.regular, 9.0 * s, (rx + 14.0 + w1) * s, (sy + 34.0) * s, dim(), "Mbps down");
             paint::draw_text(pix, &fonts.bold, 17.0 * s, (rx + 90.0) * s, (sy + 34.0) * s, WHITE, &format!("{up_mbps:.0}"));
             let w2 = paint::text_width(&fonts.bold, 17.0 * s, &format!("{up_mbps:.0}")) / s;
-            paint::draw_text(pix, &fonts.regular, 9.0 * s, (rx + 92.0 + w2) * s, (sy + 34.0) * s, DIM, "Mbps up");
+            paint::draw_text(pix, &fonts.regular, 9.0 * s, (rx + 92.0 + w2) * s, (sy + 34.0) * s, dim(), "Mbps up");
         }
         Speed::Failed(why) => {
             paint::draw_text(
@@ -826,7 +835,7 @@ pub fn paint(
             paint::draw_text(pix, &fonts.regular, 11.0 * s, (rx + 12.0) * s, (sy + 33.0) * s, WHITE, "Measuring…");
         }
         Speed::Idle => {
-            paint::draw_text(pix, &fonts.regular, 10.5 * s, (rx + 12.0) * s, (sy + 33.0) * s, DIM, "Not measured yet");
+            paint::draw_text(pix, &fonts.regular, 10.5 * s, (rx + 12.0) * s, (sy + 33.0) * s, dim(), "Not measured yet");
         }
     }
     let b = (rx + 12.0, sy + 50.0, rw - 24.0, 28.0);

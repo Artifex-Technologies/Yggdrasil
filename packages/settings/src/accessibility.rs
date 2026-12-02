@@ -1,7 +1,8 @@
 //! Settings > Accessibility: what Yggdrasil can really do today, in its compositor and in its own apps.
 //!
 //! - Text and control size, High contrast (a black-and-white palette for the egui apps) and Reduce motion (panel.conf: the
-//!   egui apps within a second; Reduce motion also turns the compositor's window animations off).
+//!   egui apps within a second, the panel as the file is written, the lock screen as it locks; Reduce motion also turns the
+//!   compositor's window animations off).
 //! - Zoom: the magnifier around the pointer (the compositor's `zoom`, through yggdrasil-wm), the same one Super+Alt+= / - / 0
 //!   change.
 //! - Pointer size (`ygg-theme cursor-size`: the compositor at once, programs as they start, everything at the next sign-in).
@@ -101,7 +102,7 @@ impl App {
                 pal,
                 true,
                 "Text and control size",
-                Some("Everything in the desktop's own apps (Settings, Minos, Calculator, the password box)"),
+                Some("Everything in the desktop's own apps (Settings, Minos, Calculator, the password box), the bar and its menus (up to 175 %), and the lock screen"),
                 |ui| {
                     if let Some(i) = ui::segmented(ui, pal, &sizes, cur) {
                         conf.text_scale = [100, 125, 150, 200][i];
@@ -115,7 +116,7 @@ impl App {
                 pal,
                 false,
                 "High contrast",
-                Some("Black and white with strong lines in the desktop's own apps; the accent is made bright or dark enough to read"),
+                Some("Black and white with strong lines in the desktop's own apps, the bar and its menus, and the lock screen; the accent is made bright or dark enough to read"),
                 |ui| {
                     if ui::switch(ui, pal, &mut conf.high_contrast).changed() {
                         conf_changed = true;
@@ -161,12 +162,19 @@ impl App {
             }
         });
         ui::group(ui, pal, Some("Motion"), |ui| {
-            ui::row(ui, pal, true, "Reduce motion", Some("No fades or slides in the desktop's own apps, and no window animations"), |ui| {
-                if ui::switch(ui, pal, &mut conf.reduce_motion).changed() {
-                    conf_changed = true;
-                    motion_changed = true;
-                }
-            });
+            ui::row(
+                ui,
+                pal,
+                true,
+                "Reduce motion",
+                Some("No fades or slides in the desktop's own apps and the bar's menus, and no window animations"),
+                |ui| {
+                    if ui::switch(ui, pal, &mut conf.reduce_motion).changed() {
+                        conf_changed = true;
+                        motion_changed = true;
+                    }
+                },
+            );
         });
         ui::group(ui, pal, Some("Login screen"), |ui| {
             let mut on = st.greeter.is_some();

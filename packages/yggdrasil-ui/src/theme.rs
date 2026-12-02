@@ -120,21 +120,10 @@ pub fn readable_on_dark(c: Color32) -> Color32 {
     Color32::from_rgb(f(c.r()), f(c.g()), f(c.b()))
 }
 
-/// The WCAG contrast ratio of two opaque colours (1 to 21).
+/// The WCAG contrast ratio of two opaque colours (1 to 21): yggdrasil-conf's, which the panel and the lock screen measure
+/// their high contrast with too.
 pub fn contrast(a: Color32, b: Color32) -> f32 {
-    let lum = |c: Color32| {
-        let l = |x: u8| {
-            let v = x as f32 / 255.0;
-            if v <= 0.03928 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * l(c.r()) + 0.7152 * l(c.g()) + 0.0722 * l(c.b())
-    };
-    let (x, y) = (lum(a), lum(b));
-    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    yggdrasil_conf::contrast::ratio([a.r(), a.g(), a.b()], [b.r(), b.g(), b.b()])
 }
 
 /// `c` moved toward white (on dark backgrounds) or black (on light ones) until it has `min` contrast with each of `backs`; hue
@@ -499,6 +488,7 @@ mod tests {
     #[test]
     fn the_high_contrast_palettes_meet_the_contrast_levels() {
         use super::*;
+        use yggdrasil_conf::contrast::{LINES, STATUS, TEXT};
         let accents =
             [None, Some([0x65, 0x00, 0x0b]), Some([255, 255, 255]), Some([255, 230, 0]), Some([128, 128, 128]), Some([110, 70, 200])];
         for dark in [true, false] {
@@ -518,20 +508,20 @@ mod tests {
                     (p.select, "select"),
                     (p.tab_active, "tab_active"),
                 ] {
-                    at(p.text, bg, 7.0, &format!("text on {name}"));
+                    at(p.text, bg, TEXT, &format!("text on {name}"));
                 }
                 for (bg, name) in [(p.bg, "bg"), (p.sidebar, "sidebar"), (p.field, "field"), (p.row_alt, "row_alt")] {
-                    at(p.dim, bg, 7.0, &format!("dim text on {name}"));
-                    at(p.accent, bg, 7.0, &format!("accent on {name}"));
-                    at(p.border, bg, 3.0, &format!("lines on {name}"));
+                    at(p.dim, bg, TEXT, &format!("dim text on {name}"));
+                    at(p.accent, bg, TEXT, &format!("accent on {name}"));
+                    at(p.border, bg, LINES, &format!("lines on {name}"));
                     for (c, what) in [(p.green, "green"), (p.amber, "amber"), (p.red, "red"), (p.highlight, "highlight")] {
-                        at(c, bg, 4.5, &format!("{what} on {name}"));
+                        at(c, bg, STATUS, &format!("{what} on {name}"));
                     }
                     for (c, what) in [(p.folder, "folder"), (p.file, "file"), (p.drive, "drive")] {
-                        at(c, bg, 3.0, &format!("{what} icon on {name}"));
+                        at(c, bg, LINES, &format!("{what} icon on {name}"));
                     }
                 }
-                at(p.on_accent(), p.accent, 7.0, "text on the accent");
+                at(p.on_accent(), p.accent, TEXT, "text on the accent");
             }
             // off, the palette is the usual one
             assert!(!palette_with(dark, None, false).high_contrast && palette_with(dark, None, true).high_contrast);

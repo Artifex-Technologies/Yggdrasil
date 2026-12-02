@@ -75,7 +75,9 @@ pub fn paint(
     }
     let w = pix.width() as f32 / s;
     let dark = model.dark;
-    let (bg, border, text, dim) = if dark {
+    let (bg, border, text, dim) = if paint::high_contrast() {
+        ((0, 0, 0, 255), paint::HC_LINE, paint::HC_TEXT, paint::HC_DIM)
+    } else if dark {
         ((18, 18, 24, 244), (255, 255, 255, 36), (240, 240, 246, 255), (140, 140, 156, 255))
     } else {
         ((250, 250, 252, 246), (0, 0, 0, 30), (24, 24, 32, 255), (130, 130, 146, 255))

@@ -1031,8 +1031,14 @@ pub fn set_volume(target: &Slider, percent: u32) {
 // ---------------------------------------------------------------- drawing
 
 const WHITE: Rgba = (255, 255, 255, 255);
-const DIM: Rgba = (150, 150, 165, 255);
-const FAINT: Rgba = (60, 60, 72, 255);
+/// Dim text (with high contrast `paint::HC_DIM`).
+fn dim() -> Rgba {
+    paint::hc_or((150, 150, 165, 255), paint::HC_DIM)
+}
+/// Faint lines and tracks (with high contrast `paint::HC_LINE`, lines at 3:1).
+fn faint() -> Rgba {
+    paint::hc_or((60, 60, 72, 255), paint::HC_LINE)
+}
 
 /// Whether there is anything to show: the small card only appears when something is playing.
 pub fn visible(m: &Model, st: &FyState) -> bool {
@@ -1063,8 +1069,12 @@ pub fn card_rect(screen_w: f32, size: (f32, f32), slide: f32) -> (f32, f32, f32,
     ((screen_w - size.0) / 2.0, -size.1 * (1.0 - slide), size.0, size.1)
 }
 
-/// How far an open or close has got after `ms`, eased so it slows as it arrives.
+/// How far an open or close has got after `ms`, eased so it slows as it arrives; at once with reduce motion (Settings >
+/// Accessibility), so a slide under way when it is turned on ends there.
 pub fn ease(ms: u128) -> f32 {
+    if paint::reduce_motion() {
+        return 1.0;
+    }
     let t = (ms as f32 / SLIDE_MS as f32).clamp(0.0, 1.0);
     1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
 }
@@ -1083,7 +1093,7 @@ pub fn fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String 
 }
 
 fn slider(pix: &mut Pixmap, s: f32, x: f32, cy: f32, w: f32, percent: u32, c: Rgba) {
-    paint::fill_rounded(pix, x * s, (cy - 3.0) * s, w * s, 6.0 * s, 3.0 * s, FAINT);
+    paint::fill_rounded(pix, x * s, (cy - 3.0) * s, w * s, 6.0 * s, 3.0 * s, faint());
     let fill = w * percent.min(100) as f32 / 100.0;
     if fill > 1.0 {
         paint::fill_rounded(pix, x * s, (cy - 3.0) * s, fill * s, 6.0 * s, 3.0 * s, c);
@@ -1147,36 +1157,56 @@ fn tile(
     more: Option<FAct>,
 ) {
     let hot = over(pointer, rect);
+    // high contrast: an accent bright enough to read with black or white on it, and every tile outlined
+    let hc = paint::high_contrast();
     let fill = match (on, hot) {
+        (true, true) if hc => paint::accent(255),
         (true, true) => (140, 100, 226, 255),
         (true, false) => paint::accent(255),
-        (false, true) => (44, 44, 54, 255),
-        (false, false) => (30, 30, 38, 255),
+        (false, true) => paint::hc_or((44, 44, 54, 255), paint::HC_HOVER),
+        (false, false) => paint::hc_or((30, 30, 38, 255), paint::HC_TILE),
     };
     paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 14.0 * s, fill);
     let (x, y, w, h) = rect;
+    if hc {
+        let line = if on && hot { paint::HC_TEXT } else { paint::HC_LINE };
+        paint::stroke_rounded(pix, (x + 0.5) * s, (y + 0.5) * s, (w - 1.0) * s, (h - 1.0) * s, 14.0 * s, s, line);
+    }
+    let ink = if on && hc { paint::on_accent() } else { WHITE };
     let chev = if more.is_some() { 26.0 } else { 0.0 };
     paint::fill_circle(pix, (x + 24.0) * s, (y + h / 2.0) * s, 14.0 * s, (255, 255, 255, if on { 40 } else { 20 }));
-    if let Some(ic) = icons.get_tinted(icon, (16.0 * s) as u32, WHITE) {
+    if let Some(ic) = icons.get_tinted(icon, (16.0 * s) as u32, ink) {
         paint::draw_pixmap(pix, ic, ((x + 24.0 - 8.0) * s) as i32, ((y + h / 2.0 - 8.0) * s) as i32);
     }
     let room = (w - 46.0 - chev - 4.0) * s;
-    paint::draw_text(pix, &fonts.bold, 12.0 * s, (x + 44.0) * s, (y + h / 2.0 - 7.0) * s, WHITE, &fit(&fonts.bold, 12.0 * s, label, room));
+    paint::draw_text(pix, &fonts.bold, 12.0 * s, (x + 44.0) * s, (y + h / 2.0 - 7.0) * s, ink, &fit(&fonts.bold, 12.0 * s, label, room));
     paint::draw_text(
         pix,
         &fonts.regular,
         10.0 * s,
         (x + 44.0) * s,
         (y + h / 2.0 + 8.0) * s,
-        if on { (232, 224, 255, 255) } else { DIM },
+        match (on, hc) {
+            (true, true) => ink,
+            (true, false) => (232, 224, 255, 255),
+            (false, _) => dim(),
+        },
         &fit(&fonts.regular, 10.0 * s, sub, room),
     );
     match more {
         Some(m) => {
             hits.push(FHit { rect: (x, y, w - chev, h), act });
             let c = (x + w - chev, y, chev, h);
-            paint::fill_rounded(pix, (c.0) * s, (y + 10.0) * s, 1.0 * s, (h - 20.0) * s, 0.5 * s, (255, 255, 255, 40));
-            if let Some(ic) = icons.get_tinted("pan-down-symbolic", (14.0 * s) as u32, WHITE) {
+            paint::fill_rounded(
+                pix,
+                (c.0) * s,
+                (y + 10.0) * s,
+                1.0 * s,
+                (h - 20.0) * s,
+                0.5 * s,
+                paint::hc_or((255, 255, 255, 40), paint::HC_LINE),
+            );
+            if let Some(ic) = icons.get_tinted("pan-down-symbolic", (14.0 * s) as u32, ink) {
                 paint::draw_pixmap(pix, ic, ((c.0 + 6.0) * s) as i32, ((y + h / 2.0 - 7.0) * s) as i32);
             }
             hits.push(FHit { rect: c, act: m });
@@ -1276,7 +1306,7 @@ fn chevron(pix: &mut Pixmap, s: f32, (x, y): (f32, f32), c: Rgba) {
 fn menu_button(pix: &mut Pixmap, s: f32, fonts: &Fonts, rect: (f32, f32, f32, f32), label: &str, lit: bool) {
     paint::fill_rounded(pix, rect.0 * s, rect.1 * s, rect.2 * s, rect.3 * s, 9.0 * s, (255, 255, 255, if lit { 34 } else { 16 }));
     paint::draw_text(pix, &fonts.regular, 11.5 * s, (rect.0 + 11.0) * s, (rect.1 + rect.3 / 2.0) * s, WHITE, label);
-    chevron(pix, s, (rect.0 + rect.2 - 13.0, rect.1 + rect.3 / 2.0), DIM);
+    chevron(pix, s, (rect.0 + rect.2 - 13.0, rect.1 + rect.3 / 2.0), dim());
 }
 
 /// Wallpaper: a page of thumbnails (the current wallpaper's outlined in the accent with a tick), and under them the slideshow's
@@ -1301,7 +1331,7 @@ fn paint_wallpaper(
     if n == 0 {
         let text = "No wallpapers found: add a folder of your own";
         let tw = paint::text_width(&fonts.regular, 13.0 * s, text);
-        paint::draw_text(pix, &fonts.regular, 13.0 * s, (cx + cw / 2.0) * s - tw / 2.0, (cy + 74.0) * s, DIM, text);
+        paint::draw_text(pix, &fonts.regular, 13.0 * s, (cx + cw / 2.0) * s - tw / 2.0, (cy + 74.0) * s, dim(), text);
     }
     let thumbs = d.thumbs.ready.lock().ok();
     for (i, p) in d.walls.iter().skip(page * WALL_PAGE).take(WALL_PAGE).enumerate() {
@@ -1366,7 +1396,7 @@ fn paint_wallpaper(
         for (label, by) in [("›", 1), ("‹", -1)] {
             let rect = (right - 24.0, ry, 24.0, 26.0);
             let lw = paint::text_width(&fonts.bold, 16.0 * s, label);
-            let c = if over(pointer, rect) { WHITE } else { DIM };
+            let c = if over(pointer, rect) { WHITE } else { dim() };
             paint::draw_text(pix, &fonts.bold, 16.0 * s, (rect.0 + 12.0) * s - lw / 2.0, (ry + 13.0) * s, c, label);
             hits.push(FHit { rect, act: FAct::WallPage(by) });
             right -= 26.0;
@@ -1422,16 +1452,16 @@ fn paint_wallpaper(
                         paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 4.0 * s, paint::accent(255));
                         tick(pix, s, (b.0 + 7.0, b.1 + 7.0), 3.4, paint::on_accent());
                     } else {
-                        paint::stroke_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 4.0 * s, 1.5 * s, DIM);
+                        paint::stroke_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 4.0 * s, 1.5 * s, dim());
                     }
                     hits.push(FHit { rect: body, act: FAct::InSlideshow(folder.cloned()) });
                     tx = r.0 + 32.0;
                 }
                 let name = if there { name.to_string() } else { format!("{name} (not found)") };
-                text_at(pix, tx, body, if there { WHITE } else { DIM }, &name);
+                text_at(pix, tx, body, if there { WHITE } else { dim() }, &name);
                 if let Some(f) = folder {
                     let x = (r.0 + r.2 - 26.0, r.1, 26.0, r.3);
-                    let c = if over(pointer, x) { WHITE } else { DIM };
+                    let c = if over(pointer, x) { WHITE } else { dim() };
                     let xw = paint::text_width(&fonts.regular, 14.0 * s, "×");
                     paint::draw_text(pix, &fonts.regular, 14.0 * s, (x.0 + 13.0) * s - xw / 2.0, (x.1 + x.3 / 2.0) * s, c, "×");
                     hits.push(FHit { rect: x, act: FAct::RemoveFolder(f.clone()) });
@@ -1708,7 +1738,7 @@ fn paint_controls(
             slider(pix, s, sx, y, sw, a.percent, (176, 150, 232, 255));
             let p = format!("{}%", a.percent);
             let pw = paint::text_width(&fonts.regular, 11.0 * s, &p);
-            paint::draw_text(pix, &fonts.regular, 11.0 * s, (x0 + inner - 14.0) * s - pw, y * s, DIM, &p);
+            paint::draw_text(pix, &fonts.regular, 11.0 * s, (x0 + inner - 14.0) * s - pw, y * s, dim(), &p);
             hits.push(FHit { rect: (sx, y - 10.0, sw, 20.0), act: FAct::Slide(Slider::App(a.id)) });
         }
         next += snap.apps.len().min(4) as f32 * 26.0 + 8.0;
@@ -1724,7 +1754,7 @@ fn paint_controls(
             10.0 * s,
             (x0 + 14.0) * s,
             (my + 14.0) * s,
-            DIM,
+            dim(),
             &fit(&fonts.regular, 10.0 * s, &sink, 200.0 * s),
         );
         let art = (x0 + 14.0, my + 26.0, 58.0, 58.0);
@@ -1736,14 +1766,14 @@ fn paint_controls(
         let room = (inner - 84.0 - 124.0) * s;
         let title = if md.title.is_empty() { "Playing".to_string() } else { fit(&fonts.bold, 14.0 * s, &md.title, room) };
         paint::draw_text(pix, &fonts.bold, 14.0 * s, tx * s, (my + 46.0) * s, WHITE, &title);
-        paint::draw_text(pix, &fonts.regular, 11.0 * s, tx * s, (my + 64.0) * s, DIM, &fit(&fonts.regular, 11.0 * s, &md.artist, room));
+        paint::draw_text(pix, &fonts.regular, 11.0 * s, tx * s, (my + 64.0) * s, dim(), &fit(&fonts.regular, 11.0 * s, &md.artist, room));
         media_buttons(pix, s, icons, hits, pointer, x0 + inner - 120.0, my + 34.0, md.playing);
         if md.len_us > 0 {
             let (bx, bw, by) = (x0 + 14.0 + 40.0, inner - 28.0 - 80.0, my + mh - 12.0);
-            paint::draw_text(pix, &fonts.regular, 10.0 * s, (x0 + 14.0) * s, by * s, DIM, &clock(md.pos_us));
+            paint::draw_text(pix, &fonts.regular, 10.0 * s, (x0 + 14.0) * s, by * s, dim(), &clock(md.pos_us));
             let end = clock(md.len_us);
             let ew = paint::text_width(&fonts.regular, 10.0 * s, &end);
-            paint::draw_text(pix, &fonts.regular, 10.0 * s, (x0 + inner - 14.0) * s - ew, by * s, DIM, &end);
+            paint::draw_text(pix, &fonts.regular, 10.0 * s, (x0 + inner - 14.0) * s - ew, by * s, dim(), &end);
             slider(pix, s, bx, by, bw, ((md.pos_us as f32 / md.len_us as f32) * 100.0).min(100.0) as u32, paint::accent(255));
         }
     }
@@ -1758,7 +1788,7 @@ fn paint_controls(
         paint::fill_rounded(pix, lx * s, ly * s, lw * s, lh * s, 12.0 * s, (38, 38, 48, 255));
         paint::stroke_rounded(pix, (lx + 0.5) * s, (ly + 0.5) * s, (lw - 1.0) * s, (lh - 1.0) * s, 12.0 * s, s, (255, 255, 255, 36));
         if snap.sinks.is_empty() {
-            paint::draw_text(pix, &fonts.regular, 11.5 * s, (lx + 14.0) * s, (ly + 22.0) * s, DIM, "No sound outputs found");
+            paint::draw_text(pix, &fonts.regular, 11.5 * s, (lx + 14.0) * s, (ly + 22.0) * s, dim(), "No sound outputs found");
         }
         for (i, (name, desc)) in snap.sinks.iter().take(5).enumerate() {
             let rect = (lx + 5.0, ly + 5.0 + 30.0 * i as f32, lw - 10.0, 28.0);
@@ -1848,7 +1878,7 @@ pub fn paint(
                 12.0 * s,
                 tx * s,
                 (cy + 54.0) * s,
-                DIM,
+                dim(),
                 &fit(&fonts.regular, 12.0 * s, &md.artist, room * s),
             );
             media_buttons(pix, s, icons, &mut hits, pointer, cx + cw - pad - 108.0, cy + 26.0, md.playing);
@@ -1869,9 +1899,9 @@ pub fn paint(
             let tw = paint::text_width(&fonts.bold, 34.0 * s, &m.clock_secs);
             paint::draw_text(pix, &fonts.bold, 34.0 * s, (cx + cw / 2.0) * s - tw / 2.0, (top + 36.0) * s, WHITE, &m.clock_secs);
             let (y, mo, dd) = m.today;
-            centred(pix, &fonts.regular, 14.0, top + 78.0, DIM, &crate::calendar::full_date(y, mo, dd, false));
+            centred(pix, &fonts.regular, 14.0, top + 78.0, dim(), &crate::calendar::full_date(y, mo, dd, false));
             let open = m.wins.iter().filter(|w| w.listed()).count();
-            centred(pix, &fonts.regular, 12.5, top + 108.0, DIM, &format!("{open} window{} open", if open == 1 { "" } else { "s" }));
+            centred(pix, &fonts.regular, 12.5, top + 108.0, dim(), &format!("{open} window{} open", if open == 1 { "" } else { "s" }));
         }
         2 => crate::stats::paint(pix, s, m, card, pointer, fonts, icons, &mut hits),
         NOTIFS => {
@@ -1906,7 +1936,7 @@ pub fn paint(
                     paint::draw_pixmap(pix, ic, ((rect.0 + (rect.2 - 26.0) / 2.0) * s) as i32, ((rect.1 + 16.0) * s) as i32);
                 }
                 let lw = paint::text_width(&fonts.regular, 11.5 * s, label);
-                paint::draw_text(pix, &fonts.regular, 11.5 * s, (rect.0 + rect.2 / 2.0) * s - lw / 2.0, (rect.1 + 64.0) * s, DIM, label);
+                paint::draw_text(pix, &fonts.regular, 11.5 * s, (rect.0 + rect.2 / 2.0) * s - lw / 2.0, (rect.1 + 64.0) * s, dim(), label);
                 hits.push(FHit { rect, act: FAct::Start(StartAct::Power(act)) });
             }
         }
@@ -1947,6 +1977,18 @@ pub fn hold(wish: &mut Option<Wish>, seen: &mut Option<(bool, String)>, now: std
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn with_reduce_motion_a_slide_is_over_at_once() {
+        use yggdrasil_conf::PanelConf;
+        // the first step of an open or close: nearly nothing, then at once all of it
+        assert!(super::ease(0) < 0.01 && super::ease(super::SLIDE_MS / 2) < 1.0);
+        crate::paint::set_access(&PanelConf { reduce_motion: true, ..PanelConf::default() });
+        assert_eq!(super::ease(0), 1.0, "no slide: the card hangs fully down at its first frame");
+        assert!(crate::paint::reduce_motion());
+        crate::paint::set_access(&PanelConf::default());
+        assert!(super::ease(0) < 0.01);
+    }
+
     use super::*;
 
     /// A reading from before the click does not turn the switch back; the one that agrees ends the wish; a wish the system

@@ -65,14 +65,15 @@ pub struct Scene<'a> {
     pub power: &'a [PowerButton<'a>],
     /// The password field has the keyboard focus (not a power button): its accent edge is drawn bright.
     pub field_focus: bool,
-    /// Bigger text, high contrast (the login screen's copy of Settings > Accessibility).
+    /// Bigger text, high contrast (Settings > Accessibility: the login screen's copy, the lock screen the account's own).
     pub look: Look,
 }
 
 /// How the sign-in is drawn for someone who needs it (YGG-34; the login screen reads it from its copy of Settings >
-/// Accessibility, yggdrasil_conf::greeter): the account, the field, the messages and the power buttons `text` times bigger
-/// (the clock is big already), and high contrast: black, white, and the accent made bright enough to read at 7:1 on black
-/// (with black on it), fields and buttons outlined in white, no wallpaper.
+/// Accessibility, yggdrasil_conf::greeter, and the lock screen from the signed-in account's own, YGG-29): the account, the
+/// field, the messages and the power buttons `text` times bigger (the clock is big already), and high contrast: black, white,
+/// and the accent made bright enough to read at 7:1 on black (with black on it), fields and buttons outlined in white, no
+/// wallpaper.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     pub text: f32,
@@ -86,9 +87,14 @@ impl Default for Look {
 }
 
 impl Look {
-    #[allow(dead_code)] // the login screen's (the lock follows only the screen's scale)
     pub fn of(a: &yggdrasil_conf::greeter::Access) -> Look {
         Look { text: f32::from(a.text_scale) / 100.0, high_contrast: a.high_contrast }
+    }
+
+    /// The signed-in account's own choice (its panel.conf), as the lock screen draws it.
+    #[allow(dead_code)] // the lock screen's (the login screen reads only its copy)
+    pub fn own() -> Look {
+        Look::of(&yggdrasil_conf::greeter::Access::of(&yggdrasil_conf::PanelConf::load()))
     }
 }
 

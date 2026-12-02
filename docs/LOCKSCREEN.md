@@ -17,6 +17,16 @@ Pick one in Settings > Appearance > Lock screen, or set `design = split|classic|
   it is redrawn natively, no QML or Quickshell code is used.
 - **Classic**, **Zen**, **Poster**: our own.
 
+## Text size and high contrast (2026-12-02, YGG-29)
+
+The lock screen draws with the signed-in account's own Settings > Accessibility (its `~/.config/yggdrasil/panel.conf`, read
+as the screen locks): the name, the field, the date and the messages grow with "Text and control size" as far as the sign-in
+fits, and High contrast makes it black and white (no wallpaper, white text, the field outlined, the accent brightened to read
+at 7:1 on black). It shares these looks with the login screen ([LOGIN_SCREEN.md](LOGIN_SCREEN.md)). Proof:
+`the_lock_screen_follows_the_accounts_high_contrast` in packages/compositor/tests/apps.rs (the test build on the headless
+compositor: black and white, and it still unlocks); the design tests in `packages/lock/src/design.rs`. A preview is drawn in
+the usual look.
+
 ## Previews
 
 `yggdrasil-lock --preview DESIGN --out FILE.png [--size WxH] [--typed N] [--message T] [--wallpaper P] [--user U]`

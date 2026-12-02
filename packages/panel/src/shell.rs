@@ -27,8 +27,13 @@ pub struct Look {
 }
 
 /// Dark or light, tinted with the accent ("theme") or plain ("neutral"), at an opacity
-/// from 0 (nothing but the content) to 100. The default is Minos's near-black over the wallpaper.
+/// from 0 (nothing but the content) to 100. The default is Minos's near-black over the wallpaper. With high contrast (Settings >
+/// Accessibility): opaque black whatever the style and opacity (text over a wallpaper has no contrast to count on), white
+/// text, the dim text and lines light enough to meet the levels of `yggdrasil_conf::contrast`.
 pub fn look(mode: ColorMode, opacity: u32, dark: bool) -> Look {
+    if paint::high_contrast() {
+        return Look { bg: (0, 0, 0, 255), border: paint::HC_LINE, text: paint::HC_TEXT, dim: paint::HC_DIM, hover: paint::HC_HOVER };
+    }
     let (r, g, b) = match (mode, dark) {
         (ColorMode::Theme, true) => (18, 11, 30),
         (ColorMode::Theme, false) => (240, 234, 252),
@@ -52,6 +57,12 @@ pub fn look(mode: ColorMode, opacity: u32, dark: bool) -> Look {
 }
 
 pub const BAR_H: u32 = 28;
+
+/// The bar's height for `c`: `BAR_H`, grown with the text size (Settings > Accessibility; the bar is drawn `paint::zoom` times
+/// bigger, pills, text and icons alike).
+pub fn bar_h(c: &PanelConf) -> u32 {
+    (BAR_H as f32 * paint::zoom(c)).round() as u32
+}
 const GAP: f32 = 10.0;
 const PAD_X: f32 = 14.0;
 const PAD_TOP: f32 = 9.0;
@@ -485,7 +496,7 @@ fn paint_notch(
                     paint::accent(255),
                 );
             }
-            let col = if i == sel { (255, 255, 255, 255) } else { (150, 150, 165, 255) };
+            let col = if i == sel { (255, 255, 255, 255) } else { paint::hc_or((150, 150, 165, 255), paint::HC_DIM) };
             paint::draw_text(pix, &fonts.bold, 11.5 * s, x, cy_tab, col, n);
             hits.push(Hit { rect, action: Action::NotchSection(i) });
             x += widths[i] + gap;
@@ -699,14 +710,14 @@ pub fn paint_bar(pix: &mut Pixmap, s: f32, slim: bool, m: &Model, fonts: &Fonts,
         let label = if unread > 9 { "9+".to_string() } else { unread.to_string() };
         let bw = (paint::text_width(&fonts.bold, 11.5 * s, &label) + 16.0 * s).max(24.0 * s);
         rx -= bw;
-        paint::fill_rounded(pix, rx, py, bw, ph, r, paint::accent(235));
+        paint::fill_rounded(pix, rx, py, bw, ph, r, paint::accent(if paint::high_contrast() { 255 } else { 235 }));
         paint::draw_text(
             pix,
             &fonts.bold,
             11.5 * s,
             rx + (bw - paint::text_width(&fonts.bold, 11.5 * s, &label)) / 2.0,
             cy,
-            (255, 255, 255, 255),
+            paint::hc_or((255, 255, 255, 255), paint::on_accent()),
             &label,
         );
         hits.push(Hit { rect: (rx, 0.0, bw, h), action: Action::Notifications });
@@ -951,13 +962,21 @@ pub fn paint_addon(
         + pad;
     let (cx, cy) = (w - cw - 8.0, 8.0);
     let dark = m.dark;
-    let (bg, text, dim) = if dark {
+    let hc = paint::high_contrast();
+    let (bg, text, dim) = if hc {
+        ((0, 0, 0, 255), paint::HC_TEXT, paint::HC_DIM)
+    } else if dark {
         ((24, 24, 30, 245), (240, 240, 245, 255), (150, 150, 165, 255))
     } else {
         ((250, 250, 252, 245), (20, 20, 28, 255), (100, 100, 115, 255))
     };
-    let (soft, edge, hover_fill) =
-        if dark { ((255, 255, 255, 12), (255, 255, 255, 34), (255, 255, 255, 34)) } else { ((0, 0, 0, 10), (0, 0, 0, 30), (0, 0, 0, 22)) };
+    let (soft, edge, hover_fill) = if hc {
+        (paint::HC_TILE, paint::HC_LINE, paint::HC_HOVER)
+    } else if dark {
+        ((255, 255, 255, 12), (255, 255, 255, 34), (255, 255, 255, 34))
+    } else {
+        ((0, 0, 0, 10), (0, 0, 0, 30), (0, 0, 0, 22))
+    };
     let over = |r: Rect| pointer.is_some_and(|(px, py)| px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3);
     paint::fill_rounded(pix, cx * s, cy * s, cw * s, ch * s, 14.0 * s, bg);
     let (x0, iw) = (cx + pad, cw - 2.0 * pad);
@@ -1021,7 +1040,7 @@ pub fn paint_addon(
     let button = |pix: &mut Pixmap, icons: &mut Icons, r: Rect, label: &str, icon: &str, accent: bool| {
         let hov = over(r);
         let fill = if accent {
-            paint::accent(if hov { 255 } else { 220 })
+            paint::accent(if hov || hc { 255 } else { 220 })
         } else if hov {
             hover_fill
         } else {
@@ -1207,7 +1226,9 @@ pub fn paint_calendar(pix: &mut Pixmap, s: f32, m: &Model, offset: i32, fonts: &
     pix.fill(paint::color((0, 0, 0, 0)));
     let w = pix.width() as f32 / s;
     let dark = m.dark;
-    let (bg, border, text, dim, faint): (Rgba, Rgba, Rgba, Rgba, Rgba) = if dark {
+    let (bg, border, text, dim, faint): (Rgba, Rgba, Rgba, Rgba, Rgba) = if paint::high_contrast() {
+        ((0, 0, 0, 255), paint::HC_LINE, paint::HC_TEXT, paint::HC_DIM, paint::HC_DIM)
+    } else if dark {
         ((18, 18, 24, 240), (255, 255, 255, 36), (240, 240, 246, 255), (160, 160, 176, 255), (96, 96, 110, 255))
     } else {
         ((250, 250, 252, 244), (0, 0, 0, 30), (24, 24, 32, 255), (96, 96, 112, 255), (170, 170, 182, 255))
@@ -1403,8 +1424,19 @@ struct StartPal {
     select: Rgba,
 }
 
-/// The same palette as Minos and Settings: near-black with the accent.
+/// The same palette as Minos and Settings: near-black with the accent. With high contrast: black, white text, outlined.
 fn start_pal(dark: bool) -> StartPal {
+    if paint::high_contrast() {
+        return StartPal {
+            bg: (0, 0, 0, 255),
+            border: paint::HC_LINE,
+            field: paint::HC_TILE,
+            text: paint::HC_TEXT,
+            dim: paint::HC_DIM,
+            hover: paint::HC_HOVER,
+            select: paint::hc_select(),
+        };
+    }
     if dark {
         StartPal {
             bg: (14, 15, 20, 250),
@@ -1593,7 +1625,7 @@ pub fn paint_start(
     paint::fill_circle(pix, ax * s, my * s, 15.0 * s, paint::accent(255));
     let initial: String = m.user.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
     let iw = paint::text_width(&fonts.bold, 15.0 * s, &initial) / s;
-    text(pix, &fonts.bold, 15.0, ax - iw / 2.0, my, (255, 255, 255, 255), &initial);
+    text(pix, &fonts.bold, 15.0, ax - iw / 2.0, my, paint::hc_or((255, 255, 255, 255), paint::on_accent()), &initial);
     text(pix, &fonts.regular, 13.5, tx, my, pal.text, &name);
     hits.push(StartHit { rect: ubtn, act: StartAct::TogglePower });
     if let Some((px, py, pw, ph)) = cover {
@@ -1883,7 +1915,7 @@ pub fn paint_start_folders(
     paint::fill_circle(pix, (cx + 30.0) * s, my * s, 14.0 * s, paint::accent(255));
     let initial: String = m.user.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
     let iw = paint::text_width(&fonts.bold, 14.0 * s, &initial) / s;
-    text(pix, &fonts.bold, 14.0, cx + 30.0 - iw / 2.0, my, (255, 255, 255, 255), &initial);
+    text(pix, &fonts.bold, 14.0, cx + 30.0 - iw / 2.0, my, paint::hc_or((255, 255, 255, 255), paint::on_accent()), &initial);
     text(pix, &fonts.regular, 13.0, cx + 52.0, my, pal.text, &fit_text(&fonts.regular, 13.0 * s, &m.user, (cw - 120.0) * s));
     rr(
         pix,
@@ -2382,5 +2414,155 @@ mod tests {
         assert_eq!((clear.bg.3, clear.border.3), (0, 0)); // invisible shelf, no edge line
         assert!(look(ColorMode::Theme, 69, true).bg.2 > look(ColorMode::Neutral, 69, true).bg.2);
         // purple tint vs plain
+    }
+
+    /// A model with nothing in it but a clock, for drawing the bar.
+    fn bare_model(conf: PanelConf) -> Model {
+        Model {
+            apps: vec![],
+            pinned: vec![],
+            wins: vec![],
+            clock: "12:34".into(),
+            clock_secs: "12:34:56".into(),
+            date: "Wed 2 Dec".into(),
+            today: (2026, 12, 2),
+            user: String::new(),
+            notch_open: false,
+            fylgja: Default::default(),
+            notch_w: 0.0,
+            notch_tab: None,
+            notch_focus: None,
+            notifs: Default::default(),
+            tray: vec![],
+            addons: vec![],
+            now_secs: 0,
+            hibernate: false,
+            conf,
+            dark: true,
+            status: Default::default(),
+            trash_full: false,
+            ask_lit: false,
+        }
+    }
+
+    /// The bar drawn as the panel draws it for `conf` on a screen of scale 1 (`bar_h` tall, `paint::zoom` times its units),
+    /// and the place of its clock pill (the date and time).
+    fn draw_bar(conf: PanelConf, fonts: &Fonts) -> (Pixmap, (f32, f32, f32, f32)) {
+        let m = bare_model(conf);
+        let mut icons = Icons::new();
+        let mut pix = Pixmap::new(1600, bar_h(&conf)).unwrap();
+        let hits = paint_bar(&mut pix, paint::zoom(&conf), false, &m, fonts, &mut icons, None);
+        let clock = hits.iter().find(|h| h.action == Action::Clock).expect("the clock pill").rect;
+        (pix, clock)
+    }
+
+    /// The clock's lettering in its pill: how tall and how wide it is, and how much ink it took (each pixel by how much lighter
+    /// than the pill it is: a size of its own, as the letters' area, that the edges' anti-aliasing hardly sways).
+    fn ink(pix: &Pixmap, r: (f32, f32, f32, f32)) -> (u32, u32, f64) {
+        let (mut top, mut bottom, mut left, mut right, mut mass) = (u32::MAX, 0, u32::MAX, 0, 0.0);
+        for y in 0..pix.height() {
+            for x in (r.0.max(0.0) as u32)..((r.0 + r.2) as u32).min(pix.width()) {
+                // light text over the dark pill (premultiplied: the pill's own red is under 20)
+                let red = pix.pixel(x, y).unwrap().red();
+                if red > 40 {
+                    mass += f64::from(red - 40);
+                    top = top.min(y);
+                    bottom = bottom.max(y);
+                    left = left.min(x);
+                    right = right.max(x);
+                }
+            }
+        }
+        assert!(top <= bottom, "no text in the clock pill");
+        (bottom - top + 1, right - left + 1, mass)
+    }
+
+    #[test]
+    fn the_bars_text_is_drawn_bigger_with_the_text_size() {
+        let Some(fonts) = Fonts::load() else { return };
+        let normal = PanelConf::default();
+        let big = PanelConf { text_scale: 150, ..PanelConf::default() };
+        assert_eq!((bar_h(&normal), bar_h(&big)), (28, 42), "the bar grows with its text");
+        let (pix1, clock1) = draw_bar(normal, &fonts);
+        let (pix2, clock2) = draw_bar(big, &fonts);
+        let (h1, w1, m1) = ink(&pix1, clock1);
+        let (h2, w2, m2) = ink(&pix2, clock2);
+        let near = |k: f64, by: f64| (k - 1.5).abs() <= by;
+        assert!(near(f64::from(w2) / f64::from(w1), 0.06), "the clock's lettering is {w1} then {w2} pixels wide: not 1.5 times");
+        assert!(near((m2 / m1).sqrt(), 0.08), "its ink grew {:.2} times: letters 1.5 times as big take 2.25 times the ink", m2 / m1);
+        // a few rows tall, where one row of anti-aliasing counts for much
+        assert!(near(f64::from(h2) / f64::from(h1), 0.25), "the clock's lettering is {h1} then {h2} pixels tall: not 1.5 times");
+        assert!((clock2.2 / clock1.2 - 1.5).abs() < 0.05, "its pill grows with it");
+        // past the panel's limit it stops growing (the egui apps go on)
+        let huge = PanelConf { text_scale: 250, ..PanelConf::default() };
+        assert_eq!(bar_h(&huge), (28.0 * paint::ZOOM_MAX).round() as u32);
+    }
+
+    /// With high contrast every colour pair the bar, dock, start menu, calendar and pop-ups draw meets the levels the egui apps'
+    /// high contrast is held to (`yggdrasil_conf::contrast`, the same check as yggdrasil-ui's test), and the bar's pills are
+    /// opaque black even when the bar is set fully see-through.
+    #[test]
+    fn high_contrast_meets_the_contrast_levels() {
+        use yggdrasil_conf::contrast::{ratio, LINES, STATUS, TEXT};
+        let rgb = |c: Rgba| [c.0, c.1, c.2];
+        let at = |a: Rgba, b: Rgba, min: f32, what: &str| {
+            assert!(b.3 == 255, "{what}: the background must be opaque to be counted on");
+            let r = ratio(rgb(a), rgb(b));
+            assert!(r >= min, "{what} is {r:.2}:1, under {min}:1");
+        };
+        let conf = PanelConf { high_contrast: true, bar_opacity: 0, dock_opacity: 0, ..PanelConf::default() };
+        paint::set_access(&conf);
+        assert!(paint::high_contrast());
+        for (mode, dark) in [(ColorMode::Theme, true), (ColorMode::Neutral, false)] {
+            let lk = look(mode, 0, dark);
+            for (bg, name) in [(lk.bg, "bar"), (lk.hover, "bar under the pointer")] {
+                at(lk.text, bg, TEXT, &format!("text on the {name}"));
+                at(lk.dim, bg, TEXT, &format!("dim text on the {name}"));
+            }
+            at(lk.border, lk.bg, LINES, "the dock's edge");
+            // the add-ons' warnings on a pill
+            at((240, 96, 96, 255), lk.bg, STATUS, "an add-on's alert");
+            at((232, 176, 72, 255), lk.bg, STATUS, "an add-on's warning");
+            let p = start_pal(dark);
+            for (bg, name) in
+                [(p.bg, "start menu"), (p.field, "search field"), (p.hover, "row under the pointer"), (p.select, "chosen row")]
+            {
+                at(p.text, bg, TEXT, &format!("start menu text on the {name}"));
+            }
+            for (bg, name) in [(p.bg, "start menu"), (p.field, "search field")] {
+                at(p.dim, bg, TEXT, &format!("start menu dim text on the {name}"));
+                at(p.border, bg, LINES, &format!("start menu lines on the {name}"));
+            }
+        }
+        // the accent as the panel draws it (lit desktop, unread count, focus rings): readable on black, and what is on it
+        for a in [[0x7c, 0x54, 0xd6], [0x65, 0x00, 0x0b], [255, 255, 255], [255, 230, 0], [128, 128, 128], [0, 0, 0]] {
+            let c = paint::hc_accent(a);
+            let accent = (c[0], c[1], c[2], 255);
+            at(accent, (0, 0, 0, 255), TEXT, &format!("the accent {a:?} on black"));
+            at(accent, paint::HC_TILE, TEXT, &format!("the accent {a:?} on a tile"));
+            at(paint::hc_on_accent(c), accent, TEXT, &format!("text on the accent {a:?}"));
+            at(paint::HC_TEXT, paint::hc_select_for(c), TEXT, &format!("text on a row chosen in {a:?}"));
+        }
+        // the pop-ups, Fylgja and the volume pill: black cards
+        for (bg, name) in [((0, 0, 0, 255), "card"), (paint::HC_TILE, "tile"), (paint::HC_HOVER, "card under the pointer")] {
+            at(paint::HC_TEXT, bg, TEXT, &format!("text on a {name}"));
+            at(paint::HC_DIM, bg, TEXT, &format!("dim text on a {name}"));
+            at(paint::HC_LINE, bg, LINES, &format!("lines on a {name}"));
+        }
+        // and drawn: the clock pill is opaque black with white lettering though the bar is set to 0 % opacity
+        if let Some(fonts) = Fonts::load() {
+            let (pix, clock) = draw_bar(conf, &fonts);
+            let inside = pix.pixel((clock.0 + 4.0) as u32, (clock.1 + clock.3 / 2.0) as u32).unwrap();
+            assert_eq!((inside.red(), inside.green(), inside.blue(), inside.alpha()), (0, 0, 0, 255), "the pill is black");
+            let brightest = (clock.0 as u32..(clock.0 + clock.2) as u32)
+                .flat_map(|x| (0..pix.height()).map(move |y| (x, y)))
+                .map(|(x, y)| pix.pixel(x, y).unwrap().demultiply())
+                .filter(|p| p.alpha() == 255)
+                .map(|p| (p.red(), p.green(), p.blue(), 255))
+                .max_by_key(|p| p.0 as u32 + p.1 as u32 + p.2 as u32)
+                .unwrap();
+            at(brightest, (0, 0, 0, 255), TEXT, "the clock's lettering on its pill");
+        }
+        paint::set_access(&PanelConf::default());
     }
 }

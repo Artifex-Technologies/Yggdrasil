@@ -11,15 +11,103 @@ pub type Rgba = (u8, u8, u8, u8);
 
 static ACCENT_RGB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x007c_54d6);
 
-/// The accent color (the system's, from Settings > Appearance) at opacity `a`.
-pub fn accent(a: u8) -> Rgba {
-    let v = ACCENT_RGB.load(std::sync::atomic::Ordering::Relaxed);
-    (((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, (v & 255) as u8, a)
+thread_local! {
+    /// Settings > Accessibility's High contrast and Reduce motion as last read from panel.conf (`set_access`). Kept per thread:
+    /// the panel draws on its main thread only, and each test then draws with its own.
+    static ACCESS: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
 }
 
-/// Text on the accent color: white, or near-black when the accent is light (a white accent).
+/// The most the panel grows with Settings > Accessibility's text size: past it the bar's pills no longer fit beside the notch
+/// on a small screen (the egui apps go on to 2.5 times).
+pub const ZOOM_MAX: f32 = 1.75;
+
+/// How much bigger the panel draws its text and the controls around it for `c`'s text size (1 to `ZOOM_MAX`).
+pub fn zoom(c: &yggdrasil_conf::PanelConf) -> f32 {
+    (f32::from(c.text_scale) / 100.0).clamp(1.0, ZOOM_MAX)
+}
+
+/// Takes up high contrast and reduce motion from `c`.
+pub fn set_access(c: &yggdrasil_conf::PanelConf) {
+    ACCESS.with(|a| a.set((c.high_contrast, c.reduce_motion)));
+}
+
+/// High contrast is on: the panel is black and white (whatever the style), its accent brightened to read at 7:1 on black.
+pub fn high_contrast() -> bool {
+    ACCESS.with(|a| a.get().0)
+}
+
+/// Reduce motion is on: what slides or grows is shown at its end at once.
+pub fn reduce_motion() -> bool {
+    ACCESS.with(|a| a.get().1)
+}
+
+/// `own`, or `hc` while high contrast is on.
+pub fn hc_or(own: Rgba, hc: Rgba) -> Rgba {
+    if high_contrast() {
+        hc
+    } else {
+        own
+    }
+}
+
+/// High contrast's colours (on black): white text, dim text at 14:1, lines at 12:1, what is lit under the pointer.
+pub const HC_TEXT: Rgba = (255, 255, 255, 255);
+pub const HC_DIM: Rgba = (214, 214, 222, 255);
+pub const HC_LINE: Rgba = (200, 200, 210, 255);
+pub const HC_HOVER: Rgba = (44, 44, 52, 255);
+/// A tile or field inside a black card.
+pub const HC_TILE: Rgba = (16, 16, 20, 255);
+
+/// The accent color (the system's, from Settings > Appearance) at opacity `a`; with high contrast, moved toward white until it
+/// reads at 7:1 on black (as the egui apps' high contrast does).
+pub fn accent(a: u8) -> Rgba {
+    let v = ACCENT_RGB.load(std::sync::atomic::Ordering::Relaxed);
+    let rgb = [((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, (v & 255) as u8];
+    let [r, g, b] = if high_contrast() { hc_accent(rgb) } else { rgb };
+    (r, g, b, a)
+}
+
+/// An accent as high contrast draws it: moved toward white until it reads at 7:1 on black and on a tile.
+pub fn hc_accent(rgb: [u8; 3]) -> [u8; 3] {
+    yggdrasil_conf::contrast::toward(rgb, &[[0, 0, 0], [HC_TILE.0, HC_TILE.1, HC_TILE.2]], yggdrasil_conf::contrast::TEXT)
+}
+
+/// Text on an accent with high contrast: black or white, whichever stands out more.
+pub fn hc_on_accent(c: [u8; 3]) -> Rgba {
+    let ratio = |t: [u8; 3]| yggdrasil_conf::contrast::ratio(t, c);
+    if ratio([0, 0, 0]) >= ratio([255, 255, 255]) {
+        (0, 0, 0, 255)
+    } else {
+        HC_TEXT
+    }
+}
+
+/// What is chosen in a list with high contrast: the accent mixed into black as strongly as white text on it still reads at 7:1.
+pub fn hc_select() -> Rgba {
+    let (r, g, b, _) = accent(255);
+    hc_select_for([r, g, b])
+}
+
+/// `hc_select` for an accent.
+pub fn hc_select_for([r, g, b]: [u8; 3]) -> Rgba {
+    (0..=10)
+        .map(|i| {
+            let k = 0.55 * (10 - i) as f32 / 10.0;
+            let m = |v: u8| (f32::from(v) * k).round() as u8;
+            [m(r), m(g), m(b)]
+        })
+        .find(|c| yggdrasil_conf::contrast::ratio(*c, [255, 255, 255]) >= yggdrasil_conf::contrast::TEXT)
+        .map(|[r, g, b]| (r, g, b, 255))
+        .unwrap_or((0, 0, 0, 255))
+}
+
+/// Text on the accent color: white, or near-black when the accent is light (a white accent); with high contrast, black or
+/// white, whichever stands out more.
 pub fn on_accent() -> Rgba {
     let (r, g, b, _) = accent(255);
+    if high_contrast() {
+        return hc_on_accent([r, g, b]);
+    }
     let l = |c: u8| {
         let v = c as f32 / 255.0;
         if v <= 0.03928 {

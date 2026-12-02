@@ -6,6 +6,7 @@
 pub mod appearance;
 pub mod apps;
 pub mod bar_hidden;
+pub mod contrast;
 
 /// Yggdrasil's own session (XDG_CURRENT_DESKTOP names Yggdrasil), rather than another desktop's with Yggdrasil's panel in it:
 /// then nothing else draws the wallpaper, locks the screen or answers the shortcuts.
@@ -166,11 +167,12 @@ pub struct PanelConf {
     pub notify_sound: bool,
     /// Yggdrasil draws the wallpaper itself; the picture's path is in ~/.config/yggdrasil/wallpaper.
     pub own_wallpaper: bool,
-    /// Size of text and controls in the desktop's own apps, in percent (100 to 250).
+    /// Size of text and controls in the desktop's own apps, in percent (100 to 250); the panel grows up to 175, the lock screen
+    /// as far as its sign-in fits.
     pub text_scale: u16,
     /// No animations (the apps' fades and slides).
     pub reduce_motion: bool,
-    /// The desktop's own apps in black and white with strong lines (Settings > Accessibility).
+    /// The desktop's own apps, the panel and the lock screen in black and white with strong lines (Settings > Accessibility).
     pub high_contrast: bool,
     /// The assistant says its answer aloud after a spoken question (Super+S).
     pub assistant_speaks: bool,

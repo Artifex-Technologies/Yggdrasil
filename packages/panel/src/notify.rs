@@ -921,7 +921,10 @@ pub enum NAct {
 pub type Rect = (f32, f32, f32, f32);
 
 const WHITE: Rgba = (255, 255, 255, 255);
-const DIM: Rgba = (150, 150, 165, 255);
+/// Dim text (with high contrast `paint::HC_DIM`).
+fn dim() -> Rgba {
+    paint::hc_or((150, 150, 165, 255), paint::HC_DIM)
+}
 const RED: Rgba = (232, 84, 84, 255);
 const HEAD_H: f32 = 54.0;
 const ITEM_H: f32 = 46.0;
@@ -1014,7 +1017,7 @@ pub fn paint_list(
     if groups.is_empty() {
         let msg = "No notifications";
         let w = paint::text_width(&fonts.regular, 13.0 * s, msg);
-        paint::draw_text(pix, &fonts.regular, 13.0 * s, (ax + aw / 2.0) * s - w / 2.0, (ay + ah / 2.0 - 10.0) * s, DIM, msg);
+        paint::draw_text(pix, &fonts.regular, 13.0 * s, (ax + aw / 2.0) * s - w / 2.0, (ay + ah / 2.0 - 10.0) * s, dim(), msg);
     }
     let list_h = ah - FOOT_H;
     let all = rows(&groups, &store.expanded);
@@ -1050,7 +1053,7 @@ pub fn paint_list(
                 let right = ax + aw - 12.0;
                 let t = ago(top.time, now);
                 let tw = paint::text_width(&fonts.regular, 10.5 * s, &t) / s;
-                paint::draw_text(pix, &fonts.regular, 10.5 * s, (right - tw) * s, (y + 15.0) * s, DIM, &t);
+                paint::draw_text(pix, &fonts.regular, 10.5 * s, (right - tw) * s, (y + 15.0) * s, dim(), &t);
                 let many = g.items.len() > 1;
                 let mut name_right = right - tw - 8.0;
                 if many {
@@ -1090,7 +1093,7 @@ pub fn paint_list(
                     11.5 * s,
                     text_x * s,
                     (y + 34.0) * s,
-                    DIM,
+                    dim(),
                     &fit(&fonts.regular, 11.5 * s, &preview, pw),
                 );
                 hits.push((r, if many { NAct::Toggle(g.key.clone()) } else { NAct::Open(top.id) }));
@@ -1098,7 +1101,7 @@ pub fn paint_list(
                     let x = (right - tw - 22.0, y + 3.0, 14.0, 14.0);
                     // the small x on the header: clear the group
                     let hx = over(pointer, x);
-                    paint::draw_text(pix, &fonts.bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, if hx { WHITE } else { DIM }, "×");
+                    paint::draw_text(pix, &fonts.bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, if hx { WHITE } else { dim() }, "×");
                     hits.push((x, NAct::ClearGroup(g.key.clone())));
                 }
             }
@@ -1117,7 +1120,7 @@ pub fn paint_list(
                 let right = r.0 + r.2 - 10.0;
                 let t = ago(n.time, now);
                 let tw = paint::text_width(&fonts.regular, 10.0 * s, &t) / s;
-                paint::draw_text(pix, &fonts.regular, 10.0 * s, (right - tw) * s, (y + 13.0) * s, DIM, &t);
+                paint::draw_text(pix, &fonts.regular, 10.0 * s, (right - tw) * s, (y + 13.0) * s, dim(), &t);
                 if n.urgency == 2 {
                     paint::fill_circle(pix, (r.0 + 9.0) * s, (y + 13.0) * s, 3.0 * s, RED);
                 }
@@ -1139,7 +1142,7 @@ pub fn paint_list(
                         11.0 * s,
                         tx * s,
                         (y + 30.0) * s,
-                        DIM,
+                        dim(),
                         &fit(&fonts.regular, 11.0 * s, &n.body, (right - tx) * s),
                     );
                 }
@@ -1147,7 +1150,7 @@ pub fn paint_list(
                 if hot {
                     let x = (right - tw - 16.0, y + 3.0, 14.0, 14.0);
                     let hx = over(pointer, x);
-                    paint::draw_text(pix, &fonts.bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, if hx { WHITE } else { DIM }, "×");
+                    paint::draw_text(pix, &fonts.bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, if hx { WHITE } else { dim() }, "×");
                     hits.push((x, NAct::Dismiss(n.id)));
                 }
             }
@@ -1162,7 +1165,7 @@ pub fn paint_list(
     // the foot: how many, and "Clear all"
     let fy = ay + ah - FOOT_H + 6.0;
     let count = format!("{} notification{}", store.len(), if store.len() == 1 { "" } else { "s" });
-    paint::draw_text(pix, &fonts.regular, 11.5 * s, (ax + 6.0) * s, (fy + 11.0) * s, DIM, &count);
+    paint::draw_text(pix, &fonts.regular, 11.5 * s, (ax + 6.0) * s, (fy + 11.0) * s, dim(), &count);
     let dl = "Do not disturb";
     let dw = paint::text_width(&fonts.regular, 11.0 * s, dl) / s + 18.0;
     let db = (ax + aw / 2.0 - dw / 2.0 + 20.0, fy, dw, 22.0);
@@ -1292,7 +1295,13 @@ pub fn paint_toasts(
         // they are
         let card_idx = first_hit + 1 + acts.len() + if n.takes_reply() { 2 } else { 0 };
         let lit = hover.map(|i| i >= first_hit && i <= card_idx).unwrap_or(false);
-        paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 16.0 * s, if lit { (14, 14, 18, 245) } else { (0, 0, 0, 238) });
+        let card = match (lit, paint::high_contrast()) {
+            (true, false) => (14, 14, 18, 245),
+            (false, false) => (0, 0, 0, 238),
+            (true, true) => paint::HC_HOVER,
+            (false, true) => (0, 0, 0, 255),
+        };
+        paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 16.0 * s, card);
         paint::stroke_rounded(
             pix,
             (r.0 + 0.5) * s,
@@ -1301,14 +1310,19 @@ pub fn paint_toasts(
             (r.3 - 1.0) * s,
             16.0 * s,
             s,
-            if n.urgency == 2 { (232, 84, 84, 140) } else { (255, 255, 255, 34) },
+            match (n.urgency == 2, paint::high_contrast()) {
+                (true, false) => (232, 84, 84, 140),
+                (false, false) => (255, 255, 255, 34),
+                (true, true) => RED,
+                (false, true) => paint::HC_LINE,
+            },
         );
         draw_app_icon(pix, s, icons, fonts, &n.app, &n.icon, &n.image, 14.0, y + 14.0, 36.0, n.urgency == 2);
         let tx = 62.0;
         let right = w - 14.0;
         let t = ago(n.time, now);
         let tw = paint::text_width(&fonts.regular, 10.5 * s, &t) / s;
-        paint::draw_text(pix, &fonts.regular, 10.5 * s, (right - tw - 18.0) * s, (y + 17.0) * s, DIM, &t);
+        paint::draw_text(pix, &fonts.regular, 10.5 * s, (right - tw - 18.0) * s, (y + 17.0) * s, dim(), &t);
         paint::draw_text(
             pix,
             &fonts.bold,
@@ -1327,7 +1341,7 @@ pub fn paint_toasts(
                 12.0 * s,
                 tx * s,
                 (y + 58.0) * s,
-                DIM,
+                dim(),
                 &fit(&fonts.regular, 12.0 * s, &n.body, (right - tx) * s),
             );
         }
@@ -1338,7 +1352,7 @@ pub fn paint_toasts(
             14.0 * s,
             (x.0 + 4.0) * s,
             (x.1 + 10.0) * s,
-            if hover == Some(first_hit) { WHITE } else { DIM },
+            if hover == Some(first_hit) { WHITE } else { dim() },
             "×",
         );
         hits.push(Hit { rect: phys(x), action: Action::ToastClose(n.id) });
@@ -1400,7 +1414,7 @@ pub fn paint_toasts(
                     11.5 * s,
                     (f.0 + 12.0) * s,
                     (f.1 + 13.0) * s,
-                    DIM,
+                    dim(),
                     &fit(&fonts.regular, 11.5 * s, n.reply_hint(), inner),
                 );
             } else {
@@ -1428,7 +1442,7 @@ pub fn paint_toasts(
                     (false, false) => (255, 255, 255, 28),
                 },
             );
-            paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 12.0) * s, (b.1 + 13.0) * s, if ready { WHITE } else { DIM }, send);
+            paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 12.0) * s, (b.1 + 13.0) * s, if ready { WHITE } else { dim() }, send);
             hits.push(Hit { rect: phys(b), action: Action::ToastSend(n.id) });
         }
         hits.push(Hit { rect: phys(r), action: Action::ToastOpen(n.id) });

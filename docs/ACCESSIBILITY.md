@@ -1,5 +1,26 @@
 # Accessibility audit (2026-10-16)
 
+**Status 2026-12-02 (YGG-29):** Settings > Accessibility's text size, high contrast and reduce motion reach the panel and the
+lock screen, not only the egui apps. The bar, the start menu (both themes), Fylgja, the calendar and the Notification Center,
+notification pop-ups, tray and dock menus, the window lists, add-on cards, the volume pill, the log-out card, the shortcuts card
+and the voice island are drawn as many times bigger as the text size says, up to 1.75 times (`paint::ZOOM_MAX`: past it the
+bar's pills no longer fit beside the notch on a small screen; the egui apps go on to 2.5): text, pills, icons and the room
+around them, and the bar's height with them (28 pixels at 100 %, 42 at 150 %, and windows keep clear of it). The dock keeps its
+own icon size (Settings > Dock) and has no text; its menus and window lists grow. High contrast makes them black and white
+whatever the style and the bar's and dock's opacity: opaque black pills and cards, white text, dim text and lines light enough
+for the levels of the egui apps' high contrast (text and dim text 7:1, lines 3:1, status colours 4.5:1; one check for all of
+them, `yggdrasil_conf::contrast`), the accent brightened until it reads at 7:1 on black with black or white on it, tiles and
+buttons outlined. Reduce motion: Fylgja is open or gone at once (no slide, also when a finger lets go of it), and the voice
+island appears and goes without growing. The panel takes up a change as panel.conf is written (its inotify watch; nothing
+polls): high contrast and reduce motion at the next frame, a new text size by asking the compositor for the new sizes (an open
+menu closes). The lock screen draws with the signed-in account's own text size and high contrast (LOCKSCREEN.md). Proof: in
+packages/panel, `the_bars_text_is_drawn_bigger_with_the_text_size` (the bar drawn at 150 %: the clock's lettering 1.5 times as
+wide and tall, about 2.25 times the ink), `high_contrast_meets_the_contrast_levels` (every pair of the bar, dock, start menu and
+cards, six accents, and the clock's pill drawn opaque black on a see-through bar) and
+`with_reduce_motion_a_slide_is_over_at_once`; on the headless compositor (packages/compositor/tests/apps.rs)
+`the_bar_follows_the_text_size_and_high_contrast` (42 pixels and a black pill, back to 28 as the file is written) and
+`the_lock_screen_follows_the_accounts_high_contrast`; the panel's idle test still passes.
+
 **Status 2026-11-19:** Atkinson Hyperlegible is the system font by default, and Atkinson Hyperlegible Mono for code and
 terminals (yggdrasil-theme's fontconfig file, `58-yggdrasil-default-font.conf`; Noto Sans stays a choice). Settings depends on
 all six reading fonts and the theme on the two defaults, so a system installed before gets them with its next update.
@@ -34,12 +55,12 @@ on one: those results are listed as "unverified".
 | Piece | Toolkit | Screen reader (AT-SPI) | Keyboard only | Notes |
 | --- | --- | --- | --- | --- |
 | Settings, Minos, admin password box (polkit), keyring-sync | egui/eframe 0.36 | **Yes in principle, but probably not active on this system (see below)**: eframe builds with AccessKit, and `accesskit_unix` / `accesskit_atspi_common` are in their Cargo.lock | Tab and arrows work in egui widgets; some custom-drawn rows (Settings rows, Minos grid) may be skipped | unverified with Orca (not installed here) |
-| Top bar, dock, start menu, notification toasts, notification pane, tray | custom tiny-skia on layer-shell (`yggdrasil-panel`) | **No**: not in the accessibility tree at all (no accesskit in its lock) | Start menu: Super, typing, Tab/arrows/Enter/Escape. Dock, bar, tray and toast buttons: no keyboard path | the biggest gap |
-| Lock screen | custom (`yggdrasil-lock`) | **Yes** since 2026-12-01: its window, the password field and what it says (AccessKit over AT-SPI) | Password typing and Enter only | |
+| Top bar, dock, start menu, notification toasts, notification pane, tray | custom tiny-skia on layer-shell (`yggdrasil-panel`) | Bar, dock, pop-ups and kept notifications: yes (item 1); start menu, calendar and Fylgja's cards: no | Start menu: Super, typing, Tab/arrows/Enter/Escape. Dock, bar, tray and toast buttons: no keyboard path | text size (up to 1.75 times), high contrast and reduce motion since 2026-12-02 (status above); the dock's icons keep their own size |
+| Lock screen | custom (`yggdrasil-lock`) | **Yes** since 2026-12-01: its window, the password field and what it says (AccessKit over AT-SPI) | Password typing and Enter only | the account's own text size and high contrast since 2026-12-02 |
 | Login screen | custom (`yggdrasil-greeter`, the lock's code) | **Yes** since 2026-12-02: the window "Sign in", the password field, the power buttons with their labels and what it says (the lock's a11y.rs) | Typing, Enter, Up/Down for the account, F2 for the session, Tab to the power buttons and Enter on them | text size and high contrast when an account shares them (item 4); no on-screen keyboard |
 | Calculator | egui | as above | as above | |
 | Boot menu / installer | GRUB / `yggdrasil-installer` (egui, eframe 0.36) | installer: as the egui apps above (AccessKit is in its lock, unverified); GRUB: none | installer: Tab and arrows in egui widgets | the live ISO has no speech boot entry; Calamares is no longer used (removed from Labyrinth's ISO on 2026-11-07) |
-| Compositor features (zoom, high contrast colours, sticky keys) | were KWin and kaccess; today Yggdrasil's compositor | | Super+Alt+= / - / 0 for the zoom | The compositor zooms around the pointer (also Zoom in Settings > Accessibility). High contrast is a palette of the egui apps, not the compositor's. **Sticky, slow and bounce keys are missing since KDE left (2026-10-24)** |
+| Compositor features (zoom, high contrast colours, sticky keys) | were KWin and kaccess; today Yggdrasil's compositor | | Super+Alt+= / - / 0 for the zoom | The compositor zooms around the pointer (also Zoom in Settings > Accessibility). High contrast is a palette of the egui apps, the panel and the lock and login screens, not the compositor's. **Sticky, slow and bounce keys are missing since KDE left (2026-10-24)** |
 
 On this machine (rechecked 2026-11-04): the AT-SPI bus is running (`at-spi2-core` is installed); **Orca and Speech Dispatcher are not
 installed**; eSpeak NG is. `kaccess` is not installed; the file `~/.config/kaccessrc` (KDE's hook that started Orca when asked) is
@@ -78,10 +99,13 @@ is upgraded.
 3. **No keyboard path to the dock, bar, tray and toast buttons:** they are mouse-only, the Allow / Deny prompts of "Ask before
    connecting" included.
 4. **Text size, reduce motion and high contrast** (Settings > Accessibility) apply to the egui apps (Settings, Minos, the
-   password box, Calculator, the keyring tool); the bar, dock, start menu, toasts and lock screen follow only the screen scale.
-   The login screen follows the text size and high contrast once an account turns on "Use these at the login screen too"
-   there (since 2026-12-02: a copy root keeps for the login screen, [LOGIN_SCREEN.md](LOGIN_SCREEN.md)).
-5. **High contrast reaches only the egui apps** (item 4); GTK and Qt programs keep their own themes. The pointer's size is in
+   password box, Calculator, the keyring tool), and since 2026-12-02 to the panel and the lock screen (status above). The
+   panel grows at most 1.75 times (the egui apps 2.5); the dock's icons keep their own size; the snap assist and the zones
+   sheet (drawn on the windows' own places) and the spotlight do not grow. A text size changed while a menu is
+   open closes it. The login screen follows the text size and high contrast once an account turns on "Use these at the login
+   screen too" there (a copy root keeps for the login screen, [LOGIN_SCREEN.md](LOGIN_SCREEN.md)).
+5. **High contrast reaches the egui apps, the panel and the lock and login screens** (item 4); in the panel it is black and
+   white whatever the style (the light style too). GTK and Qt programs keep their own themes. The pointer's size is in
    Settings > Accessibility.
 6. **Orca, Speech Dispatcher and eSpeak NG come as the optional component `accessibility`** (and in the "everything" preset), not
    by default. Super+Alt+S starts or stops Orca (`yggdrasil-screen-reader`) and says how to install it when it is missing. The

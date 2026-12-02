@@ -76,6 +76,8 @@ struct App {
     initials: Option<String>,
     fonts: draw::Fonts,
     design: design::Design,
+    /// The text size and high contrast this account chose in Settings > Accessibility (its own panel.conf, read as it locks).
+    look: design::Look,
     wallpaper: Option<tiny_skia::Pixmap>,
     avatar: Option<Pixmap>,
     /// The wallpaper scaled to a screen's size, with its blurred copy, by size.
@@ -311,7 +313,7 @@ impl App {
             accent: design::accent(),
             power: &[],
             field_focus: true,
-            look: design::Look::default(),
+            look: self.look,
         };
         design::paint(self.design, pix, &scene);
     }
@@ -434,6 +436,7 @@ fn main() {
         user: user_name(),
         fonts,
         design: design::chosen(),
+        look: design::Look::own(),
         wallpaper: design::wallpaper_path().and_then(|p| design::load_picture(&p)),
         avatar: design::avatar_path().and_then(|p| design::load_picture(&p)),
         walls: Default::default(),
