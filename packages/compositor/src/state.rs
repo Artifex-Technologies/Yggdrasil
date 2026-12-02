@@ -277,6 +277,8 @@ pub struct App {
     /// zwp_virtual_keyboard_v1 (an on-screen keyboard such as wvkbd, YGG-159), offered only to clients outside a sandbox.
     pub _virtual_keyboard_state: smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState,
     pub vkeys: VirtualKeys,
+    /// A window is being moved by the pointer or a finger (grabs.rs): the control socket's watchers hear it (YGG-145).
+    pub moving: bool,
     pub idle_state: IdleNotifierState<Self>,
     pub seat: Seat<Self>,
     pub keyboard: KeyboardHandle<Self>,
@@ -1059,6 +1061,7 @@ impl App {
             _security_context_state: smithay::wayland::security_context::SecurityContextState::new::<Self, _>(dh, privileged),
             _virtual_keyboard_state: smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState::new::<Self, _>(dh, privileged),
             vkeys: VirtualKeys::default(),
+            moving: false,
             idle_state: IdleNotifierState::new(dh, handle),
             seat,
             keyboard,

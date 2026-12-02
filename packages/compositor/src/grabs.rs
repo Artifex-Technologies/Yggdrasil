@@ -38,6 +38,9 @@ pub struct Move {
 
 impl Follow for Move {
     fn follow(&self, data: &mut App, moved: Point<f64, Logical>) {
+        // a window is being moved: the control socket's watchers hear "move" (the panel looks for a drag to the notch only now,
+        // YGG-145); the grab's end says "moved"
+        data.moving = true;
         let to = (self.origin.to_f64() + moved).to_i32_round();
         data.space.map_element(self.window.clone(), to, true);
         crate::state::x11_place(&self.window, to, crate::state::window_size(&self.window));
@@ -164,7 +167,9 @@ impl<F: Follow> PointerGrab<App> for ByButton<F> {
         &self.start
     }
 
-    fn unset(&mut self, _data: &mut App) {}
+    fn unset(&mut self, data: &mut App) {
+        data.moving = false;
+    }
 }
 
 /// A move or resize held by a finger, until it lifts or the touchscreen cancels it. The program the finger went down on hears
@@ -233,7 +238,9 @@ impl<F: Follow> TouchGrab<App> for ByFinger<F> {
         &self.start
     }
 
-    fn unset(&mut self, _data: &mut App) {}
+    fn unset(&mut self, data: &mut App) {
+        data.moving = false;
+    }
 }
 
 /// A program's drag (Smithay's drag and drop grab, `grab`) held by a pointer button or by a finger (`by`). Smithay tells a

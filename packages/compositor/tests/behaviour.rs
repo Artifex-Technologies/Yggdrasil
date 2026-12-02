@@ -426,6 +426,26 @@ fn a_watch_hears_the_desktops_change_and_nothing_else() {
     assert!(heard(400).is_empty(), "the same one again changes nothing");
     comp.must("workspace 1");
     assert_eq!(heard(1000), ["desktops"], "back to the first");
+
+    // YGG-145: a held button alone says nothing; a window being moved says "move", and "moved" when it is let go (the panel
+    // looks for a drag to the notch only in between)
+    let (_k, _p) = c.input();
+    let r = comp.window("test.a").unwrap().rect();
+    let at = (r.0 + 60, r.1 + 60);
+    comp.must(&format!("pointer {} {}", at.0, at.1));
+    c.until("the pointer on the window", |st| st.pointer_on == Some(a.surface.id()));
+    c.state.button_serial = 0;
+    comp.must("press");
+    c.until("the press", |st| st.button_serial != 0);
+    assert!(heard(400).is_empty(), "a press moves no window");
+    a.toplevel._move(&c.seat, c.state.button_serial);
+    c.roundtrip();
+    comp.must(&format!("pointer {} {}", at.0 + 40, at.1 + 20));
+    assert_eq!(heard(1000), ["move"], "the window follows the pointer");
+    comp.must(&format!("pointer {} {}", at.0 + 80, at.1 + 30));
+    assert!(heard(400).is_empty(), "said once while it lasts");
+    comp.must("release");
+    assert_eq!(heard(1000), ["moved"], "let go");
 }
 
 #[test]

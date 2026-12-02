@@ -24,6 +24,16 @@ pub fn moves_desktops(line: &str) -> bool {
     line.trim() == "desktops"
 }
 
+/// Whether a line from `Desk::events` says a window started (Some(true), "move") or stopped (Some(false), "moved") being moved
+/// by the pointer or a finger; None for any other line (YGG-145).
+pub fn window_move(line: &str) -> Option<bool> {
+    match line.trim() {
+        "move" => Some(true),
+        "moved" => Some(false),
+        _ => None,
+    }
+}
+
 /// A rectangle in logical pixels: x, y, width, height.
 pub type Rect = (i32, i32, i32, i32);
 
@@ -392,5 +402,14 @@ mod tests {
         assert_eq!(Desk::from_env(env(Some("wayland-2"))), None, "another display's is not ours");
         assert_eq!(Desk::from_env(env(Some("../wayland-1"))), None, "a display is a name, not a path");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// YGG-145: the compositor's "move" and "moved" lines, and nothing else, say a window is being moved.
+    #[test]
+    fn a_window_move_is_read_from_the_watch() {
+        assert_eq!(window_move("move\n"), Some(true));
+        assert_eq!(window_move("moved"), Some(false));
+        assert_eq!(window_move("desktops"), None);
+        assert_eq!(window_move("mover"), None);
     }
 }

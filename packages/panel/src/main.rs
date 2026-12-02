@@ -5267,8 +5267,10 @@ fn main() {
         .insert_source(status_rx, |event, _, st| {
             if let calloop::channel::Event::Msg(now) = event {
                 if now != st.model.status {
+                    // a window moving or not changes nothing drawn: only whether the panel looks for a drag (YGG-145)
+                    let drawn = status::Status { moving: st.model.status.moving, ..now.clone() } != st.model.status;
                     st.model.status = now;
-                    st.dirty = true;
+                    st.dirty |= drawn;
                 }
             }
         })
@@ -5452,7 +5454,8 @@ impl State {
     fn tick_wanted(&self, t: Tick) -> bool {
         match t {
             Tick::Follow => matches!(self.popup, Some(Popup { kind: PopupKind::Zones(ref z), .. }) if z.mode == zones::Mode::Drag),
-            Tick::Spot => self.popup.is_none() && self.zone_spotter.held(),
+            // only while the compositor says a window is being moved: a held button alone wakes nothing (YGG-145)
+            Tick::Spot => self.popup.is_none() && self.zone_spotter.held() && self.model.status.moving,
             Tick::Peek => !self.covered.is_empty() || self.dock_peek.is_some(),
             Tick::Ask => self.model.wins.iter().any(|w| w.listed() && shell::asks(&w.app_id)),
         }

@@ -38,8 +38,11 @@ So the panel does it all (`packages/panel/src/zones.rs`):
    is plugged in or out or becomes readable (an inotify watch on `/dev/input`), the devices are opened again while zones are on.
    `YGGDRASIL_PANEL_INPUT` names another folder in place of `/dev/input`: the tests give one of their own, empty, or with a FIFO
    named `event0` that stands in for a mouse (the panel takes a FIFO there as a mouse; the kernel's folder holds devices only).
-2. **The drag** (`Spotter`): while the left button is held and no popup of the panel is open, a 60 ms timer runs; it stops when
-   the button comes up. Each tick asks the compositor for the window in front, and the first tick of a press remembers it and
+2. **The drag** (`Spotter`): while the left button is held, a window is being moved and no popup of the panel is open, a 60 ms
+   timer runs; it stops when the button comes up or the move ends. The compositor says when a window starts and stops being
+   moved on its `watch` stream ("move", "moved"), which the panel already reads for the desktops. A button held without a move
+   (selecting text, holding a scroll bar) wakes the panel no more than idle (YGG-145, 2026-12-01; before, every held button
+   ran the timer: 148 wake-ups in 3 s). Each tick asks the compositor for the window in front, and the first tick of a press remembers it and
    where it was. Once that window, floating, has moved more than 6 px, each tick also asks for the pointer and the screens. When
    the pointer is at the notch (within 180 px of the middle of its screen, no lower than 30 px under the bar), the panel asks once
    per drag whether Super is held (the control socket's `modifiers`). If so, the sheet opens (unless window zones are off, no layout is

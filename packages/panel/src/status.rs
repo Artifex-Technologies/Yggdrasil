@@ -57,6 +57,9 @@ pub struct Status {
     pub current: usize,
     pub net: Net,
     pub bt: Bt,
+    /// The compositor says a window is being moved (its "move" and "moved"): only then does the panel look for a drag to the
+    /// notch (YGG-145).
+    pub moving: bool,
 }
 
 /// The most desktops the "+" will make.
@@ -142,21 +145,24 @@ pub struct Parts {
     pub bt: bool,
     /// The Wi-Fi in use has this signal strength now (from NetworkManager's signal itself: nothing to run).
     pub signal: Option<u8>,
+    /// A window started or stopped being moved (the compositor's "move" and "moved").
+    pub moving: Option<bool>,
 }
 
 impl Parts {
-    const ALL: Parts = Parts { desktops: true, net: true, bt: true, signal: None };
+    const ALL: Parts = Parts { desktops: true, net: true, bt: true, signal: None, moving: None };
     fn add(&mut self, o: Parts) {
         self.desktops |= o.desktops;
         self.net |= o.net;
         self.bt |= o.bt;
         self.signal = o.signal.or(self.signal);
+        self.moving = o.moving.or(self.moving);
     }
 }
 
 /// Whether two readings look the same in the bar (the Wi-Fi signal shows in four steps).
 fn looks_same(a: &Status, b: &Status) -> bool {
-    a.desktops == b.desktops && a.current == b.current && a.bt == b.bt && a.net.icon() == b.net.icon()
+    a.desktops == b.desktops && a.current == b.current && a.bt == b.bt && a.net.icon() == b.net.icon() && a.moving == b.moving
 }
 
 /// A burst of signals (NetworkManager says several things as a connection comes up) is read once it has been quiet this long,
@@ -223,6 +229,9 @@ pub fn spawn(tx: calloop::channel::Sender<Status>) {
             }
             if let (Some(sig), false, Net::Wifi(_)) = (parts.signal, parts.net, now.net) {
                 now.net = Net::Wifi(sig);
+            }
+            if let Some(m) = parts.moving {
+                now.moving = m;
             }
             if !send(&now) {
                 return;
@@ -382,16 +391,23 @@ fn watch_compositor(wake: mpsc::Sender<Parts>) {
                     Ok(0) | Err(_) => break,
                     Ok(_) if !line.ends_with('\n') => break,
                     Ok(_) => {
-                        if yggdrasil_wm::moves_desktops(line.trim_end())
-                            && wake.send(Parts { desktops: true, ..Default::default() }).is_err()
-                        {
+                        let l = line.trim_end();
+                        if yggdrasil_wm::moves_desktops(l) && wake.send(Parts { desktops: true, ..Default::default() }).is_err() {
                             return;
+                        }
+                        if let Some(m) = yggdrasil_wm::window_move(l) {
+                            if wake.send(Parts { moving: Some(m), ..Default::default() }).is_err() {
+                                return;
+                            }
                         }
                     }
                 }
             }
         }
-        // the compositor went away (or is restarting): try again in a while, and read what it has then
+        // the compositor went away (or is restarting): no window is being moved; try again in a while, and read what it has then
+        if wake.send(Parts { moving: Some(false), ..Default::default() }).is_err() {
+            return;
+        }
         std::thread::sleep(Duration::from_secs(5));
         if wake.send(Parts { desktops: true, ..Default::default() }).is_err() {
             return;

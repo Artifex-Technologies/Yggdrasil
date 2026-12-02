@@ -33,14 +33,22 @@ pub type Extra<'a> = &'a mut dyn FnMut(&[&str], &mut App) -> Option<Result<Vec<S
 pub struct Control {
     watchers: Vec<UnixStream>,
     desktops_seen: Option<(usize, usize, [usize; crate::state::WORKSPACES])>,
+    /// Whether the watchers were last told a window is being moved ("move") or not ("moved").
+    moving_told: bool,
 }
 
 impl Control {
     /// After every pass of the loop: the watchers hear "desktops" when the desktops changed (the one shown, or how many windows
     /// one holds). Nothing is written while they stay as they were; a watcher that has gone (or stopped reading) is dropped.
+    /// They also hear "move" when a window starts being moved by the pointer or a finger, and "moved" when that ends (YGG-145).
     pub fn tell_watchers(&mut self, app: &App) {
         if self.watchers.is_empty() {
             return;
+        }
+        if app.moving != self.moving_told {
+            self.moving_told = app.moving;
+            let line: &[u8] = if app.moving { b"move\n" } else { b"moved\n" };
+            self.watchers.retain(|mut w| w.write_all(line).is_ok());
         }
         let now = app.desktops_key();
         if self.desktops_seen == Some(now) {
