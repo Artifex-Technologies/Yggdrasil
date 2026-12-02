@@ -289,6 +289,10 @@ pub struct App {
     pub pointer_location: Point<f64, Logical>,
     /// The session is locked: only the lock surfaces are shown (one per output) and they alone get input.
     pub locked: bool,
+    /// Tell logind when the session locks and unlocks (its LockedHint, which the lights service follows to pause drawn
+    /// effects, YGG-227): only the hardware backend sets it, so a headless or nested compositor never marks the session it
+    /// runs inside as locked.
+    pub tell_logind: bool,
     lock_surfaces: Vec<(Output, LockSurface)>,
     /// The lock object of the locker that holds the lock (a second locker is refused while it is alive).
     lock_owner: Option<smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1>,
@@ -1074,6 +1078,7 @@ impl App {
             pointer,
             pointer_location: (0.0, 0.0).into(),
             locked: false,
+            tell_logind: false,
             lock_surfaces: vec![],
             lock_owner: None,
             opened: 0,
@@ -2463,6 +2468,28 @@ impl App {
         if let Ok(timer) = ends {
             self.hint = Some(switcher::Hint::new(text, self.switcher_output(), timer));
             self.wake();
+        }
+    }
+
+    /// logind's LockedHint for this session (`busctl`, started and not waited for: the lock never waits on the bus), on the
+    /// hardware backend only (`tell_logind`).
+    fn locked_hint(&self, locked: bool) {
+        if !self.tell_logind {
+            return;
+        }
+        let mut c = std::process::Command::new("busctl");
+        crate::plain_signals(&mut c)
+            .args(["--system", "--timeout=5", "call", "org.freedesktop.login1", "/org/freedesktop/login1/session/auto"])
+            .args(["org.freedesktop.login1.Session", "SetLockedHint", "b", if locked { "true" } else { "false" }])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        match c.spawn() {
+            // reaped in the background so no defunct process is left
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+            }
+            Err(e) => eprintln!("yggdrasil-compositor: logind not told the session is {}: {e}", if locked { "locked" } else { "unlocked" }),
         }
     }
 
@@ -4326,6 +4353,7 @@ impl SessionLockHandler for App {
         self.lock_owner = Some(confirmation.ext_session_lock().clone());
         // From now on nothing of the session is drawn or receives input. Confirmed at once: the screen is already only the lock's.
         self.locked = true;
+        self.locked_hint(true);
         self.switcher = None;
         self.end_hint();
         confirmation.lock();
@@ -4338,6 +4366,7 @@ impl SessionLockHandler for App {
     fn unlock(&mut self) {
         self.wake();
         self.locked = false;
+        self.locked_hint(false);
         self.lock_surfaces.clear();
         self.lock_owner = None;
         // the keyboard goes back to the window used last (it was the lock's while locked)

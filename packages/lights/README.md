@@ -82,8 +82,9 @@ An effect a device lacks is drawn by `watch` (`draw.rs`), frame by frame, on a d
 - **Nothing while the lights are held off.** The idle watch's record (`lights-off` in the state folder) stops the drawing at
   once, and its removal starts it again (inotify on the state folder, no polling). This covers the dimmed, black and switched
   off screen and the screensaver, whenever the idle watch acts on them (Settings > Power) and "Keyboard and mouse lights off
-  while dimmed" is on (the default). Known limitation: a lock by hand (Super+L) does not stop it by itself; the dimmed screen
-  that follows does.
+  while dimmed" is on (the default). It also stops while the screen is locked, a lock by hand (Super+L) too: the service follows
+  logind's LockedHint for the session (signals on the system bus, no polling), which the compositor sets as it locks and
+  unlocks (since 2026-12-02, YGG-227).
 - **A frame** is OpenRazer's `setKeyRow` bytes (each row: its number, its first and last column, then red, green and blue for
   each light) followed by `setCustom`, as OpenRazer's own ripple sends each of its frames. Each frame is worked out from the
   time alone, so any moment's frame can be made again (the tests do).

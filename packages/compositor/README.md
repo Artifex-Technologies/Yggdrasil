@@ -129,7 +129,9 @@ and its tests went with Hyprland.
   screen, asking for it), and the compositor's shortcuts come before a panel's keyboard, acting on the window active under it
   (since 2026-11-19: on the laptop a panel pop-up that went kept the keyboard, and Super+Q did nothing).
 - The lock (ext-session-lock): every output covered, every key to the lock, no shortcut while locked but the media keys', a
-  second locker refused, a crashed locker leaves the screen locked and a new one may take over.
+  second locker refused, a crashed locker leaves the screen locked and a new one may take over. On the hardware backend logind
+  hears it: the session's LockedHint is set as it locks and cleared as it unlocks (`busctl`, not waited for), which the
+  lights service follows; a headless or nested compositor never sets it.
 - Screenshots and streaming (wlr-screencopy, shared memory), screens off and on (wlr-output-power), idle (ext-idle-notify),
   several outputs side by side at fractional scales.
 - The dock's window previews: ext-foreign-toplevel-list, ext-image-capture-source and ext-image-copy-capture (item 6).

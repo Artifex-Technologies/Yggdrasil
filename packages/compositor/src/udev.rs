@@ -363,6 +363,8 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
     crate::screencopy::create_global(&dh);
     crate::capture::create_globals(&dh);
     let mut app = App::new(&dh, first, handle.clone(), event_loop.get_signal(), ping);
+    // the session is ours: logind hears when it locks and unlocks
+    app.tell_logind = true;
     for o in outputs {
         let scale = default_scale_of(&o);
         app.add_output(o, scale);

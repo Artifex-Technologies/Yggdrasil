@@ -17,6 +17,7 @@
 //! and without it there is nothing to do. Its own syncing of effects across devices is turned off (it would repeat every
 //! frame's call on the other devices).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
@@ -82,10 +83,10 @@ impl Drawing {
         self.hold();
     }
 
-    /// Nothing drawn while the idle watch holds the lights off.
+    /// Nothing drawn while the idle watch holds the lights off, or while the screen is locked.
     fn hold(&self) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::Hold(lighting::held_off()));
+            let _ = tx.send(Cmd::Hold(held(lighting::held_off(), LOCKED.load(Ordering::Relaxed))));
         }
     }
 }
@@ -155,8 +156,47 @@ fn watch_bus(tx: Sender<&'static str>) {
     });
 }
 
-/// The idle watch's record of lights held off came or went (the state folder).
+/// The idle watch's record of lights held off came or went (the state folder), or the screen was locked or unlocked.
 const HELD: &str = "the lights are held off, or back";
+
+/// The screen is locked: logind's LockedHint for this session, which the compositor sets as it locks and unlocks.
+static LOCKED: AtomicBool = AtomicBool::new(false);
+
+/// Whether drawing pauses: while the idle watch holds the lights off (the screen dimmed), and while the screen is locked
+/// (YGG-227: a lock by hand, Super+L, comes before any dimming).
+fn held(held_off: bool, locked: bool) -> bool {
+    held_off || locked
+}
+
+/// The session locked or unlocked (logind's LockedHint on the system bus, as signals): a word on the channel. Without
+/// logind, or a session to follow, nothing is watched and only the idle watch's record pauses the drawing.
+fn watch_lock(tx: Sender<&'static str>) {
+    std::thread::spawn(move || {
+        const LOGIN: &str = "org.freedesktop.login1";
+        const SESSION: &str = "org.freedesktop.login1.Session";
+        let Ok(sys) = zbus::blocking::Connection::system() else { return };
+        // a user service is in no session itself: "auto" is the user's display session; its signals come from its real path
+        let Ok(auto) = zbus::blocking::Proxy::new(&sys, LOGIN, "/org/freedesktop/login1/session/auto", SESSION) else { return };
+        let Ok(id) = auto.get_property::<String>("Id") else { return };
+        let Ok(manager) = zbus::blocking::Proxy::new(&sys, LOGIN, "/org/freedesktop/login1", "org.freedesktop.login1.Manager") else {
+            return;
+        };
+        let Ok(path) = manager.call::<_, _, zbus::zvariant::OwnedObjectPath>("GetSession", &(id,)) else { return };
+        let Ok(session) = zbus::blocking::Proxy::new(&sys, LOGIN, path, SESSION) else { return };
+        let changes = session.receive_property_changed::<bool>("LockedHint");
+        if session.get_property::<bool>("LockedHint") == Ok(true) {
+            LOCKED.store(true, Ordering::Relaxed);
+            let _ = tx.send(HELD);
+        }
+        for c in changes {
+            let Ok(locked) = c.get() else { continue };
+            LOCKED.store(locked, Ordering::Relaxed);
+            if tx.send(HELD).is_err() {
+                return;
+            }
+        }
+    });
+}
 
 /// lighting.conf or appearance.conf written in the settings folder, or the idle watch's record of lights held off made or
 /// removed in the state folder: a word on the channel.
@@ -193,6 +233,7 @@ fn watch() -> ! {
     apply_and_say("at the start", &mut drawing);
     let (tx, rx) = mpsc::channel();
     watch_bus(tx.clone());
+    watch_lock(tx.clone());
     watch_settings(tx);
     loop {
         let Ok(mut why) = rx.recv() else { std::process::exit(1) };
@@ -249,5 +290,17 @@ fn main() {
             eprintln!("usage: {ME} apply | plan | watch");
             std::process::exit(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// YGG-227: a drawn effect pauses while the screen is dimmed (the idle watch's record) and while it is locked by hand.
+    #[test]
+    fn drawing_pauses_while_dimmed_or_locked() {
+        assert!(!held(false, false));
+        assert!(held(true, false) && held(false, true) && held(true, true));
     }
 }
