@@ -32,8 +32,11 @@ pub struct View<'a> {
     pub entries: &'a [Entry],
     /// Search results, when the tab shows those instead of the folder.
     pub results: Option<&'a [Entry]>,
-    /// The quick filter typed in the search box.
+    /// The quick filter typed in the search box (a folder's listing only: search results already match the search).
     pub query: &'a str,
+    /// The command bar's quick filter (YGG-169), on the folder's listing and on search results alike: the list shows what
+    /// passes both, and so does the count (YGG-183).
+    pub filter: &'a str,
     pub hidden: bool,
     pub selected: &'a BTreeSet<PathBuf>,
     /// The listing is still on its way (a slow drive).
@@ -63,6 +66,7 @@ struct ListingKey {
     results: Option<(usize, usize)>,
     hidden: bool,
     query: String,
+    filter: String,
 }
 
 impl ListingKey {
@@ -72,6 +76,7 @@ impl ListingKey {
             && self.results == v.results.map(|r| (r.as_ptr() as usize, r.len()))
             && self.hidden == v.hidden
             && self.query == v.query
+            && self.filter == v.filter
     }
 }
 
@@ -176,12 +181,14 @@ impl StatusBar {
         self.key.hidden = v.hidden;
         self.key.query.clear();
         self.key.query.push_str(v.query);
+        self.key.filter.clear();
+        self.key.filter.push_str(v.filter);
         self.generation += 1;
-        let q = v.query.to_lowercase();
+        let (q, f) = (v.query.to_lowercase(), v.filter.to_lowercase());
         self.direct = match v.results {
-            Some(r) => foldersize::direct(r, |_| true),
+            Some(r) => foldersize::direct(r, |e| named(&e.name, &f)),
             None if kind == Kind::Drives => foldersize::direct(v.entries, |_| true),
-            None => foldersize::direct(v.entries, |e| shown(e, v.hidden, &q)),
+            None => foldersize::direct(v.entries, |e| shown(e, v.hidden, &q, &f)),
         };
         if kind != Kind::Folder {
             self.stop_walk();
@@ -242,12 +249,15 @@ impl StatusBar {
         if c.bytes.len() != self.walk_dirs.len() {
             return;
         }
-        let q = v.query.to_lowercase();
+        let (q, f) = (v.query.to_lowercase(), v.filter.to_lowercase());
         let folders: u64 = self
             .walk_dirs
             .iter()
             .zip(&c.bytes)
-            .filter(|(p, _)| q.is_empty() || p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&q)))
+            .filter(|(p, _)| {
+                let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                named(&n, &q) && named(&n, &f)
+            })
             .map(|(_, b)| *b)
             .sum();
         self.total = Some(self.direct.file_bytes + folders);
@@ -368,9 +378,15 @@ impl StatusBar {
     }
 }
 
-/// Whether the listing shows `e` (as the tab's list does: hidden items by the setting, the filter by name). `q` is lowercase.
-fn shown(e: &Entry, hidden: bool, q: &str) -> bool {
-    (hidden || !e.hidden) && (q.is_empty() || e.name.to_lowercase().contains(q))
+/// Whether the listing shows `e` (as the tab's list does: hidden items by the setting, the search box's filter and the command
+/// bar's by name). `q` and `f` are lowercase.
+fn shown(e: &Entry, hidden: bool, q: &str, f: &str) -> bool {
+    (hidden || !e.hidden) && named(&e.name, q) && named(&e.name, f)
+}
+
+/// A name passes a lowercase filter (none passes all).
+fn named(name: &str, f: &str) -> bool {
+    f.is_empty() || name.to_lowercase().contains(f)
 }
 
 /// How many are selected and their paths hashed together (order does not matter in a set, and is sorted anyway).
@@ -432,7 +448,17 @@ mod tests {
         let ctx = egui::Context::default();
         let none = BTreeSet::new();
         let mut bar = StatusBar::default();
-        let v = View { dir: &d, entries: &entries, results: None, query: "", hidden: false, selected: &none, loading: false, counts: true };
+        let v = View {
+            dir: &d,
+            entries: &entries,
+            results: None,
+            query: "",
+            filter: "",
+            hidden: false,
+            selected: &none,
+            loading: false,
+            counts: true,
+        };
         bar.update(&ctx, &v);
         assert_eq!(bar.kind, Some(Kind::Folder));
         assert_eq!(bar.direct, Direct { items: 2, folders: 1, file_bytes: 24 });
@@ -450,6 +476,13 @@ mod tests {
         bar.update(&ctx, &v);
         assert!(bar.counter.is_none());
         assert_eq!((bar.direct.items, bar.total), (1, Some(1000)));
+        // the command bar's filter too: the list shows what passes both, and so does the count (YGG-183)
+        let v = View { query: "o", filter: "TOP", ..v };
+        bar.update(&ctx, &v);
+        assert_eq!((bar.direct.items, bar.total), (1, Some(24)), "top.txt only: docs passes the search box's filter, not the bar's");
+        let v = View { query: "", filter: "", ..v };
+        bar.update(&ctx, &v);
+        assert_eq!(bar.direct.items, 4, "both cleared");
     }
 
     #[test]
@@ -463,7 +496,17 @@ mod tests {
         let ctx = egui::Context::default();
         let sel: BTreeSet<PathBuf> = [d.join("a")].into();
         let mut bar = StatusBar::default();
-        let v = View { dir: &d, entries: &entries, results: None, query: "", hidden: false, selected: &sel, loading: false, counts: true };
+        let v = View {
+            dir: &d,
+            entries: &entries,
+            results: None,
+            query: "",
+            filter: "",
+            hidden: false,
+            selected: &sel,
+            loading: false,
+            counts: true,
+        };
         bar.update(&ctx, &v);
         assert_eq!(bar.sel, SelSum { count: 1, bytes: 40, pending: false, files_only: false });
         let sel2: BTreeSet<PathBuf> = [d.join("a"), d.join("f")].into();
@@ -485,7 +528,17 @@ mod tests {
         let none = BTreeSet::new();
         let mut bar = StatusBar::default();
         let a = d.join("one");
-        let v = View { dir: &a, entries: &one, results: None, query: "", hidden: false, selected: &none, loading: false, counts: true };
+        let v = View {
+            dir: &a,
+            entries: &one,
+            results: None,
+            query: "",
+            filter: "",
+            hidden: false,
+            selected: &none,
+            loading: false,
+            counts: true,
+        };
         bar.update(&ctx, &v);
         assert!(bar.counter.is_some(), "walking one/sub");
         let b = d.join("two");
@@ -519,6 +572,7 @@ mod tests {
             entries: &[],
             results: Some(&results),
             query: "",
+            filter: "",
             hidden: false,
             selected: &none,
             loading: false,
@@ -527,6 +581,11 @@ mod tests {
         bar.update(&ctx, &v);
         assert!(bar.counter.is_none(), "search results are not walked");
         assert_eq!(bar.size_text(Kind::Results).unwrap().0, listing::human_size(5));
+        // the command bar's filter on results: counted as the list shows them (YGG-183)
+        let only_b = View { filter: "B", ..v };
+        bar.update(&ctx, &only_b);
+        assert_eq!(bar.direct.items, 1);
+        bar.update(&ctx, &v);
         // a folder on a drive that may stall: the direct files only, said so (the rule itself: foldersize's tests)
         bar.kind = Some(Kind::Stalls);
         let (text, tip) = bar.size_text(Kind::Stalls).unwrap();

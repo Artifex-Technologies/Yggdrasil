@@ -3296,10 +3296,11 @@ impl App {
                         continue;
                     }
                     let t = self.panes[p].cur();
-                    let order = t.order(hidden, group);
+                    let grouping::Arranged { order, heads } = t.arranged(hidden, group);
                     if order.is_empty() {
                         continue;
                     }
+                    let heads: Vec<usize> = heads.iter().map(|(p, _)| *p).collect();
                     let shown = t.shown();
                     let last = order.len() - 1;
                     let cur = t
@@ -3312,8 +3313,8 @@ impl App {
                     let to = match (cur, nav) {
                         (None, Nav::Up | Nav::End | Nav::PageUp | Nav::Left) => last,
                         (None, _) => 0,
-                        (Some(c), Nav::Up) => c.saturating_sub(cols),
-                        (Some(c), Nav::Down) => (c + cols).min(last),
+                        (Some(c), Nav::Up) => grouping::grid_step(&heads, order.len(), cols, c, false),
+                        (Some(c), Nav::Down) => grouping::grid_step(&heads, order.len(), cols, c, true),
                         (Some(c), Nav::Left) => c.saturating_sub(1),
                         (Some(c), Nav::Right) => (c + 1).min(last),
                         (Some(c), Nav::PageUp) => c.saturating_sub(page),
@@ -4567,8 +4568,9 @@ impl eframe::App for App {
                 dir: t.tab.history.current(),
                 entries: &t.entries,
                 results: t.results.as_deref(),
-                // the command bar's quick filter counts as the filter while it is set (YGG-169)
-                query: if t.filter.is_empty() { &t.query } else { &t.filter },
+                // the search box's filter and the command bar's (YGG-169), both as the list applies them (YGG-183)
+                query: &t.query,
+                filter: &t.filter,
                 hidden: self.st.show_hidden,
                 selected: &t.selected,
                 loading: t.pending.is_some(),
@@ -4940,6 +4942,26 @@ fn ui_pane(
 }
 
 /// A folder given on the command line: a path, a file:// URL, or trash:/ (the trash folder).
+/// The tab already showing `folder` (the same path, a trailing slash or a `.` aside), if one does.
+fn tab_with(open: &[PathBuf], folder: &Path) -> Option<usize> {
+    let same = |a: &Path| a.components().eq(folder.components());
+    open.iter().position(|t| same(t))
+}
+
+#[cfg(test)]
+mod tab_with_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_already_open_is_found_in_its_tab() {
+        let open = [PathBuf::from("/home/example"), PathBuf::from("/home/example/Documents")];
+        assert_eq!(tab_with(&open, Path::new("/home/example/Documents")), Some(1));
+        assert_eq!(tab_with(&open, Path::new("/home/example/Documents/")), Some(1), "a trailing slash");
+        assert_eq!(tab_with(&open, Path::new("/home/example/./Documents")), Some(1));
+        assert_eq!(tab_with(&open, Path::new("/home/example/Music")), None);
+    }
+}
+
 fn start_path(arg: &str) -> PathBuf {
     if arg.starts_with("trash:") {
         let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".local/share")));
@@ -5138,9 +5160,16 @@ fn main() -> eframe::Result {
                 app.detached = true;
             } else if let Some(p) = std::env::args().nth(1).filter(|a| !a.starts_with("--")).map(|a| start_path(&a)).filter(|p| p.is_dir())
             {
-                let (sort, hidden) = (app.panes[0].sort, app.st.show_hidden);
-                app.panes[0].tabs.push(TabView::new(p, false, sort, hidden));
-                app.panes[0].active = app.panes[0].tabs.len() - 1;
+                // a folder already open in a tab is shown there, not in a second tab (YGG-183)
+                let open: Vec<PathBuf> = app.panes[0].tabs.iter().map(|t| t.dir()).collect();
+                match tab_with(&open, &p) {
+                    Some(i) => app.panes[0].active = i,
+                    None => {
+                        let (sort, hidden) = (app.panes[0].sort, app.st.show_hidden);
+                        app.panes[0].tabs.push(TabView::new(p, false, sort, hidden));
+                        app.panes[0].active = app.panes[0].tabs.len() - 1;
+                    }
+                }
             }
             since_start("app built");
             Ok(Box::new(app))

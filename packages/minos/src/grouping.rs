@@ -159,6 +159,39 @@ pub fn utc_offset() -> i64 {
     tm.tm_gmtoff as i64
 }
 
+/// The gallery's row above or below position `cur` (YGG-183): each group starts a line of its own under its heading, so the
+/// rows are laid out per group, `cols` wide, and Up or Down keeps the column, or takes the row's last item when that row is
+/// shorter. Up from the first row is the first item, Down from the last row the last one (as before). `heads` are the
+/// positions where groups start (none: one group); `len` is how many are shown.
+pub fn grid_step(heads: &[usize], len: usize, cols: usize, cur: usize, down: bool) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let cols = cols.max(1);
+    let mut starts: Vec<usize> = heads.iter().copied().filter(|&p| p < len).collect();
+    starts.push(0);
+    starts.sort_unstable();
+    starts.dedup();
+    let mut rows: Vec<(usize, usize)> = vec![];
+    for (g, &s) in starts.iter().enumerate() {
+        let end = starts.get(g + 1).copied().unwrap_or(len);
+        let mut r = s;
+        while r < end {
+            rows.push((r, (r + cols).min(end)));
+            r += cols;
+        }
+    }
+    let cur = cur.min(len - 1);
+    let Some(row) = rows.iter().position(|&(a, b)| cur >= a && cur < b) else { return cur };
+    let col = cur - rows[row].0;
+    let target = if down { row + 1 } else { row.wrapping_sub(1) };
+    match rows.get(target) {
+        Some(&(a, b)) => a + col.min(b - a - 1),
+        None if down => len - 1,
+        None => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,5 +305,25 @@ mod tests {
             heads(&a),
             ["Folders", "Empty", "Tiny (up to 16 KB)", "Small (16 KB to 1 MB)", "Medium (1 to 128 MB)", "Gigantic (over 4 GB)"]
         );
+    }
+
+    /// YGG-183: two groups in a gallery 4 wide, the first of 5 items (rows 0-3, 4), the second of 6 (rows 5-8, 9-10).
+    #[test]
+    fn up_and_down_keep_the_column_across_group_headings() {
+        let heads = [0, 5];
+        let step = |cur, down| grid_step(&heads, 11, 4, cur, down);
+        assert_eq!(step(1, true), 4, "down into a short row: its last item");
+        assert_eq!(step(4, true), 5, "down past a heading: the next group's first row, same column");
+        assert_eq!(step(3, true), 4);
+        assert_eq!(step(6, true), 10, "the second group's short row: its last item");
+        assert_eq!(step(5, false), 4, "up past a heading");
+        assert_eq!(step(7, false), 4, "up into a short row");
+        assert_eq!(step(9, false), 5);
+        assert_eq!(step(2, false), 0, "up from the first row: the first item");
+        assert_eq!(step(10, true), 10, "down from the last row: the last item");
+        // no groups: plain rows of 4, as before
+        assert_eq!(grid_step(&[], 10, 4, 1, true), 5);
+        assert_eq!(grid_step(&[], 10, 4, 7, true), 9);
+        assert_eq!(grid_step(&[], 0, 4, 0, true), 0);
     }
 }

@@ -18,30 +18,11 @@ pub fn runnable(p: &Path) -> bool {
     head[..n].starts_with(b"#!") || head[..n] == *b"\x7fELF"
 }
 
-/// Terminals Minos knows how to start a command in: (program, the arguments that come before the command).
-const TERMINALS: [(&str, &[&str]); 7] = [
-    ("ghostty", &["-e"]),
-    ("foot", &[]),
-    ("kitty", &[]),
-    ("alacritty", &["-e"]),
-    ("konsole", &["-e"]),
-    ("gnome-terminal", &["--"]),
-    ("xterm", &["-e"]),
-];
-
-/// The command that runs `file` in a terminal and keeps the window open afterwards, so its last words can be read. `$TERMINAL` (one
-/// of the known terminals) is tried first, then the known ones in order; `installed` says whether a program is on this system.
+/// The command that runs `file` in a terminal and keeps the window open afterwards, so its last words can be read: the terminal
+/// list and `$TERMINAL` are clouddrives' (one list for the terminal sign-ins and Minos, YGG-183); the file is an argument to sh,
+/// never part of the script text, so no name can change what runs.
 pub fn command(file: &Path, terminal_env: Option<&str>, installed: &dyn Fn(&str) -> bool) -> Option<Vec<String>> {
-    let preferred = terminal_env.and_then(|t| TERMINALS.iter().find(|(name, _)| *name == t)).filter(|(name, _)| installed(name));
-    let (term, before) = preferred.or_else(|| TERMINALS.iter().find(|(name, _)| installed(name)))?;
-    let mut cmd: Vec<String> = std::iter::once(term.to_string()).chain(before.iter().map(|s| s.to_string())).collect();
-    // the file is an argument to sh, never part of the script text, so no name can change what runs
-    cmd.extend(
-        ["sh", "-c", "\"$1\"; code=$?; echo; echo \"Finished (exit code $code). Press Enter to close.\"; read -r _", "sh"]
-            .map(String::from),
-    );
-    cmd.push(file.to_string_lossy().into_owned());
-    Some(cmd)
+    yggdrasil_clouddrives::in_terminal(&[file.to_string_lossy().into_owned()], terminal_env, installed)
 }
 
 fn on_path(program: &str) -> bool {
@@ -69,14 +50,15 @@ pub fn install_in_terminal(package: &str) -> Result<(), String> {
     if package.is_empty() || !package.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c)) {
         return Err("not a package name".into());
     }
-    let (term, before) = TERMINALS.iter().find(|(name, _)| on_path(name)).ok_or("no terminal program is installed")?;
-    let script = "echo \"Installing $1\"; sudo pacman -S --needed \"$1\"; code=$?; echo; echo \"Finished (exit code $code). Press Enter to close.\"; read -r _";
-    std::process::Command::new(term)
-        .args(*before)
-        .args(["sh", "-c", script, "sh", package])
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not start {term}: {e}"))
+    let cmd = install_command(package, std::env::var("TERMINAL").ok().as_deref(), &on_path).ok_or("no terminal program is installed")?;
+    std::process::Command::new(&cmd[0]).args(&cmd[1..]).spawn().map(|_| ()).map_err(|e| format!("could not start {}: {e}", cmd[0]))
+}
+
+/// `sudo pacman -S --needed PACKAGE` in a terminal (the same list and `$TERMINAL` as `command`); the name is an argument, never
+/// script text.
+fn install_command(package: &str, terminal_env: Option<&str>, installed: &dyn Fn(&str) -> bool) -> Option<Vec<String>> {
+    let argv: Vec<String> = ["sudo", "pacman", "-S", "--needed", package].map(String::from).to_vec();
+    yggdrasil_clouddrives::in_terminal(&argv, terminal_env, installed)
 }
 
 #[cfg(test)]
@@ -113,5 +95,9 @@ mod tests {
         assert_eq!(command(&f, Some("foot"), &only(&["foot", "ghostty"])).unwrap()[..3], ["foot", "sh", "-c"]);
         assert_eq!(command(&f, Some("weird-term"), &only(&["xterm"])).unwrap()[..2], ["xterm", "-e"], "an unknown $TERMINAL is ignored");
         assert!(command(&f, None, &only(&[])).is_none());
+        // installing a package: the same list and $TERMINAL; the name is an argument at the end
+        let i = install_command("ripgrep", Some("foot"), &only(&["foot", "xterm"])).unwrap();
+        assert_eq!(&i[..3], &["foot", "sh", "-c"]);
+        assert_eq!(&i[i.len() - 5..], &["sudo", "pacman", "-S", "--needed", "ripgrep"]);
     }
 }
