@@ -72,6 +72,9 @@ pub struct Host {
     pub dmi: String,
     pub sys_block: String,
     pub dev: String,
+    /// /proc/meminfo, and the root-only folder in memory where --check-medium leaves its verdict (medium.rs)
+    pub meminfo: String,
+    pub medium_check: String,
 }
 
 impl Host {
@@ -93,6 +96,8 @@ impl Host {
             dmi: "/sys/class/dmi/id".into(),
             sys_block: "/sys/block".into(),
             dev: "/dev".into(),
+            meminfo: "/proc/meminfo".into(),
+            medium_check: "/run/yggdrasil-install".into(),
         }
     }
 }
@@ -331,7 +336,7 @@ fn read_plain(path: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> {
 }
 
 /// A folder only root may enter (0700, root's when this runs as root).
-fn private_dir(dir: &str) -> std::io::Result<()> {
+pub(crate) fn private_dir(dir: &str) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
@@ -454,7 +459,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// Runs `f` as a part of a step whose time is recorded on its own (timing.rs).
-    fn timed<T>(&mut self, name: &'static str, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+    pub(crate) fn timed<T>(&mut self, name: &'static str, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         let from = self.timing.now();
         let r = f(self);
         let ms = self.timing.now().saturating_sub(from);
@@ -618,6 +623,8 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
+        // the window's check of the medium (--check-medium): waited for while it runs; a damaged one stops here
+        self.medium_checked()?;
         let disk = p.at("disk").as_str().unwrap_or("").to_string();
         let choice = self.disks()?.into_iter().find(|d| d.path.as_str() == Some(disk.as_str()));
         let Some(choice) = choice else {

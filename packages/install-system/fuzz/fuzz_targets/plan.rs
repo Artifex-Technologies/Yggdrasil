@@ -27,6 +27,7 @@ impl System for Nothing {
         Ok((1, String::new()))
     }
     fn sleep_ms(&mut self, _ms: u64) {}
+    fn lower_priority(&mut self) {}
     fn node_ready(&mut self, _node: &str) -> bool {
         true
     }
@@ -79,6 +80,8 @@ fuzz_target!(|data: &[u8]| {
         dmi: "/nonexistent".into(),
         sys_block: "/nonexistent".into(),
         dev: "/nonexistent".into(),
+        meminfo: "/nonexistent".into(),
+        medium_check: "/nonexistent".into(),
     };
     let env = install_system::Env { sfs: Some("/nonexistent".into()), target: Some("/nonexistent/target".into()) };
     let mut sys = Nothing::default();

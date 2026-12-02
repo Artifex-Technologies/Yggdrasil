@@ -42,6 +42,7 @@ only, in one call (`mount --rbind --make-rslave`), and the cleanup makes everyth
 | `min_size_gb` | the smallest disk | 30 |
 | `browsers`, `extras` | the lists for the Browsers and optional-parts pages (below; the window reads them too) | no such page |
 | `prefetch` | `yes`: the window runs `COMMAND --prefetch` (with pkexec) while the person chooses, once online (below) | nothing is fetched beforehand |
+| `check_medium` | `yes`: the window runs `COMMAND --check-medium` (with pkexec) as it opens: the medium's image is read and checked while the person chooses (below) | the medium is not checked |
 | `components` | what each optional part installs and switches on | |
 | `first_login` | where chosen parts the medium lacks are written down (`{"user", "components"}`) for the OS's own first-login program | they are left for Agora |
 
@@ -176,6 +177,16 @@ page with made-up networks and joins nothing.
   The install copies what is there (plain package and signature files only, never a link or a half download) into the new
   system's `/var/cache/pacman/pkg` before its own pacman runs, which takes them (checking each signature, as always) instead
   of downloading them again.
+- `COMMAND --check-medium` (as root, when the integration says `check_medium = yes`; the window starts it as it opens and
+  closes its standard input when it closes, which stops it) reads the image the install would copy and checks it against the
+  checksum beside it (mkarchiso's `airootfs.sha512`, sha512sum's line). It reads only when the free memory (`MemAvailable`)
+  holds the image and 2 GiB more, so the copy later reads the image from memory and the stick is read once; at nice 19 and in
+  the idle I/O class (which only works under the BFQ scheduler: an OS sets that for its USB, SD card and optical drives on the
+  live medium; Labyrinth's udev rule does). Its verdict goes to `/run/yggdrasil-install/medium` (a root-only folder): `running`,
+  `good`, `bad`, `skipped (why)` or `stopped`, and it holds `/run/yggdrasil-install/medium.lock` while it reads. The install's
+  first step waits for that lock (`INFO waiting for the check of the USB stick to finish`), then stops on `bad` before any
+  program runs ("write the ISO to the stick again and start over"); with `good` it says so; anything else installs as before.
+  A checksum on the same medium finds damage, not a forgery.
 - Before the install's first download (a chosen browser the medium lacks), the new system's pacman gets the live system's
   package lists (`/var/lib/pacman/sync`, where an OS puts the lists its image was built from; mkarchiso removes them from the
   image) unless it has its own, and the live system's keyring (`/etc/pacman.d/gnupg`, folders and files with their modes,

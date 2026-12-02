@@ -475,6 +475,9 @@ struct App {
     return_to: Option<Page>,
     /// Getting the install's downloads ready while the person chooses (the install program's --prefetch).
     prefetch: prefetch::Prefetch,
+    /// The install program's check of the medium (`--check-medium`, started as the window opens when the OS asks for it): its
+    /// standard input, held while the window is open; closing the window stops the check.
+    medium_check: Option<std::process::ChildStdin>,
     /// Screenshots only (`--demo PAGE`): sample disks and names, and nothing can be installed.
     demo: bool,
 }
@@ -645,6 +648,7 @@ impl App {
                     .and_then(|i| i.command("command")),
                 prefetch::start_with_pkexec,
             ),
+            medium_check: None,
             demo: false,
         };
         let list = yggdrasil_conf::integrations::first("installer").and_then(|i| i.get("browsers").map(str::to_string));
@@ -661,6 +665,31 @@ impl App {
         }
         app.load_disks();
         app
+    }
+
+    /// Starts the install program's check of the medium (`pkexec COMMAND --check-medium`) when the OS's installer integration
+    /// asks for it: the image is read and checked while the pages are answered, at the lowest priority and only when memory
+    /// holds it, and the install refuses a damaged medium before the disk is touched (docs/INSTALLER.md). Not for `--demo`.
+    fn start_medium_check(&mut self) {
+        if self.demo {
+            return;
+        }
+        let Some(cmd) = medium_check_command(yggdrasil_conf::integrations::first("installer").as_ref()) else {
+            return;
+        };
+        let child = Command::new("pkexec")
+            .args(&cmd)
+            .arg("--check-medium")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if let Ok(mut child) = child {
+            self.medium_check = child.stdin.take();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
     }
 
     /// The pages shown: the Font page when the medium has a font besides the defaults, the Network page unless the computer was online by cable as Welcome was left, the Browsers page only when
@@ -1044,6 +1073,11 @@ impl App {
             self.log.push(r);
         }
     }
+}
+
+/// The command for the check of the medium: the installer integration's program, when it says `check_medium = yes`.
+fn medium_check_command(installer: Option<&yggdrasil_conf::integrations::Integration>) -> Option<Vec<String>> {
+    installer.filter(|i| i.get("check_medium") == Some("yes")).and_then(|i| i.command("command"))
 }
 
 /// Whether the medium has any font to choose besides the defaults (otherwise there is no Font page).
@@ -1650,7 +1684,9 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             // the system font, with the real bold face for the headings
             yggdrasil_ui::fonts::want_bold(&cc.egui_ctx);
-            Ok(Box::new(App::new()))
+            let mut app = App::new();
+            app.start_medium_check();
+            Ok(Box::new(app))
         }),
     )
 }
@@ -1972,6 +2008,29 @@ mod tests {
         let f = app.net.form.clone().unwrap();
         assert!(f.hidden && f.secured && f.real_address && f.ssid.starts_with("Example"));
         assert!(app.net.snap.as_ref().unwrap().addresses.iter().all(|a| a.real().starts_with("02:00:00:00:00:")));
+    }
+
+    #[test]
+    fn the_medium_is_checked_only_when_the_os_asks() {
+        let file = std::path::Path::new("/usr/share/yggdrasil/integrations/example-installer.conf");
+        let conf = |extra: &str| {
+            yggdrasil_conf::integrations::Integration::parse(
+                file,
+                &format!("kind = installer\ncommand = /usr/bin/yggdrasil-install-system\n{extra}"),
+            )
+        };
+        assert_eq!(
+            medium_check_command(conf("check_medium = yes\n").as_ref()),
+            Some(vec!["/usr/bin/yggdrasil-install-system".to_string()])
+        );
+        assert_eq!(medium_check_command(conf("").as_ref()), None);
+        assert_eq!(medium_check_command(conf("check_medium = no\n").as_ref()), None);
+        assert_eq!(medium_check_command(None), None);
+        // the demo never starts it (and nothing in the tests does: App::new alone starts nothing)
+        let mut app = App::new();
+        app.demo("welcome");
+        app.start_medium_check();
+        assert!(app.medium_check.is_none());
     }
 
     #[test]

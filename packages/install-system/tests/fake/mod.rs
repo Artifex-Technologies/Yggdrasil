@@ -151,6 +151,8 @@ pub struct Fake {
     pub slept_ms: u64,
     /// the locales the new system's image has built (`localedef --list-archive`)
     pub archive: Vec<String>,
+    /// the program put itself at the lowest priority
+    pub lowered: bool,
 }
 
 /// How long each made-up program takes, and the copy.
@@ -234,6 +236,7 @@ impl Fake {
             missing_nodes: vec![],
             slept_ms: 0,
             archive: vec!["C.utf8".into(), "en_US.utf8".into()],
+            lowered: false,
         }
     }
 
@@ -588,6 +591,10 @@ impl System for Fake {
         self.clock.fetch_add(ms, Ordering::SeqCst);
     }
 
+    fn lower_priority(&mut self) {
+        self.lowered = true;
+    }
+
     fn node_ready(&mut self, node: &str) -> bool {
         self.polled.push(node.to_string());
         !self.missing_nodes.iter().any(|n| n == node)
@@ -656,6 +663,7 @@ impl Live {
         dir.write("firmware/efi/efivars/x", "");
         dir.write("resolv.conf", "# made up\n");
         dir.write("medium/airootfs.sfs", "squashfs\n");
+        dir.write("meminfo", "MemTotal:       16000000 kB\nMemFree:         9000000 kB\nMemAvailable:   12000000 kB\n");
         // a real computer's firmware (an unattended install needs a virtual machine's)
         dir.write("dmi/sys_vendor", "Example Computers\n");
         dir.write("dmi/product_name", "Example Desktop\n");
@@ -695,6 +703,8 @@ impl Live {
             dmi: dir.path("dmi"),
             sys_block: dir.path("sys/block"),
             dev: dir.path("dev"),
+            meminfo: dir.path("meminfo"),
+            medium_check: dir.path("run-install"),
         };
         let env = Env { sfs: Some(dir.path("medium/airootfs.sfs")), target: Some(dir.path("target")) };
         Live { dir, host, env }
@@ -712,6 +722,11 @@ impl Live {
     pub fn run(&self, fake: &mut Fake, args: &[&str], plan: &str) -> i32 {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         install_system::main_with(&args, Box::new(std::io::Cursor::new(plan.as_bytes().to_vec())), &self.env, self.host.clone(), fake)
+    }
+
+    /// `--check-medium`; `stop` says when standard input closed.
+    pub fn check_medium(&self, fake: &mut Fake, stop: &dyn Fn() -> bool) -> i32 {
+        install_system::medium_with(&self.env, self.host.clone(), fake, stop)
     }
 
     /// `--unattended`.

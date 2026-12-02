@@ -25,6 +25,8 @@
 //!                                                    {"browsers": [...], "extras": [...]} on one line; stops when stdin closes
 //! yggdrasil-install-system --unattended             virtual-machine tests only: the plan from a drive of its own
 //!                                                    (src/unattended.rs)
+//! yggdrasil-install-system --check-medium           read and check the medium's image while the pages are answered
+//!                                                    (src/medium.rs); stops when stdin closes
 //! ```
 //!
 //! What it prints, one line each (the installer reads these): `STEP n N ms text` (step n of N has started, ms milliseconds
@@ -44,6 +46,7 @@ pub mod catalog;
 pub mod conf;
 pub mod disks;
 pub mod install;
+pub mod medium;
 pub mod plan;
 pub mod prefetch;
 pub mod py;
@@ -125,6 +128,36 @@ pub fn prefetch_with(line: &str, env: &Env, host: Host, sys: &mut dyn System, st
         };
     };
     match ctx.prefetch(&choices, &dir, stop) {
+        Ok(code) => code,
+        Err(e) => traceback(ctx.sys, e),
+    }
+}
+
+/// `--check-medium`: stdin is watched on a thread of its own, and its end (the window closing it, or going away) stops the
+/// reading. Returns the exit code.
+pub fn medium_main(stdin: Box<dyn std::io::Read + Send>, env: &Env, host: Host, sys: &mut dyn System) -> i32 {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stopped = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = stopped.clone();
+    std::thread::spawn(move || {
+        let mut stdin = stdin;
+        let mut rest = vec![];
+        let _ = stdin.read_to_end(&mut rest);
+        flag.store(true, Ordering::SeqCst);
+    });
+    medium_with(env, host, sys, &|| stopped.load(Ordering::SeqCst))
+}
+
+/// `--check-medium` with `stop` saying when to stop.
+pub fn medium_with(env: &Env, host: Host, sys: &mut dyn System, stop: &dyn Fn() -> bool) -> i32 {
+    let conf = conf::installer_integration(&host.integration_dirs.iter().map(String::as_str).collect::<Vec<_>>());
+    let release = conf::os_release(&host.os_release);
+    let os = match conf::configure(&conf, &release, env.sfs.as_deref(), env.target.as_deref()) {
+        Ok(os) => os,
+        Err(e) => return traceback(sys, e),
+    };
+    let mut ctx = Ctx::new(os, host, sys);
+    match ctx.check_medium(stop) {
         Ok(code) => code,
         Err(e) => traceback(ctx.sys, e),
     }

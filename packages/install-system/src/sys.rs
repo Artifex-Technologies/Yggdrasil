@@ -36,6 +36,8 @@ pub trait System {
     /// printed there and then (as out() prints); then its exit code and standard error.
     fn stream(&mut self, argv: &[String], line: &mut dyn FnMut(&str) -> R<Option<String>>) -> R<(i32, String)>;
     fn sleep_ms(&mut self, ms: u64);
+    /// From now on this program (its thread) runs at the lowest priority: nice 19 and the idle I/O class.
+    fn lower_priority(&mut self);
     /// Whether a partition's device node is ready: a block device whose number is the kernel's for that partition (in
     /// /sys/class/block), not a stale node udev has yet to replace.
     fn node_ready(&mut self, node: &str) -> bool;
@@ -174,6 +176,14 @@ impl System for Real {
 
     fn sleep_ms(&mut self, ms: u64) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+
+    fn lower_priority(&mut self) {
+        // IOPRIO_WHO_PROCESS (this thread), IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT; both may fail, nothing depends on them
+        unsafe {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+            libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
+        }
     }
 
     fn node_ready(&mut self, node: &str) -> bool {

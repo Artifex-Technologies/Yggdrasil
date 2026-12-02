@@ -20,6 +20,8 @@ libc = "0.2"
 yggdrasil-pycompat = { path = "../pycompat" }
 # the system font chosen on the Font page: the choices and their fontconfig file
 yggdrasil-conf = { path = "../yggdrasil-conf" }
+# --check-medium: the system image against mkarchiso's airootfs.sha512
+sha2 = "0.10"
 
 [dev-dependencies]
 # property tests: random plans (the checks never panic; a refused plan never runs a disk command)
