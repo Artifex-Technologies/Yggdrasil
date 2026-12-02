@@ -280,9 +280,9 @@ medium (`unsquashfs`), sets it up inside (the OS's `cleanup` program, language (
 with sudo; root stays locked; greetd as the login screen), builds the start-up images (`sd-encrypt` or `encrypt`, whichever the
 system's mkinitcpio uses; every kernel's at the same time, one `mkinitcpio -p` for each preset in `/etc/mkinitcpio.d`, each exit
 code checked, `mkinitcpio -P` where there is no preset; first every kernel's `vmlinuz` is put back in `/boot` as its package has
-it), installs GRUB while the images build (its settings written first, since grub-install reads `GRUB_ENABLE_CRYPTODISK`; its two
-calls one after the other, as they share `/boot/grub/x86_64-efi`; the menu, `grub-mkconfig` in step 9, after both) (plus the firmware's fallback path) with the OS's `boot_menu_theme`, and runs its
-`finish` program. Labyrinth's integration file names `labyrinth-install-cleanup` and `labyrinth-install-bootfinish` for those,
+it), installs GRUB and the firmware's fallback copy of it while the images build (its settings written first, since grub-install
+reads `GRUB_ENABLE_CRYPTODISK`; its two calls one after the other, as they share `/boot/grub/x86_64-efi`), writes the boot menu
+once both are done (`grub-mkconfig`, then the OS's `boot_menu_theme` if it names one), and runs its `finish` program. Labyrinth's integration file names `labyrinth-install-cleanup` and `labyrinth-install-bootfinish` for those,
 and no `boot_menu_theme`: its finishing program installs the menu's look itself, after its own GRUB settings and with other
 systems found (os-prober), so the menu is written twice (the plain one here, then the themed one) and os-prober runs once.
 
