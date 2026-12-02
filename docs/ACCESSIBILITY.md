@@ -35,7 +35,7 @@ on one: those results are listed as "unverified".
 | --- | --- | --- | --- | --- |
 | Settings, Minos, admin password box (polkit), keyring-sync | egui/eframe 0.36 | **Yes in principle, but probably not active on this system (see below)**: eframe builds with AccessKit, and `accesskit_unix` / `accesskit_atspi_common` are in their Cargo.lock | Tab and arrows work in egui widgets; some custom-drawn rows (Settings rows, Minos grid) may be skipped | unverified with Orca (not installed here) |
 | Top bar, dock, start menu, notification toasts, notification pane, tray | custom tiny-skia on layer-shell (`yggdrasil-panel`) | **No**: not in the accessibility tree at all (no accesskit in its lock) | Start menu: Super, typing, Tab/arrows/Enter/Escape. Dock, bar, tray and toast buttons: no keyboard path | the biggest gap |
-| Lock screen | custom (`yggdrasil-lock`) | **No** | Password typing and Enter only | a screen-reader user cannot tell that it is locked or whether a password failed |
+| Lock screen | custom (`yggdrasil-lock`) | **Yes** since 2026-12-01: its window, the password field and what it says (AccessKit over AT-SPI) | Password typing and Enter only | |
 | Calculator | egui | as above | as above | |
 | Boot menu / installer | GRUB / `yggdrasil-installer` (egui, eframe 0.36) | installer: as the egui apps above (AccessKit is in its lock, unverified); GRUB: none | installer: Tab and arrows in egui widgets | the live ISO has no speech boot entry; Calamares is no longer used (removed from Labyrinth's ISO on 2026-11-07) |
 | Compositor features (zoom, high contrast colours, sticky keys) | were KWin and kaccess; today Yggdrasil's compositor | | Super+Alt+= / - / 0 for the zoom | The compositor zooms around the pointer (also Zoom in Settings > Accessibility). High contrast is a palette of the egui apps, not the compositor's. **Sticky, slow and bounce keys are missing since KDE left (2026-10-24)** |
@@ -56,13 +56,18 @@ is upgraded.
 ## Known limitations (2026-11-19)
 
 1. **Screen readers and the panel:** the bar, dock, pop-ups and kept notifications are described to screen readers
-   (`packages/panel/src/a11y.rs`, AccessKit over AT-SPI); the start menu, calendar, Fylgja and the lock screen are not.
+   (`packages/panel/src/a11y.rs`, AccessKit over AT-SPI); the start menu, calendar and Fylgja are not.
    `tests/a11y/panel_a11y.sh` checks it with the panel on Yggdrasil's compositor in its headless mode and an accessibility bus
    of its own (at-spi2-core's launcher and registry, never the desktop's): the tree as a screen reader reads it from the
    registry (the bar's buttons, the dock, a notification's pop-up and the kept list, the "click" action on every button), and
    a reader's click on the start button opening the start menu. It passed on 2026-11-25; with the panel's screen-reader
    support off (`YGGDRASIL_A11Y=off`) every check of the tree fails.
-2. **The lock screen is silent:** it announces nothing ("Screen locked", "Wrong password") and gives no audible cue.
+2. **The lock screen speaks** (since 2026-12-01, YGG-27; `packages/lock/src/a11y.rs`): a screen reader finds its window
+   ("Screen locked"), the password field ("Password for NAME"; never what was typed, nor how much) and a log it reads out as it
+   comes: "Screen locked. Enter your password" when the screen locks, "Wrong password" after each wrong one. While a reader
+   listens, each also plays a short sound (freedesktop's dialog-information and dialog-warning, through pw-play or paplay).
+   `tests/a11y/lock_a11y.sh` checks it as panel_a11y.sh does, with the lock's test build typing a wrong password: it passed
+   on 2026-12-01. Neither test runs in CI yet (YGG-135). Not heard with Orca on a real session yet.
 3. **No keyboard path to the dock, bar, tray and toast buttons:** they are mouse-only, the Allow / Deny prompts of "Ask before
    connecting" included.
 4. **Text size, reduce motion and high contrast** (Settings > Accessibility) apply to the egui apps (Settings, Minos, the

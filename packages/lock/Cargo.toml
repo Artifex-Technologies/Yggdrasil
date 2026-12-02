@@ -48,6 +48,9 @@ xkbcommon = "0.8"
 zeroize = "1"
 serde_json = "1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+# the lock screen for screen readers: an AT-SPI tree and its announcements (YGG-27; as the panel's a11y.rs)
+accesskit = "0.25"
+accesskit_unix = "0.24"
 
 [profile.release]
 opt-level = 2

@@ -8,6 +8,7 @@
 //!
 //! Exit status: 0 unlocked, 1 the compositor refused or ended the lock without an unlock, 2 setup problem.
 
+mod a11y;
 mod auth;
 mod design;
 mod draw;
@@ -77,6 +78,8 @@ struct App {
     walls: std::collections::HashMap<(u32, u32), (Pixmap, Pixmap)>,
     /// Set when the program should end, with its exit status.
     done: Option<i32>,
+    /// The lock screen for screen readers (YGG-27).
+    a11y: a11y::A11y,
     /// Tests only (feature `test-auth`): keys to type by themselves once the screen is locked, from YGGDRASIL_LOCK_TEST_KEYS.
     #[cfg(feature = "test-auth")]
     test_keys: Option<(Instant, String)>,
@@ -116,6 +119,7 @@ impl Dispatch<ExtSessionLockV1, ()> for App {
         match e {
             ext_session_lock_v1::Event::Locked => {
                 app.locked = true;
+                app.a11y.say(a11y::LOCKED, "dialog-information");
                 // the compositor now shows nothing but the lock: say so to whoever started us (yggdrasil-idle lets the
                 // machine go to sleep only after this line)
                 use std::io::Write;
@@ -230,6 +234,7 @@ impl App {
                     let _ = self.conn.roundtrip(); // the compositor must see the unlock before this program ends
                     self.done = Some(0);
                 } else {
+                    self.a11y.say(a11y::WRONG, "dialog-warning");
                     self.redraw_all();
                 }
             }
@@ -411,6 +416,7 @@ fn main() {
         xkb: None,
         keyboard: None,
         auth: authenticator,
+        a11y: a11y::A11y::new(&user_name()),
         user: user_name(),
         fonts,
         design: design::chosen(),
