@@ -59,7 +59,8 @@ the window is hidden or closed.
 `cargo test`: journalctl's JSON (bytes, repeated fields, missing ones, the source's fallbacks), the levels and their priority
 range, each log's matches and the journalctl arguments made from the same table, an integration's matches that can never be
 options, pacman's log lines and reading it from its end a page at a time, boots and services from journalctl and systemctl,
-the permission lines, and the text, JSON and CSV exports. All of it on made-up lines.
+the permission lines, live tail (a stand-in for journalctl: new entries handed over, the levels not ticked left out, the reader
+stopped when what came in is not drawn), and the text, JSON and CSV exports. All of it on made-up lines.
 
 `yggdrasil-events --demo [system|security|setup|...]` (a debug build only) shows made-up entries (`tests/fixtures/journal.jsonl`
 and `pacman.log`: the account "example" on "computer") and runs nothing; `scripts/screenshots.sh --only events` takes the

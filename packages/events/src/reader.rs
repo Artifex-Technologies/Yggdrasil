@@ -246,7 +246,18 @@ pub struct Follow {
 impl Follow {
     /// Starts `journalctl` with `args` (Query::follow_args), each new entry handed to the window (woken through `ctx`).
     pub fn start(args: Vec<String>, levels: [bool; 5], ctx: eframe::egui::Context) -> std::io::Result<Follow> {
-        let mut child = Command::new("journalctl").args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        Follow::start_program("journalctl", args, levels, ctx, HIDDEN_AFTER_MS)
+    }
+
+    /// `start` with another program (a stand-in, in the tests) and another time after which the window counts as hidden.
+    fn start_program(
+        program: &str,
+        args: Vec<String>,
+        levels: [bool; 5],
+        ctx: eframe::egui::Context,
+        hidden_after_ms: u64,
+    ) -> std::io::Result<Follow> {
+        let mut child = Command::new(program).args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
         let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("no output"))?;
         let live = Arc::new(Live {
             incoming: Mutex::new(vec![]),
@@ -264,7 +275,7 @@ impl Follow {
                 }
                 let now = shared.born.elapsed().as_millis() as u64 + 1;
                 let since = shared.waiting_since.load(Ordering::Acquire);
-                if since != 0 && now.saturating_sub(since) > HIDDEN_AFTER_MS {
+                if since != 0 && now.saturating_sub(since) > hidden_after_ms {
                     // nothing drawn for a while: the window is hidden. Stop; the window starts again from its newest entry
                     // when it is drawn
                     break;
@@ -341,6 +352,61 @@ mod tests {
         let text = "  example.service loaded active running Example\n● broken.service loaded failed failed Broken\n\
                     example.socket loaded active listening Example socket\nexample.service loaded active running Example\n";
         assert_eq!(parse_units(text), ["broken.service", "example.service"]);
+    }
+
+    /// A stand-in for `journalctl --follow`: prints made-up entries with pauses between them, then waits.
+    fn stand_in(dir: &std::path::Path, name: &str, body: &str) -> String {
+        let path = dir.join(name);
+        let text = dir.join(format!("{name}.text"));
+        std::fs::write(&text, format!("#!/bin/sh\n{body}\nexec sleep 30\n")).unwrap();
+        // installed as a file of its own, so no handle open for writing is inherited by a program started meanwhile
+        assert!(Command::new("install").args(["-m", "755"]).arg(&text).arg(&path).status().unwrap().success());
+        path.to_string_lossy().into_owned()
+    }
+
+    fn line(i: u32, priority: u8) -> String {
+        format!(r#"echo '{{"__CURSOR":"c{i}","__REALTIME_TIMESTAMP":"{i}","PRIORITY":"{priority}","MESSAGE":"made-up {i}"}}'"#)
+    }
+
+    fn wait_for(f: &Follow, want: usize) -> Vec<Entry> {
+        let mut got = vec![];
+        for _ in 0..100 {
+            got.extend(f.take());
+            if got.len() >= want {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        got
+    }
+
+    #[test]
+    fn live_tail_hands_over_new_entries_and_stops_when_they_are_not_drawn() {
+        let dir = std::env::temp_dir().join(format!("ygg-events-follow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = eframe::egui::Context::default();
+        // entries come in and are taken (drawn): it keeps reading, and the levels not ticked are left out
+        let body = [line(1, 6), line(2, 7), line(3, 3)].join("\n");
+        let prog = stand_in(&dir, "follow-a", &body);
+        let f = Follow::start_program(&prog, vec![], [true, true, true, true, false], ctx.clone(), 60_000).unwrap();
+        let got = wait_for(&f, 2);
+        assert_eq!(got.iter().map(|e| e.message.as_str()).collect::<Vec<_>>(), ["made-up 1", "made-up 3"]);
+        assert!(!f.stopped());
+        drop(f);
+        // an entry waits, untaken, past the time: the next one stops the reader (the window is hidden)
+        let body = [line(1, 6), "sleep 0.5".into(), line(2, 6), line(3, 6)].join("\n");
+        let prog = stand_in(&dir, "follow-b", &body);
+        let f = Follow::start_program(&prog, vec![], [true; 5], ctx, 200).unwrap();
+        for _ in 0..100 {
+            if f.stopped() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert!(f.stopped(), "stopped while nothing was drawn");
+        assert_eq!(f.take().iter().map(|e| e.message.as_str()).collect::<Vec<_>>(), ["made-up 1"], "what came after is read again later");
+        drop(f);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
