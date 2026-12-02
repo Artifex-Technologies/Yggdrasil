@@ -41,6 +41,7 @@ impl Follow for Move {
         // a window is being moved: the control socket's watchers hear "move" (the panel looks for a drag to the notch only now,
         // YGG-145); the grab's end says "moved"
         data.moving = true;
+        data.by_hand = Some(self.window.clone());
         let to = (self.origin.to_f64() + moved).to_i32_round();
         data.space.map_element(self.window.clone(), to, true);
         crate::state::x11_place(&self.window, to, crate::state::window_size(&self.window));
@@ -63,6 +64,7 @@ impl Resize {
 
 impl Follow for Resize {
     fn follow(&self, data: &mut App, moved: Point<f64, Logical>) {
+        data.by_hand = Some(self.window.clone());
         let (dx, dy) = (moved.x as i32, moved.y as i32);
         let left = self.has(&[ResizeEdge::Left, ResizeEdge::TopLeft, ResizeEdge::BottomLeft]);
         let right = self.has(&[ResizeEdge::Right, ResizeEdge::TopRight, ResizeEdge::BottomRight]);
@@ -169,6 +171,7 @@ impl<F: Follow> PointerGrab<App> for ByButton<F> {
 
     fn unset(&mut self, data: &mut App) {
         data.moving = false;
+        data.by_hand = None;
     }
 }
 
@@ -240,6 +243,7 @@ impl<F: Follow> TouchGrab<App> for ByFinger<F> {
 
     fn unset(&mut self, data: &mut App) {
         data.moving = false;
+        data.by_hand = None;
     }
 }
 

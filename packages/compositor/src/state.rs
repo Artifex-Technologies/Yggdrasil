@@ -279,6 +279,9 @@ pub struct App {
     pub vkeys: VirtualKeys,
     /// A window is being moved by the pointer or a finger (grabs.rs): the control socket's watchers hear it (YGG-145).
     pub moving: bool,
+    /// The window being moved or resized by the pointer or a finger (grabs.rs): it is drawn where the hand puts it, not
+    /// animated after it; every other window animates as usual (YGG-144).
+    pub by_hand: Option<Window>,
     pub idle_state: IdleNotifierState<Self>,
     pub seat: Seat<Self>,
     pub keyboard: KeyboardHandle<Self>,
@@ -1062,6 +1065,7 @@ impl App {
             _virtual_keyboard_state: smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState::new::<Self, _>(dh, privileged),
             vkeys: VirtualKeys::default(),
             moving: false,
+            by_hand: None,
             idle_state: IdleNotifierState::new(dh, handle),
             seat,
             keyboard,
@@ -2903,8 +2907,6 @@ impl App {
                 out.extend(crate::look::closing_piece(renderer, c, buffer, geo, alpha).map(R::Elem::from));
             }
         }
-        // a button or a finger held: a window moved or resized by hand is drawn where the hand puts it, not animated after it
-        let grabbed = self.pointer.is_grabbed() || self.seat.get_touch().is_some_and(|t| t.is_grabbed());
         let front = self.front_window();
         let windows: Vec<Window> = self.space.elements().rev().cloned().collect();
         for w in windows {
@@ -2919,7 +2921,10 @@ impl App {
             let asked = asked_size(&w);
             let goal = Rectangle::new(loc, asked.unwrap_or(geo.size));
             let wl = w.user_data().get_or_insert(|| std::cell::RefCell::new(crate::look::WinLook::default()));
-            let (rect, alpha) = crate::look::place(&mut wl.borrow_mut(), goal, asked.is_some(), self.look.animate, grabbed, now);
+            // the window moved or resized by hand is drawn where the hand puts it, not animated after it; a button or a finger held
+            // anywhere else stops no other window's animation (YGG-144)
+            let by_hand = self.by_hand.as_ref() == Some(&w);
+            let (rect, alpha) = crate::look::place(&mut wl.borrow_mut(), goal, asked.is_some(), self.look.animate, by_hand, now);
             // the controls sit on top of the program's own picture, so they come first in a front-to-back list
             if let (Some(r), Some(surface)) = (self.bar_rect(&w), surface_of(&w)) {
                 let key = BarKey {

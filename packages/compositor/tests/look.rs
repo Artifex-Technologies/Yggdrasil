@@ -311,6 +311,34 @@ fn a_window_opens_moves_and_closes_with_the_sessions_animations() {
     assert_eq!(comp.must("clock")[0].split(' ').next(), Some("stopped"));
 }
 
+/// YGG-144: a finger resting on one window (a thumb on the touchscreen) does not stop another window's animation: the one
+/// opening meanwhile still grows and fades in.
+#[test]
+fn a_finger_held_on_one_window_stops_no_other_windows_animation() {
+    let _l = limit(60, "animations with a finger down");
+    let comp = animated(&["--size", "640x400"]);
+    let mut c = comp.connect();
+    let w = c.window("test.w", "W");
+    c.draw(&w, (240, 160), BLUE);
+    // a frame first: the opening starts when the window is first drawn
+    let _ = comp.screenshot("HEADLESS-1");
+    comp.must("clock +900");
+    let r = comp.window("test.w").unwrap().rect();
+    assert!(comp.screenshot("HEADLESS-1").fills(r, RGB_BLUE, 10), "W is open");
+    // a finger resting on W
+    comp.must(&format!("touch-down 0 {} {}", r.0 + 20, r.1 + 20));
+    let v = c.window("test.v", "V");
+    c.draw(&v, (100, 60), YELLOW);
+    let _ = comp.screenshot("HEADLESS-1");
+    comp.must("clock +40");
+    let pic = comp.screenshot("HEADLESS-1");
+    assert_eq!(pic.count((0, 0, 640, 400), RGB_YELLOW), 0, "V is still opening (see-through) with the finger down on W");
+    comp.must("clock +900");
+    let rv = comp.window("test.v").unwrap().rect();
+    assert!(comp.screenshot("HEADLESS-1").fills(rv, RGB_YELLOW, 10), "and opened in full");
+    comp.must("touch-up 0");
+}
+
 #[test]
 fn reduce_motion_draws_every_window_at_once() {
     let _l = limit(60, "reduce motion");
