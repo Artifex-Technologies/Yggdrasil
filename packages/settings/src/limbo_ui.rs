@@ -835,10 +835,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let seen = dir.join("seen");
         let script = |name: &str, body: String| {
-            use std::os::unix::fs::PermissionsExt;
             let p = dir.join(name);
-            std::fs::write(&p, body).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testkit::write_script(&p, &body);
             p.to_string_lossy().into_owned()
         };
         let p = Programs {
@@ -879,10 +877,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let seen = dir.join("seen");
         let script = |name: &str, body: String| {
-            use std::os::unix::fs::PermissionsExt;
             let p = dir.join(name);
-            std::fs::write(&p, body).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testkit::write_script(&p, &body);
             p.to_string_lossy().into_owned()
         };
         let p = Programs {
