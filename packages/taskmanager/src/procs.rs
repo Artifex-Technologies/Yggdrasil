@@ -103,6 +103,12 @@ pub struct Proc {
     pub kernel: bool,
     /// What it does on the graphics cards, when it holds one and that can be read (gpu.rs).
     pub gpu: Option<crate::gpu::ProcGpu>,
+    /// Network (TCP) sent and received since the last look, bytes per second; None where it cannot be known (another
+    /// account's process) or was not looked at (net.rs: only while the Processes tab shows).
+    pub net: Option<f64>,
+    /// In Efficiency mode (efficiency.rs): the lowest priority and the idle disk class; read for your own processes at
+    /// nice 19 while Processes or Details shows.
+    pub efficient: bool,
 }
 
 impl Proc {
@@ -243,6 +249,8 @@ impl Sampler {
                 written,
                 kernel,
                 gpu: None,
+                net: None,
+                efficient: false,
             });
         }
         self.fixed.retain(|k, _| live.contains(k));
@@ -325,6 +333,8 @@ pub struct Group {
     pub gpu_engine: String,
     pub gpu_mem: Option<u64>,
     pub gpu_shared: Option<u64>,
+    /// Its processes' network rates added up; None when none of them can be known.
+    pub net: Option<f64>,
 }
 
 impl Group {
@@ -423,6 +433,9 @@ pub fn group(procs: &[Proc], windows: &[Window], my_uid: u32, name_of: &dyn Fn(&
                 g.read += p.read;
                 g.written += p.written;
                 all_stopped &= matches!(p.state, 'T' | 't');
+                if let Some(n) = p.net {
+                    g.net = Some(g.net.unwrap_or(0.0) + n);
+                }
                 if let Some(pg) = &p.gpu {
                     let before = g.gpu.unwrap_or(0.0);
                     if g.gpu_engine.is_empty() || pg.util > best {
@@ -535,6 +548,7 @@ mod tests {
         assert_eq!(code.pids.len(), 4, "the editor, its helpers and the shell under it");
         assert_eq!(code.windows.len(), 2, "a helper's own window stays with the app");
         assert_eq!((code.cpu, code.mem), (6.0, 605));
+        assert_eq!(code.net, None, "no process of it looked at: unknown, not 0");
         let term = g.iter().find(|g| g.name == "Ghostty").unwrap();
         assert_eq!(term.pids, vec![1100, 1101]);
         assert!(g.iter().any(|g| g.name == "pipewire" && g.kind() == Kind::Background));
@@ -558,6 +572,19 @@ mod tests {
         assert_eq!((g[0].gpu, g[0].gpu_engine.as_str(), g[0].gpu_mem, g[0].gpu_shared), (Some(35.0), "GPU 0 - 3D", Some(100), None));
         let solo = group(&[p(20, 1, "sh", 1000, 0.0, 1)], &[], 1000, &|_, _, _| String::new());
         assert_eq!(solo[0].gpu, None, "no card: nothing, not 0%");
+    }
+
+    #[test]
+    fn an_apps_network_adds_up_and_unknown_stays_unknown() {
+        let mut procs = vec![p(10, 1, "browser", 1000, 0.0, 1), p(11, 10, "browser", 1000, 0.0, 1), p(12, 10, "browser", 1000, 0.0, 1)];
+        procs[0].net = Some(0.0);
+        procs[1].net = Some(1_000.0);
+        procs[2].net = Some(250.0);
+        procs.push(p(20, 1, "sshd", 0, 0.0, 1));
+        let wins = vec![Window { address: "0x1".into(), pid: 10, class: "b".into(), title: "t".into() }];
+        let g = group(&procs, &wins, 1000, &|_, _, _| "Browser".to_string());
+        assert_eq!(g.iter().find(|g| g.root == 10).unwrap().net, Some(1_250.0));
+        assert_eq!(g.iter().find(|g| g.root == 20).unwrap().net, None, "another account's: unknown");
     }
 
     #[test]

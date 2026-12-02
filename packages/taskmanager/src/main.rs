@@ -3,12 +3,14 @@
 //!
 //! The numbers are read in a background thread (once a second by default; the speed can be changed or paused), so the window
 //! stays smooth; the graphics cards are asked only while a tab that shows them is open (Processes, Details, Performance),
-//! and services only while their tab does.
+//! the network per process only while Processes shows in a window that is drawn, and services only while their tab does.
 //! Ctrl+Shift+Esc opens it, or brings an open one to the front.
 
 mod desk;
 mod drm;
+mod efficiency;
 mod gpu;
+mod net;
 mod nvml;
 mod ollama;
 mod procs;
@@ -157,6 +159,22 @@ struct Shared {
     refresh_now: AtomicBool,
     /// A graphics card's own page is open on the Performance tab.
     gpu_page: AtomicBool,
+    /// When the window last drew a frame (milliseconds after `born`): eframe draws none while the window is minimized or
+    /// covered, so the network per process is not read then.
+    drawn_ms: AtomicU64,
+    born: Instant,
+}
+
+impl Shared {
+    fn ms(&self) -> u64 {
+        self.born.elapsed().as_millis() as u64
+    }
+
+    /// The window drew a frame since the last look (with some slack): it shows.
+    fn drawn_lately(&self) -> bool {
+        let wait = self.interval_ms.load(Ordering::Relaxed).max(1000);
+        self.ms().saturating_sub(self.drawn_ms.load(Ordering::Relaxed)) <= wait + 1500
+    }
 }
 
 fn parse_sessions(json: &str) -> Vec<Session> {
@@ -180,6 +198,7 @@ fn sampler(shared: Arc<Shared>, ctx: egui::Context) {
     let mut ps = procs::Sampler::new();
     let mut ss = sys::SysSampler::default();
     let mut gs = gpu::GpuSampler::default();
+    let mut ns = net::NetSampler::default();
     let apps = desk::Apps::load();
     let me = unsafe { libc::getuid() };
     loop {
@@ -195,6 +214,19 @@ fn sampler(shared: Arc<Shared>, ctx: egui::Context) {
         if !gsnap.procs.is_empty() {
             for p in procs.iter_mut() {
                 p.gpu = gsnap.procs.get(&p.pid).cloned();
+            }
+        }
+        // Efficiency mode, whoever turned it on: only your processes at the lowest priority are asked for their disk class
+        if matches!(tab, Tab::Processes | Tab::Details) {
+            for p in procs.iter_mut().filter(|p| !p.kernel && (p.uid == me || me == 0)) {
+                p.efficient = efficiency::is_in(p.pid, p.nice);
+            }
+        }
+        // the network per process only for the tab that shows it, and only while the window is drawn
+        if tab == Tab::Processes && shared.drawn_lately() {
+            let rates = ns.sample(&procs, me);
+            for p in procs.iter_mut() {
+                p.net = rates.get(&p.pid).copied().flatten();
             }
         }
         let wins = if matches!(tab, Tab::Processes | Tab::History | Tab::Users) { desk::windows() } else { vec![] };
@@ -357,6 +389,25 @@ fn bits(bytes_per_s: f64) -> String {
     }
 }
 
+/// A process's network rate as Windows writes it (megabits per second); a dash where it cannot be known.
+fn net_text(v: Option<f64>) -> String {
+    let Some(bytes) = v else { return "\u{2014}".into() };
+    let mbps = bytes * 8.0 / 1e6;
+    if mbps >= 1000.0 {
+        format!("{:.1} Gbps", mbps / 1000.0)
+    } else if mbps == 0.0 {
+        "0 Mbps".into()
+    } else {
+        // a little is not nothing
+        format!("{:.1} Mbps", mbps.max(0.1))
+    }
+}
+
+/// What the Network column counts, on its title.
+const NET_TIP: &str = "What each process sent and received over TCP since the last look. QUIC (HTTP/3) and other UDP \
+traffic is not seen: Linux counts no bytes per UDP socket. Connections inside the computer are left out. \
+\u{2014}: another account's process (Linux shows its connections only to root).";
+
 fn duration(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
     let (d, h, m, s) = (s / 86400, s / 3600 % 24, s / 60 % 60, s % 60);
@@ -416,6 +467,7 @@ enum Col {
     GpuEngine,
     GpuMem,
     GpuShared,
+    Net,
 }
 
 #[derive(Clone, Copy)]
@@ -425,10 +477,18 @@ struct Column {
     /// 0 = takes what is left.
     width: f32,
     right: bool,
+    /// Shown when the title is pointed at.
+    tip: Option<&'static str>,
 }
 
 const fn c(col: Col, title: &'static str, width: f32, right: bool) -> Column {
-    Column { col, title, width, right }
+    Column { col, title, width, right, tip: None }
+}
+
+impl Column {
+    const fn tip(self, tip: &'static str) -> Column {
+        Column { tip: Some(tip), ..self }
+    }
 }
 
 fn widths(cols: &[Column], total: f32) -> Vec<f32> {
@@ -445,7 +505,10 @@ fn header(ui: &mut egui::Ui, pal: &Palette, cols: &[Column], totals: &HashMap<Co
     let mut x = rect.left();
     for (col, cw) in cols.iter().zip(w) {
         let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(cw, h));
-        let resp = ui.interact(cell, ui.id().with(("hdr", col.title)), Sense::click());
+        let mut resp = ui.interact(cell, ui.id().with(("hdr", col.title)), Sense::click());
+        if let Some(tip) = col.tip {
+            resp = resp.on_hover_text(tip);
+        }
         if resp.hovered() {
             ui.painter().rect_filled(cell, CornerRadius::ZERO, pal.hover);
         }
@@ -531,6 +594,59 @@ enum Act {
     Startup(startup::Item, bool),
     Focus(String),
     Open(String),
+    /// Efficiency mode on or off for these processes of yours (pid, when it started), an app's or one.
+    Efficiency {
+        procs: Vec<(u32, u64)>,
+        on: bool,
+        name: String,
+    },
+}
+
+/// The Efficiency mode item of a context menu.
+struct EffItem {
+    on: bool,
+    /// Why it cannot be used here, when it cannot.
+    blocked: Option<&'static str>,
+    /// Your own processes among them (pid, when it started), the app's first.
+    procs: Vec<(u32, u64)>,
+    name: String,
+}
+
+fn efficiency_menu(ui: &mut egui::Ui, item: &EffItem, acts: &mut Vec<Act>) {
+    let mut on = item.on;
+    let resp = ui.add_enabled(item.blocked.is_none(), egui::Checkbox::new(&mut on, "Efficiency mode"));
+    let resp = match item.blocked {
+        Some(why) => resp.on_disabled_hover_text(why),
+        None => resp.on_hover_text(
+            "The lowest processor priority and the idle disk class: it runs and uses the disk when nothing else needs them.",
+        ),
+    };
+    if resp.changed() {
+        acts.push(Act::Efficiency { procs: item.procs.clone(), on, name: item.name.clone() });
+        ui.close();
+    }
+}
+
+/// A small green leaf, Windows' sign for Efficiency mode.
+fn leaf(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    // a lens between two tips on the diagonal, and a short stem
+    let (a, b) = (center + vec2(-4.5, 4.5), center + vec2(5.0, -5.0));
+    let side = vec2(1.0, 1.0).normalized() * 3.6;
+    let bulge = |i: i32| (std::f32::consts::PI * i as f32 / 8.0).sin();
+    let mut pts: Vec<egui::Pos2> = (0..=8).map(|i| a + (b - a) * (i as f32 / 8.0) + side * bulge(i)).collect();
+    pts.extend((1..8).rev().map(|i| a + (b - a) * (i as f32 / 8.0) - side * bulge(i)));
+    painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+    painter.line_segment([a, a + vec2(-2.5, 2.5)], Stroke::new(1.5, color));
+}
+
+/// The Status cell: suspended, or a leaf and "Efficiency mode".
+fn status_cell(ui: &egui::Ui, pal: &Palette, rect: Rect, suspended: bool, efficient: bool) {
+    if suspended {
+        cell_text(ui, pal, rect, "Suspended", false, Some(pal.amber));
+    } else if efficient {
+        leaf(&ui.painter().with_clip_rect(rect), pos2(rect.left() + 15.0, rect.center().y), pal.green);
+        cell_text(ui, pal, Rect::from_min_max(pos2(rect.left() + 18.0, rect.top()), rect.max), "Efficiency mode", false, Some(pal.green));
+    }
 }
 
 struct Confirm {
@@ -579,6 +695,8 @@ struct App {
     cpu_info: sys::CpuInfo,
     me: u32,
     results: Arc<Mutex<Vec<String>>>,
+    /// The processes in Efficiency mode (pid, when it started) and what they had before.
+    efficient: HashMap<(u32, u64), efficiency::Saved>,
 }
 
 impl App {
@@ -589,6 +707,8 @@ impl App {
             interval_ms: AtomicU64::new(Speed::Normal.ms()),
             refresh_now: AtomicBool::new(false),
             gpu_page: AtomicBool::new(matches!(perf, PerfItem::Gpu(_))),
+            drawn_ms: AtomicU64::new(0),
+            born: Instant::now(),
         });
         let s = shared.clone();
         let ctx = cc.egui_ctx.clone();
@@ -617,7 +737,23 @@ impl App {
             cpu_info: sys::cpu_info(),
             me: unsafe { libc::getuid() },
             results: Arc::new(Mutex::new(vec![])),
+            efficient: HashMap::new(),
         }
+    }
+
+    /// The Efficiency mode item for an app's processes (its own first) or one process: turning it off touches only the
+    /// ones in it.
+    fn eff_item(&self, name: &str, members: &[&Proc]) -> EffItem {
+        let on = members.first().is_some_and(|p| p.efficient);
+        let own: Vec<&&Proc> = members.iter().filter(|p| !p.kernel && (p.uid == self.me || self.me == 0) && (!on || p.efficient)).collect();
+        let blocked = if own.is_empty() {
+            Some("Only for your own programs.")
+        } else if members.iter().any(|p| procs::is_critical(p)) {
+            Some("Not for the desktop's or the system's own processes: everything would slow down with them.")
+        } else {
+            None
+        };
+        EffItem { on, blocked, procs: own.iter().map(|p| (p.pid, p.started.to_bits())).collect(), name: name.to_string() }
     }
 
     fn say(&mut self, msg: impl Into<String>) {
@@ -630,6 +766,26 @@ impl App {
 
     /// Asks first when ending something would hurt (another account's process, the session itself, a forced end, a whole tree).
     fn request(&mut self, act: Act, procs: &[Proc]) {
+        if let Act::Efficiency { procs: list, on, name } = &act {
+            let alive: HashSet<(u32, u64)> = procs.iter().map(|p| (p.pid, p.started.to_bits())).collect();
+            self.efficient.retain(|k, _| alive.contains(k));
+            // Linux may not let the processor priority come back up: said before, not after
+            let first = list.first().and_then(|k| procs.iter().find(|p| p.pid == k.0));
+            if let (true, Some(p)) = (*on, first) {
+                if !efficiency::can_go_back_for(p.pid, p.nice as i32) {
+                    self.confirm = Some(Confirm {
+                        title: format!("Efficiency mode for {name}?"),
+                        text: "It gets the lowest processor priority and uses the disk only when nothing else does.\n\n\
+                               Linux lets you lower a program's priority but not raise it again here (its \"Max nice priority\" \
+                               limit), so turning Efficiency mode off later puts its disk priority back, but its processor \
+                               priority stays low until it restarts.\n\nDo you want to go ahead?"
+                            .into(),
+                        act,
+                    });
+                    return;
+                }
+            }
+        }
         if let Act::Signal { pids, sig, what } = &act {
             let by: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
             let foreign = pids.iter().any(|p| by.get(p).is_some_and(|p| p.uid != self.me));
@@ -732,6 +888,43 @@ impl App {
                     .spawn()
                     .map(|mut c| std::thread::spawn(move || c.wait()));
             }
+            Act::Efficiency { procs: list, on: true, name } => {
+                let mut done = 0;
+                for k in list {
+                    if let Ok(saved) = efficiency::turn_on(k.0) {
+                        // one in it already (on its own, then its app) keeps what it had before the first time
+                        self.efficient.entry(k).or_insert(saved);
+                        done += 1;
+                    }
+                }
+                self.say(if done > 0 {
+                    format!("{name} is in Efficiency mode")
+                } else {
+                    format!("Efficiency mode for {name}: not allowed")
+                });
+                self.refresh();
+            }
+            Act::Efficiency { procs: list, on: false, name } => {
+                // a helper the app started since it went in has no record of its own: it goes back to what the app had; one
+                // put in before this Task Manager opened, to the defaults (nice 0, the disk class that follows the nice)
+                let app = list.first().and_then(|k| self.efficient.get(k)).map(|s| s.for_child());
+                let (mut stays_low, mut failed) = (false, false);
+                for k in list {
+                    let saved = self.efficient.remove(&k).or_else(|| app.clone()).unwrap_or_default();
+                    match efficiency::turn_off(k.0, &saved) {
+                        Ok(back) => stays_low |= back.nice_refused,
+                        Err(_) => failed = true,
+                    }
+                }
+                self.say(if stays_low {
+                    format!("Efficiency mode off for {name}: its processor priority stays low until it restarts (Linux does not raise it again)")
+                } else if failed {
+                    format!("Efficiency mode off for {name}: not every process could be changed back")
+                } else {
+                    format!("Efficiency mode off for {name}")
+                });
+                self.refresh();
+            }
         }
     }
 
@@ -803,6 +996,7 @@ fn run_task(cmd: &str, admin: bool) -> Result<(), String> {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.shared.drawn_ms.store(self.shared.ms(), Ordering::Relaxed);
         theme::apply_accessibility(ui.ctx());
         let ctx = ui.ctx().clone();
         chrome::resize_edges(&ctx);
@@ -1112,6 +1306,7 @@ fn sort_groups(v: &mut [&Group], sort: (Col, bool)) {
             Col::GpuEngine => a.gpu_engine.cmp(&b.gpu_engine),
             Col::GpuMem => a.gpu_mem.cmp(&b.gpu_mem),
             Col::GpuShared => a.gpu_shared.cmp(&b.gpu_shared),
+            Col::Net => a.net.partial_cmp(&b.net).unwrap_or(std::cmp::Ordering::Equal),
             _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
         };
         if sort.1 {
@@ -1138,6 +1333,7 @@ fn sort_procs(v: &mut [&Proc], sort: (Col, bool)) {
             Col::GpuEngine => gpu_engine(a).cmp(gpu_engine(b)),
             Col::GpuMem => a.gpu.as_ref().and_then(|g| g.dedicated).cmp(&b.gpu.as_ref().and_then(|g| g.dedicated)),
             Col::GpuShared => a.gpu.as_ref().and_then(|g| g.shared).cmp(&b.gpu.as_ref().and_then(|g| g.shared)),
+            Col::Net => a.net.partial_cmp(&b.net).unwrap_or(std::cmp::Ordering::Equal),
             _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.pid.cmp(&b.pid)),
         };
         if sort.1 {
@@ -1172,7 +1368,7 @@ fn gpu_columns(data: &Data, width: f32, details: bool) -> Vec<Column> {
         return vec![];
     }
     let mut v = vec![c(Col::Gpu, "GPU", 70.0, true)];
-    if width >= if details { 1100.0 } else { 820.0 } {
+    if width >= if details { 1100.0 } else { 930.0 } {
         v.push(c(Col::GpuEngine, "GPU engine", 150.0, false));
     }
     v.push(c(Col::GpuMem, "GPU memory", 100.0, true));
@@ -1233,7 +1429,7 @@ enum Row<'a> {
 }
 
 impl App {
-    fn group_menu(&mut self, ui: &mut egui::Ui, g: &Group, acts: &mut Vec<Act>) {
+    fn group_menu(&mut self, ui: &mut egui::Ui, g: &Group, eff: &EffItem, acts: &mut Vec<Act>) {
         let end_what = format!("End {}", g.name);
         if ui.button("End task").clicked() {
             // children first, so a parent cannot start them again
@@ -1255,6 +1451,7 @@ impl App {
             acts.push(Act::Signal { pids: g.pids.clone(), sig: libc::SIGSTOP, what: format!("Suspend {}", g.name) });
             ui.close();
         }
+        efficiency_menu(ui, eff, acts);
         ui.separator();
         if let Some(w) = g.windows.first() {
             if ui.button("Bring to front").clicked() {
@@ -1309,6 +1506,7 @@ impl App {
             acts.push(Act::Signal { pids: vec![p.pid], sig: libc::SIGSTOP, what: format!("Suspend {}", p.name) });
             ui.close();
         }
+        efficiency_menu(ui, &self.eff_item(&p.name, &[p]), acts);
         ui.menu_button("Set priority", |ui| {
             for (label, nice) in [("High", -5), ("Above normal", -2), ("Normal", 0), ("Below normal", 5), ("Low", 15)] {
                 if ui.radio(priority(p.nice) == priority(nice), label).clicked() {
@@ -1367,10 +1565,11 @@ impl App {
         let _ = disk_total;
         let mut cols = vec![
             c(Col::Name, "Name", 0.0, false),
-            c(Col::Status, "Status", 110.0, false),
+            c(Col::Status, "Status", 130.0, false),
             c(Col::Cpu, "CPU", 80.0, true),
             c(Col::Mem, "Memory", 100.0, true),
             c(Col::Disk, "Disk", 90.0, true),
+            c(Col::Net, "Network", 90.0, true).tip(NET_TIP),
         ];
         cols.extend(gpu_columns(data, ui.available_width(), false));
         let vram: u64 = data.gpu.devices.iter().filter_map(|d| d.dedicated_total).sum();
@@ -1432,10 +1631,14 @@ impl App {
                         } else if resp.hovered() {
                             ui.painter().rect_filled(rect, CornerRadius::same(4), pal.hover);
                         }
-                        for (i, (v, scale)) in
-                            [(g.cpu as f64, 25.0f64), (g.mem as f64 / mem_total as f64 * 100.0, 25.0), (g.disk / 1_048_576.0, 20.0)]
-                                .into_iter()
-                                .enumerate()
+                        for (i, (v, scale)) in [
+                            (g.cpu as f64, 25.0f64),
+                            (g.mem as f64 / mem_total as f64 * 100.0, 25.0),
+                            (g.disk / 1_048_576.0, 20.0),
+                            (g.net.unwrap_or(0.0) * 8.0 / 1e6, 100.0),
+                        ]
+                        .into_iter()
+                        .enumerate()
                         {
                             let r = cells[2 + i];
                             ui.painter().rect_filled(r.shrink2(vec2(0.0, 1.0)), CornerRadius::ZERO, heat(pal, dark, (v / scale) as f32));
@@ -1466,11 +1669,13 @@ impl App {
                         }
                         let label = if many { format!("{} ({})", g.name, g.pids.len()) } else { g.name.clone() };
                         cell_text(ui, pal, Rect::from_min_max(pos2(name_r.left() + 36.0, name_r.top()), name_r.max), &label, false, None);
-                        cell_text(ui, pal, cells[1], if g.suspended { "Suspended" } else { "" }, false, Some(pal.amber));
+                        let efficient = by_pid.get(&g.root).is_some_and(|p| p.efficient);
+                        status_cell(ui, pal, cells[1], g.suspended, efficient);
                         cell_text(ui, pal, cells[2], &format!("{:.1}%", g.cpu), true, None);
                         cell_text(ui, pal, cells[3], &mb(g.mem), true, None);
                         cell_text(ui, pal, cells[4], &rate(g.disk), true, None);
-                        gpu_cells(ui, pal, dark, &cols, &cells, 5, (g.gpu, &g.gpu_engine, g.gpu_mem, g.gpu_shared), vram, None);
+                        cell_text(ui, pal, cells[5], &net_text(g.net), true, g.net.is_none().then_some(pal.dim));
+                        gpu_cells(ui, pal, dark, &cols, &cells, 6, (g.gpu, &g.gpu_engine, g.gpu_mem, g.gpu_shared), vram, None);
                         if resp.clicked() {
                             self.sel_pid = Some(g.root);
                         }
@@ -1484,7 +1689,9 @@ impl App {
                         let g2 = (*g).clone();
                         resp.context_menu(|ui| {
                             self.sel_pid = Some(g2.root);
-                            self.group_menu(ui, &g2, acts);
+                            let members: Vec<&Proc> = g2.pids.iter().filter_map(|p| by_pid.get(p).copied()).collect();
+                            let eff = self.eff_item(&g2.name, &members);
+                            self.group_menu(ui, &g2, &eff, acts);
                         });
                     }
                     Row::Child(p) => {
@@ -1494,10 +1701,14 @@ impl App {
                         } else if resp.hovered() {
                             ui.painter().rect_filled(rect, CornerRadius::same(4), pal.hover);
                         }
-                        for (i, (v, scale)) in
-                            [(p.cpu as f64, 25.0f64), (p.mem as f64 / mem_total as f64 * 100.0, 25.0), (p.disk / 1_048_576.0, 20.0)]
-                                .into_iter()
-                                .enumerate()
+                        for (i, (v, scale)) in [
+                            (p.cpu as f64, 25.0f64),
+                            (p.mem as f64 / mem_total as f64 * 100.0, 25.0),
+                            (p.disk / 1_048_576.0, 20.0),
+                            (p.net.unwrap_or(0.0) * 8.0 / 1e6, 100.0),
+                        ]
+                        .into_iter()
+                        .enumerate()
                         {
                             ui.painter().rect_filled(
                                 cells[2 + i].shrink2(vec2(0.0, 1.0)),
@@ -1514,10 +1725,11 @@ impl App {
                             false,
                             Some(pal.dim),
                         );
-                        cell_text(ui, pal, cells[1], if matches!(p.state, 'T' | 't') { "Suspended" } else { "" }, false, Some(pal.amber));
+                        status_cell(ui, pal, cells[1], matches!(p.state, 'T' | 't'), p.efficient);
                         cell_text(ui, pal, cells[2], &format!("{:.1}%", p.cpu), true, None);
                         cell_text(ui, pal, cells[3], &mb(p.mem), true, None);
                         cell_text(ui, pal, cells[4], &rate(p.disk), true, None);
+                        cell_text(ui, pal, cells[5], &net_text(p.net), true, p.net.is_none().then_some(pal.dim));
                         let pg = p.gpu.as_ref();
                         gpu_cells(
                             ui,
@@ -1525,7 +1737,7 @@ impl App {
                             dark,
                             &cols,
                             &cells,
-                            5,
+                            6,
                             (gpu_util(p), gpu_engine(p), pg.and_then(|g| g.dedicated), pg.and_then(|g| g.shared)),
                             vram,
                             None,

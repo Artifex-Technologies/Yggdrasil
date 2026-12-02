@@ -10,24 +10,84 @@ the accent colour from Settings). Ctrl+Shift+Esc opens it; pressing it again bri
 
 | Tab | What it shows and does |
 |:--|:--|
-| Processes | Apps (a window's process with all its helpers), background processes and the system's, with CPU, memory, disk and graphics (GPU, GPU engine, GPU memory) shaded by how busy they are. End task, force it to end, suspend and resume, bring to front, close its windows, properties, search online |
+| Processes | Apps (a window's process with all its helpers), background processes and the system's, with CPU, memory, disk, network and graphics (GPU, GPU engine, GPU memory) shaded by how busy they are. End task, force it to end, suspend and resume, Efficiency mode, bring to front, close its windows, properties, search online |
 | Performance | Live graphs over a minute: CPU (overall or each logical processor), memory, each disk, each network adapter, each graphics card (its engines, memory, sensors and link; the AI models Ollama has loaded) |
 | App history | Processor time and disk read and written for each app since it started |
 | Startup apps | Autostart entries and the background services switched on in your account: enable or disable them |
 | Users | Who is signed in, with their processor and memory use and apps |
-| Details | Every process: PID, status, account, CPU, memory, threads, priority (set it), GPU, GPU engine, GPU memory and shared GPU memory, command line |
+| Details | Every process: PID, status, account, CPU, memory, threads, priority (set it, or Efficiency mode), GPU, GPU engine, GPU memory and shared GPU memory, command line |
 | Services | The system's services and yours: start, stop, restart, start automatically or not |
 
 Run new task starts a program, opens a folder or a web address, with administrator rights when asked (pkexec).
 
 How it reads: a background thread looks at /proc once a second (twice, every 4 seconds or paused, at the bottom of the sidebar),
 so the window stays smooth; about 3 % of one processor core while it is open, nothing when closed. The graphics cards are asked
-only while Processes, Details or Performance shows (see below), services and sign-ins only while their tab does. Memory is a process's own (resident minus shared), so an app's helper processes add up without counting shared
+only while Processes, Details or Performance shows (see below), the network per process only while Processes shows in a window
+that is drawn (not while it is minimized or covered), services and sign-ins only while their tab does. Memory is a process's own (resident minus shared), so an app's helper processes add up without counting shared
 libraries twice. Another account's processes are ended through polkit (it asks for your password), and ending one that
 belongs to the system or the desktop session asks first.
 
 Ideas from [task-manager-for-mac](https://github.com/yatindma/task-manager-for-mac) (MIT, Swift): the seven tabs and the
 heat shading; no code from it (different language and system).
+
+## Network per process
+
+The Processes tab's Network column is what each process sent and received over the network since the last look, in megabits
+per second as on Windows; an app's row adds up its processes. It needs no root and no eBPF:
+
+- The kernel's socket diagnostics (sock_diag netlink, INET_DIAG with INET_DIAG_INFO) list every TCP connection with its
+  account, its inode and its byte counters (struct tcp_info: `tcpi_bytes_acked`, what it sent and the other end confirmed,
+  and `tcpi_bytes_received`). One request covers IPv4 and IPv6.
+- /proc/PID/fd tells which process holds which connection (`socket:[INODE]`). Linux shows that only for your own processes,
+  so another account's show a dash (—), not 0; so does one of yours that hides its files (a program that made itself
+  undumpable).
+- A process's rate is how much its connections' counters grew between two looks; a connection opened in between counts
+  whole. After a long gap (another tab was open) the first look starts afresh instead of spreading the gap over now.
+
+Only TCP is counted: Linux keeps no byte counters per UDP socket there, so QUIC (HTTP/3, much of a browser's traffic and
+video) and other UDP traffic is not seen; the column's tooltip says so. Connections inside the computer (127.0.0.1, ::1) are
+left out, and a program in a network namespace of its own (some sandboxes and containers) is not seen either. The adapters'
+totals on the Performance tab count everything.
+
+What it costs: the kernel walks its whole table of connections for the request, whatever few there are: 2.8 ms here (a
+table of 524288 entries, sized by the computer's memory; far less on a small machine), so one request covers both address
+families. Which process holds a connection is looked up only when a connection of yours shows up that no process is known to
+hold, and then only in the processes whose number of open files changed (the size of /proc/PID/fd), with a walk through all
+of them at most every 10 seconds; a connection no process shows is not looked for again. Measured on my PC the same way as the
+graphics below (headless in cage with software drawing, release build, 30 s on the Processes tab, the share of one core with
+the drawing), before and after (2026-12-02): 6.8-7.4 % in five runs, 7.1-7.5 % in four.
+
+Tested (`cargo test`, net.rs): tcp_info from a made-up netlink answer (loopback, IPv6, a truncated message, an old kernel's
+shorter tcp_info), the rate maths, which process holds which socket on a made-up /proc (a new socket, a hidden process, a long
+gap), and the test's own loopback connection in the real dump, with both kinds of request.
+
+## Efficiency mode
+
+As on Windows 11: right-click an app or a process on Processes or Details and tick Efficiency mode. It gets the lowest
+processor priority (nice 19) and the idle disk class (`ioprio_set`, IOPRIO_CLASS_IDLE: it reads and writes only when nothing
+else wants the disk); on an app, all of its processes of yours. Linux keeps both per thread, so every thread is changed, and
+helpers it starts later inherit them. The Status column then shows a green leaf and "Efficiency mode". It is offered only for
+your own programs, and not for the desktop's or the system's own processes (the compositor, the panel, sound, dbus, ...),
+which would slow everything down.
+
+Turning it off puts back each thread's earlier priority and disk class (kept in the Task Manager's memory per process, its
+pid and start time; a helper started since gets its app's). Linux lets an ordinary account lower a priority but raise it again
+only as far as the program's "Max nice priority" limit (RLIMIT_NICE, in /proc/PID/limits) allows, and that is 0, not at all,
+unless the system raises it. Then the disk class comes back but the processor priority stays at nice 19 until the program
+restarts; the Task Manager reads the limit and asks before turning it on, and says so again when it is turned off.
+
+The leaf is read from the program itself (nice 19 and the idle class, asked only of your processes at nice 19), so it also
+shows for one put in Efficiency mode before the Task Manager opened or by something else (`nice -n 19 ionice -c 3`).
+
+Known limitations: what a program had before lives only in the Task Manager's memory; one put in Efficiency mode elsewhere,
+or before the Task Manager was last closed, goes back to the defaults (nice 0 where the limit allows, the disk class that
+follows the nice). Nice orders a program against the others in its processor cgroup (on systemd all apps share app.slice;
+services in other slices are not affected by it), and the idle disk class counts where the disk's I/O scheduler honours
+classes (mq-deadline, BFQ; not "none").
+
+Tested (`cargo test`, efficiency.rs): a stand-in `sleep` started by the test goes into Efficiency mode (/proc/PID/stat shows
+nice 19, `ioprio_get` the idle class) and back (the disk class as before; the nice as before where the limit allows, else still
+19 and the refusal reported), and a stand-in started at nice 19 comes all the way back; the limit and capability checks.
 
 ## Graphics cards
 
