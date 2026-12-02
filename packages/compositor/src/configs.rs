@@ -161,6 +161,10 @@ pub struct Watch {
     /// The folders watched, by their watch: the folder, and the names in it that count (a file's, or the next folder's on the
     /// way to a folder that is not there yet).
     dirs: BTreeMap<i32, (PathBuf, Vec<OsString>)>,
+    /// Files just made empty and not yet closed: being written. What else happens to one meanwhile (its owner or mode set, as
+    /// Vim sets them before writing) does not count; its close does (YGG-140: such a save, stalled between its writes, was read
+    /// half written once).
+    writing: std::collections::BTreeSet<PathBuf>,
 }
 
 impl Watch {
@@ -168,7 +172,7 @@ impl Watch {
         let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
         // a file named from the working folder: from where that is now
         let files = files.into_iter().map(|f| std::path::absolute(&f).unwrap_or(f)).collect();
-        let mut w = Watch { fd, files, dirs: BTreeMap::new() };
+        let mut w = Watch { fd, files, dirs: BTreeMap::new(), writing: Default::default() };
         w.aim()?;
         Ok(w)
     }
@@ -207,10 +211,17 @@ impl Watch {
                 }
                 // a plain file just made and still empty is being written: it counts once it is closed (one that came whole, a
                 // hard link or a finished file linked in, counts at once, as a link or a folder does)
-                let being_written = || std::fs::symlink_metadata(dir.join(name)).is_ok_and(|m| m.is_file() && m.len() == 0);
+                let path = dir.join(name);
+                let being_written = || std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == 0);
                 if what.contains(ReadFlags::CREATE) && being_written() {
+                    self.writing.insert(path);
                     continue;
                 }
+                // until its close, its owner, mode or time being set is part of the writing
+                if what.contains(ReadFlags::ATTRIB) && !what.contains(ReadFlags::CLOSE_WRITE) && self.writing.contains(&path) {
+                    continue;
+                }
+                self.writing.remove(&path);
                 hit = true;
             }
         }
@@ -417,6 +428,32 @@ mod tests {
         assert!(!w.changed());
         std::fs::hard_link(d.join("whole"), &f).unwrap();
         assert!(w.changed(), "linked in whole");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// YGG-140: saved as Vim saves (a new file, its mode set, written in two parts with a pause between, then closed): nothing
+    /// counts until the close; a later change of the finished file's mode counts again.
+    #[test]
+    fn a_file_being_written_counts_only_once_it_is_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("vim");
+        let f = d.join("monitors.lua");
+        let mut w = Watch::new(vec![f.clone()]).unwrap();
+        for round in 0..10 {
+            let _ = std::fs::remove_file(&f);
+            let _ = w.changed();
+            let mut file = std::fs::File::create(&f).unwrap();
+            file.set_permissions(std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(!w.changed(), "made and its mode set: still being written ({round})");
+            std::io::Write::write_all(&mut file, b"monitor {\n").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            assert!(!w.changed(), "half written ({round})");
+            std::io::Write::write_all(&mut file, b"}\n").unwrap();
+            drop(file);
+            assert!(w.changed(), "closed ({round})");
+        }
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(w.changed(), "the finished file's mode set later");
         let _ = std::fs::remove_dir_all(&d);
     }
 
