@@ -12,6 +12,7 @@ pkgdesc="Yggdrasil's own Wayland compositor and its desktop session"
 arch=('x86_64')
 url="https://github.com/Artifex-Technologies/Yggdrasil"
 license=('MPL-2.0')
+install=yggdrasil-compositor.install
 depends=('gcc-libs' 'glibc' 'libdrm' 'libinput' 'libxkbcommon' 'lua54' 'mesa' 'pixman' 'seatd' 'systemd-libs'
          'xorg-xwayland' 'fontconfig'
          # the session it starts: the target, the autostart's programs, the careful log-out

@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Yggdrasil
 Comment=Yggdrasil's desktop on its own compositor
-Exec=yggdrasil-compositor-session
+Exec=/usr/bin/yggdrasil-compositor-session
 Type=Application
 DesktopNames=Yggdrasil-Compositor;Yggdrasil

@@ -149,3 +149,5 @@ jobs:
         run: |
           useradd -m ci && chown -R ci "$GITHUB_WORKSPACE"
           su ci -c "cd '$GITHUB_WORKSPACE' && for d in packages/pkgbuilds/*/; do (cd \$d && makepkg --printsrcinfo >/dev/null) || exit 1; done"
+      - name: The compositor package's install note names the builds left in /usr/local
+        run: tests/pkgbuilds/compositor_install.sh

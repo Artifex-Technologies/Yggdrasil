@@ -378,7 +378,7 @@ after the list):
 | --- | --- | --- |
 | Waiting for programs' GPUs | A commit with a GPU buffer is applied only once the buffer is drawn (src/sync.rs): through explicit sync, linux-drm-syncobj-v1 (the program's acquire point on a DRM timeline; the release point is signalled when the compositor lets go of the buffer), offered when the render GPU can wait on a timeline through an eventfd; otherwise through the buffer's own fences (implicit sync). NVIDIA's driver needs the explicit kind: without either, frames can be shown half drawn or out of order | nested on my desktop's RTX 2080 Ti (driver 620.73): the compositor offered the protocol on the render node, and vkcube (Vulkan) and eglgears_wayland (EGL) set an acquire and a release point on all 1,054 of their frames in 8 s; glxgears through XWayland 24.1 on all 427 of its frames (72 frames a second, the window's pace); no errors |
 | Which GPU draws | The one a screen is connected to: the boot GPU when it has one, else the first GPU with a screen (a desktop with two cards may boot from the one without screens), else the boot GPU; `YGGDRASIL_COMPOSITOR_GPU=card1` (or a path) chooses; the choice and why are printed at the start | unit tests (`the_gpu_with_the_screens_draws_and_the_variable_wins`, the connectors read from sysfs); one GPU on my desktop, so the two-card case is not yet tried on hardware |
-| GPU memory | NVIDIA's driver keeps memory a Wayland compositor frees in its own pool (about 1 GB, as other compositors found) unless the application profile `GLVidHeapReuseRatio=0` applies; the package and `session/install-session.sh` install `session/nvidia-application-profile.json` as `/etc/nvidia/nvidia-application-profiles-rc.d/50-yggdrasil-compositor` | not yet measured on hardware |
+| GPU memory | NVIDIA's driver keeps memory a Wayland compositor frees in its own pool (about 1 GB, as other compositors found) unless the application profile `GLVidHeapReuseRatio=0` applies; the package installs `session/nvidia-application-profile.json` as `/etc/nvidia/nvidia-application-profiles-rc.d/50-yggdrasil-compositor` | not yet measured on hardware |
 
 `YGGDRASIL_COMPOSITOR_EXPLICIT_SYNC=0` leaves explicit sync out, for a driver that gets it wrong (the implicit wait stays).
 
@@ -520,6 +520,16 @@ its turn until a line or a command sets another (src/outputs.rs), so Settings wr
 on this compositor since that day (mirroring and a screen's own variable refresh are not read yet and are not offered).
 Not shown there: the password box's agent did not register (the guest signs in on a text console by itself beside ssh
 sessions, so polkit sees more than one session; it registers on a computer signed in through the login screen).
+
+## A build of my own in the real session
+
+The login entry runs the package's session (`/usr/bin/yggdrasil-compositor-session`). To try a build of the compositor or the
+panel on the hardware without packaging it, I copy it to `/usr/local/bin/yggdrasil-compositor` or
+`/usr/local/lib/yggdrasil-own/yggdrasil-panel` (the panel then runs in place of the autostart folder's). The session runs such a
+copy only while it is newer than the installed package's (pacman keeps a package file's build time as its date): after an
+update, an older copy is left lying, the package's runs, and the journal says so (`journalctl --user -t
+yggdrasil-compositor-session`). Installing or upgrading the package lists any Yggdrasil builds in /usr/local and how to remove
+them (`tests/pkgbuilds/compositor_install.sh`). A session that runs such a build never marks the desktop good for Safe Mode.
 
 ## Building and running the tests
 

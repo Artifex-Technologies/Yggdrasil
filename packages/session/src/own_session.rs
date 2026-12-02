@@ -12,6 +12,10 @@
 //! YGGDRASIL_OWN_PANEL (this session's own panel build) and YGGDRASIL_SESSION_TEST=1 (the user manager is left alone: the
 //! session's units are not stopped at the end).
 //!
+//! A developer's build in /usr/local (the compositor in /usr/local/bin, the panel in /usr/local/lib/yggdrasil-own) runs only
+//! while it is newer than the installed package's; one older than an update is left lying and the package's runs, and the
+//! journal says so (YGG-189: on the laptop a copy from before the package hid it for days, with no word).
+//!
 //! Safe Mode's part here (known_good.rs, safe.rs): a session that runs the installed programs (no stand-in, no own panel
 //! build) marks them good once the desktop has run ten minutes (YGGDRASIL_PROVEN_SECS: another time, for a test), and any
 //! session switches networking back on when a Safe Mode session without network could not do it itself (a power cut).
@@ -26,7 +30,7 @@ use std::time::Instant;
 
 const ME: &str = "yggdrasil-compositor-session";
 const NVIDIA: &str = "/proc/driver/nvidia/version";
-/// This session's own panel build, when one is installed (install-session.sh puts it here).
+/// This session's own panel build, a developer's, when one is copied here (used while it is newer than the package's).
 const OWN_PANEL: &str = "/usr/local/lib/yggdrasil-own/yggdrasil-panel";
 /// A desktop that has run this long with the installed programs has shown that they work.
 const PROVEN_SECS: u64 = 600;
@@ -124,6 +128,45 @@ pub fn after(asked: Option<&[u8]>) -> After {
     }
 }
 
+/// Whether `local` (a developer's build) is newer than `installed` (the package's: pacman keeps a package file's build time as
+/// its modification time). With no installed one to compare, it is.
+pub fn newer_than(local: &Path, installed: &Path) -> bool {
+    let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    match (time(local), time(installed)) {
+        (Some(l), Some(i)) => l > i,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
+/// The program to run of the one PATH found (`found`) and the installed one (`installed`): the found one, unless it is another
+/// file older than the installed one; then the installed one, with the reason for the journal.
+pub fn choose(found: Option<PathBuf>, installed: &Path) -> (PathBuf, Option<String>) {
+    let same = |a: &Path, b: &Path| a.canonicalize().ok().is_some_and(|a| b.canonicalize().ok() == Some(a));
+    match found {
+        Some(f) if !same(&f, installed) && installed.exists() && !newer_than(&f, installed) => {
+            let why =
+                format!("{} is older than the installed {}: it is left lying, the installed one runs", f.display(), installed.display());
+            (installed.to_path_buf(), Some(why))
+        }
+        Some(f) => (f, None),
+        None => (installed.to_path_buf(), None),
+    }
+}
+
+/// This session's own panel build, when there is one newer than the installed panel; the reason when one is left lying.
+fn own_panel() -> (Option<PathBuf>, Option<String>) {
+    let own = var("YGGDRASIL_OWN_PANEL").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(OWN_PANEL));
+    if !is_executable(&own) {
+        return (None, None);
+    }
+    let installed = Path::new(crate::known_good::INSTALLED).join("yggdrasil-panel");
+    match choose(Some(own.clone()), &installed) {
+        (chosen, None) if chosen == own => (Some(own), None),
+        (_, why) => (None, why),
+    }
+}
+
 /// This session runs the installed programs, so it may mark them good: no stand-in for the compositor, no own panel build,
 /// and the compositor found (`found`, as PATH gives it, links followed) is the installed one.
 pub fn runs_installed(stand_in: bool, own_panel: bool, found: Option<&Path>, installed: &Path) -> bool {
@@ -173,9 +216,11 @@ fn runtime() -> PathBuf {
 /// until the top bar is up or twelve seconds have passed; Settings > Appearance > Boot screen chooses what it shows, or off.
 pub fn autostart() -> i32 {
     let _ = Command::new("systemd-cat").args(["-t", "yggdrasil-splash", "yggdrasil-splash"]).stdin(Stdio::null()).spawn();
-    let own = var("YGGDRASIL_OWN_PANEL").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(OWN_PANEL));
-    let own = is_executable(&own).then_some(own.as_path());
-    for step in autostart_steps(Path::new(NVIDIA).exists(), own, var(GAME_STATS).is_some()) {
+    let (own, why) = own_panel();
+    if let Some(why) = why {
+        say(&why);
+    }
+    for step in autostart_steps(Path::new(NVIDIA).exists(), own.as_deref(), var(GAME_STATS).is_some()) {
         let _ = Command::new(&step[0]).args(&step[1..]).stdin(Stdio::null()).status();
     }
     let desktop = var("XDG_CURRENT_DESKTOP").unwrap_or_default();
@@ -216,12 +261,18 @@ pub fn main() -> ! {
         std::process::exit(autostart());
     }
     let nvidia = Path::new(NVIDIA).exists();
-    let compositor = var("YGGDRASIL_COMPOSITOR").unwrap_or_else(|| "yggdrasil-compositor".into());
+    let installed_compositor = Path::new(crate::known_good::INSTALLED).join(crate::known_good::COMPOSITOR);
+    let (compositor, older) = match var("YGGDRASIL_COMPOSITOR") {
+        Some(c) => (PathBuf::from(c), None),
+        None => choose(crate::run::which(crate::known_good::COMPOSITOR), &installed_compositor),
+    };
     if asked.as_deref() == Some("--check") {
-        let own = var("YGGDRASIL_OWN_PANEL").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(OWN_PANEL));
-        let own = is_executable(&own).then_some(own.as_path());
-        print!("{}", check_text(nvidia, own, &compositor.to_string_lossy()));
+        let (own, _) = own_panel();
+        print!("{}", check_text(nvidia, own.as_deref(), &compositor.to_string_lossy()));
         std::process::exit(0);
+    }
+    if let Some(why) = older {
+        say(&why);
     }
     for (k, v) in environment(nvidia) {
         std::env::set_var(k, v);
@@ -247,8 +298,8 @@ pub fn main() -> ! {
     if crate::safe::network_back() {
         say("networking is switched back on: a Safe Mode session without network ended before it could");
     }
-    let own_panel = is_executable(&var("YGGDRASIL_OWN_PANEL").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(OWN_PANEL)));
-    let found = crate::run::which(crate::known_good::COMPOSITOR).and_then(|p| p.canonicalize().ok());
+    let own_panel = own_panel().0.is_some();
+    let found = compositor.canonicalize().ok();
     let installed = Path::new(crate::known_good::INSTALLED).canonicalize().unwrap_or_default();
     if !test && runs_installed(var("YGGDRASIL_COMPOSITOR").is_some(), own_panel, found.as_deref(), &installed) {
         mark_when_proven(var("YGGDRASIL_PROVEN_SECS").and_then(|s| s.to_str()?.parse().ok()).unwrap_or(PROVEN_SECS));
@@ -295,6 +346,39 @@ pub fn main() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A developer's copy in /usr/local runs only while it is newer than the package's (YGG-189).
+    #[test]
+    fn a_local_build_older_than_the_package_is_left_lying() {
+        let dir = std::env::temp_dir().join(format!("own-session-newer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("usr/bin")).unwrap();
+        std::fs::create_dir_all(dir.join("usr/local/bin")).unwrap();
+        let installed = dir.join("usr/bin/yggdrasil-compositor");
+        let local = dir.join("usr/local/bin/yggdrasil-compositor");
+        let at = |p: &Path, secs: u64| {
+            std::fs::write(p, "a program").unwrap();
+            let f = std::fs::File::options().write(true).open(p).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        };
+        // the package built after the copy was made: the package's runs, and the journal says why
+        at(&local, 1_000_000);
+        at(&installed, 2_000_000);
+        let (chosen, why) = choose(Some(local.clone()), &installed);
+        assert_eq!(chosen, installed);
+        assert!(why.is_some_and(|w| w.contains("older than the installed")));
+        // a build newer than the package: the developer's runs
+        at(&local, 3_000_000);
+        assert_eq!(choose(Some(local.clone()), &installed), (local.clone(), None));
+        // PATH found the installed one, or nothing: the installed one, no word
+        assert_eq!(choose(Some(installed.clone()), &installed), (installed.clone(), None));
+        assert_eq!(choose(None, &installed), (installed.clone(), None));
+        // no package installed (a developer's machine without it): the copy runs
+        std::fs::remove_file(&installed).unwrap();
+        assert_eq!(choose(Some(local.clone()), &installed), (local.clone(), None));
+        assert!(newer_than(&local, &installed) && !newer_than(&dir.join("missing"), &local));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_environment_is_the_scripts() {

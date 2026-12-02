@@ -1,0 +1,31 @@
+# Builds copied into /usr/local before this package existed (the old install-session.sh), or by hand for a try, come before
+# /usr/bin in PATH. The session runs such a copy only while it is newer than this package's and otherwise leaves it lying
+# (packages/session, YGG-189); this says which are there, so an old one is not forgotten. Nothing is removed.
+
+_local_copies() {
+  local root=${1:-} f
+  for f in /usr/local/bin/yggdrasil-compositor /usr/local/bin/yggdrasil-compositor-session \
+    /usr/local/bin/yggdrasil-compositor-session.sh /usr/local/lib/yggdrasil-own; do
+    if [ -e "$root$f" ] || [ -L "$root$f" ]; then
+      echo "$f"
+    fi
+  done
+}
+
+_say_local_copies() {
+  local list=()
+  mapfile -t list < <(_local_copies "${1:-}")
+  [ "${#list[@]}" -gt 0 ] || return 0
+  echo ":: Yggdrasil builds in /usr/local, before /usr/bin in PATH:"
+  printf '     %s\n' "${list[@]}"
+  echo "   The session runs one only while it is newer than this package's. When they are not yours to keep:"
+  echo "   sudo rm -r ${list[*]}"
+}
+
+post_install() {
+  _say_local_copies
+}
+
+post_upgrade() {
+  _say_local_copies
+}
