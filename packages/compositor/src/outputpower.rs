@@ -50,6 +50,11 @@ impl App {
 }
 
 impl GlobalDispatch<ZwlrOutputPowerManagerV1, ()> for App {
+    /// Not for a sandboxed client (YGG-158).
+    fn can_view(client: Client, _: &()) -> bool {
+        crate::state::privileged(&client)
+    }
+
     fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, resource: New<ZwlrOutputPowerManagerV1>, _: &(), init: &mut DataInit<'_, Self>) {
         init.init(resource, ());
     }

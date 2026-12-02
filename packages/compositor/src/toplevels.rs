@@ -177,6 +177,11 @@ impl App {
 }
 
 impl GlobalDispatch<ZwlrForeignToplevelManagerV1, ()> for App {
+    /// Not for a sandboxed client (YGG-158).
+    fn can_view(client: Client, _: &()) -> bool {
+        crate::state::privileged(&client)
+    }
+
     fn bind(
         state: &mut Self,
         _: &DisplayHandle,

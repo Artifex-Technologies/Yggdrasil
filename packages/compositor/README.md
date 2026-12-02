@@ -338,6 +338,13 @@ after the list):
 12. **The bake-off** (`tools/bakeoff`; docs/COMPOSITOR.md, "The bake-off"): login entries that start one compositor with only
    Steam in it, to measure games' frame times. The entry for this compositor is built (2026-11-23); this compositor has not
    been through it.
+13. **Sandboxed programs** (2026-12-01, wp-security-context-v1, `src/state.rs`'s `privileged`): a sandbox (Flatpak, Limbo's
+   Wine sandbox) makes a socket of its own through the security-context manager, and a program that connects through it is
+   offered none of the privileged globals: screencopy and the ext image-capture managers, the window list
+   (wlr-foreign-toplevel), ext-workspace, output management and power, the colour matrix, layer shell, the session lock, and
+   the security-context manager itself (a sandbox cannot make another). It still gets what a window needs. Binding a hidden
+   global by its number ends the connection. `tests/security.rs` makes such a socket, checks both lists, and checks the
+   refused bind. A Flatpak app then takes screen copies through the portal's picker only.
 
 **Known limitations** (of the parts above; the hardware backend's are below the laptop's table):
 - The nested window has no control socket, so Yggdrasil's tools do not find the compositor there. It offers no window or

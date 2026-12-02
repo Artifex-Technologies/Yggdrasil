@@ -271,6 +271,9 @@ pub struct App {
     pub _relative_pointer_state: smithay::wayland::relative_pointer::RelativePointerManagerState,
     pub _pointer_constraints_state: smithay::wayland::pointer_constraints::PointerConstraintsState,
     pub lock_state: SessionLockManagerState,
+    /// wp_security_context_manager_v1: a sandbox (Flatpak, Limbo) makes a socket of its own whose clients see no privileged
+    /// global; offered only to privileged clients, so a sandboxed one cannot make another (YGG-158).
+    pub _security_context_state: smithay::wayland::security_context::SecurityContextState,
     pub idle_state: IdleNotifierState<Self>,
     pub seat: Seat<Self>,
     pub keyboard: KeyboardHandle<Self>,
@@ -493,10 +496,39 @@ const CLOSE_FRAMES: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    /// Set when the client came in through a sandbox's security-context socket (wp_security_context_v1, YGG-158).
+    pub security_context: Option<smithay::wayland::security_context::SecurityContext>,
+}
+
+/// Whether a client may see the privileged globals (screen capture, window lists, output and colour control, layers, the
+/// lock): every client except those that came in through a sandbox's security-context socket (YGG-158). A client whose data
+/// is not ours (none today) counts as ours.
+pub fn privileged(client: &Client) -> bool {
+    client.get_data::<ClientState>().is_none_or(|c| c.security_context.is_none())
 }
 impl ClientData for ClientState {
     fn initialized(&self, _: ClientId) {}
     fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+}
+
+impl smithay::wayland::security_context::SecurityContextHandler for App {
+    /// A sandbox made a socket of its own: every client that connects through it is marked with the context, and so sees no
+    /// privileged global. The socket closes when the sandbox hangs up its close_fd (Smithay's listener source).
+    fn context_created(
+        &mut self,
+        source: smithay::wayland::security_context::SecurityContextListenerSource,
+        context: smithay::wayland::security_context::SecurityContext,
+    ) {
+        let added = self.loop_handle.insert_source(source, move |stream, _, app: &mut App| {
+            let data = ClientState { security_context: Some(context.clone()), ..ClientState::default() };
+            if let Err(e) = app.display_handle.insert_client(stream, Arc::new(data)) {
+                eprintln!("yggdrasil-compositor: a sandboxed client could not be added: {e}");
+            }
+        });
+        if let Err(e) = added {
+            eprintln!("yggdrasil-compositor: a sandbox's socket could not be watched: {e}");
+        }
+    }
 }
 
 /// Who has the keyboard: a Wayland surface (a window, a panel, the locker), or an X11 window. An X11 window needs more than its
@@ -926,7 +958,7 @@ impl App {
             output,
             compositor_state: CompositorState::new::<Self>(dh),
             xdg_shell_state: XdgShellState::new::<Self>(dh),
-            layer_shell_state: WlrLayerShellState::new::<Self>(dh),
+            layer_shell_state: WlrLayerShellState::new_with_filter::<Self, _>(dh, privileged),
             shm_state: ShmState::new::<Self>(dh, vec![]),
             dmabuf_state: smithay::wayland::dmabuf::DmabufState::new(),
             dmabuf_import: None,
@@ -947,7 +979,8 @@ impl App {
             _viewporter_state: ViewporterState::new::<Self>(dh),
             _relative_pointer_state: smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(dh),
             _pointer_constraints_state: smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(dh),
-            lock_state: SessionLockManagerState::new::<Self, _>(dh, |_| true),
+            lock_state: SessionLockManagerState::new::<Self, _>(dh, privileged),
+            _security_context_state: smithay::wayland::security_context::SecurityContextState::new::<Self, _>(dh, privileged),
             idle_state: IdleNotifierState::new(dh, handle),
             seat,
             keyboard,

@@ -63,6 +63,14 @@ Virtual outputs, a virtual keyboard and mouse, window lists and screenshots driv
 (never the real devices): [packages/compositor/README.md](../packages/compositor/README.md), "The headless test mode".
 Used by: the Argus app's `argus-tools/crates/argus-app/smoke-yggdrasil.sh` (the app against its fake Flipper, in CI).
 
+### Sandboxes' own Wayland sockets (wp-security-context-v1)
+
+The compositor offers `wp_security_context_manager_v1` (version 1) to ordinary clients. A sandbox makes a listening socket and
+hands it over with `create_listener`, sets its engine, app id and instance id, then calls `commit`. Clients that connect
+through that socket are offered no privileged global (the list is in [packages/compositor/README.md](../packages/compositor/README.md),
+"Sandboxed programs"). The compositor stops listening when the sandbox closes the other end of the close fd.
+Used by: Flatpak; Limbo's Wine sandbox.
+
 ## Used by Yggdrasil (provided elsewhere)
 
 | Contract | Provider | Used here by |

@@ -134,6 +134,11 @@ impl App {
 }
 
 impl GlobalDispatch<HyprlandCtmControlManagerV1, ()> for App {
+    /// Not for a sandboxed client (YGG-158).
+    fn can_view(client: Client, _: &()) -> bool {
+        crate::state::privileged(&client)
+    }
+
     fn bind(app: &mut App, _: &DisplayHandle, _: &Client, res: New<HyprlandCtmControlManagerV1>, _: &(), init: &mut DataInit<'_, App>) {
         let blocked = app.ctm.active.as_ref().is_some_and(|w| w.upgrade().is_ok());
         let m = init.init(res, Mutex::new(Pending { blocked, set: vec![] }));

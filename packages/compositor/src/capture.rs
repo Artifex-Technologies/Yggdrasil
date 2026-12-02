@@ -270,6 +270,11 @@ pub fn ready(p: &Pending, (w, h): (u32, u32), when: std::time::Duration) {
 }
 
 impl GlobalDispatch<ExtOutputImageCaptureSourceManagerV1, ()> for App {
+    /// Not for a sandboxed client (YGG-158).
+    fn can_view(client: Client, _: &()) -> bool {
+        crate::state::privileged(&client)
+    }
+
     fn bind(
         _: &mut Self,
         _: &DisplayHandle,
@@ -300,6 +305,11 @@ impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for App {
 }
 
 impl GlobalDispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for App {
+    /// Not for a sandboxed client (YGG-158).
+    fn can_view(client: Client, _: &()) -> bool {
+        crate::state::privileged(&client)
+    }
+
     fn bind(
         _: &mut Self,
         _: &DisplayHandle,
@@ -343,6 +353,11 @@ impl Dispatch<ExtImageCaptureSourceV1, Source> for App {
 }
 
 impl GlobalDispatch<ExtImageCopyCaptureManagerV1, ()> for App {
+    /// Not for a sandboxed client (YGG-158).
+    fn can_view(client: Client, _: &()) -> bool {
+        crate::state::privileged(&client)
+    }
+
     fn bind(
         _: &mut Self,
         _: &DisplayHandle,
