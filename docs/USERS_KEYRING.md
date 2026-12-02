@@ -36,3 +36,19 @@ listed in `/etc/yggdrasil/protected-accounts` (one per line, `name*` for a prefi
 system users, and removing or demoting the last administrator. Not tested: a real run through pkexec (it needs your password). It ships
 with the yggdrasil-settings package, with its polkit policy.
 A new account's keyring is created at its first login, with its login password.
+
+## Chromium and Electron apps use the keyring (YGG-201, 2026-12-01)
+Chromium and every app that ships its own Electron (Anthropic's Claude app, Proton's Mail and Pass apps) choose where to keep
+passwords and sign-ins by the desktop's name. They do not know "Yggdrasil", so they used plain files ("safeStorage not
+available"). Vivaldi and VS Code were fine only because each has a flags file with `--password-store=gnome-libsecret`.
+The session (`packages/session`, `own_session.rs`) now also sets `GNOME_DESKTOP_SESSION_ID=this-is-deprecated`, the value
+gnome-session sets. These apps read that old GNOME variable as their last fallback and then use the Secret Service
+(gnome-keyring), with no file per app.
+
+What else reads it:
+- **xdg-open** reads it too and opens with `gio open`, which uses the same default apps (mimeapps.list).
+- **Qt** does not choose its theme by it in this session, because `QT_QPA_PLATFORMTHEME` is set.
+- **Java** reads it for its desktop name.
+
+The session's test checks the variable is set. Not yet seen on screen: the Claude app's log should say safeStorage is
+available, and a sign-in should survive a restart.

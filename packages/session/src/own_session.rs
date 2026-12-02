@@ -43,6 +43,12 @@ pub fn environment(nvidia: bool) -> Vec<(&'static str, &'static str)> {
         ("GDK_BACKEND", "wayland,x11"),
         ("MOZ_ENABLE_WAYLAND", "1"),
         ("ELECTRON_OZONE_PLATFORM_HINT", "auto"),
+        // Chromium and every Electron app choose their password store by the desktop's name and know no "Yggdrasil", so
+        // they kept passwords and sign-ins in plain files (the Claude app: "safeStorage not available"). Their last
+        // fallback is this old GNOME variable: with it they use the Secret Service (gnome-keyring), as on GNOME, with no
+        // flag per app (YGG-201). xdg-open reads it too and then opens files with `gio open` (the same mimeapps.list);
+        // Qt does not choose its theme by it here (QT_QPA_PLATFORMTHEME is set). gnome-session sets the same value.
+        ("GNOME_DESKTOP_SESSION_ID", "this-is-deprecated"),
     ];
     // NVIDIA's driver: video decoding through it (VA-API's nvidia driver, its direct backend) and GLX through NVIDIA's library
     if nvidia {
@@ -298,6 +304,8 @@ mod tests {
         let n = environment(true);
         assert_eq!(n.len(), e.len() + 3);
         assert!(n.contains(&("LIBVA_DRIVER_NAME", "nvidia")));
+        // Chromium and Electron apps find the Secret Service (YGG-201)
+        assert!(e.contains(&("GNOME_DESKTOP_SESSION_ID", "this-is-deprecated")));
         // Qt programs take the desktop's dark or light and accent from the portal, and Java's windows show under XWayland:
         // both only where the person has not chosen otherwise
         assert!(UNLESS_SET.contains(&("QT_QPA_PLATFORMTHEME", "xdgdesktopportal")));
