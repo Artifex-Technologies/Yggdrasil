@@ -289,6 +289,66 @@ installer currently uses zram only, so today Hibernate does **not** appear. To g
 the install needs a swap file or partition of about 64 GB (~6% of the 1 TB disk) plus
 resume configuration. That is a decision for you; see the end of this file.
 
+## The Windows-style layout: the taskbar (2026-12-02, YGG-20)
+
+A second arrangement beside the macOS-style top bar and dock, set in `~/.config/yggdrasil/panel.conf` (yggdrasil-conf):
+`layout = macos | windows` (macOS-style is the default), `taskbar_edge = bottom | left | right | top`, `taskbar_align = start |
+center` (Settings names the start Left on a bottom or top taskbar and Top on a side one), `taskbar_locked` (yes by default) and
+`taskbar_autohide` (no by default). The panel follows the file as it is written. In the Windows-style layout there is no top bar
+and no dock: one taskbar along an edge of the main display (`packages/panel/src/taskbar.rs`), in Yggdrasil's look (the dock's
+colour and opacity, rounded buttons, the accent), 48 px tall at the bottom or top and 64 px wide on a side, bigger with the text
+size.
+
+- **What it holds.** The start button and the apps (the dock's: pinned first, then the running ones), at its start or in its
+  middle; at the far end the bar add-ons, the tray's icons (the ones with no room and the hidden ones behind a chevron) and the
+  clock with the date in two lines (the short date on a side). The focused app has a lit button and a long accent line on the
+  side toward the screen's edge, a running one a short line. Clicks are the dock's: focus, minimize, the next window; resting on
+  an app lists its windows; a right click opens its menu ("Pin to taskbar" or "Unpin from taskbar"); a pinned app is dragged
+  along the taskbar to another place. The clock opens the calendar.
+- **Beside it, on any edge.** The start menu, an app's menu and window list, the add-ons' cards, the tray's menus and the
+  calendar open beside the taskbar at the button they came from (`taskbar::Hang`), kept on the screen; the start menu of a
+  centred taskbar in the middle, as Windows 11's.
+- **In front of every window**, and it reserves its thickness: a maximized window stops at it. Over a full-screen window it steps
+  aside, as the bar and the dock do.
+- **Its menu**: a right click on its empty part: Task Manager (only when it is installed), Taskbar settings (opens
+  Settings > Appearance), the edges Left, Top, Right and Bottom (each with a picture of that edge, the current one
+  ticked) and Lock the taskbar (ticked while locked), in the panel's menu look. **Locked** (the default) the taskbar is not
+  moved at all: the menu has no edges and a drag does nothing. **Unlocked**, the menu's edges move it, and so does pressing its
+  empty part and dragging toward another edge: the drop preview (its outline in the accent) shows on the edge the pointer points
+  at (the screen cut along its diagonals, as Windows decides), and on release the taskbar moves there. The edge and the lock are
+  written to panel.conf.
+- **Auto-hide** (`taskbar_autohide`): the taskbar reserves nothing (windows fill the screen) and stays away; a strip one pixel
+  thick along its edge takes the pointer arriving there and brings it out over the windows. It goes 0.4 s after the pointer has
+  left its reach (its thickness and 24 px), and a menu or card it opened keeps it out; the start menu or the calendar opened by a
+  key brings it out with them. This is the dock's way back over a full-screen window (`check_dock_peek` in the panel, the same
+  code): the pointer is looked at, every 100 ms through the compositor, only while the taskbar is out. While it is away nothing
+  ticks: the strip waits for the pointer.
+- **Screen readers**: the taskbar is a tool bar, "Taskbar", with the buttons the bar and the dock have (the start menu, each app
+  and its state, the add-ons, the tray, the clock); an open menu (the taskbar's, an app's, a tray icon's) is a menu of its
+  entries, the edges radio buttons with the current one checked and "Lock the taskbar" a check box with its state, each a reader
+  can choose.
+
+![The taskbar's menu](../assets/screenshots/taskbar-menu.png)
+
+![The taskbar on the left with the start menu](../assets/screenshots/taskbar-left-start.png)
+
+Tested: `packages/panel/src/taskbar.rs` (the edge a drag points at, where the cards go on each edge, where the apps go, the menu
+locked and unlocked), `a11y.rs` (the taskbar and its menu for a reader), and on the headless compositor
+`the_windows_layout_has_one_taskbar_that_moves_to_any_edge` in `packages/compositor/tests/apps.rs`: no bar and no dock, the
+taskbar at the bottom and the room it reserves, a drag to the left with its preview, the menu's Top, the lock from the menu and
+a drag that then does nothing, an app's window list, a full-screen window, auto-hide, and the layouts switched both ways. The
+leak test (`packages/panel/tests/leak-stress.sh`, `LEAK_LAYOUT=windows`: the taskbar's menu and the taskbar moved to every edge
+each round) and the churn test (`packages/compositor/tests/churn.rs`, `YGGDRASIL_CHURN_LAYOUT=windows`: the taskbar's app
+buttons clicked and rested on) run in CI in both layouts. Measured on this PC (debug builds, 20 rounds each): the leak test kept
+6 mappings and 2280 kB (macOS-style: 9 and 2304 kB, as before); the churn test grew the compositor by 1.1 MB and the panel by
+0.25 MB (allowed 6 and 3 MB), the longest control request waited 61 ms and the longest gap between frames was 95 ms, and the
+window list showed 377-549 ms after resting on an app (the panel waits 400 ms).
+Idle, nothing more is drawn or woken: the panel's main thread woke 0 times in 10 s with the taskbar shown, 0 auto-hidden and 0
+in the macOS-style layout (the build before: 2 and 3, the clock's minute; headless at 1600x900, debug builds, two runs each).
+
+Known limitations: the taskbar has no network, sound or battery icons (the battery add-on's pill is not on it), and Settings does
+not offer the layout: it is set in panel.conf.
+
 ## Known limitations and laptop notes
 
 - **Left buttons for non-GTK windows** (the Hyprland desktop of 2026-10-11). Hyprland drew

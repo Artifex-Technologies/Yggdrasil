@@ -20,7 +20,17 @@ use crate::shell::{self, Action, Hit, Model};
 pub enum Part {
     Bar,
     Dock,
+    /// The Windows-style layout's taskbar (it stands in for the bar and the dock).
+    Taskbar,
     Toasts,
+}
+
+/// The menu open in a pop-up (an app's tray menu, a dock app's, the taskbar's), for a reader: its name, its key (as the tray
+/// pop-up keys its menus) and the entries at the level shown.
+pub struct MenuView<'a> {
+    pub name: String,
+    pub key: &'a str,
+    pub items: &'a [crate::tray::MenuItem],
 }
 
 const ROOT: NodeId = NodeId(1);
@@ -29,6 +39,8 @@ const DOCK: NodeId = NodeId(3);
 const TOASTS: NodeId = NodeId(4);
 const LIST: NodeId = NodeId(5);
 const WALLPAPERS: NodeId = NodeId(6);
+const TASKBAR: NodeId = NodeId(7);
+const MENU: NodeId = NodeId(8);
 
 /// What a reader says for an area: (role, name, extra description). None = not worth exposing.
 pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
@@ -94,8 +106,8 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
             button(if t.title.is_empty() { t.id.clone() } else { t.title.clone() })
         }
         Action::TrayMore(_) => button("More notification area icons".into()),
-        // listed from the model (`wallpaper_list`), not from a surface's areas
-        Action::Wallpaper(_) => None,
+        // listed from the model (`wallpaper_list`) and the open menu (`menu_entries`), not from a surface's areas
+        Action::Wallpaper(_) | Action::MenuEntry(..) => None,
     }
 }
 
@@ -113,8 +125,41 @@ fn id_of(a: &Action) -> NodeId {
     NodeId(h | (1 << 40))
 }
 
+/// The open menu's entries for a reader: a plain entry is a menu item, one with a tick a check box (the taskbar's lock), and the
+/// taskbar's edges are radio buttons, the current one checked; a reader's click chooses it, as a click on its row does.
+fn menu_entries(menu: &MenuView) -> Vec<(NodeId, Node, Action)> {
+    menu.items
+        .iter()
+        .filter(|e| !e.separator)
+        .map(|e| {
+            let action = Action::MenuEntry(menu.key.to_string(), e.id);
+            let edge =
+                menu.key == crate::taskbar::MENU && matches!(crate::taskbar::menu_choice(e.id), Some(crate::taskbar::MenuChoice::Edge(_)));
+            let role = match e.checked {
+                Some(_) if edge => Role::MenuItemRadio,
+                Some(_) => Role::MenuItemCheckBox,
+                None => Role::MenuItem,
+            };
+            let mut n = Node::new(role);
+            n.set_label(e.label.clone());
+            if let Some(c) = e.checked {
+                n.set_toggled(if c { accesskit::Toggled::True } else { accesskit::Toggled::False });
+            }
+            if !e.children.is_empty() {
+                n.set_has_popup(accesskit::HasPopup::Menu);
+            }
+            if e.enabled {
+                n.add_action(AkAction::Click);
+            } else {
+                n.set_disabled();
+            }
+            (id_of(&action), n, action)
+        })
+        .collect()
+}
+
 /// The whole tree and, for every clickable node, the action a click on it means.
-pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)]) -> (TreeUpdate, HashMap<u64, Action>) {
+pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (TreeUpdate, HashMap<u64, Action>) {
     let mut nodes: Vec<(NodeId, Node)> = vec![];
     let mut table = HashMap::new();
     let mut groups: HashMap<u8, Vec<NodeId>> = HashMap::new();
@@ -153,6 +198,7 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)]) -> (TreeUpdate, HashMap<u64, 
     };
     let bar = groups.remove(&(Part::Bar as u8)).unwrap_or_default();
     let dock = groups.remove(&(Part::Dock as u8)).unwrap_or_default();
+    let taskbar = groups.remove(&(Part::Taskbar as u8)).unwrap_or_default();
     let toasts = groups.remove(&(Part::Toasts as u8)).unwrap_or_default();
     // the kept notifications, newest first (what the list shows when it is open)
     let mut list_kids = vec![];
@@ -168,11 +214,27 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)]) -> (TreeUpdate, HashMap<u64, 
             list_kids.push(id);
         }
     }
-    nodes.push((BAR, part_node(Role::Toolbar, "Top bar", bar, false)));
-    nodes.push((DOCK, part_node(Role::Toolbar, "Dock", dock, false)));
+    // the layout in use: the top bar and the dock, or the taskbar
+    let mut kids = vec![];
+    for (id, name, part) in [(BAR, "Top bar", bar), (DOCK, "Dock", dock), (TASKBAR, "Taskbar", taskbar)] {
+        if !part.is_empty() {
+            nodes.push((id, part_node(Role::Toolbar, name, part, false)));
+            kids.push(id);
+        }
+    }
     nodes.push((TOASTS, part_node(Role::Log, "New notifications", toasts, true)));
     nodes.push((LIST, part_node(Role::List, "Kept notifications", list_kids, false)));
-    let mut kids = vec![BAR, DOCK, TOASTS, LIST];
+    kids.extend([TOASTS, LIST]);
+    if let Some(menu) = menu {
+        let entries = menu_entries(menu);
+        let ids: Vec<NodeId> = entries.iter().map(|(id, _, _)| *id).collect();
+        for (id, node, action) in entries {
+            nodes.push((id, node));
+            table.insert(id.0, action);
+        }
+        nodes.push((MENU, part_node(Role::Menu, &menu.name, ids, false)));
+        kids.push(MENU);
+    }
     if m.notch_tab == Some(crate::fylgja::WALLPAPER) {
         let walls = wallpaper_list(m);
         let ids: Vec<NodeId> = walls.iter().map(|(id, _, _)| *id).collect();
@@ -275,8 +337,8 @@ impl A11y {
     }
 
     /// Send the current tree if it changed since the last call.
-    pub fn sync(&mut self, m: &Model, parts: &[(Part, Vec<Hit>)]) {
-        let (update, actions) = tree(m, parts);
+    pub fn sync(&mut self, m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) {
+        let (update, actions) = tree(m, parts, menu);
         // what a reader can see: names, descriptions, structure and the focus. Skip the update when none of it changed.
         let focused = update.focus != ROOT;
         let key = format!(
@@ -285,7 +347,9 @@ impl A11y {
             update
                 .nodes
                 .iter()
-                .map(|(i, n)| (i.0, n.label().map(str::to_owned), n.description().map(str::to_owned), n.children().len()))
+                .map(|(i, n)| {
+                    (i.0, n.role(), n.label().map(str::to_owned), n.description().map(str::to_owned), n.children().len(), n.toggled())
+                })
                 .collect::<Vec<_>>()
         );
         if key != self.last_key {
@@ -340,6 +404,7 @@ mod tests {
             tray: vec![],
             addons: vec![],
             now_secs: 0,
+            hang: None,
             hibernate: false,
             conf: Default::default(),
             dark: true,
@@ -364,7 +429,7 @@ mod tests {
         });
         let hit = |y: f32, action: Action| Hit { rect: (0.0, y, 10.0, 10.0), action };
         let parts = [(Part::Toasts, vec![hit(0.0, Action::ToastReply(3)), hit(0.0, Action::ToastSend(3)), hit(0.0, Action::ToastOpen(3))])];
-        let (update, actions) = tree(&m, &parts);
+        let (update, actions) = tree(&m, &parts, None);
         let node = |id: NodeId| update.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n).unwrap();
         let field = node(id_of(&Action::ToastReply(3)));
         assert_eq!(field.role(), Role::TextInput);
@@ -375,5 +440,63 @@ mod tests {
         let send = node(id_of(&Action::ToastSend(3)));
         assert_eq!((send.role(), send.label()), (Role::Button, Some("Send reply")));
         assert!(node(TOASTS).children().contains(&id_of(&Action::ToastReply(3))), "in the pop-ups' log");
+    }
+
+    /// The Windows-style layout: the taskbar is a tool bar of its own (no empty top bar or dock beside it), and its menu is a menu:
+    /// the edges radio buttons with the current one checked, "Lock the taskbar" a check box with its state, the rest menu items,
+    /// each a reader can click to choose it.
+    #[test]
+    fn the_taskbar_and_its_menu_have_names_roles_and_states() {
+        let m = Model {
+            apps: vec![],
+            pinned: vec![],
+            wins: vec![],
+            clock: "16:41".into(),
+            clock_secs: String::new(),
+            date: String::new(),
+            today: (2026, 12, 2),
+            user: String::new(),
+            notch_open: false,
+            fylgja: Default::default(),
+            notch_w: 0.0,
+            notch_tab: None,
+            notch_focus: None,
+            notifs: Default::default(),
+            tray: vec![],
+            addons: vec![],
+            now_secs: 0,
+            hang: None,
+            hibernate: false,
+            conf: Default::default(),
+            dark: true,
+            status: Default::default(),
+            trash_full: false,
+            ask_lit: false,
+        };
+        let hit = |x: f32, action: Action| Hit { rect: (x, 0.0, 10.0, 10.0), action };
+        let parts = [(Part::Taskbar, vec![hit(0.0, Action::Logo), hit(900.0, Action::Clock)])];
+        let conf =
+            yggdrasil_conf::PanelConf { taskbar_edge: yggdrasil_conf::TaskbarEdge::Left, taskbar_locked: false, ..Default::default() };
+        let items = crate::taskbar::menu_items(&conf, true);
+        let menu = MenuView { name: "Taskbar menu".into(), key: crate::taskbar::MENU, items: &items };
+        let (update, actions) = tree(&m, &parts, Some(&menu));
+        let node = |id: NodeId| update.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n);
+        let root = node(ROOT).unwrap();
+        assert!(root.children().contains(&TASKBAR) && !root.children().contains(&BAR) && !root.children().contains(&DOCK));
+        assert_eq!(node(TASKBAR).map(|n| (n.role(), n.label())), Some((Role::Toolbar, Some("Taskbar"))));
+        assert_eq!(node(MENU).map(|n| (n.role(), n.label(), n.children().len())), Some((Role::Menu, Some("Taskbar menu"), 7)));
+        let entry = |label: &str| update.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some(label)).unwrap();
+        assert_eq!(entry("Task Manager").role(), Role::MenuItem);
+        assert_eq!((entry("Left").role(), entry("Left").toggled()), (Role::MenuItemRadio, Some(accesskit::Toggled::True)));
+        assert_eq!(entry("Bottom").toggled(), Some(accesskit::Toggled::False));
+        let lock = entry("Lock the taskbar");
+        assert_eq!((lock.role(), lock.toggled()), (Role::MenuItemCheckBox, Some(accesskit::Toggled::False)));
+        assert!(lock.supports_action(AkAction::Click));
+        let top = items.iter().find(|e| e.label == "Top").unwrap().id;
+        assert_eq!(
+            actions.get(&id_of(&Action::MenuEntry(crate::taskbar::MENU.into(), top)).0),
+            Some(&Action::MenuEntry(crate::taskbar::MENU.into(), top)),
+            "a reader's click chooses the edge"
+        );
     }
 }

@@ -2169,6 +2169,7 @@ mod tests {
             tray: vec![],
             addons: vec![],
             now_secs: 0,
+            hang: None,
             hibernate: false,
             conf: Default::default(),
             dark: true,
@@ -2289,7 +2290,7 @@ mod tests {
     fn a_reader_hears_which_wallpaper_is_current() {
         let mut m = model();
         walls(&mut m, (4, 4));
-        let (update, actions) = crate::a11y::tree(&m, &[]);
+        let (update, actions) = crate::a11y::tree(&m, &[], None);
         let items: Vec<String> = update
             .nodes
             .iter()
@@ -2300,7 +2301,7 @@ mod tests {
         assert!(actions.values().any(|a| *a == crate::shell::Action::Wallpaper(PathBuf::from("/w/1.png"))));
         // the notch on another section: no such list
         m.notch_tab = Some(1);
-        let (update, _) = crate::a11y::tree(&m, &[]);
+        let (update, _) = crate::a11y::tree(&m, &[], None);
         assert!(!update.nodes.iter().any(|(_, n)| n.description() == Some("Wallpaper")));
     }
 }

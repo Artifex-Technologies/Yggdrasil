@@ -1872,3 +1872,180 @@ fn write_script(path: &std::path::Path, text: &str) {
     let _ = std::fs::remove_file(&src);
     assert!(ok, "install could not write {}", path.display());
 }
+
+// ------------------------------------------------------------------ the Windows-style layout (YGG-20)
+
+/// The panel's taskbar, once drawn.
+fn taskbar(comp: &Compositor) -> Option<LayerInfo> {
+    layer(&comp.layers(), "yggdrasil-taskbar").filter(|l| l.size.0 > 0).cloned()
+}
+
+/// The compositor's free room on HEADLESS-1: (x, y, width, height).
+fn free_of(comp: &Compositor) -> (i32, i32, i32, i32) {
+    let line = comp.must("free").into_iter().find(|l| l.starts_with("HEADLESS-1\t")).expect("the output's free room");
+    let p: Vec<&str> = line.split('\t').collect();
+    let (at, size) = (pair(p[1], ','), pair(p[2], 'x'));
+    (at.0, at.1, size.0, size.1)
+}
+
+/// Settings > Appearance > Layout, Windows-style: no top bar and no dock, one taskbar along the main display's bottom that
+/// reserves its height. Unlocked, a drag from its empty part to another edge shows the drop preview there and moves it there on
+/// release, and the edge is remembered; its menu (a right click on its empty part) moves it too and locks it; locked, a drag
+/// does nothing. Over a full-screen window it steps aside without the dock's look at the pointer, and idle it does not tick.
+/// Auto-hidden it reserves nothing and is away until the pointer reaches its edge, nothing ticking meanwhile, and goes again once
+/// the pointer has left. Back to the macOS-style layout the bar and the dock come back, and the taskbar comes back on its edge
+/// after.
+#[test]
+fn the_windows_layout_has_one_taskbar_that_moves_to_any_edge() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(150, "the taskbar");
+    let comp = Compositor::start_with(&["--size", "1600x900"], |dir| {
+        let conf = dir.join("home/.config/yggdrasil/panel.conf");
+        std::fs::write(conf, "reduce_motion = yes\nlayout = windows\ntaskbar_locked = no\n").unwrap();
+        std::fs::write(dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    });
+    let bus = Bus::start(&comp.dir);
+    // no Task Manager on its PATH: the taskbar's menu has the same entries on every computer
+    let bin = comp.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    if let Some(fc) = ["/usr/bin/fc-match", "/bin/fc-match"].iter().map(Path::new).find(|p| p.is_file()) {
+        std::os::unix::fs::symlink(fc, bin.join("fc-match")).unwrap();
+    }
+    let path = bin.display().to_string();
+    let env = [("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil"), ("PATH", path.as_str())];
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    let conf = comp.dir.join("home/.config/yggdrasil/panel.conf");
+    let saved = |key: &str| std::fs::read_to_string(&conf).unwrap_or_default().lines().any(|l| l.replace(' ', "") == key);
+
+    wait_for(&comp, &mut p, 60, "the taskbar", |c| taskbar(c).is_some());
+    let bar = taskbar(&comp).unwrap();
+    assert_eq!((bar.at, bar.size), ((0, 852), (1600, 48)), "along the bottom: {bar:?}");
+    let layers = comp.layers();
+    assert!(layer(&layers, "yggdrasil-panel").is_none() && layer(&layers, "yggdrasil-dock").is_none(), "no bar, no dock: {layers:?}");
+    assert_eq!(free_of(&comp), (0, 0, 1600, 852), "windows stop at the taskbar");
+    std::thread::sleep(Duration::from_secs(2));
+    let idle = wakeups(&p, 3000);
+    assert!(idle <= 6, "the taskbar idle: {idle} wake-ups in 3 s");
+
+    // dragged from its empty part toward the left edge: the preview there, and the taskbar there once let go
+    comp.must("pointer 300 876");
+    comp.must("press left");
+    for (x, y) in [(300, 860), (250, 700), (120, 500), (30, 450)] {
+        comp.must(&format!("pointer {x} {y}"));
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    wait_for(&comp, &mut p, 5, "the drop preview on the left edge", |c| {
+        layer(&c.layers(), "yggdrasil-taskbar-drop").is_some_and(|l| (l.at, l.size) == ((0, 0), (64, 900)))
+    });
+    comp.must("release left");
+    wait_for(&comp, &mut p, 5, "the taskbar on the left edge", |c| taskbar(c).is_some_and(|b| (b.at, b.size) == ((0, 0), (64, 900))));
+    assert!(layer(&comp.layers(), "yggdrasil-taskbar-drop").is_none(), "the preview goes with the drop");
+    assert_eq!(free_of(&comp), (64, 0, 1536, 900));
+    assert!(saved("taskbar_edge=left"), "remembered: {}", std::fs::read_to_string(&conf).unwrap_or_default());
+
+    // its menu, from its empty part above the start button: Taskbar settings, Left, Top, Right, Bottom, Lock the taskbar (30 px
+    // rows from 6 px into the card, the card 10 px beside the taskbar and centred on the click); "Top" moves it to the top
+    comp.must("pointer 32 150");
+    comp.must("click right");
+    wait_for(&comp, &mut p, 5, "the taskbar's menu", |c| layer(&c.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0));
+    let card_y = 150 - (6 * 30 + 12) / 2;
+    comp.must(&format!("pointer 174 {}", card_y + 6 + 2 * 30 + 15));
+    comp.must("click left");
+    wait_for(&comp, &mut p, 5, "the taskbar at the top", |c| taskbar(c).is_some_and(|b| (b.at, b.size) == ((0, 0), (1600, 48))));
+    assert_eq!(free_of(&comp), (0, 48, 1600, 852));
+    assert!(saved("taskbar_edge=top"));
+
+    // locked from its menu (the last entry, 10 px under the taskbar): a drag no longer moves it
+    comp.must("pointer 300 24");
+    comp.must("click right");
+    wait_for(&comp, &mut p, 5, "the taskbar's menu again", |c| layer(&c.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0));
+    comp.must(&format!("pointer 300 {}", 48 + 10 + 6 + 5 * 30 + 15));
+    comp.must("click left");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !saved("taskbar_locked=yes") {
+        assert!(Instant::now() < deadline, "locked: {}", std::fs::read_to_string(&conf).unwrap_or_default());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(layer(&comp.layers(), "yggdrasil-popup").is_none(), "the menu closed");
+    comp.must("pointer 300 24");
+    comp.must("press left");
+    for (x, y) in [(300, 60), (300, 400), (300, 880)] {
+        comp.must(&format!("pointer {x} {y}"));
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(layer(&comp.layers(), "yggdrasil-taskbar-drop").is_none(), "no preview while locked");
+    comp.must("release left");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(taskbar(&comp).map(|b| b.at), Some((0, 0)), "still at the top");
+
+    // an app's button, and resting on it lists its windows (beside the taskbar); leaving closes the list, and nothing ticks after
+    let mut c = comp.connect();
+    let w = c.window("test.viewer", "Viewer");
+    c.draw(&w, (400, 300), BLUE);
+    let _ = settle(&comp, &mut c, &w, "test.viewer", BLUE);
+    std::thread::sleep(Duration::from_millis(500));
+    // centred: the start button and the app's button (40 px each, 4 apart) in the middle
+    let app_x = (1600 - 84) / 2 + 44 + 20;
+    comp.must(&format!("pointer {} 24", app_x - 3));
+    comp.must(&format!("pointer {app_x} 24"));
+    wait_for(&comp, &mut p, 3, "the window list under the app's button", |c| {
+        layer(&c.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0 && l.at.1 == 48)
+    });
+    comp.must("pointer 800 600");
+    wait_for(&comp, &mut p, 3, "the window list gone", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
+    std::thread::sleep(Duration::from_millis(300));
+    let after = wakeups(&p, 2000);
+    assert!(after <= 6, "after the window list: {after} wake-ups in 2 s");
+
+    // full screen: the taskbar steps aside and nothing looks at the pointer meanwhile (the dock's peek is not the taskbar's)
+    w.toplevel.set_fullscreen(None);
+    c.roundtrip();
+    let _ = settle(&comp, &mut c, &w, "test.viewer", BLUE);
+    wait_for(&comp, &mut p, 5, "the taskbar away over the full-screen window", |c| taskbar(c).is_none());
+    std::thread::sleep(Duration::from_millis(300));
+    let covered = wakeups(&p, 2000);
+    assert!(covered <= 6, "full screen: {covered} wake-ups in 2 s");
+    w.toplevel.unset_fullscreen();
+    c.roundtrip();
+    let _ = settle(&comp, &mut c, &w, "test.viewer", BLUE);
+    wait_for(&comp, &mut p, 5, "the taskbar back", |c| taskbar(c).is_some());
+
+    // auto-hidden: no room reserved and nothing on the screen but a strip along the edge; the pointer there brings the taskbar
+    // out (over the windows), and it goes again once the pointer has left
+    let text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, format!("{text}taskbar_autohide = yes\n")).unwrap();
+    wait_for(&comp, &mut p, 5, "the taskbar hidden", |c| {
+        taskbar(c).is_none() && layer(&c.layers(), "yggdrasil-taskbar-edge").is_some_and(|l| (l.at, l.size) == ((0, 0), (1600, 1)))
+    });
+    assert_eq!(free_of(&comp), (0, 0, 1600, 900), "an auto-hidden taskbar reserves nothing");
+    std::thread::sleep(Duration::from_millis(500));
+    let hidden = wakeups(&p, 3000);
+    assert!(hidden <= 6, "the taskbar hidden: {hidden} wake-ups in 3 s");
+    comp.must("pointer 800 300");
+    comp.must("pointer 800 0");
+    wait_for(&comp, &mut p, 3, "the taskbar out at the edge", |c| taskbar(c).is_some_and(|b| b.at == (0, 0)));
+    assert_eq!(free_of(&comp), (0, 0, 1600, 900), "out, over the windows");
+    comp.must("pointer 800 30");
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(taskbar(&comp).is_some(), "it stays while the pointer is on it");
+    comp.must("pointer 800 500");
+    wait_for(&comp, &mut p, 3, "the taskbar away again", |c| {
+        taskbar(c).is_none() && layer(&c.layers(), "yggdrasil-taskbar-edge").is_some()
+    });
+    std::fs::write(&conf, &text).unwrap();
+    wait_for(&comp, &mut p, 5, "the taskbar shown again", |c| taskbar(c).is_some());
+
+    // the macOS-style layout: the bar and the dock again, no taskbar; and back, the taskbar on the edge it had
+    std::fs::write(&conf, text.replace("layout = windows", "layout = macos")).unwrap();
+    wait_for(&comp, &mut p, 10, "the bar and the dock back", |c| {
+        let l = c.layers();
+        ["yggdrasil-panel", "yggdrasil-dock"].iter().all(|ns| layer(&l, ns).is_some_and(|x| x.size.0 > 0))
+            && layer(&l, "yggdrasil-taskbar").is_none()
+    });
+    std::fs::write(&conf, text).unwrap();
+    wait_for(&comp, &mut p, 10, "the taskbar back at the top", |c| {
+        taskbar(c).is_some_and(|b| b.at == (0, 0) && b.size.0 == 1600) && layer(&c.layers(), "yggdrasil-panel").is_none()
+    });
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}

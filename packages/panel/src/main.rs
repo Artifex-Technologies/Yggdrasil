@@ -34,6 +34,7 @@ mod slideshow;
 mod snwatcher;
 mod stats;
 mod status;
+mod taskbar;
 mod tray;
 mod trayui;
 mod voicewave;
@@ -86,7 +87,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{self
 use xkbcommon::xkb;
 
 use shell::{Action, Hit, Model, Win};
-use yggdrasil_conf::{nightlight, DockPos, PanelConf, StartTheme};
+use yggdrasil_conf::{nightlight, DesktopLayout, DockPos, PanelConf, StartTheme, TaskbarEdge};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
@@ -116,6 +117,13 @@ enum Kind {
     Cheat,
     /// Settings > Displays > Identify: the display's number, large, in the middle of it for a few seconds.
     Identify(u32),
+    /// The Windows-style layout's taskbar (taskbar.rs): one strip along an edge of the main display, in place of the bar and the
+    /// dock. Like the bar it spans its edge and reserves its thickness.
+    Taskbar,
+    /// Where the taskbar being dragged would go: its outline on that edge, over everything; takes no clicks.
+    TaskbarDrop,
+    /// The auto-hidden taskbar's edge: a strip a pixel thick that brings it out when the pointer arrives; draws nothing.
+    TaskbarEdge,
 }
 
 /// The panel's own D-Bus service, so a key press elsewhere (the Super key, through yggdrasil-panelctl) can reach it:
@@ -463,6 +471,9 @@ struct State {
     /// A pinned dock app pressed with the left button: its id, where the press was (on the dock, logical pixels) and whether it
     /// is being dragged. Released without moving it is a click; dragged along the dock it moves to another place.
     dock_press: Option<(String, (f32, f32), bool)>,
+    /// The taskbar pressed on an empty part with the left button: where (its own units), and the edge the pointer points at once
+    /// it is being dragged (None until it moved `taskbar::DRAG_START`). Released, it moves to that edge.
+    bar_move: Option<((f32, f32), Option<TaskbarEdge>)>,
     /// A finger on an app in the dock that is not pinned: it is clicked when the finger lifts (a tap), so a long press can open
     /// the app's menu instead (pinned apps wait for the release anyway, in `dock_press`, as they can be dragged).
     dock_tap: Option<String>,
@@ -821,7 +832,8 @@ fn hand_main_display_to_login_screen(choice: Option<&yggdrasil_conf::display::Ma
 /// A dock app's menu (a right click, or a finger held on it): while it runs its windows (the list a pointer resting on it
 /// shows, which a finger cannot rest to get), then open it (a new window while it runs), close it, its page in Settings, keep
 /// it in the dock or remove it.
-fn dock_menu_items(running: bool, pinned: bool) -> Vec<tray::MenuItem> {
+/// A dock app's menu (or a taskbar app's: `taskbar`, the Windows-style layout, pins to the taskbar in Windows' words).
+fn dock_menu_items(running: bool, pinned: bool, taskbar: bool) -> Vec<tray::MenuItem> {
     let mk =
         |id: i32, label: &str| tray::MenuItem { id, label: label.into(), enabled: true, separator: false, checked: None, children: vec![] };
     let mut menu = vec![];
@@ -834,7 +846,15 @@ fn dock_menu_items(running: bool, pinned: bool) -> Vec<tray::MenuItem> {
     }
     menu.push(tray::MenuItem { id: 0, label: String::new(), enabled: false, separator: true, checked: None, children: vec![] });
     menu.push(mk(4, "App settings"));
-    menu.push(mk(3, if pinned { "Remove from dock" } else { "Keep in dock" }));
+    menu.push(mk(
+        3,
+        match (pinned, taskbar) {
+            (true, false) => "Remove from dock",
+            (false, false) => "Keep in dock",
+            (true, true) => "Unpin from taskbar",
+            (false, true) => "Pin to taskbar",
+        },
+    ));
     menu
 }
 
@@ -869,9 +889,9 @@ impl State {
     /// spotlight and a display's number are not text.
     fn zoom_of(&self, s: &Surf) -> f32 {
         let zoomed = match s.kind {
-            Kind::Bar { .. } | Kind::Toast | Kind::Osd | Kind::Confirm | Kind::Cheat | Kind::Voice => true,
+            Kind::Bar { .. } | Kind::Taskbar | Kind::Toast | Kind::Osd | Kind::Confirm | Kind::Cheat | Kind::Voice => true,
             Kind::Popup => !matches!(self.popup, Some(Popup { kind: PopupKind::Zones(_) | PopupKind::Assist(_), .. })),
-            Kind::Dock | Kind::Wallpaper | Kind::Finder | Kind::Identify(_) => false,
+            Kind::Dock | Kind::TaskbarDrop | Kind::TaskbarEdge | Kind::Wallpaper | Kind::Finder | Kind::Identify(_) => false,
         };
         if zoomed {
             paint::zoom(&self.model.conf)
@@ -903,6 +923,7 @@ impl State {
         for i in 0..self.surfs.len() {
             let want = match self.surfs[i].kind {
                 Kind::Bar { .. } => (0, bar),
+                Kind::Taskbar => taskbar::surface_size(&self.model.conf),
                 Kind::Toast => self.zoomed(notify::TOAST_W, notify::surface_h()),
                 Kind::Osd => self.zoomed(osd::WIDTH, osd::HEIGHT),
                 Kind::Confirm => self.zoomed(confirm::WIDTH, confirm::HEIGHT),
@@ -917,11 +938,15 @@ impl State {
             if want.0 > 0 {
                 s.w = want.0;
             }
-            s.h = want.1;
+            if want.1 > 0 {
+                s.h = want.1;
+            }
             if let Some(layer) = &s.layer {
                 layer.set_size(want.0, want.1);
-                if matches!(s.kind, Kind::Bar { .. }) {
-                    layer.set_exclusive_zone(want.1 as i32);
+                match s.kind {
+                    Kind::Bar { .. } => layer.set_exclusive_zone(want.1 as i32),
+                    Kind::Taskbar => layer.set_exclusive_zone(if self.model.conf.taskbar_autohide { 0 } else { want.0.max(want.1) as i32 }),
+                    _ => {}
                 }
             }
             s.wl.commit();
@@ -1016,9 +1041,19 @@ impl State {
     /// Every tenth of a second while the dock's screen has a full-screen window in front: the pointer pushed against the
     /// dock's edge brings the dock back over the window; once the pointer has been off it for 0.4 s it goes again. The
     /// pointer is read from the compositor's control socket (no program started), and only while a window is full screen.
+    ///
+    /// The Windows-style layout's auto-hidden taskbar comes out the same way, and stays while the pointer is within its reach or a
+    /// menu or card it opened is open; it is brought out by the pointer arriving on a strip along its edge (`add_taskbar_edge`),
+    /// so the pointer is looked at only while it is out. Over a full-screen window it stays away, as Windows' does.
     fn check_dock_peek(&mut self) {
         let Some(out) = self.dock_output() else { return };
-        if !self.covered.contains(&out) {
+        let c = &self.model.conf;
+        let (active, edge, reach) = if self.windows_layout() {
+            (c.taskbar_autohide && !self.covered.contains(&out), c.taskbar_edge, taskbar::thickness(c) as f32 + 24.0)
+        } else {
+            (self.covered.contains(&out), c.dock_pos.edge(), shell::dock_h(c.dock_icon) as f32 + c.dock_gap as f32 + 24.0)
+        };
+        if !active {
             if self.dock_peek.take().is_some() {
                 self.built_for = None;
             }
@@ -1027,16 +1062,9 @@ impl State {
         let Some(name) = self.outputs.get(&out).map(|o| o.name.clone()) else { return };
         let Some(&(_, x, y, w, h)) = self.layout.sizes.iter().find(|s| s.0 == name) else { return };
         let Some(cursor) = zones::cursor() else { return };
-        let icon = self.model.conf.dock_icon;
-        let reach = shell::dock_h(icon) as f32 + self.model.conf.dock_gap as f32 + 24.0;
         let peeking = self.dock_peek.is_some();
-        let want = shell::dock_peeks(
-            self.model.conf.dock_pos,
-            (x as f32, y as f32, w as f32, h as f32),
-            reach,
-            (cursor.0 as f32, cursor.1 as f32),
-            peeking,
-        );
+        let want = shell::dock_peeks(edge, (x as f32, y as f32, w as f32, h as f32), reach, (cursor.0 as f32, cursor.1 as f32), peeking)
+            || (self.windows_layout() && (self.popup.is_some() || self.bar_move.is_some()));
         match (peeking, want) {
             (false, true) => {
                 self.dock_peek = Some((out, None));
@@ -1066,7 +1094,13 @@ impl State {
         }
     }
 
-    /// Make the surfaces match the screens and the layout: a bar on each, the dock on one.
+    /// The Windows-style layout (Settings > Appearance > Layout): the taskbar instead of the bar and the dock.
+    fn windows_layout(&self) -> bool {
+        self.model.conf.layout == DesktopLayout::Windows
+    }
+
+    /// Make the surfaces match the screens and the layout: a bar on each and the dock on one, or (the Windows-style layout) the
+    /// taskbar on the main display and no bar.
     fn build_surfaces(&mut self) {
         let ready: Vec<(u32, String)> =
             self.outputs.iter().filter(|(_, o)| o.ready && !o.name.is_empty()).map(|(k, o)| (*k, o.name.clone())).collect();
@@ -1078,6 +1112,7 @@ impl State {
         }
         self.pointer_surface = None;
         self.popup = None;
+        self.bar_move = None;
         let dock_out = self.dock_output();
         let mut sorted = ready;
         sorted.sort_by(|a, b| a.1.cmp(&b.1));
@@ -1089,8 +1124,19 @@ impl State {
             }
             if self.covered.contains(&key) {
                 // the dock peeking over the full-screen window: on top of it, and reserving no room
-                if Some(key) == dock_out && self.dock_peek.is_some_and(|(k, _)| k == key) {
+                if !self.windows_layout() && Some(key) == dock_out && self.dock_peek.is_some_and(|(k, _)| k == key) {
                     self.add_layer_dock(key);
+                }
+                continue;
+            }
+            if self.windows_layout() {
+                if Some(key) == dock_out {
+                    // auto-hide: away until the pointer reaches the edge (a strip there notices it), then out until it leaves
+                    if !self.model.conf.taskbar_autohide || self.dock_peek.is_some_and(|(k, _)| k == key) {
+                        self.add_taskbar(key);
+                    } else {
+                        self.add_taskbar_edge(key);
+                    }
                 }
                 continue;
             }
@@ -1177,6 +1223,140 @@ impl State {
         });
     }
 
+    /// The taskbar: a layer-shell surface along its edge, as long as the edge, that reserves its thickness (maximized windows
+    /// stop at it).
+    fn add_taskbar(&mut self, output: u32) {
+        let id = self.next_surf;
+        self.next_surf += 1;
+        let Some(out) = self.outputs.get(&output) else { return };
+        let wl = self.compositor.create_surface(&self.qh, ());
+        let layer = self.layer_shell.get_layer_surface(&wl, Some(&out.wl), Layer::Top, "yggdrasil-taskbar".into(), &self.qh, id);
+        let edge = self.model.conf.taskbar_edge;
+        let want = taskbar::surface_size(&self.model.conf);
+        layer.set_anchor(Self::edge_anchor(edge));
+        layer.set_size(want.0, want.1);
+        layer.set_exclusive_zone(self.taskbar_zone());
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        wl.commit();
+        self.surfs.push(Surf {
+            id,
+            kind: Kind::Taskbar,
+            output,
+            wl,
+            layer: Some(layer),
+            w: want.0,
+            h: want.1,
+            want,
+            gap: 0,
+            configured: false,
+            bufs: vec![],
+            hits: vec![],
+            hover: None,
+            frac: None,
+            fscale: 0.0,
+            stamp: None,
+        });
+    }
+
+    /// The room the taskbar reserves: its thickness, none while auto-hidden (it comes out over the windows).
+    fn taskbar_zone(&self) -> i32 {
+        if self.model.conf.taskbar_autohide {
+            0
+        } else {
+            taskbar::thickness(&self.model.conf) as i32
+        }
+    }
+
+    /// The auto-hidden taskbar's edge: a strip a pixel thick along it that takes the pointer arriving there and brings the
+    /// taskbar out (State's pointer enter). It draws nothing and reserves nothing.
+    fn add_taskbar_edge(&mut self, output: u32) {
+        let id = self.next_surf;
+        self.next_surf += 1;
+        let Some(out) = self.outputs.get(&output) else { return };
+        let wl = self.compositor.create_surface(&self.qh, ());
+        let layer = self.layer_shell.get_layer_surface(&wl, Some(&out.wl), Layer::Top, "yggdrasil-taskbar-edge".into(), &self.qh, id);
+        let edge = self.model.conf.taskbar_edge;
+        let want = if edge.vertical() { (1, 0) } else { (0, 1) };
+        layer.set_anchor(Self::edge_anchor(edge));
+        layer.set_size(want.0, want.1);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        wl.commit();
+        self.surfs.push(Surf {
+            id,
+            kind: Kind::TaskbarEdge,
+            output,
+            wl,
+            layer: Some(layer),
+            w: want.0,
+            h: want.1,
+            want,
+            gap: 0,
+            configured: false,
+            bufs: vec![],
+            hits: vec![],
+            hover: None,
+            frac: None,
+            fscale: 0.0,
+            stamp: None,
+        });
+    }
+
+    /// A surface along a whole screen edge: anchored to it and to both its ends.
+    fn edge_anchor(edge: TaskbarEdge) -> Anchor {
+        match edge {
+            TaskbarEdge::Bottom => Anchor::Bottom | Anchor::Left | Anchor::Right,
+            TaskbarEdge::Top => Anchor::Top | Anchor::Left | Anchor::Right,
+            TaskbarEdge::Left => Anchor::Left | Anchor::Top | Anchor::Bottom,
+            TaskbarEdge::Right => Anchor::Right | Anchor::Top | Anchor::Bottom,
+        }
+    }
+
+    /// The taskbar's drop preview on `edge` (as big as the taskbar would be there), in place of the one shown before; None takes
+    /// it away.
+    fn show_taskbar_drop(&mut self, edge: Option<TaskbarEdge>) {
+        while let Some(i) = self.surfs.iter().position(|s| s.kind == Kind::TaskbarDrop) {
+            let s = self.take_surf(i);
+            s.destroy();
+        }
+        let Some(edge) = edge else { return };
+        let Some(output) = self.surfs.iter().find(|s| s.kind == Kind::Taskbar).map(|s| s.output) else { return };
+        let Some(out) = self.outputs.get(&output) else { return };
+        let id = self.next_surf;
+        self.next_surf += 1;
+        let wl = self.compositor.create_surface(&self.qh, ());
+        let layer = self.layer_shell.get_layer_surface(&wl, Some(&out.wl), Layer::Overlay, "yggdrasil-taskbar-drop".into(), &self.qh, id);
+        let there = PanelConf { taskbar_edge: edge, ..self.model.conf };
+        let want = taskbar::surface_size(&there);
+        layer.set_anchor(Self::edge_anchor(edge));
+        layer.set_size(want.0, want.1);
+        // against the edge itself, whatever the taskbar there now reserves
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        let region = self.compositor.create_region(&self.qh, ());
+        wl.set_input_region(Some(&region));
+        region.destroy();
+        wl.commit();
+        self.surfs.push(Surf {
+            id,
+            kind: Kind::TaskbarDrop,
+            output,
+            wl,
+            layer: Some(layer),
+            w: want.0,
+            h: want.1,
+            want,
+            gap: 0,
+            configured: false,
+            bufs: vec![],
+            hits: vec![],
+            hover: None,
+            frac: None,
+            fscale: 0.0,
+            stamp: None,
+        });
+    }
+
     /// The dock: a layer-shell surface anchored to the dock's edge (centred along it)
     /// that reserves its own room.
     fn add_layer_dock(&mut self, output: u32) {
@@ -1239,6 +1419,17 @@ impl State {
             self.close_popup();
             return;
         }
+        // the start menu or the calendar opened by a key while the taskbar is auto-hidden: the taskbar comes out with it
+        if self.windows_layout()
+            && self.model.conf.taskbar_autohide
+            && self.dock_peek.is_none()
+            && matches!(kind, PopupKind::Start(_) | PopupKind::Calendar { .. })
+        {
+            if let Some(out) = self.dock_output().filter(|o| !self.covered.contains(o)) {
+                self.dock_peek = Some((out, None));
+                self.build_surfaces();
+            }
+        }
         let Some(output) = self.click_output.or_else(|| self.dock_output()) else { return };
         let Some(out) = self.outputs.get(&output) else { return };
         let id = self.next_surf;
@@ -1249,12 +1440,25 @@ impl State {
         // room, and lifts one that is taller up by the overhang. So ask for exactly that room: then the
         // menus start just under the bar, where Fylgja's section titles stay in view.
         let full_h = self.area_of(output).map(|(_, _, _, h)| h).unwrap_or(0);
-        let strut = if self.model.conf.dock_pos == DockPos::Bottom && Some(output) == self.dock_output() {
-            shell::dock_h(self.model.conf.dock_icon) + self.model.conf.dock_gap
+        let taken = if self.windows_layout() {
+            // a bottom or top taskbar's thickness; a side one takes from the width, which the compositor gives; an auto-hidden one
+            // reserves nothing (the cards keep clear of it: `Hang::inset`)
+            let on_this = self.surfs.iter().any(|s| s.kind == Kind::Taskbar && s.output == output);
+            if on_this && !self.model.conf.taskbar_edge.vertical() && !self.model.conf.taskbar_autohide {
+                taskbar::thickness(&self.model.conf)
+            } else {
+                0
+            }
         } else {
-            0
+            let strut = if self.model.conf.dock_pos == DockPos::Bottom && Some(output) == self.dock_output() {
+                shell::dock_h(self.model.conf.dock_icon) + self.model.conf.dock_gap
+            } else {
+                0
+            };
+            shell::bar_h(&self.model.conf) + strut
         };
-        let h = if full_h > 0 { full_h.saturating_sub(shell::bar_h(&self.model.conf) + strut) } else { 0 };
+        let h = if full_h > 0 { full_h.saturating_sub(taken) } else { 0 };
+        self.model.hang = self.hang_for(&kind);
         layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
         layer.set_size(0, h);
         // 0, not -1: the surface keeps out of the bar's reserved strip. With -1 it is laid out over the bar (what the protocol
@@ -1298,6 +1502,46 @@ impl State {
             self.dirty = true;
         }
         self.popup = Some(Popup { kind });
+    }
+
+    /// Where a menu or card opened now hangs beside the taskbar (the Windows-style layout; None in the macOS-style one): at the
+    /// taskbar's button under the pointer, else at the button that opens it (a key opened it), else where the last one hung. The
+    /// start menu of a centred taskbar opens in the middle, as Windows 11's does.
+    fn hang_for(&self, kind: &PopupKind) -> Option<taskbar::Hang> {
+        if !self.windows_layout() {
+            return None;
+        }
+        let i = self.surfs.iter().position(|s| s.kind == Kind::Taskbar)?;
+        let edge = self.model.conf.taskbar_edge;
+        let bar = &self.surfs[i];
+        let s = self.scale_of(bar);
+        let z = self.zoom_of(bar);
+        // its length; one just made has not been given it yet: its screen's
+        let len = match if edge.vertical() { bar.h } else { bar.w } {
+            0 => self.area_of(bar.output).map(|(_, _, w, h)| if edge.vertical() { h } else { w }).unwrap_or(0),
+            l => l,
+        } as f32
+            / z;
+        let inset = if self.model.conf.taskbar_autohide { taskbar::thick_of(edge) } else { 0.0 };
+        if matches!(kind, PopupKind::Start(_)) && self.model.conf.taskbar_align == yggdrasil_conf::TaskbarAlign::Center {
+            return Some(taskbar::Hang { edge, along: len / 2.0, inset });
+        }
+        let pointer = if edge.vertical() { self.pointer_pos.1 } else { self.pointer_pos.0 };
+        let along = if self.pointer_surface == Some(i) {
+            bar.hover.and_then(|h| bar.hits.get(h)).map(|hit| taskbar::along_of(edge, hit.rect, s)).unwrap_or(pointer)
+        } else {
+            let opener = match kind {
+                PopupKind::Start(_) => Some(Action::Logo),
+                PopupKind::Calendar { .. } => Some(Action::Clock),
+                _ => None,
+            };
+            opener
+                .and_then(|a| bar.hits.iter().find(|h| h.action == a))
+                .map(|hit| taskbar::along_of(edge, hit.rect, s))
+                .or(self.model.hang.map(|h| h.along))
+                .unwrap_or(len)
+        };
+        Some(taskbar::Hang { edge, along, inset })
     }
 
     /// The pointer has rested on the notch's tab: open Fylgja (the small card) on that screen.
@@ -1964,7 +2208,11 @@ impl State {
             layer.set_exclusive_zone(0);
             // KWin puts a surface anchored to the bottom above the dock's reserved room; with the dock
             // on a side there is none, so the margin has to make the room
-            let margin = if self.model.conf.dock_pos == DockPos::Bottom { 14 } else { 64 };
+            let bottom_taken = match self.model.conf.layout {
+                DesktopLayout::MacOs => self.model.conf.dock_pos == DockPos::Bottom,
+                DesktopLayout::Windows => self.model.conf.taskbar_edge == TaskbarEdge::Bottom,
+            };
+            let margin = if bottom_taken { 14 } else { 64 };
             layer.set_margin(0, 0, margin, 0);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             // it takes no clicks: they go to whatever is under it
@@ -2084,8 +2332,16 @@ impl State {
                 if paint::zoom(&self.model.conf) != paint::zoom(&old) {
                     self.rezoom();
                 }
-                if self.model.conf.own_wallpaper != old.own_wallpaper || self.model.conf.dock_pos != old.dock_pos {
-                    self.built_for = None; // the wallpaper surface comes or goes, or the dock moves to another edge
+                let c = &self.model.conf;
+                if c.own_wallpaper != old.own_wallpaper
+                    || c.dock_pos != old.dock_pos
+                    || c.layout != old.layout
+                    || c.taskbar_edge != old.taskbar_edge
+                    || c.taskbar_autohide != old.taskbar_autohide
+                {
+                    // the wallpaper surface comes or goes, the dock or the taskbar moves to another edge, or the bar and the dock
+                    // make way for the taskbar (or the other way round)
+                    self.built_for = None;
                 }
                 if self.model.conf.own_wallpaper != old.own_wallpaper {
                     self.slideshow_update(); // the slideshow runs only while the panel draws the wallpaper
@@ -2589,6 +2845,10 @@ impl State {
                     }
                 }
             }
+            RowAct::Choose(key, id) if key == taskbar::MENU => {
+                self.close_popup();
+                self.taskbar_menu_choose(id);
+            }
             RowAct::Choose(key, id) if key.starts_with("dock:") => {
                 // where the menu hung: the window list ("Show windows") takes its place
                 let anchor = match &self.popup {
@@ -2835,12 +3095,54 @@ impl State {
         let items = shell::dock_items(&self.model);
         let running = items.iter().find(|i| i.app_id == app_id).map(|i| !i.wins.is_empty()).unwrap_or(false);
         let pinned = self.model.pinned.iter().any(|p| p == app_id);
-        let menu = dock_menu_items(running, pinned);
+        let menu = dock_menu_items(running, pinned, self.windows_layout());
         self.click_output = Some(output);
         self.toggle_popup(PopupKind::Tray(trayui::TrayPop {
             anchor_x: x,
             mode: trayui::TrayMode::Menu { key: format!("dock:{app_id}"), items: menu, path: vec![] },
         }));
+        self.dirty = true;
+    }
+
+    /// Right click on the taskbar's empty part: its menu, where it was clicked.
+    fn open_taskbar_menu(&mut self) {
+        if self.popup.is_some() {
+            self.close_popup();
+        }
+        let items = taskbar::menu_items(&self.model.conf, taskbar::on_path(taskbar::TASK_MANAGER));
+        let anchor_x = self.pointer_pos.0;
+        self.toggle_popup(PopupKind::Tray(trayui::TrayPop {
+            anchor_x,
+            mode: trayui::TrayMode::Menu { key: taskbar::MENU.into(), items, path: vec![] },
+        }));
+        self.dirty = true;
+    }
+
+    /// An entry of the taskbar's menu was chosen (its edges are there only while it is unlocked); the edge and the lock are
+    /// remembered in panel.conf, as Settings writes them.
+    fn taskbar_menu_choose(&mut self, id: i32) {
+        match taskbar::menu_choice(id) {
+            Some(taskbar::MenuChoice::TaskManager) => run(&["setsid", "-f", taskbar::TASK_MANAGER]),
+            Some(taskbar::MenuChoice::Settings) => run(&["setsid", "-f", "yggdrasil-settings", "appearance:taskbar"]),
+            Some(taskbar::MenuChoice::Edge(e)) => self.change_taskbar(|c| c.taskbar_edge = e),
+            Some(taskbar::MenuChoice::Lock) => self.change_taskbar(|c| c.taskbar_locked = !c.taskbar_locked),
+            None => {}
+        }
+    }
+
+    /// Change the taskbar's settings here and in panel.conf (read again first, so what Settings wrote meanwhile stays); a new
+    /// edge builds the surfaces again.
+    fn change_taskbar(&mut self, f: impl Fn(&mut PanelConf)) {
+        let before = self.model.conf.taskbar_edge;
+        f(&mut self.model.conf);
+        let mut c = PanelConf::load();
+        f(&mut c);
+        if let Err(e) = c.save() {
+            eprintln!("yggdrasil-panel: the taskbar's settings were not saved: {e}");
+        }
+        if self.model.conf.taskbar_edge != before {
+            self.built_for = None;
+        }
         self.dirty = true;
     }
 
@@ -2959,7 +3261,12 @@ impl State {
                 _ => cx + cw / 2.0,
             };
             let (lo, hi) = ((cx).min(anchor - 70.0) - 40.0, (cx + cw).max(anchor + 70.0) + 40.0);
-            if px < lo || px > hi || py < cy - 40.0 {
+            let safe = match &self.model.hang {
+                // beside the taskbar, on whichever edge
+                Some(hang) => hang.safe(self.popup_card, (px, py), 40.0, 70.0),
+                None => px >= lo && px <= hi && py >= cy - 40.0,
+            };
+            if !safe {
                 // leaving it closes the list after a moment, not at once
                 if self.preview_close.is_none() {
                     self.preview_close = Some(Instant::now() + Duration::from_millis(400));
@@ -4108,6 +4415,16 @@ impl State {
                 vec![]
             }
             Kind::Bar { slim } => shell::paint_bar(&mut pix, s, slim, &self.model, &self.assets.fonts, &mut self.assets.icons, hover),
+            Kind::Taskbar => {
+                let edge = self.model.conf.taskbar_edge;
+                taskbar::paint(&mut pix, s, &self.model, edge, &self.assets.fonts, &mut self.assets.icons, hover)
+            }
+            Kind::TaskbarDrop => {
+                taskbar::paint_drop(&mut pix, bs);
+                vec![]
+            }
+            // see-through: it only takes the pointer
+            Kind::TaskbarEdge => vec![],
             Kind::Dock => shell::paint_dock(&mut pix, s, &self.model, &self.assets.fonts, &mut self.assets.icons, hover),
         };
         if let Some((sc, ssc)) = start_scroll {
@@ -4163,18 +4480,37 @@ impl State {
 
     /// Describe the bar, dock and pop-ups to screen readers (only sent when something a reader can see changed).
     fn a11y_sync(&mut self) {
+        // the open menu, at the level shown, named after what it belongs to
+        let menu = match &self.popup {
+            Some(Popup { kind: PopupKind::Tray(trayui::TrayPop { mode: trayui::TrayMode::Menu { key, items, path }, .. }), .. }) => {
+                let name = if key == taskbar::MENU {
+                    "Taskbar menu".to_string()
+                } else if let Some(id) = key.strip_prefix("dock:") {
+                    let app = self.model.apps.iter().find(|a| a.id == id).map(|a| a.name.clone()).unwrap_or_else(|| id.to_string());
+                    format!("{app} menu")
+                } else if let Some(i) = key.strip_prefix("ws:").and_then(|i| i.parse::<usize>().ok()) {
+                    format!("Desktop {} menu", i + 1)
+                } else {
+                    let t = self.model.tray.iter().find(|t| &t.key == key);
+                    format!("{} menu", t.map(|t| if t.title.is_empty() { t.id.as_str() } else { t.title.as_str() }).unwrap_or("App"))
+                };
+                Some(a11y::MenuView { name, key, items: trayui::current(items, path) })
+            }
+            _ => None,
+        };
         let Some(a) = self.a11y.as_mut() else { return };
         let mut parts: Vec<(a11y::Part, Vec<Hit>)> = vec![];
         for s in &self.surfs {
             let part = match s.kind {
                 Kind::Bar { .. } => a11y::Part::Bar,
                 Kind::Dock => a11y::Part::Dock,
+                Kind::Taskbar => a11y::Part::Taskbar,
                 Kind::Toast => a11y::Part::Toasts,
                 _ => continue,
             };
             parts.push((part, s.hits.clone()));
         }
-        a.sync(&self.model, &parts);
+        a.sync(&self.model, &parts, menu.as_ref());
     }
 
     fn click(&mut self, action: Action) {
@@ -4265,6 +4601,21 @@ impl State {
             Action::ToastReply(id) => self.reply_start(id),
             Action::ToastSend(id) => self.reply_send(id),
             Action::Wallpaper(p) => self.fylgja_act(fylgja::FHit { rect: (0.0, 0.0, 0.0, 0.0), act: fylgja::FAct::Wall(p) }, 0.0),
+            Action::MenuEntry(key, id) => {
+                // as a click on its row: an entry with entries of its own opens them, the others are chosen
+                let opens = match &self.popup {
+                    Some(Popup {
+                        kind: PopupKind::Tray(trayui::TrayPop { mode: trayui::TrayMode::Menu { key: k, items, path }, .. }),
+                        ..
+                    }) if *k == key => trayui::current(items, path).iter().find(|e| e.id == id).map(|e| !e.children.is_empty()),
+                    _ => None,
+                };
+                match opens {
+                    Some(true) => self.tray_row(trayui::RowAct::Sub(id)),
+                    Some(false) => self.tray_row(trayui::RowAct::Choose(key, id)),
+                    None => {}
+                }
+            }
         }
     }
 
@@ -4320,7 +4671,8 @@ impl State {
 
     /// Which dock app the pointer is on (its id, its icon's centre along the screen), if any.
     fn dock_item_at(&self, i: usize, new: Option<usize>) -> Option<(String, f32)> {
-        if self.surfs[i].kind != Kind::Dock {
+        let kind = self.surfs[i].kind;
+        if kind != Kind::Dock && kind != Kind::Taskbar {
             return None;
         }
         let hit = self.surfs[i].hits.get(new?)?;
@@ -4329,6 +4681,10 @@ impl State {
             _ => return None,
         };
         let s = self.scale_of(&self.surfs[i]);
+        if kind == Kind::Taskbar {
+            // drawn as big as the pop-ups (the text size): its units are theirs, and the card hangs beside it (`hang_for`)
+            return Some((id, taskbar::along_of(self.model.conf.taskbar_edge, hit.rect, s)));
+        }
         let origin = self.dock_origin(self.surfs[i].output, self.surfs[i].want);
         let pos = self.model.conf.dock_pos;
         let (w, _) = self.surfs[i].want;
@@ -4348,7 +4704,8 @@ impl State {
     /// it takes the place of the pinned app under the pointer as it goes (the others move aside at once).
     fn dock_drag_moved(&mut self) {
         let Some((id, start, dragging)) = self.dock_press.clone() else { return };
-        let vertical = self.model.conf.dock_pos.vertical();
+        let on_taskbar = self.pointer_surface.and_then(|i| self.surfs.get(i)).is_some_and(|s| s.kind == Kind::Taskbar);
+        let vertical = if on_taskbar { self.model.conf.taskbar_edge.vertical() } else { self.model.conf.dock_pos.vertical() };
         let (px, py) = self.pointer_pos;
         if !dragging {
             let moved = if vertical { py - start.1 } else { px - start.0 };
@@ -4366,11 +4723,64 @@ impl State {
         }
         let shown: Vec<String> =
             shell::dock_items(&self.model).into_iter().filter(|it| it.pinned && it.app_id != shell::TRASH_ID).map(|it| it.app_id).collect();
-        let slot = shell::dock_slot(if vertical { py } else { px }, self.model.conf.dock_icon);
+        let along = if vertical { py } else { px };
+        let slot = if on_taskbar { self.taskbar_slot(&shown, along) } else { shell::dock_slot(along, self.model.conf.dock_icon) };
         let new = shell::reorder_pinned(&self.model.pinned, &shown, &id, slot);
         if new != self.model.pinned {
             self.model.pinned = new;
             self.dirty = true;
+        }
+    }
+
+    /// Which of the shown pinned apps' places on the taskbar is under `along` (its own units): the first whose button ends past
+    /// it, else the last.
+    fn taskbar_slot(&self, shown: &[String], along: f32) -> usize {
+        let Some(bar) = self.surfs.iter().find(|s| s.kind == Kind::Taskbar) else { return 0 };
+        let s = self.scale_of(bar);
+        let vertical = self.model.conf.taskbar_edge.vertical();
+        let ends: Vec<f32> = bar
+            .hits
+            .iter()
+            .filter_map(|h| match &h.action {
+                Action::Dock(id) if shown.contains(id) => Some(if vertical { h.rect.1 + h.rect.3 } else { h.rect.0 + h.rect.2 } / s),
+                _ => None,
+            })
+            .collect();
+        ends.iter().position(|e| along < *e).unwrap_or(ends.len().saturating_sub(1))
+    }
+
+    /// The pointer moved with the taskbar pressed on an empty part: past `taskbar::DRAG_START` it is being dragged, and the edge
+    /// the pointer points at shows the drop preview (none while that is the taskbar's own edge). The press keeps the pointer on
+    /// the taskbar's surface until the button comes up, so its place on the screen is the taskbar's corner plus the pointer.
+    fn taskbar_move_moved(&mut self) {
+        let Some((from, to)) = self.bar_move else { return };
+        let Some(i) = self.surfs.iter().position(|s| s.kind == Kind::Taskbar) else {
+            self.bar_move = None;
+            return;
+        };
+        let z = self.zoom_of(&self.surfs[i]);
+        let (px, py) = (self.pointer_pos.0 * z, self.pointer_pos.1 * z);
+        if to.is_none() && (px - from.0 * z).hypot(py - from.1 * z) < taskbar::DRAG_START {
+            return;
+        }
+        let Some((_, _, ow, oh)) = self.area_of(self.surfs[i].output) else { return };
+        let screen = (ow as f32, oh as f32);
+        let corner = taskbar::origin(self.model.conf.taskbar_edge, screen, (self.surfs[i].w as f32, self.surfs[i].h as f32));
+        let edge = taskbar::edge_at(screen.0, screen.1, corner.0 + px, corner.1 + py);
+        if to != Some(edge) {
+            self.bar_move = Some((from, Some(edge)));
+            self.show_taskbar_drop((edge != self.model.conf.taskbar_edge).then_some(edge));
+            self.dirty = true;
+        }
+    }
+
+    /// The left button came up after pressing the taskbar's empty part: dragged to another edge, it moves there and the edge is
+    /// remembered (panel.conf, as Settings writes it).
+    fn taskbar_move_released(&mut self) {
+        let Some((_, to)) = self.bar_move.take() else { return };
+        self.show_taskbar_drop(None);
+        if let Some(edge) = to.filter(|e| *e != self.model.conf.taskbar_edge) {
+            self.change_taskbar(|c| c.taskbar_edge = edge);
         }
     }
 
@@ -4427,7 +4837,7 @@ impl State {
                 self.preview_close = None;
             }
             _ => {
-                if self.surfs[i].kind == Kind::Dock {
+                if matches!(self.surfs[i].kind, Kind::Dock | Kind::Taskbar) {
                     self.dock_hover = None;
                     if self.preview_close.is_none() && self.windows_popup_open() {
                         self.preview_close = Some(Instant::now() + Duration::from_millis(350));
@@ -4835,6 +5245,12 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
         match event {
             wl_pointer::Event::Enter { serial, surface, surface_x, surface_y } => {
                 state.pointer_surface = state.surf_index(&surface);
+                // the auto-hidden taskbar's edge: the taskbar comes out (and stays while the pointer is near: check_dock_peek)
+                if let Some(s) = state.pointer_surface.and_then(|i| state.surfs.get(i)).filter(|s| s.kind == Kind::TaskbarEdge) {
+                    state.dock_peek = Some((s.output, None));
+                    state.built_for = None;
+                    return;
+                }
                 state.pointer_pos = state.own_units(surface_x, surface_y);
                 state.set_cursor(serial);
                 if state.fylgja_pointer_moved() || state.preview_pointer_moved() {
@@ -4848,7 +5264,7 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                     state.tab_hover = false;
                 }
                 if let Some(i) = state.pointer_surface {
-                    if state.surfs.get(i).map(|s| s.kind == Kind::Dock).unwrap_or(false) {
+                    if state.surfs.get(i).is_some_and(|s| matches!(s.kind, Kind::Dock | Kind::Taskbar)) {
                         state.dock_hover = None;
                         if state.windows_popup_open() && state.preview_close.is_none() {
                             state.preview_close = Some(Instant::now() + Duration::from_millis(350));
@@ -4863,6 +5279,10 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
             }
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
                 state.pointer_pos = state.own_units(surface_x, surface_y);
+                if state.bar_move.is_some() {
+                    state.taskbar_move_moved();
+                    return;
+                }
                 if state.drag.is_some() {
                     state.drag_apply(false);
                     return;
@@ -4917,6 +5337,7 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                 }
             }
             wl_pointer::Event::Button { state: WEnum::Value(wl_pointer::ButtonState::Released), .. } => {
+                state.taskbar_move_released();
                 if state.drag.is_some() {
                     state.drag_apply(true);
                     state.drag = None;
@@ -5067,6 +5488,16 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                     }
                     if let Some(i) = state.pointer_surface {
                         state.click_output = state.surfs.get(i).map(|s| s.output);
+                        // the taskbar's empty part: an open menu closes, and an unlocked taskbar may be dragged to another edge
+                        if state.surfs.get(i).is_some_and(|s| s.kind == Kind::Taskbar && s.hover.is_none()) {
+                            if state.popup.is_some() {
+                                state.close_popup();
+                            }
+                            if !state.model.conf.taskbar_locked {
+                                state.bar_move = Some((state.pointer_pos, None));
+                            }
+                            return;
+                        }
                         if let Some(h) = state.surfs.get(i).and_then(|s| s.hover) {
                             if let Some(hit) = state.surfs[i].hits.get(h).cloned() {
                                 // a pinned dock app may be dragged to another place: its click waits for the release
@@ -5091,6 +5522,14 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                         }
                     }
                 } else if button == 273 {
+                    // on the taskbar's empty part: its menu (the Task Manager, its settings, its edges, the lock)
+                    if let Some(i) = state.pointer_surface {
+                        if state.surfs.get(i).is_some_and(|s| s.kind == Kind::Taskbar && s.hover.is_none()) {
+                            state.click_output = state.surfs.get(i).map(|s| s.output);
+                            state.open_taskbar_menu();
+                            return;
+                        }
+                    }
                     // on a desktop in the bar: switch to it or remove it
                     if let Some(i) = state.pointer_surface {
                         let hit = state.surfs.get(i).and_then(|s| s.hover.and_then(|h| s.hits.get(h).cloned().map(|hit| (hit, s.output))));
@@ -5373,6 +5812,7 @@ fn main() {
             tray: vec![],
             addons: vec![],
             now_secs: 0,
+            hang: None,
         },
         a11y: None,
         assets: Assets { fonts, font_sig: yggdrasil_conf::fonts::signature(), icons: paint::Icons::new() },
@@ -5422,6 +5862,7 @@ fn main() {
         drag: None,
         drag_sent: (std::time::Instant::now(), 101),
         dock_press: None,
+        bar_move: None,
         dock_tap: None,
         dock_hold: None,
         night_tx: nightlight::spawn(Box::new(|m| yggdrasil_wm::Desk::detect().is_some_and(|d| d.set_tint(m)))),
@@ -5947,7 +6388,8 @@ impl State {
             Tick::Follow => matches!(self.popup, Some(Popup { kind: PopupKind::Zones(ref z), .. }) if z.mode == zones::Mode::Drag),
             // only while the compositor says a window is being moved: a held button alone wakes nothing (YGG-145)
             Tick::Spot => self.popup.is_none() && self.zone_spotter.held() && self.model.status.moving,
-            Tick::Peek => !self.covered.is_empty() || self.dock_peek.is_some(),
+            // the dock's peek over a full-screen window; the auto-hidden taskbar only while it is out
+            Tick::Peek => self.dock_peek.is_some() || !self.windows_layout() && !self.covered.is_empty(),
             Tick::Ask => self.model.wins.iter().any(|w| w.listed() && shell::asks(&w.app_id)),
         }
     }
@@ -6240,7 +6682,7 @@ mod layout_tests {
     #[test]
     fn a_dock_apps_menu_opens_its_page_in_settings() {
         let labels = |m: Vec<super::tray::MenuItem>| m.iter().filter(|i| !i.separator).map(|i| (i.id, i.label.clone())).collect::<Vec<_>>();
-        let running = labels(super::dock_menu_items(true, true));
+        let running = labels(super::dock_menu_items(true, true, false));
         assert_eq!(
             running,
             [
@@ -6251,7 +6693,7 @@ mod layout_tests {
                 (3, "Remove from dock".into())
             ]
         );
-        assert!(labels(super::dock_menu_items(false, false)).contains(&(4, "App settings".into())));
+        assert!(labels(super::dock_menu_items(false, false, false)).contains(&(4, "App settings".into())));
         assert_eq!(super::app_settings_command("org.example.Mail"), ["setsid", "-f", "yggdrasil-settings", "apps:org.example.Mail"]);
     }
 
@@ -6261,14 +6703,16 @@ mod layout_tests {
     fn a_dock_apps_menu_shows_its_windows_while_it_runs() {
         let ids = |m: Vec<super::tray::MenuItem>| m.iter().filter(|i| !i.separator).map(|i| i.id).collect::<Vec<_>>();
         for pinned in [true, false] {
-            assert_eq!(ids(super::dock_menu_items(true, pinned)).first(), Some(&5));
-            assert!(!ids(super::dock_menu_items(false, pinned)).contains(&5));
+            assert_eq!(ids(super::dock_menu_items(true, pinned, false)).first(), Some(&5));
+            assert!(!ids(super::dock_menu_items(false, pinned, false)).contains(&5));
         }
-        let shut = super::dock_menu_items(false, true);
+        let shut = super::dock_menu_items(false, true, false);
         assert_eq!(
             shut.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect::<Vec<_>>(),
             ["Open", "App settings", "Remove from dock"]
         );
+        let on_taskbar = |pinned| super::dock_menu_items(false, pinned, true).last().map(|i| i.label.clone());
+        assert_eq!((on_taskbar(true), on_taskbar(false)), (Some("Unpin from taskbar".into()), Some("Pin to taskbar".into())));
     }
 
     #[test]

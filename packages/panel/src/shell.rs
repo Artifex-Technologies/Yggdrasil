@@ -7,7 +7,7 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_h
 
 use crate::apps::{self, App};
 use crate::paint::{self, Fonts, Icons, Rgba};
-use yggdrasil_conf::{ColorMode, DockPos, PanelConf};
+use yggdrasil_conf::{ColorMode, DockPos, PanelConf, TaskbarEdge};
 
 // Window state flags (as the panel keeps them; set from wlr-foreign-toplevel's states).
 pub const ST_ACTIVE: u32 = 0x1;
@@ -218,6 +218,8 @@ pub struct Model {
     pub addons: Vec<crate::addons::View>,
     /// Seconds since 1970, for add-on countdowns (updated each second).
     pub now_secs: i64,
+    /// The Windows-style layout: where the open menu or card hangs beside the taskbar (None: the macOS-style places).
+    pub hang: Option<crate::taskbar::Hang>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -259,6 +261,8 @@ pub enum Action {
     Addon(usize),
     /// One of the notch's wallpapers (a screen reader's click on it in the Wallpaper section): make it the wallpaper.
     Wallpaper(std::path::PathBuf),
+    /// An entry of the open menu (a screen reader's click on it): the menu's key and the entry's id.
+    MenuEntry(String, i32),
 }
 
 #[derive(Clone, Debug)]
@@ -386,15 +390,16 @@ pub fn trash_has_files() -> bool {
 /// Whether the dock should show over a full-screen window: the pointer (global logical pixels) pushed against the dock's
 /// edge of the screen `out` (x, y, width, height) brings it; while it shows, it stays as long as the pointer is within
 /// `reach` of that edge.
-pub fn dock_peeks(pos: DockPos, out: (f32, f32, f32, f32), reach: f32, (px, py): (f32, f32), showing: bool) -> bool {
+pub fn dock_peeks(edge: TaskbarEdge, out: (f32, f32, f32, f32), reach: f32, (px, py): (f32, f32), showing: bool) -> bool {
     let (x, y, w, h) = out;
     if px < x || px >= x + w || py < y || py >= y + h {
         return false;
     }
-    let from_edge = match pos {
-        DockPos::Bottom => y + h - 1.0 - py,
-        DockPos::Left => px - x,
-        DockPos::Right => x + w - 1.0 - px,
+    let from_edge = match edge {
+        TaskbarEdge::Bottom => y + h - 1.0 - py,
+        TaskbarEdge::Left => px - x,
+        TaskbarEdge::Right => x + w - 1.0 - px,
+        TaskbarEdge::Top => py - y,
     };
     if showing {
         from_edge <= reach
@@ -960,7 +965,11 @@ pub fn paint_addon(
         + help.len() as f32 * 16.0
         + button_h
         + pad;
-    let (cx, cy) = (w - cw - 8.0, 8.0);
+    // under its pill at the top right, or (the Windows-style layout) beside the taskbar at its button
+    let (cx, cy) = match &m.hang {
+        Some(hang) => hang.place((w, pix.height() as f32 / s), (cw, ch)),
+        None => (w - cw - 8.0, 8.0),
+    };
     let dark = m.dark;
     let hc = paint::high_contrast();
     let (bg, text, dim) = if hc {
@@ -1237,7 +1246,12 @@ pub fn paint_calendar(pix: &mut Pixmap, s: f32, m: &Model, offset: i32, fonts: &
     let col = (cw - 2.0 * pad) / 7.0;
     let ch = 104.0 + 6.0 * row + 12.0;
     // Under the date pill with the same 6 px the bar's pills have between them, and ending where the pill ends.
-    let (cx, cy) = (w - cw - 8.0, 3.0); // the surface starts at the bar's 28 px line; the pills end 3 px above it
+    // the surface starts at the bar's 28 px line; the pills end 3 px above it. The Windows-style layout: beside the taskbar, at
+    // its clock
+    let (cx, cy) = match &m.hang {
+        Some(hang) if !pane => hang.place((w, pix.height() as f32 / s), (cw, ch)),
+        _ => (w - cw - 8.0, 3.0),
+    };
     if pane {
         let r = pane_rect(w, pix.height() as f32 / s);
         // taller and wider than the screen's edge on the top and right, so only the inner corners show round
@@ -1492,8 +1506,13 @@ pub fn paint_start(
     pix.fill(paint::color((0, 0, 0, 0)));
     let pal = start_pal(m.dark);
     let surf_h = pix.height() as f32 / s;
-    let (cx, cy, cw) = (8.0, 3.0, 500.0);
+    let cw = 500.0;
     let ch = (surf_h - 12.0).clamp(240.0, 600.0);
+    // under the bar's start button, or (the Windows-style layout) beside the taskbar at its start button or in its middle
+    let (cx, cy) = match &m.hang {
+        Some(hang) => hang.place((pix.width() as f32 / s, surf_h), (cw, ch)),
+        None => (8.0, 3.0),
+    };
     let rr =
         |pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba| paint::fill_rounded(pix, x * s, y * s, w * s, h * s, r * s, c);
     rr(pix, cx, cy, cw, ch, 14.0, pal.bg);
@@ -1741,9 +1760,14 @@ pub fn paint_start_folders(
     use crate::apps;
     pix.fill(paint::color((0, 0, 0, 0)));
     let pal = start_pal(m.dark);
-    let surf_h = pix.height() as f32 / s;
-    let (cx, cy, cw) = (8.0, 3.0, 300.0);
+    let (surf_w, surf_h) = (pix.width() as f32 / s, pix.height() as f32 / s);
+    let cw = 300.0;
     let ch = (surf_h - 12.0).clamp(240.0, 640.0);
+    // under the bar's start button, or (the Windows-style layout) beside the taskbar at its start button or in its middle
+    let (cx, cy) = match &m.hang {
+        Some(hang) => hang.place((surf_w, surf_h), (cw, ch)),
+        None => (8.0, 3.0),
+    };
     let rr =
         |pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba| paint::fill_rounded(pix, x * s, y * s, w * s, h * s, r * s, c);
     let text = |pix: &mut Pixmap, font: &ab_glyph::FontVec, size: f32, x: f32, y: f32, c: Rgba, t: &str| {
@@ -1954,7 +1978,8 @@ pub fn paint_start_folders(
     if let (Some(ci), Some(y0)) = (v.cat, cat_y) {
         if let Some((name, list)) = folders.get(ci) {
             let sw = 290.0;
-            let sx = cx + cw + 4.0;
+            // on its right, or on its left where the screen ends (a taskbar on the right)
+            let sx = if cx + cw + 4.0 + sw > surf_w { cx - 4.0 - sw } else { cx + cw + 4.0 };
             let vis_max = (((surf_h - 16.0) - 52.0) / row_h).floor().max(3.0) as usize;
             let shown = list.len().min(vis_max);
             let sh = 44.0 + shown as f32 * row_h + 8.0;
@@ -2185,12 +2210,16 @@ mod tests {
     #[test]
     fn the_dock_peeks_over_a_full_screen_window_from_its_edge() {
         let out = (0.0, 0.0, 1210.0, 834.0);
-        assert!(!dock_peeks(DockPos::Bottom, out, 100.0, (600.0, 700.0), false), "not from the middle of the screen");
-        assert!(dock_peeks(DockPos::Bottom, out, 100.0, (600.0, 833.0), false), "pushed against the bottom edge");
-        assert!(dock_peeks(DockPos::Bottom, out, 100.0, (600.0, 760.0), true), "it stays while the pointer is on it");
-        assert!(!dock_peeks(DockPos::Bottom, out, 100.0, (600.0, 600.0), true), "and goes once it is well above it");
-        assert!(dock_peeks(DockPos::Left, (3000.0, 0.0, 3440.0, 1440.0), 100.0, (3000.0, 500.0), false));
-        assert!(!dock_peeks(DockPos::Bottom, out, 100.0, (1300.0, 833.0), false), "another screen's edge does not count");
+        assert!(!dock_peeks(TaskbarEdge::Bottom, out, 100.0, (600.0, 700.0), false), "not from the middle of the screen");
+        assert!(dock_peeks(TaskbarEdge::Bottom, out, 100.0, (600.0, 833.0), false), "pushed against the bottom edge");
+        assert!(dock_peeks(TaskbarEdge::Bottom, out, 100.0, (600.0, 760.0), true), "it stays while the pointer is on it");
+        assert!(!dock_peeks(TaskbarEdge::Bottom, out, 100.0, (600.0, 600.0), true), "and goes once it is well above it");
+        assert!(dock_peeks(TaskbarEdge::Left, (3000.0, 0.0, 3440.0, 1440.0), 100.0, (3000.0, 500.0), false));
+        assert!(!dock_peeks(TaskbarEdge::Bottom, out, 100.0, (1300.0, 833.0), false), "another screen's edge does not count");
+        // the auto-hidden taskbar at the top stays while the pointer is within its reach
+        assert!(
+            dock_peeks(TaskbarEdge::Top, out, 72.0, (600.0, 60.0), true) && !dock_peeks(TaskbarEdge::Top, out, 72.0, (600.0, 90.0), true)
+        );
     }
 
     use super::*;
@@ -2246,6 +2275,7 @@ mod tests {
             tray: vec![],
             addons: vec![],
             now_secs: 0,
+            hang: None,
             hibernate: false,
             conf: PanelConf::default(),
             dark: true,
@@ -2307,6 +2337,7 @@ mod tests {
             tray: vec![],
             addons: vec![],
             now_secs: 0,
+            hang: None,
             hibernate: false,
             conf: PanelConf::default(),
             dark: true,
@@ -2436,6 +2467,7 @@ mod tests {
             tray: vec![],
             addons: vec![],
             now_secs: 0,
+            hang: None,
             hibernate: false,
             conf,
             dark: true,

@@ -90,6 +90,8 @@ pub fn paint(
         checked: Option<bool>,
         sub: bool,
         icon: Option<usize>,
+        /// The taskbar's menu: the picture in front of the entry (its id, `taskbar::paint_menu_glyph`).
+        glyph: Option<i32>,
         act: Option<RowAct>,
     }
     let mut rows: Vec<Row> = vec![];
@@ -108,6 +110,7 @@ pub fn paint(
                     checked: None,
                     sub: false,
                     icon: Some(i),
+                    glyph: None,
                     act: Some(RowAct::Activate(it.key.clone())),
                 });
             }
@@ -119,6 +122,7 @@ pub fn paint(
                     checked: None,
                     sub: false,
                     icon: None,
+                    glyph: None,
                     act: None,
                 });
             }
@@ -133,6 +137,7 @@ pub fn paint(
                     checked: None,
                     sub: false,
                     icon: None,
+                    glyph: None,
                     act: Some(RowAct::Back),
                 });
             }
@@ -151,6 +156,7 @@ pub fn paint(
                     checked: m.checked,
                     sub: !m.children.is_empty(),
                     icon: None,
+                    glyph: (key == crate::taskbar::MENU && !m.separator).then_some(m.id),
                     act,
                 });
             }
@@ -162,19 +168,26 @@ pub fn paint(
                     checked: None,
                     sub: false,
                     icon: None,
+                    glyph: None,
                     act: None,
                 });
             }
         }
     }
     let height: f32 = rows.iter().map(|r| if r.sep { SEP_H } else { ROW_H }).sum::<f32>() + 12.0;
-    let cx = (pop.anchor_x - CARD_W / 2.0).clamp(8.0, (w - CARD_W - 8.0).max(8.0));
-    let from_bottom = match &pop.mode {
-        TrayMode::Windows { .. } => true,
-        TrayMode::Menu { key, .. } => key.starts_with("dock:"),
-        _ => false,
+    let (cx, cy) = match &model.hang {
+        // the Windows-style layout: beside the taskbar, at what opened it
+        Some(hang) => hang.place((w, pix.height() as f32 / s), (CARD_W, height)),
+        None => {
+            let from_bottom = match &pop.mode {
+                TrayMode::Windows { .. } => true,
+                TrayMode::Menu { key, .. } => key.starts_with("dock:"),
+                _ => false,
+            };
+            let cx = (pop.anchor_x - CARD_W / 2.0).clamp(8.0, (w - CARD_W - 8.0).max(8.0));
+            (cx, if from_bottom { (pix.height() as f32 / s - height - 4.0).max(3.0) } else { 3.0 })
+        }
     };
-    let cy = if from_bottom { (pix.height() as f32 / s - height - 4.0).max(3.0) } else { 3.0 };
     paint::fill_rounded(pix, cx * s, cy * s, CARD_W * s, height * s, 12.0 * s, bg);
     paint::stroke_rounded(pix, (cx + 0.5) * s, (cy + 0.5) * s, (CARD_W - 1.0) * s, (height - 1.0) * s, 12.0 * s, s, border);
     let mut y = cy + 6.0;
@@ -199,7 +212,15 @@ pub fn paint(
             }
             tx = cx + 42.0;
         }
-        if let Some(c) = r.checked {
+        if let Some(id) = r.glyph {
+            crate::taskbar::paint_menu_glyph(pix, s, id, r.checked, (cx + 14.0, y + 6.0), col);
+            // the current edge: a tick at the end ("Lock the taskbar" has its tick in front)
+            if r.checked == Some(true) && crate::taskbar::menu_choice(id).is_some_and(|c| matches!(c, crate::taskbar::MenuChoice::Edge(_)))
+            {
+                crate::taskbar::paint_tick(pix, s, (cx + CARD_W - 22.0, y + ROW_H / 2.0), paint::accent(255));
+            }
+            tx = cx + 42.0;
+        } else if let Some(c) = r.checked {
             if c {
                 // a small filled dot: the fonts have no tick mark
                 paint::fill_circle(pix, (cx + 20.0) * s, (y + ROW_H / 2.0) * s, 3.5 * s, col);

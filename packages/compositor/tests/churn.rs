@@ -19,6 +19,9 @@
 //!   YGGDRASIL_TEST_PANEL=$PWD/../../target/debug/yggdrasil-panel cargo test --test churn -- --ignored --nocapture
 //! YGGDRASIL_CHURN_ROUNDS=N  measured rounds (default 20). The X11 half needs Xwayland; without it only Wayland windows churn,
 //! unless YGGDRASIL_TEST_APPS_REQUIRED is set (CI), which then fails.
+//! YGGDRASIL_CHURN_LAYOUT=windows  the same with the Windows-style layout (Settings > Appearance > Layout): the apps' buttons on
+//! the taskbar along the bottom (its start button and apps from the left) instead of the dock's icons; the default is the
+//! macOS-style layout.
 //!
 //! The panel runs as in tests/apps.rs, with one difference: its PATH is a folder of the test's own holding only fc-match (its
 //! fonts), so a click that lands on the trash or on an app with no window starts nothing.
@@ -431,8 +434,18 @@ fn x11_round(x: &RustConnection, root: u32, display: &str, rng: &mut Rng) {
 
 // ------------------------------------------------------------------ the dock and Alt+Tab
 
-/// The middle of the dock's slot `i` (14 in, then an icon as tall as the dock less 24 and a gap of 10 per slot).
+/// The Windows-style layout (YGGDRASIL_CHURN_LAYOUT=windows): the taskbar in place of the dock.
+fn windows_layout() -> bool {
+    std::env::var("YGGDRASIL_CHURN_LAYOUT").is_ok_and(|v| v == "windows")
+}
+
+/// The middle of the dock's slot `i` (14 in, then an icon as tall as the dock less 24 and a gap of 10 per slot), or of the
+/// taskbar's app button `i` (8 in, the start button and each app 40 px with 4 between, 48 px tall).
 fn dock_slot(comp: &Compositor, i: usize) -> Option<(i32, i32)> {
+    if windows_layout() {
+        let bar = layer(&comp.layers(), "yggdrasil-taskbar").cloned().filter(|b| b.size.0 > 0)?;
+        return Some((bar.at.0 + 8 + 44 * (i as i32 + 1) + 20, bar.at.1 + 24));
+    }
     let dock = layer(&comp.layers(), "yggdrasil-dock").cloned()?;
     let icon = dock.size.1 - 24;
     Some((dock.at.0 + 14 + i as i32 * (icon + 10) + icon / 2, dock.at.1 + 9 + icon / 2))
@@ -626,7 +639,12 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
     let _l = limit(120 + 20 * rounds as u64, "windows churning");
     // the desktop as it is by default: animations on (no "reduce motion"), nothing pinned in the dock
     let setup = |dir: &Path| {
-        std::fs::remove_file(dir.join("home/.config/yggdrasil/panel.conf")).unwrap();
+        let conf = dir.join("home/.config/yggdrasil/panel.conf");
+        if windows_layout() {
+            std::fs::write(conf, "layout = windows\ntaskbar_align = start\n").unwrap();
+        } else {
+            std::fs::remove_file(conf).unwrap();
+        }
         std::fs::write(dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
     };
     let (comp, display) = if x11 {
@@ -640,9 +658,10 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
     let path = panel_path(&comp.dir);
     let env = [("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil"), ("PATH", path.as_str())];
     let mut p = App::start(&comp, &panel, Some(&bus), &env);
-    wait_for(&comp, &mut p, 60, "the bar and the dock", |c| {
+    let shelf: &[&str] = if windows_layout() { &["yggdrasil-taskbar"] } else { &["yggdrasil-panel", "yggdrasil-dock"] };
+    wait_for(&comp, &mut p, 60, "the bar and the dock, or the taskbar", |c| {
         let l = c.layers();
-        ["yggdrasil-panel", "yggdrasil-dock"].iter().all(|ns| layer(&l, ns).is_some_and(|x| x.size.0 > 0))
+        shelf.iter().all(|ns| layer(&l, ns).is_some_and(|x| x.size.0 > 0))
     });
     println!("churn: {} measured rounds of {WAYLAND_PER_ROUND} Wayland and {} X11 windows", rounds, if x11 { X11_PER_ROUND } else { 0 });
 
@@ -669,11 +688,17 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
     });
     let resident_count = RESIDENTS.len() + x.is_some() as usize;
     comp.wait(20, "the residents listed", |c| c.windows().len() == resident_count);
-    wait_for(&comp, &mut p, 20, "the residents in the dock", |c| {
-        // nothing pinned: one icon per resident, then the trash
-        layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + (resident_count as i32 + 1) * (d.size.1 - 24 + 10) - 10)
-    });
-    let dock_width = layer(&comp.layers(), "yggdrasil-dock").unwrap().size.0;
+    // the taskbar keeps its length whatever it holds: the panel is given a moment instead
+    let dock_width = if windows_layout() {
+        std::thread::sleep(Duration::from_secs(1));
+        0
+    } else {
+        wait_for(&comp, &mut p, 20, "the residents in the dock", |c| {
+            // nothing pinned: one icon per resident, then the trash
+            layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == 28 + (resident_count as i32 + 1) * (d.size.1 - 24 + 10) - 10)
+        });
+        layer(&comp.layers(), "yggdrasil-dock").unwrap().size.0
+    };
 
     let stop = AtomicBool::new(false);
     let waits = Mutex::new(Waits::default());
@@ -716,7 +741,7 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
             // settled: every churned window gone, the dock back at its size (the panel caught up), the animations over
             comp.wait(10, "only the residents left", |c| c.windows().len() == resident_count);
             wait_for(&comp, &mut p, 10, "the dock back at its size", |c| {
-                layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == dock_width) && !list_open(c)
+                (windows_layout() || layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 == dock_width)) && !list_open(c)
             });
             std::thread::sleep(Duration::from_millis(1000));
             assert!(p.running(), "the panel ended in round {round}: {}", p.log());

@@ -62,6 +62,107 @@ impl DockPos {
     pub fn vertical(self) -> bool {
         self != DockPos::Bottom
     }
+
+    /// The same edge as the taskbar names it.
+    pub fn edge(self) -> TaskbarEdge {
+        match self {
+            DockPos::Bottom => TaskbarEdge::Bottom,
+            DockPos::Left => TaskbarEdge::Left,
+            DockPos::Right => TaskbarEdge::Right,
+        }
+    }
+}
+
+/// How the desktop is arranged (Settings > Appearance > Layout).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DesktopLayout {
+    /// The top bar with the notch, and the dock (the default).
+    MacOs,
+    /// No top bar: one taskbar on any edge, with the start button, the apps, quick settings and the notification centre.
+    Windows,
+}
+
+impl DesktopLayout {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DesktopLayout::MacOs => "macos",
+            DesktopLayout::Windows => "windows",
+        }
+    }
+
+    pub fn parse(v: &str) -> Option<DesktopLayout> {
+        Some(match v {
+            "macos" => DesktopLayout::MacOs,
+            "windows" => DesktopLayout::Windows,
+            _ => return None,
+        })
+    }
+}
+
+/// The screen edge the Windows-style taskbar sits on (dragged there, or chosen in Settings).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TaskbarEdge {
+    Bottom,
+    Left,
+    Right,
+    Top,
+}
+
+impl TaskbarEdge {
+    pub const ALL: [TaskbarEdge; 4] = [TaskbarEdge::Bottom, TaskbarEdge::Left, TaskbarEdge::Right, TaskbarEdge::Top];
+
+    /// Left and right: the taskbar runs down the screen.
+    pub fn vertical(self) -> bool {
+        matches!(self, TaskbarEdge::Left | TaskbarEdge::Right)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskbarEdge::Bottom => "bottom",
+            TaskbarEdge::Left => "left",
+            TaskbarEdge::Right => "right",
+            TaskbarEdge::Top => "top",
+        }
+    }
+
+    pub fn parse(v: &str) -> Option<TaskbarEdge> {
+        TaskbarEdge::ALL.into_iter().find(|e| e.as_str() == v)
+    }
+}
+
+/// Where the taskbar's start button and apps sit along it: at its start (the left of a bottom or top taskbar, the top of a side
+/// one) or in its middle. Settings names the start Left or Top by the taskbar's edge.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TaskbarAlign {
+    Start,
+    Center,
+}
+
+impl TaskbarAlign {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskbarAlign::Start => "start",
+            TaskbarAlign::Center => "center",
+        }
+    }
+
+    /// "start" (or the edge's own word, "left" or "top"), "center" or "centre".
+    pub fn parse(v: &str) -> Option<TaskbarAlign> {
+        Some(match v {
+            "start" | "left" | "top" => TaskbarAlign::Start,
+            "center" | "centre" => TaskbarAlign::Center,
+            _ => return None,
+        })
+    }
+
+    /// The word for the start on a taskbar along `edge`: Left on a bottom or top one, Top on a side one.
+    pub fn start_name(edge: TaskbarEdge) -> &'static str {
+        if edge.vertical() {
+            "Top"
+        } else {
+            "Left"
+        }
+    }
 }
 
 /// Where Minos opens a new window or tab.
@@ -167,6 +268,17 @@ pub const TEXT_SCALE_MAX: u16 = 250;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PanelConf {
+    /// The macOS-style top bar and dock, or the Windows-style taskbar.
+    pub layout: DesktopLayout,
+    /// The edge the taskbar sits on (the Windows-style layout).
+    pub taskbar_edge: TaskbarEdge,
+    /// The start button and the apps at the taskbar's start or in its middle.
+    pub taskbar_align: TaskbarAlign,
+    /// The taskbar cannot be moved: no drag, and its menu has no edges (Settings still moves it).
+    pub taskbar_locked: bool,
+    /// The taskbar reserves no room and stays away until the pointer reaches its edge, as the dock comes back over a full-screen
+    /// window.
+    pub taskbar_autohide: bool,
     /// The screen edge the dock sits on.
     pub dock_pos: DockPos,
     /// Dock icon size in pixels (the dock grows around it).
@@ -232,6 +344,11 @@ pub struct PanelConf {
 impl Default for PanelConf {
     fn default() -> Self {
         PanelConf {
+            layout: DesktopLayout::MacOs,
+            taskbar_edge: TaskbarEdge::Bottom,
+            taskbar_align: TaskbarAlign::Center,
+            taskbar_locked: true,
+            taskbar_autohide: false,
             dock_pos: DockPos::Bottom,
             dock_icon: 44,
             dock_gap: 4,
@@ -298,6 +415,11 @@ impl PanelConf {
             let (k, v) = (k.trim(), v.trim());
             let num = v.trim_end_matches('%').trim().parse::<u32>().ok();
             match k {
+                "layout" => c.layout = DesktopLayout::parse(v).unwrap_or(c.layout),
+                "taskbar_edge" => c.taskbar_edge = TaskbarEdge::parse(v).unwrap_or(c.taskbar_edge),
+                "taskbar_align" => c.taskbar_align = TaskbarAlign::parse(v).unwrap_or(c.taskbar_align),
+                "taskbar_locked" => c.taskbar_locked = !matches!(v, "no" | "false" | "off" | "0"),
+                "taskbar_autohide" => c.taskbar_autohide = matches!(v, "yes" | "true" | "on" | "1"),
                 "dock_pos" => {
                     c.dock_pos = match v {
                         "left" => DockPos::Left,
@@ -365,7 +487,12 @@ impl PanelConf {
     pub fn to_text(&self) -> String {
         format!(
             "# How the top bar and dock look. Edited by Settings (Appearance).\n\
-             dock_pos = {}\ndock_icon = {}\ndock_gap = {}\nclock_24h = {}\nstart_theme = {}\ndock_opacity = {}\ndock_color = {}\nbar_opacity = {}\nbar_color = {}\nclipboard_history = {}\nsearch_subfolders = {}\nshow_hidden = {}\ndrive_status = {}\ndeveloper = {}\nnotify_toasts = {}\nnotify_pane = {}\nnotify_dnd = {}\nnotify_sound = {}\nown_wallpaper = {}\ntext_scale = {}\nreduce_motion = {}\nhigh_contrast = {}\ncolor_filter = {}\nassistant_speaks = {}\nvoice_wave = {}\nsecurity_alerts = {}\nminos_first_window = {}\nminos_more_windows = {}\nminos_new_tab = {}\nminos_transparent = {}\nminos_opacity = {}\n",
+             layout = {}\ntaskbar_edge = {}\ntaskbar_align = {}\ntaskbar_locked = {}\ntaskbar_autohide = {}\ndock_pos = {}\ndock_icon = {}\ndock_gap = {}\nclock_24h = {}\nstart_theme = {}\ndock_opacity = {}\ndock_color = {}\nbar_opacity = {}\nbar_color = {}\nclipboard_history = {}\nsearch_subfolders = {}\nshow_hidden = {}\ndrive_status = {}\ndeveloper = {}\nnotify_toasts = {}\nnotify_pane = {}\nnotify_dnd = {}\nnotify_sound = {}\nown_wallpaper = {}\ntext_scale = {}\nreduce_motion = {}\nhigh_contrast = {}\ncolor_filter = {}\nassistant_speaks = {}\nvoice_wave = {}\nsecurity_alerts = {}\nminos_first_window = {}\nminos_more_windows = {}\nminos_new_tab = {}\nminos_transparent = {}\nminos_opacity = {}\n",
+            self.layout.as_str(),
+            self.taskbar_edge.as_str(),
+            self.taskbar_align.as_str(),
+            if self.taskbar_locked { "yes" } else { "no" },
+            if self.taskbar_autohide { "yes" } else { "no" },
             match self.dock_pos {
                 DockPos::Bottom => "bottom",
                 DockPos::Left => "left",
@@ -461,6 +588,11 @@ mod tests {
     #[test]
     fn round_trips() {
         let c = PanelConf {
+            layout: DesktopLayout::Windows,
+            taskbar_edge: TaskbarEdge::Left,
+            taskbar_align: TaskbarAlign::Start,
+            taskbar_locked: false,
+            taskbar_autohide: true,
             dock_pos: DockPos::Right,
             dock_icon: 60,
             dock_gap: 0,
@@ -519,5 +651,27 @@ mod tests {
         assert_eq!(PanelConf::parse("color_filter = tritanopia").color_filter, ColorFilter::Tritanopia);
         assert_eq!(PanelConf::parse("color_filter = ../x").color_filter, ColorFilter::None, "only the filters there are");
         assert!(ColorFilter::ALL.iter().all(|f| ColorFilter::parse(f.as_str()) == Some(*f)));
+    }
+
+    #[test]
+    fn the_layout_and_the_taskbar_read_back_and_fall_back_to_the_defaults() {
+        let d = PanelConf::default();
+        assert_eq!((d.layout, d.taskbar_edge, d.taskbar_align), (DesktopLayout::MacOs, TaskbarEdge::Bottom, TaskbarAlign::Center));
+        assert!(d.taskbar_locked && !d.taskbar_autohide, "locked until unlocked, shown until auto-hidden");
+        assert!(PanelConf::parse("taskbar_autohide = yes").taskbar_autohide);
+        assert_eq!(DockPos::Left.edge(), TaskbarEdge::Left);
+        let c = PanelConf::parse("layout = windows\ntaskbar_edge = top\ntaskbar_align = start\ntaskbar_locked = no\n");
+        assert_eq!((c.layout, c.taskbar_edge, c.taskbar_align), (DesktopLayout::Windows, TaskbarEdge::Top, TaskbarAlign::Start));
+        assert!(!c.taskbar_locked);
+        assert_eq!(PanelConf::parse("taskbar_align = top").taskbar_align, TaskbarAlign::Start, "the edge's own word");
+        let junk = PanelConf::parse("layout = amiga\ntaskbar_edge = middle\ntaskbar_align = right\n");
+        assert_eq!((junk.layout, junk.taskbar_edge, junk.taskbar_align), (d.layout, d.taskbar_edge, d.taskbar_align));
+        assert_eq!((TaskbarAlign::start_name(TaskbarEdge::Bottom), TaskbarAlign::start_name(TaskbarEdge::Right)), ("Left", "Top"));
+        assert!(TaskbarEdge::ALL.iter().all(|e| TaskbarEdge::parse(e.as_str()) == Some(*e)));
+        assert!(TaskbarEdge::Left.vertical() && TaskbarEdge::Right.vertical() && !TaskbarEdge::Top.vertical());
+        for e in TaskbarEdge::ALL {
+            let c = PanelConf { layout: DesktopLayout::Windows, taskbar_edge: e, ..PanelConf::default() };
+            assert_eq!(PanelConf::parse(&c.to_text()), c);
+        }
     }
 }

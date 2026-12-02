@@ -18,6 +18,8 @@
 #                          the same in a rootless podman container (Arch with sway; made on first use, which needs the network),
 #                          for a machine without sway. The container gets no network, no display and no runtime folder of yours.
 #   LEAK_CYCLES=40 ...     more rounds (default 20)
+#   LEAK_LAYOUT=windows ...  the Windows-style layout (the taskbar instead of the bar and the dock); every round also opens and
+#                          closes the taskbar's menu and moves the taskbar to another edge (default: the macOS-style layout)
 #
 # Needs busctl (systemd), dbus-run-session (dbus) and a sans-serif font, and sway for the sway variant. It never touches the
 # running desktop: it has its own runtime folder, Wayland socket, session bus and home folder, an empty folder in place of
@@ -69,7 +71,8 @@ if [ "${1:-}" = "--podman" ]; then
         [ -x "$comp" ] || { echo "leak-stress: no compositor binary (build it: cd packages/compositor && cargo build)" >&2; exit 2; }
         extra=(-v "$(dirname "$comp"):/compositor:ro" -e YGGDRASIL_COMPOSITOR="/compositor/$(basename "$comp")")
     fi
-    exec podman run --rm --network=none --user ci -e LEAK_CYCLES="${LEAK_CYCLES:-20}" -e LEAK_COMPOSITOR="$compositor" "${extra[@]}" \
+    exec podman run --rm --network=none --user ci -e LEAK_CYCLES="${LEAK_CYCLES:-20}" -e LEAK_COMPOSITOR="$compositor" \
+        -e LEAK_LAYOUT="${LEAK_LAYOUT:-macos}" "${extra[@]}" \
         -v "$here:/leak-stress:ro" -v "$(dirname "$panel"):/panel:ro" "$image" /leak-stress/leak-stress.sh "/panel/$(basename "$panel")"
 fi
 
@@ -103,13 +106,14 @@ if [ -z "${LEAK_STRESS_INNER:-}" ]; then
         -u WAYLAND_SOCKET -u NIRI_SOCKET -u YGGDRASIL_COMPOSITOR_CTL \
         XDG_RUNTIME_DIR="$work/run" HOME="$work/home" YGGDRASIL_PANEL_INPUT="$work/input" LEAK_STRESS_INNER="$work" \
         LEAK_STRESS_PANEL="$(readlink -f "$panel")" LEAK_COMPOSITOR="$compositor" LEAK_STRESS_COMPOSITOR="$comp" \
+        LEAK_LAYOUT="${LEAK_LAYOUT:-macos}" \
         dbus-run-session -- "$0"
 fi
 
 work=$LEAK_STRESS_INNER
 panel=$LEAK_STRESS_PANEL
 cycles=${LEAK_CYCLES:-20}
-cycles=$(((cycles + 1) / 2 * 2)) # even: the screen ends at the size it had after the warm-up
+cycles=$(((cycles + 3) / 4 * 4)) # a multiple of four: the screen ends at the size (and the taskbar on the edge) it had after the warm-up
 # after the warm-up the count may wobble by a few (a surface holds one to four buffers, depending on what the compositor has let
 # go of yet); a leak adds at least one per pop-up, per toast and per surface at each size change, so dozens over the rounds
 slack_count=${LEAK_SLACK_COUNT:-8}
@@ -174,6 +178,17 @@ mappings() {
     awk '/^[0-9a-f]+-[0-9a-f]+ / { mine = ($0 ~ /memfd:yggdrasil-panel/); if (mine) n++ } mine && $1 == "Size:" { kb += $2 } END { printf "%d %d\n", n, kb }' "/proc/$comp_pid/smaps"
 }
 
+layout=${LEAK_LAYOUT:-macos}
+case "$layout" in
+    macos | windows) ;;
+    *) echo "leak-stress: LEAK_LAYOUT is macos or windows, not '$layout'" >&2; exit 2 ;;
+esac
+mkdir -p "$HOME/.config/yggdrasil"
+conf=$HOME/.config/yggdrasil/panel.conf
+# unlocked, so the taskbar's menu offers its edges
+printf 'layout = %s\ntaskbar_locked = no\n' "$layout" > "$conf"
+echo "leak-stress: the $layout layout"
+
 YGGDRASIL_A11Y=off "$panel" >"$work/panel.log" 2>&1 &
 panel_pid=$!
 
@@ -210,8 +225,30 @@ done
 [ -n "$ready" ] || fail "the panel did not come up within 30 s"
 
 modes=(1280x720 1600x900)
+# the taskbar starts at the bottom; round i puts it on edges[i % 4], so it ends there after the warm-up and the last round
+edges=(bottom left top right)
 round() {
     local i=$1 id
+    if [ "$layout" = windows ]; then
+        # the taskbar's menu (a right click on its empty part: its first 20 px, before the centred start button) and a click
+        # beside it that closes it, then the taskbar to the next edge, as its menu and Settings move it
+        if [ "$LEAK_COMPOSITOR" = yggdrasil ]; then
+            local at
+            at=$("$LEAK_STRESS_COMPOSITOR" ctl --socket "$ctl" layers | awk -F'\t' '$2 == "yggdrasil-taskbar" { split($4, a, ","); print a[1] + 20, a[2] + 20 }')
+            if [ -n "$at" ]; then
+                # shellcheck disable=SC2086 # x and y
+                "$LEAK_STRESS_COMPOSITOR" ctl --socket "$ctl" pointer $at >/dev/null
+                "$LEAK_STRESS_COMPOSITOR" ctl --socket "$ctl" click right >/dev/null
+                sleep 0.4
+                "$LEAK_STRESS_COMPOSITOR" ctl --socket "$ctl" pointer 640 360 >/dev/null
+                "$LEAK_STRESS_COMPOSITOR" ctl --socket "$ctl" click left >/dev/null
+                sleep 0.3
+            fi
+        fi
+        sed -i "/^taskbar_edge/d" "$conf"
+        echo "taskbar_edge = ${edges[$((i % 4))]}" >> "$conf"
+        sleep 0.6
+    fi
     id=$(notify "$i")
     sleep 0.4
     [ -n "$id" ] && close_notif "$id"
@@ -228,13 +265,14 @@ round() {
     sleep 0.6
 }
 
-# warm-up: every kind of surface made once, the screen back at its first size, then a moment to settle
-for i in 1 2; do round "$i"; done
+# warm-up: every kind of surface made once (the taskbar on every edge), the screen and the taskbar back as they were, then a
+# moment to settle
+for i in 1 2 3 4; do round "$i"; done
 sleep 1.5
 read -r base_n base_kb < <(mappings)
 echo "leak-stress: after the warm-up: $base_n mappings, $base_kb kB"
 
-for i in $(seq 3 $((cycles + 2))); do
+for i in $(seq 5 $((cycles + 4))); do
     round "$i"
     kill -0 "$panel_pid" 2>/dev/null || fail "the panel ended during round $i"
     kill -0 "$comp_pid" 2>/dev/null || fail "the compositor ended during round $i"
