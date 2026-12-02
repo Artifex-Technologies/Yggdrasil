@@ -65,6 +65,31 @@ pub struct Scene<'a> {
     pub power: &'a [PowerButton<'a>],
     /// The password field has the keyboard focus (not a power button): its accent edge is drawn bright.
     pub field_focus: bool,
+    /// Bigger text, high contrast (the login screen's copy of Settings > Accessibility).
+    pub look: Look,
+}
+
+/// How the sign-in is drawn for someone who needs it (YGG-34; the login screen reads it from its copy of Settings >
+/// Accessibility, yggdrasil_conf::greeter): the account, the field, the messages and the power buttons `text` times bigger
+/// (the clock is big already), and high contrast: black, white, and the accent made bright enough to read at 7:1 on black
+/// (with black on it), fields and buttons outlined in white, no wallpaper.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub text: f32,
+    pub high_contrast: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look { text: 1.0, high_contrast: false }
+    }
+}
+
+impl Look {
+    #[allow(dead_code)] // the login screen's (the lock follows only the screen's scale)
+    pub fn of(a: &yggdrasil_conf::greeter::Access) -> Look {
+        Look { text: f32::from(a.text_scale) / 100.0, high_contrast: a.high_contrast }
+    }
 }
 
 /// A power button as the login screen shows it: its label (the question while it asks), and whether it has the keyboard
@@ -78,6 +103,82 @@ pub struct PowerButton<'a> {
 
 const TEXT: Rgba = (240, 236, 250, 255);
 const DIM: Rgba = (190, 184, 208, 255);
+const WHITE: Rgba = (255, 255, 255, 255);
+const BLACK: Rgba = (0, 0, 0, 255);
+/// Dim text in high contrast: 15:1 on black.
+const HC_DIM: Rgba = (230, 230, 230, 255);
+
+/// The colours of one frame: the design's own, or high contrast's.
+struct Ink {
+    hc: bool,
+    text: Rgba,
+    dim: Rgba,
+    hint: Rgba,
+    error: Rgba,
+    accent: Rgba,
+    /// Text and signs on the accent.
+    on_accent: Rgba,
+}
+
+fn ink(s: &Scene) -> Ink {
+    if s.look.high_contrast {
+        // the error colour: 10:1 on black
+        Ink {
+            hc: true,
+            text: WHITE,
+            dim: HC_DIM,
+            hint: HC_DIM,
+            error: (255, 150, 150, 255),
+            accent: readable_on_black(s.accent),
+            on_accent: BLACK,
+        }
+    } else {
+        Ink { hc: false, text: TEXT, dim: DIM, hint: (190, 184, 205, 200), error: (240, 110, 110, 255), accent: s.accent, on_accent: WHITE }
+    }
+}
+
+impl Ink {
+    /// The design's own colour, or `hc` in high contrast.
+    fn or(&self, own: Rgba, hc: Rgba) -> Rgba {
+        if self.hc {
+            hc
+        } else {
+            own
+        }
+    }
+}
+
+/// The relative luminance of a colour (WCAG 2).
+fn luminance(c: Rgba) -> f32 {
+    let lin = |v: u8| {
+        let s = f32::from(v) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2)
+}
+
+/// The accent moved toward white until it reads at 7:1 on black (and black text on it at 7:1 too), as Settings' high
+/// contrast does for the egui apps.
+pub fn readable_on_black(c: Rgba) -> Rgba {
+    (0..=20)
+        .map(|i| {
+            let k = i as f32 / 20.0;
+            let mix = |v: u8| (f32::from(v) + (255.0 - f32::from(v)) * k).round() as u8;
+            (mix(c.0), mix(c.1), mix(c.2), 255)
+        })
+        .find(|&m| (luminance(m) + 0.05) / 0.05 >= 7.0)
+        .unwrap_or(WHITE)
+}
+
+/// The text size factor for a picture `h` high: the look's, as far as the sign-in still fits (Split's column is about 320
+/// times it tall).
+fn text_scale(s: &Scene, h: f32) -> f32 {
+    s.look.text.clamp(1.0, 2.5).min((h / 320.0).max(1.0))
+}
 
 fn gradient(pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, from: (Point, Color), to: (Point, Color)) {
     let Some(shader) = LinearGradient::new(
@@ -95,7 +196,10 @@ fn gradient(pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, from: (Point, Colo
     }
 }
 
-fn shade_top_bottom(pix: &mut Pixmap, top: u8, bottom: u8) {
+fn shade_top_bottom(pix: &mut Pixmap, s: &Scene, top: u8, bottom: u8) {
+    if s.look.high_contrast {
+        return; // black already
+    }
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     gradient(
         pix,
@@ -118,6 +222,10 @@ fn shade_top_bottom(pix: &mut Pixmap, top: u8, bottom: u8) {
 }
 
 fn background(pix: &mut Pixmap, s: &Scene, dim: u8) {
+    if s.look.high_contrast {
+        pix.fill(Color::BLACK);
+        return;
+    }
     pix.fill(Color::from_rgba8(12, 9, 22, 255));
     if let Some(w) = s.wall {
         pix.draw_pixmap(0, 0, w.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
@@ -139,13 +247,14 @@ fn flat(r: u8, g: u8, b: u8, a: u8) -> Paint<'static> {
 }
 
 fn avatar(pix: &mut Pixmap, s: &Scene, cx: f32, cy: f32, r: f32) {
-    fill_circle(pix, cx, cy, r + 3.0, (255, 255, 255, 60));
+    let ink = ink(s);
+    fill_circle(pix, cx, cy, r + 3.0, ink.or((255, 255, 255, 60), WHITE));
     match (s.avatar, s.initials) {
         (None, Some(letters)) => {
-            fill_circle(pix, cx, cy, r, s.accent);
+            fill_circle(pix, cx, cy, r, ink.accent);
             let size = if letters.chars().count() > 1 { r * 0.85 } else { r * 1.1 };
             let tw = draw::text_width(&s.fonts.bold, size, letters);
-            draw::draw_text(pix, &s.fonts.bold, size, cx - tw / 2.0, cy, (255, 255, 255, 255), letters);
+            draw::draw_text(pix, &s.fonts.bold, size, cx - tw / 2.0, cy, ink.on_accent, letters);
         }
         (picture, _) => {
             // drawn on a square of its own and cut to a circle there: tiny-skia draws nothing through a mask of another
@@ -161,8 +270,8 @@ fn avatar(pix: &mut Pixmap, s: &Scene, cx: f32, cy: f32, r: f32) {
                     round.draw_pixmap(0, 0, a.as_ref(), &paint, Transform::from_scale(sc, sc).post_translate(tx, ty), None);
                 }
                 None => {
-                    fill_circle(&mut round, r, r, r, s.accent);
-                    person(&mut round, r, r, r);
+                    fill_circle(&mut round, r, r, r, ink.accent);
+                    person(&mut round, r, r, r, ink.on_accent);
                 }
             }
             let Some(mut mask) = tiny_skia::Mask::new(size, size) else { return };
@@ -179,14 +288,14 @@ fn avatar(pix: &mut Pixmap, s: &Scene, cx: f32, cy: f32, r: f32) {
 
 /// A plain person, head and shoulders, in white, for a circle of radius `r` at (cx, cy): the picture of an account whose
 /// names have no letter to show. The shoulders reach past the circle; the caller cuts them to it.
-fn person(pix: &mut Pixmap, cx: f32, cy: f32, r: f32) {
-    fill_circle(pix, cx, cy - r * 0.22, r * 0.3, (255, 255, 255, 255));
+fn person(pix: &mut Pixmap, cx: f32, cy: f32, r: f32, c: Rgba) {
+    fill_circle(pix, cx, cy - r * 0.22, r * 0.3, c);
     let mut pb = tiny_skia::PathBuilder::new();
     if let Some(oval) = Rect::from_xywh(cx - r * 0.62, cy + r * 0.2, r * 1.24, r * 1.1) {
         pb.push_oval(oval);
     }
     if let Some(path) = pb.finish() {
-        let mut paint = flat(255, 255, 255, 255);
+        let mut paint = flat(c.0, c.1, c.2, c.3);
         paint.anti_alias = true;
         pix.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
     }
@@ -218,30 +327,40 @@ pub fn full_name(account: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The password field: dots, or a hint. `light` draws it for a dark panel.
+/// The password field: dots, or a hint. In high contrast: black, outlined in white.
 fn field(pix: &mut Pixmap, s: &Scene, x: f32, y: f32, w: f32, h: f32) {
-    fill_rounded(pix, x, y, w, h, h / 2.6, (255, 255, 255, 30));
-    fill_rounded(pix, x + 0.5, y + 0.5, w - 1.0, h - 1.0, h / 2.6, (0, 0, 0, 0));
+    let ink = ink(s);
+    if ink.hc {
+        fill_rounded(pix, x, y, w, h, h / 2.6, BLACK);
+        draw::stroke_rounded(pix, (x + 1.0, y + 1.0, w - 2.0, h - 2.0), h / 2.6, 2.0, WHITE);
+    } else {
+        fill_rounded(pix, x, y, w, h, h / 2.6, (255, 255, 255, 30));
+    }
     if s.dots == 0 {
         let hint = if s.waiting { "Please wait..." } else { "Password" };
-        draw::draw_text(pix, &s.fonts.regular, h * 0.36, x + h * 0.5, y + h / 2.0, DIM, hint);
+        draw::draw_text(pix, &s.fonts.regular, h * 0.36, x + h * 0.5, y + h / 2.0, ink.dim, hint);
     } else {
         let shown = s.dots.min(20);
         let step = (h * 0.42).min((w - h) / shown.max(1) as f32);
         let total = shown as f32 * step;
         for i in 0..shown {
-            fill_circle(pix, x + (w - total) / 2.0 + i as f32 * step + step / 2.0, y + h / 2.0, h * 0.1, TEXT);
+            fill_circle(pix, x + (w - total) / 2.0 + i as f32 * step + step / 2.0, y + h / 2.0, h * 0.1, ink.text);
         }
     }
-    // the edge in the accent: bright while typing goes here, faint while a power button has the keyboard
-    let a = s.accent;
-    fill_rounded(pix, x, y + h - 2.0, w, 2.0, 1.0, (a.0, a.1, a.2, if s.field_focus { 200 } else { 60 }));
+    // the edge in the accent: bright while typing goes here, faint while a power button has the keyboard (in high contrast:
+    // a thick one, or none)
+    let a = ink.accent;
+    match (ink.hc, s.field_focus) {
+        (false, focus) => fill_rounded(pix, x, y + h - 2.0, w, 2.0, 1.0, (a.0, a.1, a.2, if focus { 200 } else { 60 })),
+        (true, true) => fill_rounded(pix, x + h / 4.0, y + h - 4.0, w - h / 2.0, 4.0, 2.0, a),
+        (true, false) => {}
+    }
 }
 
-fn message(pix: &mut Pixmap, s: &Scene, x: f32, y: f32) {
+fn message(pix: &mut Pixmap, s: &Scene, x: f32, y: f32, size: f32) {
     if !s.message.is_empty() {
-        let color = if s.hint { (190, 184, 205, 200) } else { (240, 110, 110, 255) };
-        draw::draw_text(pix, &s.fonts.regular, 16.0, x, y, color, s.message);
+        let ink = ink(s);
+        draw::draw_text(pix, &s.fonts.regular, size, x, y, if s.hint { ink.hint } else { ink.error }, s.message);
     }
 }
 
@@ -261,18 +380,23 @@ const POWER_MARGIN: f32 = 28.0;
 const POWER_GAP: f32 = 10.0;
 const POWER_TEXT: f32 = 15.0;
 
-/// Where the power buttons go in a picture `w` x `h`: a row at the bottom right, the last one in the corner. (x, y, w, h)
-/// each, in the order of `labels`; what a click hits, as well as what is drawn.
-pub fn power_layout(fonts: &Fonts, w: f32, h: f32, labels: &[&str]) -> Vec<(f32, f32, f32, f32)> {
+/// How much bigger the power buttons are drawn for `look` (with bigger text, but at most 1.75 times: they stay in a corner).
+pub fn power_scale(look: &Look) -> f32 {
+    look.text.clamp(1.0, 1.75)
+}
+
+/// Where the power buttons go in a picture `w` x `h`: a row at the bottom right, the last one in the corner, `k` times their
+/// size. (x, y, w, h) each, in the order of `labels`; what a click hits, as well as what is drawn.
+pub fn power_layout(fonts: &Fonts, w: f32, h: f32, labels: &[&str], k: f32) -> Vec<(f32, f32, f32, f32)> {
     // measured in bold: a button asking its question draws it in bold
-    let widths: Vec<f32> = labels.iter().map(|l| draw::text_width(&fonts.bold, POWER_TEXT, l).ceil() + 36.0).collect();
-    let mut x = w - POWER_MARGIN - (widths.iter().sum::<f32>() + POWER_GAP * widths.len().saturating_sub(1) as f32);
-    let y = h - POWER_MARGIN - POWER_H;
+    let widths: Vec<f32> = labels.iter().map(|l| (draw::text_width(&fonts.bold, POWER_TEXT * k, l) + 36.0 * k).ceil()).collect();
+    let mut x = w - POWER_MARGIN * k - (widths.iter().sum::<f32>() + POWER_GAP * k * widths.len().saturating_sub(1) as f32);
+    let y = h - (POWER_MARGIN + POWER_H) * k;
     widths
         .into_iter()
         .map(|bw| {
-            let r = (x.round(), y.round(), bw, POWER_H);
-            x += bw + POWER_GAP;
+            let r = (x.round(), y.round(), bw, (POWER_H * k).round());
+            x += bw + POWER_GAP * k;
             r
         })
         .collect()
@@ -283,55 +407,78 @@ fn power_buttons(pix: &mut Pixmap, s: &Scene) {
         return;
     }
     let labels: Vec<&str> = s.power.iter().map(|b| b.label).collect();
-    let a = s.accent;
-    for (b, (x, y, w, h)) in s.power.iter().zip(power_layout(s.fonts, pix.width() as f32, pix.height() as f32, &labels)) {
-        let fill = if b.asking { (a.0, a.1, a.2, 235) } else { (255, 255, 255, 26) };
+    let ink = ink(s);
+    let a = ink.accent;
+    let k = power_scale(&s.look);
+    for (b, (x, y, w, h)) in s.power.iter().zip(power_layout(s.fonts, pix.width() as f32, pix.height() as f32, &labels, k)) {
+        let fill = match (b.asking, ink.hc) {
+            (true, false) => (a.0, a.1, a.2, 235),
+            (true, true) => a,
+            (false, false) => (255, 255, 255, 26),
+            (false, true) => BLACK,
+        };
         fill_rounded(pix, x, y, w, h, h / 2.0, fill);
+        if ink.hc && !b.asking {
+            draw::stroke_rounded(pix, (x + 1.0, y + 1.0, w - 2.0, h - 2.0), (h - 2.0) / 2.0, 2.0, WHITE);
+        }
         if b.focused {
-            draw::stroke_rounded(pix, (x - 3.0, y - 3.0, w + 6.0, h + 6.0), (h + 6.0) / 2.0, 2.0, (a.0, a.1, a.2, 255));
+            let (o, width) = if ink.hc { (5.0, 3.0) } else { (3.0, 2.0) };
+            draw::stroke_rounded(pix, (x - o, y - o, w + 2.0 * o, h + 2.0 * o), (h + 2.0 * o) / 2.0, width, (a.0, a.1, a.2, 255));
         }
         let font = if b.asking { &s.fonts.bold } else { &s.fonts.regular };
-        let tw = draw::text_width(font, POWER_TEXT, b.label);
-        let color = if b.asking { (255, 255, 255, 255) } else { TEXT };
-        draw::draw_text(pix, font, POWER_TEXT, x + (w - tw) / 2.0, y + h / 2.0, color, b.label);
+        let tw = draw::text_width(font, POWER_TEXT * k, b.label);
+        let color = if b.asking { ink.on_accent } else { ink.text };
+        draw::draw_text(pix, font, POWER_TEXT * k, x + (w - tw) / 2.0, y + h / 2.0, color, b.label);
     }
 }
 
 fn split(pix: &mut Pixmap, s: &Scene) {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
+    let ink = ink(s);
+    let t = text_scale(s, h);
     background(pix, s, 0);
-    shade_top_bottom(pix, 64, 115);
+    shade_top_bottom(pix, s, 64, 115);
     // the clock, bottom left
     let big = (h * 0.13).max(48.0);
-    draw::draw_text(pix, &s.fonts.bold, big, 72.0 * h / 1080.0 + 8.0, h - 64.0 * h / 1080.0 - big * 0.9, TEXT, &s.time);
+    draw::draw_text(pix, &s.fonts.bold, big, 72.0 * h / 1080.0 + 8.0, h - 64.0 * h / 1080.0 - big * 0.9, ink.text, &s.time);
     draw::draw_text(
         pix,
         &s.fonts.regular,
-        (h * 0.028).max(16.0),
+        (h * 0.028).max(16.0) * t.min(1.5),
         76.0 * h / 1080.0 + 8.0,
         h - 64.0 * h / 1080.0 - big * 0.25 + 4.0,
-        (230, 226, 240, 220),
+        ink.or((230, 226, 240, 220), HC_DIM),
         &s.date,
     );
-    // the panel: the wallpaper blurred and darkened, a dark wash over it, a thin edge on its left
-    let pw = (w * 0.34).clamp(420.0, 560.0).min(w);
+    // the panel: the wallpaper blurred and darkened, a dark wash over it, a thin edge on its left (high contrast: black, the
+    // edge white)
+    let pw = (w * 0.34 * t).clamp(420.0 * t, 560.0 * t).min(w);
     // on a whole pixel: the 1-pixel edge below at a fractional place trips tiny-skia's anti-aliasing (a debug assertion in
     // hairline_aa, found by the compositor's headless test at 1280x720), and a whole pixel is crisper anyway
     let px = (w - pw).round();
-    if let Some(b) = s.blurred {
-        pix.draw_pixmap(0, 0, b.as_ref(), &PixmapPaint::default(), Transform::identity(), Some(&panel_mask(pix.width(), pix.height(), px)));
+    if !ink.hc {
+        if let Some(b) = s.blurred {
+            pix.draw_pixmap(
+                0,
+                0,
+                b.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                Some(&panel_mask(pix.width(), pix.height(), px)),
+            );
+        }
+        pix.fill_rect(Rect::from_xywh(px, 0.0, pw, h).unwrap(), &flat(14, 10, 26, 150), Transform::identity(), None);
     }
-    pix.fill_rect(Rect::from_xywh(px, 0.0, pw, h).unwrap(), &flat(14, 10, 26, 150), Transform::identity(), None);
-    pix.fill_rect(Rect::from_xywh(px, 0.0, 1.0, h).unwrap(), &flat(255, 255, 255, 36), Transform::identity(), None);
+    let edge = ink.or((255, 255, 255, 36), WHITE);
+    pix.fill_rect(Rect::from_xywh(px, 0.0, 1.0, h).unwrap(), &flat(edge.0, edge.1, edge.2, edge.3), Transform::identity(), None);
     // who, and the field
-    let cx = px + pw / 2.0;
-    let margin = 56.0;
-    avatar(pix, s, cx - pw / 2.0 + margin + 42.0, h / 2.0 - 130.0, 42.0);
+    let margin = 56.0 * t;
     let left = px + margin;
-    draw::draw_text(pix, &s.fonts.regular, 17.0, left, h / 2.0 - 52.0, DIM, &s.greeting);
-    draw::draw_text(pix, &s.fonts.bold, 30.0, left, h / 2.0 - 18.0, TEXT, s.user);
-    field(pix, s, left, h / 2.0 + 26.0, pw - margin * 2.0, 54.0);
-    message(pix, s, left, h / 2.0 + 110.0);
+    avatar(pix, s, left + 42.0 * t, h / 2.0 - 130.0 * t, 42.0 * t);
+    draw::draw_text(pix, &s.fonts.regular, 17.0 * t, left, h / 2.0 - 52.0 * t, ink.dim, &s.greeting);
+    draw::draw_text(pix, &s.fonts.bold, 30.0 * t, left, h / 2.0 - 18.0 * t, ink.text, s.user);
+    field(pix, s, left, h / 2.0 + 26.0 * t, pw - margin * 2.0, 54.0 * t);
+    message(pix, s, left, h / 2.0 + 110.0 * t, 16.0 * t);
 }
 
 fn panel_mask(w: u32, h: u32, from_x: f32) -> tiny_skia::Mask {
@@ -346,57 +493,56 @@ fn panel_mask(w: u32, h: u32, from_x: f32) -> tiny_skia::Mask {
 
 fn classic(pix: &mut Pixmap, s: &Scene) {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
-    pix.fill(Color::from_rgba8(10, 10, 16, 255));
+    let ink = ink(s);
+    let t = text_scale(s, h);
+    let bg = ink.or((10, 10, 16, 255), BLACK);
+    pix.fill(Color::from_rgba8(bg.0, bg.1, bg.2, 255));
     let f = s.fonts;
     let k = h / 720.0;
     let tw = draw::text_width(&f.bold, 104.0 * k, &s.time);
-    draw::draw_text(pix, &f.bold, 104.0 * k, (w - tw) / 2.0, h * 0.26, (240, 240, 246, 255), &s.time);
+    draw::draw_text(pix, &f.bold, 104.0 * k, (w - tw) / 2.0, h * 0.26, ink.or((240, 240, 246, 255), WHITE), &s.time);
     let dw = draw::text_width(&f.regular, 24.0 * k, &s.date);
-    draw::draw_text(pix, &f.regular, 24.0 * k, (w - dw) / 2.0, h * 0.26 + 76.0 * k, (160, 160, 176, 255), &s.date);
-    let (fw, fh) = (380.0 * k, 52.0 * k);
+    draw::draw_text(pix, &f.regular, 24.0 * k, (w - dw) / 2.0, h * 0.26 + 76.0 * k, ink.or((160, 160, 176, 255), HC_DIM), &s.date);
+    let (fw, fh) = ((380.0 * k * t).min(w - 40.0), 52.0 * k * t);
     let (fx, fy) = ((w - fw) / 2.0, h * 0.58);
-    let uw = draw::text_width(&f.bold, 18.0 * k, s.user);
-    draw::draw_text(pix, &f.bold, 18.0 * k, (w - uw) / 2.0, fy - 26.0 * k, (200, 200, 214, 255), s.user);
+    let uw = draw::text_width(&f.bold, 18.0 * k * t, s.user);
+    draw::draw_text(pix, &f.bold, 18.0 * k * t, (w - uw) / 2.0, fy - 26.0 * k * t, ink.or((200, 200, 214, 255), WHITE), s.user);
     field(pix, s, fx, fy, fw, fh);
-    let mw = draw::text_width(&f.regular, 16.0, s.message);
-    message(pix, s, (w - mw) / 2.0, fy + fh + 34.0 * k);
+    let mw = draw::text_width(&f.regular, 16.0 * t, s.message);
+    message(pix, s, (w - mw) / 2.0, fy + fh + 34.0 * k * t, 16.0 * t);
 }
 
 fn zen(pix: &mut Pixmap, s: &Scene) {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
+    let ink = ink(s);
+    let t = text_scale(s, h);
     background(pix, s, 90);
-    shade_top_bottom(pix, 40, 90);
+    shade_top_bottom(pix, s, 40, 90);
     let tw = draw::text_width(&s.fonts.regular, h * 0.1, &s.time);
-    draw::draw_text(pix, &s.fonts.regular, h * 0.1, (w - tw) / 2.0, h * 0.38, TEXT, &s.time);
+    draw::draw_text(pix, &s.fonts.regular, h * 0.1, (w - tw) / 2.0, h * 0.38, ink.text, &s.time);
     let dw = draw::text_width(&s.fonts.regular, (h * 0.024).max(15.0), &s.date);
-    draw::draw_text(pix, &s.fonts.regular, (h * 0.024).max(15.0), (w - dw) / 2.0, h * 0.38 + h * 0.07, DIM, &s.date);
-    let fw = 300.0;
-    field(pix, s, (w - fw) / 2.0, h * 0.58, fw, 44.0);
-    let mw = draw::text_width(&s.fonts.regular, 16.0, s.message);
-    message(pix, s, (w - mw) / 2.0, h * 0.58 + 76.0);
+    draw::draw_text(pix, &s.fonts.regular, (h * 0.024).max(15.0), (w - dw) / 2.0, h * 0.38 + h * 0.07, ink.dim, &s.date);
+    let fw = (300.0 * t).min(w - 40.0);
+    field(pix, s, (w - fw) / 2.0, h * 0.58, fw, 44.0 * t);
+    let mw = draw::text_width(&s.fonts.regular, 16.0 * t, s.message);
+    message(pix, s, (w - mw) / 2.0, h * 0.58 + 76.0 * t, 16.0 * t);
 }
 
 fn poster(pix: &mut Pixmap, s: &Scene) {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
+    let ink = ink(s);
+    let t = text_scale(s, h);
     background(pix, s, 70);
-    shade_top_bottom(pix, 50, 110);
+    shade_top_bottom(pix, s, 50, 110);
     let (hh, mm) = s.time.split_once(':').unwrap_or(("--", "--"));
     let size = h * 0.34;
     let hw = draw::text_width(&s.fonts.bold, size, hh);
     let mwid = draw::text_width(&s.fonts.bold, size, mm);
-    draw::draw_text(pix, &s.fonts.bold, size, w - 90.0 - hw.max(mwid) + (hw.max(mwid) - hw), h * 0.30, TEXT, hh);
-    draw::draw_text(
-        pix,
-        &s.fonts.bold,
-        size,
-        w - 90.0 - hw.max(mwid) + (hw.max(mwid) - mwid),
-        h * 0.30 + size * 0.95,
-        (s.accent.0, s.accent.1, s.accent.2, 255),
-        mm,
-    );
-    draw::draw_text(pix, &s.fonts.regular, (h * 0.022).max(14.0), 72.0, h - 150.0, DIM, &s.date);
-    field(pix, s, 72.0, h - 110.0, 340.0, 46.0);
-    message(pix, s, 72.0, h - 40.0);
+    draw::draw_text(pix, &s.fonts.bold, size, w - 90.0 - hw.max(mwid) + (hw.max(mwid) - hw), h * 0.30, ink.text, hh);
+    draw::draw_text(pix, &s.fonts.bold, size, w - 90.0 - hw.max(mwid) + (hw.max(mwid) - mwid), h * 0.30 + size * 0.95, ink.accent, mm);
+    draw::draw_text(pix, &s.fonts.regular, (h * 0.022).max(14.0) * t, 72.0, h - 150.0 * t, ink.dim, &s.date);
+    field(pix, s, 72.0, h - 110.0 * t, (340.0 * t).min(w - 144.0), 46.0 * t);
+    message(pix, s, 72.0, h - 40.0 * t, 16.0 * t);
 }
 
 /// A wallpaper picture, scaled to cover `w` x `h` (cropped from the middle).
@@ -543,7 +689,7 @@ mod tests {
     }
 
     /// A Split scene without a wallpaper, for `user`'s picture or initials.
-    fn split_with(fonts: &Fonts, avatar: Option<&Pixmap>, initials: Option<&str>) -> Pixmap {
+    fn split_with(fonts: &Fonts, avatar: Option<&Pixmap>, initials: Option<&str>, look: Look) -> Pixmap {
         let mut pix = Pixmap::new(1280, 720).unwrap();
         let scene = Scene {
             fonts,
@@ -562,6 +708,7 @@ mod tests {
             accent: (40, 160, 120, 255),
             power: &[],
             field_focus: true,
+            look,
         };
         paint(Design::Split, &mut pix, &scene);
         pix
@@ -581,21 +728,61 @@ mod tests {
         };
         let accent = (40, 160, 120);
         // the initials on the accent: the accent left of the letters and above them, white in them somewhere
-        let p = split_with(&fonts, None, Some("EU"));
+        let p = split_with(&fonts, None, Some("EU"), Look::default());
         assert_eq!(at(&p, cx - 34, cy), accent);
         assert_eq!(at(&p, cx, cy - 32), accent);
         assert!((cx - 20..cx + 20).any(|x| at(&p, x, cy) == (255, 255, 255)), "the letters are drawn");
         // no letters: a person, head and shoulders, on the accent
-        let p = split_with(&fonts, None, None);
+        let p = split_with(&fonts, None, None, Look::default());
         assert_eq!(at(&p, cx, cy - 9), (255, 255, 255), "the head");
         assert_eq!(at(&p, cx, cy + 32), (255, 255, 255), "the shoulders");
         assert_eq!(at(&p, cx - 34, cy - 20), accent);
         // a picture is drawn, cut to the circle (it was not before: a mask of another size draws nothing)
         let mut red = Pixmap::new(80, 60).unwrap();
         red.fill(Color::from_rgba8(220, 30, 30, 255));
-        let p = split_with(&fonts, Some(&red), Some("EU"));
+        let p = split_with(&fonts, Some(&red), Some("EU"), Look::default());
         assert_eq!(at(&p, cx, cy), (220, 30, 30));
         assert_eq!(at(&p, cx - 34, cy), (220, 30, 30));
         assert_ne!(at(&p, cx - 41, cy - 41), (220, 30, 30), "the corner is outside the circle");
+    }
+
+    #[test]
+    fn the_accent_in_high_contrast_reads_at_seven_to_one_on_black() {
+        for a in [(40, 160, 120, 255), (124, 84, 214, 255), (0, 0, 0, 255), (200, 30, 30, 255), (20, 40, 200, 255)] {
+            let r = readable_on_black(a);
+            assert!((luminance(r) + 0.05) / 0.05 >= 7.0, "{a:?} became {r:?}");
+        }
+        assert_eq!(readable_on_black((250, 250, 250, 255)), (250, 250, 250, 255), "bright enough already");
+        assert_eq!(
+            Look::of(&yggdrasil_conf::greeter::Access { text_scale: 150, high_contrast: true }),
+            Look { text: 1.5, high_contrast: true }
+        );
+    }
+
+    #[test]
+    fn high_contrast_and_bigger_text_change_the_sign_in() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let at = |p: &Pixmap, x: u32, y: u32| {
+            let c = p.pixel(x, y).unwrap();
+            (c.red(), c.green(), c.blue())
+        };
+        let p = split_with(&fonts, None, Some("EU"), Look { text: 1.5, high_contrast: true });
+        // no wallpaper, no shades: black; the panel's edge white
+        assert_eq!(at(&p, 10, 10), (0, 0, 0));
+        assert_eq!(at(&p, 600, 700), (0, 0, 0));
+        // 1.5 times: the panel 653 wide (its edge at 627), the picture's circle 63 across at (774, 165), in the readable
+        // accent with the letters in black
+        assert_eq!(at(&p, 627, 300), (255, 255, 255));
+        let (cx, cy) = (774, 165);
+        let a = readable_on_black((40, 160, 120, 255));
+        assert_eq!(at(&p, cx - 52, cy), (a.0, a.1, a.2));
+        assert_eq!(at(&p, cx, cy - 50), (a.0, a.1, a.2));
+        assert!((cx - 30..cx + 30).any(|x| at(&p, x, cy) == (0, 0, 0)), "black letters on the accent");
+        // the usual look at the same place: no circle there (it is smaller and lower)
+        let usual = split_with(&fonts, None, Some("EU"), Look::default());
+        assert_ne!(at(&usual, cx, cy - 50), (40, 160, 120));
     }
 }

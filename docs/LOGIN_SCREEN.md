@@ -51,6 +51,31 @@ screen (Split by default). It talks to **greetd**, which runs PAM and starts the
   `\n` Enter) one every half second. The greeters in the test have the test's own runtime and home folders and bus
   addresses that lead nowhere. CI runs it in the `compositor-headless` job.
 
+## Text size and high contrast (2026-12-02, YGG-34)
+
+- The login screen runs as `greeter` and cannot read anyone's panel.conf, so it has a copy of its own:
+  `/var/lib/yggdrasil/greeter/accessibility.conf` (`text_scale = 100..250`, `high_contrast = yes|no`). Settings >
+  Accessibility > Login screen > **Use these at the login screen too** writes the account's text size and high contrast
+  there through the same root helper as the main display (`pkexec /usr/lib/yggdrasil/greeter-display --accessibility SIZE
+  on|off`, polkit action `org.yggdrasil.greeter.main-display`: yes without a password for an account signed in at this
+  computer, no for anyone else), again whenever either changes while it is on; turning it off removes the copy
+  (`--accessibility off`). The latest account to turn it on wins. Without the copy the login screen looks as it always did.
+- **Bigger text:** the account, the greeting, the field, the line under it and the power buttons (at most 1.75 times) grow
+  with it, in every design, as far as the sign-in still fits the screen; the clock is big already.
+- **High contrast:** black instead of the wallpaper, white text, the field and the buttons black with a white outline, the
+  accent moved toward white until it reads at 7:1 on black (and black on it, for the initials and a button's question),
+  the error line in a light red (10:1).
+- Reduce motion is not copied: the login screen has nothing that moves.
+- The copy is read as strictly as the display's: root's, writable by nobody else, a plain file (never through a link), at
+  most 256 bytes, only comments, blank lines and the two keys once each with exactly those values; anything else and it
+  is ignored (`yggdrasil_conf::greeter::parse`, tested with hostile lines). It holds two values and names no program or path.
+- Tests: the copy's parser, its trust checks and the helper's arguments (yggdrasil-conf), the helper writing it (0644
+  whatever the umask), Settings' command, the high-contrast colours (`readable_on_black` at 7:1 for several accents) and
+  a Split picture at 1.5 times in high contrast (design.rs), and in cage with the test build: a copy saying 150 percent and
+  high contrast gives a black screen with the bigger picture in the brightened accent and a black initial; the same copy
+  made writable by others is ignored (the test build reads `YGGDRASIL_GREETER_ACCESSIBILITY`, owned by the test, instead
+  of the system's copy).
+
 ## Several screens (2026-11-13)
 
 The sign-in (clock, account, password) is on the **main display** only; every other screen is plain black, in the same frame.
@@ -98,5 +123,5 @@ The sign-in (clock, account, password) is on the **main display** only; every ot
   sign-in like with SDDM) and `/etc/labyrinth/greeter.conf` (now `/etc/yggdrasil/greeter.conf`).
 - To try it in a virtual machine (Limbo): `pacman -S greetd cage`, `systemctl disable sddm`, `systemctl enable greetd`, restart.
   A way back: `systemctl disable greetd; systemctl enable sddm` from a text console (Ctrl+Alt+F3).
-- Known limitations: no on-screen keyboard, and none of the accessibility settings of [ACCESSIBILITY.md](ACCESSIBILITY.md)
-  (the power buttons and the picture for accounts without one came on 2026-12-02, above).
+- Known limitations: no on-screen keyboard (the power buttons, the picture for accounts without one, and the text size and
+  high contrast of [ACCESSIBILITY.md](ACCESSIBILITY.md) came on 2026-12-02, above).

@@ -6,11 +6,16 @@
 //!   change.
 //! - Pointer size (`ygg-theme cursor-size`: the compositor at once, programs as they start, everything at the next sign-in).
 //! - Links to key repeat (Keyboard) and the on-screen keyboard (tablet mode, Displays).
+//! - "Use these at the login screen too": the login screen cannot read anyone's home folder, so this hands it the text size
+//!   and high contrast (yggdrasil_conf::greeter) through the root helper the panel already uses for the login screen's main
+//!   display (`pkexec /usr/lib/yggdrasil/greeter-display --accessibility SIZE on|off`; polkit: yes without a password for an
+//!   account signed in here), again whenever either changes while it is on; off removes the login screen's copy.
 //!
 //! Left out because nothing can do them yet: colour filters (the compositor has none), sticky, slow and bounce keys, mono
 //! audio (PipeWire needs a filter chain set up for it).
 
 use eframe::egui;
+use yggdrasil_conf::greeter::{self, Access};
 use yggdrasil_ui::theme::Palette;
 
 use crate::{loading, peripherals, sys, ui, App, Page};
@@ -38,6 +43,23 @@ pub struct State {
     pub cursor_size: u32,
     /// The on-screen keyboard (wvkbd) is installed.
     pub osk: bool,
+    /// The login screen's copy of the text size and high contrast, when someone shared theirs (the latest one wins).
+    pub greeter: Option<Access>,
+}
+
+/// What hands the login screen this account's text size and high contrast (`Some`), or takes them back (`None`): pkexec,
+/// the login screen's root helper and its arguments.
+pub fn login_screen_command(a: Option<&Access>) -> Vec<String> {
+    let mut cmd = vec!["pkexec".to_string(), yggdrasil_conf::display::SYSTEM_HELPER.to_string()];
+    cmd.extend(greeter::helper_args(a));
+    cmd
+}
+
+/// Runs `login_screen_command`.
+pub fn share_with_login_screen(a: Option<&Access>) -> Result<(), String> {
+    let cmd = login_screen_command(a);
+    let args: Vec<&str> = cmd[1..].iter().map(String::as_str).collect();
+    sys::act(&cmd[0], &args)
 }
 
 pub fn load() -> State {
@@ -51,6 +73,7 @@ pub fn load() -> State {
         zoom,
         cursor_size: sys::run("ygg-theme", &["cursor-size"]).and_then(|s| s.trim().parse().ok()).unwrap_or(24),
         osk: std::path::Path::new("/usr/bin/wvkbd-mobintl").exists(),
+        greeter: greeter::load(std::path::Path::new(greeter::SYSTEM_PATH), 0),
     }
 }
 
@@ -60,6 +83,9 @@ impl App {
         let mut conf = yggdrasil_conf::PanelConf::load();
         let mut conf_changed = false;
         let mut motion_changed = false;
+        // the text size or high contrast changed (what the login screen's copy holds)
+        let mut look_changed = false;
+        let mut login_screen: Option<bool> = None;
         let mut zoom: Option<f32> = None;
         let mut size: Option<u32> = None;
         ui::group(ui, pal, Some("Vision"), |ui| {
@@ -80,6 +106,7 @@ impl App {
                     if let Some(i) = ui::segmented(ui, pal, &sizes, cur) {
                         conf.text_scale = [100, 125, 150, 200][i];
                         conf_changed = true;
+                        look_changed = true;
                     }
                 },
             );
@@ -92,6 +119,7 @@ impl App {
                 |ui| {
                     if ui::switch(ui, pal, &mut conf.high_contrast).changed() {
                         conf_changed = true;
+                        look_changed = true;
                     }
                 },
             );
@@ -140,6 +168,21 @@ impl App {
                 }
             });
         });
+        ui::group(ui, pal, Some("Login screen"), |ui| {
+            let mut on = st.greeter.is_some();
+            ui::row(
+                ui,
+                pal,
+                true,
+                "Use these at the login screen too",
+                Some("Your text size and high contrast for everyone at the login screen; the latest one to turn this on wins"),
+                |ui| {
+                    if ui::switch(ui, pal, &mut on).changed() {
+                        login_screen = Some(on);
+                    }
+                },
+            );
+        });
         let mut open: Option<Page> = None;
         ui::group(ui, pal, Some("Keyboard"), |ui| {
             if ui::nav_row(ui, pal, true, "Key repeat", Some("How soon and how fast a held key repeats: under Keyboard"), |_| {}) {
@@ -164,6 +207,8 @@ impl App {
             "Not here yet: colour filters, sticky, slow and bounce keys, and mono audio. \
              Super+Alt+S starts or stops the screen reader (Orca) when it is installed.",
         );
+        // while the login screen uses this account's choice, it follows each change
+        let reshare = look_changed && st.greeter.is_some() && login_screen.is_none();
         if conf_changed {
             self.change(ctx, move || {
                 conf.save()?;
@@ -173,8 +218,15 @@ impl App {
                         d.reload()?;
                     }
                 }
+                if reshare {
+                    share_with_login_screen(Some(&Access::of(&conf)))?;
+                }
                 Ok(())
             });
+        }
+        if let Some(on) = login_screen {
+            let a = Access::of(&conf);
+            self.change(ctx, move || share_with_login_screen(on.then_some(&a)));
         }
         if let Some(n) = size {
             let arg = n.to_string();
@@ -193,5 +245,26 @@ impl App {
             Some(p) => self.open_page(p, ctx),
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_login_screen_gets_the_text_size_and_contrast_through_its_helper() {
+        let a = Access { text_scale: 150, high_contrast: true };
+        assert_eq!(
+            login_screen_command(Some(&a)),
+            ["pkexec", "/usr/lib/yggdrasil/greeter-display", "--accessibility", "150", "on"].map(String::from)
+        );
+        assert_eq!(
+            login_screen_command(None),
+            ["pkexec", "/usr/lib/yggdrasil/greeter-display", "--accessibility", "off"].map(String::from)
+        );
+        let mut c = yggdrasil_conf::PanelConf::default();
+        (c.text_scale, c.high_contrast) = (200, false);
+        assert_eq!(Access::of(&c), Access { text_scale: 200, high_contrast: false });
     }
 }

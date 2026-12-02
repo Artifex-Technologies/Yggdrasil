@@ -33,7 +33,8 @@ package() {
   install -Dm755 "$srcdir/target/release/yggdrasil-lock" "$pkgdir/usr/bin/yggdrasil-lock"
   install -Dm755 "$srcdir/target/release/yggdrasil-greeter" "$pkgdir/usr/bin/yggdrasil-greeter"
   # the main display at the login screen: the session hands its choice over through pkexec (no password for whoever is signed
-  # in here); the helper writes /var/lib/yggdrasil/greeter/display.conf, readable by all
+  # in here); the helper writes /var/lib/yggdrasil/greeter/display.conf, readable by all, and accessibility.conf beside it
+  # (the text size and high contrast Settings > Accessibility shares with the login screen)
   install -Dm755 "$srcdir/target/release/yggdrasil-greeter-display" "$pkgdir/usr/lib/yggdrasil/greeter-display"
   install -Dm644 "$_src/data/org.yggdrasil.greeter.policy" "$pkgdir/usr/share/polkit-1/actions/org.yggdrasil.greeter.policy"
   # the screen between signing in and the desktop (Yggdrasil's session starts it)

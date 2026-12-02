@@ -36,7 +36,7 @@ on one: those results are listed as "unverified".
 | Settings, Minos, admin password box (polkit), keyring-sync | egui/eframe 0.36 | **Yes in principle, but probably not active on this system (see below)**: eframe builds with AccessKit, and `accesskit_unix` / `accesskit_atspi_common` are in their Cargo.lock | Tab and arrows work in egui widgets; some custom-drawn rows (Settings rows, Minos grid) may be skipped | unverified with Orca (not installed here) |
 | Top bar, dock, start menu, notification toasts, notification pane, tray | custom tiny-skia on layer-shell (`yggdrasil-panel`) | **No**: not in the accessibility tree at all (no accesskit in its lock) | Start menu: Super, typing, Tab/arrows/Enter/Escape. Dock, bar, tray and toast buttons: no keyboard path | the biggest gap |
 | Lock screen | custom (`yggdrasil-lock`) | **Yes** since 2026-12-01: its window, the password field and what it says (AccessKit over AT-SPI) | Password typing and Enter only | |
-| Login screen | custom (`yggdrasil-greeter`, the lock's code) | **Yes** since 2026-12-02: the window "Sign in", the password field, the power buttons with their labels and what it says (the lock's a11y.rs) | Typing, Enter, Up/Down for the account, F2 for the session, Tab to the power buttons and Enter on them | no on-screen keyboard; Settings > Accessibility does not reach it |
+| Login screen | custom (`yggdrasil-greeter`, the lock's code) | **Yes** since 2026-12-02: the window "Sign in", the password field, the power buttons with their labels and what it says (the lock's a11y.rs) | Typing, Enter, Up/Down for the account, F2 for the session, Tab to the power buttons and Enter on them | text size and high contrast when an account shares them (item 4); no on-screen keyboard |
 | Calculator | egui | as above | as above | |
 | Boot menu / installer | GRUB / `yggdrasil-installer` (egui, eframe 0.36) | installer: as the egui apps above (AccessKit is in its lock, unverified); GRUB: none | installer: Tab and arrows in egui widgets | the live ISO has no speech boot entry; Calamares is no longer used (removed from Labyrinth's ISO on 2026-11-07) |
 | Compositor features (zoom, high contrast colours, sticky keys) | were KWin and kaccess; today Yggdrasil's compositor | | Super+Alt+= / - / 0 for the zoom | The compositor zooms around the pointer (also Zoom in Settings > Accessibility). High contrast is a palette of the egui apps, not the compositor's. **Sticky, slow and bounce keys are missing since KDE left (2026-10-24)** |
@@ -79,6 +79,8 @@ is upgraded.
    connecting" included.
 4. **Text size, reduce motion and high contrast** (Settings > Accessibility) apply to the egui apps (Settings, Minos, the
    password box, Calculator, the keyring tool); the bar, dock, start menu, toasts and lock screen follow only the screen scale.
+   The login screen follows the text size and high contrast once an account turns on "Use these at the login screen too"
+   there (since 2026-12-02: a copy root keeps for the login screen, [LOGIN_SCREEN.md](LOGIN_SCREEN.md)).
 5. **High contrast reaches only the egui apps** (item 4); GTK and Qt programs keep their own themes. The pointer's size is in
    Settings > Accessibility.
 6. **Orca, Speech Dispatcher and eSpeak NG come as the optional component `accessibility`** (and in the "everything" preset), not

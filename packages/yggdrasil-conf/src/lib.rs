@@ -16,6 +16,7 @@ pub mod dirs;
 pub mod display;
 pub mod dock;
 pub mod fonts;
+pub mod greeter;
 pub mod integrations;
 pub mod keep_running;
 pub mod lighting;

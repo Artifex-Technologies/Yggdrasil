@@ -154,7 +154,7 @@ jobs:
         run: |
           tests/a11y/panel_a11y.sh target/debug/yggdrasil-panel
           tests/a11y/lock_a11y.sh target/test-auth/debug/yggdrasil-lock
-      - name: The login screen on three screens in cage (the sign-in on the main display only, the others black; power buttons, the default picture)
+      - name: The login screen on three screens in cage (the sign-in on the main display only, the others black; power buttons, the default picture, its accessibility copy)
         timeout-minutes: 10
         run: |
           cd packages/lock

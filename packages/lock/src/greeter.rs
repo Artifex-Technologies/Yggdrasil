@@ -8,7 +8,9 @@
 //! bottom right; each asks once before logind does it). An account without a picture gets its initials in the accent colour.
 //! With several screens the sign-in is on the main display only and the others are black (screens.rs); which one is main comes
 //! from the latest sign-in's choice, /var/lib/yggdrasil/greeter/display.conf (`YGGDRASIL_GREETER_DISPLAY` overrides the path,
-//! for tests), read strictly and only when root owns it.
+//! for tests), read strictly and only when root owns it. The text size and high contrast come from
+//! /var/lib/yggdrasil/greeter/accessibility.conf (yggdrasil_conf::greeter: written by Settings > Accessibility's "Use these at
+//! the login screen too"), read as strictly.
 //! Exit status: 0 the session was started (greetd takes over), 2 setup problem.
 
 // shared with the lock screen, which also reads its own lock.conf, wallpaper and avatar
@@ -148,6 +150,8 @@ struct App {
     lock_state: Lock,
     fonts: draw::Fonts,
     design: design::Design,
+    /// Text size and high contrast from the login screen's copy of Settings > Accessibility (yggdrasil_conf::greeter).
+    look: design::Look,
     wallpaper: Option<Pixmap>,
     walls: std::collections::HashMap<(u32, u32), (Pixmap, Pixmap)>,
     /// The sessions to choose from (F2), and the chosen one.
@@ -577,7 +581,7 @@ impl App {
             .enumerate()
             .map(|(i, (&a, label))| design::PowerButton { label, focused: self.focus == Some(i), asking: asking == Some(a) })
             .collect();
-        self.power_hits = design::power_layout(&self.fonts, w as f32, h as f32, &labels);
+        self.power_hits = design::power_layout(&self.fonts, w as f32, h as f32, &labels, design::power_scale(&self.look));
         self.a11y.show(a11y::Shown {
             window: "Sign in".into(),
             user: user.name.clone(),
@@ -601,6 +605,7 @@ impl App {
             accent: design::accent(),
             power: &buttons,
             field_focus: self.focus.is_none(),
+            look: self.look,
         };
         design::paint(self.design, &mut pix, &scene);
         let stride = w * 4;
@@ -682,6 +687,17 @@ fn avatar_of(user: &str) -> Option<Pixmap> {
         .map(|d| std::path::PathBuf::from(d).join(user))
         .find(|p| p.is_file())
         .and_then(|p| design::load_picture(&p))
+}
+
+/// The login screen's copy of Settings > Accessibility, when there is one root wrote (else the usual look). The test build
+/// reads `YGGDRASIL_GREETER_ACCESSIBILITY` instead, when set, owned by whoever runs it.
+fn accessibility() -> yggdrasil_conf::greeter::Access {
+    use yggdrasil_conf::greeter::{load, SYSTEM_PATH};
+    #[cfg(feature = "test-auth")]
+    if let Some(p) = std::env::var_os("YGGDRASIL_GREETER_ACCESSIBILITY") {
+        return load(std::path::Path::new(&p), unsafe { libc::geteuid() }).unwrap_or_default();
+    }
+    load(std::path::Path::new(SYSTEM_PATH), 0).unwrap_or_default()
 }
 
 fn die(msg: &str) -> ! {
@@ -902,6 +918,7 @@ fn main() {
         lock_state: Lock::default(),
         fonts,
         design: conf("design").and_then(|d| design::Design::parse(&d)).unwrap_or(design::Design::Split),
+        look: design::Look::of(&accessibility()),
         wallpaper,
         walls: Default::default(),
         sessions,

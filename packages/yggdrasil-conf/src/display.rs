@@ -230,16 +230,22 @@ pub fn share_command(choice: Option<&MainDisplay>, copy: Option<&MainDisplay>) -
 /// Reads the copy at `path` when it can be trusted: a plain file (never through a link, never a pipe that would block),
 /// owned by `owner` (root, for the real one), writable by nobody else, no bigger than SYSTEM_MAX. Else None.
 pub fn load_system(path: &std::path::Path, owner: u32) -> Option<MainDisplay> {
+    parse_system(&read_trusted(path, owner, SYSTEM_MAX)?)
+}
+
+/// A file the login screen may trust: a plain file (never through a link, never a pipe that would block), owned by `owner`,
+/// writable by nobody else, at most `max` bytes, UTF-8. Else None. (The login screen's copies: this one and greeter.rs.)
+pub(crate) fn read_trusted(path: &std::path::Path, owner: u32, max: usize) -> Option<String> {
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
     let m = f.metadata().ok()?;
-    if !m.is_file() || m.uid() != owner || m.mode() & 0o022 != 0 || m.len() > SYSTEM_MAX as u64 {
+    if !m.is_file() || m.uid() != owner || m.mode() & 0o022 != 0 || m.len() > max as u64 {
         return None;
     }
     let mut buf = Vec::with_capacity(m.len() as usize);
-    f.take(SYSTEM_MAX as u64 + 1).read_to_end(&mut buf).ok()?;
-    parse_system(std::str::from_utf8(&buf).ok()?)
+    f.take(max as u64 + 1).read_to_end(&mut buf).ok()?;
+    String::from_utf8(buf).ok()
 }
 
 #[cfg(test)]

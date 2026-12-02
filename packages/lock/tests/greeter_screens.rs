@@ -4,8 +4,9 @@
 //!
 //! With the test build (`--features test-auth`, its own target folder, as CI builds it) also the power buttons (YGG-34): drawn
 //! bottom right on the main display only, Tab reaching them, a press asking once and the second press reaching the stand-in
-//! for logind (YGGDRASIL_GREETER_TEST_POWER: a file, never the real power-off), and the accent circle with initials for an
-//! account without a picture.
+//! for logind (YGGDRASIL_GREETER_TEST_POWER: a file, never the real power-off), the accent circle with initials for an
+//! account without a picture, and the login screen's copy of the accessibility settings (YGGDRASIL_GREETER_ACCESSIBILITY:
+//! 150 percent and high contrast drawn; the same copy writable by others ignored).
 //!
 //! Every greeter here has the test's own runtime folder, home folder and no route to the computer's buses (a system and a
 //! session bus address that lead nowhere), so it never reaches logind, the desktop or its accessibility bus.
@@ -259,5 +260,55 @@ fn the_power_buttons_and_the_picture_of_an_account_without_one_are_on_the_main_d
     std::thread::sleep(Duration::from_secs(1));
     drop(g);
     assert_eq!(std::fs::read_to_string(&log).unwrap_or_default(), "poweroff\n");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(feature = "test-auth")]
+#[test]
+fn the_login_screens_copy_of_the_accessibility_settings_is_read() {
+    if !tools() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("ygg-greeter-access-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let chosen = tmp.join("display.conf");
+    std::fs::write(&chosen, "main_connector = HEADLESS-2\n").unwrap();
+    Command::new("chmod").args(["644"]).arg(&chosen).status().unwrap();
+    // what Settings has the helper write: 150 percent, high contrast (the test build reads it from here, owned by the test)
+    let copy = tmp.join("accessibility.conf");
+    std::fs::write(&copy, "# made-up\ntext_scale = 150\nhigh_contrast = yes\n").unwrap();
+    Command::new("chmod").args(["644"]).arg(&copy).status().unwrap();
+    let copy_s = copy.to_str().unwrap();
+    // the main (middle) screen's top left corner, 190 x 190
+    let all_black = |p: &(usize, usize, Vec<u8>)| {
+        let sw = p.0 / SCREENS;
+        (10..200).all(|y| (sw + 10..sw + 200).all(|x| at(p, x, y) == (0, 0, 0)))
+    };
+
+    let g = Greeter::start(&tmp, "high-contrast", &chosen, &[("YGGDRASIL_GREETER_ACCESSIBILITY", copy_s)]);
+    let shown = g.wait_for(|p| all_black(p));
+    drop(g);
+    let lit = lit_per_screen(shown.0, shown.1, &shown.2);
+    assert!(lit[0] == 0 && lit[1] > 0 && lit[2] == 0, "lit pixels per screen: {lit:?}");
+    assert!(all_black(&shown), "high contrast: no wallpaper, black");
+    // 1.5 times: Split's panel 1.5 times as wide, the picture 1.5 times as big and higher; its circle in the accent made
+    // readable on black, the initial in black on it
+    let (sw, h) = (shown.0 / SCREENS, shown.1);
+    let t = 1.5f32;
+    let px = (sw as f32 - (sw as f32 * 0.34 * t).clamp(420.0 * t, 560.0 * t)).round() as usize;
+    let (cx, cy, r) = (sw + px + (98.0 * t) as usize, h / 2 - (130.0 * t) as usize, (42.0 * t) as usize);
+    let inside = [at(&shown, cx - r * 5 / 6, cy), at(&shown, cx, cy - r * 5 / 6)];
+    assert_eq!(inside[0], inside[1], "one colour in the circle: {inside:?}");
+    let (red, green, blue) = inside[0];
+    assert!(green > 150 && green > red && green > blue, "the made-up green accent, made brighter: {inside:?}");
+    assert!((cx - 20..cx + 20).any(|x| at(&shown, x, cy) == (0, 0, 0)), "the initial in black");
+
+    // a copy others may change is not read: the usual look
+    Command::new("chmod").args(["666"]).arg(&copy).status().unwrap();
+    let g = Greeter::start(&tmp, "untrusted-copy", &chosen, &[("YGGDRASIL_GREETER_ACCESSIBILITY", copy_s)]);
+    let usual = g.wait_for(|_| true);
+    drop(g);
+    assert!(usual.0 > 0 && !all_black(&usual), "the copy was not trusted, so not used");
     let _ = std::fs::remove_dir_all(&tmp);
 }

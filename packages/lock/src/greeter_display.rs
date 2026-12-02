@@ -7,6 +7,11 @@
 //! not accept are refused here already (yggdrasil_conf::display::system_text). An empty maker and model with a connector is a
 //! choice by connector alone.
 //!
+//! /usr/lib/yggdrasil/greeter-display --accessibility SIZE on|off: the login screen's text size (100 to 250 percent) and high
+//! contrast, from Settings > Accessibility when "Use these at the login screen too" is ticked (YGG-34), written to
+//! /var/lib/yggdrasil/greeter/accessibility.conf (yggdrasil_conf::greeter); `--accessibility off` removes that file (unticked).
+//! The same polkit action: it never asks.
+//!
 //! Exit status: 0 written, 1 could not write (or not run as root), 2 refused (the arguments).
 
 use std::io::Write;
@@ -14,6 +19,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use yggdrasil_conf::display::{system_text, MainDisplay, SYSTEM_PATH};
+use yggdrasil_conf::greeter;
 
 /// Writes the copy at `path`: the folder made for it if missing (0755), the text written beside and renamed over the old one
 /// (so the login screen never reads half a file), 0644 whatever the umask.
@@ -24,7 +30,8 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
         return Err(std::io::Error::other("not a folder"));
     }
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))?;
-    let tmp = dir.join(format!(".display.conf.{}", std::process::id()));
+    let name = path.file_name().ok_or_else(|| std::io::Error::other("no file name"))?.to_string_lossy();
+    let tmp = dir.join(format!(".{name}.{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
     let done = f
@@ -38,8 +45,35 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
     done
 }
 
+/// `--accessibility SIZE on|off` (write) or `--accessibility off` (remove).
+fn accessibility(a: &[String]) -> ! {
+    let Some(choice) = greeter::from_helper_args(a) else {
+        eprintln!("usage: greeter-display --accessibility SIZE on|off   (SIZE 100 to 250), or --accessibility off");
+        std::process::exit(2);
+    };
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("greeter-display: only through pkexec");
+        std::process::exit(1);
+    }
+    let path = Path::new(greeter::SYSTEM_PATH);
+    let done = match choice.as_ref().map(greeter::text) {
+        Some(Some(text)) => write(path, &text),
+        Some(None) => Err(std::io::Error::other("not a choice the login screen can use")),
+        // the link itself, were it one: never what it points to
+        None => std::fs::remove_file(path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
+    };
+    if let Err(e) = done {
+        eprintln!("greeter-display: {}: {e}", greeter::SYSTEM_PATH);
+        std::process::exit(1);
+    }
+    std::process::exit(0);
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
+    if a.first().is_some_and(|f| f == "--accessibility") {
+        accessibility(&a);
+    }
     let [make, model, connector] = a.as_slice() else {
         eprintln!("usage: greeter-display MAKE MODEL CONNECTOR");
         std::process::exit(2);
@@ -82,6 +116,13 @@ mod tests {
         write(&f, &system_text(&c2).unwrap()).unwrap();
         assert_eq!(yggdrasil_conf::display::load_system(&f, me), Some(c2));
         assert_eq!(std::fs::read_dir(f.parent().unwrap()).unwrap().count(), 1);
+        // the accessibility copy goes beside it, by the same writing
+        let acc = greeter::Access { text_scale: 150, high_contrast: true };
+        let g = f.with_file_name("accessibility.conf");
+        write(&g, &greeter::text(&acc).unwrap()).unwrap();
+        assert_eq!(std::fs::metadata(&g).unwrap().mode() & 0o777, 0o644);
+        assert_eq!(greeter::load(&g, me), Some(acc));
+        assert_eq!(std::fs::read_dir(f.parent().unwrap()).unwrap().count(), 2, "no half-written file left");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -311,6 +311,7 @@ impl App {
             accent: design::accent(),
             power: &[],
             field_focus: true,
+            look: design::Look::default(),
         };
         design::paint(self.design, pix, &scene);
     }
@@ -367,6 +368,7 @@ fn preview(args: &[String]) -> ! {
         accent: design::accent(),
         power: &[],
         field_focus: true,
+        look: design::Look::default(),
     };
     let mut pix = Pixmap::new(w, h).unwrap_or_else(|| die("bad size"));
     design::paint(d, &mut pix, &scene);
