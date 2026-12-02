@@ -9,6 +9,8 @@
 //! Exit status: 0 unlocked, 1 the compositor refused or ended the lock without an unlock, 2 setup problem.
 
 mod a11y;
+// the test build checks passwords with a stand-in: PAM's half is left unused there
+#[cfg_attr(feature = "test-auth", allow(dead_code))]
 mod auth;
 mod design;
 mod draw;
@@ -70,6 +72,8 @@ struct App {
     keyboard: Option<WlKeyboard>,
     auth: Box<dyn Authenticator>,
     user: String,
+    /// Drawn in place of a missing account picture.
+    initials: Option<String>,
     fonts: draw::Fonts,
     design: design::Design,
     wallpaper: Option<tiny_skia::Pixmap>,
@@ -303,7 +307,10 @@ impl App {
             wall: self.walls.get(&key).map(|w| &w.0),
             blurred: self.walls.get(&key).map(|w| &w.1),
             avatar: self.avatar.as_ref(),
+            initials: self.initials.as_deref(),
             accent: design::accent(),
+            power: &[],
+            field_focus: true,
         };
         design::paint(self.design, pix, &scene);
     }
@@ -342,6 +349,7 @@ fn preview(args: &[String]) -> ! {
     let (time, date) = design::clock_text();
     let user = get("--user").unwrap_or_else(user_name);
     let message = get("--message").unwrap_or_default();
+    let initials = design::initials(&design::full_name(&user), &user);
     let scene = design::Scene {
         fonts: &fonts,
         user: &user,
@@ -355,7 +363,10 @@ fn preview(args: &[String]) -> ! {
         wall: wall.as_ref(),
         blurred: blurred.as_ref(),
         avatar: avatar.as_ref(),
+        initials: initials.as_deref(),
         accent: design::accent(),
+        power: &[],
+        field_focus: true,
     };
     let mut pix = Pixmap::new(w, h).unwrap_or_else(|| die("bad size"));
     design::paint(d, &mut pix, &scene);
@@ -416,7 +427,8 @@ fn main() {
         xkb: None,
         keyboard: None,
         auth: authenticator,
-        a11y: a11y::A11y::new(&user_name()),
+        a11y: a11y::A11y::new(a11y::Shown::locked(&user_name()), None),
+        initials: design::initials(&design::full_name(&user_name()), &user_name()),
         user: user_name(),
         fonts,
         design: design::chosen(),

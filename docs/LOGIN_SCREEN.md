@@ -7,14 +7,49 @@ installed (KDE is gone since 2026-10-24).
 `yggdrasil-greeter` (built from `packages/lock`, next to the lock screen) draws the login screen with the same designs as the lock
 screen (Split by default). It talks to **greetd**, which runs PAM and starts the session; the greeter only passes along what was typed.
 
-- Shown: the account's name and picture (AccountsService icon, else the initial), a password field, the clock.
-- Keys: type the password and press Enter; **Tab / Down** and **Shift+Tab / Up** switch account (only while nothing is typed); Escape clears.
+- Shown: the account's name and picture (AccountsService icon, else its initials in the accent colour), a password field, the
+  clock, and the power buttons bottom right (below).
+- Keys: type the password and press Enter; **Down** and **Up** switch account (only while nothing is typed); **Tab** and
+  **Shift+Tab** move between the password field and the power buttons; Escape takes a question back, then clears.
 - After a wrong password nothing is revealed beyond "Wrong password"; from the fourth in a row the screen makes you wait (2 s doubling to 60 s).
 - Settings: `/etc/yggdrasil/greeter.conf` (`design`, `session`, `wallpaper`). `session` names a file in `/usr/share/wayland-sessions`
   (e.g. `yggdrasil-compositor`); F2 on the login screen picks another when more are installed. The greeter starts its `Exec` and gives greetd the session's environment (`XDG_SESSION_TYPE=wayland`,
   `XDG_CURRENT_DESKTOP` and `XDG_SESSION_DESKTOP` from `DesktopNames`), as SDDM does.
 - Accounts listed: user ids 1000 and up with a real shell.
 - A second question from PAM (a changed-password prompt, a second factor) is refused with a message; use a terminal for those.
+
+## Power buttons and the default picture (2026-12-02, YGG-34)
+
+- **Suspend** (only when the machine can), **Restart** and **Shut down**, bottom right on the main display (the other screens
+  stay black). A click, or Enter or Space on one reached with Tab, asks once: the button turns to the accent colour and reads
+  "Shut down now?", and the line under the field says how to answer. The same button again (a click, or Enter) does it;
+  Escape, typing, a click elsewhere or ten seconds without an answer take the question back. A second click within 0.4 s
+  is a double-click, not an answer.
+- **Only logind does it** (`packages/lock/src/power.rs`): the greeter asks logind on the system bus which of the three this
+  machine offers (`CanSuspend`, `CanReboot`, `CanPowerOff`: "yes" or "challenge" shows the button, "no" or "na" hides it) and
+  calls `Suspend`, `Reboot` or `PowerOff` with `interactive` false. No command is started and nothing read from a file
+  decides what runs. The greeter runs in greetd's greeter session, the active session on the seat, and on Arch polkit's
+  defaults let the active session do all three (`org.freedesktop.login1.power-off`, `-multiple-sessions`, `reboot`,
+  `suspend`: `allow_active` yes); logind refuses when a program holds a "block" inhibitor (that needs an administrator:
+  `power-off-ignore-inhibit`) or when a local polkit rule says no. Then the line under the field reads "Shut down was
+  refused" (or Restart, Suspend), and nothing else happens. Without logind on the bus there are no buttons.
+- **Screen readers** get them as buttons with their labels (the question while one asks), the reader's focus on the one the
+  keyboard is on, and a reader's click does what a pointer's click does; the window is "Sign in", and the question, a
+  refusal and "Wrong password" are read out (`packages/lock/src/a11y.rs`, shared with the lock screen).
+- **An account without a picture** gets the first letters of the first and last word of its full name (the comment in
+  /etc/passwd; "Example User": EU), else the first letter of the account's name, in white on a circle in the accent
+  colour; when neither name has a letter or digit, a plain person, head and shoulders. The lock screen draws the same.
+  Pictures themselves did not show before this (the circle was cut with a mask of another size than the screen, which
+  tiny-skia refuses, so nothing was drawn); they do now, cut from the middle of the picture.
+- Tests: `power.rs` (the question and its answer, the double-click, Escape and the ten seconds, what logind's answers
+  show), `design.rs` (the initials; the initials, the person and a picture drawn where Split puts them), `a11y.rs` (the
+  buttons in the tree, the focus, a reader's click), and `tests/greeter_screens.rs` with the test build (`--features
+  test-auth`): in cage on three screens, the buttons drawn in the main display's corner and nowhere else, the accent circle
+  and the initial, Tab Tab Tab and Enter turning Shut down into its question with nothing done, and a second Enter reaching
+  the stand-in. The test build never talks to logind: `YGGDRASIL_GREETER_TEST_POWER=FILE` writes the action asked for to
+  FILE instead (`YGGDRASIL_GREETER_TEST_CAN` names what it offers), and `YGGDRASIL_GREETER_TEST_KEYS` types keys (`\t` Tab,
+  `\n` Enter) one every half second. The greeters in the test have the test's own runtime and home folders and bus
+  addresses that lead nowhere. CI runs it in the `compositor-headless` job.
 
 ## Several screens (2026-11-13)
 
@@ -63,5 +98,5 @@ The sign-in (clock, account, password) is on the **main display** only; every ot
   sign-in like with SDDM) and `/etc/labyrinth/greeter.conf` (now `/etc/yggdrasil/greeter.conf`).
 - To try it in a virtual machine (Limbo): `pacman -S greetd cage`, `systemctl disable sddm`, `systemctl enable greetd`, restart.
   A way back: `systemctl disable greetd; systemctl enable sddm` from a text console (Ctrl+Alt+F3).
-- Known limitations: no power buttons, no on-screen keyboard, none of the accessibility settings of
-  [ACCESSIBILITY.md](ACCESSIBILITY.md), and no picture for accounts that have none in AccountsService.
+- Known limitations: no on-screen keyboard, and none of the accessibility settings of [ACCESSIBILITY.md](ACCESSIBILITY.md)
+  (the power buttons and the picture for accounts without one came on 2026-12-02, above).

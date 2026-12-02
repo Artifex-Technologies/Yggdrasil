@@ -58,7 +58,22 @@ pub struct Scene<'a> {
     pub wall: Option<&'a Pixmap>,
     pub blurred: Option<&'a Pixmap>,
     pub avatar: Option<&'a Pixmap>,
+    /// The letters drawn in place of a missing picture (`initials`); None draws a person.
+    pub initials: Option<&'a str>,
     pub accent: Rgba,
+    /// The login screen's power buttons (the lock has none), drawn bottom right.
+    pub power: &'a [PowerButton<'a>],
+    /// The password field has the keyboard focus (not a power button): its accent edge is drawn bright.
+    pub field_focus: bool,
+}
+
+/// A power button as the login screen shows it: its label (the question while it asks), and whether it has the keyboard
+/// focus or is asking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerButton<'a> {
+    pub label: &'a str,
+    pub focused: bool,
+    pub asking: bool,
 }
 
 const TEXT: Rgba = (240, 236, 250, 255);
@@ -125,43 +140,82 @@ fn flat(r: u8, g: u8, b: u8, a: u8) -> Paint<'static> {
 
 fn avatar(pix: &mut Pixmap, s: &Scene, cx: f32, cy: f32, r: f32) {
     fill_circle(pix, cx, cy, r + 3.0, (255, 255, 255, 60));
-    match s.avatar {
-        Some(a) => {
-            // the picture, cut to a circle
+    match (s.avatar, s.initials) {
+        (None, Some(letters)) => {
+            fill_circle(pix, cx, cy, r, s.accent);
+            let size = if letters.chars().count() > 1 { r * 0.85 } else { r * 1.1 };
+            let tw = draw::text_width(&s.fonts.bold, size, letters);
+            draw::draw_text(pix, &s.fonts.bold, size, cx - tw / 2.0, cy, (255, 255, 255, 255), letters);
+        }
+        (picture, _) => {
+            // drawn on a square of its own and cut to a circle there: tiny-skia draws nothing through a mask of another
+            // size than the picture it draws on
             let size = (r * 2.0).round() as u32;
-            if let Some(mut round) = Pixmap::new(size, size) {
-                let scaled_ok = {
+            let Some(mut round) = Pixmap::new(size, size) else { return };
+            match picture {
+                Some(a) => {
+                    // the middle of the picture, covering the circle
                     let sc = size as f32 / a.width().min(a.height()) as f32;
+                    let (tx, ty) = ((size as f32 - a.width() as f32 * sc) / 2.0, (size as f32 - a.height() as f32 * sc) / 2.0);
                     let paint = PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() };
-                    round.draw_pixmap(0, 0, a.as_ref(), &paint, Transform::from_scale(sc, sc), None);
-                    true
-                };
-                if scaled_ok {
-                    let mut mask = tiny_skia::Mask::new(size, size).unwrap();
-                    let mut pb = tiny_skia::PathBuilder::new();
-                    pb.push_circle(r, r, r);
-                    if let Some(path) = pb.finish() {
-                        mask.fill_path(&path, tiny_skia::FillRule::Winding, true, Transform::identity());
-                        pix.draw_pixmap(
-                            (cx - r) as i32,
-                            (cy - r) as i32,
-                            round.as_ref(),
-                            &PixmapPaint::default(),
-                            Transform::identity(),
-                            Some(&mask),
-                        );
-                    }
+                    round.draw_pixmap(0, 0, a.as_ref(), &paint, Transform::from_scale(sc, sc).post_translate(tx, ty), None);
+                }
+                None => {
+                    fill_circle(&mut round, r, r, r, s.accent);
+                    person(&mut round, r, r, r);
                 }
             }
-        }
-        None => {
-            fill_circle(pix, cx, cy, r, s.accent);
-            let initial = s.user.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-            let size = r * 1.1;
-            let tw = draw::text_width(&s.fonts.bold, size, &initial);
-            draw::draw_text(pix, &s.fonts.bold, size, cx - tw / 2.0, cy, (255, 255, 255, 255), &initial);
+            let Some(mut mask) = tiny_skia::Mask::new(size, size) else { return };
+            let mut pb = tiny_skia::PathBuilder::new();
+            pb.push_circle(r, r, r);
+            if let Some(path) = pb.finish() {
+                mask.fill_path(&path, tiny_skia::FillRule::Winding, true, Transform::identity());
+                round.apply_mask(&mask);
+                pix.draw_pixmap((cx - r) as i32, (cy - r) as i32, round.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            }
         }
     }
+}
+
+/// A plain person, head and shoulders, in white, for a circle of radius `r` at (cx, cy): the picture of an account whose
+/// names have no letter to show. The shoulders reach past the circle; the caller cuts them to it.
+fn person(pix: &mut Pixmap, cx: f32, cy: f32, r: f32) {
+    fill_circle(pix, cx, cy - r * 0.22, r * 0.3, (255, 255, 255, 255));
+    let mut pb = tiny_skia::PathBuilder::new();
+    if let Some(oval) = Rect::from_xywh(cx - r * 0.62, cy + r * 0.2, r * 1.24, r * 1.1) {
+        pb.push_oval(oval);
+    }
+    if let Some(path) = pb.finish() {
+        let mut paint = flat(255, 255, 255, 255);
+        paint.anti_alias = true;
+        pix.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+/// The letters for an account without a picture: the first letters of the first and the last word of its full name
+/// ("Example User": "EU"), else the first letter of the account's name ("example": "E"), in capitals. Only letters and
+/// digits count; None when neither name has one (a person is drawn then).
+pub fn initials(full_name: &str, account: &str) -> Option<String> {
+    let first_letter = |w: &str| w.chars().find(|c| c.is_alphanumeric());
+    let words: Vec<&str> = full_name.split_whitespace().filter(|w| first_letter(w).is_some()).collect();
+    let letters: Vec<char> = match words.as_slice() {
+        [] => first_letter(account).into_iter().collect(),
+        [one] => first_letter(one).into_iter().collect(),
+        [first, .., last] => [first_letter(first), first_letter(last)].into_iter().flatten().collect(),
+    };
+    let s: String = letters.into_iter().flat_map(char::to_uppercase).collect();
+    (!s.is_empty()).then_some(s)
+}
+
+/// An account's full name: the first part of its comment in /etc/passwd ("Example User,,,": "Example User"), else "".
+pub fn full_name(account: &str) -> String {
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    passwd
+        .lines()
+        .map(|l| l.split(':').collect::<Vec<_>>())
+        .find(|p| p.len() > 4 && p[0] == account)
+        .map(|p| p[4].split(',').next().unwrap_or("").trim().to_string())
+        .unwrap_or_default()
 }
 
 /// The password field: dots, or a hint. `light` draws it for a dark panel.
@@ -179,9 +233,9 @@ fn field(pix: &mut Pixmap, s: &Scene, x: f32, y: f32, w: f32, h: f32) {
             fill_circle(pix, x + (w - total) / 2.0 + i as f32 * step + step / 2.0, y + h / 2.0, h * 0.1, TEXT);
         }
     }
-    // the edge in the accent
+    // the edge in the accent: bright while typing goes here, faint while a power button has the keyboard
     let a = s.accent;
-    fill_rounded(pix, x, y + h - 2.0, w, 2.0, 1.0, (a.0, a.1, a.2, 200));
+    fill_rounded(pix, x, y + h - 2.0, w, 2.0, 1.0, (a.0, a.1, a.2, if s.field_focus { 200 } else { 60 }));
 }
 
 fn message(pix: &mut Pixmap, s: &Scene, x: f32, y: f32) {
@@ -197,6 +251,49 @@ pub fn paint(d: Design, pix: &mut Pixmap, s: &Scene) {
         Design::Classic => classic(pix, s),
         Design::Zen => zen(pix, s),
         Design::Poster => poster(pix, s),
+    }
+    power_buttons(pix, s);
+}
+
+/// The power buttons' height, the room around them and between them, and their text size.
+const POWER_H: f32 = 40.0;
+const POWER_MARGIN: f32 = 28.0;
+const POWER_GAP: f32 = 10.0;
+const POWER_TEXT: f32 = 15.0;
+
+/// Where the power buttons go in a picture `w` x `h`: a row at the bottom right, the last one in the corner. (x, y, w, h)
+/// each, in the order of `labels`; what a click hits, as well as what is drawn.
+pub fn power_layout(fonts: &Fonts, w: f32, h: f32, labels: &[&str]) -> Vec<(f32, f32, f32, f32)> {
+    // measured in bold: a button asking its question draws it in bold
+    let widths: Vec<f32> = labels.iter().map(|l| draw::text_width(&fonts.bold, POWER_TEXT, l).ceil() + 36.0).collect();
+    let mut x = w - POWER_MARGIN - (widths.iter().sum::<f32>() + POWER_GAP * widths.len().saturating_sub(1) as f32);
+    let y = h - POWER_MARGIN - POWER_H;
+    widths
+        .into_iter()
+        .map(|bw| {
+            let r = (x.round(), y.round(), bw, POWER_H);
+            x += bw + POWER_GAP;
+            r
+        })
+        .collect()
+}
+
+fn power_buttons(pix: &mut Pixmap, s: &Scene) {
+    if s.power.is_empty() {
+        return;
+    }
+    let labels: Vec<&str> = s.power.iter().map(|b| b.label).collect();
+    let a = s.accent;
+    for (b, (x, y, w, h)) in s.power.iter().zip(power_layout(s.fonts, pix.width() as f32, pix.height() as f32, &labels)) {
+        let fill = if b.asking { (a.0, a.1, a.2, 235) } else { (255, 255, 255, 26) };
+        fill_rounded(pix, x, y, w, h, h / 2.0, fill);
+        if b.focused {
+            draw::stroke_rounded(pix, (x - 3.0, y - 3.0, w + 6.0, h + 6.0), (h + 6.0) / 2.0, 2.0, (a.0, a.1, a.2, 255));
+        }
+        let font = if b.asking { &s.fonts.bold } else { &s.fonts.regular };
+        let tw = draw::text_width(font, POWER_TEXT, b.label);
+        let color = if b.asking { (255, 255, 255, 255) } else { TEXT };
+        draw::draw_text(pix, font, POWER_TEXT, x + (w - tw) / 2.0, y + h / 2.0, color, b.label);
     }
 }
 
@@ -427,4 +524,78 @@ pub fn current_hour() -> u32 {
 pub fn accent() -> (u8, u8, u8, u8) {
     let a = yggdrasil_conf::appearance::load().accent.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
     (a[0], a[1], a[2], 255)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initials_come_from_the_full_name_else_the_account() {
+        assert_eq!(initials("Example User", "example").as_deref(), Some("EU"));
+        assert_eq!(initials("Example Middle User", "example").as_deref(), Some("EU"), "first and last word");
+        assert_eq!(initials("example", "x").as_deref(), Some("E"));
+        assert_eq!(initials("", "example").as_deref(), Some("E"), "no full name: the account's first letter");
+        assert_eq!(initials("- (example) user", "x").as_deref(), Some("EU"), "only letters and digits count");
+        assert_eq!(initials("  ", "ñandú").as_deref(), Some("Ñ"));
+        assert_eq!(initials("", "_1x").as_deref(), Some("1"));
+        assert_eq!(initials("--", "___"), None, "no letter at all: a person is drawn");
+    }
+
+    /// A Split scene without a wallpaper, for `user`'s picture or initials.
+    fn split_with(fonts: &Fonts, avatar: Option<&Pixmap>, initials: Option<&str>) -> Pixmap {
+        let mut pix = Pixmap::new(1280, 720).unwrap();
+        let scene = Scene {
+            fonts,
+            user: "example",
+            dots: 0,
+            waiting: false,
+            message: "",
+            hint: false,
+            time: "12:00".into(),
+            date: "Monday".into(),
+            greeting: "Good morning,".into(),
+            wall: None,
+            blurred: None,
+            avatar,
+            initials,
+            accent: (40, 160, 120, 255),
+            power: &[],
+            field_focus: true,
+        };
+        paint(Design::Split, &mut pix, &scene);
+        pix
+    }
+
+    #[test]
+    fn an_account_without_a_picture_gets_its_initials_or_a_person_and_a_picture_shows() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        // where Split puts the picture at 1280x720: the panel is 435 wide at the right, the circle 42 across its middle
+        let (cx, cy) = ((1280.0f32 - 1280.0 * 0.34).round() as u32 + 56 + 42, 360 - 130);
+        let at = |p: &Pixmap, x: u32, y: u32| {
+            let c = p.pixel(x, y).unwrap();
+            (c.red(), c.green(), c.blue())
+        };
+        let accent = (40, 160, 120);
+        // the initials on the accent: the accent left of the letters and above them, white in them somewhere
+        let p = split_with(&fonts, None, Some("EU"));
+        assert_eq!(at(&p, cx - 34, cy), accent);
+        assert_eq!(at(&p, cx, cy - 32), accent);
+        assert!((cx - 20..cx + 20).any(|x| at(&p, x, cy) == (255, 255, 255)), "the letters are drawn");
+        // no letters: a person, head and shoulders, on the accent
+        let p = split_with(&fonts, None, None);
+        assert_eq!(at(&p, cx, cy - 9), (255, 255, 255), "the head");
+        assert_eq!(at(&p, cx, cy + 32), (255, 255, 255), "the shoulders");
+        assert_eq!(at(&p, cx - 34, cy - 20), accent);
+        // a picture is drawn, cut to the circle (it was not before: a mask of another size draws nothing)
+        let mut red = Pixmap::new(80, 60).unwrap();
+        red.fill(Color::from_rgba8(220, 30, 30, 255));
+        let p = split_with(&fonts, Some(&red), Some("EU"));
+        assert_eq!(at(&p, cx, cy), (220, 30, 30));
+        assert_eq!(at(&p, cx - 34, cy), (220, 30, 30));
+        assert_ne!(at(&p, cx - 41, cy - 41), (220, 30, 30), "the corner is outside the circle");
+    }
 }

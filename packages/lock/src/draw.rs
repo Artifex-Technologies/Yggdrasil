@@ -86,7 +86,7 @@ pub fn draw_text(pix: &mut Pixmap, font: &FontVec, size: f32, x: f32, cy: f32, c
     }
 }
 
-pub fn fill_rounded(pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
+fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
     let mut pb = PathBuilder::new();
     pb.move_to(x + r, y);
@@ -99,11 +99,25 @@ pub fn fill_rounded(pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c:
     pb.line_to(x, y + r);
     pb.quad_to(x, y, x + r, y);
     pb.close();
-    if let Some(path) = pb.finish() {
+    pb.finish()
+}
+
+pub fn fill_rounded(pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
+    if let Some(path) = rounded(x, y, w, h, r) {
         let mut paint = Paint::default();
         paint.set_color(Color::from_rgba8(c.0, c.1, c.2, c.3));
         paint.anti_alias = true;
         pix.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+/// The outline of a rounded rectangle, `width` thick (a focus ring).
+pub fn stroke_rounded(pix: &mut Pixmap, (x, y, w, h): (f32, f32, f32, f32), r: f32, width: f32, c: Rgba) {
+    if let Some(path) = rounded(x, y, w, h, r) {
+        let mut paint = Paint::default();
+        paint.set_color(Color::from_rgba8(c.0, c.1, c.2, c.3));
+        paint.anti_alias = true;
+        pix.stroke_path(&path, &paint, &tiny_skia::Stroke { width, ..Default::default() }, Transform::identity(), None);
     }
 }
 

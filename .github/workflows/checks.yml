@@ -154,9 +154,14 @@ jobs:
         run: |
           tests/a11y/panel_a11y.sh target/debug/yggdrasil-panel
           tests/a11y/lock_a11y.sh target/test-auth/debug/yggdrasil-lock
-      - name: The login screen on three screens in cage (the sign-in on the main display only, the others black)
-        timeout-minutes: 5
-        run: cd packages/lock && YGGDRASIL_TEST_CAGE_REQUIRED=1 cargo test --locked --test greeter_screens
+      - name: The login screen on three screens in cage (the sign-in on the main display only, the others black; power buttons, the default picture)
+        timeout-minutes: 10
+        run: |
+          cd packages/lock
+          YGGDRASIL_TEST_CAGE_REQUIRED=1 cargo test --locked --test greeter_screens
+          # the test build (stand-ins for logind and typed keys) in its own folder, as the lock's: its power buttons asked
+          # once and pressed, never the real power-off
+          YGGDRASIL_TEST_CAGE_REQUIRED=1 cargo test --locked --features test-auth --target-dir "$GITHUB_WORKSPACE/target/test-auth" --test greeter_screens
       - name: The screenshot command still runs (scripts/screenshots.sh, a few of Settings' pages; the pictures are not compared)
         timeout-minutes: 10
         run: |

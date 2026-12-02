@@ -2,11 +2,18 @@
 //! display only and every other screen is plain black. Without a choice the main display is the top-left screen; with one (a
 //! system copy naming HEADLESS-2) it is the middle one; a copy that cannot be trusted is ignored.
 //!
+//! With the test build (`--features test-auth`, its own target folder, as CI builds it) also the power buttons (YGG-34): drawn
+//! bottom right on the main display only, Tab reaching them, a press asking once and the second press reaching the stand-in
+//! for logind (YGGDRASIL_GREETER_TEST_POWER: a file, never the real power-off), and the accent circle with initials for an
+//! account without a picture.
+//!
+//! Every greeter here has the test's own runtime folder, home folder and no route to the computer's buses (a system and a
+//! session bus address that lead nowhere), so it never reaches logind, the desktop or its accessibility bus.
 //! Needs cage, grim and a font; it skips without them unless YGGDRASIL_TEST_CAGE_REQUIRED is set (CI's headless job).
 //! YGGDRASIL_TEST_SHOTS=DIR keeps the pictures there.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const SCREENS: usize = 3;
@@ -42,67 +49,120 @@ fn lit_per_screen(w: usize, h: usize, rgb: &[u8]) -> Vec<usize> {
         .collect()
 }
 
-/// Runs the greeter in cage with `display` as its system copy until the sign-in is drawn; the screens' lit pixel counts.
-fn run(tmp: &Path, name: &str, display: &Path) -> Vec<usize> {
-    let runtime = tmp.join(format!("run-{name}"));
-    std::fs::create_dir_all(&runtime).unwrap();
-    Command::new("chmod").args(["700"]).arg(&runtime).status().unwrap();
-    let conf = tmp.join("greeter.conf");
-    std::fs::write(&conf, "design = split\n").unwrap();
-    let mut cage = Command::new("cage")
-        .args(["--", env!("CARGO_BIN_EXE_yggdrasil-greeter")])
-        .env_remove("WAYLAND_DISPLAY")
-        .env_remove("DISPLAY")
-        .env("XDG_RUNTIME_DIR", &runtime)
-        .env("WLR_BACKENDS", "headless")
-        .env("WLR_HEADLESS_OUTPUTS", SCREENS.to_string())
-        .env("WLR_RENDERER", "pixman")
-        .env("WLR_LIBINPUT_NO_DEVICES", "1")
-        .env("GREETER_CONF", &conf)
-        .env("YGGDRASIL_GREETER_USERS", "example")
-        .env("YGGDRASIL_GREETER_DISPLAY", display)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("cage");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut last = vec![];
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(500));
-        let Ok(out) = Command::new("grim")
-            .args(["-t", "ppm", "-"])
+/// The greeter in cage on three headless screens, with the test's own folders; stopped when dropped.
+struct Greeter {
+    cage: Child,
+    runtime: PathBuf,
+    name: String,
+}
+
+impl Greeter {
+    /// `display` is its system copy of the main display; `env` more variables for it.
+    fn start(tmp: &Path, name: &str, display: &Path, env: &[(&str, &str)]) -> Greeter {
+        let runtime = tmp.join(format!("run-{name}"));
+        let home = tmp.join(format!("home-{name}"));
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::create_dir_all(home.join(".config/yggdrasil")).unwrap();
+        Command::new("chmod").args(["700"]).arg(&runtime).status().unwrap();
+        // a made-up accent, to find the picture of an account without one
+        std::fs::write(home.join(".config/yggdrasil/appearance.conf"), "accent = 40,160,120\n").unwrap();
+        let conf = tmp.join("greeter.conf");
+        std::fs::write(&conf, "design = split\n").unwrap();
+        let nowhere = format!("unix:path={}", tmp.join("no-bus").display());
+        let mut cmd = Command::new("cage");
+        cmd.args(["--", env!("CARGO_BIN_EXE_yggdrasil-greeter")])
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DISPLAY")
+            .env_remove("AT_SPI_BUS_ADDRESS")
             .env("XDG_RUNTIME_DIR", &runtime)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("DBUS_SYSTEM_BUS_ADDRESS", &nowhere)
+            .env("DBUS_SESSION_BUS_ADDRESS", &nowhere)
+            .env("WLR_BACKENDS", "headless")
+            .env("WLR_HEADLESS_OUTPUTS", SCREENS.to_string())
+            .env("WLR_RENDERER", "pixman")
+            .env("WLR_LIBINPUT_NO_DEVICES", "1")
+            .env("GREETER_CONF", &conf)
+            .env("YGGDRASIL_GREETER_USERS", "example")
+            .env("YGGDRASIL_GREETER_DISPLAY", display)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        Greeter { cage: cmd.spawn().expect("cage"), runtime, name: name.to_string() }
+    }
+
+    /// A picture of all the screens (width, height, RGB), once grim can take one.
+    fn shot(&self) -> Option<(usize, usize, Vec<u8>)> {
+        let out = Command::new("grim")
+            .args(["-t", "ppm", "-"])
+            .env("XDG_RUNTIME_DIR", &self.runtime)
             .env("WAYLAND_DISPLAY", "wayland-0")
             .stderr(Stdio::null())
             .output()
-        else {
-            continue;
-        };
-        let Some((w, h, rgb)) = ppm(&out.stdout) else { continue };
-        assert_eq!(w % SCREENS, 0, "{SCREENS} screens of one width side by side: {w}x{h}");
-        last = lit_per_screen(w, h, &rgb);
-        // drawn: one screen has the sign-in (the clock changes nothing in which screens are lit)
-        if last.iter().any(|&n| n > w * h / SCREENS / 10) {
-            if let Some(dir) = std::env::var_os("YGGDRASIL_TEST_SHOTS") {
-                let _ = Command::new("grim")
-                    .arg(PathBuf::from(dir).join(format!("greeter-{name}.png")))
-                    .env("XDG_RUNTIME_DIR", &runtime)
-                    .env("WAYLAND_DISPLAY", "wayland-0")
-                    .status();
-            }
-            break;
-        }
+            .ok()?;
+        let p = ppm(&out.stdout)?;
+        assert_eq!(p.0 % SCREENS, 0, "{SCREENS} screens of one width side by side: {}x{}", p.0, p.1);
+        Some(p)
     }
-    let _ = cage.kill();
-    let _ = cage.wait();
-    last
+
+    /// Waits (at most 30 s) until the sign-in is drawn and `more` holds for the picture; the last picture.
+    fn wait_for(&self, more: impl Fn(&(usize, usize, Vec<u8>)) -> bool) -> (usize, usize, Vec<u8>) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut last = (0, 0, vec![]);
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(500));
+            let Some(p) = self.shot() else { continue };
+            // drawn: one screen has the sign-in (the clock changes nothing in which screens are lit)
+            let lit = lit_per_screen(p.0, p.1, &p.2);
+            let done = lit.iter().any(|&n| n > p.0 * p.1 / SCREENS / 10) && more(&p);
+            last = p;
+            if done {
+                break;
+            }
+        }
+        if let Some(dir) = std::env::var_os("YGGDRASIL_TEST_SHOTS") {
+            let _ = Command::new("grim")
+                .arg(PathBuf::from(dir).join(format!("greeter-{}.png", self.name)))
+                .env("XDG_RUNTIME_DIR", &self.runtime)
+                .env("WAYLAND_DISPLAY", "wayland-0")
+                .status();
+        }
+        last
+    }
+}
+
+impl Drop for Greeter {
+    fn drop(&mut self) {
+        let _ = self.cage.kill();
+        let _ = self.cage.wait();
+    }
+}
+
+/// Runs the greeter in cage with `display` as its system copy until the sign-in is drawn; the screens' lit pixel counts.
+fn run(tmp: &Path, name: &str, display: &Path) -> Vec<usize> {
+    let g = Greeter::start(tmp, name, display, &[]);
+    let (w, h, rgb) = g.wait_for(|_| true);
+    if w == 0 {
+        return vec![];
+    }
+    lit_per_screen(w, h, &rgb)
+}
+
+fn tools() -> bool {
+    if !(have("cage") && have("grim") && have("fc-match")) {
+        assert!(std::env::var_os("YGGDRASIL_TEST_CAGE_REQUIRED").is_none(), "cage, grim and fontconfig are required");
+        eprintln!("skipped: cage, grim or fontconfig missing");
+        return false;
+    }
+    true
 }
 
 #[test]
 fn the_sign_in_is_on_the_main_display_and_the_others_are_black() {
-    if !(have("cage") && have("grim") && have("fc-match")) {
-        assert!(std::env::var_os("YGGDRASIL_TEST_CAGE_REQUIRED").is_none(), "cage, grim and fontconfig are required");
-        eprintln!("skipped: cage, grim or fontconfig missing");
+    if !tools() {
         return;
     }
     let tmp = std::env::temp_dir().join(format!("ygg-greeter-screens-{}", std::process::id()));
@@ -125,5 +185,79 @@ fn the_sign_in_is_on_the_main_display_and_the_others_are_black() {
     Command::new("chmod").args(["666"]).arg(&chosen).status().unwrap();
     let lit = run(&tmp, "untrusted", &chosen);
     assert!(only(&lit, 0), "lit pixels per screen: {lit:?}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The pixel at (x, y) of a picture.
+#[cfg(feature = "test-auth")]
+fn at((w, _, rgb): &(usize, usize, Vec<u8>), x: usize, y: usize) -> (u8, u8, u8) {
+    let p = (y * w + x) * 3;
+    (rgb[p], rgb[p + 1], rgb[p + 2])
+}
+
+#[cfg(feature = "test-auth")]
+#[test]
+fn the_power_buttons_and_the_picture_of_an_account_without_one_are_on_the_main_display() {
+    if !tools() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("ygg-greeter-power-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    // the middle screen is main
+    let chosen = tmp.join("display.conf");
+    std::fs::write(&chosen, "main_connector = HEADLESS-2\n").unwrap();
+    Command::new("chmod").args(["644"]).arg(&chosen).status().unwrap();
+    let log = tmp.join("power.log");
+    let log_s = log.to_str().unwrap();
+    // where the Split design puts things on a screen `sw` x `h` (design.rs: the panel and the picture)
+    let picture = |sw: usize, h: usize| ((sw as f32 - (sw as f32 * 0.34).clamp(420.0, 560.0)).round() as usize + 98, h / 2 - 130);
+    // the bottom right corner of the main (middle) screen, 560 x 100
+    let corner = |p: &(usize, usize, Vec<u8>)| -> Vec<u8> {
+        let (w, h, rgb) = (p.0, p.1, &p.2);
+        let sw = w / SCREENS;
+        let mut out = vec![];
+        for y in h - 100..h {
+            out.extend_from_slice(&rgb[(y * w + 2 * sw - 560) * 3..(y * w + 2 * sw) * 3]);
+        }
+        out
+    };
+
+    // the stand-in offers nothing: no buttons (the corner as it is without them)
+    let g = Greeter::start(&tmp, "no-power", &chosen, &[("YGGDRASIL_GREETER_TEST_POWER", log_s), ("YGGDRASIL_GREETER_TEST_CAN", "")]);
+    let bare = g.wait_for(|_| true);
+    drop(g);
+    assert!(bare.0 > 0, "the login screen was drawn");
+
+    // all three offered: the buttons bottom right on the main display, nothing on the others; the initials in the accent
+    let g = Greeter::start(&tmp, "power", &chosen, &[("YGGDRASIL_GREETER_TEST_POWER", log_s)]);
+    let shown = g.wait_for(|p| corner(p) != corner(&bare));
+    drop(g);
+    let lit = lit_per_screen(shown.0, shown.1, &shown.2);
+    assert!(lit[0] == 0 && lit[1] > 0 && lit[2] == 0, "lit pixels per screen: {lit:?}");
+    let differ = corner(&shown).chunks(3).zip(corner(&bare).chunks(3)).filter(|(a, b)| a != b).count();
+    assert!(differ > 2000, "the buttons are drawn in the main display's corner ({differ} pixels differ)");
+    let sw = shown.0 / SCREENS;
+    let (cx, cy) = picture(sw, shown.1);
+    assert_eq!(at(&shown, sw + cx - 34, cy), (40, 160, 120), "the accent circle of an account without a picture");
+    assert!((cx - 12..cx + 12).any(|x| at(&shown, sw + x, cy) == (255, 255, 255)), "its initial");
+
+    // Tab, Tab, Tab reaches Shut down; Enter asks (the button turns to the accent with its question) and does nothing yet
+    let g = Greeter::start(&tmp, "ask", &chosen, &[("YGGDRASIL_GREETER_TEST_POWER", log_s), ("YGGDRASIL_GREETER_TEST_KEYS", "\t\t\t\n")]);
+    let green =
+        |p: &(usize, usize, Vec<u8>)| corner(p).chunks(3).filter(|c| c[1] > 120 && c[1] as u16 > c[0] as u16 + 60 && c[1] > c[2]).count();
+    let asked = g.wait_for(|p| green(p) > 1500);
+    assert!(green(&asked) > 1500, "the question is drawn on the button in the accent ({} pixels)", green(&asked));
+    std::thread::sleep(Duration::from_secs(2));
+    drop(g);
+    assert!(!log.exists(), "one press only asks: {:?}", std::fs::read_to_string(&log));
+
+    // the second Enter answers: the stand-in for logind is asked to power off, once
+    let g =
+        Greeter::start(&tmp, "answer", &chosen, &[("YGGDRASIL_GREETER_TEST_POWER", log_s), ("YGGDRASIL_GREETER_TEST_KEYS", "\t\t\t\n\n")]);
+    g.wait_for(|_| std::fs::read_to_string(&log).is_ok_and(|s| !s.is_empty()));
+    std::thread::sleep(Duration::from_secs(1));
+    drop(g);
+    assert_eq!(std::fs::read_to_string(&log).unwrap_or_default(), "poweroff\n");
     let _ = std::fs::remove_dir_all(&tmp);
 }

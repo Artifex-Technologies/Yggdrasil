@@ -3,17 +3,21 @@
 //!
 //! Settings: /etc/yggdrasil/greeter.conf (`design = split`, `session = yggdrasil-compositor`, `wallpaper = /path/to/picture`). The session is the
 //! name of a file in /usr/share/wayland-sessions (as other login screens list them), or a command; without one, the first session there.
-//! Tab (or Down) and Shift+Tab (or Up) switch user while nothing is typed; Enter signs in; Escape clears what was typed.
+//! Down and Up switch user while nothing is typed; Enter signs in; Escape clears what was typed. Tab and Shift+Tab move the
+//! keyboard between the password field and the power buttons (power.rs: Suspend when the machine can, Restart, Shut down,
+//! bottom right; each asks once before logind does it). An account without a picture gets its initials in the accent colour.
 //! With several screens the sign-in is on the main display only and the others are black (screens.rs); which one is main comes
 //! from the latest sign-in's choice, /var/lib/yggdrasil/greeter/display.conf (`YGGDRASIL_GREETER_DISPLAY` overrides the path,
 //! for tests), read strictly and only when root owns it.
 //! Exit status: 0 the session was started (greetd takes over), 2 setup problem.
 
 // shared with the lock screen, which also reads its own lock.conf, wallpaper and avatar
+mod a11y;
 #[allow(dead_code)]
 mod design;
 mod draw;
 mod greetd;
+mod power;
 mod screens;
 mod state;
 
@@ -32,6 +36,7 @@ use wayland_client::protocol::{
     wl_compositor::WlCompositor,
     wl_keyboard::{self, WlKeyboard},
     wl_output::{self, WlOutput},
+    wl_pointer::{self, WlPointer},
     wl_registry,
     wl_seat::{self, WlSeat},
     wl_shm::{self, WlShm},
@@ -60,6 +65,30 @@ use state::{Action, Key, Lock};
 struct User {
     name: String,
     avatar: Option<Pixmap>,
+    /// Drawn in place of a missing picture (design::initials).
+    initials: Option<String>,
+}
+
+/// What the work done off the drawing thread answers.
+enum Msg {
+    /// greetd's answer to a sign-in.
+    SignIn(Result<(), Fail>),
+    /// Which power buttons logind offers.
+    Offered(Vec<power::Act>),
+    /// logind's answer to a power button.
+    Power(power::Act, Result<(), String>),
+}
+
+/// A key as the login screen understands it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Press {
+    /// Tab and Shift+Tab: the keyboard to the next or previous of the field and the power buttons.
+    Focus(i32),
+    /// Down and Up: another account.
+    User(i32),
+    /// F2: another session.
+    Session,
+    Key(Key),
 }
 
 /// A connected screen: what wl_output and xdg-output say about it.
@@ -98,6 +127,20 @@ struct App {
     configured: bool,
     xkb: Option<xkb::State>,
     keyboard: Option<WlKeyboard>,
+    pointer: Option<WlPointer>,
+    /// The pointer is over the sign-in (not the black around it), and where.
+    pointer_on_ui: bool,
+    pointer_at: (f64, f64),
+    /// The power buttons logind offers (power::ALL's order), and whether it has answered yet.
+    power: Vec<power::Act>,
+    power_known: bool,
+    /// Where they were last drawn (in the sign-in's pixels), for clicks.
+    power_hits: Vec<(f32, f32, f32, f32)>,
+    /// The power button that has the keyboard (None: the password field).
+    focus: Option<usize>,
+    confirm: power::Confirm,
+    /// The login screen for screen readers (a11y.rs).
+    a11y: a11y::A11y,
     /// Pictures handed to the compositor that it has not given back yet (see MAX_IN_FLIGHT).
     in_flight: u32,
     users: Vec<User>,
@@ -112,10 +155,12 @@ struct App {
     sess_sel: usize,
     /// A sign-in is being checked: keys are ignored until it answers.
     busy: bool,
-    tx: Sender<Result<(), Fail>>,
+    tx: Sender<Msg>,
     done: Option<i32>,
+    /// Tests only (feature `test-auth`): keys typed by themselves, one every half second, from YGGDRASIL_GREETER_TEST_KEYS
+    /// (`\n` Enter, `\t` Tab, ESC Escape, anything else as typed).
     #[cfg(feature = "test-auth")]
-    test_keys: Option<String>,
+    test_keys: std::collections::VecDeque<char>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for App {
@@ -232,6 +277,17 @@ impl Dispatch<XdgToplevel, ()> for App {
 impl Dispatch<WlSeat, ()> for App {
     fn event(app: &mut Self, seat: &WlSeat, e: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(c) } = e {
+            // the pointer: only for the power buttons
+            if c.contains(wl_seat::Capability::Pointer) {
+                if app.pointer.is_none() {
+                    app.pointer = Some(seat.get_pointer(qh, ()));
+                }
+            } else if let Some(p) = app.pointer.take() {
+                app.pointer_on_ui = false;
+                if seat.version() >= 3 {
+                    p.release();
+                }
+            }
             // one keyboard at a time: the capabilities come again when any device comes or goes, and a second keyboard object
             // would get every key too (the password typed twice)
             if c.contains(wl_seat::Capability::Keyboard) {
@@ -243,6 +299,22 @@ impl Dispatch<WlSeat, ()> for App {
                     k.release();
                 }
             }
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for App {
+    fn event(app: &mut Self, _: &WlPointer, e: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match e {
+            wl_pointer::Event::Enter { surface, surface_x, surface_y, .. } => {
+                app.pointer_on_ui = surface == app.ui;
+                app.pointer_at = (surface_x, surface_y);
+            }
+            wl_pointer::Event::Leave { .. } => app.pointer_on_ui = false,
+            wl_pointer::Event::Motion { surface_x, surface_y, .. } => app.pointer_at = (surface_x, surface_y),
+            // the left button
+            wl_pointer::Event::Button { button: 0x110, state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => app.click(),
+            _ => {}
         }
     }
 }
@@ -306,23 +378,110 @@ impl App {
     fn key(&mut self, code: u32) {
         let Some(x) = &self.xkb else { return };
         let kc = xkb::Keycode::new(code + 8);
-        let sym = x.key_get_one_sym(kc).raw();
-        match sym {
-            0xff09 | 0xff54 => return self.switch_user(1),  // Tab, Down
-            0xfe20 | 0xff52 => return self.switch_user(-1), // Shift+Tab, Up
-            0xffbf => return self.switch_session(),         // F2
-            _ => {}
-        }
-        let k = match sym {
-            0xff0d | 0xff8d => Key::Enter,
-            0xff08 => Key::Backspace,
-            0xff1b => Key::Escape,
+        let p = match x.key_get_one_sym(kc).raw() {
+            0xff09 => Press::Focus(1),  // Tab
+            0xfe20 => Press::Focus(-1), // Shift+Tab (ISO_Left_Tab)
+            0xff54 => Press::User(1),   // Down
+            0xff52 => Press::User(-1),  // Up
+            0xffbf => Press::Session,   // F2
+            0xff0d | 0xff8d => Press::Key(Key::Enter),
+            0xff08 => Press::Key(Key::Backspace),
+            0xff1b => Press::Key(Key::Escape),
             _ => match x.key_get_utf8(kc).chars().next() {
-                Some(c) => Key::Char(c),
+                Some(c) => Press::Key(Key::Char(c)),
                 None => return,
             },
         };
-        self.apply_key(k);
+        self.press(p);
+    }
+
+    fn press(&mut self, p: Press) {
+        if self.busy {
+            return;
+        }
+        match p {
+            Press::Focus(by) => self.move_focus(by),
+            Press::User(by) => self.switch_user(by),
+            Press::Session => self.switch_session(),
+            // Enter or Space on a power button presses it
+            Press::Key(Key::Enter | Key::Char(' ')) if self.focus.is_some() => self.activate(self.focus.unwrap_or(0)),
+            // Escape takes a question back and the keyboard to the field first; only then does it clear what was typed
+            Press::Key(Key::Escape) if self.focus.is_some() || self.confirm.asking(Instant::now()).is_some() => {
+                self.focus = None;
+                self.confirm.cancel();
+                self.draw();
+            }
+            Press::Key(k) => {
+                // typing goes to the field, wherever the keyboard was
+                let moved = self.focus.take().is_some() | self.confirm.cancel();
+                if moved {
+                    self.draw();
+                }
+                self.apply_key(k);
+            }
+        }
+    }
+
+    /// Tab: the field, then each power button, then the field again (Shift+Tab the other way). A question is taken back.
+    fn move_focus(&mut self, by: i32) {
+        let n = self.power.len() as i32;
+        if n == 0 {
+            return;
+        }
+        let at = self.focus.map_or(0, |i| i as i32 + 1);
+        let next = (at + by).rem_euclid(n + 1);
+        self.focus = (next > 0).then(|| next as usize - 1);
+        self.confirm.cancel();
+        self.draw();
+    }
+
+    /// A click with the pointer: a power button presses it; anywhere else on the sign-in takes a question back.
+    fn click(&mut self) {
+        if !self.pointer_on_ui || self.busy {
+            return;
+        }
+        let (x, y) = (self.pointer_at.0 as f32, self.pointer_at.1 as f32);
+        match self.power_hits.iter().position(|&(bx, by, bw, bh)| x >= bx && x < bx + bw && y >= by && y < by + bh) {
+            Some(i) => self.activate(i),
+            None => {
+                if self.confirm.cancel() | self.focus.take().is_some() {
+                    self.draw();
+                }
+            }
+        }
+    }
+
+    /// A power button pressed (pointer, Enter or a screen reader): the first press asks, the second does it through logind.
+    fn activate(&mut self, i: usize) {
+        let Some(&act) = self.power.get(i) else { return };
+        self.focus = Some(i);
+        match self.confirm.press(act, Instant::now()) {
+            power::Step::Ask(a) => {
+                self.lock_state.message.clear();
+                self.a11y.say(a.question(), "dialog-information");
+                self.draw();
+            }
+            power::Step::Go(a) => {
+                self.lock_state.message.clear();
+                self.draw();
+                let tx = self.tx.clone();
+                // logind and polkit answer over D-Bus: never on the thread that draws
+                std::thread::spawn(move || {
+                    let r = power::run(a);
+                    let _ = tx.send(Msg::Power(a, r));
+                });
+            }
+            power::Step::Nothing => {}
+        }
+    }
+
+    fn powered(&mut self, a: power::Act, r: Result<(), String>) {
+        if let Err(e) = r {
+            eprintln!("yggdrasil-greeter: {}: {e}", a.word());
+            self.lock_state.message = a.refused().into();
+            self.a11y.say(a.refused(), "dialog-warning");
+            self.draw();
+        }
     }
 
     /// F2: the next session, when more than one is installed.
@@ -361,7 +520,7 @@ impl App {
                 std::thread::spawn(move || {
                     let r = Greetd::connect().map_err(Fail::Other).and_then(|mut g| g.login(&user, &pw, &cmd, &env));
                     zeroize::Zeroize::zeroize(&mut pw);
-                    let _ = tx.send(r);
+                    let _ = tx.send(Msg::SignIn(r));
                 });
             }
         }
@@ -373,6 +532,7 @@ impl App {
             Ok(()) => self.done = Some(0),
             Err(Fail::Auth(_)) => {
                 self.lock_state.result(false, Instant::now());
+                self.a11y.say(a11y::WRONG, "dialog-warning");
                 self.draw();
             }
             Err(Fail::Other(e)) => {
@@ -401,26 +561,46 @@ impl App {
         }
         let (time, date) = design::clock_text();
         let user = &self.users[self.sel];
-        let hint = if self.lock_state.message.is_empty() && self.lock_state.dots() == 0 {
-            hint_text(&self.sessions, self.sess_sel, self.users.len())
-        } else {
-            String::new()
+        let asking = self.confirm.asking(Instant::now());
+        // the question of a power button, else what went wrong, else (nothing typed) the session and the keys
+        let (message, hint) = match asking {
+            Some(a) => (a.how_to_answer(), true),
+            None if !self.lock_state.message.is_empty() => (self.lock_state.message.clone(), false),
+            None if self.lock_state.dots() == 0 => (hint_text(&self.sessions, self.sess_sel, self.users.len()), true),
+            None => (String::new(), false),
         };
-        let message = if hint.is_empty() { self.lock_state.message.as_str() } else { hint.as_str() };
+        let labels: Vec<&str> = self.power.iter().map(|&a| if asking == Some(a) { a.question() } else { a.label() }).collect();
+        let buttons: Vec<design::PowerButton> = self
+            .power
+            .iter()
+            .zip(&labels)
+            .enumerate()
+            .map(|(i, (&a, label))| design::PowerButton { label, focused: self.focus == Some(i), asking: asking == Some(a) })
+            .collect();
+        self.power_hits = design::power_layout(&self.fonts, w as f32, h as f32, &labels);
+        self.a11y.show(a11y::Shown {
+            window: "Sign in".into(),
+            user: user.name.clone(),
+            buttons: labels.iter().map(|l| l.to_string()).collect(),
+            focus: self.focus,
+        });
         let scene = design::Scene {
             fonts: &self.fonts,
             user: &user.name,
             dots: self.lock_state.dots(),
             waiting: self.lock_state.waiting(Instant::now()),
-            message,
-            hint: !hint.is_empty(),
+            message: &message,
+            hint: hint && !message.is_empty(),
             time,
             date,
             greeting: design::greeting(design::current_hour()),
             wall: self.walls.get(&key).map(|x| &x.0),
             blurred: self.walls.get(&key).map(|x| &x.1),
             avatar: user.avatar.as_ref(),
+            initials: user.initials.as_deref(),
             accent: design::accent(),
+            power: &buttons,
+            field_focus: self.focus.is_none(),
         };
         design::paint(self.design, &mut pix, &scene);
         let stride = w * 4;
@@ -466,10 +646,11 @@ fn conf(key: &str) -> Option<String> {
         .map(|(_, v)| v.trim().to_string())
 }
 
-/// Normal accounts a person can sign in to: user ids from 1000, with a real shell. `YGGDRASIL_GREETER_USERS=a,b` names them for tests.
-fn list_users() -> Vec<String> {
+/// Normal accounts a person can sign in to, with their full names: user ids from 1000, with a real shell.
+/// `YGGDRASIL_GREETER_USERS=a,b:Full Name` names them for tests.
+fn list_users() -> Vec<(String, String)> {
     if let Ok(v) = std::env::var("YGGDRASIL_GREETER_USERS") {
-        return v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+        return users_named(&v);
     }
     let mut out = vec![];
     for l in std::fs::read_to_string("/etc/passwd").unwrap_or_default().lines() {
@@ -479,10 +660,19 @@ fn list_users() -> Vec<String> {
             && !p[6].ends_with("nologin")
             && !p[6].ends_with("false")
         {
-            out.push(p[0].to_string());
+            out.push((p[0].to_string(), p[4].split(',').next().unwrap_or("").trim().to_string()));
         }
     }
     out
+}
+
+/// `a,b:Full Name`: accounts named for a test, each with its full name after a colon or none.
+fn users_named(v: &str) -> Vec<(String, String)> {
+    v.split(',')
+        .map(|s| s.split_once(':').map_or((s.trim(), ""), |(a, f)| (a.trim(), f.trim())))
+        .filter(|(a, _)| !a.is_empty())
+        .map(|(a, f)| (a.to_string(), f.to_string()))
+        .collect()
 }
 
 /// The account picture the desktop keeps where every program can read it (AccountsService), else none.
@@ -546,7 +736,7 @@ pub fn hint_text(sessions: &[Session], sel: usize, users: usize) -> String {
         parts.push(if sessions.len() > 1 { format!("{} session \u{b7} F2 to change", s.name) } else { format!("{} session", s.name) });
     }
     if users > 1 {
-        parts.push("Tab: another user".into());
+        parts.push("Up/Down: another user".into());
     }
     parts.join(" \u{b7} ")
 }
@@ -644,7 +834,10 @@ fn main() {
     let wm: XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap_or_else(|_| die("no xdg_wm_base"));
     let fonts = draw::Fonts::load().unwrap_or_else(|| die("no fonts found (fc-match sans-serif)"));
 
-    let users: Vec<User> = list_users().into_iter().map(|name| User { avatar: avatar_of(&name), name }).collect();
+    let users: Vec<User> = list_users()
+        .into_iter()
+        .map(|(name, full)| User { avatar: avatar_of(&name), initials: design::initials(&full, &name), name })
+        .collect();
     if users.is_empty() {
         die("no accounts to sign in to");
     }
@@ -670,7 +863,14 @@ fn main() {
         None => yggdrasil_conf::display::load_system(std::path::Path::new(yggdrasil_conf::display::SYSTEM_PATH), 0),
     };
 
-    let (tx, rx) = channel::<Result<(), Fail>>();
+    let (tx, rx) = channel::<Msg>();
+    // which power buttons to show: logind answers over D-Bus, off the drawing thread
+    let offer = tx.clone();
+    std::thread::spawn(move || {
+        let _ = offer.send(Msg::Offered(power::available()));
+    });
+    let (click_tx, clicks) = channel::<usize>();
+    let a11y = a11y::A11y::new(a11y::Shown { window: "Sign in".into(), user: users[0].name.clone(), ..Default::default() }, Some(click_tx));
     let mut app = App {
         qh: qh.clone(),
         conn: conn.clone(),
@@ -687,6 +887,15 @@ fn main() {
         configured: false,
         xkb: None,
         keyboard: None,
+        pointer: None,
+        pointer_on_ui: false,
+        pointer_at: (0.0, 0.0),
+        power: vec![],
+        power_known: false,
+        power_hits: vec![],
+        focus: None,
+        confirm: power::Confirm::default(),
+        a11y,
         in_flight: 0,
         users,
         sel: 0,
@@ -701,7 +910,7 @@ fn main() {
         tx,
         done: None,
         #[cfg(feature = "test-auth")]
-        test_keys: std::env::var("YGGDRASIL_GREETER_TEST_KEYS").ok(),
+        test_keys: std::env::var("YGGDRASIL_GREETER_TEST_KEYS").unwrap_or_default().chars().collect(),
     };
     let _ = &app.conn;
     // the screens and their places, known before the window's first configure
@@ -723,25 +932,48 @@ fn main() {
     WaylandSource::new(conn.clone(), queue).insert(event_loop.handle()).unwrap_or_else(|_| die("cannot watch the Wayland connection"));
     event_loop
         .handle()
-        .insert_source(rx, |e, _, app| {
-            if let ChanEvent::Msg(r) = e {
-                app.answered(r)
+        .insert_source(rx, |e, _, app| match e {
+            ChanEvent::Msg(Msg::SignIn(r)) => app.answered(r),
+            ChanEvent::Msg(Msg::Offered(acts)) => {
+                (app.power, app.power_known) = (acts, true);
+                app.draw();
+            }
+            ChanEvent::Msg(Msg::Power(a, r)) => app.powered(a, r),
+            ChanEvent::Closed => {}
+        })
+        .unwrap_or_else(|_| die("no channel"));
+    // a screen reader's click on a power button
+    event_loop
+        .handle()
+        .insert_source(clicks, |e, _, app| {
+            if let ChanEvent::Msg(i) = e {
+                app.activate(i)
             }
         })
         .unwrap_or_else(|_| die("no channel"));
     event_loop
         .handle()
         .insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, app| {
-            app.draw(); // the clock
-            #[cfg(feature = "test-auth")]
-            if app.configured {
-                if let Some(keys) = app.test_keys.take() {
-                    for c in keys.chars() {
-                        app.apply_key(if c == '\n' { Key::Enter } else { Key::Char(c) });
-                    }
+            app.confirm.expire(Instant::now());
+            app.draw(); // the clock, and a question taken back after a while
+            TimeoutAction::ToDuration(Duration::from_secs(1))
+        })
+        .unwrap_or_else(|_| die("no timer"));
+    #[cfg(feature = "test-auth")]
+    event_loop
+        .handle()
+        .insert_source(Timer::from_duration(Duration::from_millis(500)), |_, _, app| {
+            if app.configured && app.power_known && !app.busy {
+                if let Some(c) = app.test_keys.pop_front() {
+                    app.press(match c {
+                        '\n' => Press::Key(Key::Enter),
+                        '\t' => Press::Focus(1),
+                        '\u{1b}' => Press::Key(Key::Escape),
+                        c => Press::Key(Key::Char(c)),
+                    });
                 }
             }
-            TimeoutAction::ToDuration(Duration::from_secs(1))
+            TimeoutAction::ToDuration(Duration::from_millis(500))
         })
         .unwrap_or_else(|_| die("no timer"));
     let status = loop {
@@ -774,7 +1006,7 @@ mod session_tests {
         // another desktop somebody installed is offered like any other (Hyprland too, now that it is no part of Yggdrasil)
         assert_eq!(l.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Yggdrasil", "Hyprland", "Plasma (Wayland)"]);
         assert_eq!(super::hint_text(&l, 0, 1), "Yggdrasil session \u{b7} F2 to change");
-        assert_eq!(super::hint_text(&l, 2, 2), "Plasma (Wayland) session \u{b7} F2 to change \u{b7} Tab: another user");
+        assert_eq!(super::hint_text(&l, 2, 2), "Plasma (Wayland) session \u{b7} F2 to change \u{b7} Up/Down: another user");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -801,5 +1033,14 @@ mod session_tests {
         assert_eq!(session_for(None, &d).0, vec!["start-a"], "the first, in name order");
         assert_eq!(session_for(Some("../etc/x"), &d).0, vec!["../etc/x"], "never a path out of the folder");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn test_accounts_may_carry_a_full_name_for_their_initials() {
+        assert_eq!(
+            users_named("example, second:Example User ,,"),
+            vec![("example".to_string(), String::new()), ("second".to_string(), "Example User".to_string())]
+        );
+        assert_eq!(design::initials("Example User", "second").as_deref(), Some("EU"));
     }
 }

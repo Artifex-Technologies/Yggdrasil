@@ -4,6 +4,10 @@
 //! read out by the reader as it comes: "Screen locked. Enter your password", "Wrong password". While a reader listens (it has
 //! asked for the tree), each announcement also plays a short sound.
 //!
+//! The login screen (yggdrasil-greeter) uses the same tree with its own window name ("Sign in") and its power buttons
+//! (YGG-34): each a button with its label ("Shut down", or the question it asks), the reader's focus on the one the keyboard
+//! is on, and a reader's click on one doing what a click with the pointer does.
+//!
 //! Nothing here can keep the lock from working: without an accessibility bus the adapter has nobody to talk to, and the sound
 //! is a program started and not waited for.
 
@@ -11,20 +15,41 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use accesskit::{
-    ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate,
+    Action, ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate,
 };
 
 const ROOT: NodeId = NodeId(1);
 const FIELD: NodeId = NodeId(2);
 const LOG: NodeId = NodeId(3);
+/// The buttons' ids: BUTTONS + their place.
+const BUTTONS: u64 = 0x200;
 /// The announcements kept in the log (the newest last).
 const KEEP: usize = 3;
 
+#[allow(dead_code)] // the lock's (the login screen says other things)
 pub const LOCKED: &str = "Screen locked. Enter your password";
 pub const WRONG: &str = "Wrong password";
 
-/// The tree for `user`'s lock screen with the announcements `said` (oldest first).
-pub fn tree(user: &str, said: &[String]) -> TreeUpdate {
+/// What the tree shows: the window's name, whose password the field asks for, the buttons (the login screen's power
+/// buttons) and which of them has the keyboard focus (None: the field).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shown {
+    pub window: String,
+    pub user: String,
+    pub buttons: Vec<String>,
+    pub focus: Option<usize>,
+}
+
+impl Shown {
+    /// The lock screen: no buttons.
+    #[allow(dead_code)] // the lock's
+    pub fn locked(user: &str) -> Shown {
+        Shown { window: "Screen locked".into(), user: user.into(), ..Default::default() }
+    }
+}
+
+/// The tree for what is `shown`, with the announcements `said` (oldest first).
+pub fn tree(shown: &Shown, said: &[String]) -> TreeUpdate {
     let mut nodes = vec![];
     let mut kids = vec![];
     for (i, s) in said.iter().enumerate() {
@@ -39,16 +64,28 @@ pub fn tree(user: &str, said: &[String]) -> TreeUpdate {
     log.set_live(Live::Assertive);
     log.set_children(kids);
     nodes.push((LOG, log));
+    let user = &shown.user;
     let mut field = Node::new(Role::PasswordInput);
     field.set_label(if user.is_empty() { "Password".to_string() } else { format!("Password for {user}") });
     nodes.push((FIELD, field));
+    let mut kids = vec![FIELD];
+    for (i, label) in shown.buttons.iter().enumerate() {
+        let mut b = Node::new(Role::Button);
+        b.set_label(label.clone());
+        b.add_action(Action::Click);
+        let id = NodeId(BUTTONS + i as u64);
+        nodes.push((id, b));
+        kids.push(id);
+    }
+    kids.push(LOG);
     let mut root = Node::new(Role::Window);
-    root.set_label("Screen locked");
-    root.set_children(vec![FIELD, LOG]);
+    root.set_label(shown.window.clone());
+    root.set_children(kids);
     nodes.push((ROOT, root));
     let mut t = TreeInfo::new(ROOT);
     t.toolkit_name = Some("yggdrasil-lock".into());
-    TreeUpdate { nodes, tree: Some(t), tree_id: TreeId::ROOT, focus: FIELD }
+    let focus = shown.focus.filter(|&i| i < shown.buttons.len()).map(|i| NodeId(BUTTONS + i as u64)).unwrap_or(FIELD);
+    TreeUpdate { nodes, tree: Some(t), tree_id: TreeId::ROOT, focus }
 }
 
 struct Activation {
@@ -63,11 +100,18 @@ impl ActivationHandler for Activation {
     }
 }
 
-/// The lock offers no actions to a reader: the password is typed on the keyboard.
-struct NoActions;
+/// A reader's click on a button goes to `clicks` (its place); the lock has none (the password is typed on the keyboard).
+struct Clicks(Option<calloop::channel::Sender<usize>>);
 
-impl ActionHandler for NoActions {
-    fn do_action(&mut self, _: ActionRequest) {}
+impl ActionHandler for Clicks {
+    fn do_action(&mut self, req: ActionRequest) {
+        if req.action != Action::Click {
+            return;
+        }
+        if let (Some(tx), Some(i)) = (&self.0, req.target_node.0.checked_sub(BUTTONS)) {
+            let _ = tx.send(i as usize);
+        }
+    }
 }
 
 struct Deactivation(Arc<AtomicBool>);
@@ -83,20 +127,29 @@ pub struct A11y {
     adapter: accesskit_unix::Adapter,
     latest: Arc<Mutex<Option<TreeUpdate>>>,
     listening: Arc<AtomicBool>,
-    user: String,
+    shown: Shown,
     said: Vec<String>,
 }
 
 impl A11y {
-    pub fn new(user: &str) -> A11y {
-        let latest = Arc::new(Mutex::new(Some(tree(user, &[]))));
+    /// `clicks` gets a reader's clicks on the buttons (their place in `shown.buttons`).
+    pub fn new(shown: Shown, clicks: Option<calloop::channel::Sender<usize>>) -> A11y {
+        let latest = Arc::new(Mutex::new(Some(tree(&shown, &[]))));
         let listening = Arc::new(AtomicBool::new(false));
         let adapter = accesskit_unix::Adapter::new(
             Activation { latest: latest.clone(), listening: listening.clone() },
-            NoActions,
+            Clicks(clicks),
             Deactivation(listening.clone()),
         );
-        A11y { adapter, latest, listening, user: user.to_string(), said: vec![] }
+        A11y { adapter, latest, listening, shown, said: vec![] }
+    }
+
+    fn send(&mut self) {
+        let update = tree(&self.shown, &self.said);
+        if let Ok(mut l) = self.latest.lock() {
+            *l = Some(update.clone());
+        }
+        self.adapter.update_if_active(|| update);
     }
 
     /// Says `text`: it joins the log a reader reads out, and, while a reader listens, a short sound plays (`sound`).
@@ -105,13 +158,23 @@ impl A11y {
         if self.said.len() > KEEP {
             self.said.remove(0);
         }
-        let update = tree(&self.user, &self.said);
-        if let Ok(mut l) = self.latest.lock() {
-            *l = Some(update.clone());
-        }
-        self.adapter.update_if_active(|| update);
+        self.send();
         if self.listening.load(Ordering::Relaxed) {
             play(sound);
+        }
+    }
+
+    /// Shows the window's parts as they are now (the account, the buttons, the focus), when that changed.
+    #[allow(dead_code)] // the login screen's
+    pub fn show(&mut self, shown: Shown) {
+        if shown != self.shown {
+            let focus_was = self.shown.focus;
+            self.shown = shown;
+            self.send();
+            // the reader follows the keyboard onto a button (the window is the only one on the screen, it has the focus)
+            if focus_was.is_none() != self.shown.focus.is_none() {
+                self.adapter.update_window_focus_state(true);
+            }
         }
     }
 }
@@ -140,7 +203,7 @@ mod tests {
 
     #[test]
     fn the_tree_says_what_the_lock_said_and_never_the_password() {
-        let t = tree("example", &[LOCKED.to_string(), WRONG.to_string()]);
+        let t = tree(&Shown::locked("example"), &[LOCKED.to_string(), WRONG.to_string()]);
         let label = |id: NodeId| t.nodes.iter().find(|(i, _)| *i == id).and_then(|(_, n)| n.label().map(str::to_owned));
         assert_eq!(label(ROOT).as_deref(), Some("Screen locked"));
         assert_eq!(label(FIELD).as_deref(), Some("Password for example"));
@@ -152,5 +215,42 @@ mod tests {
         assert_eq!(field.role(), Role::PasswordInput);
         assert!(field.value().is_none(), "nothing typed is described");
         assert_eq!(t.focus, FIELD);
+    }
+
+    #[test]
+    fn the_login_screens_power_buttons_are_buttons_with_labels_and_the_focus_follows_the_keyboard() {
+        let mut shown = Shown {
+            window: "Sign in".into(),
+            user: "example".into(),
+            buttons: vec!["Restart".into(), "Shut down now?".into()],
+            focus: None,
+        };
+        let t = tree(&shown, &[]);
+        let node = |t: &TreeUpdate, id: NodeId| t.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone()).unwrap();
+        assert_eq!(node(&t, ROOT).label(), Some("Sign in"));
+        let kids = node(&t, ROOT).children().to_vec();
+        assert_eq!(kids, [FIELD, NodeId(BUTTONS), NodeId(BUTTONS + 1), LOG], "the field, the buttons left to right, the log");
+        for (id, label) in [(NodeId(BUTTONS), "Restart"), (NodeId(BUTTONS + 1), "Shut down now?")] {
+            let b = node(&t, id);
+            assert_eq!((b.role(), b.label()), (Role::Button, Some(label)));
+            assert!(b.supports_action(Action::Click), "a reader can press it");
+        }
+        assert_eq!(t.focus, FIELD);
+        shown.focus = Some(1);
+        assert_eq!(tree(&shown, &[]).focus, NodeId(BUTTONS + 1));
+        shown.focus = Some(7);
+        assert_eq!(tree(&shown, &[]).focus, FIELD, "never a focus the tree does not have");
+    }
+
+    #[test]
+    fn a_readers_click_on_a_button_names_its_place() {
+        let (tx, rx) = calloop::channel::channel::<usize>();
+        let mut c = Clicks(Some(tx));
+        let req = |action, id| ActionRequest { action, target_tree: TreeId::ROOT, target_node: NodeId(id), data: None };
+        c.do_action(req(Action::Click, BUTTONS + 2));
+        c.do_action(req(Action::Focus, BUTTONS + 1));
+        c.do_action(req(Action::Click, 2));
+        let got: Vec<usize> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert_eq!(got, [2], "only clicks, only on buttons");
     }
 }

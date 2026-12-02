@@ -1358,6 +1358,7 @@ dependencies = [
  "xkbcommon",
  "yggdrasil-conf",
  "yggdrasil-wm",
+ "zbus",
  "zeroize",
 ]
 
