@@ -507,17 +507,20 @@ mod tests {
             counts: true,
         };
         bar.update(&ctx, &va);
-        assert_eq!(bar.total, None, "the first visit waits for the walk");
+        // `update` polls the walk it started, and a walk this small can be done by then (a CI run of a4d10ce): while it
+        // runs, no figure; once done, its own
+        assert!(bar.total.is_none() || bar.counter.is_none(), "the first visit waits for the walk");
         wait_for(&mut bar, &ctx, &va);
         assert_eq!(bar.total, Some(500));
         let vb = View { dir: &b, entries: &eb, ..va };
         bar.update(&ctx, &vb);
         wait_for(&mut bar, &ctx, &vb);
-        // back to a: at once, from what was counted
+        // back to a: at once, from what was counted, and counted again behind it (a walk that ended adds to `generation`)
+        let walked = bar.generation;
         bar.update(&ctx, &va);
-        assert!(bar.counter.is_some(), "counted again behind it");
         assert_eq!(bar.total, Some(500), "shown at once");
         wait_for(&mut bar, &ctx, &va);
+        assert!(bar.generation > walked, "counted again behind it");
         // a's folders changed: no old figure for the new list
         std::fs::create_dir_all(a.join("new")).unwrap();
         let ea2 = listing::read_dir(&a).unwrap();
@@ -526,7 +529,7 @@ mod tests {
         wait_for(&mut bar, &ctx, &vb2);
         let va2 = View { entries: &ea2, ..va };
         bar.update(&ctx, &va2);
-        assert_eq!(bar.total, None);
+        assert!(bar.total.is_none() || bar.counter.is_none(), "no old figure while the new list is walked");
         wait_for(&mut bar, &ctx, &va2);
         assert_eq!(bar.total, Some(500));
     }
