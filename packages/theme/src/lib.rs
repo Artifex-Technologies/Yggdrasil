@@ -4,7 +4,8 @@
 //!   colors.rs  the palette, the KDE colour scheme, the GTK colours, the system GTK 3 and GTK 4 themes (GTK 4's own theme,
 //!              read from the installed libgtk-4 at run time, with its colours replaced)
 //!   files.rs   this user's files: appearance.conf, GTK's settings.ini and gtk.css, xsettingsd, the pointer, KDE's files
-//!              only when a program built on KDE's libraries is installed
+//!              only when a program built on KDE's libraries is installed; the system font's name where GTK and GNOME's
+//!              settings keep one of their own (`fonts`, after the script)
 //!
 //! ygg-cursors, the cursor theme drawn as the Python script drew it with Pillow, is the crate in cursors/.
 
@@ -71,6 +72,28 @@ fn dispatch(argv: &[String]) -> files::R<i32> {
             files::write_appearance_sized(dark, acc, None, Some(n))?;
             files::apply_cursor(&files::cursor_theme()?, true)?;
             println!("Pointer size: {n}");
+            Ok(0)
+        }
+        "fonts" => {
+            let check = match argv.get(1).map(String::as_str) {
+                None => false,
+                Some("--check") => true,
+                Some(_) => {
+                    eprintln!("{DOC}");
+                    return Ok(2);
+                }
+            };
+            // the choice in effect: yours over the computer's, the defaults where neither chose
+            let p = yggdrasil_conf::fonts::load();
+            let (sans, mono) = (p.sans_choice().family, p.mono_choice().family);
+            if check {
+                for family in files::fonts_kept(sans, mono)? {
+                    println!("{family}");
+                }
+                return Ok(0);
+            }
+            files::apply_fonts(sans, mono)?;
+            println!("Fonts: {sans}, {mono}");
             Ok(0)
         }
         "apply" => {

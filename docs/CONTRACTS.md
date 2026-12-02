@@ -38,8 +38,12 @@ Used by: Labyrinth OS (its ISO profile ships defaults), LykanOS (`greeter.conf`,
 yggdrasil-theme's fontconfig file, linked into `/etc/fonts/conf.d` by fontconfig's own pacman hook: Atkinson Hyperlegible for
 `sans-serif`, `sans` and `system-ui`, Atkinson Hyperlegible Mono for `monospace`, the first choices of `yggdrasil-conf`'s
 `fonts.rs`. A chosen font (`56-yggdrasil-font.conf`, the user's or the computer's, [APPS_SETTINGS.md](APPS_SETTINGS.md))
-is read before it and wins; it wins over the distribution's `60-latin.conf`.
-Used by: every program that asks fontconfig for a generic family on a system with yggdrasil-theme (Labyrinth OS, LykanOS).
+is read before it and wins; it wins over the distribution's `60-latin.conf`. GTK and GNOME's settings store keep font names
+of their own: yggdrasil-theme's `/usr/share/glib-2.0/schemas/90_yggdrasil.gschema.override` names the same two defaults for
+`font-name`, `document-font-name` and `monospace-font-name` (`org.gnome.desktop.interface`), and `ygg-theme fonts` writes a
+chosen font there and as `gtk-font-name` in GTK 3 and 4's settings.ini (Settings > Appearance > Fonts runs it).
+Used by: every program that asks fontconfig for a generic family on a system with yggdrasil-theme (Labyrinth OS, LykanOS);
+the GNOME names by GTK 4, libadwaita and Electron programs and the desktop portal's GTK backend.
 
 ### The cloud drives list (`~/.config/yggdrasil/cloud-drives.conf`) and their mount units
 

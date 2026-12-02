@@ -25,6 +25,8 @@ path = "examples/theme_retint.rs"
 libc = "0.2"
 # the pointer's theme in the running compositor
 yggdrasil-wm = { path = "../wm" }
+# the system font chosen (fontconfig's file), for `fonts`
+yggdrasil-conf = { path = "../yggdrasil-conf" }
 regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 yggdrasil-pycompat = { path = "../pycompat" }
 

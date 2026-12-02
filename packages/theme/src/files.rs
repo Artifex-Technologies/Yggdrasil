@@ -177,6 +177,123 @@ pub fn ini_set(path: &str, group: &str, key: &str, value: &str) -> R<()> {
     ini_update(path, &vec![(group.to_string(), vec![(key.to_string(), value.to_string())])])
 }
 
+/// One value of an INI file's [group] (the last one when a key is there twice, as GTK reads it), without quotes around it.
+pub fn ini_get(path: &str, group: &str, key: &str) -> R<Option<String>> {
+    let Some(text) = read_text(path)? else { return Ok(None) };
+    let mut inside = false;
+    let mut found = None;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') && line.ends_with(']') {
+            inside = line == format!("[{group}]");
+        } else if let Some((k, v)) = line.split_once('=').filter(|_| inside && !line.starts_with('#')) {
+            if k.trim() == key {
+                found = Some(v.trim().trim_matches('"').to_string());
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The size GTK and GNOME's settings give a font when they had none (GNOME's own default size).
+pub const FONT_SIZE: &str = "11";
+
+/// The size a font's name ends in, as GTK and GNOME write it ("Noto Sans 10", KDE's "Noto Sans,  10", "Sans 12px").
+pub fn font_size(desc: &str) -> Option<&str> {
+    let last = desc.split(|c: char| c.is_whitespace() || c == ',').rfind(|w| !w.is_empty())?;
+    let number = last.strip_suffix("px").unwrap_or(last);
+    let plain = !number.is_empty() && number.chars().all(|c| c.is_ascii_digit() || c == '.');
+    (plain && number.parse::<f64>().is_ok_and(|n| n > 0.0)).then_some(last)
+}
+
+/// `family` as a font's name for GTK and GNOME's settings, in the size `old` had (11 when it had none): the Fonts page
+/// chooses only the family; the size is display scaling's and Accessibility's.
+pub fn font_name(family: &str, old: Option<&str>) -> String {
+    format!("{family} {}", old.and_then(font_size).unwrap_or(FONT_SIZE))
+}
+
+/// A string as `gsettings get` prints it ('Noto Sans 10'), without the quotes.
+pub fn unquote_gvariant(printed: &str) -> String {
+    let t = printed.trim();
+    for q in ['\'', '"'] {
+        if let Some(inner) = t.strip_prefix(q).and_then(|t| t.strip_suffix(q)) {
+            return inner.replace(&format!("\\{q}"), &q.to_string()).replace("\\\\", "\\");
+        }
+    }
+    t.to_string()
+}
+
+/// GNOME's settings that name a font, and whether each takes the code font (else the text font).
+pub const GNOME_FONTS: [(&str, bool); 3] = [("font-name", false), ("document-font-name", false), ("monospace-font-name", true)];
+
+/// A font name's family: without the size it ends in (and KDE's comma before that).
+pub fn font_family(desc: &str) -> &str {
+    let seps = |c: char| c.is_whitespace() || c == ',';
+    let d = desc.trim().trim_end_matches(seps);
+    font_size(d).map_or(d, |size| &d[..d.len() - size.len()]).trim_end_matches(seps)
+}
+
+/// A place where GTK or GNOME's settings keep a font name.
+enum Place {
+    /// `gtk-font-name` in this GTK's settings.ini.
+    Gtk(&'static str),
+    /// This key of org.gnome.desktop.interface (with `gsettings`).
+    Gnome(&'static str),
+}
+
+fn gtk_ini(ver: &str) -> String {
+    join(&join(&config(), ver), "settings.ini")
+}
+
+/// Each place's font name now (None: it names none), and whether it takes the code font. GNOME's only where `gsettings` is.
+fn font_places() -> R<Vec<(Place, bool, Option<String>)>> {
+    let mut out = vec![];
+    for ver in ["gtk-3.0", "gtk-4.0"] {
+        out.push((Place::Gtk(ver), false, ini_get(&gtk_ini(ver), "Settings", "gtk-font-name")?));
+    }
+    if which("gsettings") {
+        for (key, takes_mono) in GNOME_FONTS {
+            let old = output(&["gsettings", "get", "org.gnome.desktop.interface", key]).map(|o| unquote_gvariant(&o));
+            out.push((Place::Gnome(key), takes_mono, old));
+        }
+    }
+    Ok(out)
+}
+
+/// The system font (fontconfig's choice, Settings > Appearance > Fonts) where GTK and GNOME's settings keep a font name of
+/// their own, so they do not stay on another font: `gtk-font-name` in GTK 3 and 4's settings.ini (X11 programs get it from the
+/// compositor's XSETTINGS, which follows settings.ini, and from xsettingsd's file when there is one), and `font-name`,
+/// `document-font-name` and `monospace-font-name` in GNOME's settings store (org.gnome.desktop.interface), which GTK 4,
+/// libadwaita and Electron programs read, and which the desktop portal's GTK backend gives to sandboxed programs. Each keeps
+/// the size it had.
+pub fn apply_fonts(sans: &str, mono: &str) -> R<()> {
+    let mut x11 = None;
+    for (place, takes_mono, old) in font_places()? {
+        let name = font_name(if takes_mono { mono } else { sans }, old.as_deref());
+        match place {
+            Place::Gtk(ver) => {
+                ini_set(&gtk_ini(ver), "Settings", "gtk-font-name", &name)?;
+                x11.get_or_insert(name);
+            }
+            Place::Gnome(key) => run(&["gsettings", "set", "org.gnome.desktop.interface", key, &name]),
+        }
+    }
+    xsettings(&[("Gtk/FontName", &x11.unwrap_or_default())])
+}
+
+/// The families GTK and GNOME's settings name that are not the system font, each once, in the order of the places (none:
+/// they follow it, or name no font, which leaves it to fontconfig).
+pub fn fonts_kept(sans: &str, mono: &str) -> R<Vec<String>> {
+    let mut kept: Vec<String> = vec![];
+    for (_, takes_mono, old) in font_places()? {
+        let Some(old) = old else { continue };
+        let (family, system) = (font_family(&old), if takes_mono { mono } else { sans });
+        if !family.is_empty() && family != system && !kept.iter().any(|k| k == family) {
+            kept.push(family.to_string());
+        }
+    }
+    Ok(kept)
+}
+
 /// shutil.which(cmd): an executable file of that name in a folder of PATH.
 pub fn which(cmd: &str) -> bool {
     use std::os::unix::ffi::OsStrExt;
@@ -186,6 +303,26 @@ pub fn which(cmd: &str) -> bool {
         let Ok(c) = std::ffi::CString::new(std::ffi::OsStr::new(&p).as_bytes()) else { return false };
         Path::new(&p).is_file() && unsafe { libc::access(c.as_ptr(), libc::X_OK) } == 0
     })
+}
+
+/// What a program prints, at most 20 seconds; None when it did not start, failed or took longer.
+pub fn output(cmd: &[&str]) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(cmd[0]).args(&cmd[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    match pycompat::process::wait_timeout(&mut child, std::time::Duration::from_secs(20)) {
+        Ok(Some(status)) if status.success() => {
+            let mut text = String::new();
+            child.stdout.take()?.read_to_string(&mut text).ok()?;
+            Some(text)
+        }
+        Ok(Some(_)) => None,
+        _ => {
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        }
+    }
 }
 
 /// Runs a program quietly, at most 20 seconds; whatever happens is fine.

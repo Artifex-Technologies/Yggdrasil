@@ -6,6 +6,7 @@ ygg-theme: Yggdrasil's look for the programs Yggdrasil does not write (Qt, KDE a
   ygg-theme gtk3-theme|gtk4-theme dark|light           print the system GTK 3 or GTK 4 theme file (what the package installs)
   ygg-theme cursor [NAME]                              print the mouse pointer theme, or switch to NAME (an installed cursor theme)
   ygg-theme cursor-size [N]                            print the pointer's size, or set it (24, 32, 48, 64 or 96)
+  ygg-theme fonts [--check]                            set GTK's and GNOME's font names to the system font, or print the others they keep
   ygg-theme --help
 
 Nothing here draws anything: it writes small text files (GTK colours, a few settings) from Yggdrasil's palette (the same colours the
@@ -17,3 +18,8 @@ The choice itself is kept in ~/.config/yggdrasil/appearance.conf (style, accent,
 are ~/.config/gtk-3.0 and gtk-4.0 (GTK). Only when a program built on KDE's libraries is installed (ghostwriter, Krita: they read KDE's
 settings files and nothing else) are KDE's files written for it too: the colour scheme (~/.config/kdeglobals,
 ~/.local/share/color-schemes) and the pointer (~/.config/kcminputrc). Nothing of KDE's is read.
+
+The system font is fontconfig's choice (Settings > Appearance > Fonts); `fonts` writes its name where GTK and GNOME's settings keep one of
+their own: gtk-font-name in both settings.ini, and font-name, document-font-name and monospace-font-name in org.gnome.desktop.interface
+(GTK 4 and Electron programs and the desktop portal read those), each in the size it had. `fonts --check` prints the other families
+named there, one a line (nothing when they follow it).

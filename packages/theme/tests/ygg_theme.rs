@@ -26,13 +26,17 @@ fn home() -> Home {
 
 impl Home {
     fn run(&self, args: &[&str], kde: &str) -> std::process::Output {
+        self.run_on(args, kde, Path::new("/nonexistent"))
+    }
+    /// With `path` as the only folder of programs (stand-ins).
+    fn run_on(&self, args: &[&str], kde: &str, path: &Path) -> std::process::Output {
         Command::new(BIN)
             .args(args)
             .env_clear()
             .env("HOME", &self.0)
             .env("XDG_CONFIG_HOME", self.0.join(".config"))
             .env("XDG_DATA_HOME", self.0.join(".local/share"))
-            .env("PATH", "/nonexistent")
+            .env("PATH", path)
             .env("YGG_THEME_KDE", kde)
             .output()
             .unwrap()
@@ -157,4 +161,115 @@ fn the_pointer_size_is_kept_and_given_to_every_program() {
     h.run(&["cursor-size", "24"], "0");
     assert!(!h.read(".config/yggdrasil/appearance.conf").contains("cursor_size"));
     assert_eq!(h.read(".config/environment.d/50-yggdrasil-cursor.conf"), "XCURSOR_THEME=Mine\nXCURSOR_SIZE=24\n");
+}
+
+// ---- the system font
+
+/// A stand-in for gsettings in the scratch home's bin folder: it writes each call's arguments to gsettings.log, and `get`
+/// prints what a computer that had KDE's fonts before answers (Noto Sans and Hack in size 10; GNOME's document font in 11).
+fn gsettings_standin(h: &Home) -> PathBuf {
+    let log = h.0.join("gsettings.log");
+    h.write(
+        "bin/gsettings",
+        &format!(
+            "#!/bin/sh\nfor a in \"$@\"; do printf '[%s] ' \"$a\"; done >> '{0}'\necho >> '{0}'\ncase \"$1 $3\" in\n\
+             'get font-name') echo \"'Noto Sans 10'\";;\n'get monospace-font-name') echo \"'Hack 10'\";;\n\
+             'get document-font-name') echo \"'Cantarell 11'\";;\nesac\n",
+            log.display()
+        ),
+    );
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(h.0.join("bin/gsettings"), fs::Permissions::from_mode(0o755)).unwrap();
+    h.0.join("bin")
+}
+
+#[test]
+fn fonts_gives_the_system_font_to_gtk_and_gnomes_settings() {
+    use yggdrasil_conf::fonts::{render, Prefs, FILE};
+    let h = home();
+    // the choice, your own fontconfig file as Settings writes it: Lexend for text, OpenDyslexic Mono for code
+    h.write(
+        &format!(".config/fontconfig/conf.d/{FILE}"),
+        &render(&Prefs { sans: Some("lexend"), mono: Some("opendyslexic-mono") }).unwrap(),
+    );
+    // GTK 3's file from before (KDE's way of writing a font, other settings around it), none for GTK 4, xsettingsd's file
+    h.write(
+        ".config/gtk-3.0/settings.ini",
+        "[Settings]\ngtk-theme-name=Yggdrasil\ngtk-font-name=Noto Sans,  10\ngtk-icon-theme-name=Liki\n",
+    );
+    h.write(".config/xsettingsd/xsettingsd.conf", "Net/ThemeName \"Yggdrasil\"\nGtk/FontName \"Noto Sans,  10\"\n");
+    let bin = gsettings_standin(&h);
+    let r = h.run_on(&["fonts"], "0", &bin);
+    assert_eq!(r.status.code(), Some(0), "{}", String::from_utf8_lossy(&r.stderr));
+    assert_eq!(String::from_utf8_lossy(&r.stdout), "Fonts: Lexend, OpenDyslexicMono\n");
+    // both settings.ini: the family chosen, in the size each had (11 where there was none), the rest kept
+    let g3 = h.read(".config/gtk-3.0/settings.ini");
+    assert_eq!(section(&g3, "[Settings]", "gtk-font-name").as_deref(), Some("Lexend 10"));
+    assert_eq!(section(&g3, "[Settings]", "gtk-theme-name").as_deref(), Some("Yggdrasil"));
+    assert_eq!(section(&g3, "[Settings]", "gtk-icon-theme-name").as_deref(), Some("Liki"));
+    assert_eq!(section(&h.read(".config/gtk-4.0/settings.ini"), "[Settings]", "gtk-font-name").as_deref(), Some("Lexend 11"));
+    assert_eq!(h.read(".config/xsettingsd/xsettingsd.conf"), "Net/ThemeName \"Yggdrasil\"\nGtk/FontName \"Lexend 10\"\n");
+    // GNOME's three (which the desktop portal's GTK backend serves): each read, then set in the size it had
+    let get = |key: &str| format!("[get] [org.gnome.desktop.interface] [{key}] \n");
+    let set = |key: &str, name: &str| format!("[set] [org.gnome.desktop.interface] [{key}] [{name}] \n");
+    let gets = [get("font-name"), get("document-font-name"), get("monospace-font-name")].concat();
+    let sets = [set("font-name", "Lexend 10"), set("document-font-name", "Lexend 11"), set("monospace-font-name", "OpenDyslexicMono 10")];
+    let want = gets.clone() + &sets.concat();
+    assert_eq!(h.read("gsettings.log"), want);
+    // the check reads the same places and writes nothing: here GNOME's stand-in still answers KDE's fonts
+    fs::remove_file(h.0.join("gsettings.log")).unwrap();
+    let r = h.run_on(&["fonts", "--check"], "0", &bin);
+    assert_eq!(r.status.code(), Some(0), "{}", String::from_utf8_lossy(&r.stderr));
+    assert_eq!(String::from_utf8_lossy(&r.stdout), "Noto Sans\nCantarell\nHack\n");
+    assert_eq!(h.read("gsettings.log"), gets);
+    // again: the same, nothing piled up
+    fs::remove_file(h.0.join("gsettings.log")).unwrap();
+    h.run_on(&["fonts"], "0", &bin);
+    assert_eq!(h.read(".config/gtk-3.0/settings.ini").matches("gtk-font-name").count(), 1);
+    assert_eq!(h.read("gsettings.log"), want);
+    // without gsettings (and without xsettingsd's file) GTK's two files are still written, and then nothing is kept
+    let h = home();
+    h.write(
+        &format!(".config/fontconfig/conf.d/{FILE}"),
+        &render(&Prefs { sans: Some("noto-sans"), mono: Some("noto-sans-mono") }).unwrap(),
+    );
+    h.write(".config/gtk-4.0/settings.ini", "[Settings]\ngtk-font-name=Cantarell 11\n");
+    assert_eq!(String::from_utf8_lossy(&h.run(&["fonts", "--check"], "0").stdout), "Cantarell\n");
+    let r = h.run(&["fonts"], "0");
+    assert_eq!(r.status.code(), Some(0), "{}", String::from_utf8_lossy(&r.stderr));
+    for ver in ["gtk-3.0", "gtk-4.0"] {
+        let ini = h.read(&format!(".config/{ver}/settings.ini"));
+        assert_eq!(section(&ini, "[Settings]", "gtk-font-name").as_deref(), Some("Noto Sans 11"), "{ver}");
+    }
+    assert!(!h.0.join(".config/xsettingsd").exists());
+    assert_eq!(String::from_utf8_lossy(&h.run(&["fonts", "--check"], "0").stdout), "");
+    assert_eq!(h.run(&["fonts", "--now"], "0").status.code(), Some(2), "an unknown word is refused");
+}
+
+/// What `fonts` gives gsettings (a font's name with a space, no quotes) is taken as a string: gsettings itself, on its
+/// in-memory backend (nothing of the computer's settings is read or written), where it and GNOME's schema are installed.
+#[test]
+fn gsettings_takes_a_font_name_as_fonts_gives_it() {
+    let h = home();
+    let gsettings = |args: &[&str]| {
+        Command::new("gsettings")
+            .args(args)
+            .env_clear()
+            .env("HOME", &h.0)
+            .env("XDG_CONFIG_HOME", h.0.join(".config"))
+            .env("GSETTINGS_BACKEND", "memory")
+            .env("GIO_USE_VFS", "local")
+            .output()
+    };
+    let Ok(o) = gsettings(&["list-keys", "org.gnome.desktop.interface"]) else { return };
+    if !o.status.success() {
+        return;
+    }
+    for (key, _) in ygg_theme::files::GNOME_FONTS {
+        assert!(String::from_utf8_lossy(&o.stdout).lines().any(|k| k == key), "{key} is not one of GNOME's settings");
+        let name = ygg_theme::files::font_name("Atkinson Hyperlegible Mono", Some("Hack 10"));
+        let r = gsettings(&["set", "org.gnome.desktop.interface", key, &name]).unwrap();
+        assert!(r.status.success(), "{key}: {}", String::from_utf8_lossy(&r.stderr));
+    }
+    assert_eq!(fs::read_dir(&h.0).unwrap().count(), 0, "nothing written");
 }

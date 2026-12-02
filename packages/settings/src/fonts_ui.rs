@@ -8,6 +8,9 @@
 //! within a second, the panel at once through appearance.conf, other programs as they start) and the computer's file, which
 //! the login screen reads, through pkexec and /usr/lib/yggdrasil/fontconf (an administrator's password, kept a few minutes).
 //! Without the password your own choice still applies, and a note says the login screen keeps its font until it is set again.
+//! GTK's settings.ini and GNOME's settings keep a font name of their own: `ygg-theme fonts` writes the choice there too, and
+//! when they name other fonts (`ygg-theme fonts --check`, once a run) a note says so, with Set again. Ghostty uses its own
+//! built-in font unless its settings name one: the code font's page offers "Use in Ghostty" (ghostty.rs).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -61,6 +64,7 @@ pub struct Library {
     pub tools: Tools,
     pub login: Arc<Mutex<Login>>,
     pub heal: Arc<Mutex<Heal>>,
+    pub gtk: Arc<Mutex<Gtk>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -353,6 +357,10 @@ pub struct Tools {
     pub fc_cache: Vec<String>,
     /// Tell the panel through appearance.conf.
     pub tell_panel: bool,
+    /// ygg-theme, which gives the choice to GTK's and GNOME's own font settings (None: not run, as on a made-up system).
+    pub theme: Option<Vec<String>>,
+    /// Ghostty's settings folder, when Ghostty is installed (None: no Ghostty row).
+    pub ghostty: Option<PathBuf>,
 }
 
 impl Default for Tools {
@@ -364,8 +372,51 @@ impl Default for Tools {
             fc_list: vec!["fc-list".into()],
             fc_cache: vec!["fc-cache".into()],
             tell_panel: true,
+            theme: crate::fixture::get().is_none().then(|| vec!["ygg-theme".to_string()]),
+            ghostty: ghostty_installed().then(crate::ghostty::dir),
         }
     }
+}
+
+/// Ghostty is installed (the fixture's list on a made-up system).
+fn ghostty_installed() -> bool {
+    if let Some(f) = crate::fixture::get() {
+        return f.tools.iter().any(|t| t == "ghostty");
+    }
+    ["/usr/bin", "/usr/local/bin"].iter().any(|d| std::path::Path::new(d).join("ghostty").is_file())
+}
+
+/// `ygg-theme fonts`: the choice in effect, read from the fontconfig files, written where GTK and GNOME's settings keep a font
+/// name of their own (both settings.ini, and font-name, document-font-name and monospace-font-name, which the desktop portal
+/// gives to sandboxed programs).
+pub fn give_to_gtk(theme: &[String]) -> Result<(), String> {
+    match fontlib::command(theme).arg("fonts").stdin(std::process::Stdio::null()).output() {
+        Ok(o) if o.status.success() => Ok(()),
+        // its answer to a command it does not know (its help): an ygg-theme from before `fonts`
+        Ok(o) if o.status.code() == Some(2) => Err("GTK's font was not set: yggdrasil-theme is older than Settings.".into()),
+        Ok(o) => Err(format!("GTK's font could not be set: {}", String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("GTK's font was not set: yggdrasil-theme is not installed.".into()),
+        Err(e) => Err(format!("{}: {e}", theme.join(" "))),
+    }
+}
+
+/// `ygg-theme fonts --check`: the families GTK's and GNOME's settings name that are not the system font, one a line (None: it
+/// could not tell, as with a yggdrasil-theme from before `fonts`).
+pub fn gtk_kept(theme: &[String]) -> Option<Vec<String>> {
+    let o =
+        fontlib::command(theme).args(["fonts", "--check"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
+    let o = o.ok().filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
+}
+
+/// The note under the system font while GTK's or GNOME's settings name other fonts.
+pub fn gtk_note(kept: &[String]) -> Option<String> {
+    let names = match kept {
+        [] => return None,
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    Some(format!("GTK programs keep {names} until the font is set again."))
 }
 
 /// Setting the font on the login screen, on a thread of its own (the password box waits for an answer).
@@ -373,6 +424,19 @@ impl Default for Tools {
 pub struct Login {
     pub busy: bool,
     /// The helper failed (not a cancelled password: that shows as the login screen's note).
+    pub error: Option<String>,
+}
+
+/// GTK's and GNOME's own font names (`ygg-theme fonts`), on a thread of its own: set after each Use, and looked at once per run
+/// of Settings and after each setting.
+#[derive(Default)]
+pub struct Gtk {
+    pub busy: bool,
+    /// Asked to set them (a Use, or Set again while the thread was busy): the thread sets them before it ends.
+    pub pending: bool,
+    pub checked: bool,
+    /// The families they name that are not the system font (empty: they follow it).
+    pub kept: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -484,6 +548,49 @@ enum Click {
     Use(&'static str, Kind),
     SetAgain,
     Open(Kind),
+    /// Ghostty's font: the code font in use.
+    Ghostty,
+    /// GTK's and GNOME's font names: the system font again.
+    GtkAgain,
+}
+
+/// The Ghostty row's button.
+pub const GHOSTTY_USE: &str = "Use in Ghostty";
+
+/// What the Ghostty row says about the font Ghostty's settings name (None: none), next to the code font in use.
+pub fn ghostty_note(named: Option<&str>, code: &Choice) -> String {
+    match named {
+        Some(f) if f == code.family => format!("Uses {}, the code font.", code.name),
+        Some(f) => format!("Uses {f}, named in its own settings."),
+        None => "Uses its own built-in font: its settings name none.".to_string(),
+    }
+}
+
+/// Under the code fonts, where Ghostty is installed: the font it uses, and "Use in Ghostty" when that is not the code font.
+fn ghostty_row(ui: &mut egui::Ui, pal: &Palette, dir: &std::path::Path, code: &Choice) -> Option<Click> {
+    let named = crate::ghostty::font(dir);
+    let same = named.as_deref() == Some(code.family);
+    let mut click = None;
+    ui::group(ui, pal, Some("Terminals"), |ui| {
+        ui::row_with(
+            ui,
+            pal,
+            true,
+            |ui| {
+                ui.label(RichText::new("Ghostty").size(14.0));
+            },
+            Some(&ghostty_note(named.as_deref(), code)),
+            |ui| {
+                if same {
+                    ui.label(RichText::new("In use").color(pal.accent));
+                } else if ui::action(ui, pal, GHOSTTY_USE).clicked() {
+                    click = Some(Click::Ghostty);
+                }
+            },
+        );
+    });
+    ui::footnote(ui, pal, "Ghostty reads its settings when it starts; Ctrl+Shift+, reloads them in a Ghostty that is open.");
+    click
 }
 
 /// The choices of one kind (its own page): name, a line in that font, what it was made for, and Use or In use.
@@ -563,6 +670,9 @@ impl App {
             self.font_found = Some(found);
         }
         let found = self.font_found.clone().unwrap_or_default();
+        if !lock(&self.font_lib.gtk).checked {
+            self.start_gtk(ctx, false);
+        }
         let tools = self.font_lib.tools.clone();
         let now = Now::read(&tools);
         let eff = now.effective();
@@ -577,6 +687,9 @@ impl App {
                     click = list(ui, pal, &found, kind, kind.in_use(&eff), looking);
                 });
                 click = self.login_lines(ui, pal, &now).or(click);
+                if let Some(dir) = tools.ghostty.as_deref().filter(|_| kind == Kind::Code) {
+                    click = ghostty_row(ui, pal, dir, kind.in_use(&eff)).or(click);
+                }
             }
             _ => {
                 self.library_state(ctx);
@@ -601,6 +714,15 @@ impl App {
             }
             Some(Click::Open(Kind::Text)) => self.app_sub = crate::AppSub::FontText,
             Some(Click::Open(Kind::Code)) => self.app_sub = crate::AppSub::FontCode,
+            Some(Click::GtkAgain) => self.start_gtk(ctx, true),
+            Some(Click::Ghostty) => {
+                if let Some(dir) = &tools.ghostty {
+                    self.status = match crate::ghostty::set_font(dir, eff.mono_choice().family) {
+                        Ok(_) => String::new(),
+                        Err(e) => format!("Ghostty's font could not be set: {e}"),
+                    };
+                }
+            }
             None => {}
         }
     }
@@ -633,13 +755,61 @@ impl App {
                 }
             });
         }
-        if let Some(e) = error {
+        let (gtk_busy, kept, gtk_error) = {
+            let g = lock(&self.font_lib.gtk);
+            (g.busy, g.kept.clone(), g.error.clone())
+        };
+        if let Some(note) = gtk_note(&kept).filter(|_| !gtk_busy) {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(14.0);
+                ui.label(RichText::new(note).size(12.5).color(pal.amber));
+                if ui::quiet(ui, pal, "Set again").clicked() {
+                    click = Some(Click::GtkAgain);
+                }
+            });
+        }
+        for e in [error, gtk_error].into_iter().flatten() {
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(14.0);
                 ui.label(RichText::new(e).size(12.5).color(pal.red));
             });
         }
         click
+    }
+
+    /// GTK's and GNOME's font names on a thread: with `set`, the system font given to them (ygg-theme fonts) first; then which
+    /// other fonts they still name. A request while the thread runs is done before it ends.
+    fn start_gtk(&mut self, ctx: &egui::Context, set: bool) {
+        let Some(theme) = self.font_lib.tools.theme.clone() else { return };
+        let shared = self.font_lib.gtk.clone();
+        {
+            let mut g = lock(&shared);
+            if set {
+                g.pending = true;
+                g.error = None;
+            }
+            if g.busy {
+                return;
+            }
+            g.busy = true;
+        }
+        let ctx = ctx.clone();
+        std::thread::spawn(move || loop {
+            let set = std::mem::take(&mut lock(&shared).pending);
+            let r = if set { give_to_gtk(&theme) } else { Ok(()) };
+            let kept = gtk_kept(&theme);
+            let mut g = lock(&shared);
+            g.checked = true;
+            g.kept = kept.unwrap_or_default();
+            if let Err(e) = r {
+                g.error = Some(e);
+            }
+            if !g.pending {
+                g.busy = false;
+                ctx.request_repaint();
+                break;
+            }
+        });
     }
 
     /// Use: your own file at once (and the panel told), then the computer's through pkexec when it shows something else.
@@ -659,6 +829,8 @@ impl App {
             return;
         }
         self.status.clear();
+        // GTK's and GNOME's own font names, from the file just written (on a thread: a few gsettings calls)
+        self.start_gtk(ctx, true);
         if let Some(args) = p.login {
             self.start_login(ctx, args);
         }
@@ -942,7 +1114,7 @@ mod tests {
     }
 
     /// A scratch folder with a stand-in pkexec that logs its arguments and answers `code` (0 also copies your file over the
-    /// computer's, as the helper would write the same choice).
+    /// computer's, as the helper would write the same choice), and a stand-in ygg-theme that logs its arguments (theme.log).
     fn scratch(tag: &str, code: i32) -> (PathBuf, Tools) {
         let dir = std::env::temp_dir().join(format!("ygg-fonts-ui-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -951,6 +1123,8 @@ mod tests {
         let copy = if code == 0 { format!("cp '{}' '{}'\n", mine.display(), computer.display()) } else { String::new() };
         let script = dir.join("pkexec");
         std::fs::write(&script, format!("#!/bin/sh\necho \"$@\" >> '{}'\n{copy}echo refused >&2\nexit {code}\n", log.display())).unwrap();
+        let theme = dir.join("ygg-theme");
+        std::fs::write(&theme, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", dir.join("theme.log").display())).unwrap();
         let tools = Tools {
             mine,
             computer,
@@ -958,8 +1132,29 @@ mod tests {
             fc_list: vec!["false".into()],
             fc_cache: vec!["false".into()],
             tell_panel: false,
+            theme: Some(vec!["/bin/sh".into(), theme.display().to_string()]),
+            ghostty: None,
         };
         (dir, tools)
+    }
+
+    #[test]
+    fn ygg_themes_answers() {
+        let (dir, t) = scratch("theme", 0);
+        assert_eq!(give_to_gtk(t.theme.as_ref().unwrap()), Ok(()));
+        assert_eq!(gtk_kept(t.theme.as_ref().unwrap()), Some(vec![]));
+        assert_eq!(std::fs::read_to_string(dir.join("theme.log")).unwrap(), "fonts\nfonts --check\n");
+        let sh = |script: &str| vec!["/bin/sh".to_string(), "-c".into(), script.into(), "ygg-theme".into()];
+        assert_eq!(gtk_kept(&sh("printf 'Noto Sans\\n\\nHack\\n'")), Some(vec!["Noto Sans".to_string(), "Hack".to_string()]));
+        assert_eq!(gtk_kept(&sh("echo help >&2; exit 2")), None, "an older ygg-theme cannot tell");
+        assert_eq!(give_to_gtk(&sh("echo 'no home' >&2; exit 1")).unwrap_err(), "GTK's font could not be set: no home");
+        let older = give_to_gtk(&sh("echo 'ygg-theme: the help' >&2; exit 2"));
+        assert_eq!(older.unwrap_err(), "GTK's font was not set: yggdrasil-theme is older than Settings.");
+        assert_eq!(
+            give_to_gtk(&["/nonexistent/ygg-theme".into()]).unwrap_err(),
+            "GTK's font was not set: yggdrasil-theme is not installed."
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -975,6 +1170,17 @@ mod tests {
             assert_eq!(std::fs::read_to_string(dir.join("pkexec.log")).unwrap(), format!("{HELPER} set lexend -\n"));
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    #[test]
+    fn the_gtk_note_names_what_is_kept() {
+        assert_eq!(gtk_note(&[]), None);
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(gtk_note(&names(&["Hack"])).as_deref(), Some("GTK programs keep Hack until the font is set again."));
+        assert_eq!(
+            gtk_note(&names(&["Noto Sans", "Cantarell", "Hack"])).as_deref(),
+            Some("GTK programs keep Noto Sans, Cantarell and Hack until the font is set again.")
+        );
     }
 
     // ------------------------------------------------------------------ the page itself, driven headless
@@ -1003,6 +1209,8 @@ mod tests {
             app.font_lib.list = Some(vec![]);
             app.font_lib.guard = Some(Ok(()));
             *lock(&app.font_lib.heal) = Heal::Done;
+            // GTK's font names already looked at (a test that wants the look sets this back)
+            lock(&app.font_lib.gtk).checked = true;
             app.font_lib.tools = tools;
             Page { ctx: egui::Context::default(), app }
         }
@@ -1054,6 +1262,16 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             panic!("the login screen's thread did not finish");
+        }
+
+        fn wait_for_gtk(&self) {
+            for _ in 0..200 {
+                if !lock(&self.app.font_lib.gtk).busy {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("GTK's thread did not finish");
         }
     }
 
@@ -1120,6 +1338,9 @@ mod tests {
         // the Use buttons: Atkinson Hyperlegible Next, Lexend, OpenDyslexic, Noto Sans
         p.click("Use", 1);
         assert_eq!(fonts::load_from(&t.mine), Prefs { sans: Some("lexend"), mono: None }, "your file at once");
+        // and GTK's and GNOME's own font names, from that file (ygg-theme fonts), then looked at again
+        p.wait_for_gtk();
+        assert_eq!(std::fs::read_to_string(dir.join("theme.log")).unwrap(), "fonts\nfonts --check\n");
         p.wait_for_login();
         assert_eq!(std::fs::read_to_string(dir.join("pkexec.log")).unwrap(), format!("{HELPER} set lexend -\n"));
         assert_eq!(fonts::load_from(&t.computer), Prefs { sans: Some("lexend"), mono: None }, "and the computer's");
@@ -1134,6 +1355,89 @@ mod tests {
         assert_eq!(fonts::load_from(&t.mine), Prefs { sans: Some("lexend"), mono: Some("opendyslexic-mono") });
         let log = std::fs::read_to_string(dir.join("pkexec.log")).unwrap();
         assert_eq!(log.lines().nth(1), Some(format!("{HELPER} set lexend opendyslexic-mono").as_str()));
+        p.wait_for_gtk();
+        assert_eq!(std::fs::read_to_string(dir.join("theme.log")).unwrap(), "fonts\nfonts --check\n".repeat(2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_note_says_when_gtk_keeps_other_fonts_and_set_again_gives_it_the_system_font() {
+        let (dir, mut t) = scratch("gtk", 0);
+        // a stand-in ygg-theme on a computer whose GTK and GNOME settings name KDE's old fonts until `fonts` has run
+        let (log, done, theme) = (dir.join("theme.log"), dir.join("done"), dir.join("ygg-theme-kept"));
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$2\" = --check ]; then [ -e '{1}' ] || printf 'Noto Sans\\nHack\\n'; else : > '{1}'; fi\n",
+            log.display(),
+            done.display()
+        );
+        std::fs::write(&theme, script).unwrap();
+        t.theme = Some(vec!["/bin/sh".into(), theme.display().to_string()]);
+        let mut p = Page::new(t);
+        lock(&p.app.font_lib.gtk).checked = false;
+        // the page looks once (nothing written), then says so, here and on each kind's page
+        p.frame(vec![]);
+        p.wait_for_gtk();
+        let note = "GTK programs keep Noto Sans and Hack until the font is set again.";
+        let texts = p.frame(vec![]);
+        assert!(texts.iter().any(|(t, _)| t == note), "{texts:?}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "fonts --check\n");
+        p.frame(vec![]);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "fonts --check\n", "once per run");
+        p.app.app_sub = crate::AppSub::FontCode;
+        assert!(p.frame(vec![]).iter().any(|(t, _)| t == note));
+        // Set again: the system font given to them, and the note gone
+        p.click("Set again", 0);
+        p.wait_for_gtk();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "fonts --check\nfonts\nfonts --check\n");
+        assert!(!p.frame(vec![]).iter().any(|(t, _)| t == note));
+        assert!(fonts::load_from(&p.app.font_lib.tools.mine) == Prefs::default(), "your fontconfig file is not touched");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_ghostty_row_writes_its_font_only_when_chosen() {
+        assert_eq!(ghostty_note(None, &fonts::MONO[0]), "Uses its own built-in font: its settings name none.");
+        assert_eq!(ghostty_note(Some("Hack"), &fonts::MONO[0]), "Uses Hack, named in its own settings.");
+        assert_eq!(ghostty_note(Some("Atkinson Hyperlegible Mono"), &fonts::MONO[0]), "Uses Atkinson Hyperlegible Mono, the code font.");
+        let (dir, mut t) = scratch("ghostty", 0);
+        let g = dir.join("ghostty");
+        std::fs::create_dir_all(&g).unwrap();
+        std::fs::write(g.join("config.ghostty"), "theme = Yggdrasil\n").unwrap();
+        t.ghostty = Some(g.clone());
+        let mut p = Page::new(t);
+        // not on the text fonts' page
+        p.app.app_sub = crate::AppSub::FontText;
+        assert!(!p.frame(vec![]).iter().any(|(t, _)| t == "Ghostty"));
+        // on the code fonts' page, under them: nothing written by showing it
+        p.app.app_sub = crate::AppSub::FontCode;
+        let texts = p.frame(vec![]);
+        order(&texts, &["Atkinson Hyperlegible Mono", "Noto Sans Mono", "Terminals", "Ghostty"]);
+        assert!(texts.iter().any(|(t, _)| t == GHOSTTY_USE));
+        assert!(texts.iter().any(|(t, _)| t == "Uses its own built-in font: its settings name none."));
+        assert_eq!(std::fs::read_to_string(g.join("config.ghostty")).unwrap(), "theme = Yggdrasil\n");
+        // chosen: the code font in use, one line added
+        p.click(GHOSTTY_USE, 0);
+        assert_eq!(
+            std::fs::read_to_string(g.join("config.ghostty")).unwrap(),
+            "theme = Yggdrasil\nfont-family = Atkinson Hyperlegible Mono\n"
+        );
+        let texts = p.frame(vec![]);
+        assert!(texts.iter().any(|(t, _)| t == "Uses Atkinson Hyperlegible Mono, the code font."));
+        assert_eq!(texts.iter().filter(|(t, _)| t == "In use").count(), 2, "the code font and Ghostty's");
+        assert!(!texts.iter().any(|(t, _)| t == GHOSTTY_USE));
+        // another code font: Ghostty keeps its font until it is chosen again
+        p.click("Use", 0);
+        assert_eq!(fonts::load_from(&p.app.font_lib.tools.mine).mono, Some("opendyslexic-mono"));
+        assert_eq!(
+            std::fs::read_to_string(g.join("config.ghostty")).unwrap(),
+            "theme = Yggdrasil\nfont-family = Atkinson Hyperlegible Mono\n"
+        );
+        let texts = p.frame(vec![]);
+        assert!(texts.iter().any(|(t, _)| t == "Uses Atkinson Hyperlegible Mono, named in its own settings."));
+        p.click(GHOSTTY_USE, 0);
+        assert_eq!(std::fs::read_to_string(g.join("config.ghostty")).unwrap(), "theme = Yggdrasil\nfont-family = OpenDyslexicMono\n");
+        p.wait_for_login();
+        p.wait_for_gtk();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1160,6 +1464,8 @@ mod tests {
             std::fs::read_to_string(dir.join("pkexec.log")).unwrap(),
             format!("{HELPER} set atkinson-hyperlegible-next -\n").repeat(2)
         );
+        p.wait_for_gtk();
+        assert_eq!(std::fs::read_to_string(dir.join("theme.log")).unwrap(), "fonts\nfonts --check\n", "GTK's too, without the password");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

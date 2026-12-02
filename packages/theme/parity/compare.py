@@ -89,13 +89,22 @@ class StandInCompositor:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
-# What changed on purpose after the script left: the pointer's size (2026-11-13, 89a70b4). The script's help is read with the
-# new lines, and the Rust side's files and calls without what the size adds at its default, 24 (no case sets another).
+# What changed on purpose after the script left: the pointer's size (2026-11-13, 89a70b4) and `fonts` (2026-12-01). The
+# script's help is read with the new lines, and the Rust side's files and calls without what the size adds at its default, 24
+# (no case sets another; no case runs `fonts`).
 PY_INTENDED = [
     (b"print the mouse pointer theme, or switch to NAME (an installed cursor theme)\n",
      b"print the mouse pointer theme, or switch to NAME (an installed cursor theme)\n"
-     b"  ygg-theme cursor-size [N]                            print the pointer's size, or set it (24, 32, 48, 64 or 96)\n"),
+     b"  ygg-theme cursor-size [N]                            print the pointer's size, or set it (24, 32, 48, 64 or 96)\n"
+     b"  ygg-theme fonts [--check]                            set GTK's and GNOME's font names to the system font, or print"
+     b" the others they keep\n"),
     (b"(style, accent, icons, cursor);", b"(style, accent, icons, cursor, cursor_size);"),
+    (b"Nothing of KDE's is read.\n",
+     b"Nothing of KDE's is read.\n\nThe system font is fontconfig's choice (Settings > Appearance > Fonts); `fonts` writes its"
+     b" name where GTK and GNOME's settings keep one of\ntheir own: gtk-font-name in both settings.ini, and font-name,"
+     b" document-font-name and monospace-font-name in org.gnome.desktop.interface\n(GTK 4 and Electron programs and the"
+     b" desktop portal read those), each in the size it had. `fonts --check` prints the other families\nnamed there, one a"
+     b" line (nothing when they follow it).\n"),
 ]
 RS_SIZE = [
     (b"gtk-cursor-theme-size=24\n", b""),

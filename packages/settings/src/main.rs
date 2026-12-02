@@ -25,6 +25,7 @@ mod fontlib;
 mod fonts_ui;
 mod games;
 mod general;
+mod ghostty;
 mod gpu;
 mod icons;
 mod laptop_ui;

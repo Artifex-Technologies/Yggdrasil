@@ -176,3 +176,55 @@ fn the_gtk4_theme_without_libgtk_falls_back_to_gtks_own_underneath() {
     assert!(rules.contains("window.background, window .background { background-color: @window_bg_color;"));
     assert!(rules.lines().all(|l| l.is_empty() || l.starts_with("/*") || l.starts_with("window")));
 }
+
+// ---- the system font's name for GTK and GNOME's settings
+
+#[test]
+fn a_font_name_keeps_the_size_it_had() {
+    // GTK's and GNOME's own way, KDE's (a comma, two spaces), a decimal, pixels
+    for (old, size) in [("Noto Sans 10", "10"), ("Noto Sans,  10", "10"), ("Hack 10.5", "10.5"), ("Sans Bold 12px", "12px")] {
+        assert_eq!(files::font_size(old), Some(size), "{old}");
+        assert_eq!(files::font_name("Atkinson Hyperlegible", Some(old)), format!("Atkinson Hyperlegible {size}"));
+    }
+    // no size (or none at all): GNOME's own default size
+    for old in [None, Some(""), Some("Sans"), Some("Source Code Pro"), Some("Font 0"), Some("Font px"), Some("Font 1.2.3")] {
+        assert_eq!(files::font_name("Lexend", old), "Lexend 11", "{old:?}");
+    }
+}
+
+#[test]
+fn a_font_names_family_is_what_comes_before_its_size() {
+    for (name, family) in [
+        ("Noto Sans 10", "Noto Sans"),
+        ("Noto Sans,  10", "Noto Sans"),
+        ("Hack 10.5 ", "Hack"),
+        ("Sans Bold 12px", "Sans Bold"),
+        ("Source Code Pro", "Source Code Pro"),
+        ("Atkinson Hyperlegible Mono 11", "Atkinson Hyperlegible Mono"),
+        ("11", ""),
+    ] {
+        assert_eq!(files::font_family(name), family, "{name}");
+    }
+}
+
+#[test]
+fn gsettings_strings_are_read_without_their_quotes() {
+    assert_eq!(files::unquote_gvariant("'Noto Sans 10'\n"), "Noto Sans 10");
+    assert_eq!(files::unquote_gvariant("\"It's 11\"\n"), "It's 11");
+    assert_eq!(files::unquote_gvariant("'It\\'s 11'"), "It's 11");
+    assert_eq!(files::unquote_gvariant("plain 9"), "plain 9");
+}
+
+#[test]
+fn an_ini_value_is_read_from_its_group() {
+    let d = tmp();
+    let p = d.0.join("settings.ini").to_string_lossy().into_owned();
+    assert_eq!(files::ini_get(&p, "Settings", "gtk-font-name").unwrap(), None, "no file");
+    std::fs::write(
+        &p,
+        "gtk-font-name=Top 9\n[Other]\ngtk-font-name=Other 8\n[Settings]\n# gtk-font-name=Old 7\ngtk-font-name = \"Inter 11\"\n",
+    )
+    .unwrap();
+    assert_eq!(files::ini_get(&p, "Settings", "gtk-font-name").unwrap().as_deref(), Some("Inter 11"));
+    assert_eq!(files::ini_get(&p, "Settings", "gtk-theme-name").unwrap(), None);
+}

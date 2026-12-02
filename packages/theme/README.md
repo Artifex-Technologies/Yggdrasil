@@ -9,6 +9,7 @@ switches the mouse pointer. Settings, the panel (Fylgja) and the package build r
     ygg-theme gtk dark|light [R,G,B]                     print the GTK colour definitions
     ygg-theme gtk3-theme|gtk4-theme dark|light           print the system GTK 3 or GTK 4 theme file (what the package installs)
     ygg-theme cursor [NAME]                              print the mouse pointer theme, or switch to NAME
+    ygg-theme fonts [--check]                            set GTK's and GNOME's font names to the system font, or print the others
 
 It is in Rust (`src/`), replacing the Python script (kept in `python/ygg-theme` for a rollback until 2026-11-15; git has it), with the same
 commands, output and files byte for byte. `gtk4-theme` reads GTK 4's own theme from the installed libgtk-4, opened at run
@@ -32,6 +33,15 @@ way: fontconfig's pacman hook links it into `/etc/fonts/conf.d`), prefers Atkins
 `system-ui` and Atkinson Hyperlegible Mono for `monospace`, on a system where no font was chosen. A chosen font
 (`56-yggdrasil-font.conf`) wins; the package depends on the two fonts. Its test is in yggdrasil-conf (`fonts.rs`,
 `the_default_file_names_the_defaults`), next to the list it must match. Details: docs/APPS_SETTINGS.md, Appearance > Fonts.
+
+GTK and GNOME's settings keep a font name of their own, which GTK 4, libadwaita and Electron programs and the desktop portal
+read instead of fontconfig's generic names. `data/90_yggdrasil.gschema.override` names the same defaults there (`font-name`
+and `document-font-name` Atkinson Hyperlegible 11, `monospace-font-name` Atkinson Hyperlegible Mono 11; its test is
+yggdrasil-conf's `the_gnome_defaults_name_the_defaults`), and `ygg-theme fonts`, which Settings runs when a font is chosen,
+writes the choice in effect (read from the two fontconfig files) as `gtk-font-name` in GTK 3 and 4's settings.ini, in
+xsettingsd's file when there is one, and with `gsettings` in those three, each in the size it had (11 where it had none);
+`ygg-theme fonts --check` prints the other families named in those places, one a line, and writes nothing. Its tests: `fonts_gives_the_system_font_to_gtk_and_gnomes_settings` (a scratch home and a gsettings stand-in) and
+`gsettings_takes_a_font_name_as_fonts_gives_it` (gsettings on its in-memory backend).
 
 ## ygg-cursors
 

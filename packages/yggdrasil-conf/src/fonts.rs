@@ -16,6 +16,10 @@
 //! 50-user.conf, before the system file at 56, the default at 58 and the distribution's defaults at 60-latin.conf (Noto Sans
 //! and DejaVu), and the first preference read wins: so your own choice beats the computer's, and either beats the default.
 //! Only the families listed here are ever written, so the file never carries text from anywhere else.
+//!
+//! GTK's settings.ini and GNOME's settings (org.gnome.desktop.interface) keep a font name of their own, which GTK 4, Electron
+//! programs and the desktop portal read instead of the generic names: Settings writes the choice there too (`ygg-theme
+//! fonts`), and yggdrasil-theme's 90_yggdrasil.gschema.override names the default there.
 
 use std::path::{Path, PathBuf};
 
@@ -372,6 +376,43 @@ mod tests {
             assert!(before(&l, "OpenDyslexicMono", MONO[0].family), "{l:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// yggdrasil-theme's defaults for GNOME's settings (90_yggdrasil.gschema.override) name the same defaults, the first of SANS
+    /// and of MONO, for GNOME's three font names (ygg-theme's GNOME_FONTS); glib-compile-schemas takes the file with --strict
+    /// (where it and GNOME's schemas are installed; a scratch folder, nothing of the computer's compiled).
+    #[test]
+    fn the_gnome_defaults_name_the_defaults() {
+        let text = include_str!("../../theme/data/90_yggdrasil.gschema.override");
+        let mut group = "";
+        let mut fonts = vec![];
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            if let Some(g) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                group = g;
+            } else if let Some((k, v)) = line.split_once('=').filter(|_| group == "org.gnome.desktop.interface") {
+                fonts.push((k.trim().to_string(), v.trim().to_string()));
+            }
+        }
+        let (sans, mono) = (format!("'{} 11'", SANS[0].family), format!("'{} 11'", MONO[0].family));
+        let want = [("font-name", &sans), ("document-font-name", &sans), ("monospace-font-name", &mono)];
+        assert_eq!(fonts, want.map(|(k, v)| (k.to_string(), v.clone())));
+        let schemas = Path::new("/usr/share/glib-2.0/schemas");
+        let needed =
+            ["org.gnome.desktop.interface.gschema.xml", "org.gnome.desktop.wm.preferences.gschema.xml", "org.gnome.desktop.enums.xml"];
+        if !needed.iter().all(|f| schemas.join(f).is_file()) {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("ygg-fonts-gschema-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in needed {
+            std::fs::copy(schemas.join(f), dir.join(f)).unwrap();
+        }
+        std::fs::write(dir.join("90_yggdrasil.gschema.override"), text).unwrap();
+        let out = std::process::Command::new("glib-compile-schemas").args(["--strict", "--dry-run"]).arg(&dir).output();
+        std::fs::remove_dir_all(&dir).unwrap();
+        if let Ok(o) = out {
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        }
     }
 
     #[test]

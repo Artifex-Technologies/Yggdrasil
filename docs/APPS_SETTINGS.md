@@ -263,6 +263,51 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     either wins over the default (58) and the distribution's Noto Sans (60-latin.conf).
   - **No size here:** text size is display scaling's and Accessibility's "Text and control size" (panel.conf's `text_scale`);
     the Fonts page no longer repeats it.
+  - **GTK's and GNOME's own font names** (since 2026-12-01): GTK and GNOME's settings store keep a font name of their own,
+    which programs read instead of fontconfig's generic names, so a choice that only changed fontconfig left them on their
+    old font (on my PC Noto Sans and Hack, from KDE's days). Use therefore also runs `ygg-theme fonts` (packages/theme,
+    `files::apply_fonts`, on a thread of its own), which reads the choice in effect from the two fontconfig files and writes
+    it in the size each place already had (11 where it had none): `gtk-font-name` in `~/.config/gtk-3.0/settings.ini` and
+    `gtk-4.0/settings.ini` (X11 programs get it through the compositor's XSETTINGS, which follows settings.ini, and through
+    xsettingsd's file when there is one), and with `gsettings` `font-name` and `document-font-name` (the text font) and
+    `monospace-font-name` (the code font) in `org.gnome.desktop.interface`, which GTK 4, libadwaita and Electron programs
+    read. The desktop portal gives sandboxed programs those same three: its Settings interface goes to Yggdrasil's backend
+    for dark, light and the accent and to the GTK backend for the rest (`yggdrasil-compositor-portals.conf`), and the GTK
+    backend answers `org.gnome.desktop.interface` from GNOME's settings store. For an account that never chose,
+    yggdrasil-theme's `90_yggdrasil.gschema.override` names the defaults there too (Atkinson Hyperlegible 11 and Atkinson
+    Hyperlegible Mono 11; GNOME's own defaults name Adwaita Sans). The first time the Fonts page opens in a run of Settings,
+    and after each of these, `ygg-theme fonts --check` says which other families those places still name; when there are
+    any, a note under the fonts says so ("GTK programs keep Noto Sans and Hack until the font is set again") with **Set
+    again** beside it, which runs `ygg-theme fonts` with the font already in use (so the default needs no detour through
+    another font). A yggdrasil-theme from before `fonts` gets a plain note ("yggdrasil-theme is older than Settings"); the
+    fontconfig choice applies either way. Proof: `ygg-theme`'s
+    `fonts_gives_the_system_font_to_gtk_and_gnomes_settings` (a scratch home with a gsettings stand-in that answers KDE's
+    old fonts: both settings.ini, xsettingsd's file and the three keys, each read and then set in its old size; `--check`
+    names what is kept and writes nothing) and
+    `gsettings_takes_a_font_name_as_fonts_gives_it` (gsettings itself on its in-memory backend: the names are taken as they
+    are given); yggdrasil-conf's `the_gnome_defaults_name_the_defaults` (the override names the first of each list, and
+    `glib-compile-schemas --strict` takes it against GNOME's schemas in a scratch folder); Settings'
+    `use_sets_your_font_and_the_login_screens` (Use runs a stand-in ygg-theme) and
+    `a_note_says_when_gtk_keeps_other_fonts_and_set_again_gives_it_the_system_font` (the page looks once a run, the note,
+    Set again, the note gone, the fontconfig file untouched).
+  - **Ghostty** uses its own built-in font unless its settings name one (`font-family`), so it does not follow fontconfig.
+    The Code and terminals page has a **Terminals** group where Ghostty is installed: a Ghostty row saying which font it uses
+    (its own, one named in its settings, or the code font) and **Use in Ghostty** when that is not the code font in use.
+    Nothing is written until I press it, and choosing another code font later leaves Ghostty as it is until I press it again
+    (`src/ghostty.rs`). It changes one line: Ghostty reads `~/.config/ghostty/config` and then `config.ghostty` (both when both
+    are there; the older name first), and the line that names the font in use (`font-family = FAMILY`; the others are
+    fall-backs, an empty value clears the list) is replaced, else a line goes at the end of the last file read
+    (`config.ghostty`, made when neither is there). Every other line, the line endings, the file's permissions and a link to
+    a file elsewhere (dotfiles) are kept. Ghostty reads it at its next start, or at once with Ctrl+Shift+, (reload). Proof:
+    the `ghostty` module's tests (no file, replacing only the first `font-family` line with the fall-back, the bold font and
+    comments kept, both files in Ghostty's order, an emptied list, a linked file, names with a line break refused) and
+    `the_ghostty_row_writes_its_font_only_when_chosen` (the page driven headless: shown on the code page only, nothing
+    written by showing it, one line after the button, kept when another code font is chosen). Known limitation: a font named
+    in a file Ghostty's settings include (`config-file`) is not seen.
+  - **VS Code** follows the code font by itself: with nothing set, its editor's font is `'Droid Sans Mono', 'monospace',
+    monospace` on Linux and its terminal's is the editor's, and Labyrinth OS does not install Droid Sans Mono, so both come
+    to fontconfig's `monospace`, the code font. Settings writes nothing of VS Code's; a font named in its own settings
+    (`editor.fontFamily`, `terminal.integrated.fontFamily`) stays its own.
   - **A stale font cache** (found on my PC on 2026-11-18): after `pacman -S ttf-atkinson-hyperlegible` and, in the same
     second, `pacman -U` of the other five font packages, `fc-list` showed only Atkinson Hyperlegible; `fc-cache -v` said
     "/usr/share/fonts/TTF: skipping, existing cache is valid: 4 fonts". Fontconfig keeps a folder's cache while the folder's
