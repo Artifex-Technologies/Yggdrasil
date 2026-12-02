@@ -328,7 +328,9 @@ pub fn network() -> Network {
     let mut n = Network {
         wifi_on: run("nmcli", &["radio", "wifi"]).map(|s| s.trim() == "enabled").unwrap_or(false),
         devices: net_devices(&run("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"]).unwrap_or_default()),
-        networks: wifi_list(&run("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list"]).unwrap_or_default()),
+        networks: wifi_list(
+            &run("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY,BSSID", "device", "wifi", "list"]).unwrap_or_default(),
+        ),
         saved: saved_nets(),
         live: active_profiles(&run("nmcli", &["-t", "-f", "UUID,DEVICE", "connection", "show", "--active"]).unwrap_or_default())
             .into_iter()
@@ -377,7 +379,7 @@ pub struct Air {
 
 /// `Air` on these Wi-Fi adapters.
 pub fn wifi_air(devices: &[String]) -> Air {
-    let list = run("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "no"]);
+    let list = run("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY,BSSID", "device", "wifi", "list", "--rescan", "no"]);
     let (heard, air_error) = air(devices);
     let mut m = crate::wifimem::load();
     if note_heard(&mut m, &heard, unix_now()) && crate::fixture::get().is_none() {

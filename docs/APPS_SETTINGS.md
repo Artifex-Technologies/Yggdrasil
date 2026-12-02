@@ -81,6 +81,11 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   permanent address. A saved network's own page keeps its Private address choice (Private, New each time, Real, Custom) as
   before. Heimdall's Wi-Fi guard switches a profile on a network it does not trust back to a private address after it
   connects; trusting the network in Heimdall keeps the real one.
+  A Known Network whose name is heard only from routers it was never joined through (none of the addresses heard with the
+  name is in the profile's `seen-bssids`: a café or a neighbour using the same name) says "Same name, from a router this
+  computer has never joined", and a click on it asks **Join it anyway?** first (its password would go to that router). When
+  nothing is heard with an address, or the profile remembers none, the row behaves as before. NetworkManager's own auto-join
+  does not ask Settings: on Labyrinth, Heimdall's `heimdall-wifi-aps` holds that join (Heimdall's docs/WIFI_TRUST.md).
   Since 2026-11-15 there is no **Scan again** button: while the list, or a Wi-Fi network's own page (its "Last seen"), is on
   screen and the window is in front, Settings asks NetworkManager for a scan every 12 seconds (NetworkManager allows one
   about every 10) and reads the lists 5 seconds later (`src/wifi_live.rs`; the request is RequestScan over D-Bus in

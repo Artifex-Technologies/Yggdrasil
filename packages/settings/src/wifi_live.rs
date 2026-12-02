@@ -274,7 +274,7 @@ mod tests {
     }
 
     fn wifi(ssid: &str, signal: u8) -> (String, Wifi, bool) {
-        (ssid.into(), Wifi { in_use: false, ssid: ssid.into(), signal, secured: true }, true)
+        (ssid.into(), Wifi { in_use: false, ssid: ssid.into(), signal, secured: true, bssids: vec![] }, true)
     }
 
     fn shown(r: &Roster<Wifi>) -> Vec<(String, u8, bool)> {
@@ -307,7 +307,8 @@ mod tests {
     fn listed_but_not_heard_is_faded_and_once_gone_stays_gone_until_heard() {
         let t0 = Instant::now();
         let mut r: Roster<Wifi> = Roster::default();
-        let stale = |ssid: &str| (ssid.to_string(), Wifi { in_use: false, ssid: ssid.into(), signal: 30, secured: false }, false);
+        let stale =
+            |ssid: &str| (ssid.to_string(), Wifi { in_use: false, ssid: ssid.into(), signal: 30, secured: false, bssids: vec![] }, false);
         // NetworkManager still lists one the radio has not heard: shown, faded
         r.update(t0, [wifi("Home", 80), stale("Old")]);
         assert_eq!(shown(&r)[1], ("Old".into(), 30, true));

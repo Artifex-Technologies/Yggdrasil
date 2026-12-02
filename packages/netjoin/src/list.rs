@@ -9,6 +9,8 @@ pub struct Wifi {
     pub ssid: String,
     pub signal: u8,
     pub secured: bool,
+    /// Every access point heard with this name (hardware addresses in capitals), when the list was asked for them.
+    pub bssids: Vec<String>,
 }
 
 /// Split one `nmcli -t` line on unescaped colons (nmcli escapes ':' in values as '\:').
@@ -37,15 +39,24 @@ pub fn nm_secured(security: &str) -> bool {
     !(s.is_empty() || s == "--" || s.split_whitespace().all(|t| t.starts_with("OWE")))
 }
 
-/// `nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list`, strongest first, one row per name.
+/// `nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY,BSSID device wifi list` (BSSID may be left out), strongest first, one row per
+/// name with every access point heard with it.
 pub fn wifi_list(text: &str) -> Vec<Wifi> {
     let mut best: BTreeMap<String, Wifi> = BTreeMap::new();
+    let mut heard: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for l in text.lines() {
         let f = nm_fields(l);
         if f.len() < 4 || f[1].is_empty() {
             continue;
         }
-        let w = Wifi { in_use: f[0] == "*", ssid: f[1].clone(), signal: f[2].parse().unwrap_or(0), secured: nm_secured(&f[3]) };
+        if let Some(b) = f.get(4).map(|b| b.trim().to_uppercase()).filter(|b| b.len() == 17) {
+            let v = heard.entry(f[1].clone()).or_default();
+            if !v.contains(&b) {
+                v.push(b);
+            }
+        }
+        let w =
+            Wifi { in_use: f[0] == "*", ssid: f[1].clone(), signal: f[2].parse().unwrap_or(0), secured: nm_secured(&f[3]), bssids: vec![] };
         let keep = match best.get(&w.ssid) {
             Some(old) => w.in_use || (!old.in_use && w.signal > old.signal),
             None => true,
@@ -53,6 +64,9 @@ pub fn wifi_list(text: &str) -> Vec<Wifi> {
         if keep {
             best.insert(w.ssid.clone(), w);
         }
+    }
+    for (ssid, w) in best.iter_mut() {
+        w.bssids = heard.remove(ssid).unwrap_or_default();
     }
     let mut v: Vec<Wifi> = best.into_values().collect();
     fold_owe_twins(&mut v);
@@ -211,7 +225,7 @@ impl Snapshot {
         Snapshot {
             wifi_on: nmcli(&["radio", "wifi"]).is_some_and(|s| s.trim() == "enabled"),
             devices: net_devices(&nmcli(&["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"]).unwrap_or_default()),
-            networks: wifi_list(&nmcli(&["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list"]).unwrap_or_default()),
+            networks: wifi_list(&nmcli(&["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY,BSSID", "device", "wifi", "list"]).unwrap_or_default()),
             ..Snapshot::default()
         }
     }
@@ -256,6 +270,18 @@ pub fn nmcli(args: &[&str]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// YGG-221: every access point heard with a name comes with its row (the address as nmcli escapes it), once each.
+    #[test]
+    fn a_rows_access_points_are_kept() {
+        let text = "*:Home:80:WPA2:AA\\:BB\\:CC\\:00\\:00\\:01\n :Home:60:WPA2:aa\\:bb\\:cc\\:00\\:00\\:02\n \
+                    :Home:50:WPA2:AA\\:BB\\:CC\\:00\\:00\\:01\n :Cafe:40::DD\\:EE\\:FF\\:00\\:00\\:03\n :Old:30:WPA2\n";
+        let l = wifi_list(text);
+        let home = l.iter().find(|w| w.ssid == "Home").unwrap();
+        assert_eq!(home.bssids, ["AA:BB:CC:00:00:01", "AA:BB:CC:00:00:02"]);
+        assert_eq!(l.iter().find(|w| w.ssid == "Cafe").unwrap().bssids, ["DD:EE:FF:00:00:03"]);
+        assert!(l.iter().find(|w| w.ssid == "Old").unwrap().bssids.is_empty(), "a list without addresses");
+    }
+
     #[test]
     fn the_link_the_internet_goes_through() {
         let sys = std::env::temp_dir().join(format!("netjoin-route-{}", std::process::id()));

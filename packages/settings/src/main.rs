@@ -436,6 +436,8 @@ struct App {
     status: String,
     /// The join window: a secured network's password, or a hidden network's name, security and password (wifi_ui).
     wifi_join: Option<yggdrasil_netjoin::join::Request>,
+    /// A saved network heard only from routers never joined, whose join is being asked about (its profile's id; YGG-221).
+    wifi_confirm: Option<String>,
     /// Wi-Fi & Network: the saved network whose own page is open (its profile's id), what is being changed on it, and
     /// whether "Forget" was asked.
     net_open: Option<String>,
@@ -658,6 +660,7 @@ impl App {
             loading: None,
             status: String::new(),
             wifi_join: None,
+            wifi_confirm: None,
             net_open: None,
             net_draft: None,
             wifi_trust: None,

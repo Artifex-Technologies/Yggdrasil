@@ -70,6 +70,15 @@ pub(crate) fn history(n: &sys::Network) -> Vec<&netconf::Profile> {
 
 /// Under a network not heard in the last scan (faded in the list until it is forgotten, two minutes on).
 const NOT_HEARD: &str = "Not heard just now";
+/// A saved network's name heard only from routers it was never joined through (YGG-221): a café or a neighbour that uses the
+/// same name, not this network.
+const STRANGER: &str = "Same name, from a router this computer has never joined";
+
+/// Whether a saved network's name is heard only from routers this computer has never joined it through: every access point
+/// heard with the name is new to the profile. Unknown (no addresses heard, or none remembered) is not a stranger.
+pub(crate) fn stranger(w: &sys::Wifi, p: &netconf::Profile) -> bool {
+    !w.bssids.is_empty() && !p.seen_bssids.is_empty() && !w.bssids.iter().any(|b| p.seen_bssids.contains(b))
+}
 
 /// "12 h", "30 min", "2 days".
 fn span(secs: u64) -> String {
@@ -323,16 +332,35 @@ impl App {
             // Known Networks: saved, in range, not the one in use. A click joins; the (i) opens its page.
             let Sections { known, other, hidden, .. } = parts;
             if !known.is_empty() {
+                // a name heard only from routers never joined is asked about first (YGG-221)
+                let asking = self.wifi_confirm.clone();
+                let mut ask: Option<Option<String>> = None;
                 ui::group(ui, pal, Some("Known Networks"), |ui| {
                     for (i, (w, p, faded)) in known.iter().enumerate() {
-                        let sub = faded.then_some(NOT_HEARD);
+                        let new_router = stranger(w, p);
+                        let sub = if *faded { Some(NOT_HEARD) } else { new_router.then_some(STRANGER) };
                         match faded_row(ui, *faded, |ui| ui::net_row(ui, pal, i == 0, false, &w.ssid, sub, w.secured, Some(w.signal))) {
+                            ui::NetClick::Row if new_router => ask = Some(Some(p.uuid.clone())),
                             ui::NetClick::Row => join = Some(p.uuid.clone()),
                             ui::NetClick::Info => open = Some(p.uuid.clone()),
                             ui::NetClick::None => {}
                         }
+                        if asking.as_deref() == Some(p.uuid.as_str()) && new_router {
+                            ui::row(ui, pal, false, "Join it anyway?", Some("Its password is sent to this router."), |ui| {
+                                if ui::quiet(ui, pal, "Cancel").clicked() {
+                                    ask = Some(None);
+                                }
+                                if ui::action(ui, pal, "Join anyway").clicked() {
+                                    join = Some(p.uuid.clone());
+                                    ask = Some(None);
+                                }
+                            });
+                        }
                     }
                 });
+                if let Some(a) = ask {
+                    self.wifi_confirm = a;
+                }
             }
             // Other Networks: the rest in range, then the ones that hide their name
             ui::group(ui, pal, Some("Other Networks"), |ui| {
@@ -1323,7 +1351,7 @@ mod tests {
         sys::Network {
             wifi_on: true,
             devices: sys::net_devices(&out("nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device")),
-            networks: sys::wifi_list(&out("nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list")),
+            networks: sys::wifi_list(&out("nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY,BSSID device wifi list")),
             saved: profiles,
             live,
             air: std::sync::Arc::new(scan::group(scan::parse_fixture(&f.scan))),
@@ -1362,7 +1390,10 @@ mod tests {
         shown.update(std::time::Instant::now(), &n);
         let s = sections(&n, &shown);
         assert_eq!(s.connected.map(|w| w.ssid.as_str()), Some("Lantern Hall"));
-        assert_eq!(s.known.iter().map(|(w, ..)| w.ssid.as_str()).collect::<Vec<_>>(), vec!["Birchwood Library"]);
+        assert_eq!(s.known.iter().map(|(w, ..)| w.ssid.as_str()).collect::<Vec<_>>(), vec!["Birchwood Library", "Maple Street"]);
+        // the library's own router; Maple Street's name is heard only from a router it was never joined through (YGG-221)
+        let strangers: Vec<&str> = s.known.iter().filter(|(w, p, _)| stranger(w, p)).map(|(w, ..)| w.ssid.as_str()).collect();
+        assert_eq!(strangers, vec!["Maple Street"]);
         let mut other: Vec<&str> = s.other.iter().map(|(w, _)| w.ssid.as_str()).collect();
         other.sort();
         assert_eq!(other, vec!["CoffeeCat Guest", "Harbor Lights 7", "Northgate Office"]);
@@ -1380,6 +1411,32 @@ mod tests {
         assert_eq!((w.manufacturer.as_str(), w.serial.as_str()), ("Example Networks", "EXN0042-7781"));
         assert_eq!(n.air_for("Harbor Lights 7").unwrap().generation(), scan::Generation::Wifi7);
         assert_eq!(n.live[&n.saved[0].uuid].lease_secs, Some(86_400));
+    }
+
+    /// YGG-221: a saved name counts as a stranger only when every router heard with it is new to the profile; one known
+    /// router among them, or nothing to compare, is not.
+    #[test]
+    fn a_saved_name_from_routers_never_joined_is_a_stranger() {
+        let saved = |seen: &str| {
+            netconf::parse(&netconf::settings_map(&format!(
+                "connection.id:Maple Street\nconnection.type:802-11-wireless\n802-11-wireless.ssid:Maple Street\n802-11-wireless.seen-bssids:{seen}\n"
+            )))
+        };
+        let p = saved("0A\\:44\\:55\\:D0\\:C5\\:60,0A\\:44\\:55\\:D0\\:C5\\:61");
+        assert_eq!(p.seen_bssids.len(), 2);
+        let heard = |b: &[&str]| sys::Wifi {
+            in_use: false,
+            ssid: "Maple Street".into(),
+            signal: 38,
+            secured: true,
+            bssids: b.iter().map(|s| s.to_string()).collect(),
+        };
+        assert!(stranger(&heard(&["0E:5A:00:D0:C5:70"]), &p));
+        assert!(!stranger(&heard(&["0E:5A:00:D0:C5:70", "0A:44:55:D0:C5:61"]), &p), "its own router is in range too");
+        assert!(!stranger(&heard(&["0A:44:55:D0:C5:60"]), &p));
+        assert!(!stranger(&heard(&[]), &p), "no addresses heard: not known, not a stranger");
+        let fresh = saved("");
+        assert!(!stranger(&heard(&["0E:5A:00:D0:C5:70"]), &fresh), "a profile that remembers no router");
     }
 
     /// The made-up fixture: what the radio heard counts as heard, the hidden access point is listed by its address.
