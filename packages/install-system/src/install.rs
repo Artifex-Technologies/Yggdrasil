@@ -13,7 +13,8 @@ use crate::sys::{Job, Output, System};
 use crate::timing::{self, Timing};
 
 /// Steps 1 to 7 need only what the pages up to the Disk page chose, so a two-part plan runs them while the person answers
-/// the rest (`READY` between them); the account and the apps come in step 8.
+/// the rest (`READY` between them); the account and the apps come in step 8. Step 7 also puts GRUB on the EFI partition, while
+/// the images build; step 9 writes the menu.
 pub const STEPS: [&str; 10] = [
     "Checking the computer",
     "Preparing the disk",
@@ -1369,7 +1370,9 @@ impl<'a> Ctx<'a> {
         Ok(format!(" {} ", hooks.replace(['(', ')'], " ")).contains(" systemd "))
     }
 
-    fn initramfs(&mut self, encrypted: bool) -> R<()> {
+    /// The start-up images and, at the same time, GRUB on the EFI partition (`loader`: the grub-install calls, one after the
+    /// other since they share /boot/grub/x86_64-efi; they write other files than mkinitcpio). The menu waits for both.
+    fn initramfs(&mut self, encrypted: bool, loader: Vec<Vec<String>>) -> R<()> {
         self.kernels_to_boot()?;
         py::makedirs(&self.t("/etc/mkinitcpio.conf.d"))?;
         if encrypted {
@@ -1400,15 +1403,20 @@ FILES+=(/crypto_keyfile.bin)
             Err(_) => vec![],
         };
         presets.sort();
-        let jobs: Vec<Vec<Vec<String>>> = if presets.is_empty() {
+        let mut jobs: Vec<Vec<Vec<String>>> = if presets.is_empty() {
             // no preset to name: mkinitcpio's own -P, as before
             vec![vec![strings(&["mkinitcpio", "-P"])]]
         } else {
             presets.iter().map(|p| vec![strings(&["mkinitcpio", "-p", p])]).collect()
         };
-        let done = self.timed("start-up images (mkinitcpio)", |me| me.inside_together(&jobs))?;
-        for (job, result) in jobs.iter().zip(&done) {
-            for (argv, out) in job.iter().zip(&result.outputs) {
+        let images = jobs.len();
+        jobs.push(loader);
+        let done = self.timed("start-up images and boot loader, together", |me| me.inside_together(&jobs))?;
+        self.timing.part("start-up images (mkinitcpio)", done[..images].iter().map(|j| j.ms).max().unwrap_or(0));
+        self.timing.part("boot loader (grub-install)", done[images].ms);
+        // the images first, then GRUB's own install (its fallback copy may fail: never a reason to stop)
+        for (job, result) in jobs.iter().zip(&done).take(images + 1) {
+            for (argv, out) in job.iter().zip(&result.outputs).take(1) {
                 checked(&self.inside_argv(argv), out.clone())?;
             }
         }
@@ -1422,7 +1430,9 @@ FILES+=(/crypto_keyfile.bin)
         Ok(())
     }
 
-    fn bootloader(&mut self, encrypted: bool, crypt_uuid: &str, fallback: bool) -> R<()> {
+    /// GRUB's settings (grub-install reads GRUB_ENABLE_CRYPTODISK from them) and the grub-install calls for
+    /// `initramfs`.
+    fn grub_settings(&mut self, encrypted: bool, crypt_uuid: &str, fallback: bool) -> R<Vec<Vec<String>>> {
         let path = self.t("/etc/default/grub");
         let mut text = if py::exists(&path) { read_text(&path)? } else { String::new() };
         let mut options = self.os.kernel_options.clone();
@@ -1452,15 +1462,17 @@ FILES+=(/crypto_keyfile.bin)
         }
         write_text(&path, &text)?;
         let id = format!("--bootloader-id={}", self.os.name.replace(' ', "_"));
-        self.timed("boot loader (grub-install)", |me| {
-            me.inside(&strings(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", &id, "--recheck"]), None, true)?;
-            // a second copy at the firmware's fallback path, for computers that forget boot entries; not on an EFI partition that
-            // was there before (Windows' own): its fallback is another system's
-            if fallback {
-                me.inside(&strings(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable"]), None, false)?;
-            }
-            Ok(())
-        })?;
+        let mut loader = vec![strings(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", &id, "--recheck"])];
+        // a second copy at the firmware's fallback path, for computers that forget boot entries; not on an EFI partition that
+        // was there before (Windows' own): its fallback is another system's
+        if fallback {
+            loader.push(strings(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable"]));
+        }
+        Ok(loader)
+    }
+
+    /// The boot menu, once GRUB and the start-up images are in place.
+    fn boot_menu(&mut self) -> R<()> {
         // the plain menu first (the theme's installer keeps a copy of it to fall back on), then the OS's own look, if it has one
         self.timed("boot menu (grub-mkconfig)", |me| me.inside(&strings(&["grub-mkconfig", "-o", "/boot/grub/grub.cfg"]), None, true))?;
         if let Some(theme) = self.os.boot_theme.clone().filter(|t| py::exists(&self.t(t))) {
@@ -1548,7 +1560,12 @@ FILES+=(/crypto_keyfile.bin)
             self.encryption_setup()?;
         }
         self.step(7)?;
-        self.initramfs(encrypted)?;
+        // the firmware's fallback copy only on an EFI partition made for this system (erased or formatted now)
+        let esp_formatted = plan.iter().find(|u| u.1 == "/boot/efi").is_some_and(|u| u.2.is_some());
+        let crypt_uuid = self.uuid_of(&arg(&root_part)?)?;
+        self.uuid_of(&arg(&root)?)?;
+        let loader = self.grub_settings(encrypted, &crypt_uuid, esp_formatted)?;
+        self.initramfs(encrypted, loader)?;
         // the rest of the choices: the same plan, or in a two-part plan the whole plan once the person clicked Install
         let p = &rest(self)?;
         self.step(8)?;
@@ -1557,11 +1574,7 @@ FILES+=(/crypto_keyfile.bin)
         self.timed("browsers", |me| me.set_up_browsers(p))?;
         self.timed("optional parts", |me| me.set_up_extras(p))?;
         self.step(9)?;
-        // the firmware's fallback copy only on an EFI partition made for this system (erased or formatted now)
-        let esp_formatted = plan.iter().find(|u| u.1 == "/boot/efi").is_some_and(|u| u.2.is_some());
-        let crypt_uuid = self.uuid_of(&arg(&root_part)?)?;
-        self.uuid_of(&arg(&root)?)?;
-        self.bootloader(encrypted, &crypt_uuid, esp_formatted)?;
+        self.boot_menu()?;
         self.step(10)?;
         if let Some(finish) = self.os.finish.clone().filter(|f| py::exists(&self.t(f))) {
             let r = self.timed("the system's last checks", |me| me.inside(&[finish], None, false))?;

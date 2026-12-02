@@ -821,7 +821,7 @@ fn the_start_up_images_are_built_together() {
     let mut f = live.fake();
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
     let jobs: Vec<Vec<String>> = f.together[0].iter().map(|job| job.iter().map(|a| a[4..].join(" ")).collect()).collect();
-    assert_eq!(jobs, [vec!["mkinitcpio -p linux"], vec!["mkinitcpio -p linux-lts"]], "two jobs side by side");
+    assert_eq!(jobs[..2], [vec!["mkinitcpio -p linux"], vec!["mkinitcpio -p linux-lts"]], "one job per image, side by side");
     assert!(!f.program_calls("mkinitcpio").iter().any(|(a, _)| a.contains(&"-P".to_string())), "no mkinitcpio -P");
     for img in ["initramfs-linux.img", "initramfs-linux-lts.img"] {
         let mode = std::fs::metadata(format!("{}/boot/{img}", live.target())).unwrap().permissions().mode();
@@ -833,8 +833,8 @@ fn the_start_up_images_are_built_together() {
     f.medium.retain(|(path, _)| !path.starts_with("etc/mkinitcpio.d/"));
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
     assert_eq!(
-        f.together[0],
-        [vec![["chroot", &live.target(), "/usr/bin/env", fake::INSIDE_PATH, "mkinitcpio", "-P"].map(String::from).to_vec()]]
+        f.together[0][0],
+        [["chroot", &live.target(), "/usr/bin/env", fake::INSIDE_PATH, "mkinitcpio", "-P"].map(String::from).to_vec()]
     );
 }
 
@@ -847,7 +847,7 @@ fn a_failed_image_build_stops_the_install() {
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
     assert_eq!(f.out.last().unwrap(), "ERROR mkinitcpio -p linux failed: failed (made up)");
     assert_eq!(f.program_calls("mkinitcpio").len(), 2, "the other build still ran to its end");
-    for later in ["useradd", "grub-install", "grub-mkconfig"] {
+    for later in ["useradd", "grub-mkconfig"] {
         assert!(f.program_calls(later).is_empty(), "{later}");
     }
     assert!(f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"]), "unmounted");
@@ -960,4 +960,58 @@ fn only_a_missing_language_is_built() {
     assert!(f.program_calls("locale-gen").is_empty());
     assert_eq!(live.read("etc/locale.gen"), "#en_US.UTF-8 UTF-8\nde_DE.UTF-8 UTF-8\n");
     assert_eq!(live.read("etc/locale.conf"), "LANG=de_DE.UTF-8\n");
+}
+
+/// LAB-66 step 9: GRUB goes onto the EFI partition while the images build (its two calls one after the other: they share
+/// /boot/grub/x86_64-efi), after GRUB's settings are written (grub-install reads GRUB_ENABLE_CRYPTODISK); the menu waits
+/// for both.
+#[test]
+fn grub_is_installed_while_the_images_build() {
+    let live = Live::new();
+    let mut f = live.fake();
+    f.watch.push(("grub-install".into(), "etc/default/grub".into()));
+    let p = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let jobs: Vec<Vec<String>> = f.together[0].iter().map(|job| job.iter().map(|a| a[4..].join(" ")).collect()).collect();
+    assert_eq!(
+        jobs,
+        [
+            vec!["mkinitcpio -p linux".to_string()],
+            vec!["mkinitcpio -p linux-lts".to_string()],
+            vec![
+                "grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Example --recheck".to_string(),
+                "grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable".to_string()
+            ],
+        ]
+    );
+    assert!(f.seen.iter().all(|(_, s)| s.as_deref().is_some_and(|g| g.contains("GRUB_ENABLE_CRYPTODISK=y\n"))), "{:?}", f.seen);
+    let out = plain(&f.out);
+    let step = |n: &str| f.calls.iter().position(|(a, _)| a.get(4).map(String::as_str) == Some(n)).unwrap();
+    let last_grub = f.calls.iter().rposition(|(a, _)| a.get(4).map(String::as_str) == Some("grub-install")).unwrap();
+    assert!(last_grub < step("useradd") && step("useradd") < step("grub-mkconfig"), "GRUB in step 7, the menu in step 9");
+    assert!(out.iter().position(|l| l == "STEP 7 10 Making the start-up image") < out.iter().position(|l| l.starts_with("STEP 8")));
+    let t = timing_of(&live, &f);
+    let parts: Vec<&str> = t.at("parts").as_list().unwrap().iter().map(|p| p.at("name").as_str().unwrap()).collect();
+    for part in ["start-up images and boot loader, together", "start-up images (mkinitcpio)", "boot loader (grub-install)"] {
+        assert!(parts.contains(&part), "{part}: {parts:?}");
+    }
+}
+
+/// GRUB that cannot be installed stops the install once the images are built (its fallback copy is not tried); a fallback copy
+/// that fails is no reason to stop.
+#[test]
+fn a_failed_grub_install_stops_but_its_fallback_never_does() {
+    let live = Live::new();
+    let mut f = live.fake();
+    f.fail.push(["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--bootloader-id=Example"].map(String::from).to_vec());
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    assert_eq!(f.out.last().unwrap(), "ERROR grub-install --target=x86_64-efi --efi-directory=/boot/efi failed: failed (made up)");
+    assert_eq!(f.program_calls("mkinitcpio").len(), 2, "the images were built");
+    assert_eq!(f.program_calls("grub-install").len(), 1, "no fallback copy after a failure");
+    assert!(f.program_calls("grub-mkconfig").is_empty() && f.program_calls("useradd").is_empty());
+    let live = Live::new();
+    let mut f = live.fake();
+    f.fail.push(["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable"].map(String::from).to_vec());
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
 }

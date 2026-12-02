@@ -222,7 +222,8 @@ page with made-up networks and joins nothing.
   JSON").
 - A two-part plan: the window sends a first line at the Disk page's confirmation, the plan so far (no `user`, `hostname`,
   browsers or extras) with `"stage": "disk"`, checked without the account. Steps 1 to 7 run on it (partitions, encryption with
-  both key slots, formatting, the copy, the system's language, keyboard, font and time zone, the start-up image); then the
+  both key slots, formatting, the copy, the system's language, keyboard, font and time zone, the start-up images, and GRUB on
+  the EFI partition with its firmware boot entry, so an install stopped after step 7 leaves that entry too); then the
   program says `READY` and reads the second line, the whole plan, checked in full, every value of the first line unchanged
   (otherwise it stops: "the disk's choices changed after it was prepared"). Standard input ending first (the window closed)
   stops it there, unmounted. Without `"stage"`, the plan is the whole of standard input, as before, and the same ten steps run
@@ -268,7 +269,8 @@ medium (`unsquashfs`), sets it up inside (the OS's `cleanup` program, language (
 with sudo; root stays locked; greetd as the login screen), builds the start-up images (`sd-encrypt` or `encrypt`, whichever the
 system's mkinitcpio uses; every kernel's at the same time, one `mkinitcpio -p` for each preset in `/etc/mkinitcpio.d`, each exit
 code checked, `mkinitcpio -P` where there is no preset; first every kernel's `vmlinuz` is put back in `/boot` as its package has
-it), installs GRUB (plus the firmware's fallback path) with the OS's `boot_menu_theme`, and runs its
+it), installs GRUB while the images build (its settings written first, since grub-install reads `GRUB_ENABLE_CRYPTODISK`; its two
+calls one after the other, as they share `/boot/grub/x86_64-efi`; the menu, `grub-mkconfig` in step 9, after both) (plus the firmware's fallback path) with the OS's `boot_menu_theme`, and runs its
 `finish` program. Labyrinth's integration file names `labyrinth-install-cleanup` and `labyrinth-install-bootfinish` for those,
 and no `boot_menu_theme`: its finishing program installs the menu's look itself, after its own GRUB settings and with other
 systems found (os-prober), so the menu is written twice (the plain one here, then the themed one) and os-prober runs once.
