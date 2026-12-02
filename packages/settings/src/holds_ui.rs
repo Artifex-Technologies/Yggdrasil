@@ -1,7 +1,8 @@
 //! Settings > Security > Remote-access holds: Heimdall's holds on a remote-access tool I have not approved (Heimdall's
 //! docs/REMOTE_ACCESS.md, "Phase 4: holds (HEI-14)", and its docs/CONTRACTS.md, "Remote-access holds"). Off unless switched
 //! on; on, a critical alert about such a tool, or about a command-and-control implant, makes Heimdall's root unit stop and
-//! disable the tool's services, cut its connections and move its program into quarantine. Nothing is deleted.
+//! disable the tool's services, pause a copy of it started outside any service, cut its connections and move its program
+//! into quarantine. Nothing is deleted.
 //!
 //! - **Read**, by any account, when the Security page opens and after each change made here (nothing polls): the switch
 //!   `/etc/heimdall/remote-access-holds.json` (on when it says `{"auto_hold": true}`; missing, unreadable or anything else is
@@ -52,12 +53,14 @@ pub const SWITCH_OFF: &str = "{ \"auto_hold\": false }\n";
 pub const TITLE: &str = "Remote-access holds";
 pub const SWITCH_TITLE: &str = "Hold unapproved remote-access tools";
 pub const SWITCH_ABOUT: &str = "On a critical alert about a remote-access tool you have not approved, or an implant, Heimdall \
-     stops its services, cuts its connections and moves its program into quarantine. Nothing is deleted";
+     stops its services, pauses a copy started outside them, cuts its connections and moves its program into quarantine. \
+     Nothing is deleted";
 /// Said before holds are turned on.
 pub const CONFIRM: &str = "When Heimdall raises a critical alert about a remote-access tool you have not approved (AnyDesk, \
      TeamViewer, RustDesk, Sunshine, Tailscale, a tunnel such as ngrok, and the others in its list), or about a \
-     command-and-control implant, it holds the tool at once: its services are stopped and disabled, its connections are cut \
-     and its program is moved into quarantine. Nothing is deleted, and Release here puts back what was stopped and moved.";
+     command-and-control implant, it holds the tool at once: its services are stopped and disabled, a copy started outside \
+     them (from a terminal, say) is paused, its connections are cut and its program is moved into quarantine. Nothing is \
+     deleted, and Release here puts back what was stopped, paused and moved.";
 pub const APPROVE_FIRST: &str = "Approve the tools you use yourself first, or they are held too: sudo heimdalld remote \
      approve ID in a terminal (heimdalld remote list shows each tool's ID). An implant can never be approved.";
 /// Said under the group.
@@ -71,7 +74,7 @@ const RELEASED_SHOWN: usize = 5;
 /// One step of a hold, as Heimdall recorded it before taking it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Step {
-    /// "unit", "connections" or "program"
+    /// "unit", "process", "connections" or "program"
     pub what: String,
     pub unit: String,
     /// The unit's `systemctl is-enabled` and `is-active` before the hold.
@@ -306,6 +309,11 @@ pub fn step_text(s: &Step) -> String {
             // recorded before it is done: a step that did not finish says what it was to do
             let did = if s.done || !(s.stop || s.disable) { did.to_string() } else { format!("not {did}") };
             format!("Service {}: {did} (it was {} and {}){failed}", plain_text(&s.unit, 120), or(&s.enabled), or(&s.active))
+        }
+        "process" => {
+            let at = if s.unit.is_empty() { String::new() } else { format!(" in {}", plain_text(&s.unit, 120)) };
+            let did = if s.done { "paused; Release lets it run again" } else { "not paused" };
+            format!("Program {path} (process {}{at}, outside any service): {did}{failed}", s.pid)
         }
         "connections" => {
             let n = s.sockets;
@@ -702,7 +710,7 @@ impl Panel {
                     pal,
                     false,
                     "Nothing is held",
-                    Some("A hold shows here with what it stopped, cut and moved, and Release"),
+                    Some("A hold shows here with what it stopped, paused, cut and moved, and Release"),
                     |_| {},
                 );
             }
@@ -715,7 +723,7 @@ impl Panel {
                 });
             }
             if list.iter().filter(|h| !h.is_released()).count() > 1 {
-                ui::row(ui, pal, false, "Release every hold", Some("Puts back what each hold stopped, disabled and moved"), |ui| {
+                ui::row(ui, pal, false, "Release every hold", Some("Puts back what each hold stopped, disabled, paused and moved"), |ui| {
                     if ui.add_enabled(!busy, egui::Button::new("Release all")).clicked() {
                         want = Some(Want::Release("all".into()));
                     }
@@ -870,6 +878,20 @@ mod tests {
         assert_eq!(step_text(&unit), "Service x.service: not stopped (it was unknown and unknown) (failed: timed out)");
         let one = Step { what: "connections".into(), path: "/opt/x".into(), pid: 7, sockets: 1, done: true, ..Step::default() };
         assert!(step_text(&one).starts_with("1 connection or listening socket of /opt/x (process 7): cut"));
+        let paused = Step {
+            what: "process".into(),
+            path: "/home/example/.local/bin/ngrok".into(),
+            pid: 31,
+            unit: "app-ghostty-1.scope".into(),
+            done: true,
+            ..Step::default()
+        };
+        assert_eq!(
+            step_text(&paused),
+            "Program /home/example/.local/bin/ngrok (process 31 in app-ghostty-1.scope, outside any service): paused; Release lets it run again"
+        );
+        let not = Step { what: "process".into(), path: "/opt/x".into(), pid: 9, error: "no such process".into(), ..Step::default() };
+        assert_eq!(step_text(&not), "Program /opt/x (process 9, outside any service): not paused (failed: no such process)");
         assert_eq!(step_text(&Step { what: "later".into(), ..Step::default() }), "later", "a step of a newer Heimdall is named");
     }
 
