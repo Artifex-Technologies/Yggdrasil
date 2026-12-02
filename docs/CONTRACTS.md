@@ -84,6 +84,15 @@ through that socket are offered no privileged global (the list is in [packages/c
 "Sandboxed programs"). The compositor stops listening when the sandbox closes the other end of the close fd.
 Used by: Flatpak; Limbo's Wine sandbox.
 
+### The screen reader switch (`/usr/bin/yggdrasil-screen-reader`) and the session's autostart target
+
+The program Super+Alt+S runs (package `yggdrasil-session-base`, `packages/session/src/screen_reader.rs`): started with no
+arguments it starts Orca in a session of its own when no process named `orca` runs, and stops Orca when one does; its exit
+code is its notification's. `yggdrasil-session.target` (the session's start) binds `graphical-session.target` and wants
+`xdg-desktop-autostart.target`, so a user unit linked into that target's wants starts with every session.
+Used by: Labyrinth OS's live medium (`labyrinth-live-screen-reader.service`: after its boot entry with speech the live
+session runs the switch by itself, so Orca reads the installer).
+
 ## Used by Yggdrasil (provided elsewhere)
 
 | Contract | Provider | Used here by |
