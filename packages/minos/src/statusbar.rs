@@ -561,7 +561,10 @@ mod tests {
         bar.update(&ctx, &v);
         assert_eq!(bar.kind, Some(Kind::Folder));
         assert_eq!(bar.direct, Direct { items: 2, folders: 1, file_bytes: 24 });
-        assert_eq!(bar.size_text(Kind::Folder).unwrap().0, "calculating…");
+        // `update` starts the walk and looks at it in the same call: a walk of a few files may be done already
+        if bar.counter.is_some() {
+            assert_eq!(bar.size_text(Kind::Folder).unwrap().0, "calculating…");
+        }
         wait_for(&mut bar, &ctx, &v);
         assert_eq!(bar.total, Some(1024), "the hidden folder is not counted while hidden items are not shown");
         // hidden items shown: counted again, with them
