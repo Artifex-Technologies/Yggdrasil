@@ -274,6 +274,9 @@ pub struct App {
     /// wp_security_context_manager_v1: a sandbox (Flatpak, Limbo) makes a socket of its own whose clients see no privileged
     /// global; offered only to privileged clients, so a sandboxed one cannot make another (YGG-158).
     pub _security_context_state: smithay::wayland::security_context::SecurityContextState,
+    /// zwp_virtual_keyboard_v1 (an on-screen keyboard such as wvkbd, YGG-159), offered only to clients outside a sandbox.
+    pub _virtual_keyboard_state: smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState,
+    pub vkeys: VirtualKeys,
     pub idle_state: IdleNotifierState<Self>,
     pub seat: Seat<Self>,
     pub keyboard: KeyboardHandle<Self>,
@@ -509,6 +512,79 @@ pub fn privileged(client: &Client) -> bool {
 impl ClientData for ClientState {
     fn initialized(&self, _: ClientId) {}
     fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+}
+
+/// Virtual keyboards (YGG-159): a virtual keyboard's key codes mean something only in its own keymap, so the seat takes that
+/// keymap while it types, and the configured one again at the next key from a real keyboard (or when it goes).
+#[derive(Default)]
+pub struct VirtualKeys {
+    /// The virtual keyboard whose keymap the seat has now; None: the configured one.
+    pub active: Option<smithay::input::keyboard::KeyboardSource>,
+    /// The configured keymap, kept while a virtual keyboard's is in use.
+    pub configured: Option<smithay::input::keyboard::KeymapFile>,
+}
+
+impl smithay::wayland::virtual_keyboard::VirtualKeyboardHandler for App {
+    /// A virtual keyboard's keys go the way a real keyboard's do (the focused window, the shortcuts, idle), with its own keymap;
+    /// only switching to another virtual terminal is a real keyboard's alone.
+    fn process_virtual_keyboard_event(&mut self, event: InputEvent<smithay::wayland::virtual_keyboard::VirtualKeyboardBackend>) {
+        use smithay::wayland::virtual_keyboard::VirtualKeyboardSpecialEvent as Special;
+        match event {
+            InputEvent::Keyboard { event } => {
+                self.virtual_keymap(&event.device());
+                self.key_from(event.device().source(), false, event.key_code(), event.state(), event.time());
+            }
+            InputEvent::Special(Special::Modifiers { device, mods_depressed, mods_latched, mods_locked, group }) => {
+                self.virtual_keymap(&device);
+                let keyboard = self.keyboard.clone();
+                keyboard.with_xkb_state(self, |mut c| c.set_modifier_mask(mods_depressed, mods_latched, mods_locked, group));
+            }
+            // the keymap in use changed: the new one is taken now
+            InputEvent::Special(Special::KeymapChanged { device }) if self.vkeys.active == Some(device.source()) => {
+                self.vkeys.active = None;
+                self.virtual_keymap(&device);
+            }
+            InputEvent::DeviceRemoved { device } if self.vkeys.active == Some(device.source()) => self.configured_keymap_back(),
+            _ => {}
+        }
+    }
+}
+
+impl App {
+    /// The seat takes a virtual keyboard's keymap (the configured one kept); one that sent none types with the configured one.
+    fn virtual_keymap(&mut self, device: &smithay::wayland::virtual_keyboard::VirtualKeyboardDevice) {
+        if self.vkeys.active == Some(device.source()) {
+            return;
+        }
+        let Some(map) = device.keymap() else {
+            self.configured_keymap_back();
+            return;
+        };
+        let keyboard = self.keyboard.clone();
+        if self.vkeys.configured.is_none() {
+            self.vkeys.configured = Some(keyboard.keymap_file());
+        }
+        match keyboard.set_keymap_from_keymap_file(self, map) {
+            Ok(()) => self.vkeys.active = Some(device.source()),
+            Err(e) => eprintln!("yggdrasil-compositor: a virtual keyboard's keymap could not be used: {e:?}"),
+        }
+    }
+
+    /// The configured keymap again, after a virtual keyboard's.
+    fn configured_keymap_back(&mut self) {
+        self.vkeys.active = None;
+        if let Some(map) = self.vkeys.configured.take() {
+            let keyboard = self.keyboard.clone();
+            if let Err(e) = keyboard.set_keymap_from_keymap_file(self, map) {
+                eprintln!("yggdrasil-compositor: the keymap could not be put back: {e:?}");
+            }
+        }
+    }
+
+    /// The configured keymap was set anew (a layout chosen, a reload): it is the one a virtual keyboard gives way to.
+    pub fn keymap_configured(&mut self) {
+        self.vkeys = VirtualKeys::default();
+    }
 }
 
 impl smithay::wayland::security_context::SecurityContextHandler for App {
@@ -981,6 +1057,8 @@ impl App {
             _pointer_constraints_state: smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(dh),
             lock_state: SessionLockManagerState::new::<Self, _>(dh, privileged),
             _security_context_state: smithay::wayland::security_context::SecurityContextState::new::<Self, _>(dh, privileged),
+            _virtual_keyboard_state: smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState::new::<Self, _>(dh, privileged),
+            vkeys: VirtualKeys::default(),
             idle_state: IdleNotifierState::new(dh, handle),
             seat,
             keyboard,
@@ -2277,6 +2355,7 @@ impl App {
             self.kb_stamps = kb_t;
             let l = crate::keymap::system();
             let kb = self.keyboard.clone();
+            self.keymap_configured();
             match kb.set_xkb_config(self, l.xkb()) {
                 Ok(()) => self.kb_layout = Some((l.layout, l.variant)),
                 Err(e) => eprintln!("yggdrasil-compositor: the system's keyboard layout {l:?} could not be loaded ({e:?})"),
@@ -3282,6 +3361,22 @@ impl App {
 
     /// A key went down or up (an xkb key code: the kernel's code + 8). Shortcuts are taken here; the rest goes to the focus.
     pub fn key(&mut self, code: smithay::input::keyboard::Keycode, state: KeyState, time: InputTime) {
+        // a real keyboard types with the configured keymap, also after a virtual one (YGG-159)
+        if self.vkeys.active.is_some() {
+            self.configured_keymap_back();
+        }
+        self.key_from(smithay::input::keyboard::KeyboardSource::MAIN, true, code, state, time);
+    }
+
+    /// A key from `source`: a real keyboard (`real`) or a virtual one, which may not switch to another virtual terminal.
+    fn key_from(
+        &mut self,
+        source: smithay::input::keyboard::KeyboardSource,
+        real: bool,
+        code: smithay::input::keyboard::Keycode,
+        state: KeyState,
+        time: InputTime,
+    ) {
         self.input_seen();
         // a panel that went does not take this key (keyboard_check)
         self.keyboard_check();
@@ -3289,10 +3384,10 @@ impl App {
         let serial = SERIAL_COUNTER.next_serial();
         let repeating_before = self.repeating;
         let mut vt = None;
-        let taken = keyboard.input::<Action, _>(self, code, state, serial, time, |app, mods, handle| {
+        let taken = keyboard.input_from_source::<Action, _>(source, self, code, state, serial, time, |app, mods, handle| {
             // Ctrl+Alt+F1..F12 (xkb's XF86Switch_VT_n): another virtual terminal, before anything else (also while locked: the
             // session stays locked behind it). Only on the hardware backend, which knows how (nested and headless: a plain key).
-            if state == KeyState::Pressed && app.vt_switch.is_some() {
+            if real && state == KeyState::Pressed && app.vt_switch.is_some() {
                 if let Some(n) = shortcuts::switch_vt(handle.modified_sym().raw()) {
                     app.taken.push(u32::from(code));
                     vt = Some(n);

@@ -15,8 +15,8 @@ use wayland_protocols::wp::security_context::v1::client::wp_security_context_v1:
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 
 /// What a sandboxed client must not see: screen capture, the window list, workspace, output, power and colour control,
-/// layers over other windows, the lock, and making a sandbox of its own.
-const PRIVILEGED: [&str; 12] = [
+/// layers over other windows, the lock, making a sandbox of its own, and typing as a keyboard (YGG-159).
+const PRIVILEGED: [&str; 13] = [
     "zwlr_screencopy_manager_v1",
     "ext_output_image_capture_source_manager_v1",
     "ext_foreign_toplevel_image_capture_source_manager_v1",
@@ -29,6 +29,7 @@ const PRIVILEGED: [&str; 12] = [
     "zwlr_layer_shell_v1",
     "ext_session_lock_manager_v1",
     "wp_security_context_manager_v1",
+    "zwp_virtual_keyboard_manager_v1",
 ];
 
 /// What a window needs, sandboxed or not.

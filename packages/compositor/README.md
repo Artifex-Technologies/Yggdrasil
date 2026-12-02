@@ -345,6 +345,13 @@ after the list):
    the security-context manager itself (a sandbox cannot make another). It still gets what a window needs. Binding a hidden
    global by its number ends the connection. `tests/security.rs` makes such a socket, checks both lists, and checks the
    refused bind. A Flatpak app then takes screen copies through the portal's picker only.
+14. **On-screen keyboards** (2026-12-01, zwp-virtual-keyboard-v1, `src/state.rs`'s `VirtualKeys`): wvkbd in tablet mode
+   types through it. A virtual keyboard's keys go the way a real keyboard's do (the focused window, the shortcuts, idle),
+   with that keyboard's own keymap: the seat takes it while the virtual keyboard types, and the configured keymap again at
+   the next real key or when the virtual keyboard goes. Choosing a layout or a reload makes the new one the configured
+   keymap. Only a real keyboard switches to another virtual terminal. Sandboxed programs are not offered the protocol (item
+   13). `tests/vkbd.rs`: a virtual keyboard with a renamed keymap types A into the focused window, the window is given that
+   keymap first, and a real key brings the configured one back.
 
 **Known limitations** (of the parts above; the hardware backend's are below the laptop's table):
 - The nested window has no control socket, so Yggdrasil's tools do not find the compositor there. It offers no window or

@@ -43,6 +43,8 @@ resvg = { version = "0.48", default-features = false }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# tests/vkbd.rs: an on-screen keyboard's zwp_virtual_keyboard_v1
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
 
 [profile.release]
 opt-level = 2

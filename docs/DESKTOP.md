@@ -305,7 +305,9 @@ resume configuration. That is a decision for you; see the end of this file.
   the compositor turns the touchscreen and the built-in pen with the screen so a touch lands under the finger; opened, it goes
   upright. The sensor is claimed only while it is followed. The compositor keeps the turn when it reads Settings' monitors.lua
   again. The on-screen keyboard (wvkbd from the AUR, Agora's "On-screen keyboard") shows while folded and no keyboard
-  is plugged in by USB or Bluetooth (read from /sys, no input device is opened). Settings > Displays: Lock rotation, and the
+  is plugged in by USB or Bluetooth (read from /sys, no input device is opened). It types through the compositor's
+  zwp_virtual_keyboard_v1 (since 2026-12-01; the compositor's README, "Sandboxed programs" and "On-screen keyboards"), which
+  sandboxed programs are not offered. Settings > Displays: Lock rotation, and the
   keyboard switch (~/.config/yggdrasil/tablet.conf). The turn direction and the touch
   turn have not been checked on a laptop yet.
 - **Fingerprint reader** (2026-11-13): fprintd and libfprint are an online component (Agora's "Fingerprint reader"; the
