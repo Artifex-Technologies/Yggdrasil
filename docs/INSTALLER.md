@@ -256,13 +256,15 @@ to make room automatically ("install alongside"), and partitions on more than on
 ## How the program installs
 
 `yggdrasil-install-system` checks the computer (UEFI, the disk not in use, at least `min_size_gb`), writes a GPT with a 1 GiB EFI
-partition and the rest for the system, optionally LUKS2 (the partition's old contents discarded first with `blkdiscard`, where the drive supports it, since
+partition and the rest for the system (then `udevadm settle`, and each partition it is about to use looked for every 50 ms,
+up to 10 s, until its device is the kernel's; no fixed wait), optionally LUKS2 (the partition's old contents discarded first with `blkdiscard`, where the drive supports it, since
 neither luksFormat nor mkfs's TRIM inside the encryption clears them; two key slots, made before the copy: slot 0 a random
 4096-byte key file that the start-up image carries, so the password is typed once, in GRUB (PBKDF2 at 1000 rounds, opened at
 once), and slot 1 the password, PBKDF2 calibrated to 2 s, because GRUB opens the disk at every start to read /boot and runs
 Argon2 single-threaded: measured in a VM on my PC, GRUB opened this disk in 3.8 s and cryptsetup's default Argon2id slot in
 10.6 s; the key file waits in a root-only folder in `/run` until the new system has it), btrfs with `@`, `@home`, `@cache`, `@log`, copies the system from the
-medium (`unsquashfs`), sets it up inside (the OS's `cleanup` program, language, keyboard, time zone, name, the account in `wheel`
+medium (`unsquashfs`), sets it up inside (the OS's `cleanup` program, language (built with `localedef` only when the image's
+`localedef --list-archive` lacks it, and then only that one; `/etc/locale.gen` still lists it), keyboard, time zone, name, the account in `wheel`
 with sudo; root stays locked; greetd as the login screen), builds the start-up images (`sd-encrypt` or `encrypt`, whichever the
 system's mkinitcpio uses; every kernel's at the same time, one `mkinitcpio -p` for each preset in `/etc/mkinitcpio.d`, each exit
 code checked, `mkinitcpio -P` where there is no preset; first every kernel's `vmlinuz` is put back in `/boot` as its package has

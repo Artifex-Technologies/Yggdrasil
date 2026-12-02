@@ -35,7 +35,10 @@ pub trait System {
     /// A program whose standard output is followed line by line: `line` gets each as it comes, and what it gives back is
     /// printed there and then (as out() prints); then its exit code and standard error.
     fn stream(&mut self, argv: &[String], line: &mut dyn FnMut(&str) -> R<Option<String>>) -> R<(i32, String)>;
-    fn sleep(&mut self, seconds: u64);
+    fn sleep_ms(&mut self, ms: u64);
+    /// Whether a partition's device node is ready: a block device whose number is the kernel's for that partition (in
+    /// /sys/class/block), not a stale node udev has yet to replace.
+    fn node_ready(&mut self, node: &str) -> bool;
     /// The clock the install is timed with (timing.rs).
     fn clock(&mut self) -> Clock;
     /// os.urandom(n)
@@ -169,8 +172,18 @@ impl System for Real {
         Ok((exit_code(status), err))
     }
 
-    fn sleep(&mut self, seconds: u64) {
-        std::thread::sleep(std::time::Duration::from_secs(seconds));
+    fn sleep_ms(&mut self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+
+    fn node_ready(&mut self, node: &str) -> bool {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let Ok(m) = std::fs::metadata(node) else { return false };
+        let name = node.rsplit('/').next().unwrap_or("");
+        let kernel = std::fs::read_to_string(format!("/sys/class/block/{name}/dev")).unwrap_or_default();
+        let Some((major, minor)) = kernel.trim().split_once(':') else { return false };
+        let (Ok(major), Ok(minor)) = (major.parse::<u32>(), minor.parse::<u32>()) else { return false };
+        m.file_type().is_block_device() && m.rdev() == libc::makedev(major, minor)
     }
 
     fn clock(&mut self) -> Clock {

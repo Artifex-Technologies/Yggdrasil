@@ -26,7 +26,10 @@ impl System for Nothing {
         self.calls += 1;
         Ok((1, String::new()))
     }
-    fn sleep(&mut self, _seconds: u64) {}
+    fn sleep_ms(&mut self, _ms: u64) {}
+    fn node_ready(&mut self, _node: &str) -> bool {
+        true
+    }
     fn clock(&mut self) -> Clock {
         std::sync::Arc::new(|| 0)
     }

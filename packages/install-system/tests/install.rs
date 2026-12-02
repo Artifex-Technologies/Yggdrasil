@@ -910,3 +910,54 @@ fn the_cleanup_warns_or_stops() {
     assert!(!std::path::Path::new(&format!("{}/run/yggdrasil-install/hooks", live.target())).exists());
     assert!(f.program_calls("mkinitcpio").is_empty());
 }
+
+/// LAB-66 step 8: no fixed wait after the partition table changes; the partitions about to be used are looked for (every
+/// 50 ms, 10 s at most), and one that never appears stops the install before anything is formatted.
+#[test]
+fn the_partitions_are_looked_for_not_waited_for() {
+    let live = Live::new();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert_eq!(f.polled, ["/dev/vdz1", "/dev/vdz2"]);
+    assert_eq!(f.slept_ms, 0, "no sleep when the nodes are there");
+    let settle = f.calls.iter().position(|(a, _)| a[..2] == ["udevadm", "settle"]).unwrap();
+    assert_eq!(f.calls[settle + 1].0[0], "mkfs.vfat", "formatting right after udev is done");
+    // beside Windows: the new partition once made, then every partition the plan uses (its EFI partition is kept)
+    let live = Live::new();
+    let mut f = live.fake();
+    f.disks[0] = Disk::windows("/dev/vdz");
+    assert_eq!(live.run(&mut f, &[], &manual_plan(&[])), 0, "{:?}", f.out);
+    assert_eq!(f.polled, ["/dev/vdz4", "/dev/vdz1", "/dev/vdz4"]);
+    // a partition that never appears
+    let live = Live::new();
+    let mut f = live.fake();
+    f.missing_nodes.push("/dev/vdz2".into());
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    assert_eq!(f.out.last().unwrap(), "ERROR the partition /dev/vdz2 did not appear (its device was not made in 10 seconds)");
+    assert!((10_000..10_100).contains(&f.slept_ms), "looked for every 50 ms for 10 s: {}", f.slept_ms);
+    assert!(f.calls.iter().all(|(a, _)| !a[0].starts_with("mkfs")), "nothing formatted");
+}
+
+/// LAB-66 step 8: the chosen language is built only when the image does not have it, and then only that one.
+#[test]
+fn only_a_missing_language_is_built() {
+    let inside = |f: &fake::Fake, prog: &str| f.program_calls(prog).iter().map(|(a, _)| a[4..].join(" ")).collect::<Vec<_>>();
+    // the image's own (en_US.UTF-8, built when the image was made): nothing to build
+    let live = Live::new();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert_eq!(inside(&f, "localedef"), ["localedef --list-archive"]);
+    assert!(f.program_calls("locale-gen").is_empty());
+    assert_eq!(live.read("etc/locale.gen"), "en_US.UTF-8 UTF-8\n#de_DE.UTF-8 UTF-8\n", "still listed for glibc's updates");
+    // another language: that one alone, as locale-gen would build it
+    let live = Live::new();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[("locale", "\"de_DE.UTF-8\"")])), 0, "{:?}", f.out);
+    assert_eq!(
+        inside(&f, "localedef"),
+        ["localedef --list-archive", "localedef -i de_DE -c -f UTF-8 -A /usr/share/locale/locale.alias de_DE.UTF-8"]
+    );
+    assert!(f.program_calls("locale-gen").is_empty());
+    assert_eq!(live.read("etc/locale.gen"), "#en_US.UTF-8 UTF-8\nde_DE.UTF-8 UTF-8\n");
+    assert_eq!(live.read("etc/locale.conf"), "LANG=de_DE.UTF-8\n");
+}

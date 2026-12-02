@@ -187,6 +187,49 @@ fn uncomment_locale(text: &str, loc: &str) -> String {
     out
 }
 
+/// A locale's name as glibc stores it in its archive (`localedef --list-archive`): the character set in lower case with only
+/// its letters and digits ("en_US.UTF-8" is "en_US.utf8", "ISO-8859-1" "iso88591", a set of digits alone gets "iso" before it).
+fn normal_locale(name: &str) -> String {
+    let (base, modifier) = match name.split_once('@') {
+        Some((b, m)) => (b, Some(m)),
+        None => (name, None),
+    };
+    let mut out = match base.split_once('.') {
+        Some((lang, set)) => {
+            let mut n: String = set.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+            if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+                n = format!("iso{n}");
+            }
+            format!("{lang}.{n}")
+        }
+        None => base.to_string(),
+    };
+    if let Some(m) = modifier {
+        out.push('@');
+        out.push_str(m);
+    }
+    out
+}
+
+/// The character set locale.gen gives a locale (`LOCALE CHARSET` on a line of its own).
+fn locale_charset(text: &str, loc: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let mut w = l.split_whitespace();
+        (w.next() == Some(loc)).then(|| w.next().map(str::to_string)).flatten()
+    })
+}
+
+/// The locale source localedef reads for a locale, as locale-gen works it out: the name before the character set, and the
+/// modifier ("de_DE.UTF-8@euro" is "de_DE@euro").
+fn locale_input(loc: &str) -> String {
+    let mut input = loc.split('.').next().unwrap_or(loc).split('@').next().unwrap_or(loc).to_string();
+    if let Some((_, m)) = loc.split_once('@') {
+        input.push('@');
+        input.push_str(m);
+    }
+    input
+}
+
 /// GRUB's setting `key` in /etc/default/grub set to `line` (re.sub(rf"^#?\s*{k}=.*$", line, text, count=1, flags=re.M), or the
 /// line added at the end when there is none).
 fn grub_set(text: &str, key: &str, line: &str) -> String {
@@ -492,9 +535,24 @@ impl<'a> Ctx<'a> {
             .collect())
     }
 
+    /// udev's work on the disk done (`udevadm settle` waits for every event the kernel has sent so far).
     fn settle(&mut self) -> R<()> {
         self.run(&strings(&["udevadm", "settle"]), None, false)?;
-        self.sys.sleep(1);
+        Ok(())
+    }
+
+    /// The partitions about to be used, each looked for every 50 ms until its node is ready (System::node_ready), for up to
+    /// 10 s in all: instead of a fixed second's wait after every change to the table (Labyrinth LAB-66).
+    fn wait_for(&mut self, nodes: &[String]) -> R<()> {
+        let until = self.timing.now() + 10_000;
+        for n in nodes {
+            while !self.sys.node_ready(n) {
+                if self.timing.now() >= until {
+                    return stop(format!("the partition {n} did not appear (its device was not made in 10 seconds)"));
+                }
+                self.sys.sleep_ms(50);
+            }
+        }
         Ok(())
     }
 
@@ -584,7 +642,9 @@ impl<'a> Ctx<'a> {
         let layout = format!("label: gpt\nsize=1GiB, type=uefi, name=EFI\ntype=linux, name={}\n", self.os.name.replace(' ', "_"));
         self.run(&strings(&["sfdisk", "--wipe", "always", "--wipe-partitions", "always", disk]), Some(&layout), true)?;
         self.settle()?;
-        Ok((part(disk, 1), part(disk, 2)))
+        let (esp, root) = (part(disk, 1), part(disk, 2));
+        self.wait_for(&[esp.clone(), root.clone()])?;
+        Ok((esp, root))
     }
 
     /// sfdisk -J's partition table.
@@ -642,6 +702,9 @@ impl<'a> Ctx<'a> {
             let Some(node) = node.filter(Py::truthy) else {
                 return stop("the new partition could not be found after making it");
             };
+            if let Some(n) = node.as_str() {
+                self.wait_for(&[n.to_string()])?;
+            }
             made.push((format!("new:{}", c.at("id").as_str().unwrap_or("")), node));
         }
         // an existing partition chosen as the EFI partition and formatted gets the EFI type, so firmware looks there
@@ -659,6 +722,19 @@ impl<'a> Ctx<'a> {
             }
         }
         self.settle()?;
+        // every partition the plan uses, kept or made, before anything is formatted or mounted
+        let mut used: Vec<String> = vec![];
+        for u in p.at("use").as_list().unwrap_or(&[]) {
+            let name = u.at("part").as_str().unwrap_or("");
+            let node = match made.iter().find(|(k, _)| k == name) {
+                Some((_, dev)) => dev.as_str().unwrap_or(""),
+                None => name,
+            };
+            if node.starts_with("/dev/") && !used.iter().any(|x| x == node) {
+                used.push(node.to_string());
+            }
+        }
+        self.wait_for(&used)?;
         Ok(made)
     }
 
@@ -889,7 +965,21 @@ impl<'a> Ctx<'a> {
             let text = if commented { uncomment_locale(&text, &loc) } else { format!("{text}{loc} {charset}\n") };
             write_text(&gen, &text)?;
         }
-        self.timed("language (locale-gen)", |me| me.inside(&strings(&["locale-gen"]), None, false))?;
+        // built only when the image does not have it (its own were built when it was made), and then only that one, not every
+        // line of locale.gen; locale.gen still lists it for glibc's later updates (Labyrinth LAB-66)
+        self.timed("language", |me| {
+            let archive = me.inside(&strings(&["localedef", "--list-archive"]), None, false)?;
+            let have = archive.code == 0 && archive.stdout.lines().any(|l| normal_locale(l.trim()) == normal_locale(&loc));
+            if !have {
+                let text = read_text(&gen)?;
+                let charset = locale_charset(&text, &loc).unwrap_or_else(|| "UTF-8".into());
+                // locale-gen's own call for one line of locale.gen
+                let input = locale_input(&loc);
+                let argv = ["localedef", "-i", &input, "-c", "-f", &charset, "-A", "/usr/share/locale/locale.alias", &loc];
+                me.inside(&strings(&argv), None, false)?;
+            }
+            Ok(())
+        })?;
         write_text(&self.t("/etc/locale.conf"), &format!("LANG={loc}\n"))?;
         // keyboard: the text console (its own keymap names), and the desktop (X11's setting, which Yggdrasil's session reads)
         let layout = p.at("keymap").as_str().unwrap_or("").to_string();
@@ -1645,6 +1735,23 @@ mod tests {
         assert_eq!(uncomment_locale(text, "en_US.UTF-8"), "en_US.UTF-8 UTF-8\n#en_US ISO-8859-1\nde_DE.UTF-8 UTF-8\n");
         assert_eq!(uncomment_locale("#\nen_GB.UTF-8 UTF-8\n", "en_GB.UTF-8"), "en_GB.UTF-8 UTF-8\n", "\\s* crosses line breaks");
         assert_eq!(uncomment_locale("#a x\n#a\n#a y\n", "a"), "a x\na\na y\n", "as re.sub does it");
+    }
+
+    #[test]
+    fn locale_names_as_glibc_keeps_them() {
+        assert_eq!(normal_locale("en_US.UTF-8"), "en_US.utf8");
+        assert_eq!(normal_locale("en_US.utf8"), "en_US.utf8");
+        assert_eq!(normal_locale("de_DE.ISO-8859-1"), "de_DE.iso88591");
+        assert_eq!(normal_locale("sr_RS.UTF-8@latin"), "sr_RS.utf8@latin");
+        assert_eq!(normal_locale("en_US"), "en_US");
+        assert_eq!(normal_locale("ja_JP.8859"), "ja_JP.iso8859");
+        assert_eq!(locale_input("de_DE.UTF-8@euro"), "de_DE@euro");
+        assert_eq!(locale_input("en_US.UTF-8"), "en_US");
+        assert_eq!(locale_input("en_US"), "en_US");
+        let gen = "#en_US.UTF-8 UTF-8\nde_DE.UTF-8 UTF-8\nde_DE ISO-8859-1\n";
+        assert_eq!(locale_charset(gen, "de_DE.UTF-8").as_deref(), Some("UTF-8"));
+        assert_eq!(locale_charset(gen, "de_DE").as_deref(), Some("ISO-8859-1"));
+        assert_eq!(locale_charset(gen, "en_US.UTF-8"), None, "a commented line is no line");
     }
 
     #[test]

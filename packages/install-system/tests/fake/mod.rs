@@ -145,6 +145,12 @@ pub struct Fake {
     pub seen: Vec<(String, Option<String>)>,
     /// argv prefixes (inside the new system: the program's own argv) that print this on standard output and exit 0
     pub answers: Vec<(Vec<String>, String)>,
+    /// the partition nodes looked for, those that never appear, and how long the program slept (ms)
+    pub polled: Vec<String>,
+    pub missing_nodes: Vec<String>,
+    pub slept_ms: u64,
+    /// the locales the new system's image has built (`localedef --list-archive`)
+    pub archive: Vec<String>,
 }
 
 /// How long each made-up program takes, and the copy.
@@ -224,6 +230,10 @@ impl Fake {
             watch: vec![],
             seen: vec![],
             answers: vec![],
+            polled: vec![],
+            missing_nodes: vec![],
+            slept_ms: 0,
+            archive: vec!["C.utf8".into(), "en_US.utf8".into()],
         }
     }
 
@@ -443,6 +453,7 @@ impl Fake {
                 self.installed.retain(|i| !rest.contains(&i.as_str()));
                 out(0, "", "")
             }
+            ["localedef", "--list-archive"] => out(0, &self.archive.iter().map(|l| format!("{l}\n")).collect::<String>(), ""),
             ["getent", "group", g] => {
                 if self.groups.iter().any(|x| x == g) {
                     out(0, "", "")
@@ -572,7 +583,15 @@ impl System for Fake {
         Ok((0, String::new()))
     }
 
-    fn sleep(&mut self, _seconds: u64) {}
+    fn sleep_ms(&mut self, ms: u64) {
+        self.slept_ms += ms;
+        self.clock.fetch_add(ms, Ordering::SeqCst);
+    }
+
+    fn node_ready(&mut self, node: &str) -> bool {
+        self.polled.push(node.to_string());
+        !self.missing_nodes.iter().any(|n| n == node)
+    }
 
     fn clock(&mut self) -> Clock {
         let c = self.clock.clone();
