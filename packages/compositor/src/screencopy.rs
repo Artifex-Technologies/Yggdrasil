@@ -45,6 +45,16 @@ pub struct Screencopy {
     pub dmabuf: Vec<smithay::backend::allocator::Fourcc>,
 }
 
+impl Screencopy {
+    /// A program's first copy of an output was made. The pairs of programs that have gone are let go when a new pair comes:
+    /// every screenshot or colour picker run is a new program, and its pairs stayed for good.
+    pub fn saw(&mut self, dh: &DisplayHandle, key: (ClientId, String)) {
+        if self.seen.insert(key) {
+            self.seen.retain(|(c, _)| dh.backend_handle().get_client_data(c.clone()).is_ok());
+        }
+    }
+}
+
 /// What a frame object knows: the output and part asked for, and whether a copy was already asked of it.
 pub struct FrameData {
     output: Option<Output>,

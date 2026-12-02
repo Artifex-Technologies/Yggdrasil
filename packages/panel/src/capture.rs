@@ -1,9 +1,10 @@
 //! Pictures of windows for the dock's window list, through the standard Wayland capture protocols (ext-foreign-toplevel-list,
 //! ext-image-capture-source, ext-image-copy-capture): Yggdrasil's compositor has them (packages/compositor/src/capture.rs).
 //!
-//! Each round opens a connection of its own on the calling thread (the panel's event loop is never held up), finds the windows by
-//! app id and title, copies each into shared memory once, and shrinks it to a thumbnail. A window the compositor does not draw
-//! may never deliver a frame: every wait has a deadline, and then it simply has no picture.
+//! A [`Capturer`] is one connection of its own, on the thread that takes the pictures (the panel's event loop is never held up),
+//! opened when the dock's window list opens and kept until it closes; each pass finds the windows by app id and title, copies
+//! each into shared memory once, and shrinks it to a thumbnail a row at a time. A window the compositor does not draw may never
+//! deliver a frame: every wait has a deadline, and then it simply has no picture.
 
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
@@ -89,44 +90,86 @@ pub fn available() -> bool {
         .all(|n| names.iter().any(|x| x == n))
 }
 
-/// Pictures of the wanted windows, each shrunk to fit `box_w` x `box_h` pixels (aspect kept); `got` is called for each one as it
-/// arrives. Returns an error only when the compositor offers no way to capture windows.
-pub fn capture(wants: &[Want], box_w: u32, box_h: u32, mut got: impl FnMut(String, Pixmap)) -> Result<(), String> {
-    let conn = Connection::connect_to_env().map_err(|e| e.to_string())?;
-    let (globals, mut queue) = registry_queue_init::<Cap>(&conn).map_err(|e| e.to_string())?;
-    let qh = queue.handle();
-    let shm: WlShm = globals.bind(&qh, 1..=1, ()).map_err(|e| e.to_string())?;
-    let list: ExtForeignToplevelListV1 = globals.bind(&qh, 1..=1, ()).map_err(|_| "no ext_foreign_toplevel_list_v1".to_string())?;
-    let sources: ExtForeignToplevelImageCaptureSourceManagerV1 =
-        globals.bind(&qh, 1..=1, ()).map_err(|_| "no toplevel capture source manager".to_string())?;
-    let copier: ExtImageCopyCaptureManagerV1 =
-        globals.bind(&qh, 1..=1, ()).map_err(|_| "no ext_image_copy_capture_manager_v1".to_string())?;
-    let mut st = Cap::default();
-    // the compositor lists every window, each followed by its title and app id
-    queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
-    queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
-    st.listed = true;
-    let listed: Vec<(String, String)> = st.tops.iter().map(|t| (t.app_id.clone(), t.title.clone())).collect();
-    for (want, idx) in wants.iter().zip(match_windows(wants, &listed)) {
-        let Some(i) = idx else { continue };
-        let Some(handle) = st.tops[i].handle.clone() else { continue };
-        if st.tops[i].closed {
-            continue;
-        }
-        if let Some(p) = one(&mut st, &mut queue, &qh, &shm, &sources, &copier, &handle, box_w, box_h) {
-            got(want.key.clone(), p);
-        }
+/// One connection to the compositor's window list and capture protocols, for the pictures of one opening of the window list.
+pub struct Capturer {
+    _conn: Connection,
+    queue: EventQueue<Cap>,
+    qh: QueueHandle<Cap>,
+    st: Cap,
+    shm: WlShm,
+    list: ExtForeignToplevelListV1,
+    sources: ExtForeignToplevelImageCaptureSourceManagerV1,
+    copier: ExtImageCopyCaptureManagerV1,
+}
+
+impl Capturer {
+    /// Connects and lists the windows. An error when the compositor offers no way to capture windows (or cannot be reached).
+    pub fn connect() -> Result<Capturer, String> {
+        let conn = Connection::connect_to_env().map_err(|e| e.to_string())?;
+        let (globals, mut queue) = registry_queue_init::<Cap>(&conn).map_err(|e| e.to_string())?;
+        let qh = queue.handle();
+        let shm: WlShm = globals.bind(&qh, 1..=1, ()).map_err(|e| e.to_string())?;
+        let list: ExtForeignToplevelListV1 = globals.bind(&qh, 1..=1, ()).map_err(|_| "no ext_foreign_toplevel_list_v1".to_string())?;
+        let sources: ExtForeignToplevelImageCaptureSourceManagerV1 =
+            globals.bind(&qh, 1..=1, ()).map_err(|_| "no toplevel capture source manager".to_string())?;
+        let copier: ExtImageCopyCaptureManagerV1 =
+            globals.bind(&qh, 1..=1, ()).map_err(|_| "no ext_image_copy_capture_manager_v1".to_string())?;
+        let mut st = Cap::default();
+        // the compositor lists every window, each followed by its title and app id
+        queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+        queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+        st.listed = true;
+        Ok(Capturer { _conn: conn, queue, qh, st, shm, list, sources, copier })
     }
-    for t in &st.tops {
-        if let Some(h) = &t.handle {
-            h.destroy();
+
+    /// Pictures of the wanted windows, each shrunk to fit `box_w` x `box_h` pixels (aspect kept); `got` is called for each one
+    /// as it arrives. Stops early once `go_on` says no (the list closed). An error when the connection broke.
+    pub fn pictures(
+        &mut self,
+        wants: &[Want],
+        box_w: u32,
+        box_h: u32,
+        go_on: impl Fn() -> bool,
+        mut got: impl FnMut(String, Pixmap),
+    ) -> Result<(), String> {
+        // titles that changed and windows that closed since the last pass; a closed window's handle goes at once
+        self.queue.roundtrip(&mut self.st).map_err(|e| e.to_string())?;
+        self.st.tops.retain(|t| {
+            if t.closed {
+                if let Some(h) = &t.handle {
+                    h.destroy();
+                }
+            }
+            !t.closed
+        });
+        let listed: Vec<(String, String)> = self.st.tops.iter().map(|t| (t.app_id.clone(), t.title.clone())).collect();
+        for (want, idx) in wants.iter().zip(match_windows(wants, &listed)) {
+            if !go_on() {
+                break;
+            }
+            let Some(handle) = idx.and_then(|i| self.st.tops[i].handle.clone()) else { continue };
+            let (st, queue, qh) = (&mut self.st, &mut self.queue, &self.qh);
+            if let Some(p) = one(st, queue, qh, &self.shm, &self.sources, &self.copier, &handle, box_w, box_h) {
+                got(want.key.clone(), p);
+            }
         }
+        Ok(())
     }
-    list.stop();
-    sources.destroy();
-    copier.destroy();
-    let _ = conn.flush();
-    Ok(())
+}
+
+impl Drop for Capturer {
+    /// Everything of the connection's goes in the compositor before the connection closes.
+    fn drop(&mut self) {
+        for t in &self.st.tops {
+            if let Some(h) = &t.handle {
+                h.destroy();
+            }
+        }
+        self.list.stop();
+        self.sources.destroy();
+        self.copier.destroy();
+        let _ = self.queue.flush();
+    }
 }
 
 /// Waits for events until `done` says so or the deadline passes. False on the deadline (or a broken connection).
@@ -218,25 +261,21 @@ fn one(
     result
 }
 
-/// Little-endian ARGB/XRGB rows (B G R A in memory, premultiplied) to a shrunk tiny-skia picture.
+/// Little-endian ARGB/XRGB rows (B G R A in memory, premultiplied) to a shrunk tiny-skia picture, read a row at a time.
 fn to_thumb(data: &[u8], w: u32, h: u32, stride: u32, opaque: bool, box_w: u32, box_h: u32) -> Option<Pixmap> {
-    if data.len() < (stride * h) as usize {
+    if w == 0 || h == 0 || data.len() < (stride * h) as usize || stride < w * 4 {
         return None;
-    }
-    let mut src = Pixmap::new(w, h)?;
-    let out = src.data_mut();
-    for y in 0..h as usize {
-        let row = &data[y * stride as usize..];
-        for x in 0..w as usize {
-            let (b, g, r, a) = (row[x * 4], row[x * 4 + 1], row[x * 4 + 2], if opaque { 255 } else { row[x * 4 + 3] });
-            let o = (y * w as usize + x) * 4;
-            // premultiplied already; keep each channel within alpha so tiny-skia accepts it
-            out[o..o + 4].copy_from_slice(&[r.min(a), g.min(a), b.min(a), a]);
-        }
     }
     let scale = (box_w as f32 / w as f32).min(box_h as f32 / h as f32).min(1.0);
     let (dw, dh) = (((w as f32 * scale).round() as u32).max(1), ((h as f32 * scale).round() as u32).max(1));
-    crate::paint::area_resize(&src, dw, dh)
+    crate::paint::area_resize_rows(w, h, dw, dh, |y, out| {
+        let row = &data[y * stride as usize..][..w as usize * 4];
+        for (o, &[b, g, r, a]) in out.as_chunks_mut::<4>().0.iter_mut().zip(row.as_chunks::<4>().0) {
+            let a = if opaque { 255 } else { a };
+            // premultiplied already; keep each channel within alpha so tiny-skia accepts it
+            *o = [r.min(a), g.min(a), b.min(a), a];
+        }
+    })
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for Cap {
@@ -383,7 +422,7 @@ mod tests {
         let wants: Vec<Want> = windows.iter().map(|c| want(&c.id, &c.class, &c.title)).collect();
         let mut got = vec![];
         let t = Instant::now();
-        capture(&wants, 440, 280, |k, p| got.push((k, p))).unwrap();
+        Capturer::connect().unwrap().pictures(&wants, 440, 280, || true, |k, p| got.push((k, p))).unwrap();
         eprintln!("{} of {} windows pictured in {:?}", got.len(), wants.len(), t.elapsed());
         if let (Some((k, p)), Ok(path)) = (got.first(), std::env::var("PREVIEW_OUT")) {
             eprintln!("{k}: {}x{} -> {path}", p.width(), p.height());

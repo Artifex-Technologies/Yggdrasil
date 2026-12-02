@@ -655,6 +655,77 @@ Settings > Power's root services (tune, casefan, gpufan) are Rust since 2026-11-
 their own, plus about 26 MB while libnvidia-ml is initialised (the NVIDIA driver's own cost, the same in any language), and tune
 reads /dev/kmsg instead of keeping a journalctl child (about 46 MB). The Python versions were about 40 MB each with swap counted.
 
+What stays in memory, and what bounds it (YGG-88, 2026-12-02). Rust keeps memory from being corrupted, not from being kept: a
+list that only grows is a leak all the same. On the laptop on 2026-11-20 the panel went from 163 to 174 MB resident in 9 minutes,
+and on Hyprland it had once reached 567 MB after 15 hours. Every list, map and cache that lives as long as the compositor or
+the panel is below, with what bounds it or clears it; `tests/churn.rs` holds both to it under load ("Under churn", below).
+
+The compositor:
+- Cleared when its window goes (`window_gone`, `src/state.rs`, for a Wayland window, an X11 window hidden or destroyed, and every
+  X11 window when XWayland ends): its handles in the dock's window list (wlr-foreign-toplevel) and in the standard one
+  (ext-foreign-toplevel-list), its capture sessions, its title bar, corners and decorations, its place in the focus order, its card
+  in the switcher, its saved size, and its place in the lists of windows snapped, floating, tiled, peeked at, parked on another
+  desktop, minimized and not yet placed. Since YGG-88 also a window that went before its first picture (it stayed in the list of
+  windows to place), and an X11 window destroyed without being hidden first (its surface was not passed on, so nothing kept by
+  surface went).
+- Cleared when its program goes: the window lists of the dock and the notch (wlr-foreign-toplevel managers and handles) and the
+  desktops' (ext-workspace): a panel that ended without saying stop (a crash, a restart) stayed listed and was told of every change,
+  one more for every restart, until YGG-88; screen and window copies (capture sessions and frames, wlr-screencopy frames), output
+  management and power, the colour transform. The note of a program's first copy of a screen (wlr-screencopy) is let go when a new
+  one comes: every screenshot left one for good (YGG-88).
+- Cleared with its surface: a surface that keeps the screen awake (idle-inhibit). A program that ended without letting go (a video
+  player that crashed or was killed) kept the screen awake for the rest of the session, as Smithay tells only of an inhibitor
+  destroyed on request (YGG-88; `tests/behaviour.rs` ends such a program and the screen goes idle).
+- Cleared when its screen goes: the lock surfaces (one a screen), the screens switched off, the screens' heads and the ones
+  leaving, the hardware backend's screens, devices and connectors settling; a screen's capture sessions stop.
+- Bounded: the border and shadow pictures, one set a scale (a screen's scale times the magnifier's zoom), the 8 used last (YGG-88:
+  every zoom ever used stayed, and `yggdrasil-wm zoom` takes any number from 1 to 8); the corners' masks (one a radius in pixels, a
+  few kB each); the pointer's pictures (the shapes of the theme in use, at the sizes in use); the X11 windows left alone (64 ids);
+  the closing windows' pictures (while they shrink away); the switcher's cards and icons (while it is open); the keys held, the
+  touch points and the queued key actions; the lists read from the config files.
+- Kept on purpose, one a program rather than a window: the windows' places (`~/.local/state/yggdrasil/window-places`, a line a
+  program) and the X11 programs' own icons (a file a window class). They grow with the programs used, not with the windows opened.
+
+The panel:
+- The window list: one entry a window, gone at its `closed` with its handle; the screens a window is on, each once (a screen
+  entered twice would have been listed twice).
+- The dock's window list's pictures: kept only while the list is open, and one that comes after it closed is dropped (YGG-88). They
+  are taken on one thread for the panel's whole life (until YGG-88 a new thread every time the list opened) on one connection to the
+  compositor an opening (before: a new one every second), a window at a time with 0.7 s to answer; a window that gives none is not
+  asked again in that opening, a minimized one is not asked at all (it keeps its icon and its tag), and each picture is shrunk a row
+  at a time from the compositor's shared memory (before: copied whole and then held again as numbers for the first pass, 2 MB and
+  more a window, every second).
+- Icons: drawn once for a name, a size and a colour, up to 16 MB, then the least recently used go (YGG-88: every notification's
+  picture, each a file of its own, and every size and colour ever drawn stayed); all go when the icon pack or its files change.
+- Wallpapers: the picture each screen shows, at its size (YGG-88: the last four, each the size of a screen, about 20 MB at
+  3440x1440, so a slideshow kept three that no screen showed).
+- Fylgja's wallpaper thumbnails: at most 48 besides the two pages shown; all go when the screen's scale changes.
+- Notifications: at most 200, their pictures with them, and now their unread marks and their groups opened out with them too
+  (YGG-88: the marks of notifications dropped as the oldest stayed, and the badge counted them).
+- The rest: pop-ups at most 3; each surface's buffers at most 4, the others given back when the compositor returns them, all with
+  the surface (since 2026-11-09); the screens removed when they go (the bar, the dock and the wallpaper made anew); tray icons gone
+  when their program leaves the session bus, their menus kept only for the icons shown; the screen reader's table replaced at each
+  change; one watch a folder.
+
+What grew, measured with `tests/churn.rs` on this PC (debug builds, a 1600x900 screen; "Under churn", below): the panel went from 41
+MB at its start to 49 MB after the warm-up and to 76-82 MB 20 rounds later (1,200 windows, the dock's window list opened about 40
+times), about 2 MB a round at first and then levelling off; in CI, with fewer cores, from 36 to 51 MB. glibc's own numbers, read
+in a throwaway build (`mallinfo2` and `malloc_info` after every round), said what it was: the memory in use stayed at 6.8-6.9 MB
+all along, and what grew was memory freed and kept by the allocator, from 11 to 40 MB, in 15 arenas of about 2.1 MB each. glibc
+gives threads arenas of their own; the picture thread was a new thread for every opening of the list, and each kept the 2.1 MB of
+the first pass of its last picture (an 800x600 window). A block that big stays in an arena because glibc raises the size above
+which a block is mapped on its own, and given back when freed, to the largest block freed so far (up to 32 MB), and the panel
+frees a picture the size of its pop-up surface, nearly the whole screen, at every redraw of the window list: about 5 MB here and
+18 MB at 3440x1440, where each arena could keep twice that. `malloc_trim` gave back only 5 MB (it does not trim an arena's free
+top). After the changes: 41.2 MB at the start, 42.9 MB after the warm-up and 43.1-43.3 MB from round 7 on, through 30 rounds; the
+memory in use went from 6.89 to 6.95 MB (+5 kB over the last 10 rounds). The panel also fixes glibc's threshold at 1 MB when it
+starts (`mallopt` in `packages/panel/src/main.rs`): a block that big is mapped on its own and given back when freed, on any
+thread, whatever was freed before, so no thread keeps a big picture's room (a wallpaper decoded for Fylgja's thumbnails runs on
+a thread of its own too). Measured in the same test, two runs each, alternating: 37.9 and 38.0 MB after the warm-up instead of 42.9
+and 43.0 MB (the main thread's heap no longer keeps the room of the window list's surface), the growth after it the same (+0.2
+and +0.3 MB against +0.3 and +0.3 MB), and the panel's CPU time over a run the same (42.9 and 43.5 s against 43.5 and 43.7 s;
+debug builds, the dock and the window list drawn again at every click and rest).
+
 
 ## Under churn: memory and stalls (YGG-87, 2026-12-02)
 
@@ -675,10 +746,10 @@ all along.
 
 After three rounds of warm-up (XWayland started, the caches filled) the compositor's resident memory, open files and mappings
 are the baseline. After each of the 20 rounds that follow (1,200 windows) the test waits until only the four windows are left
-and the dock has its size back, then takes the least of five readings over a second. It fails when the memory grew by more
-than 6 MB, the files or the mappings by more than 8, a control request waited or a frame came more than 500 ms late, or the
-window list did not show within 3 s of resting on an icon (when the dock moves under the pointer, the pointer follows the
-icon, as a person would).
+and the dock has its size back, then takes the least of five readings over a second, of the compositor and of the panel. It
+fails when the compositor's memory grew by more than 6 MB or the panel's by more than 3 MB (YGG-88), the files or the mappings of
+either by more than 8, a control request waited or a frame came more than 500 ms late, or the window list did not show within 3 s
+of resting on an icon (when the dock moves under the pointer, the pointer follows the icon, as a person would).
 
 Measured on this PC (debug builds, five runs): the memory grew by 2.2, 0.7, 2.1, 2.6 and 1.6 MB, the files and the mappings by
 0-2; the longest control request waited 58-68 ms and the longest gap between frames was 79-88 ms (both in the same round of a
@@ -695,9 +766,13 @@ control request wait 711 ms and a frame come 731 ms late, and the test failed. A
 a mapping each, so 9 of them fail it. Known limitation: a leak smaller than about 5 kB a window stays within the 6 MB.
 
 What it found: nothing in the compositor; its memory comes back and the longest wait under this load is 60-90 ms in a debug
-build. The panel's own memory, printed each round and not checked here (its buffers are checked by
-`packages/panel/tests/leak-stress.sh`), grew from about 48 MB to 78-84 MB over the 1,380 windows, most of it in the first ten
-rounds.
+build. The panel's memory, printed each round and not yet checked then, grew from about 48 MB to 78-84 MB over the 1,380
+windows, most of it in the first ten rounds: the window list's pictures, each taken on a thread of its own, left their memory
+with the allocator (YGG-88, "Lightness" above). Since then the test checks the panel too (its buffers in the compositor are
+checked by `packages/panel/tests/leak-stress.sh`). Measured on this PC after the change (debug builds, runs of 20 rounds): the
+panel grew by 0.25, 0.26, -0.01 and 0.36 MB, by 0.22 and 0.31 MB with glibc's threshold fixed as well ("Lightness"), and by 0.25
+MB over 30 rounds; its files by none and its mappings by -2 to +2; the panel before the change fails it (+28 MB). The margin of 3 MB is eight times the most measured and a tenth of the growth it is
+for. Known limitation: a leak in the panel smaller than about 2.5 kB a window stays within the 3 MB.
 
 
 ## The bake-off (set up 2026-10-23)

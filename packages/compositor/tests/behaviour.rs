@@ -15,10 +15,17 @@ use common::*;
 use wayland_client::Proxy;
 use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1;
 use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
+use wayland_protocols::wp::idle_inhibit::zv1::client::{
+    zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+};
 use wayland_protocols_wlr::output_power_management::v1::client::{
     zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1, zwlr_output_power_v1::Mode,
 };
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
+
+// idle-inhibit's objects have no events
+wayland_client::delegate_noop!(State: ZwpIdleInhibitManagerV1);
+wayland_client::delegate_noop!(State: ZwpIdleInhibitorV1);
 
 const RED: u32 = 0xffff0000;
 const GREEN: u32 = 0xff00ff00;
@@ -1049,6 +1056,30 @@ fn idle_is_told_after_the_timeout_and_input_ends_it() {
     c.until("resumed at the first input", |s| s.resumed.get(&0) == Some(&1));
     comp.must("key shift");
     c.until("idle again", |s| s.idled.get(&0) == Some(&2));
+}
+
+#[test]
+fn a_program_that_ends_while_keeping_the_screen_awake_lets_it_sleep() {
+    let _l = limit(30, "the idle inhibitor of a program that ended");
+    let comp = Compositor::start(&["--size", "640x480"]);
+    let mut c = comp.connect();
+    let notifier: ExtIdleNotifierV1 = c.globals.bind(&c.qh, 1..=1, ()).expect("ext-idle-notify");
+    {
+        // a video player keeps the screen awake while its window shows ...
+        let mut v = comp.connect();
+        let w = v.window("test.video", "Video");
+        v.draw(&w, (200, 100), BLUE);
+        let inhibit: ZwpIdleInhibitManagerV1 = v.globals.bind(&v.qh, 1..=1, ()).expect("idle-inhibit");
+        let _inhibitor = inhibit.create_inhibitor(&w.surface, &v.qh, ());
+        v.roundtrip();
+        let _n = notifier.get_idle_notification(300, &c.seat, &c.qh, 0);
+        std::thread::sleep(Duration::from_millis(900));
+        c.roundtrip();
+        assert_eq!(c.state.idled.get(&0), None, "no idle while it plays");
+        // ... and ends without letting go (it crashed or was killed): its connection closes, the inhibitor never destroyed
+    }
+    // the screen may sleep again (YGG-88: the dead surface stayed listed, and idle never came again in the session)
+    c.until("idle once the program has gone", |s| s.idled.get(&0) == Some(&1));
 }
 
 /// A window's number in `clients`.

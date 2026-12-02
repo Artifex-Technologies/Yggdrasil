@@ -504,7 +504,8 @@ struct State {
     tray_menus: HashMap<String, Vec<addons::Button>>,
     /// The tab chosen on each add-on's card that has tabs, by the add-on's id (the first one until one is chosen).
     addon_tabs: HashMap<String, usize>,
-    /// Wallpaper pictures already scaled to a screen's size.
+    /// Wallpaper pictures already scaled to a screen's size: the ones the screens show now (a surface made again for a screen
+    /// takes its picture from here).
     wall_cache: Vec<((String, u32, u32), Pixmap)>,
     toast_hide_tx: calloop::channel::Sender<u32>,
     /// When Minos's generated icon file last changed (it follows the accent colour; looked at only without the folder watch).
@@ -2820,7 +2821,8 @@ impl State {
             return;
         }
         // a picture of each window, in the background (the cards show the app's icon until it arrives): the standard capture
-        // protocols, refreshed while the card is open
+        // protocols, refreshed while the card is open. A minimized window is not asked: it keeps its icon and its tag, and a
+        // compositor that does not draw minimized windows would keep the pictures waiting on it
         let scale = self.outputs.get(&output).map(|o| o.scale).unwrap_or(1).max(1) as f32;
         let (bw, bh) = previews::thumb_box();
         let (bw, bh) = ((bw * scale.max(1.0)) as u32, (bh * scale.max(1.0)) as u32);
@@ -2828,7 +2830,7 @@ impl State {
             .wins
             .iter()
             .filter_map(|&i| self.model.wins.get(i))
-            .filter(|w| w.uuid.starts_with("wlr-"))
+            .filter(|w| w.uuid.starts_with("wlr-") && !w.minimized())
             .map(|w| capture::Want { key: w.uuid.clone(), app_id: w.app_id.clone(), title: w.title.clone() })
             .collect();
         let tx = self.thumb_tx.clone();
@@ -3782,10 +3784,12 @@ impl State {
                 let idx = match cached {
                     Some(i) => Some(i),
                     None => fylgja::load_cover(&path, pw, ph).map(|pm| {
+                        // only what the screens show now is kept, one picture a screen: the last four were kept, each the size
+                        // of a screen (about 20 MB at 3440x1440), so a slideshow held three that no screen showed any more
+                        let shown: Vec<&(String, u32, u32)> =
+                            self.surfs.iter().filter(|s| s.kind == Kind::Wallpaper).filter_map(|s| s.stamp.as_ref()).collect();
+                        self.wall_cache.retain(|(k, _)| shown.contains(&k));
                         self.wall_cache.push(((path.clone(), pw, ph), pm));
-                        while self.wall_cache.len() > 4 {
-                            self.wall_cache.remove(0);
-                        }
                         self.wall_cache.len() - 1
                     }),
                 };
@@ -5077,7 +5081,11 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for State {
                 }
                 state.model.wins[pos].flags = flags;
             }
-            E::OutputEnter { output } => state.model.wins[pos].outputs.push(output),
+            E::OutputEnter { output } => {
+                if !state.model.wins[pos].outputs.contains(&output) {
+                    state.model.wins[pos].outputs.push(output);
+                }
+            }
             E::OutputLeave { output } => state.model.wins[pos].outputs.retain(|o| *o != output),
             E::Done => {
                 let m = &mut state.model;
@@ -5158,7 +5166,24 @@ fn bind_outputs(globals: &GlobalList, state: &mut State, qh: &QueueHandle<State>
     }
 }
 
+/// glibc's allocator maps a block of 1 MB or more on its own, and gives it back when it is freed. By default glibc raises that
+/// size to the largest block freed so far (up to 32 MB), and the panel frees a picture the size of its pop-up surface, nearly
+/// the whole screen, at every redraw of the window list or Fylgja (about 18 MB at 3440x1440): from then on every big picture
+/// below that size (a wallpaper decoded for Fylgja's thumbnails, a window's picture) stayed with the allocator arena of the
+/// thread that had it, up to twice that size an arena, and glibc gives threads that run at once arenas of their own (up to eight
+/// a core). Fixed at 1 MB the panel is 5 MB smaller after the churn test's warm-up for the same CPU time (docs/COMPOSITOR.md,
+/// "Lightness").
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn fix_the_allocators_threshold() {
+    // SAFETY: mallopt only sets one of glibc's allocator settings; called first in main, before any thread is started
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+    }
+}
+
 fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fix_the_allocators_threshold();
     paint::refresh_accent();
     let Some(fonts) = paint::Fonts::load() else {
         eprintln!("yggdrasil-panel: no sans-serif font found (fc-match)");
@@ -5541,9 +5566,12 @@ fn main() {
     event_loop
         .handle()
         .insert_source(thumb_rx, |event, _, st| {
+            // one that comes after its card closed is not kept (the pictures go with the card)
             if let calloop::channel::Event::Msg((uuid, p)) = event {
-                st.thumbs.insert(uuid, p);
-                st.dirty = true;
+                if st.windows_popup_open() {
+                    st.thumbs.insert(uuid, p);
+                    st.dirty = true;
+                }
             }
         })
         .expect("window picture channel");

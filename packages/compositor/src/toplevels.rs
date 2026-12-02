@@ -6,6 +6,7 @@
 //! name the windows for the capture protocols (capture.rs: the panel's window previews).
 
 use smithay::desktop::Window;
+use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
 use wayland_protocols_wlr::foreign_toplevel::v1::server::{
@@ -214,6 +215,12 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for App {
             state.toplevels.managers.retain(|m| m != mgr);
         }
     }
+
+    /// A dock or notch that ends (or is killed) says no stop: its manager goes when the client does (it stayed listed, one
+    /// more for every restart of the panel).
+    fn destroyed(state: &mut Self, _: ClientId, mgr: &ZwlrForeignToplevelManagerV1, _: &()) {
+        state.toplevels.managers.retain(|m| m != mgr);
+    }
 }
 
 impl Dispatch<ZwlrForeignToplevelHandleV1, WlSurface> for App {
@@ -239,6 +246,11 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, WlSurface> for App {
             R::Destroy => state.toplevels.entries.retain(|e| &e.handle != handle),
             _ => {}
         }
+    }
+
+    /// The handles of a program that ended go with it (they stayed until their windows closed, told of every change meanwhile).
+    fn destroyed(state: &mut Self, _: ClientId, handle: &ZwlrForeignToplevelHandleV1, _: &WlSurface) {
+        state.toplevels.entries.retain(|e| &e.handle != handle);
     }
 }
 

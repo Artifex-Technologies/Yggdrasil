@@ -352,11 +352,19 @@ pub struct Art {
     shadow_edges: [MemoryRenderBuffer; 4],
 }
 
-/// The pictures for an output's scale, made the first time they are needed and kept.
+/// How many scales' pictures are kept: the screens' scales, each times the magnifier's zoom (from 1 to 8 in any step).
+const ART_KEPT: usize = 8;
+
+/// The pictures for an output's scale (times the magnifier's zoom), made the first time they are needed and kept, the
+/// `ART_KEPT` used last: every zoom ever used stayed (a zoom can be any number from 1 to 8, `yggdrasil-wm zoom`).
 pub fn art(cache: &mut Vec<(u64, Look, Arc<Art>)>, look: &Look, scale: f64) -> Arc<Art> {
     let key = scale.to_bits();
-    if let Some((_, _, a)) = cache.iter().find(|(k, l, _)| *k == key && l == look) {
-        return a.clone();
+    if let Some(i) = cache.iter().position(|(k, l, _)| *k == key && l == look) {
+        // the used last at the end
+        let e = cache.remove(i);
+        let a = e.2.clone();
+        cache.push(e);
+        return a;
     }
     static VERSION: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
     let version = VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -392,8 +400,11 @@ pub fn art(cache: &mut Vec<(u64, Look, Arc<Art>)>, look: &Look, scale: f64) -> A
             edge(range_px.max(1), 4, false, false),
         ],
     });
-    // one set per output scale; pictures of colours no longer used go
+    // one set per output scale; pictures of colours no longer used go, and past ART_KEPT the one used longest ago
     cache.retain(|(_, l, _)| l == look);
+    if cache.len() >= ART_KEPT {
+        cache.remove(0);
+    }
     cache.push((key, look.clone(), a.clone()));
     a
 }
@@ -1006,6 +1017,22 @@ mod tests {
             assert!(v >= last - 1e-9);
             last = v;
         }
+    }
+
+    #[test]
+    fn the_pictures_of_scales_no_longer_used_go() {
+        let look = Look::new(None, true, false);
+        let mut cache = vec![];
+        let one = art(&mut cache, &look, 1.0);
+        // the magnifier through every half step and some in between, the screen at 1 drawn between them
+        for i in 0..40 {
+            art(&mut cache, &look, 1.0 + i as f64 * 0.175);
+            assert!(Arc::ptr_eq(&art(&mut cache, &look, 1.0), &one), "the scale in use is kept");
+            assert!(cache.len() <= ART_KEPT, "{} sets", cache.len());
+        }
+        // another colour: the old one's pictures go
+        art(&mut cache, &Look::new(Some([1, 2, 3]), true, false), 1.0);
+        assert_eq!(cache.len(), 1);
     }
 
     #[test]

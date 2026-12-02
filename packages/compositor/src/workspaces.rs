@@ -12,6 +12,7 @@ use smithay::reexports::wayland_protocols::ext::workspace::v1::server::{
     ext_workspace_handle_v1::{self, ExtWorkspaceHandleV1},
     ext_workspace_manager_v1::{self, ExtWorkspaceManagerV1},
 };
+use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
 
@@ -189,6 +190,11 @@ impl Dispatch<ExtWorkspaceManagerV1, ()> for App {
             }
             _ => {}
         }
+    }
+
+    /// A program that ends (or is killed) says no stop: its view goes when its manager does.
+    fn destroyed(state: &mut Self, _: ClientId, manager: &ExtWorkspaceManagerV1, _: &()) {
+        state.workspaces.bound.retain(|b| &b.manager != manager);
     }
 }
 

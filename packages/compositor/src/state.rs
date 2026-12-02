@@ -1722,6 +1722,8 @@ impl App {
             self.x11_snapped.retain(|x| x != s);
             self.floating.retain(|x| x != s);
             self.peek.retain(|x| x != s);
+            // a window that went before its first picture was never placed
+            self.unplaced.retain(|x| x != s);
         }
         self.parked.retain(|(w, _, _)| !is(w));
         self.minimized.retain(|w| !is(w));
@@ -2956,7 +2958,9 @@ impl App {
                 let mut seen = SEEN.lock().unwrap();
                 let now = (x.window_id(), els.len());
                 if !seen.contains(&now) {
-                    seen.retain(|(w, _)| *w != now.0);
+                    // and only for the menus there are (an id stayed for every menu ever shown)
+                    let open: Vec<u32> = self.overlays.iter().map(|o| o.window_id()).collect();
+                    seen.retain(|(w, _)| *w != now.0 && open.contains(w));
                     seen.push(now);
                     eprintln!("x11: menu or tooltip {} drawn with {} pieces at {loc:?}", now.0, now.1);
                 }
@@ -3738,9 +3742,15 @@ impl CompositorHandler for App {
     }
     /// A surface was destroyed: when it had the keyboard (a panel that ended its surface before its layer), the keyboard goes
     /// back (keyboard_check).
+    /// A surface that kept the screen awake stops doing so with it: a program that ends (or is killed) never destroys its
+    /// inhibitor, and Smithay tells only of a destroy asked for, so the surface stayed listed and the screen never slept again.
     fn destroyed(&mut self, surface: &WlSurface) {
         if self.keyboard.current_focus() == Some(KbFocus::Wl(surface.clone())) {
             self.keyboard_check();
+        }
+        if self.inhibitors.contains(surface) {
+            self.inhibitors.retain(|s| s != surface && s.is_alive());
+            self.idle_state.set_is_inhibited(!self.inhibitors.is_empty());
         }
     }
     /// Every new surface's GPU buffers are used only once the program's GPU has drawn them (sync.rs).

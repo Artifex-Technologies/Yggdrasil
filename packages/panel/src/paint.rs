@@ -251,8 +251,30 @@ pub const ICON_CONTEXTS: [&str; 4] = ["apps", "places", "status", "actions"];
 /// Loose icon files, looked in when no pack has the icon.
 pub const LOOSE_ICONS: &str = "/usr/share/pixmaps";
 
+/// What the drawn icons may weigh together before the least recently used go: about 2,000 icons of 48 px, or 450 of 96 px
+/// (a 2x screen), many times what is on show at once (the start menu shows each app at up to four sizes; a hundred apps at 2x
+/// are about 5 MB). It bounds what used to stay for good: every notification picture (a file each) and every size and colour
+/// ever drawn (YGG-88).
+const ICONS_KEPT_BYTES: usize = 16 << 20;
+
+/// An icon drawn (or found missing) and when it was last used.
+struct Drawn {
+    pix: Option<Pixmap>,
+    used: u64,
+}
+
+impl Drawn {
+    /// Its weight in the cache: the pixels and the key and entry around them.
+    fn weight(&self, key: &(String, u32)) -> usize {
+        self.pix.as_ref().map(|p| p.data().len()).unwrap_or(0) + key.0.len() + 64
+    }
+}
+
 pub struct Icons {
-    cache: HashMap<(String, u32), Option<Pixmap>>,
+    cache: HashMap<(String, u32), Drawn>,
+    /// What the cache weighs (`Drawn::weight`), and a count that orders the uses.
+    weight: usize,
+    uses: u64,
     themes: Vec<String>,
     /// What the icon folders looked like when the cache was filled (see `refresh_if_changed`).
     fp: u64,
@@ -260,7 +282,7 @@ pub struct Icons {
 
 impl Icons {
     pub fn new() -> Icons {
-        let mut i = Icons { cache: HashMap::new(), themes: Self::chain(selected_icon_theme().as_deref()), fp: 0 };
+        let mut i = Icons { cache: HashMap::new(), weight: 0, uses: 0, themes: Self::chain(selected_icon_theme().as_deref()), fp: 0 };
         i.fp = i.fingerprint();
         i
     }
@@ -291,7 +313,7 @@ impl Icons {
         let fp = self.fingerprint();
         if fp != self.fp {
             self.fp = fp;
-            self.cache.clear();
+            self.clear();
             return true;
         }
         false
@@ -317,7 +339,7 @@ impl Icons {
     /// The icon pack was changed in Settings: use it from now on.
     pub fn set_pack(&mut self, chosen: Option<&str>) {
         self.themes = Self::chain(chosen);
-        self.cache.clear();
+        self.clear();
     }
 
     /// The folders of the packs in use (the user's, then the system's): what `find` looks in, below the folders named in
@@ -414,8 +436,8 @@ impl Icons {
     /// An icon drawn in one colour (`color`, like the text beside it), whatever colours its file names.
     pub fn get_tinted(&mut self, name: &str, size: u32, color: Rgba) -> Option<&Pixmap> {
         let key = (format!("{name}#{:02x}{:02x}{:02x}", color.0, color.1, color.2), size);
-        if !self.cache.contains_key(&key) {
-            let r = self.find(name, size).and_then(|path| {
+        self.cached(key, |i| {
+            i.find(name, size).and_then(|path| {
                 let svg = std::fs::read_to_string(&path).ok()?;
                 let hex = format!("#{:02x}{:02x}{:02x}", color.0, color.1, color.2);
                 // line icons draw in currentColor; solid ones take the colour as their fill
@@ -428,32 +450,62 @@ impl Icons {
                 let ty = (size as f32 - sz.height() * scale) / 2.0;
                 resvg::render(&tree, Transform::from_scale(scale, scale).post_translate(tx, ty), &mut pm.as_mut());
                 Some(pm)
-            });
-            self.cache.insert(key.clone(), r);
-        }
-        self.cache.get(&key).and_then(|o| o.as_ref())
+            })
+        })
     }
 
     /// An SVG that ships inside the program, drawn in one colour (for a solid mark).
     pub fn get_svg(&mut self, name: &str, svg: &str, size: u32, color: Rgba) -> Option<&Pixmap> {
         let key = (format!("{name}#{:02x}{:02x}{:02x}", color.0, color.1, color.2), size);
-        if !self.cache.contains_key(&key) {
+        self.cached(key, |_| {
             let tinted = svg.replacen("<path", &format!("<path fill='#{:02x}{:02x}{:02x}'", color.0, color.1, color.2), 1);
-            let r = resvg::usvg::Tree::from_data(tinted.as_bytes(), &resvg::usvg::Options::default()).ok().and_then(|tree| {
+            resvg::usvg::Tree::from_data(tinted.as_bytes(), &resvg::usvg::Options::default()).ok().and_then(|tree| {
                 let sz = tree.size();
                 let mut pm = Pixmap::new(size, size)?;
                 let scale = (size as f32 / sz.width()).min(size as f32 / sz.height());
                 resvg::render(&tree, Transform::from_scale(scale, scale), &mut pm.as_mut());
                 Some(pm)
-            });
-            self.cache.insert(key.clone(), r);
-        }
-        self.cache.get(&key).and_then(|o| o.as_ref())
+            })
+        })
     }
 
     /// Forget every icon drawn so far (an icon file changed on disk, like Minos's when the accent colour changes).
     pub fn clear(&mut self) {
         self.cache.clear();
+        self.weight = 0;
+    }
+
+    /// The icon under `key`, drawn by `draw` the first time it is asked for; past `ICONS_KEPT_BYTES` the least recently used go
+    /// (down to three quarters of it, so a full cache does not sort on every new icon).
+    fn cached(&mut self, key: (String, u32), draw: impl FnOnce(&Self) -> Option<Pixmap>) -> Option<&Pixmap> {
+        self.uses += 1;
+        let now = self.uses;
+        if let Some(d) = self.cache.get_mut(&key) {
+            d.used = now;
+        } else {
+            let d = Drawn { pix: draw(self), used: now };
+            self.weight += d.weight(&key);
+            self.cache.insert(key.clone(), d);
+            if self.weight > ICONS_KEPT_BYTES {
+                self.shed(ICONS_KEPT_BYTES / 4 * 3, now);
+            }
+        }
+        self.cache.get(&key).and_then(|d| d.pix.as_ref())
+    }
+
+    /// Lets the least recently used icons go until the cache weighs at most `to`; never the one used at `now`.
+    fn shed(&mut self, to: usize, now: u64) {
+        let mut by_use: Vec<(u64, (String, u32))> =
+            self.cache.iter().filter(|(_, d)| d.used != now).map(|(k, d)| (d.used, k.clone())).collect();
+        by_use.sort_unstable_by_key(|(used, _)| *used);
+        for (_, k) in by_use {
+            if self.weight <= to {
+                break;
+            }
+            if let Some(d) = self.cache.remove(&k) {
+                self.weight -= d.weight(&k);
+            }
+        }
     }
 
     /// An app's icon; an app that no pack has an icon for gets the default app icon.
@@ -465,12 +517,7 @@ impl Icons {
     }
 
     pub fn get(&mut self, name: &str, size: u32) -> Option<&Pixmap> {
-        let key = (name.to_string(), size);
-        if !self.cache.contains_key(&key) {
-            let r = self.render(name, size);
-            self.cache.insert(key.clone(), r);
-        }
-        self.cache.get(&key).and_then(|o| o.as_ref())
+        self.cached((name.to_string(), size), |i| i.render(name, size))
     }
 }
 
@@ -481,45 +528,60 @@ pub fn draw_pixmap(dst: &mut Pixmap, src: &Pixmap, x: i32, y: i32) {
 /// `src` shrunk to `dw` x `dh` by averaging every source pixel under each new one (a box filter with
 /// fractional edges, on premultiplied colour, so thin lines fade instead of vanishing and edges stay clean).
 pub fn area_resize(src: &Pixmap, dw: u32, dh: u32) -> Option<Pixmap> {
-    let (sw, sh, dw_, dh_) = (src.width() as usize, src.height() as usize, dw as usize, dh as usize);
-    let (kx, ky) = (sw as f32 / dw_ as f32, sh as f32 / dh_ as f32);
     let s = src.data();
-    // horizontal pass: sh rows of dw pixels
-    let mut mid = vec![0f32; sh * dw_ * 4];
-    for y in 0..sh {
-        for x in 0..dw_ {
-            let (a, b) = (x as f32 * kx, (x + 1) as f32 * kx);
-            let mut acc = [0f32; 4];
-            let mut sx = a.floor() as usize;
-            while (sx as f32) < b && sx < sw {
-                let w = (b.min(sx as f32 + 1.0) - a.max(sx as f32)).max(0.0);
-                for c in 0..4 {
-                    acc[c] += s[(y * sw + sx) * 4 + c] as f32 * w;
-                }
-                sx += 1;
-            }
-            for c in 0..4 {
-                mid[(y * dw_ + x) * 4 + c] = acc[c] / kx;
-            }
-        }
+    let row = src.width() as usize * 4;
+    area_resize_rows(src.width(), src.height(), dw, dh, |y, out| out.copy_from_slice(&s[y * row..(y + 1) * row]))
+}
+
+/// [`area_resize`] of a `sw` x `sh` picture handed over a row at a time: `row(y, out)` writes row `y` (premultiplied RGBA) into
+/// `out`. It holds a row of the source and two of the result, never the whole picture: a window's picture for the dock was
+/// copied whole and then held a second time, as numbers, for the first pass (2 MB and more a window, each time), and that
+/// memory stayed with the allocator of the thread that took it (docs/COMPOSITOR.md, "Lightness").
+pub fn area_resize_rows(sw: u32, sh: u32, dw: u32, dh: u32, mut row: impl FnMut(usize, &mut [u8])) -> Option<Pixmap> {
+    let (sw, sh, dw_, dh_) = (sw as usize, sh as usize, dw as usize, dh as usize);
+    if sw == 0 || sh == 0 {
+        return None;
     }
     let mut out = Pixmap::new(dw, dh)?;
+    let (kx, ky) = (sw as f32 / dw_ as f32, sh as f32 / dh_ as f32);
+    let mut src = vec![0u8; sw * 4];
+    // one source row shrunk along x (the first pass), which source row that is, and the result row being summed
+    let mut mid = vec![0f32; dw_ * 4];
+    let mut mid_of = None;
+    let mut acc = vec![0f32; dw_ * 4];
     let d = out.data_mut();
     for y in 0..dh_ {
         let (a, b) = (y as f32 * ky, (y + 1) as f32 * ky);
-        for x in 0..dw_ {
-            let mut acc = [0f32; 4];
-            let mut sy = a.floor() as usize;
-            while (sy as f32) < b && sy < sh {
-                let w = (b.min(sy as f32 + 1.0) - a.max(sy as f32)).max(0.0);
-                for c in 0..4 {
-                    acc[c] += mid[(sy * dw_ + x) * 4 + c] * w;
+        acc.fill(0.0);
+        let mut sy = a.floor() as usize;
+        while (sy as f32) < b && sy < sh {
+            if mid_of != Some(sy) {
+                row(sy, &mut src);
+                for x in 0..dw_ {
+                    let (a, b) = (x as f32 * kx, (x + 1) as f32 * kx);
+                    let mut sum = [0f32; 4];
+                    let mut sx = a.floor() as usize;
+                    while (sx as f32) < b && sx < sw {
+                        let w = (b.min(sx as f32 + 1.0) - a.max(sx as f32)).max(0.0);
+                        for c in 0..4 {
+                            sum[c] += src[sx * 4 + c] as f32 * w;
+                        }
+                        sx += 1;
+                    }
+                    for c in 0..4 {
+                        mid[x * 4 + c] = sum[c] / kx;
+                    }
                 }
-                sy += 1;
+                mid_of = Some(sy);
             }
-            for c in 0..4 {
-                d[(y * dw_ + x) * 4 + c] = (acc[c] / ky).round().clamp(0.0, 255.0) as u8;
+            let w = (b.min(sy as f32 + 1.0) - a.max(sy as f32)).max(0.0);
+            for (acc, m) in acc.iter_mut().zip(&mid) {
+                *acc += m * w;
             }
+            sy += 1;
+        }
+        for (o, acc) in d[y * dw_ * 4..(y + 1) * dw_ * 4].iter_mut().zip(&acc) {
+            *o = (acc / ky).round().clamp(0.0, 255.0) as u8;
         }
     }
     Some(out)
@@ -544,6 +606,71 @@ mod resize_tests {
         flat.fill(tiny_skia::Color::from_rgba8(200, 100, 50, 255));
         let f = area_resize(&flat, 7, 7).unwrap();
         assert_eq!(&f.data()[..4], &[200, 100, 50, 255]);
+    }
+
+    /// The whole picture held twice, as area_resize was until YGG-88: what the row-at-a-time version must still give.
+    fn area_resize_whole(src: &Pixmap, dw: u32, dh: u32) -> Option<Pixmap> {
+        let (sw, sh, dw_, dh_) = (src.width() as usize, src.height() as usize, dw as usize, dh as usize);
+        let (kx, ky) = (sw as f32 / dw_ as f32, sh as f32 / dh_ as f32);
+        let s = src.data();
+        let mut mid = vec![0f32; sh * dw_ * 4];
+        for y in 0..sh {
+            for x in 0..dw_ {
+                let (a, b) = (x as f32 * kx, (x + 1) as f32 * kx);
+                let mut acc = [0f32; 4];
+                let mut sx = a.floor() as usize;
+                while (sx as f32) < b && sx < sw {
+                    let w = (b.min(sx as f32 + 1.0) - a.max(sx as f32)).max(0.0);
+                    for c in 0..4 {
+                        acc[c] += s[(y * sw + sx) * 4 + c] as f32 * w;
+                    }
+                    sx += 1;
+                }
+                for c in 0..4 {
+                    mid[(y * dw_ + x) * 4 + c] = acc[c] / kx;
+                }
+            }
+        }
+        let mut out = Pixmap::new(dw, dh)?;
+        let d = out.data_mut();
+        for y in 0..dh_ {
+            let (a, b) = (y as f32 * ky, (y + 1) as f32 * ky);
+            for x in 0..dw_ {
+                let mut acc = [0f32; 4];
+                let mut sy = a.floor() as usize;
+                while (sy as f32) < b && sy < sh {
+                    let w = (b.min(sy as f32 + 1.0) - a.max(sy as f32)).max(0.0);
+                    for c in 0..4 {
+                        acc[c] += mid[(sy * dw_ + x) * 4 + c] * w;
+                    }
+                    sy += 1;
+                }
+                for c in 0..4 {
+                    d[(y * dw_ + x) * 4 + c] = (acc[c] / ky).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    #[test]
+    fn a_picture_shrunk_a_row_at_a_time_is_the_same_as_shrunk_whole() {
+        // premultiplied noise (a small xorshift), sizes that do and do not divide, and one that grows
+        let mut src = Pixmap::new(97, 61).unwrap();
+        let mut x: u32 = 88;
+        for px in src.data_mut().chunks_mut(4) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let a = (x >> 24) as u8;
+            px.copy_from_slice(&[(x as u8).min(a), ((x >> 8) as u8).min(a), ((x >> 16) as u8).min(a), a]);
+        }
+        for (dw, dh) in [(13, 9), (32, 20), (97, 61), (5, 60), (120, 70)] {
+            let a = area_resize(&src, dw, dh).unwrap();
+            let b = area_resize_whole(&src, dw, dh).unwrap();
+            assert!(a.data() == b.data(), "{dw}x{dh}");
+        }
+        assert!(area_resize_rows(0, 4, 2, 2, |_, _| {}).is_none(), "nothing to shrink");
     }
 }
 
@@ -590,5 +717,31 @@ mod recolor_tests {
             r##"<svg><path style="fill:#fff;opacity:.5"/></svg>"##
         );
         assert_eq!(recolor("<svg ><path/></svg>", "#fff"), "<svg fill='#fff' ><path/></svg>");
+    }
+}
+
+#[cfg(test)]
+mod icon_cache_tests {
+    use super::*;
+
+    #[test]
+    fn the_icons_drawn_stay_under_their_weight_and_the_ones_in_use_stay() {
+        let mut icons = Icons { cache: HashMap::new(), weight: 0, uses: 0, themes: vec![], fp: 0 };
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><path d='M0 0h10v10H0z'/></svg>";
+        // 256 px icons (256 kB each) in 200 colours: 50 MB drawn, one of them used all along
+        for c in 0..200u32 {
+            assert!(icons.get_svg("mark", svg, 256, (0, 0, 0, 255)).is_some());
+            assert!(icons.get_svg("mark", svg, 256, ((c % 256) as u8, (c / 256) as u8, 1, 255)).is_some());
+            assert!(icons.weight <= ICONS_KEPT_BYTES, "{} after {c}", icons.weight);
+        }
+        assert!(icons.weight > ICONS_KEPT_BYTES / 2, "kept up to its weight, not emptied: {}", icons.weight);
+        let kept = icons.cache.len();
+        assert!(icons.cache.contains_key(&("mark#000000".to_string(), 256)), "the one in use stays");
+        assert!(!icons.cache.contains_key(&("mark#000001".to_string(), 256)), "the oldest went");
+        // drawn again on its next use
+        assert!(icons.get_svg("mark", svg, 256, (0, 1, 1, 255)).is_some());
+        assert!(icons.cache.len() <= kept + 1);
+        icons.clear();
+        assert_eq!((icons.weight, icons.cache.len()), (0, 0));
     }
 }

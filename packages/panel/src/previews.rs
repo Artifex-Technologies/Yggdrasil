@@ -7,6 +7,8 @@
 //! app's name; the app's name when nothing is left.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use resvg::tiny_skia::Pixmap;
@@ -108,7 +110,7 @@ pub fn label(class: &str, app: &str, title: &str) -> String {
     named(strip_suffix(title, &[app]))
 }
 
-/// Which opening of the card the picture-taking belongs to: closing the card (or opening another) ends the round, and its thread stops.
+/// Which opening of the card the picture-taking belongs to: closing the card (or opening another) ends the round.
 static ROUND: AtomicU64 = AtomicU64::new(0);
 
 /// The card closed: stop taking pictures.
@@ -116,31 +118,82 @@ pub fn end_round() {
     ROUND.fetch_add(1, Ordering::Relaxed);
 }
 
+/// One opening of the card: its round, the windows to picture, the picture box, and where each picture goes.
+struct Job {
+    round: u64,
+    wants: Vec<crate::capture::Want>,
+    box_w: u32,
+    box_h: u32,
+    send: Box<dyn Fn(String, Pixmap) + Send>,
+}
+
+/// The one thread that takes the pictures, started the first time the card opens; it waits on its channel, doing nothing, while
+/// no card is open. With a thread of its own for every opening (until YGG-88) each left the memory of its pictures with an
+/// allocator arena of its own: the panel grew by about 2 MB an opening, 40 MB in the churn test (docs/COMPOSITOR.md, "Lightness").
+static WORKER: OnceLock<Sender<Job>> = OnceLock::new();
+
 /// Takes pictures of these windows (keys are the panel's window ids) through the standard capture protocols, at once and then
-/// about once a second while this card stays open; each one goes to `send`. A window that gives no picture is not asked again
-/// in this round (a minimized one keeps its icon). Nothing runs once the card has closed.
+/// about once a second while this card stays open, on one connection for the opening; each one goes to `send`. A window that
+/// gives no picture is not asked again in this round. Nothing runs once the card has closed.
 pub fn spawn_pictures(wants: Vec<crate::capture::Want>, box_w: u32, box_h: u32, send: impl Fn(String, Pixmap) + Send + 'static) {
     if wants.is_empty() {
         return;
     }
     let round = ROUND.fetch_add(1, Ordering::Relaxed) + 1;
-    std::thread::spawn(move || {
-        let mut wants = wants;
-        while ROUND.load(Ordering::Relaxed) == round && !wants.is_empty() {
-            let mut got = std::collections::HashSet::new();
-            let ok = crate::capture::capture(&wants, box_w, box_h, |k, p| {
-                got.insert(k.clone());
-                if ROUND.load(Ordering::Relaxed) == round {
-                    send(k, p);
-                }
-            });
-            if ok.is_err() {
-                return; // the compositor has no window capture: the cards keep their icons
-            }
-            wants.retain(|w| got.contains(&w.key));
-            std::thread::sleep(Duration::from_millis(1000));
+    let worker = WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Err(e) = std::thread::Builder::new().name("previews".into()).spawn(move || serve(rx)) {
+            eprintln!("yggdrasil-panel: no thread for the window pictures: {e}");
         }
+        tx
     });
+    let _ = worker.send(Job { round, wants, box_w, box_h, send: Box::new(send) });
+}
+
+/// The picture thread: one card's pictures after another.
+fn serve(rx: Receiver<Job>) {
+    let mut next = None;
+    loop {
+        let job = match next.take() {
+            Some(j) => j,
+            None => match rx.recv() {
+                Ok(j) => j,
+                Err(_) => return,
+            },
+        };
+        next = pictures_for(job, &rx);
+    }
+}
+
+/// The pictures of one opening of the card, until it closes; a card opened meanwhile is handed back (its job came in).
+fn pictures_for(job: Job, rx: &Receiver<Job>) -> Option<Job> {
+    let current = || ROUND.load(Ordering::Relaxed) == job.round;
+    if !current() {
+        return None;
+    }
+    // no window capture (or no compositor): the cards keep their icons
+    let mut cap = crate::capture::Capturer::connect().ok()?;
+    let mut wants = job.wants;
+    while current() && !wants.is_empty() {
+        let mut got = std::collections::HashSet::new();
+        let pass = cap.pictures(&wants, job.box_w, job.box_h, current, |k, p| {
+            got.insert(k.clone());
+            if current() {
+                (job.send)(k, p);
+            }
+        });
+        if pass.is_err() {
+            return None;
+        }
+        wants.retain(|w| got.contains(&w.key));
+        // a second until the next pictures; another card opening ends this one at once
+        match rx.recv_timeout(Duration::from_millis(1000)) {
+            Ok(j) => return Some(j),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+    None
 }
 
 const TILE_W: f32 = 236.0;
@@ -258,7 +311,8 @@ pub fn paint(
             );
             hits.push((xr, RowAct::CloseWin(wi)));
         }
-        // the picture, centred in its box: the app's icon until it arrives (and for a window the compositor does not draw)
+        // the picture, centred in its box: the app's icon until it arrives, and for a window that gives none (a minimized one is
+        // not asked; one minimized while the card is open keeps its last picture, dimmed)
         let (bx, by) = (tile.0 + (tile.2 - THUMB_W) / 2.0, tile.1 + HEAD_H);
         paint::fill_rounded(pix, bx * s, by * s, THUMB_W * s, THUMB_H * s, 6.0 * s, well);
         match thumbs.get(&win.uuid) {
@@ -267,7 +321,7 @@ pub fn paint(
                 let (tx, ty) = (bx + (THUMB_W - tw) / 2.0, by + (THUMB_H - th) / 2.0);
                 paint::draw_pixmap(pix, t, (tx * s) as i32, (ty * s) as i32);
                 if win.minimized() {
-                    // a minimized window's last picture, dimmed
+                    // minimized since the card opened: its last picture, dimmed
                     paint::fill_rounded(pix, tx * s, ty * s, tw * s, th * s, 0.0, (bg.0, bg.1, bg.2, 150));
                 }
             }

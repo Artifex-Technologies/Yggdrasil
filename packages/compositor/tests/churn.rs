@@ -6,6 +6,7 @@
 //!
 //! It fails when, against a baseline taken after a warm-up (the caches filled, XWayland started):
 //! - the compositor's memory (VmRSS), its open files or its mappings, each taken once a round has settled, grew past a margin;
+//! - the panel's did (its window list's pictures, its icons, its window list; YGG-88);
 //! - a churned window is still listed once its round is over, or the dock does not come back to its size;
 //! - the control socket left a request unanswered longer than a stall threshold (the input made through it waits the same);
 //! - a frame was late: a small surface that draws itself again at every frame callback (as a video does) waited longer than the
@@ -46,6 +47,9 @@ use x11rb::wrapper::ConnectionExt as _;
 const RSS_MARGIN_KB: u64 = 6144;
 const FILES_MARGIN: usize = 8;
 const MAPS_MARGIN: usize = 8;
+/// The same for the panel, with its own memory margin (its files and mappings have the compositor's): it has about 7 MB in use
+/// and grew by 0-0.4 MB here once the window list's pictures were taken on one thread (YGG-88); before, by 28 MB (15 MB in CI).
+const PANEL_RSS_MARGIN_KB: u64 = 3072;
 const STALL: Duration = Duration::from_millis(500);
 const FRAME_GAP: Duration = Duration::from_millis(500);
 /// From resting on a dock icon to its window list showing: the panel waits 400 ms on purpose.
@@ -126,20 +130,22 @@ fn mem(pid: u32) -> Mem {
     Mem { rss: kb("VmRSS:"), anon: kb("RssAnon:"), shmem: kb("RssShmem:"), files, maps }
 }
 
-/// The least of five readings over a second: a control request of the prober's open at a reading is one file more, and the
-/// allocator's wobble is smaller in its lowest reading.
-fn settled_mem(pid: u32) -> Mem {
-    let mut m = mem(pid);
+/// The least of five readings over a second, of each of `pids` (the compositor and the panel): a control request of the
+/// prober's open at a reading is one file more, and the allocator's wobble is smaller in its lowest reading.
+fn settled_mem<const N: usize>(pids: [u32; N]) -> [Mem; N] {
+    let mut m = pids.map(mem);
     for _ in 0..4 {
         std::thread::sleep(Duration::from_millis(250));
-        let n = mem(pid);
-        m = Mem {
-            rss: m.rss.min(n.rss),
-            anon: m.anon.min(n.anon),
-            shmem: m.shmem.min(n.shmem),
-            files: m.files.min(n.files),
-            maps: m.maps.min(n.maps),
-        };
+        for (m, &pid) in m.iter_mut().zip(&pids) {
+            let n = mem(pid);
+            *m = Mem {
+                rss: m.rss.min(n.rss),
+                anon: m.anon.min(n.anon),
+                shmem: m.shmem.min(n.shmem),
+                files: m.files.min(n.files),
+                maps: m.maps.min(n.maps),
+            };
+        }
     }
     m
 }
@@ -682,21 +688,17 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
             });
             std::thread::sleep(Duration::from_millis(1000));
             assert!(p.running(), "the panel ended in round {round}: {}", p.log());
-            let m = settled_mem(pid);
+            let [m, pm] = settled_mem([pid, p.child.id()]);
             if round == warmup {
-                println!(
-                    "churn: after the warm-up ({warmup} rounds, {windows} windows): {}; the panel {} kB",
-                    m.told(),
-                    mem(p.child.id()).rss
-                );
+                println!("churn: after the warm-up ({warmup} rounds, {windows} windows): {}; the panel {}", m.told(), pm.told());
                 let w = waits.lock().unwrap();
                 println!("churn: (warm-up: longest control request {:?}, longest frame gap {:?})", w.ctl.0, w.frame.0);
                 drop(w);
                 waits.lock().unwrap().reset(1);
-                base = Some(m);
-            } else if let Some(b) = base {
+                base = Some((m, pm));
+            } else if let Some((b, pb)) = base {
                 println!(
-                    "churn: round {}: churned {:.1} s; {} kB resident ({:+}), {} files ({:+}), {} mappings ({:+}); the panel {} kB",
+                    "churn: round {}: churned {:.1} s; {} kB resident ({:+}), {} files ({:+}), {} mappings ({:+}); the panel {} kB ({:+})",
                     round - warmup,
                     churned.as_secs_f64(),
                     m.rss,
@@ -705,24 +707,31 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
                     m.files as i64 - b.files as i64,
                     m.maps,
                     m.maps as i64 - b.maps as i64,
-                    mem(p.child.id()).rss
+                    pm.rss,
+                    pm.rss as i64 - pb.rss as i64
                 );
-                last = Some(m);
+                last = Some((m, pm));
                 waits.lock().unwrap().round = round + 1 - warmup;
             }
         }
         stop.store(true, Ordering::SeqCst);
     });
 
-    let base = base.unwrap();
-    let end = last.unwrap();
+    let (base, pbase) = base.unwrap();
+    let (end, pend) = last.unwrap();
     let w = waits.into_inner().unwrap();
-    println!("churn: after {rounds} more rounds ({windows} windows in all): {}", end.told());
+    println!("churn: after {rounds} more rounds ({windows} windows in all): {}; the panel {}", end.told(), pend.told());
     println!(
         "churn: growth {:+} kB resident (allowed {RSS_MARGIN_KB}), {:+} files (allowed {FILES_MARGIN}), {:+} mappings (allowed {MAPS_MARGIN})",
         end.rss as i64 - base.rss as i64,
         end.files as i64 - base.files as i64,
         end.maps as i64 - base.maps as i64
+    );
+    println!(
+        "churn: the panel's growth {:+} kB resident (allowed {PANEL_RSS_MARGIN_KB}), {:+} files, {:+} mappings",
+        pend.rss as i64 - pbase.rss as i64,
+        pend.files as i64 - pbase.files as i64,
+        pend.maps as i64 - pbase.maps as i64
     );
     println!("churn: longest wait for a control request {:?} in round {} ({} requests; allowed {STALL:?})", w.ctl.0, w.ctl.1, w.ctl_n);
     println!("churn: longest gap between frames {:?} in round {} ({} frames; allowed {FRAME_GAP:?})", w.frame.0, w.frame.1, w.frames);
@@ -739,6 +748,9 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
     assert!(end.rss <= base.rss + RSS_MARGIN_KB, "the compositor grew by {} kB over {rounds} rounds", end.rss - base.rss);
     assert!(end.files <= base.files + FILES_MARGIN, "the compositor holds {} more files open", end.files - base.files);
     assert!(end.maps <= base.maps + MAPS_MARGIN, "the compositor holds {} more mappings", end.maps - base.maps);
+    assert!(pend.rss <= pbase.rss + PANEL_RSS_MARGIN_KB, "the panel grew by {} kB over {rounds} rounds", pend.rss - pbase.rss);
+    assert!(pend.files <= pbase.files + FILES_MARGIN, "the panel holds {} more files open", pend.files - pbase.files);
+    assert!(pend.maps <= pbase.maps + MAPS_MARGIN, "the panel holds {} more mappings", pend.maps - pbase.maps);
     assert!(w.ctl.0 <= STALL, "a control request waited {:?} (round {})", w.ctl.0, w.ctl.1);
     assert!(w.frame.0 <= FRAME_GAP, "a frame came {:?} after the one before (round {})", w.frame.0, w.frame.1);
     assert!(w.lists_missed == 0 && w.list.0 <= LIST_WAIT, "the dock's window list took {:?} (round {})", w.list.0, w.list.1);

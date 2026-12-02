@@ -611,7 +611,10 @@ impl XwmHandler for App {
         // normally it was unmapped first and is already forgotten
         self.overlays.retain(|x| !same(x, &window));
         if self.x11_window(&window).is_some() {
-            self.window_gone(None, |w| w.x11_surface().is_some_and(|x| same(x, &window)));
+            // its surface too, when it still has one: what is kept by surface (the dock's handle, the capture sessions, its place
+            // in the focus order, ...) goes with it
+            let surface = window.wl_surface();
+            self.window_gone(surface.as_ref(), |w| w.x11_surface().is_some_and(|x| same(x, &window)));
         }
     }
 

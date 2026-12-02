@@ -214,7 +214,7 @@ where
             continue;
         }
         if let Some(k) = key {
-            app.screencopy.seen.insert(k);
+            app.screencopy.saw(&app.display_handle, k);
         }
         if c.with_damage {
             served.push(name.clone());

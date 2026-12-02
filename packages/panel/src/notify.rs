@@ -207,10 +207,21 @@ impl Store {
             self.items.push(n);
             if self.items.len() > MAX_KEPT {
                 let drop = self.items.len() - MAX_KEPT;
-                self.items.drain(..drop).for_each(|o| drop_image(&o)); // the oldest
+                // the oldest, with their pictures, their unread marks and an opened-out group left empty
+                for o in self.items.drain(..drop).collect::<Vec<_>>() {
+                    drop_image(&o);
+                    self.unread.remove(&o.id);
+                }
+                self.forget_empty_groups();
             }
         }
         self.save();
+    }
+
+    /// An opened-out group none of whose notifications is left is forgotten (its key went into `expanded` for good before).
+    fn forget_empty_groups(&mut self) {
+        let items = &self.items;
+        self.expanded.retain(|k| items.iter().any(|n| &n.group_key() == k));
     }
 
     pub fn remove(&mut self, id: u32) -> Option<Notif> {
@@ -218,6 +229,7 @@ impl Store {
         let n = self.items.remove(i);
         drop_image(&n);
         self.unread.remove(&id);
+        self.forget_empty_groups();
         self.save();
         Some(n)
     }
@@ -1718,6 +1730,23 @@ mod tests {
         assert_eq!(s.len(), MAX_KEPT);
         assert!(s.get(1).is_none()); // the oldest went
         assert!(s.get(MAX_KEPT as u32 + 10).is_some());
+        // and their unread marks with them: the badge counts what is kept (YGG-88: every mark stayed until the list was opened)
+        assert_eq!(s.unread_count(), MAX_KEPT);
+    }
+
+    #[test]
+    fn an_opened_out_group_is_forgotten_once_its_last_notification_goes() {
+        let mut s = Store::default();
+        s.add(n(1, "Mail", "a", 1));
+        s.add(n(2, "Chat", "b", 2));
+        s.toggle_group("mail");
+        s.toggle_group("chat");
+        s.remove(1);
+        assert!(!s.expanded.contains("mail") && s.expanded.contains("chat"));
+        for i in 0..MAX_KEPT as u32 {
+            s.add(n(10 + i, "Other", "c", 10 + i as u64));
+        }
+        assert!(s.expanded.is_empty(), "the chat went as the oldest: {:?}", s.expanded);
     }
 
     #[test]
