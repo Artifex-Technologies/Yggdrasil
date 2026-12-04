@@ -35,8 +35,10 @@ SIZE=1920x1080
 #   app PROGRAM [ARGS...]            one of target/debug's programs as a window
 #   panel desktop|plain|start|calendar|fylgja N   the panel alone (with or without made-up notifications), its start menu,
 #                                    calendar, or Fylgja on section N
-#   panel taskbar EDGE [start|quick] the Windows-style layout: the taskbar on EDGE (unlocked), with its start menu or quick
-#                                    settings open (quick settings' Wi-Fi, sound and the rest: tests/screenshots/panel-fixture.json)
+#   panel taskbar EDGE [start|quick|centre-dnd|centre-focus]   the Windows-style layout: the taskbar on EDGE (unlocked), with its
+#                                    start menu, quick settings (its Wi-Fi, sound and the rest: tests/screenshots/panel-fixture.json)
+#                                    or the notification centre open (made-up notifications; Do not disturb on, or a Focus of 25
+#                                    minutes running)
 #   lock                             the lock screen (its test-auth build)
 # and what to do in the window before the picture, ";" between the steps: `tap X Y` (a click there), `wait S` (seconds) or any
 # compositor control command (`yggdrasil-compositor ctl`, e.g. `type TEXT`); `agents-demo` writes the Agents item's made-up agents
@@ -79,6 +81,8 @@ shots() {
     shot taskbar-left-start             desktop panel taskbar left start
     shot quick-settings                 desktop panel taskbar bottom quick
     shot quick-settings-wifi            desktop panel taskbar bottom quick
+    shot notification-centre            desktop panel taskbar bottom centre-dnd
+    shot notification-centre-left-focus desktop panel taskbar left centre-focus
     shot settings-general               desktop settings general system
     shot settings-accessibility         desktop settings accessibility system
     shot settings-storage               desktop settings storage system
@@ -356,6 +360,22 @@ EOF
                 case "${3:-}" in
                 start) panel_call ToggleStart ;;
                 quick) panel_call ToggleQuickSettings; pause 2 ;;
+                centre-*)
+                    # Do not disturb by hand, or a Focus started now for 25 minutes (as the notification centre writes them), so
+                    # the notifications sent next stay in the list without popping up
+                    local now
+                    printf -v now '%(%s)T' -1
+                    if [ "$3" = centre-focus ]; then
+                        printf 'notify_dnd = yes\nnotify_dnd_until = %s\n' $((now + 25 * 60)) >> "$HOME/.config/yggdrasil/panel.conf"
+                    else
+                        echo 'notify_dnd = yes' >> "$HOME/.config/yggdrasil/panel.conf"
+                    fi
+                    pause 1
+                    centre_notifications
+                    pause 1
+                    # in the Windows-style layout the calendar is in the notification centre
+                    panel_call ToggleCalendar
+                    pause 2 ;;
                 esac ;;
             esac ;;
         lock)
@@ -409,7 +429,7 @@ EOF
             fylgja) ctl key escape > /dev/null ;;
             # back to the macOS-style layout (its menu and start menu go with the taskbar)
             taskbar)
-                sed -i '/^layout =/d; /^taskbar_/d' "$HOME/.config/yggdrasil/panel.conf"
+                sed -i '/^layout =/d; /^taskbar_/d; /^notify_dnd/d' "$HOME/.config/yggdrasil/panel.conf"
                 for i in $(seq 100); do ctl layers | grep -q yggdrasil-dock && break; pause 0.1; done ;;
             # a card the picture's own steps opened (an add-on's) is closed again, by a click beside it as a person closes one:
             # the next picture's click on the bar would otherwise only close it
@@ -433,6 +453,21 @@ notifications() {
     notified=1
     for n in "Weather|Rain from 4 pm|Take an umbrella: 80 % chance until the evening." "Agora|Updates installed|12 packages were brought up to date." \
         "Calendar|Dentist at 3 pm|In 30 minutes"; do
+        IFS='|' read -r app title body <<< "$n"
+        /usr/bin/busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.freedesktop.Notifications /org/freedesktop/Notifications \
+            org.freedesktop.Notifications Notify "susssasa{sv}i" "$app" 0 "" "$title" "$body" 0 0 8000 > /dev/null
+    done
+}
+
+# a few more for the notification centre (once): two apps' groups with more than their newest, as "+N notifications"
+centre_notified=0
+centre_notifications() {
+    [ "$notified" = 1 ] || notifications
+    [ "$centre_notified" = 0 ] || return 0
+    centre_notified=1
+    local n
+    for n in "Calendar|Team meeting at 4 pm|In 1 hour, room 2" "Agora|Downloads finished|2 apps were installed." \
+        "Calendar|Lunch with the team|Tomorrow at noon" "Agora|Restart to finish|The system was updated."; do
         IFS='|' read -r app title body <<< "$n"
         /usr/bin/busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.freedesktop.Notifications /org/freedesktop/Notifications \
             org.freedesktop.Notifications Notify "susssasa{sv}i" "$app" 0 "" "$title" "$body" 0 0 8000 > /dev/null

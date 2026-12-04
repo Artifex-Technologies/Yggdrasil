@@ -1,5 +1,6 @@
 //! The bar's clock wakes the panel once a minute, on the minute, and once a second only while something shows seconds (the
-//! calendar, Fylgja, a countdown). It is a timer on the wall clock (timerfd, CLOCK_REALTIME, an absolute time): after a suspend
+//! calendar, Fylgja, a countdown); and at a moment of Focus (the notification centre's Do not disturb for a while: its end, and
+//! while the centre shows its countdown, the countdown's next minute), which needs no timer of its own. It is a timer on the wall clock (timerfd, CLOCK_REALTIME, an absolute time): after a suspend
 //! it fires as soon as the computer wakes, and when the clock is set (NTP, Settings) it fires at once (CANCEL_ON_SET), so the
 //! bar never shows a stale time. A new time zone (/etc/localtime replaced) is noticed through a watch on /etc.
 
@@ -17,6 +18,12 @@ pub fn next_tick(now: (i64, i64), per_second: bool) -> i64 {
     (now.0.div_euclid(step) + 1) * step
 }
 
+/// When the clock fires next: the next whole minute (or second), or `also` when that comes first (one that has passed: at once).
+pub fn next_wake(now: (i64, i64), per_second: bool, also: Option<i64>) -> i64 {
+    let tick = next_tick(now, per_second);
+    also.map_or(tick, |a| a.min(tick))
+}
+
 impl Clock {
     pub fn new() -> std::io::Result<Clock> {
         let fd = rustix::time::timerfd_create(TimerfdClockId::Realtime, TimerfdFlags::CLOEXEC | TimerfdFlags::NONBLOCK)?;
@@ -28,10 +35,10 @@ impl Clock {
         self.fd.as_fd().try_clone_to_owned()
     }
 
-    /// Fire at the next minute (or second), once.
-    pub fn arm(&self, per_second: bool) {
+    /// Fire at the next minute (or second), or at `also` when that comes first, once.
+    pub fn arm(&self, per_second: bool, also: Option<i64>) {
         let now = rustix::time::clock_gettime(rustix::time::ClockId::Realtime);
-        let at = next_tick((now.tv_sec, now.tv_nsec as i64), per_second);
+        let at = next_wake((now.tv_sec, now.tv_nsec as i64), per_second, also);
         let spec = Itimerspec { it_interval: Timespec { tv_sec: 0, tv_nsec: 0 }, it_value: Timespec { tv_sec: at, tv_nsec: 0 } };
         let _ = rustix::time::timerfd_settime(&self.fd, TimerfdTimerFlags::ABSTIME | TimerfdTimerFlags::CANCEL_ON_SET, &spec);
     }
@@ -67,6 +74,12 @@ mod tests {
         assert_eq!(next_tick((t, 500_000_000), false), 1_794_501_720, "the next whole minute");
         assert_eq!(next_tick((t, 500_000_000), true), t + 1, "the next whole second");
         assert_eq!(next_tick((1_794_501_720, 0), false), 1_794_501_780, "on the minute: the one after");
+        // Focus's end (or its countdown's next minute) before the next minute: then; after it: the minute first
+        assert_eq!(next_wake((t, 0), false, Some(t + 10)), t + 10);
+        assert_eq!(next_wake((t, 0), false, Some(t + 3600)), 1_794_501_720);
+        assert_eq!(next_wake((t, 0), true, Some(t + 10)), t + 1, "seconds shown: each second still");
+        assert_eq!(next_wake((t, 0), false, Some(t - 5)), t - 5, "an end passed: at once");
+        assert_eq!(next_wake((t, 0), false, None), 1_794_501_720);
     }
 
     #[test]
@@ -98,7 +111,7 @@ mod tests {
     #[test]
     fn the_timer_fires_on_the_second() {
         let c = Clock::new().unwrap();
-        c.arm(true);
+        c.arm(true, None);
         let start = std::time::Instant::now();
         let mut pfd = [rustix::event::PollFd::new(&c.fd, rustix::event::PollFlags::IN)];
         let n = rustix::event::poll(&mut pfd, Some(&Timespec { tv_sec: 2, tv_nsec: 0 })).unwrap();

@@ -1,7 +1,8 @@
 //! The Windows-style layout's taskbar (Settings > Appearance > Layout): one strip along any edge of the main display instead of
 //! the top bar and the dock. The start button and the apps (the dock's items: pinned first, then the running ones) sit at its
 //! start or in its middle; the bar add-ons, the tray, the status button (network, sound and a laptop's battery: quick settings,
-//! quick.rs) and the clock at its far end. Pure layout and drawing, no Wayland.
+//! quick.rs) and the date and time with the notifications' bell (the notification centre, centre.rs) at its far end. Pure layout
+//! and drawing, no Wayland.
 //!
 //! A right click on an empty part opens its menu (`menu_items`): the Task Manager, Taskbar settings, the four edges and "Lock
 //! the taskbar", as Windows 10 has it. Locked (the default) it cannot be moved at all: the menu has no edges and a drag does
@@ -195,10 +196,11 @@ fn tail(m: &Model, edge: TaskbarEdge, fonts: &Fonts, room: f32) -> Vec<(Tail, f3
     let vertical = edge.vertical();
     let mut out: Vec<(Tail, f32)> = vec![];
     let (time, date) = (m.clock.clone(), if vertical { short_date(&m.date).to_string() } else { m.date.clone() });
+    // the bell beside the time (under it on a side taskbar)
     let clock_len = if vertical {
-        BTN + 4.0
+        BTN + 4.0 + BELL_SLOT
     } else {
-        paint::text_width(&fonts.regular, 12.0, &time).max(paint::text_width(&fonts.regular, 11.5, &date)) + 20.0
+        paint::text_width(&fonts.regular, 12.0, &time).max(paint::text_width(&fonts.regular, 11.5, &date)) + 20.0 + BELL_SLOT
     };
     out.push((Tail::Clock { time, date }, clock_len));
     let battery = m.addons.iter().position(|a| a.id == shell::BATTERY_ADDON && shell::battery_pill(a).is_some());
@@ -243,6 +245,10 @@ fn tail(m: &Model, edge: TaskbarEdge, fonts: &Fonts, room: f32) -> Vec<(Tail, f3
     }
     out
 }
+
+/// The room for the bell in the date and time button, and its size.
+const BELL_SLOT: f32 = 24.0;
+const BELL: f32 = 18.0;
 
 /// The status button's icons: their size, and the room for each along a bottom or top taskbar (the battery is wider).
 const STATUS_ICON: f32 = 16.0;
@@ -311,9 +317,17 @@ pub fn paint(pix: &mut Pixmap, s: f32, m: &Model, edge: TaskbarEdge, fonts: &Fon
         let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
         match p {
             Tail::Clock { time, date } => {
+                // the time and the date, and the bell after them (the moon while Do not disturb is on) with the unread count
+                let ((tx, ty), (bx, by)) = if vertical {
+                    ((cx, r.1 + (r.3 - BELL_SLOT) / 2.0 + 2.0), (cx, r.1 + r.3 - BELL_SLOT / 2.0 - 4.0))
+                } else {
+                    ((r.0 + (r.2 - BELL_SLOT) / 2.0 + 2.0, cy), (r.0 + r.2 - BELL_SLOT / 2.0 - 6.0, cy))
+                };
                 let (tw, dw) = (paint::text_width(&fonts.regular, 12.0 * s, time), paint::text_width(&fonts.regular, 11.5 * s, date));
-                paint::draw_text(pix, &fonts.regular, 12.0 * s, cx * s - tw / 2.0, (cy - 7.5) * s, lk.text, time);
-                paint::draw_text(pix, &fonts.regular, 11.5 * s, cx * s - dw / 2.0, (cy + 8.0) * s, lk.dim, date);
+                paint::draw_text(pix, &fonts.regular, 12.0 * s, tx * s - tw / 2.0, (ty - 7.5) * s, lk.text, time);
+                paint::draw_text(pix, &fonts.regular, 11.5 * s, tx * s - dw / 2.0, (ty + 8.0) * s, lk.dim, date);
+                crate::centre::bell(pix, s, icons, (bx, by), BELL, m.conf.notify_dnd, lk.text);
+                crate::centre::badge(pix, s, fonts, (bx + 8.5, by - 7.5), m.notifs.unread_count());
                 hits.push(Hit { rect: px(r), action: Action::Clock });
             }
             Tail::Status { battery } => {

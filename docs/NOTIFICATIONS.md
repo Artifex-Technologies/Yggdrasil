@@ -76,11 +76,15 @@ GetCapabilities, which is how such an app knows it may.
   sending nothing; the panel not waking while the field waits.
 
 ## Known limitations
-- The Windows-style layout (docs/DESKTOP.md) has no notification centre of its own: its clock opens the calendar (with the pane
-  when that is on), Super+N opens Fylgja's Notifications section, and the taskbar shows no unread count.
-- A reply is typed on the pop-up only: the kept list (Fylgja's section and the pane) shows no reply field, as it shows no
-  buttons either.
+- A reply is typed on the pop-up only: the kept list (Fylgja's section, the pane and the Windows-style notification centre)
+  shows no reply field, as it shows no buttons either.
 - Heimdall's alerts can show twice when Heimdall replays its session's alerts after a restart.
+
+## The Windows-style layout's notification centre (2026-12-04)
+The taskbar's date and time button carries a bell with the unread count; it, and Super+N, open the notification centre beside
+the taskbar: these notifications grouped by app, Clear all and Do not disturb, the calendar, and Focus (Do not disturb for a set
+number of minutes that ends by itself; its end is `notify_dnd_until` in panel.conf). See docs/DESKTOP.md, "The Windows-style
+layout".
 
 ## Quiet hours and pop-ups by app (2026-11-07)
 

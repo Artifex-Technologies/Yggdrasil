@@ -2118,3 +2118,88 @@ fn quick_settings_opens_beside_the_taskbar_with_its_pages() {
     assert!(closed <= 6, "closed: {closed} wake-ups in 3 s");
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
+
+/// The notification centre (the Windows-style layout): the taskbar's date and time button opens it beside the taskbar with the
+/// keyboard, the calendar card at its foot with Focus (its button in the accent); it wakes nothing while open, as nothing on it
+/// counts seconds. Focus turns Do not disturb on with its end in panel.conf (30 minutes, the length offered first); Escape
+/// closes it, and a Focus running with it closed wakes nothing either. A Focus whose end comes while it is closed turns Do not
+/// disturb off by itself at that moment (the clock's timer, not a poll), and the panel is idle after. No system bus, a PATH of
+/// fc-match alone.
+#[test]
+fn the_notification_centre_opens_beside_the_taskbar_and_focus_ends_by_itself() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "the notification centre");
+    let base = "reduce_motion = yes\nlayout = windows\n";
+    let comp = Compositor::start_with(&["--size", "1600x900"], |dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), base).unwrap();
+        std::fs::write(dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    });
+    let bus = Bus::start(&comp.dir);
+    let bin = comp.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    if let Some(fc) = ["/usr/bin/fc-match", "/bin/fc-match"].iter().map(Path::new).find(|p| p.is_file()) {
+        std::os::unix::fs::symlink(fc, bin.join("fc-match")).unwrap();
+    }
+    let path = bin.display().to_string();
+    let no_system_bus = format!("unix:path={}/no-system-bus", comp.dir.display());
+    let env = [
+        ("YGGDRASIL_A11Y", "off"),
+        ("XDG_CURRENT_DESKTOP", "Yggdrasil"),
+        ("PATH", path.as_str()),
+        ("DBUS_SYSTEM_BUS_ADDRESS", no_system_bus.as_str()),
+    ];
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, 60, "the taskbar", |c| taskbar(c).is_some());
+    std::thread::sleep(Duration::from_secs(1));
+    let conf = comp.dir.join("home/.config/yggdrasil/panel.conf");
+    let value = |key: &str| {
+        std::fs::read_to_string(&conf)
+            .unwrap_or_default()
+            .lines()
+            .find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().to_string()))
+    };
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let open = |c: &Compositor| layer(&c.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0 && l.keyboard == "exclusive");
+
+    // the date and time button, at the right end
+    comp.must("pointer 1560 876");
+    comp.must("click left");
+    wait_for(&comp, &mut p, 5, "the notification centre, with the keyboard", open);
+    comp.must("pointer 900 300");
+    std::thread::sleep(Duration::from_millis(1500));
+    // above the taskbar at its right end: the calendar card's foot 10 px over it, the Focus button at its right
+    let shot = comp.screenshot("HEADLESS-1");
+    let focus = shot.at(1570, 813);
+    assert!(focus.2 > focus.1 + 60, "the Focus button, in the accent: {focus:?}");
+    let still = wakeups(&p, 3000);
+    assert!(still <= 6, "open, nothing counting: {still} wake-ups in 3 s");
+
+    comp.must("pointer 1570 813");
+    comp.must("click left");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while value("notify_dnd").as_deref() != Some("yes") {
+        assert!(Instant::now() < deadline, "Focus turned Do not disturb on: {:?}", std::fs::read_to_string(&conf));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let until: u64 = value("notify_dnd_until").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let left = until.saturating_sub(now());
+    assert!((29 * 60..=30 * 60).contains(&left), "its end 30 minutes on: {left} s");
+    comp.must("key Escape");
+    wait_for(&comp, &mut p, 3, "the notification centre closed", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
+    std::thread::sleep(Duration::from_millis(1500));
+    let running = wakeups(&p, 3000);
+    assert!(running <= 6, "closed with a Focus running: {running} wake-ups in 3 s");
+
+    // a Focus ending in 3 s (as one started earlier, read back from panel.conf): off by itself then, idle after
+    std::fs::write(&conf, format!("{base}notify_dnd = yes\nnotify_dnd_until = {}\n", now() + 3)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while value("notify_dnd").as_deref() != Some("no") {
+        assert!(Instant::now() < deadline, "Do not disturb off at Focus's end: {:?}", std::fs::read_to_string(&conf));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(value("notify_dnd_until").as_deref(), Some("0"), "the end forgotten");
+    std::thread::sleep(Duration::from_millis(1500));
+    let after = wakeups(&p, 3000);
+    assert!(after <= 6, "after Focus: {after} wake-ups in 3 s");
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}

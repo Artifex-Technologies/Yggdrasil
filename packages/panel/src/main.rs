@@ -17,6 +17,7 @@ mod assistant;
 mod bus;
 mod calendar;
 mod capture;
+mod centre;
 mod cheatsheet;
 mod clock;
 mod confirm;
@@ -259,6 +260,8 @@ enum PopupKind {
     Assist(assist::Assist),
     /// Quick settings beside the taskbar (the Windows-style layout; quick.rs).
     Quick(quick::QState),
+    /// The notification centre beside the taskbar (the Windows-style layout; centre.rs).
+    Centre(centre::CState),
 }
 
 /// The start menu's state: what was typed, how far its lists are scrolled, and (Folders theme) which
@@ -464,9 +467,10 @@ struct State {
     ticks: [Option<calloop::RegistrationToken>; TICKS.len()],
     /// The timer for the next moment something waits for (a held key's repeat, the dock's window list, ...), and that moment.
     deadline: Option<(calloop::RegistrationToken, Instant)>,
-    /// The bar's clock (a wall-clock timer), and whether it is armed for every second or every minute (None: arm it again).
+    /// The bar's clock (a wall-clock timer), and how it is armed: every second or every minute, and the moment of Focus it also
+    /// wakes for (its end, or the countdown's next minute while the notification centre shows it). None: arm it again.
     clock: Option<clock::Clock>,
-    clock_every_second: Option<bool>,
+    clock_armed: Option<(bool, Option<i64>)>,
     handle: Option<calloop::LoopHandle<'static, State>>,
     /// Snap Assist's window tiles on its surface, and the zone they are in.
     assist_hits: Vec<(zones::Rect4, usize)>,
@@ -518,6 +522,12 @@ struct State {
     /// The Notification Center pane (when on): what can be clicked in its list, and where the list starts.
     pane_hits: Vec<(notify::Rect, notify::NAct)>,
     pane_top: f32,
+    /// The notification centre (the Windows-style layout): what can be clicked, its calendar card (the wheel turns months there),
+    /// how far its list may scroll, and what it keeps between openings (the month shown or folded, Focus's minutes).
+    centre_hits: Vec<centre::CHit>,
+    centre_cal: centre::Rect,
+    centre_max: usize,
+    centre_keep: centre::Keep,
     toasts: Vec<u32>,
     /// The reply field of a pop-up (a notification that takes a typed reply) once it was clicked: what is typed, and whether
     /// typing goes there (the pop-up has the keyboard only then).
@@ -1421,7 +1431,98 @@ impl State {
     }
 
     fn toggle_calendar(&mut self) {
+        // the Windows-style layout has the calendar in the notification centre
+        if self.windows_layout() {
+            self.toggle_centre();
+            return;
+        }
         self.toggle_popup(PopupKind::Calendar { offset: 0 });
+    }
+
+    /// The notification centre beside the taskbar, or closed (the Windows-style layout only).
+    fn toggle_centre(&mut self) {
+        if !self.windows_layout() {
+            return;
+        }
+        if matches!(self.popup, Some(Popup { kind: PopupKind::Centre(_), .. })) {
+            self.close_popup();
+            return;
+        }
+        if self.popup.is_some() {
+            self.close_popup();
+        }
+        if self.click_output.is_none() {
+            self.click_output = self.dock_output();
+        }
+        self.toggle_popup(PopupKind::Centre(centre::CState::new(self.centre_keep)));
+    }
+
+    /// Something in the notification centre that the notification list does not have.
+    fn centre_act(&mut self, act: centre::CAct) {
+        use centre::CAct;
+        let now = notify::now_secs();
+        match act {
+            CAct::N(n) => {
+                self.notif_act(n);
+                return;
+            }
+            CAct::Settings => {
+                run(&["setsid", "-f", "yggdrasil-settings", "appearance:notifs"]);
+                self.close_popup();
+            }
+            CAct::Focus(minutes) => {
+                self.model.conf.start_focus(now, minutes);
+                self.dnd_changed();
+            }
+            CAct::EndFocus => {
+                self.model.conf.set_dnd(false);
+                self.dnd_changed();
+            }
+            CAct::Calendar | CAct::Month(_) | CAct::Today | CAct::Minutes(_) => {
+                if let Some(Popup { kind: PopupKind::Centre(st), .. }) = &mut self.popup {
+                    match act {
+                        CAct::Calendar => st.keep.calendar = !st.keep.calendar,
+                        CAct::Month(by) => st.offset = (st.offset + by).clamp(-1200, 1200),
+                        CAct::Today => st.offset = 0,
+                        CAct::Minutes(up) => st.keep.minutes = centre::focus_step(st.keep.minutes, up),
+                        _ => {}
+                    }
+                    self.centre_keep = st.keep;
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Do not disturb was turned on or off here (or a Focus started or ended): written to panel.conf for Settings and the next
+    /// start, and the pop-ups on screen go while it is on.
+    fn dnd_changed(&mut self) {
+        self.model.notifs.dnd = self.model.conf.notify_dnd;
+        let _ = self.model.conf.save();
+        if self.model.conf.notify_dnd {
+            self.toasts.clear();
+            self.sync_toasts();
+        }
+        self.dirty = true;
+    }
+
+    /// Focus's moment the clock also wakes for (seconds since 1970): its end and, while the notification centre shows the
+    /// countdown, the next minute of it. An end that has passed is woken for at once, to turn Do not disturb off.
+    fn focus_wake(&self, now: u64) -> Option<i64> {
+        let until = self.model.conf.notify_dnd_until;
+        if until == 0 {
+            return None;
+        }
+        let shown = matches!(self.popup, Some(Popup { kind: PopupKind::Centre(_), .. }));
+        let at = if shown { centre::next_count(until, now).unwrap_or(until) } else { until };
+        Some(at as i64)
+    }
+
+    /// Do not disturb whose end has come goes off (a Focus over, also one that ended while the panel was not running).
+    fn expire_dnd(&mut self) {
+        if self.model.conf.dnd_expire(notify::now_secs()) {
+            self.dnd_changed();
+        }
     }
 
     fn toggle_start(&mut self) {
@@ -1438,7 +1539,7 @@ impl State {
         if self.windows_layout()
             && self.model.conf.taskbar_autohide
             && self.dock_peek.is_none()
-            && matches!(kind, PopupKind::Start(_) | PopupKind::Calendar { .. } | PopupKind::Quick(_))
+            && matches!(kind, PopupKind::Start(_) | PopupKind::Calendar { .. } | PopupKind::Quick(_) | PopupKind::Centre(_))
         {
             if let Some(out) = self.dock_output().filter(|o| !self.covered.contains(o)) {
                 self.dock_peek = Some((out, None));
@@ -1481,7 +1582,7 @@ impl State {
         layer.set_exclusive_zone(0);
         // The start menu takes the keyboard at once, so you can type as soon as it opens.
         layer.set_keyboard_interactivity(
-            if matches!(&kind, PopupKind::Start(_) | PopupKind::Assist(_) | PopupKind::Quick(_))
+            if matches!(&kind, PopupKind::Start(_) | PopupKind::Assist(_) | PopupKind::Quick(_) | PopupKind::Centre(_))
                 || matches!(&kind, PopupKind::Fylgja(f) if f.pinned)
             {
                 KeyboardInteractivity::Exclusive
@@ -1557,7 +1658,7 @@ impl State {
         } else {
             let opener = match kind {
                 PopupKind::Start(_) => Some(Action::Logo),
-                PopupKind::Calendar { .. } => Some(Action::Clock),
+                PopupKind::Calendar { .. } | PopupKind::Centre(_) => Some(Action::Clock),
                 PopupKind::Quick(_) => Some(Action::QuickSettings),
                 _ => None,
             };
@@ -1689,8 +1790,13 @@ impl State {
         }
     }
 
-    /// Opens Fylgja pinned on a section, or closes it if anything is open.
+    /// Opens Fylgja pinned on a section, or closes it if anything is open. In the Windows-style layout its Notifications section is
+    /// the notification centre (Super+N, as Win+N).
     fn show_fylgja_section(&mut self, section: usize) {
+        if section == fylgja::NOTIFS && self.windows_layout() {
+            self.toggle_centre();
+            return;
+        }
         let was_open = self.popup.is_some();
         self.close_popup();
         if !was_open {
@@ -2461,6 +2567,8 @@ impl State {
                 if self.model.conf.own_wallpaper != old.own_wallpaper {
                     self.slideshow_update(); // the slideshow runs only while the panel draws the wallpaper
                 }
+                // an end of Do not disturb that has passed, or that Settings' switch left behind, goes
+                self.expire_dnd();
                 self.model.notifs.dnd = self.model.conf.notify_dnd;
                 self.model.clock = clock_text(self.model.conf.clock_24h);
                 self.model.clock_secs = secs_text(self.model.conf.clock_24h);
@@ -3042,13 +3150,10 @@ impl State {
                 self.sync_toasts();
             }
             NAct::ToggleDnd => {
-                self.model.conf.notify_dnd = !self.model.conf.notify_dnd;
-                self.model.notifs.dnd = self.model.conf.notify_dnd;
-                let _ = self.model.conf.save();
-                if self.model.conf.notify_dnd {
-                    self.toasts.clear();
-                    self.sync_toasts();
-                }
+                // by hand: on until turned off, and off ends a Focus
+                let on = !self.model.conf.notify_dnd;
+                self.model.conf.set_dnd(on);
+                self.dnd_changed();
             }
             NAct::Scroll(by) => {
                 let max = notify::max_scroll(&self.model.notifs) as i32;
@@ -3183,7 +3288,8 @@ impl State {
         };
         // looking at the notification list reads it
         if (tab == Some(fylgja::NOTIFS)
-            || (self.model.conf.notify_pane && matches!(self.popup, Some(Popup { kind: PopupKind::Calendar { .. }, .. }))))
+            || (self.model.conf.notify_pane && matches!(self.popup, Some(Popup { kind: PopupKind::Calendar { .. }, .. })))
+            || matches!(self.popup, Some(Popup { kind: PopupKind::Centre(_), .. })))
             && self.model.notifs.unread_count() > 0
         {
             self.model.notifs.mark_read();
@@ -3455,6 +3561,16 @@ impl State {
             // the wheel turns quick settings' pages of tiles
             Some(PopupKind::Quick(st)) => {
                 st.tiles = (st.tiles as i32 + by).clamp(0, quick::tile_pages(&self.model) as i32 - 1) as usize;
+            }
+            // the notification centre: over the month another month, elsewhere the list
+            Some(PopupKind::Centre(st)) => {
+                let c = self.centre_cal;
+                let on_month = st.keep.calendar && quick::over(pointer, c);
+                if on_month {
+                    st.offset = (st.offset + by).clamp(-1200, 1200);
+                } else {
+                    st.first = (st.first as i32 + by).clamp(0, self.centre_max as i32) as usize;
+                }
             }
             Some(PopupKind::Tray(_)) | Some(PopupKind::Addon(_)) | Some(PopupKind::Zones(_)) | None => return,
         }
@@ -4453,6 +4569,15 @@ impl State {
                         self.popup_card = card;
                         self.fy_hits = hits;
                     }
+                    Some(Popup { kind: PopupKind::Centre(st), .. }) => {
+                        let now = notify::now_secs();
+                        let fonts = &self.assets.fonts;
+                        let out = centre::paint(&mut pix, s, &self.model, st, self.pointer_pos, now, fonts, &mut self.assets.icons);
+                        self.popup_card = out.card;
+                        self.centre_cal = out.cal;
+                        self.centre_max = out.max_first;
+                        self.centre_hits = out.hits;
+                    }
                     Some(Popup { kind: PopupKind::Tray(pop), .. }) => {
                         let pop = pop.clone();
                         let (card, hits) = trayui::paint(
@@ -4637,6 +4762,11 @@ impl State {
             };
             parts.push((part, s.hits.clone()));
         }
+        // the notification centre's buttons, while it is open
+        if matches!(self.popup, Some(Popup { kind: PopupKind::Centre(_), .. })) {
+            let hits = self.centre_hits.iter().map(|h| Hit { rect: h.rect, action: Action::Centre(h.act.clone()) }).collect();
+            parts.push((a11y::Part::Centre, hits));
+        }
         a.sync(&self.model, &parts, menu.as_ref());
     }
 
@@ -4646,6 +4776,7 @@ impl State {
             Action::ConfirmCancel => self.end_confirm(false),
             Action::Logo => self.toggle_start(),
             Action::QuickSettings | Action::QuickBattery(_) => self.toggle_quick(),
+            Action::Centre(c) => self.centre_act(c),
             Action::Clock => self.toggle_calendar(),
             Action::Addon(i) => {
                 // an add-on with no card but a window of its own opens it; the others show their card (read again, so it is fresh)
@@ -4715,7 +4846,9 @@ impl State {
                 self.open_tray_popup(trayui::TrayPop { anchor_x: x, mode: trayui::TrayMode::Overflow(keys) });
             }
             Action::Notifications => {
-                if self.model.conf.notify_pane {
+                if self.windows_layout() {
+                    self.toggle_centre();
+                } else if self.model.conf.notify_pane {
                     self.toggle_calendar();
                 } else {
                     self.show_fylgja_section(fylgja::NOTIFS);
@@ -5430,7 +5563,7 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                 if !state.addon_hits.is_empty() && matches!(state.popup, Some(Popup { kind: PopupKind::Addon(_), .. })) {
                     state.dirty = true; // the card's buttons light up
                 }
-                if matches!(state.popup, Some(Popup { kind: PopupKind::Assist(_) | PopupKind::Quick(_), .. })) {
+                if matches!(state.popup, Some(Popup { kind: PopupKind::Assist(_) | PopupKind::Quick(_) | PopupKind::Centre(_), .. })) {
                     state.dirty = true; // the tile or the row under the pointer lights up
                 }
                 state.hover_at(state.pointer_pos.0, state.pointer_pos.1)
@@ -5533,6 +5666,12 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                                 } else {
                                     state.fylgja_act(hit, px);
                                 }
+                            }
+                        } else if matches!(state.popup, Some(Popup { kind: PopupKind::Centre(_), .. })) {
+                            // the last drawn is on top (a notification's x over the notification)
+                            let hit = state.centre_hits.iter().rev().find(|h| quick::over((px, py), h.rect)).map(|h| h.act.clone());
+                            if let Some(act) = hit {
+                                state.centre_act(act);
                             }
                         } else if matches!(state.popup, Some(Popup { kind: PopupKind::Start(_), .. })) {
                             // the last drawn is on top (the power choices over the list)
@@ -6003,7 +6142,7 @@ fn main() {
         ticks: [None; TICKS.len()],
         deadline: None,
         clock: None,
-        clock_every_second: None,
+        clock_armed: None,
         handle: None,
         assist_hits: vec![],
         assist_area: (0.0, 0.0, 0.0, 0.0),
@@ -6032,6 +6171,10 @@ fn main() {
         cheat: None,
         pane_hits: vec![],
         pane_top: 0.0,
+        centre_hits: vec![],
+        centre_cal: (0.0, 0.0, 0.0, 0.0),
+        centre_max: 0,
+        centre_keep: centre::Keep::default(),
         toasts: vec![],
         reply: None,
         tray_hits: vec![],
@@ -6378,7 +6521,7 @@ fn main() {
                 if let Some(c) = &st.clock {
                     c.read();
                 }
-                st.clock_every_second = None; // armed again for the next one after this pass
+                st.clock_armed = None; // armed again for the next one after this pass
                 st.clock_tick();
                 Ok(calloop::PostAction::Continue)
             },
@@ -6696,15 +6839,16 @@ impl State {
             self.deadline = token.map(|t| (t, d));
         }
         let secs = self.needs_seconds();
-        if self.clock_every_second != Some(secs) {
-            if secs && self.clock_every_second == Some(false) {
+        let focus = self.focus_wake(notify::now_secs());
+        if self.clock_armed != Some((secs, focus)) {
+            if secs && matches!(self.clock_armed, Some((false, _))) {
                 // seconds from now on (the calendar opened): the time shown must be this second's, not the minute's
                 self.clock_tick();
             }
             if let Some(c) = &self.clock {
-                c.arm(secs);
+                c.arm(secs, focus);
             }
-            self.clock_every_second = Some(secs);
+            self.clock_armed = Some((secs, focus));
         }
     }
 
@@ -6713,6 +6857,11 @@ impl State {
         // first: it notices a new time zone (glibc keeps the one it read first), which the times below then use
         let today = today_ymd();
         self.tick_confirm();
+        // Focus: Do not disturb ends when its time has come; the notification centre's countdown is drawn again
+        self.expire_dnd();
+        if self.model.conf.notify_dnd_until != 0 && matches!(self.popup, Some(Popup { kind: PopupKind::Centre(_), .. })) {
+            self.dirty = true;
+        }
         if self.identify_until.is_some_and(|t| Instant::now() >= t) {
             self.close_identify();
         }

@@ -53,6 +53,11 @@ pub fn full_date(y: i32, m: u32, d: u32, short: bool) -> String {
     format!("{}, {} {}, {}", DAYS[weekday(y, m, d) as usize], if short { &month[..3] } else { month }, d, y)
 }
 
+/// "Sunday, December 19": the notification centre's calendar card, as Windows 11 heads it (the year is with the month below).
+pub fn day_title(y: i32, m: u32, d: u32) -> String {
+    format!("{}, {} {}", DAYS[weekday(y, m, d) as usize], MONTHS[(m - 1) as usize], d)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,5 +101,6 @@ mod tests {
         assert_eq!(full_date(2020, 11, 6, false), "Friday, November 6, 2020");
         assert_eq!(full_date(1993, 12, 19, false), "Sunday, December 19, 1993");
         assert_eq!(full_date(1993, 12, 19, true), "Sunday, Dec 19, 1993");
+        assert_eq!(day_title(2026, 12, 4), "Friday, December 4");
     }
 }

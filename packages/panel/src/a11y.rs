@@ -23,6 +23,8 @@ pub enum Part {
     /// The Windows-style layout's taskbar (it stands in for the bar and the dock).
     Taskbar,
     Toasts,
+    /// The Windows-style layout's notification centre, while it is open (centre.rs).
+    Centre,
 }
 
 /// The menu open in a pop-up (an app's tray menu, a dock app's, the taskbar's), for a reader: its name, its key (as the tray
@@ -41,13 +43,26 @@ const LIST: NodeId = NodeId(5);
 const WALLPAPERS: NodeId = NodeId(6);
 const TASKBAR: NodeId = NodeId(7);
 const MENU: NodeId = NodeId(8);
+const CENTRE: NodeId = NodeId(9);
 
 /// What a reader says for an area: (role, name, extra description). None = not worth exposing.
 pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
     let button = |name: String| Some((Role::Button, name, String::new()));
     match a {
         Action::Logo => button("Start menu".into()),
+        // the Windows-style layout's date and time button holds the bell
+        Action::Clock if m.conf.layout == yggdrasil_conf::DesktopLayout::Windows => {
+            let n = m.notifs.unread_count();
+            let unread = if n == 0 { "none unread".to_string() } else { format!("{n} unread") };
+            let dnd = if m.conf.notify_dnd { ", Do not disturb on" } else { "" };
+            let name = format!("Date and time, {}, {}; notifications, {unread}{dnd}", m.clock.replace('\n', " "), m.date);
+            Some((Role::Button, name, "Opens the notification centre".into()))
+        }
         Action::Clock => Some((Role::Button, format!("Clock, {}", m.clock.replace('\n', " ")), "Opens the calendar".into())),
+        Action::Centre(c) => {
+            let (name, desc) = crate::centre::reader_words(c, m, m.now_secs.max(0) as u64)?;
+            Some((Role::Button, name, desc))
+        }
         Action::Workspace(i) => button(format!("Desktop {}", i + 1)),
         Action::NewWorkspace => button("New desktop".into()),
         Action::Notch => button("Fylgja".into()),
@@ -210,6 +225,7 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
     let dock = groups.remove(&(Part::Dock as u8)).unwrap_or_default();
     let taskbar = groups.remove(&(Part::Taskbar as u8)).unwrap_or_default();
     let toasts = groups.remove(&(Part::Toasts as u8)).unwrap_or_default();
+    let centre = groups.remove(&(Part::Centre as u8)).unwrap_or_default();
     // the kept notifications, newest first (what the list shows when it is open)
     let mut list_kids = vec![];
     for g in m.notifs.groups().into_iter().take(10) {
@@ -235,6 +251,10 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
     nodes.push((TOASTS, part_node(Role::Log, "New notifications", toasts, true)));
     nodes.push((LIST, part_node(Role::List, "Kept notifications", list_kids, false)));
     kids.extend([TOASTS, LIST]);
+    if !centre.is_empty() {
+        nodes.push((CENTRE, part_node(Role::Dialog, "Notification centre", centre, false)));
+        kids.push(CENTRE);
+    }
     if let Some(menu) = menu {
         let entries = menu_entries(menu);
         let ids: Vec<NodeId> = entries.iter().map(|(id, _, _)| *id).collect();
@@ -508,5 +528,59 @@ mod tests {
             Some(&Action::MenuEntry(crate::taskbar::MENU.into(), top)),
             "a reader's click chooses the edge"
         );
+    }
+    /// The Windows-style layout's date and time button says the unread count and Do not disturb, and the open notification
+    /// centre is a dialog of buttons named for what they do (Do not disturb with its state, a group's "+N", Focus's minutes); a
+    /// reader's click on one is the click.
+    #[test]
+    fn the_notification_centre_has_names_a_reader_can_click() {
+        use crate::centre::CAct;
+        use crate::notify::NAct;
+        let mut m = crate::quick::tests_model();
+        m.conf.layout = yggdrasil_conf::DesktopLayout::Windows;
+        m.clock = "16:41".into();
+        m.date = "Wed 2 Dec".into();
+        for id in [1, 2] {
+            m.notifs.add(crate::notify::Notif {
+                id,
+                app: "Mail".into(),
+                entry: String::new(),
+                icon: String::new(),
+                summary: format!("Letter {id}"),
+                body: String::new(),
+                urgency: 1,
+                time: u64::from(id),
+                actions: vec![],
+                link: String::new(),
+                image: String::new(),
+                sound: String::new(),
+                reply: String::new(),
+            });
+        }
+        m.conf.set_dnd(true);
+        let hit = |y: f32, action: Action| Hit { rect: (0.0, y, 10.0, 10.0), action };
+        let flyout = vec![
+            hit(0.0, Action::Centre(CAct::N(NAct::ToggleDnd))),
+            hit(40.0, Action::Centre(CAct::N(NAct::Open(2)))),
+            hit(80.0, Action::Centre(CAct::N(NAct::Toggle("mail".into())))),
+            hit(400.0, Action::Centre(CAct::Focus(30))),
+        ];
+        let parts = [(Part::Taskbar, vec![hit(0.0, Action::Clock)]), (Part::Centre, flyout)];
+        let (update, actions) = tree(&m, &parts, None);
+        let node = |id: NodeId| update.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n).unwrap();
+        let clock = node(id_of(&Action::Clock));
+        assert_eq!(clock.label(), Some("Date and time, 16:41, Wed 2 Dec; notifications, 2 unread, Do not disturb on"));
+        assert_eq!(clock.description(), Some("Opens the notification centre"));
+        let centre = node(CENTRE);
+        assert_eq!((centre.role(), centre.label(), centre.children().len()), (Role::Dialog, Some("Notification centre"), 4));
+        assert_eq!(node(id_of(&Action::Centre(CAct::N(NAct::ToggleDnd)))).label(), Some("Do not disturb, on"));
+        assert_eq!(node(id_of(&Action::Centre(CAct::N(NAct::Open(2))))).label(), Some("Mail: Letter 2"));
+        assert_eq!(node(id_of(&Action::Centre(CAct::N(NAct::Toggle("mail".into()))))).label(), Some("Mail, +1 notification"));
+        let focus = Action::Centre(CAct::Focus(30));
+        assert_eq!(node(id_of(&focus)).label(), Some("Focus for 30 minutes"));
+        assert_eq!(actions.get(&id_of(&focus).0), Some(&focus), "a reader's click starts it");
+        // closed: no dialog
+        let (update, _) = tree(&m, &parts[..1], None);
+        assert!(!update.nodes.iter().any(|(i, _)| *i == CENTRE));
     }
 }

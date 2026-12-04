@@ -335,19 +335,20 @@ pub fn page_code(p: Page) -> u8 {
 
 // ---------------------------------------------------------------- drawing
 
-/// The flyout's colours, following the light or dark style (high contrast: black, white and strong lines).
-struct Pal {
-    bg: Rgba,
-    border: Rgba,
-    text: Rgba,
-    dim: Rgba,
-    tile: Rgba,
-    hot: Rgba,
-    foot: Rgba,
-    track: Rgba,
+/// The flyout's colours, following the light or dark style (high contrast: black, white and strong lines); the notification
+/// centre (centre.rs) has the same.
+pub struct Pal {
+    pub bg: Rgba,
+    pub border: Rgba,
+    pub text: Rgba,
+    pub dim: Rgba,
+    pub tile: Rgba,
+    pub hot: Rgba,
+    pub foot: Rgba,
+    pub track: Rgba,
 }
 
-fn pal(dark: bool) -> Pal {
+pub fn pal(dark: bool) -> Pal {
     if paint::high_contrast() {
         return Pal {
             bg: (0, 0, 0, 255),
@@ -444,7 +445,7 @@ pub fn tile_pages(m: &Model) -> usize {
     tiles(m).len().div_ceil(PER_PAGE).max(1)
 }
 
-fn over(p: (f32, f32), r: Rect) -> bool {
+pub fn over(p: (f32, f32), r: Rect) -> bool {
     p.0 >= r.0 && p.0 < r.0 + r.2 && p.1 >= r.1 && p.1 < r.1 + r.3
 }
 
@@ -478,7 +479,7 @@ pub fn size(m: &Model, st: &QState) -> (f32, f32) {
 
 /// An icon from the icon pack in `c`, centred on (cx, cy); for the few the desktop's own pack lacks, a picture drawn here.
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and where
-fn icon(pix: &mut Pixmap, s: f32, icons: &mut Icons, name: &str, (cx, cy): (f32, f32), size: f32, c: Rgba) -> bool {
+pub fn icon(pix: &mut Pixmap, s: f32, icons: &mut Icons, name: &str, (cx, cy): (f32, f32), size: f32, c: Rgba) -> bool {
     if let Some(ic) = icons.get_tinted(name, (size * s) as u32, c) {
         paint::draw_pixmap(pix, ic, ((cx - size / 2.0) * s).round() as i32, ((cy - size / 2.0) * s).round() as i32);
         return true;
@@ -542,7 +543,7 @@ fn glyph(pix: &mut Pixmap, s: f32, name: &str, (cx, cy): (f32, f32), k: f32, c: 
 }
 
 /// A chevron drawn with two lines: pointing right, or left (`back`).
-fn chevron(pix: &mut Pixmap, s: f32, (cx, cy): (f32, f32), back: bool, c: Rgba) {
+pub fn chevron(pix: &mut Pixmap, s: f32, (cx, cy): (f32, f32), back: bool, c: Rgba) {
     let d = if back { -1.0 } else { 1.0 };
     let pts = [((cx - 2.5 * d) * s, (cy - 5.0) * s), ((cx + 2.5 * d) * s, cy * s), ((cx - 2.5 * d) * s, (cy + 5.0) * s)];
     paint::stroke_lines(pix, &pts, 1.6 * s, c);
@@ -744,7 +745,7 @@ fn main_page(
 }
 
 /// The darker strip at the card's foot, with its corners.
-fn foot(pix: &mut Pixmap, s: f32, p: &Pal, r: Rect) {
+pub fn foot(pix: &mut Pixmap, s: f32, p: &Pal, r: Rect) {
     paint::fill_rounded(pix, (r.0 + 1.0) * s, r.1 * s, (r.2 - 2.0) * s, (r.3 - 1.0) * s, 11.0 * s, p.foot);
     paint::fill_rounded(pix, (r.0 + 1.0) * s, r.1 * s, (r.2 - 2.0) * s, 12.0 * s, 0.0, p.foot);
     paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, s, 0.0, p.border);

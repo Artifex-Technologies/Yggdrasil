@@ -289,7 +289,7 @@ installer currently uses zram only, so today Hibernate does **not** appear. To g
 the install needs a swap file or partition of about 64 GB (~6% of the 1 TB disk) plus
 resume configuration. That is a decision for you; see the end of this file.
 
-## The Windows-style layout: the taskbar (2026-12-02, YGG-20)
+## The Windows-style layout: the taskbar (2026-12-02, YGG-20) and the notification centre (2026-12-04)
 
 A second arrangement beside the macOS-style top bar and dock, set in `~/.config/yggdrasil/panel.conf` (yggdrasil-conf):
 `layout = macos | windows` (macOS-style is the default), `taskbar_edge = bottom | left | right | top`, `taskbar_align = start |
@@ -301,13 +301,14 @@ size.
 
 - **What it holds.** The start button and the apps (the dock's: pinned first, then the running ones), at its start or in its
   middle; at the far end the bar add-ons, the tray's icons (the ones with no room and the hidden ones behind a chevron), the
-  status button (the network's and the sound's icons, and a laptop's battery) and the clock with the date in two lines (the
-  short date on a side). The focused app has a lit button and a long accent line on the
+  status button (the network's and the sound's icons, and a laptop's battery) and the date and time button: the time and the
+  date in two lines (the short date on a side) and a bell with the count of unread notifications on it (a moon in its place
+  while Do not disturb is on). The focused app has a lit button and a long accent line on the
   side toward the screen's edge, a running one a short line. Clicks are the dock's: focus, minimize, the next window; resting on
   an app lists its windows; a right click opens its menu ("Pin to taskbar" or "Unpin from taskbar"); a pinned app is dragged
-  along the taskbar to another place. The clock opens the calendar.
-- **Beside it, on any edge.** The start menu, an app's menu and window list, the add-ons' cards, the tray's menus and the
-  calendar open beside the taskbar at the button they came from (`taskbar::Hang`), kept on the screen; the start menu of a
+  along the taskbar to another place. The date and time button opens the notification centre.
+- **Beside it, on any edge.** The start menu, an app's menu and window list, the add-ons' cards, the tray's menus, quick
+  settings and the notification centre open beside the taskbar at the button they came from (`taskbar::Hang`), kept on the screen; the start menu of a
   centred taskbar in the middle, as Windows 11's.
 - **In front of every window**, and it reserves its thickness: a maximized window stops at it. Over a full-screen window it steps
   aside, as the bar and the dock do.
@@ -320,8 +321,8 @@ size.
   written to panel.conf.
 - **Auto-hide** (`taskbar_autohide`): the taskbar reserves nothing (windows fill the screen) and stays away; a strip one pixel
   thick along its edge takes the pointer arriving there and brings it out over the windows. It goes 0.4 s after the pointer has
-  left its reach (its thickness and 24 px), and a menu or card it opened keeps it out; the start menu or the calendar opened by a
-  key brings it out with them. This is the dock's way back over a full-screen window (`check_dock_peek` in the panel, the same
+  left its reach (its thickness and 24 px), and a menu or card it opened keeps it out; the start menu or the notification centre opened
+  by a key brings it out with them. This is the dock's way back over a full-screen window (`check_dock_peek` in the panel, the same
   code): the pointer is looked at, every 100 ms through the compositor, only while the taskbar is out. While it is away nothing
   ticks: the strip waits for the pointer.
 - **Quick settings** (`packages/panel/src/quick.rs`): a click anywhere on the status button opens it beside the taskbar; a
@@ -341,10 +342,35 @@ size.
   Escape closes it. It reads Fylgja's Controls (the same readings, every second while it is open) and the brightness, the
   radios, the power profile, and the networks or the devices while their page shows; nothing is read while it is closed. The
   status button's sound icon follows the volume as the volume pop-up hears it change, without looking.
+- **The notification centre** (`packages/panel/src/centre.rs`): the date and time button opens it beside the taskbar as quick
+  settings opens (above a bottom taskbar, beside a side one, below a top one); so do Super+N (as Win+N) and the panel's
+  `ToggleCalendar` on D-Bus. A second click, Escape or a click elsewhere closes it. Two cards, in Windows 11's arrangement:
+  - **Notifications**: the title, with Do not disturb (the moon) and Clear all on its right; Clear all only while there is
+    something to clear. While Do not disturb is on, a note says so (with the time a Focus ends), or that the quiet hours are on
+    and until when, with a link to Settings > Appearance > Notifications. Then the notifications grouped by app, the app with
+    the newest first: each group shows its newest, and "+4 notifications" opens it out ("Show fewer" folds it again). A click
+    on a notification opens it as a click on its pop-up does; pointed at, an x puts it away, and the x beside the app's name
+    clears all of that app's. The wheel scrolls a long list. They are the same notifications as Fylgja's list and the
+    right-hand pane (`notify.rs`): what is cleared, Do not disturb and an opened group are theirs too, and the centre open
+    marks them read (the bell's count goes).
+  - **Calendar**: today's date (a click goes back to this month) with a caret that folds the month away and back, and the
+    month with arrows to the one before and after (the wheel over it turns it too). At its foot **Focus**: minus, the minutes
+    (5 to 240, 30 at first), plus and a Focus button. Focus is Do not disturb for that many minutes: it is on at once, the foot
+    counts the minutes left and offers End focus, and when the time is up Do not disturb goes off by itself, also with the
+    centre closed. The end is kept in panel.conf (`notify_dnd_until`, beside `notify_dnd`; 0 when Do not disturb was turned
+    on by hand), so a Focus outlasts a restart of the panel, and one whose time ran out while the panel was not running ends
+    when it starts. Do not disturb switched by hand (here, in Fylgja's list or in Settings) ends a running Focus; turned on by
+    hand it stays on until it is turned off. The month folded away and the minutes chosen are kept while the panel runs.
+  - Light: nothing in it is timed while it is closed. The panel already wakes once a minute for the clock; Focus has no timer
+    of its own: that wake-up is set for whichever comes first, the next minute or Focus's end, and while the centre is open,
+    the next minute of its countdown (no seconds are shown, so nothing ticks every second).
 - **Screen readers**: the taskbar is a tool bar, "Taskbar", with the buttons the bar and the dock have (the start menu, each app
   and its state, the add-ons, the tray, the clock); an open menu (the taskbar's, an app's, a tray icon's) is a menu of its
   entries, the edges radio buttons with the current one checked and "Lock the taskbar" a check box with its state, each a reader
-  can choose.
+  can choose. The date and time button reads the time, the date and the unread count (and "Do not disturb on"); the
+  notification centre is a dialog, "Notification centre", whose buttons all have names: each notification by its app and title,
+  a group's "+N notifications" or "show fewer", Do not disturb with its state, Notification settings, the month's arrows, the
+  minutes, "Focus for 30 minutes" and "End focus, 24 min left".
 
 ![The taskbar's menu](../assets/screenshots/taskbar-menu.png)
 
@@ -354,18 +380,27 @@ size.
 
 ![Quick settings' Wi-Fi page](../assets/screenshots/quick-settings-wifi.png)
 
-The pictures' Wi-Fi, Bluetooth, sound and what plays are made up (`tests/screenshots/panel-fixture.json`, read by a debug build
+![The notification centre over a bottom taskbar, Do not disturb on](../assets/screenshots/notification-centre.png)
+
+![The notification centre beside a left taskbar, a Focus running](../assets/screenshots/notification-centre-left-focus.png)
+
+The pictures' notifications, Wi-Fi, Bluetooth, sound and what plays are made up (`tests/screenshots/panel-fixture.json`, read by a debug build
 of the panel named in `YGGDRASIL_PANEL_FIXTURE`; a release build never reads it).
 
 Tested: `packages/panel/src/taskbar.rs` (the edge a drag points at, where the cards go on each edge, where the apps go, the menu
-locked and unlocked), `a11y.rs` (the taskbar and its menu for a reader), `quick.rs` (the networks, devices, radios and power profile read, the tiles
+locked and unlocked), `a11y.rs` (the taskbar and its menu, and the notification centre, for a reader), `centre.rs` (the groups
+folded and opened out, the list's scrolling, Focus's minutes and countdown, the note, the cards' heights, what can be clicked,
+the centre beside the taskbar on each edge, auto-hidden or not), yggdrasil-conf (Focus started, ended by time and by hand, kept
+in panel.conf), `quick.rs` (the networks, devices, radios and power profile read, the tiles
 and sliders only for what there is, the pages' heights), and on the headless compositor
 `quick_settings_opens_beside_the_taskbar_with_its_pages` (the status button, the Wi-Fi page and back, Escape, its readings
-only while open) and `the_windows_layout_has_one_taskbar_that_moves_to_any_edge` in `packages/compositor/tests/apps.rs`: no bar and no dock, the
+only while open), `the_notification_centre_opens_beside_the_taskbar_and_focus_ends_by_itself` (the date and time button, the
+centre above the taskbar, Focus started from it and written to panel.conf, Escape, Focus's end reached with the centre closed and
+Do not disturb off again, the panel's wake-ups open and closed) and `the_windows_layout_has_one_taskbar_that_moves_to_any_edge` in `packages/compositor/tests/apps.rs`: no bar and no dock, the
 taskbar at the bottom and the room it reserves, a drag to the left with its preview, the menu's Top, the lock from the menu and
 a drag that then does nothing, an app's window list, a full-screen window, auto-hide, and the layouts switched both ways. The
-leak test (`packages/panel/tests/leak-stress.sh`, `LEAK_LAYOUT=windows`: the taskbar's menu, quick settings and the taskbar moved to
-every edge each round) and the churn test (`packages/compositor/tests/churn.rs`, `YGGDRASIL_CHURN_LAYOUT=windows`: the taskbar's app
+leak test (`packages/panel/tests/leak-stress.sh`, `LEAK_LAYOUT=windows`: the taskbar's menu, quick settings, the notification centre with
+the round's notification in it and the taskbar moved to every edge each round) and the churn test (`packages/compositor/tests/churn.rs`, `YGGDRASIL_CHURN_LAYOUT=windows`: the taskbar's app
 buttons clicked and rested on) run in CI in both layouts. Measured on this PC (debug builds, 20 rounds each): the leak test kept
 6 mappings and 2280 kB (macOS-style: 9 and 2304 kB, as before); the churn test grew the compositor by 1.1 MB and the panel by
 0.25 MB (allowed 6 and 3 MB), the longest control request waited 61 ms and the longest gap between frames was 95 ms, and the
@@ -373,10 +408,16 @@ window list showed 377-549 ms after resting on an app (the panel waits 400 ms).
 Idle, nothing more is drawn or woken: the panel's main thread woke 0 times in 10 s with the taskbar shown, 0 auto-hidden and 0
 in the macOS-style layout (the build before: 2 and 3, the clock's minute; headless at 1600x900, debug builds, two runs each).
 With quick settings open, 19 in 10 s (its readings and the clock's seconds, as Fylgja's open card); closed again, 0 and 1.
+With the notification centre (2026-12-04, the same way over 60 s, so each count holds the clock's minute): closed and Focus
+off, the main thread woke 3 times in either layout, twice each (the build before: 3 and 3 macOS-style, 3 and 7 Windows-style);
+a Focus running with the centre closed, 3; the centre open, 3; open with a Focus counting down, 6. The leak test kept 6
+mappings and 2280 kB Windows-style and 9 and 2304 kB macOS-style, as before.
 
 Known limitations: Settings does not offer the layout: it is set in panel.conf. Quick settings has no spatial sound and no
 brightness for external monitors (DDC), and its Wi-Fi page lists seven networks at most. Fylgja, opened by its keys, hangs from
-the screen's top edge without its section titles (the top bar draws them).
+the screen's top edge without its section titles (the top bar draws them). The notification centre shows no app's buttons and
+no reply field (as Fylgja's list), counts Focus down in whole minutes, cannot be moved through with the keyboard beyond Escape,
+and forgets the month folded away and the minutes chosen when the panel restarts (a running Focus is kept).
 
 ## Known limitations and laptop notes
 

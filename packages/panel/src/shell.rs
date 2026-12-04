@@ -267,6 +267,8 @@ pub enum Action {
     QuickSettings,
     /// The battery on it, an add-on by its index: a click opens quick settings too, a right click the battery's card.
     QuickBattery(usize),
+    /// Something in the notification centre (the Windows-style layout's date and time button opens it; centre.rs).
+    Centre(crate::centre::CAct),
 }
 
 #[derive(Clone, Debug)]
@@ -1255,9 +1257,8 @@ pub fn paint_calendar(pix: &mut Pixmap, s: f32, m: &Model, offset: i32, fonts: &
     } else {
         ((250, 250, 252, 244), (0, 0, 0, 30), (24, 24, 32, 255), (96, 96, 112, 255), (170, 170, 182, 255))
     };
-    let (cw, pad, row) = (372.0, 16.0, 34.0);
-    let col = (cw - 2.0 * pad) / 7.0;
-    let ch = 104.0 + 6.0 * row + 12.0;
+    let (cw, pad) = (372.0, 16.0);
+    let ch = 82.0 + MONTH_H + 12.0;
     // Under the date pill with the same 6 px the bar's pills have between them, and ending where the pill ends.
     // the surface starts at the bar's 28 px line; the pills end 3 px above it. The Windows-style layout: beside the taskbar, at
     // its clock
@@ -1287,19 +1288,41 @@ pub fn paint_calendar(pix: &mut Pixmap, s: f32, m: &Model, offset: i32, fonts: &
     let label = format!("{} {}", calendar::MONTHS[(mo - 1) as usize], y);
     paint::draw_text(pix, &fonts.regular, 12.5 * s, (cx + pad) * s, (cy + 54.0) * s, if offset == 0 { dim } else { text }, &label);
 
+    paint_month(pix, s, fonts, (cx + pad, cy + 82.0, cw - 2.0 * pad), (y, mo), m.today, (text, faint), dark);
+    (cx, cy, cw, ch)
+}
+
+/// Height of a month as `paint_month` draws it: the weekday letters and six weeks.
+pub const MONTH_H: f32 = 22.0 + 6.0 * 34.0;
+
+/// A month's weekday letters (their middle at `y`) and its six weeks under them, `w` wide from `x` (units; `s` pixels to one),
+/// today ringed: the calendar's, and the notification centre's (centre.rs). `ink`: the text and the dim text of the days of the
+/// months before and after.
+#[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale and fonts, then where, which month, today and the colours
+pub fn paint_month(
+    pix: &mut Pixmap,
+    s: f32,
+    fonts: &Fonts,
+    (x, y, w): (f32, f32, f32),
+    (year, month): (i32, u32),
+    today: (i32, u32, u32),
+    (text, faint): (Rgba, Rgba),
+    dark: bool,
+) {
+    use crate::calendar;
+    let (col, row) = (w / 7.0, 34.0);
     // weekday letters
     for (i, d) in calendar::DAYS.iter().enumerate() {
         let l = &d[..1];
         let lw = paint::text_width(&fonts.regular, 12.0 * s, l);
-        paint::draw_text(pix, &fonts.regular, 12.0 * s, (cx + pad + col * (i as f32 + 0.5)) * s - lw / 2.0, (cy + 82.0) * s, faint, l);
+        paint::draw_text(pix, &fonts.regular, 12.0 * s, (x + col * (i as f32 + 0.5)) * s - lw / 2.0, y * s, faint, l);
     }
     // the days
-    let g = calendar::grid(y, mo);
-    for (r, line) in g.iter().enumerate() {
+    for (r, line) in calendar::grid(year, month).iter().enumerate() {
         for (c, (day, in_month)) in line.iter().enumerate() {
-            let mid_x = cx + pad + col * (c as f32 + 0.5);
-            let mid_y = cy + 104.0 + row * (r as f32 + 0.5);
-            let is_today = *in_month && (y, mo, *day) == (ty, tm, td);
+            let mid_x = x + col * (c as f32 + 0.5);
+            let mid_y = y + 22.0 + row * (r as f32 + 0.5);
+            let is_today = *in_month && (year, month, *day) == today;
             if is_today {
                 paint::fill_circle(pix, mid_x * s, mid_y * s, 15.0 * s, if dark { (255, 255, 255, 70) } else { paint::accent(255) });
             }
@@ -1315,7 +1338,6 @@ pub fn paint_calendar(pix: &mut Pixmap, s: f32, m: &Model, offset: i32, fonts: &
             paint::draw_text(pix, &fonts.bold, 15.0 * s, mid_x * s - lw / 2.0, mid_y * s, color, &label);
         }
     }
-    (cx, cy, cw, ch)
 }
 
 // ---------------------------------------------------------------- the start menu

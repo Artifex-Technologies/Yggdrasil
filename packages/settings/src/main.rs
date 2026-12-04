@@ -3158,6 +3158,8 @@ impl App {
             });
                 ui::row(ui, pal, false, "Do not disturb", Some("No pop-ups (critical alerts still show). Also a button at the bottom of the notification list. Everything is still kept"), |ui| {
                 if ui::switch(ui, pal, &mut conf.notify_dnd).changed() {
+                    // by hand: on until turned off, and off ends a Focus (the notification centre's) with it
+                    conf.notify_dnd_until = 0;
                     conf_changed = true;
                 }
             });

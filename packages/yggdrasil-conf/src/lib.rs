@@ -309,6 +309,10 @@ pub struct PanelConf {
     pub notify_pane: bool,
     /// Do not disturb: no pop-ups (critical ones still show); everything is still kept in the list.
     pub notify_dnd: bool,
+    /// When Do not disturb ends by itself, in seconds since 1970 (Focus, in the Windows-style layout's notification centre);
+    /// 0: it stays on until turned off. Kept here so a Focus outlasts a restart of the panel; it counts only while `notify_dnd`
+    /// is on, and turning Do not disturb on or off by hand clears it (`set_dnd`).
+    pub notify_dnd_until: u64,
     /// A short sound with each pop-up (none while Do not disturb or quiet hours keep it from popping up).
     pub notify_sound: bool,
     /// Yggdrasil draws the wallpaper itself; the picture's path is in ~/.config/yggdrasil/wallpaper.
@@ -366,6 +370,7 @@ impl Default for PanelConf {
             notify_toasts: true,
             notify_pane: false,
             notify_dnd: false,
+            notify_dnd_until: 0,
             notify_sound: true,
             own_wallpaper: false,
             text_scale: 100,
@@ -452,6 +457,7 @@ impl PanelConf {
                 "notify_toasts" => c.notify_toasts = !matches!(v, "no" | "false" | "off" | "0"),
                 "notify_pane" => c.notify_pane = matches!(v, "yes" | "true" | "on" | "1"),
                 "notify_dnd" => c.notify_dnd = matches!(v, "yes" | "true" | "on" | "1"),
+                "notify_dnd_until" => c.notify_dnd_until = v.parse::<u64>().unwrap_or(0),
                 "notify_sound" => c.notify_sound = matches!(v, "yes" | "true" | "on" | "1"),
                 "text_scale" => {
                     c.text_scale =
@@ -487,7 +493,7 @@ impl PanelConf {
     pub fn to_text(&self) -> String {
         format!(
             "# How the top bar and dock look. Edited by Settings (Appearance).\n\
-             layout = {}\ntaskbar_edge = {}\ntaskbar_align = {}\ntaskbar_locked = {}\ntaskbar_autohide = {}\ndock_pos = {}\ndock_icon = {}\ndock_gap = {}\nclock_24h = {}\nstart_theme = {}\ndock_opacity = {}\ndock_color = {}\nbar_opacity = {}\nbar_color = {}\nclipboard_history = {}\nsearch_subfolders = {}\nshow_hidden = {}\ndrive_status = {}\ndeveloper = {}\nnotify_toasts = {}\nnotify_pane = {}\nnotify_dnd = {}\nnotify_sound = {}\nown_wallpaper = {}\ntext_scale = {}\nreduce_motion = {}\nhigh_contrast = {}\ncolor_filter = {}\nassistant_speaks = {}\nvoice_wave = {}\nsecurity_alerts = {}\nminos_first_window = {}\nminos_more_windows = {}\nminos_new_tab = {}\nminos_transparent = {}\nminos_opacity = {}\n",
+             layout = {}\ntaskbar_edge = {}\ntaskbar_align = {}\ntaskbar_locked = {}\ntaskbar_autohide = {}\ndock_pos = {}\ndock_icon = {}\ndock_gap = {}\nclock_24h = {}\nstart_theme = {}\ndock_opacity = {}\ndock_color = {}\nbar_opacity = {}\nbar_color = {}\nclipboard_history = {}\nsearch_subfolders = {}\nshow_hidden = {}\ndrive_status = {}\ndeveloper = {}\nnotify_toasts = {}\nnotify_pane = {}\nnotify_dnd = {}\nnotify_dnd_until = {}\nnotify_sound = {}\nown_wallpaper = {}\ntext_scale = {}\nreduce_motion = {}\nhigh_contrast = {}\ncolor_filter = {}\nassistant_speaks = {}\nvoice_wave = {}\nsecurity_alerts = {}\nminos_first_window = {}\nminos_more_windows = {}\nminos_new_tab = {}\nminos_transparent = {}\nminos_opacity = {}\n",
             self.layout.as_str(),
             self.taskbar_edge.as_str(),
             self.taskbar_align.as_str(),
@@ -514,6 +520,7 @@ impl PanelConf {
             if self.notify_toasts { "yes" } else { "no" },
             if self.notify_pane { "yes" } else { "no" },
             if self.notify_dnd { "yes" } else { "no" },
+            self.notify_dnd_until,
             if self.notify_sound { "yes" } else { "no" },
             if self.own_wallpaper { "yes" } else { "no" },
             self.text_scale,
@@ -546,6 +553,33 @@ impl PanelConf {
         let tmp = p.with_extension("conf.tmp");
         std::fs::write(&tmp, self.to_text()).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    }
+
+    /// Do not disturb turned on until turned off, or off (ending a Focus with it).
+    pub fn set_dnd(&mut self, on: bool) {
+        self.notify_dnd = on;
+        self.notify_dnd_until = 0;
+    }
+
+    /// Focus: Do not disturb for `minutes` from `now` (seconds since 1970); it ends by itself then.
+    pub fn start_focus(&mut self, now: u64, minutes: u32) {
+        self.notify_dnd = true;
+        self.notify_dnd_until = now + u64::from(minutes.max(1)) * 60;
+    }
+
+    /// The seconds a Focus has left at `now`: Do not disturb is on and its end is still ahead.
+    pub fn focus_left(&self, now: u64) -> Option<u64> {
+        (self.notify_dnd && self.notify_dnd_until > now).then(|| self.notify_dnd_until - now)
+    }
+
+    /// At `now`: a Do not disturb whose end has come is turned off, and an end left over after it was turned off (Settings'
+    /// switch) is forgotten. True when something changed (to be saved).
+    pub fn dnd_expire(&mut self, now: u64) -> bool {
+        if self.notify_dnd_until == 0 || (self.notify_dnd && self.notify_dnd_until > now) {
+            return false;
+        }
+        self.set_dnd(false);
+        true
     }
 }
 
@@ -610,6 +644,7 @@ mod tests {
             notify_toasts: false,
             notify_pane: true,
             notify_dnd: true,
+            notify_dnd_until: 1_796_000_000,
             notify_sound: false,
             own_wallpaper: true,
             text_scale: 150,
@@ -673,5 +708,40 @@ mod tests {
             let c = PanelConf { layout: DesktopLayout::Windows, taskbar_edge: e, ..PanelConf::default() };
             assert_eq!(PanelConf::parse(&c.to_text()), c);
         }
+    }
+    /// Focus is Do not disturb with an end: it counts down, ends by itself when its time has come (also read back after a
+    /// restart), and Do not disturb turned on or off by hand has no end. An end left over once Do not disturb is off is forgotten.
+    #[test]
+    fn focus_is_do_not_disturb_that_ends_by_itself() {
+        let now = 1_796_000_000;
+        let mut c = PanelConf::default();
+        assert_eq!(c.focus_left(now), None);
+        assert!(!c.dnd_expire(now), "nothing to end");
+        c.start_focus(now, 25);
+        assert!(c.notify_dnd);
+        assert_eq!(c.focus_left(now), Some(25 * 60));
+        assert_eq!(c.focus_left(now + 60), Some(24 * 60));
+        let back = PanelConf::parse(&c.to_text());
+        assert_eq!((back.notify_dnd, back.notify_dnd_until), (true, now + 25 * 60), "read back after a restart");
+        assert!(!c.dnd_expire(now + 24 * 60 + 59), "a second to go");
+        assert!(c.notify_dnd);
+        assert!(c.dnd_expire(now + 25 * 60), "its time has come");
+        assert_eq!((c.notify_dnd, c.notify_dnd_until, c.focus_left(now + 25 * 60)), (false, 0, None));
+        assert!(!c.dnd_expire(now + 26 * 60), "ended once");
+        // a restart long after the end: off at once
+        let mut late = back;
+        assert!(late.dnd_expire(now + 3600) && !late.notify_dnd);
+        // by hand: no end
+        c.start_focus(now, 0);
+        assert_eq!(c.focus_left(now), Some(60), "a minute at least");
+        c.set_dnd(true);
+        assert_eq!((c.notify_dnd, c.notify_dnd_until, c.focus_left(now)), (true, 0, None));
+        assert!(!c.dnd_expire(now + 86_400), "on until turned off");
+        // Settings' switch turned it off during a Focus: the end left over is forgotten, so turning it on again has none
+        c.start_focus(now, 30);
+        c.notify_dnd = false;
+        assert_eq!(c.focus_left(now), None);
+        assert!(c.dnd_expire(now) && c.notify_dnd_until == 0);
+        assert_eq!(PanelConf::parse("notify_dnd_until = soon").notify_dnd_until, 0);
     }
 }
