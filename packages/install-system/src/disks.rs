@@ -18,6 +18,9 @@ pub struct Part {
     pub label: Py,
     pub efi: bool,
     pub mounted: bool,
+    /// The free bytes on its FAT file system (an EFI partition kept as it is needs room: esp.rs); None for another file
+    /// system, or when it cannot be read (`--disks` runs as the live user, who cannot read disks).
+    pub fs_free: Option<i128>,
 }
 
 /// A disk it could install onto.
@@ -60,6 +63,7 @@ impl Disk {
                                 ("label", q.label.clone()),
                                 ("efi", Py::Bool(q.efi)),
                                 ("mounted", Py::Bool(q.mounted)),
+                                ("fs_free", q.fs_free.map_or(Py::None, int)),
                             ])
                         })
                         .collect(),
@@ -307,7 +311,12 @@ impl Ctx<'_> {
                     break;
                 }
             }
-            parts.push(Part { path, number, start, size, fstype, label, efi, mounted });
+            // the free space where it can be counted, on a FAT (the live user cannot read disks: only root's check has it)
+            let fs_free = match (&fstype, &path) {
+                (Py::Str(t), Py::Str(p)) if t == "vfat" => self.sys.fat_free(p),
+                _ => None,
+            };
+            parts.push(Part { path, number, start, size, fstype, label, efi, mounted, fs_free });
         }
         parts.sort_by_key(|q| q.start.value);
         let used: Vec<(i128, i128)> = parts.iter().map(|q| (q.start.value, q.size.value)).collect();

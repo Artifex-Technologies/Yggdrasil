@@ -1,5 +1,6 @@
 //! What the program asks of the computer besides files: running programs (as subprocess.run with captured text output did),
-//! following unsquashfs's progress, sleeping, random bytes, the account database, who it runs as, and its two outputs.
+//! following unsquashfs's progress, sleeping, random bytes, the account database, a FAT's free space, who it runs as, and its
+//! two outputs.
 //! `Real` is the computer; the tests use stand-ins that write down what they were asked.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -47,6 +48,9 @@ pub trait System {
     fn random(&mut self, n: usize) -> Vec<u8>;
     /// Whether pwd.getpwnam(login) finds an account.
     fn account_exists(&mut self, login: &str) -> bool;
+    /// The free bytes on the FAT file system on a partition (esp.rs), None when it cannot be read: for the check of an EFI
+    /// partition kept as it is.
+    fn fat_free(&mut self, dev: &str) -> Option<i128>;
     fn euid(&mut self) -> u32;
     /// print(line, flush=True)
     fn out(&mut self, line: &str) -> R<()>;
@@ -229,6 +233,10 @@ impl System for Real {
 
     fn account_exists(&mut self, login: &str) -> bool {
         account_exists(login)
+    }
+
+    fn fat_free(&mut self, dev: &str) -> Option<i128> {
+        crate::esp::read_free(dev)
     }
 
     fn euid(&mut self) -> u32 {

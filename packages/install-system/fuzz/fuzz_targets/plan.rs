@@ -40,6 +40,9 @@ impl System for Nothing {
     fn account_exists(&mut self, login: &str) -> bool {
         login == "taken"
     }
+    fn fat_free(&mut self, _dev: &str) -> Option<i128> {
+        None
+    }
     fn euid(&mut self) -> u32 {
         0
     }

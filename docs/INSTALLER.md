@@ -99,6 +99,25 @@ with BitLocker is the one chosen, erased or changed by hand. Tested on the sampl
 `disk-bitlocker-erase` show it) through the accessibility tree of the page and of the question
 (`the_bitlocker_recovery_key_note_where_windows_is_encrypted`).
 
+**An EFI partition kept as it is** (Windows' own, often 100 MB) needs free space, not a size: 18 MB free on its FAT file
+system, 2 MB for GRUB's EFI program (`EFI/<OS>/grubx64.efi`, the only file the install writes on a kept EFI partition: GRUB 2.16
+builds it at 360 KiB, 656 KiB with the LUKS2 modules, 1.14 MiB with every module it could take in) and 16 MB left free after it,
+since the system already there updates its own start-up files on it (Windows asks for 13 to 15 MB free there for its feature
+updates, which otherwise fail with 0xc1900104 or 0x800f0922). The free space is counted in the partition's FAT (FAT12, FAT16 or
+FAT32: `install-system/src/esp.rs`), which only root can read: the window, as the live user, says under the partition that
+18 MB free is needed and is checked as the install starts, and step 1 checks it before anything on the disk changes ("the EFI
+partition /dev/nvme0n1p1 has 12 MB free; installing beside what is on it needs 18 MB free ..."; Back on the error returns to
+the Disk page). Where the free space is known the window refuses too, with the same words. One whose FAT cannot be read is
+used only when it is at least 260 MB. An EFI partition formatted or made for the install needs 260 MB (FAT32 on a disk with
+4 KiB sectors needs 256 MiB and its FATs); the one Erase makes is 1 GiB. The count was
+checked against mkfs.fat and mtools: on a 100 MiB FAT32 with 1 KiB clusters and about 36 MB of Windows-like files (255 files
+and folders) it read 66,432,000 bytes free, as `mdir` and `fsck.fat -n` did; with 46 MiB of firmware updates added, 18,196,480
+(refused); and the same as both on FAT16, FAT12 and a FAT32 with 4 KiB sectors. Tests: `free_space_counted_in_the_fat`,
+`what_is_not_a_fat_is_not_read`, `a_kept_efi_partition_needs_room_for_grub_and_for_the_system_already_there`,
+`windows_own_100_mb_efi_partition_is_kept_when_it_has_room` (`manual_fits` with Windows' 100 MB EFI partition, its usual
+contents and too much on it), `windows_own_100_mb_efi_partition_is_used_when_it_has_room` (the whole program on the made-up
+computer: installed, or stopped in step 1 with nothing changed) and, in the window, `a_small_efi_partition_kept_by_its_free_space`.
+
 The erase question shows the same line under its title. For a screen reader it is a dialog named after its question, and its
 buttons sit right-aligned with Cancel first, so the first Tab focuses Cancel, not the button that erases. Checked by the
 installer's tests on sample disks (Windows, BitLocker, empty, Linux, encrypted Linux with swap, a USB stick) and on the
@@ -275,8 +294,9 @@ standard output, standard error and window lines and not the plan's password, an
   medium's lists, with every signature checked, and the `pacman -Syu` fallback runs only when the mirrors have moved on.
   With nothing to download, the new system's pacman stays as the image has it (its keyring is made at its first start).
 - `COMMAND --disks` prints the disks it could install onto, as JSON: `[{"path", "size", "model", "removable", "transport",
-  "big_enough", "table", "partitions": [{"path", "number", "start", "size", "fstype", "label", "efi", "mounted"}], "free": [{"start", "size"}]}]`
-  (bytes). It runs as the live user (no root needed) and never offers the live medium itself.
+  "big_enough", "table", "partitions": [{"path", "number", "start", "size", "fstype", "label", "efi", "mounted", "fs_free"}], "free":
+  [{"start", "size"}]}]` (bytes; `fs_free`: the free bytes on a FAT file system, null for others and where the partition
+  cannot be read). It runs as the live user (no root needed, so `fs_free` is null there) and never offers the live medium itself.
 - `pkexec COMMAND` with the choices as one JSON object on standard input does the install, so no password is ever on a command
   line (where any local user could read it):
 
@@ -304,7 +324,8 @@ standard output, standard error and window lines and not the plan's password, an
 
   `delete` comes first, then `create` (bytes, on MiB boundaries, in free space; `kind` linux, efi or swap), then `use`: mount points
   /, /home, /var, /srv, /opt, /boot/efi and swap; `format` is the file system to make (btrfs, ext4, xfs; vfat for /boot/efi; swap)
-  or null to keep what is there (never for /). Exactly one / (at least 20 GB) and one /boot/efi (at least 260 MB) are needed.
+  or null to keep what is there (never for /). Exactly one / (at least 20 GB) and one /boot/efi are needed: kept as it is, with
+  18 MB free on its FAT (or, when that cannot be read, at least 260 MB big); formatted or new, at least 260 MB.
   `new_table` is true or false (or left out); partition numbers are numbers, not true or false; the ids of new partitions are
   text.
   Encryption applies to / only. An EFI partition that is kept (Windows' own, for one) gets the OS's boot loader beside what is

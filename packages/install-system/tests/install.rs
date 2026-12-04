@@ -202,6 +202,39 @@ fn beside_windows_nothing_else_is_touched() {
     }
 }
 
+/// YGG-267: Windows' own 100 MB EFI partition is used as it is when root's read of its FAT finds room for GRUB and for
+/// Windows' own updates after it; one too full stops in step 1, before anything on the disk changes, and says why.
+#[test]
+fn windows_own_100_mb_efi_partition_is_used_when_it_has_room() {
+    for (free, installs) in [(60 * fake::MIB, true), (5 * fake::MIB, false)] {
+        let live = Live::new();
+        let mut f = live.fake();
+        f.disks[0] = Disk::windows("/dev/vdz");
+        f.disks[0].parts[0].sectors = 100 * 2048;
+        f.disks[0].parts[0].fat_free = Some(free);
+        let code = live.run(&mut f, &[], &manual_plan(&[]));
+        if installs {
+            assert_eq!(code, 0, "{:?}", f.out);
+            assert!(f.program_calls("mkfs.vfat").is_empty(), "used as it is");
+            assert!(!f.program_calls("grub-install").is_empty());
+        } else {
+            assert_ne!(code, 0);
+            let out = plain(&f.out);
+            assert_eq!(
+                out.last().map(String::as_str),
+                Some(
+                    "ERROR the EFI partition /dev/vdz1 has 5 MB free; installing beside what is on it needs 18 MB free (2 MB for \
+                     the boot menu, and 16 MB left for the system already there to update its own start-up files)"
+                )
+            );
+            assert!(out.iter().all(|l| !l.starts_with("STEP 2")), "{out:?}");
+            // only looked at the disks, then the clean-up every stop runs
+            let changed = |a: &[String]| !matches!(a[0].as_str(), "lsblk" | "findmnt" | "umount") && a[..2] != ["cryptsetup", "close"];
+            assert!(!f.calls.iter().any(|(a, _)| changed(a)), "{:?}", f.calls);
+        }
+    }
+}
+
 #[test]
 fn a_refused_plan_runs_nothing() {
     let live = Live::new();
@@ -265,6 +298,9 @@ fn the_disks_it_offers() {
     assert_eq!(win.at("table").as_str(), Some("gpt"));
     assert_eq!(win.at("partitions").as_list().unwrap().len(), 3);
     assert_eq!(win.at("partitions").as_list().unwrap()[0].at("efi"), &install_system::pyjson::Py::Bool(true));
+    // the free space on its FAT (YGG-267), none on the others
+    let fs_free: Vec<Option<i128>> = win.at("partitions").as_list().unwrap().iter().map(|q| q.at("fs_free").whole()).collect();
+    assert_eq!(fs_free, [Some(270 * fake::MIB), None, None]);
     let free = win.at("free").as_list().unwrap();
     assert_eq!(free.len(), 1);
     assert!(f.out[0].starts_with("[{\"path\": \"/dev/vdz\", \"size\": 536870912000, \"model\": \"TEST DISK 0001\""), "{}", f.out[0]);

@@ -28,7 +28,6 @@ pub const STEPS: [&str; 10] = [
     "Finishing",
 ];
 const MIN_ROOT: i128 = 20 * GIB;
-const MIN_ESP: i128 = 260 * MIB;
 const SUBVOLUMES: [(&str, &str); 4] = [("@", ""), ("@home", "home"), ("@cache", "var/cache"), ("@log", "var/log")];
 const INSIDE_PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin";
 /// A folder of pacman hooks inside the new system's own /run (a fresh tmpfs, gone at the unmount) that masks the start-up
@@ -1758,7 +1757,8 @@ fn checked(argv: &[String], r: Output) -> R<Output> {
 }
 
 /// A manual plan against the disk as it is now: the partitions it names exist and are not in use, the new ones fit in free
-/// space, and / and the EFI partition are big enough. An error, or None.
+/// space, / is big enough, and the EFI partition has room for what the install writes there (esp.rs: free space on one kept
+/// as it is, size on one formatted or made). An error, or None.
 pub fn manual_fits(p: &Py, d: &Disk) -> R<Option<String>> {
     for q in &d.partitions {
         if matches!(q.path, Py::List(_) | Py::Dict(_)) {
@@ -1824,14 +1824,23 @@ pub fn manual_fits(p: &Py, d: &Disk) -> R<Option<String>> {
             if keep && mount != "/boot/efi" && !q.fstype.truthy() {
                 return Ok(Some(format!("{partname} has no file system to keep: format it")));
             }
+            if keep && mount == "/boot/efi" {
+                if let Some(problem) = crate::esp::kept_problem(&partname, q.size.value, q.fs_free) {
+                    return Ok(Some(problem));
+                }
+                // kept: its free space counts, not its size
+                continue;
+            }
             set_size(&mut sizes, &partname, q.size.value);
         }
         let size = sizes.iter().find(|(k, _)| *k == partname).map_or(0, |(_, v)| *v);
         if mount == "/" && size < MIN_ROOT {
             return Ok(Some(format!("/ needs at least {} GB", MIN_ROOT / GIB)));
         }
-        if mount == "/boot/efi" && size < MIN_ESP {
-            return Ok(Some(format!("the EFI partition needs at least {} MB", MIN_ESP / MIB)));
+        if mount == "/boot/efi" {
+            if let Some(problem) = crate::esp::formatted_problem(size) {
+                return Ok(Some(problem));
+            }
         }
     }
     Ok(None)
@@ -1933,5 +1942,88 @@ mod tests {
         assert!(floor_div(1, 0).is_err());
         assert_eq!(drop_last("vivaldi-stable.desktop", 8), "vivaldi-stable");
         assert_eq!(drop_last("x", 8), "");
+    }
+
+    /// A 500 GB disk beside Windows as lsblk and root's read of the FAT describe it: Windows' EFI partition (`esp_mib` big,
+    /// `esp_free` bytes free on it), its reserved partition, Windows, and the free space at the end.
+    fn beside_windows(esp_mib: i128, esp_free: Option<i128>) -> Disk {
+        let part = |n: i128, start: i128, size: i128, fs: &str, efi: bool, fs_free: Option<i128>| crate::disks::Part {
+            path: s(&format!("/dev/vda{n}")),
+            number: Int::new(n),
+            start: Int::new(start),
+            size: Int::new(size),
+            fstype: s(fs),
+            label: s(""),
+            efi,
+            mounted: false,
+            fs_free,
+        };
+        let windows = 200 * GIB;
+        Disk {
+            path: s("/dev/vda"),
+            size: Int::new(500 * GIB),
+            model: String::new(),
+            removable: false,
+            transport: s("nvme"),
+            big_enough: true,
+            table: s("gpt"),
+            partitions: vec![
+                part(1, MIB, esp_mib * MIB, "vfat", true, esp_free),
+                part(2, (1 + esp_mib) * MIB, 16 * MIB, "", false, None),
+                part(3, (17 + esp_mib) * MIB, windows, "ntfs", false, None),
+            ],
+            free: vec![],
+        }
+    }
+
+    /// The new system in the free space after Windows, with Windows' EFI partition kept as it is (`esp_format`: null) or
+    /// formatted.
+    fn beside_windows_plan(esp_mib: i128, esp_format: &str) -> Py {
+        let start = (17 + esp_mib) * MIB + 200 * GIB;
+        loads(
+            &format!(
+                r#"{{"disk": "/dev/vda", "mode": "manual", "new_table": false, "delete": [],
+                "create": [{{"id": "a", "start": {start}, "size": {}, "kind": "linux"}}],
+                "use": [{{"part": "/dev/vda1", "mount": "/boot/efi", "format": {esp_format}}},
+                        {{"part": "new:a", "mount": "/", "format": "btrfs"}}]}}"#,
+                100 * GIB
+            ),
+            OTHER_NESTING,
+        )
+        .unwrap()
+    }
+
+    /// YGG-267: Windows' own 100 MB EFI partition is used as it is when its file system has room for GRUB and for Windows'
+    /// own updates after it; one too full is refused, and says how much is free and why more is needed.
+    #[test]
+    fn windows_own_100_mb_efi_partition_is_kept_when_it_has_room() {
+        use crate::esp::tests::{fat_image, windows_files};
+        let mib = MIB as u64;
+        let fat_free = |files: &[u64]| crate::esp::free_bytes(&mut std::io::Cursor::new(fat_image(100 * mib, 512, 2, 32, files).0));
+        let usual = fat_free(&windows_files()).unwrap();
+        let kept = beside_windows_plan(100, "null");
+        assert_eq!(manual_fits(&kept, &beside_windows(100, Some(usual))).unwrap(), None);
+        // a maker's firmware updates left on it besides Windows' own files: too little free
+        let mut crowded = windows_files();
+        crowded.extend([18 * mib, 18 * mib, 10 * mib]);
+        let full = fat_free(&crowded).unwrap();
+        assert_eq!(full / MIB, 17);
+        assert_eq!(
+            manual_fits(&kept, &beside_windows(100, Some(full))).unwrap().as_deref(),
+            Some(
+                "the EFI partition /dev/vda1 has 17 MB free; installing beside what is on it needs 18 MB free (2 MB for the boot \
+                 menu, and 16 MB left for the system already there to update its own start-up files)"
+            )
+        );
+        // its free space unknown: a small one is not used blind, one of the old minimum's size is
+        assert!(manual_fits(&kept, &beside_windows(100, None)).unwrap().unwrap().contains("could not be read"));
+        assert_eq!(manual_fits(&beside_windows_plan(300, "null"), &beside_windows(300, None)).unwrap(), None);
+        // formatted for the install, its size counts, not what was on it
+        let formatted = beside_windows_plan(100, r#""vfat""#);
+        assert_eq!(
+            manual_fits(&formatted, &beside_windows(100, Some(usual))).unwrap().as_deref(),
+            Some("an EFI partition formatted for the install needs at least 260 MB")
+        );
+        assert_eq!(manual_fits(&beside_windows_plan(300, r#""vfat""#), &beside_windows(300, Some(0))).unwrap(), None);
     }
 }

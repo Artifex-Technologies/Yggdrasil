@@ -665,6 +665,8 @@ fn demo_disks() -> Vec<Disk> {
         label: label.into(),
         efi,
         mounted: false,
+        // as the live user sees it: the install program reads a FAT's free space only as root
+        fs_free: None,
     };
     vec![
         Disk {
@@ -995,6 +997,7 @@ impl App {
                                                 label: p["label"].as_str().unwrap_or("").to_string(),
                                                 efi: p["efi"].as_bool().unwrap_or(false),
                                                 mounted: p["mounted"].as_bool().unwrap_or(false),
+                                                fs_free: p["fs_free"].as_u64(),
                                             })
                                             .collect()
                                     })
@@ -2553,6 +2556,7 @@ mod tests {
                     label: label.to_string(),
                     efi: *efi,
                     mounted: false,
+                    fs_free: None,
                 };
                 at += size;
                 p

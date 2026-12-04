@@ -47,6 +47,7 @@ pub mod boot_files;
 pub mod catalog;
 pub mod conf;
 pub mod disks;
+pub mod esp;
 pub mod install;
 pub mod medium;
 pub mod plan;

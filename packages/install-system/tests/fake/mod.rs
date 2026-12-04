@@ -59,6 +59,8 @@ pub struct Partition {
     pub fstype: String,
     pub efi: bool,
     pub mounted: bool,
+    /// the free bytes on its FAT file system, as root reads them (None: not a FAT, or unreadable)
+    pub fat_free: Option<i128>,
 }
 
 #[derive(Clone, Debug)]
@@ -82,7 +84,8 @@ impl Disk {
         Disk { path: path.into(), size, table: String::new(), parts: vec![] }
     }
 
-    /// 500 GB with Windows: its EFI partition (1), its reserved partition (2), Windows (3), and 200 GB free at the end.
+    /// 500 GB with Windows: its EFI partition (1, 300 MiB, 270 MiB of it free), its reserved partition (2), Windows (3), and
+    /// 200 GB free at the end.
     pub fn windows(path: &str) -> Disk {
         let p = |n, start_mib: i128, size_mib: i128, fs: &str, efi| Partition {
             n,
@@ -91,6 +94,7 @@ impl Disk {
             fstype: fs.into(),
             efi,
             mounted: false,
+            fat_free: efi.then_some(270 * MIB),
         };
         Disk {
             path: path.into(),
@@ -423,6 +427,7 @@ impl Fake {
                     fstype: String::new(),
                     efi: spec["type"] == "uefi",
                     mounted: false,
+                    fat_free: None,
                 });
                 out(0, "", "")
             }
@@ -431,7 +436,15 @@ impl Fake {
                 d.parts.clear();
                 if a.iter().any(|x| x == "--wipe-partitions") {
                     let esp = GB / 512;
-                    d.parts.push(Partition { n: 1, start: 2048, sectors: esp, fstype: String::new(), efi: true, mounted: false });
+                    d.parts.push(Partition {
+                        n: 1,
+                        start: 2048,
+                        sectors: esp,
+                        fstype: String::new(),
+                        efi: true,
+                        mounted: false,
+                        fat_free: None,
+                    });
                     d.parts.push(Partition {
                         n: 2,
                         start: 2048 + esp,
@@ -439,6 +452,7 @@ impl Fake {
                         fstype: String::new(),
                         efi: false,
                         mounted: false,
+                        fat_free: None,
                     });
                 }
                 out(0, "", "")
@@ -662,6 +676,10 @@ impl System for Fake {
 
     fn account_exists(&mut self, login: &str) -> bool {
         self.accounts.iter().any(|a| a == login)
+    }
+
+    fn fat_free(&mut self, dev: &str) -> Option<i128> {
+        self.disks.iter().flat_map(|d| d.parts.iter().map(move |q| (part_name(&d.path, q.n), q))).find(|(p, _)| p == dev)?.1.fat_free
     }
 
     fn euid(&mut self) -> u32 {

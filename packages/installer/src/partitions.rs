@@ -3,6 +3,7 @@
 //! operating system's install program carries out (docs/INSTALLER.md, mode "manual").
 
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense, Stroke, StrokeKind};
+use install_system::esp;
 use yggdrasil_ui::theme::Palette;
 
 const MIB: u64 = 1024 * 1024;
@@ -10,7 +11,6 @@ const GB: u64 = 1024 * 1024 * 1024;
 /// Smaller gaps are alignment, not space to install into.
 const MIN_GAP: u64 = 16 * MIB;
 pub const MIN_ROOT: u64 = 20 * GB;
-pub const MIN_ESP: u64 = 260 * MIB;
 
 /// What a partition can be used for, and the file systems each may be formatted as (the first is the suggestion).
 pub const USES: [(&str, &str, &[&str]); 7] = [
@@ -37,6 +37,9 @@ pub struct Part {
     pub label: String,
     pub efi: bool,
     pub mounted: bool,
+    /// The free bytes on its FAT file system, when the install program could read them (`--disks` runs as the live user, who
+    /// cannot read disks: then None, and the install's step 1 reads them as root).
+    pub fs_free: Option<u64>,
 }
 
 /// A partition to be made.
@@ -175,13 +178,22 @@ impl Manual {
             return Some(format!("/ needs at least {} GB", MIN_ROOT / GB));
         }
         let Some((ek, eu)) = find("/boot/efi") else { return Some("Choose the EFI partition for /boot/efi".into()) };
-        if size_of(ek).unwrap_or(0) < MIN_ESP {
-            return Some(format!("The EFI partition needs at least {} MB", MIN_ESP / MIB));
-        }
-        if eu.format.is_none() {
-            if let Some(Seg::Existing(p)) = segs.iter().find(|s| s.key() == *ek) {
+        // the install program's own checks (install_system::esp): free space on one kept as it is, size on one formatted
+        match (eu.format.is_none(), segs.iter().find(|s| s.key() == *ek)) {
+            (true, Some(Seg::Existing(p))) => {
                 if p.fstype != "vfat" {
                     return Some("The EFI partition chosen has no FAT file system: format it".into());
+                }
+                // unknown here, its free space is checked in the install's step 1, before anything on the disk changes
+                if let Some(free) = p.fs_free {
+                    if let Some(why) = esp::kept_problem(&p.path, p.size as i128, Some(free as i128)) {
+                        return Some(sentence(why));
+                    }
+                }
+            }
+            _ => {
+                if let Some(why) = esp::formatted_problem(size_of(ek).unwrap_or(0) as i128) {
+                    return Some(sentence(why));
                 }
             }
         }
@@ -248,6 +260,12 @@ impl Manual {
         m.selected = Some("new:1".into());
         m
     }
+}
+
+/// A message of the install program's ("the EFI partition ...") as the window's sentences start.
+fn sentence(m: String) -> String {
+    let mut c = m.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 pub fn size_text(b: u64) -> String {
@@ -372,6 +390,16 @@ pub fn holds_something(parts: &[Part]) -> bool {
 /// Whether a disk has a BitLocker partition (lsblk's file system "BitLocker": Windows' encryption, Device Encryption too).
 pub fn has_bitlocker(parts: &[Part]) -> bool {
     parts.iter().any(|p| p.fstype == "BitLocker")
+}
+
+/// The note under an EFI partition kept as it is: what happens to it, and the free space it needs (install_system::esp).
+pub fn kept_esp_note(p: &Part) -> String {
+    let needs = esp::KEPT_NEEDS as u64 / MIB;
+    let room = match p.fs_free {
+        Some(free) => format!("It has {} MB free; {needs} MB is needed.", free / MIB),
+        None => format!("It needs {needs} MB free, which is checked as the install starts, before anything on the disk changes."),
+    };
+    format!("Kept as it is: the new system's boot menu is added beside what is there (another system keeps its own). {room}")
 }
 
 /// The manual partitioning editor for one disk.
@@ -523,10 +551,7 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
                         fs = fs_options(&mount).first().unwrap_or(&"").to_string();
                     }
                     if !format && mount == "/boot/efi" {
-                        ui.label(
-                            RichText::new("Kept as it is: Labyrinth's boot menu is added beside what is there (Windows keeps its own)")
-                                .color(pal.dim),
-                        );
+                        ui.label(RichText::new(kept_esp_note(p)).color(pal.dim));
                     }
                 }
                 let new_use = (!mount.is_empty()).then(|| Use { mount: mount.clone(), format: format.then(|| fs.clone()) });
@@ -618,6 +643,7 @@ mod tests {
             label: String::new(),
             efi,
             mounted: false,
+            fs_free: None,
         };
         (500 * GB, vec![p(1, MIB, 300 * MIB, "vfat", true), p(2, 301 * MIB, 299 * GB, "ntfs", false)])
     }
@@ -674,5 +700,39 @@ mod tests {
         m.set_use("new:p1", Some(Use { mount: "/".into(), format: Some("btrfs".into()) }));
         assert!(m.problem(size, &parts, "gpt").unwrap().contains("at least"));
         assert!(Manual::default().problem(size, &[], "").unwrap().contains("partition table"));
+    }
+
+    /// YGG-267: Windows' own 100 MB EFI partition kept as it is: refused only when the install program read too little free
+    /// space on it; unread (the live user cannot read disks) it is left to the install's step 1. Formatted, its size counts.
+    #[test]
+    fn a_small_efi_partition_kept_by_its_free_space() {
+        let (size, mut parts) = windows_disk();
+        parts[0].size = 100 * MIB;
+        parts[1].start = 101 * MIB;
+        let mut m = Manual::default();
+        let Seg::Free { start, size: free } = m.segments(size, &parts)[2].clone() else { panic!() };
+        m.create.push(NewPart { id: "p1".into(), start, size: free });
+        m.set_use("new:p1", Some(Use { mount: "/".into(), format: Some("btrfs".into()) }));
+        m.set_use("/dev/vda1", Some(Use { mount: "/boot/efi".into(), format: None }));
+        for (free, problem) in [
+            (None, None),
+            (Some(66 * MIB), None),
+            (
+                Some(17 * MIB),
+                Some(
+                    "The EFI partition /dev/vda1 has 17 MB free; installing beside what is on it needs 18 MB free (2 MB for the boot \
+                     menu, and 16 MB left for the system already there to update its own start-up files)",
+                ),
+            ),
+        ] {
+            parts[0].fs_free = free;
+            assert_eq!(m.problem(size, &parts, "gpt").as_deref(), problem, "{free:?}");
+        }
+        parts[0].fs_free = Some(66 * MIB);
+        assert!(kept_esp_note(&parts[0]).ends_with("It has 66 MB free; 18 MB is needed."));
+        parts[0].fs_free = None;
+        assert!(kept_esp_note(&parts[0]).contains("checked as the install starts"));
+        m.set_use("/dev/vda1", Some(Use { mount: "/boot/efi".into(), format: Some("vfat".into()) }));
+        assert_eq!(m.problem(size, &parts, "gpt").as_deref(), Some("An EFI partition formatted for the install needs at least 260 MB"));
     }
 }
