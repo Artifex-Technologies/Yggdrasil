@@ -64,10 +64,12 @@ is joining one; below) → Keyboard (first the arrangement: QWERTY, QWERTZ, AZER
 layouts of that kind by name, Dvorak and Colemak being variants; the live session switches to the one chosen, so the box on the
 page tries it) → Time zone (a world map with the zone bands, click your part of it, and a short list of about 80 friendly zones
 grouped by UTC offset, searchable by city, country or offset: packages/tzpicker, the same picker as Settings'; the live system's
-zone first, no location service asked) → Disk (the disk, then how: erase all of it, or choose partitions by hand; encryption on by default, with its password
-twice; Next asks "Erase <model> (<size>) and start copying?": confirmed, the disk is prepared, the system copied and the
+zone first, no location service asked) → Disk (the disk, then how: install beside Windows when the disk holds it, erase all of it, or choose partitions by hand; encryption on by default, with its password
+twice; Next asks "Erase <model> (<size>) and start copying?" (beside Windows: "Install beside Windows on <model> (<size>) and
+start copying?"): confirmed, the disk is prepared, the system copied and the
 start-up image built while the remaining pages are answered, their progress beside the buttons, and there is no way back to
-the Disk page; closing the installer then leaves the disk erased; below) → Your account (name,
+the Disk page; closing the installer then leaves the disk erased (beside Windows: the new partition unfinished, Windows as it
+was); below) → Your account (name,
 account name made from it, computer's name, password twice) → Browsers (only when the OS offers a list: choose one or more,
 and which is the default; none is allowed, with a note that Agora has them) → the optional parts (only when the OS offers some,
 e.g. Labyrinth's AI and security: Sarina, Heimdall) → Summary (the choices; Install finishes from step 8) → Installing
@@ -87,8 +89,39 @@ macOS; FAT and exFAT: Data), with the file system and size; an NTFS partition la
 partition Windows makes) is left out, a bigger one is "unknown data". A disk with nothing on it is "empty".
 
 How to install is chosen for the person only on an empty disk (Erase). When the disk holds anything (Windows, BitLocker,
-another system, data), neither Erase nor Choose partitions is chosen, the page says what the disk holds, and Next waits
-("Choose how: erase the disk, or choose partitions"). Choosing another disk starts over.
+another system, data), no way to install is chosen, the page says what the disk holds, and Next waits ("Choose how: erase the
+disk, or choose partitions"; on a disk with Windows "Choose how: beside Windows, erase the disk, or choose partitions").
+Choosing another disk starts over.
+
+**Install beside Windows** (since 2026-12-04, YGG-66) is the first way to install when the chosen disk holds Windows: a GPT
+disk with an EFI partition and an NTFS partition that is not only Windows' recovery partition, or a BitLocker one (what lsblk
+shows the live user; a Windows started the old way, from an MBR disk without an EFI partition, is not offered it). The new
+system goes into the largest free space on the disk (on MiB boundaries, as the install program counts it), as one partition
+for / (btrfs, encrypted when encryption is on; no swap, as Erase makes it), and Windows' EFI partition is used as it is (its
+free space checked as for any kept EFI partition, below). Nothing on the disk is deleted or formatted; the only file written
+on the EFI partition is GRUB's own. It is a manual plan made for the person, so the install program runs it as it runs one
+chosen by hand. The button's description says what it does ("Labyrinth OS goes into the 530 GB of free space after Windows;
+Windows and its files are kept"), the page says it again once chosen, with where the boot menu goes ("onto Windows' EFI
+partition (/dev/nvme0n1p1) beside Windows' own"), and the question before the disk work and the Summary's "Changes to the
+disk" start with the same line. Windows is then in the new system's boot menu ("Windows in the boot menu", below). The free
+space needed is what Erase needs of a whole disk (the OS's `min_size_gb`, 30 GB by default, and never less than the 20 GB /
+needs). `--demo disk-beside` shows it chosen, `--demo summary-beside` its Summary. Tests:
+`install_beside_windows_is_offered_only_for_a_disk_that_holds_windows` (sample disks and `--disks` output: Windows, BitLocker,
+an MBR Windows, NTFS without an EFI partition, an NTFS stick, a recovery partition alone, Linux, empty),
+`beside_windows_the_plan_takes_the_largest_free_space_and_the_install_accepts_it` (the plan passes the install program's own
+checks, `check_plan` and `manual_fits`), `beside_windows_the_page_the_question_and_the_summary_say_what_happens`, and in
+install-system's `beside.rs`, `the_largest_free_space_on_mib_boundaries_and_big_enough`. An NTFS data partition beside an EFI
+partition counts as Windows too (lsblk tells the live user no more); the boot menu entry is only written when Windows' boot
+manager is on the EFI partition.
+
+**Too little free space beside Windows** (YGG-274): Install beside Windows stays offered, its description says how much is
+needed and how much there is, Next waits ("Installing beside Windows needs 30 GB of free space: make room in Windows first"),
+and a panel on the page says how to make room in Windows first: turn off Fast Startup (Control Panel > Power Options > Choose
+what the power buttons do) and hibernation (`powercfg /h off`, as administrator), so Windows closes its disk fully; then in
+Disk Management right-click C:, choose Shrink Volume and enter at least the size needed in MB (30720 MB for 30 GB); then start
+from the USB stick again. The panel shows also with Choose partitions, and not once Erase the disk is chosen. The installer
+does not shrink Windows' partition itself. `--demo disk-beside-full` and `--demo disk-manual-full` show it (the sample Windows
+taking all of the disk but 5 GB); tested by `too_little_room_beside_windows_says_how_to_make_it_in_windows`.
 
 **BitLocker.** When any disk has a BitLocker partition (lsblk's file system `BitLocker`: Windows' BitLocker, and the Device
 Encryption of Windows Home), the Disk page says in amber, on a panel of its own, to save Windows' recovery key somewhere other
@@ -316,9 +349,11 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
   picker is Settings' Date & time one (packages/tzpicker), so Settings has the same.
 - **Disk**: each disk is a radio button named after its model and size ("Sample NVMe 1TB, 1.0 TB"), what tells it from another
   disk its description ("/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"), the one chosen checked; one too small is
-  greyed out and says so. Erase the disk and Choose partitions are radio buttons, neither checked until one is chosen. The
+  greyed out and says so. Install beside Windows, Erase the disk and Choose partitions are radio buttons, none checked until one
+  is chosen. The
   encryption password fields are "Encryption password" (the keyboard warning, when there is one, its description) and
-  "Encryption password, the same again". By hand, the pieces of the disk are the list "Partitions", each item named after its
+  "Encryption password, the same again". Install beside Windows, when offered, is the first of the ways to install, what it does
+  (or how much free space it needs) its description; the note on making room in Windows is a label. By hand, the pieces of the disk are the list "Partitions", each item named after its
   device (or "New partition", "Free space") and size, what is on it and its use the description ("EFI system partition
   (FAT32), as /boot/efi, kept"), the one chosen selected; the drop-downs are combo boxes "Use as", "File system" and "File
   system if formatted", and a new partition's size is "Size". The question before the disk work is a dialog named after it
@@ -331,12 +366,14 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
 
 Nothing of this is built while no screen reader listens (egui builds no tree then). Proof: `tests/a11y/installer_a11y.sh`
 (CI, the `compositor-headless` job) runs each `--demo` page (welcome, appearance, network, network-hidden, keyboard, timezone,
-disk, disk-manual, disk-erase, account, browsers, extras, summary) on Yggdrasil's compositor in its headless mode with an
+disk, disk-manual, disk-erase, disk-beside, disk-beside-full, disk-manual-full, account, browsers, extras, summary,
+summary-beside) on Yggdrasil's compositor in its headless mode with an
 accessibility bus of its own, reads the tree over AT-SPI as Orca does (`walk_atspi.py --states`) and checks that no entry,
 password field, combo box, dialog or control is without a name and no node is "unknown", that "Step N of 10" is there with
 the page's number, that the chosen language, layout, fonts, security, keyboard, time zone, disk, way to install, partition,
-browser and optional part are checked or selected, and that a greyed-out Next says why; and that a reader's click on Firefox
-checks it and on Erase the disk chooses it and lets Next go on: 122 checks, about 25 seconds. The tree before this change had
+browser and optional part are checked or selected, that a greyed-out Next says why, that Install beside Windows says what it
+does and the `-full` pages show how to make room in Windows; and that a reader's click on Firefox
+checks it and on Erase the disk chooses it and lets Next go on: 156 checks, about 30 seconds. The tree before this change had
 the Wi-Fi rows, the font cards, the time zones and the map as unnamed "unknown" nodes, every field as `entry ""`, nothing
 checked or selected and no step; the test fails with one name, one state, the step or Next's reason taken out. The same in the
 installer's tests: every sample page in a whole window (`every_page_says_its_step_names_its_controls_and_what_is_chosen`), the
@@ -462,8 +499,9 @@ yet.
   no file there is no page and no key. (Labyrinth installs what the medium does not carry at the first login, online.) A part
   left off takes its component's packages from the new system, except those a chosen part needs and those in `base_packages`.
 
-Modes: `erase` (the whole disk) and `manual` (partitions chosen by hand, Calamares-style). Not supported: shrinking a partition
-to make room automatically ("install alongside"), and partitions on more than one disk in one install.
+Modes: `erase` (the whole disk) and `manual` (partitions chosen by hand, Calamares-style; the window's Install beside Windows
+is a manual plan too). Not supported: shrinking a partition to make room (the window says how to shrink Windows' in Windows
+first), and partitions on more than one disk in one install.
 
 ## How the program installs
 

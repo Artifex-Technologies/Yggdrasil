@@ -11,8 +11,10 @@
 # unknown kind (egui's "unknown": a click target it was told nothing about); that the step indicator is in the tree as "Step N of 10" with the page's number; that what is chosen on the page is checked or
 # selected (the language, the layout and fonts, the hidden network's security, the keyboard's arrangement and layout, the time
 # zone, the disk, the way to install, the partition, the browser, the optional part); and that a greyed-out Next (or Install)
-# says why in its description. Then a reader's clicks: Firefox on the Browsers page becomes checked, and Erase the disk on the
-# Disk page becomes checked and lets Next go on.
+# says why in its description. On a disk that holds Windows "Install beside Windows" is a way to install, what it does its
+# description; with too little free space beside Windows (the `-full` pages) the note on making room in Windows first is on
+# the page. Then a reader's clicks: Firefox on the Browsers page becomes checked, and Erase the disk on the Disk page becomes
+# checked and lets Next go on.
 #
 #   tests/a11y/installer_a11y.sh [path/to/yggdrasil-installer]
 #       default: target/debug/yggdrasil-installer (cargo build in packages/installer); Yggdrasil's compositor:
@@ -128,6 +130,7 @@ check() { # check WHAT COMMAND...: "ok" when the command succeeds, else "FAIL"
     if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; fails=$((fails + 1)); fi
 }
 has() { grep -qxE "$2" "$1"; }
+lacks() { ! grep -qxE "$2" "$1"; }
 # a node a reader cannot name: an entry, a password field, a combo box or a dialog without a name, any control a reader can
 # click without one (a scroll bar's name is empty everywhere), or a node of no known role ("unknown": egui was not told what
 # it is, or "role N": a role walk_atspi.py does not know)
@@ -173,8 +176,8 @@ done_with() {
 running() { kill -0 "$installer_pid" 2> /dev/null; }
 shown_tree=""
 # PAGE STEP: each sample page, and the number of its step among the ten
-for p in welcome:1 appearance:2 network:3 network-hidden:3 keyboard:4 timezone:5 disk:6 disk-manual:6 disk-erase:6 account:7 \
-    browsers:8 extras:9 summary:10; do
+for p in welcome:1 appearance:2 network:3 network-hidden:3 keyboard:4 timezone:5 disk:6 disk-manual:6 disk-erase:6 \
+    disk-beside:6 disk-beside-full:6 disk-manual-full:6 account:7 browsers:8 extras:9 summary:10 summary-beside:10; do
     page=${p%:*}
     step=${p#*:}
     echo "--demo $page"
@@ -247,12 +250,14 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 keyboard:4 timezone:5
             check "$page: the disk chosen, checked, told apart by its description" \
                 has "$t" ' +radio button "Sample NVMe 1TB, 1\.0 TB" - /dev/nvme0n1 · NVMe · Windows \(NTFS 400 GB\), Recovery, EFI \[checked\] actions=click'
             check "$page: the other disk, not checked" has "$t" ' +radio button "Sample SSD 512GB, 512 GB" - /dev/sda · SATA · empty actions=click'
-            check "$page: the ways to install, neither chosen yet" has "$t" ' +radio button "Erase the disk" - .* actions=click'
+            check "$page: the ways to install, none chosen yet, beside Windows first, what it does its description" \
+                has "$t" ' +radio button "Install beside Windows" - .* goes into the 530 GB of free space after Windows; Windows and its files are kept actions=click'
+            check "$page: and" has "$t" ' +radio button "Erase the disk" - .* actions=click'
             check "$page: and" has "$t" ' +radio button "Choose partitions" - .* actions=click'
             check "$page: the encryption password fields, named" has "$t" ' +password text "Encryption password" actions=.*'
             check "$page: and" has "$t" ' +password text "Encryption password, the same again" actions=.*'
             check "$page: Next says why it waits" \
-                has "$t" ' +button "Next" - Choose how: erase the disk, or choose partitions \[disabled\] actions=click'
+                has "$t" ' +button "Next" - Choose how: beside Windows, erase the disk, or choose partitions \[disabled\] actions=click'
             ;;
         disk-manual)
             check "$page: the disk chosen, checked" has "$t" ' +radio button "Sample NVMe 1TB, 1\.0 TB" - .* \[checked\] actions=click'
@@ -267,6 +272,27 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 keyboard:4 timezone:5
         disk-erase)
             check "$page: the question, a dialog named after it" has "$t" ' +dialog "Erase Sample NVMe 1TB \(1\.0 TB\) and start copying\?"'
             check "$page: the way to install chosen, checked" has "$t" ' +radio button "Erase the disk" - .* \[checked\] actions=click'
+            ;;
+        disk-beside)
+            check "$page: the way to install chosen, checked" \
+                has "$t" ' +radio button "Install beside Windows" - .* goes into the 530 GB of free space after Windows; Windows and its files are kept \[checked\] actions=click'
+            check "$page: what it does and where the boot menu goes, said on the page" \
+                has "$t" " +label \".* goes into the 530 GB of free space after Windows; Windows and its files are kept\. Its boot menu goes onto Windows' EFI partition \(/dev/nvme0n1p1\) .*\""
+            check "$page: no note on making room" lacks "$t" ' +label "Make room in Windows first\. .*"'
+            check "$page: Next goes on" has "$t" ' +button "Next" actions=click'
+            ;;
+        disk-beside-full)
+            check "$page: the way to install chosen, checked, why it cannot yet its description" \
+                has "$t" ' +radio button "Install beside Windows" - Needs [0-9]+ GB of free space; the largest on this disk is 5 GB \[checked\] actions=click'
+            check "$page: how to make room in Windows first, on the page" \
+                has "$t" ' +label "Make room in Windows first\. .*Fast Startup.*powercfg /h off.*Disk Management, right-click C:, choose Shrink Volume and enter at least [0-9]+ MB\..*"'
+            check "$page: Next says why it waits" \
+                has "$t" ' +button "Next" - Installing beside Windows needs [0-9]+ GB of free space: make room in Windows first \[disabled\] actions=click'
+            ;;
+        disk-manual-full)
+            check "$page: the way to install chosen, checked" has "$t" ' +radio button "Choose partitions" - .* \[checked\] actions=click'
+            check "$page: how to make room in Windows first, on the page" has "$t" ' +label "Make room in Windows first\. .*Shrink Volume.*"'
+            check "$page: the partitions, a list" has "$t" ' +list box "Partitions"'
             ;;
         account)
             for f in "Your name" "Account name" "Computer's name"; do
@@ -294,6 +320,13 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 keyboard:4 timezone:5
             check "$page: the box to tick, named" has "$t" ' +check box "I understand that the changes listed above .*" actions=click'
             check "$page: Install says why it waits" \
                 has "$t" ' +button "Install" - Tick the box to confirm the changes to the disk \[disabled\] actions=click'
+            ;;
+        summary-beside)
+            check "$page: the disk's row says beside Windows" has "$t" ' +label "Sample NVMe 1TB \(1\.0 TB, /dev/nvme0n1\), beside Windows, below"'
+            check "$page: what happens to the disk, first" \
+                has "$t" ' +label "•  .* goes into the 530 GB of free space after Windows; Windows and its files are kept"'
+            check "$page: the box to tick says a new partition" \
+                has "$t" ' +check box "I understand that the changes listed above are made to the disk \(a new partition in its free space\)" actions=click'
             ;;
     esac
     if [ "$page" = disk ]; then

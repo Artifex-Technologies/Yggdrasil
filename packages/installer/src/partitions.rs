@@ -248,9 +248,10 @@ fn gap(out: &mut Vec<Seg>, from: u64, to: u64) {
 }
 
 impl Manual {
-    /// The screenshot demo (`yggdrasil-installer --demo disk-manual`): beside Windows, the free space as the new system, the EFI
-    /// partition kept and used.
-    pub fn demo(parts: &[Part], free_start: u64, free_size: u64) -> Manual {
+    /// Beside what is on the disk: the free space from `free_start` as the new system's / (btrfs, as Erase makes it), the
+    /// (first) EFI partition kept as it is and used. "Install beside Windows" is this layout (`beside`); `--demo disk-manual`
+    /// shows it chosen by hand.
+    pub fn beside(parts: &[Part], free_start: u64, free_size: u64) -> Manual {
         let mut m = Manual { next_id: 1, ..Manual::default() };
         m.create.push(NewPart { id: "1".into(), start: free_start, size: free_size });
         if let Some(efi) = parts.iter().find(|p| p.efi) {
@@ -260,6 +261,79 @@ impl Manual {
         m.selected = Some("new:1".into());
         m
     }
+}
+
+/// A partition of Windows' own: NTFS (not its small recovery partition) or BitLocker.
+fn windows_part(p: &Part) -> bool {
+    matches!(p.fstype.as_str(), "ntfs" | "BitLocker") && matches!(holds(p), Holds::Named(..))
+}
+
+/// Whether the disk holds Windows (YGG-66), as lsblk shows it to the live user, who cannot look inside a partition: a GPT disk
+/// with an EFI system partition and a partition of Windows' own (NTFS, not its recovery partition, or BitLocker). A Windows
+/// started the old way (BIOS, an MBR disk, no EFI partition) is not one GRUB can start, so it does not count. Whether Windows'
+/// boot manager is on the EFI partition is seen by the install program as root, which then adds Windows to the boot menu
+/// (install-system's beside.rs).
+pub fn holds_windows(parts: &[Part], table: &str) -> bool {
+    table == "gpt" && parts.iter().any(|p| p.efi) && parts.iter().any(windows_part)
+}
+
+/// "Install beside Windows" on a disk (YGG-66).
+#[derive(Clone, Debug)]
+pub enum Beside {
+    /// It fits: the new system's partitions (the layout `Manual::beside`, so the plan is a manual one), the size of the free
+    /// space it takes, and whether that lies after Windows (else before it).
+    Fits { manual: Manual, size: u64, after: bool },
+    /// Too little free space: the most there is in one piece (0: none), and what is needed.
+    TooSmall { largest: u64, needs: u64 },
+}
+
+/// Where "Install beside Windows" puts the new system: the largest free space on the disk, when it holds as much as Erase
+/// needs of a whole disk (`min_bytes`, the OS's `min_size_gb`, and never less than / needs): the install program's own choice
+/// (install_system::beside::place), so the plan's partition fits its check exactly.
+pub fn beside(disk_size: u64, parts: &[Part], min_bytes: u64) -> Beside {
+    let used: Vec<(i128, i128)> = parts.iter().map(|p| (i128::from(p.start), i128::from(p.size))).collect();
+    let windows_end = parts.iter().filter(|p| windows_part(p)).max_by_key(|p| p.size).map_or(0, |p| p.start + p.size);
+    match install_system::beside::place(&used, i128::from(disk_size), i128::from(min_bytes)) {
+        Ok((start, size)) => {
+            let (start, size) = (start as u64, size as u64);
+            Beside::Fits { manual: Manual::beside(parts, start, size), size, after: start >= windows_end }
+        }
+        Err(short) => Beside::TooSmall { largest: short.largest.max(0) as u64, needs: short.needs as u64 },
+    }
+}
+
+/// What "Install beside Windows" does, in the words the Disk page, the question before the disk work and the Summary use
+/// ("Labyrinth OS goes into the 530 GB of free space after Windows; Windows and its files are kept").
+pub fn beside_line(os: &str, size: u64, after: bool) -> String {
+    format!(
+        "{os} goes into the {} of free space {} Windows; Windows and its files are kept",
+        size_text(size),
+        if after { "after" } else { "before" }
+    )
+}
+
+/// Why Next waits when the disk has too little free space beside Windows.
+pub fn too_small_line(needs: u64) -> String {
+    format!("Installing beside Windows needs {} of free space: make room in Windows first", size_text(needs))
+}
+
+/// How to make room in Windows first (YGG-274): on the Disk page when the chosen disk holds Windows and has too little free
+/// space in one piece for installing beside it. Shrinking is Windows' own Disk Management's (it asks in MB, its MB a MiB);
+/// Fast Startup and hibernation off first, so Windows closes its disk fully rather than leaving it half-open for the next start.
+pub fn make_room_hint(needs: u64, largest: u64) -> String {
+    let has = if largest == 0 {
+        "This disk has no free space".to_string()
+    } else {
+        format!("The largest free space on this disk is {}", size_text(largest))
+    };
+    format!(
+        "Make room in Windows first. {has}, and installing beside Windows needs {} in one piece. In Windows, turn off Fast Startup \
+         (Control Panel > Power Options > Choose what the power buttons do) and hibernation (powercfg /h off, as administrator), so \
+         Windows closes its disk fully. Then open Disk Management, right-click C:, choose Shrink Volume and enter at least {} MB. \
+         Start from this USB stick again afterwards.",
+        size_text(needs),
+        needs.div_ceil(MIB)
+    )
 }
 
 /// A message of the install program's ("the EFI partition ...") as the window's sentences start.
@@ -689,6 +763,52 @@ mod tests {
         assert!(m.describe(size, &parts).iter().any(|l| l.contains("/dev/vda1 as /boot/efi, kept as it is")));
     }
 
+    /// Installing beside Windows (YGG-66): Windows as the live user sees it, the largest free space when it is big enough, and
+    /// the words for each case.
+    #[test]
+    fn beside_windows_takes_the_largest_free_space_when_it_is_enough() {
+        let (size, parts) = windows_disk();
+        assert!(holds_windows(&parts, "gpt"));
+        assert!(!holds_windows(&parts, "dos"), "no GRUB to start it from: an MBR disk");
+        assert!(!holds_windows(&parts[1..], "gpt"), "no EFI partition");
+        assert!(!holds_windows(&parts[..1], "gpt"), "only the EFI partition");
+        let mut recovery = parts.clone();
+        recovery[1].size = 700 * MIB;
+        assert!(!holds_windows(&recovery, "gpt"), "only a small unnamed NTFS partition: Windows' recovery partition");
+        let mut bitlocker = parts.clone();
+        bitlocker[1].fstype = "BitLocker".into();
+        assert!(holds_windows(&bitlocker, "gpt"));
+        // the free space after Windows (500 GB disk, 300 MiB + 299 GB used)
+        let Beside::Fits { manual, size: free, after } = beside(size, &parts, 30 << 30) else { panic!() };
+        let start = (MIB + 300 * MIB + 299 * GB).div_ceil(MIB) * MIB;
+        assert_eq!((free, after), ((size - MIB) / MIB * MIB - start, true));
+        assert_eq!(manual.create, [NewPart { id: "1".into(), start, size: free }]);
+        assert_eq!(manual.problem(size, &parts, "gpt"), None);
+        assert_eq!(
+            beside_line("Labyrinth OS", 120 << 30, true),
+            "Labyrinth OS goes into the 120 GB of free space after Windows; Windows and its files are kept"
+        );
+        assert!(beside_line("Labyrinth OS", 120 << 30, false).contains("free space before Windows"));
+        // not enough: what is needed and what there is, the OS's minimum or what / needs, whichever is more
+        let Beside::TooSmall { largest, needs } = beside(size, &parts, free + MIB) else { panic!() };
+        assert_eq!((largest, needs), (free, free + MIB));
+        let Beside::TooSmall { needs, .. } = beside(315 * GB, &parts, 10 << 30) else { panic!() };
+        assert_eq!(needs, 20 << 30, "/ needs 20 GB whatever the OS says");
+        assert_eq!(too_small_line(30 << 30), "Installing beside Windows needs 30 GB of free space: make room in Windows first");
+        // no free space at all
+        let Beside::TooSmall { largest: 0, needs } = beside(300 * MIB + 299 * GB + 2 * MIB, &parts, 30 << 30) else { panic!() };
+        let hint = make_room_hint(needs, 0);
+        assert!(
+            hint.starts_with(
+                "Make room in Windows first. This disk has no free space, and installing beside Windows needs 30 GB in one piece."
+            ),
+            "{hint}"
+        );
+        assert!(hint.contains("enter at least 30720 MB"), "{hint}");
+        assert!(make_room_hint(40 << 30, 3 << 30)
+            .contains("The largest free space on this disk is 3 GB, and installing beside Windows needs 40 GB"));
+    }
+
     #[test]
     fn a_mount_point_belongs_to_one_partition() {
         let mut m = Manual::default();
@@ -756,7 +876,7 @@ mod tests {
         let (size, parts) = windows_disk();
         let pal = yggdrasil_ui::theme::palette(true);
         let end = parts.iter().map(|p| p.start + p.size).max().unwrap();
-        let mut m = Manual::demo(&parts, end, size - end - MIB);
+        let mut m = Manual::beside(&parts, end, size - end - MIB);
         let nodes = tree(|u| ui(u, &pal, &mut m, size, &parts, "gpt"));
         let list = nodes.iter().find(|(_, n)| n.role() == Role::ListBox).expect("a list");
         assert_eq!(list.1.label(), Some("Partitions"));

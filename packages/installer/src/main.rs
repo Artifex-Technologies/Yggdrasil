@@ -140,6 +140,17 @@ fn parse_browsers(text: &str) -> Vec<Browser> {
         .unwrap_or_default()
 }
 
+/// How to install onto the chosen disk (the Disk page's choice).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    /// all of it, erased
+    Erase,
+    /// into its largest free space, Windows and its EFI partition kept (YGG-66; partitions::beside)
+    Beside,
+    /// partitions chosen by hand
+    Manual,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Disk {
     path: String,
@@ -321,12 +332,13 @@ fn login_from(name: &str) -> String {
     name.split_whitespace().next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase()
 }
 
-/// The OS's own account names that are not offered (its installer integration's `reserved_logins`), read as the install
-/// program reads its integration file.
-fn reserved_logins() -> HashSet<String> {
+/// The OS's settings as the install program reads them from its installer integration file (the defaults where it has none):
+/// its own account names that are not offered (`reserved_logins`) and the space Erase needs (`min_size_gb`), which installing
+/// beside Windows needs free.
+fn os_settings() -> install_system::conf::Os {
     use install_system::conf;
     let integration = conf::installer_integration(&conf::INTEGRATION_DIRS);
-    conf::configure(&integration, &conf::os_release("/etc/os-release"), None, None).map(|os| os.reserved_extra).unwrap_or_default()
+    conf::configure(&integration, &conf::os_release("/etc/os-release"), None, None).unwrap_or_default()
 }
 
 /// A message of the install program's ("that account name is taken by the system") as the window writes it, from a capital.
@@ -360,6 +372,33 @@ fn transport_name(tran: &str) -> Option<String> {
         other => return Some(other.to_uppercase()),
     };
     Some(name.to_string())
+}
+
+/// The disks as the install program's `--disks` lists them (JSON, from lsblk).
+fn parse_disks(v: &serde_json::Value) -> Vec<Disk> {
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_string();
+    let part = |p: &serde_json::Value| partitions::Part {
+        path: text(&p["path"]),
+        number: p["number"].as_u64().unwrap_or(0) as u32,
+        start: p["start"].as_u64().unwrap_or(0),
+        size: p["size"].as_u64().unwrap_or(0),
+        fstype: text(&p["fstype"]),
+        label: text(&p["label"]),
+        efi: p["efi"].as_bool().unwrap_or(false),
+        mounted: p["mounted"].as_bool().unwrap_or(false),
+        fs_free: p["fs_free"].as_u64(),
+    };
+    let disk = |d: &serde_json::Value| Disk {
+        path: text(&d["path"]),
+        size: d["size"].as_u64().unwrap_or(0),
+        model: text(&d["model"]),
+        removable: d["removable"].as_bool().unwrap_or(false),
+        transport: text(&d["transport"]),
+        big_enough: d["big_enough"].as_bool().unwrap_or(false),
+        table: text(&d["table"]),
+        parts: d["partitions"].as_array().map(|a| a.iter().map(part).collect()).unwrap_or_default(),
+    };
+    v.as_array().map(|a| a.iter().map(disk).collect()).unwrap_or_default()
 }
 
 /// A disk by its model and size, as a screen reader names it on the Disk page ("Sample NVMe 1TB, 1.0 TB").
@@ -616,11 +655,12 @@ struct App {
     zone: String,
     disks: Vec<Disk>,
     disk: Option<String>,
-    /// Partitions chosen by hand instead of erasing the whole disk.
-    manual_mode: bool,
-    /// Whether the way to install (erase, or partitions by hand) is chosen: by the person, or for them on a disk that holds
-    /// nothing (`choose_disk`).
+    /// How to install onto it: erase it, beside Windows, or partitions by hand.
+    way: Way,
+    /// Whether the way to install is chosen: by the person, or for them on a disk that holds nothing (`choose_disk`).
     mode_chosen: bool,
+    /// The free space installing beside Windows needs (the OS's `min_size_gb`: what Erase needs of a whole disk).
+    min_bytes: u64,
     manual: partitions::Manual,
     disk_error: Option<String>,
     encrypt: bool,
@@ -727,10 +767,11 @@ fn demo_disks() -> Vec<Disk> {
 }
 
 impl App {
-    /// `--demo welcome|network|network-hidden|keyboard|timezone|disk|disk-manual|disk-erase|disk-bitlocker|disk-bitlocker-erase|account|browsers|summary|close`:
-    /// a page filled with sample choices, for screenshots (`disk-bitlocker`: the sample Windows encrypted with BitLocker; `close`:
-    /// the question when the window is closed while the system is copied). Made-up networks too: NetworkManager is never asked
-    /// and nothing is joined. (`--demo already-running` is the second window's, `main`.)
+    /// `--demo welcome|network|network-hidden|keyboard|timezone|disk|disk-beside|disk-beside-full|disk-manual|disk-manual-full|disk-erase|disk-bitlocker|disk-bitlocker-erase|account|browsers|summary|summary-beside|close`:
+    /// a page filled with sample choices, for screenshots (`disk-bitlocker`: the sample Windows encrypted with BitLocker; `-full`:
+    /// Windows takes all of the sample disk but 5 GB, too little to install beside it; `close`: the question when the window is
+    /// closed while the system is copied). Made-up networks too: NetworkManager is never asked and nothing is joined.
+    /// (`--demo already-running` is the second window's, `main`.)
     fn demo(&mut self, what: &str) {
         self.demo = true;
         self.net = network::Net::new(network::DEMO);
@@ -754,6 +795,15 @@ impl App {
             windows.fstype = "BitLocker".into();
             windows.label = String::new();
         }
+        if what.ends_with("-full") {
+            // Windows' C: takes all of the disk but 5 GB, its recovery partition after it
+            const MIB: u64 = 1 << 20;
+            let d = &mut self.disks[0];
+            let (c, recovery) = (d.parts[2].start, d.parts[3].size);
+            let size = (d.size - MIB - (5 << 30) - recovery - c) / MIB * MIB;
+            d.parts[2].size = size;
+            d.parts[3].start = c + size;
+        }
         self.disk = Some("/dev/nvme0n1".into());
         // the sample disk holds Windows: `--demo disk` shows the page before the way to install is chosen, the others after
         self.mode_chosen = what != "disk" && what != "disk-bitlocker";
@@ -770,9 +820,13 @@ impl App {
             let d = &self.disks[0];
             let end = d.parts.iter().map(|p| p.start + p.size).max().unwrap_or(0);
             let free = (d.size - end - (1 << 20)) / (1 << 20) * (1 << 20);
-            self.manual = partitions::Manual::demo(&d.parts, end, free);
-            self.manual_mode = true;
+            self.manual = partitions::Manual::beside(&d.parts, end, free);
         }
+        self.way = match what {
+            "disk-manual" | "disk-manual-full" | "summary" => Way::Manual,
+            "disk-beside" | "disk-beside-full" | "summary-beside" => Way::Beside,
+            _ => Way::Erase,
+        };
         // the reserved names of the sample OS (Labyrinth's, beside the sample optional parts below) when the system has none
         if self.reserved_logins.is_empty() {
             self.reserved_logins = ["sarina", "heimdall"].iter().map(|s| s.to_string()).collect();
@@ -790,9 +844,16 @@ impl App {
             "keyboard" => Page::Keyboard,
             "appearance" | "font" => Page::Appearance,
             "timezone" => Page::TimeZone,
-            "disk" | "disk-manual" | "disk-erase" | "disk-bitlocker" | "disk-bitlocker-erase" => Page::Disk,
+            "disk"
+            | "disk-beside"
+            | "disk-beside-full"
+            | "disk-manual"
+            | "disk-manual-full"
+            | "disk-erase"
+            | "disk-bitlocker"
+            | "disk-bitlocker-erase" => Page::Disk,
             "account" => Page::Account,
-            "summary" => Page::Summary,
+            "summary" | "summary-beside" => Page::Summary,
             _ => Page::Welcome,
         };
         // the Disk page's question before the disk work starts
@@ -810,6 +871,7 @@ impl App {
     fn new() -> App {
         let command = yggdrasil_conf::integrations::first("installer").and_then(|i| i.command("command"));
         let os = os_name();
+        let settings = os_settings();
         let mut app = App {
             page: Page::Welcome,
             layout: yggdrasil_conf::DesktopLayout::MacOs,
@@ -838,8 +900,9 @@ impl App {
             zone: current_timezone(),
             disks: vec![],
             disk: None,
-            manual_mode: false,
+            way: Way::Erase,
             mode_chosen: false,
+            min_bytes: u64::try_from(settings.min_bytes).unwrap_or(u64::MAX),
             manual: partitions::Manual::default(),
             disk_error: None,
             encrypt: true,
@@ -848,7 +911,7 @@ impl App {
             name: String::new(),
             login: String::new(),
             login_touched: false,
-            reserved_logins: reserved_logins(),
+            reserved_logins: settings.reserved_extra,
             account_exists: install_system::sys::account_exists,
             known_account: Default::default(),
             pw: String::new(),
@@ -1012,44 +1075,24 @@ impl App {
         let out = Command::new(&cmd[0]).args(&cmd[1..]).arg("--disks").output();
         match out.ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()) {
             Some(v) => {
-                self.disks = v
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .map(|d| Disk {
-                                path: d["path"].as_str().unwrap_or("").to_string(),
-                                size: d["size"].as_u64().unwrap_or(0),
-                                model: d["model"].as_str().unwrap_or("").to_string(),
-                                removable: d["removable"].as_bool().unwrap_or(false),
-                                transport: d["transport"].as_str().unwrap_or("").to_string(),
-                                big_enough: d["big_enough"].as_bool().unwrap_or(false),
-                                table: d["table"].as_str().unwrap_or("").to_string(),
-                                parts: d["partitions"]
-                                    .as_array()
-                                    .map(|a| {
-                                        a.iter()
-                                            .map(|p| partitions::Part {
-                                                path: p["path"].as_str().unwrap_or("").to_string(),
-                                                number: p["number"].as_u64().unwrap_or(0) as u32,
-                                                start: p["start"].as_u64().unwrap_or(0),
-                                                size: p["size"].as_u64().unwrap_or(0),
-                                                fstype: p["fstype"].as_str().unwrap_or("").to_string(),
-                                                label: p["label"].as_str().unwrap_or("").to_string(),
-                                                efi: p["efi"].as_bool().unwrap_or(false),
-                                                mounted: p["mounted"].as_bool().unwrap_or(false),
-                                                fs_free: p["fs_free"].as_u64(),
-                                            })
-                                            .collect()
-                                    })
-                                    .unwrap_or_default(),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                self.disks = parse_disks(&v);
                 self.disk_error = None;
             }
             None => self.disk_error = Some("The disks could not be listed".into()),
         }
+    }
+
+    /// The Summary's "Changes to the disk": nothing when it is erased (its row says so); beside Windows, what that does first
+    /// ("Labyrinth OS goes into the 530 GB of free space after Windows; Windows and its files are kept"), then, as by hand, each
+    /// partition used.
+    fn disk_changes(&self) -> Vec<String> {
+        let (Some(d), Some(layout)) = (self.chosen_disk(), self.layout()) else { return vec![] };
+        let mut lines = vec![];
+        if let (Way::Beside, Some(partitions::Beside::Fits { size, after, .. })) = (self.way, self.beside()) {
+            lines.push(partitions::beside_line(&self.os, size, after));
+        }
+        lines.extend(layout.describe(d.size, &d.parts));
+        lines
     }
 
     /// What is still missing on a page before Next (None: it can go on).
@@ -1064,15 +1107,38 @@ impl App {
             return;
         }
         self.manual = partitions::Manual::default();
-        self.manual_mode = false;
+        self.way = Way::Erase;
         self.mode_chosen = self.disks.iter().find(|d| d.path == path).is_some_and(|d| !partitions::holds_something(&d.parts));
         self.disk = Some(path.to_string());
     }
 
-    /// "Erase the disk" (false) or "Choose partitions" (true) clicked.
-    fn choose_mode(&mut self, manual: bool) {
-        self.manual_mode = manual;
+    /// "Install beside Windows", "Erase the disk" or "Choose partitions" clicked.
+    fn choose_way(&mut self, way: Way) {
+        self.way = way;
         self.mode_chosen = true;
+    }
+
+    /// Whether the chosen disk holds Windows, so "Install beside Windows" is offered (partitions::holds_windows).
+    fn windows_on_disk(&self) -> bool {
+        self.chosen_disk().is_some_and(|d| partitions::holds_windows(&d.parts, &d.table))
+    }
+
+    /// Where "Install beside Windows" puts the new system on the chosen disk, when it holds Windows.
+    fn beside(&self) -> Option<partitions::Beside> {
+        self.chosen_disk().filter(|_| self.windows_on_disk()).map(|d| partitions::beside(d.size, &d.parts, self.min_bytes))
+    }
+
+    /// The disk's partitions as the plan describes them: the layout chosen by hand, or the one beside Windows (None: erased,
+    /// or no room beside Windows).
+    fn layout(&self) -> Option<partitions::Manual> {
+        match self.way {
+            Way::Erase => None,
+            Way::Manual => Some(self.manual.clone()),
+            Way::Beside => match self.beside() {
+                Some(partitions::Beside::Fits { manual, .. }) => Some(manual),
+                _ => None,
+            },
+        }
     }
 
     fn missing(&self, page: Page) -> Option<String> {
@@ -1080,11 +1146,15 @@ impl App {
             Page::Disk => {
                 if self.disk.is_none() {
                     Some("Choose a disk".into())
+                } else if !self.mode_chosen && self.windows_on_disk() {
+                    Some("Choose how: beside Windows, erase the disk, or choose partitions".into())
                 } else if !self.mode_chosen {
                     Some("Choose how: erase the disk, or choose partitions".into())
-                } else if let Some(p) =
-                    self.chosen_disk().filter(|_| self.manual_mode).and_then(|d| self.manual.problem(d.size, &d.parts, &d.table))
-                {
+                } else if let (Way::Beside, Some(partitions::Beside::TooSmall { needs, .. })) = (self.way, self.beside()) {
+                    Some(partitions::too_small_line(needs))
+                } else if self.way == Way::Beside && !self.windows_on_disk() {
+                    Some("Windows is not on this disk: choose how to install".into())
+                } else if let Some(p) = self.chosen_disk().zip(self.layout()).and_then(|(d, m)| m.problem(d.size, &d.parts, &d.table)) {
                     Some(p)
                 } else if self.encrypt && self.crypt_pw.chars().count() < 8 {
                     Some("The encryption password needs at least 8 characters".into())
@@ -1173,14 +1243,15 @@ impl App {
         }
     }
 
-    /// The Disk page: the disks, each told apart by its device, connection and contents; how to install (erase, or partitions
-    /// by hand); encryption. With BitLocker on any disk, the note to have Windows' recovery key saved first.
+    /// The Disk page: the disks, each told apart by its device, connection and contents; how to install (beside Windows when it
+    /// is on the disk, erase, or partitions by hand); encryption. With BitLocker on any disk, the note to have Windows' recovery
+    /// key saved first; with Windows on the chosen disk and too little free space beside it, how to make room in Windows.
     fn disk_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         heading(
             ui,
             pal,
             "Where to install",
-            "Choose the disk, then how: erase all of it, or choose partitions yourself (beside Windows, for one).",
+            "Choose the disk, then how: beside Windows when it is on the disk, erase all of it, or choose partitions yourself.",
         );
         for d in self.disks.clone() {
             let on = self.disk.as_deref() == Some(d.path.as_str());
@@ -1224,37 +1295,74 @@ impl App {
         }
         if let Some(d) = self.chosen_disk().cloned() {
             ui.add_space(12.0);
+            let beside = self.beside();
+            // what installing beside Windows would do, or why it cannot yet
+            let beside_what = match &beside {
+                Some(partitions::Beside::Fits { size, after, .. }) => partitions::beside_line(&self.os, *size, *after),
+                Some(partitions::Beside::TooSmall { needs, largest }) => format!(
+                    "Needs {} of free space; the largest on this disk is {}",
+                    partitions::size_text(*needs),
+                    partitions::size_text(*largest)
+                ),
+                None => String::new(),
+            };
+            let mut ways = vec![];
+            if beside.is_some() {
+                ways.push((Way::Beside, "Install beside Windows", beside_what));
+            }
+            ways.push((Way::Erase, "Erase the disk", format!("{} gets the whole disk: everything on it is erased", self.os)));
+            ways.push((Way::Manual, "Choose partitions", "Make, delete and pick partitions yourself".to_string()));
             ui.horizontal(|ui| {
-                for (manual, name, what) in [
-                    (false, "Erase the disk", format!("{} gets the whole disk: everything on it is erased", self.os)),
-                    (true, "Choose partitions", "Make, delete and pick partitions yourself".to_string()),
-                ] {
-                    let on = self.mode_chosen && self.manual_mode == manual;
+                for (way, name, what) in ways {
+                    let on = self.mode_chosen && self.way == way;
                     let b = egui::Button::new(RichText::new(name).color(if on { pal.on_accent() } else { pal.text }))
                         .fill(if on { pal.accent } else { pal.field })
                         .min_size(vec2(160.0, 32.0));
-                    let r = ui.add(b).on_hover_text(what);
-                    // the two ways to install, a choice of one (neither checked until one is chosen)
+                    let r = ui.add(b).on_hover_text(&what);
+                    // the ways to install, a choice of one (none checked until one is chosen); what each does, its hover
+                    // text, is its description
                     readers::choice(&r, egui::Role::RadioButton, name, on);
                     if r.clicked() {
-                        self.choose_mode(manual);
+                        self.choose_way(way);
                     }
                 }
             });
             // something on the disk: nothing is chosen for the person
             if !self.mode_chosen {
+                let choose = if beside.is_some() {
+                    "Install beside Windows to keep it, erase it, or choose partitions yourself."
+                } else {
+                    "Erase it, or choose partitions to keep what is on it and install beside it."
+                };
                 ui.add(
                     egui::Label::new(
-                        RichText::new(format!(
-                            "This disk holds {}. Erase it, or choose partitions to keep what is on it and install beside it.",
-                            partitions::contents(&d.parts)
-                        ))
-                        .color(pal.amber),
+                        RichText::new(format!("This disk holds {}. {choose}", partitions::contents(&d.parts))).color(pal.amber),
                     )
                     .wrap(),
                 );
             }
-            if self.manual_mode {
+            // beside Windows: where it goes, and where its boot menu goes
+            if let (Way::Beside, true, Some(partitions::Beside::Fits { size, after, .. })) = (self.way, self.mode_chosen, &beside) {
+                let esp = d.parts.iter().find(|p| p.efi).map(|p| p.path.clone()).unwrap_or_default();
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Label::new(format!(
+                        "{}. Its boot menu goes onto Windows' EFI partition ({esp}) beside Windows' own, and lets you choose {} or \
+                         Windows at each start.",
+                        partitions::beside_line(&self.os, *size, *after),
+                        self.os
+                    ))
+                    .wrap(),
+                );
+            }
+            // Windows without room beside it (YGG-274): how to make room in Windows first, unless the disk is to be erased
+            if let Some(partitions::Beside::TooSmall { needs, largest }) = beside {
+                if !(self.mode_chosen && self.way == Way::Erase) {
+                    ui.add_space(8.0);
+                    note_panel(ui, pal, &partitions::make_room_hint(needs, largest));
+                }
+            }
+            if self.way == Way::Manual && self.mode_chosen {
                 ui.add_space(8.0);
                 partitions::ui(ui, pal, &mut self.manual, d.size, &d.parts, &d.table);
             }
@@ -1262,7 +1370,7 @@ impl App {
         ui.add_space(16.0);
         ui.checkbox(
             &mut self.encrypt,
-            if self.manual_mode { "Encrypt the system partition (/, recommended)" } else { "Encrypt the disk (recommended)" },
+            if self.way == Way::Erase { "Encrypt the disk (recommended)" } else { "Encrypt the system partition (/, recommended)" },
         );
         ui.label(RichText::new("Without this password nobody can read the disk, even with the computer in hand. It is asked each time the computer starts. If you forget it, the data cannot be recovered.").color(pal.dim));
         if self.encrypt {
@@ -1317,11 +1425,20 @@ impl App {
                 obj.insert("extras".into(), serde_json::json!(self.chosen_extras));
             }
         }
-        if self.manual_mode {
+        if self.way != Way::Erase {
             if let (Some(d), Some(obj)) = (self.chosen_disk(), plan.as_object_mut()) {
-                if let Some(m) = self.manual.plan(&d.parts).as_object() {
-                    for (k, v) in m {
-                        obj.insert(k.clone(), v.clone());
+                match self.layout() {
+                    Some(layout) => {
+                        if let Some(m) = layout.plan(&d.parts).as_object() {
+                            for (k, v) in m {
+                                obj.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                    // beside Windows without room (Next waits): never a plan that erases the disk; the install program refuses
+                    // this one
+                    None => {
+                        obj.insert("mode".into(), serde_json::json!("none"));
                     }
                 }
             }
@@ -1370,16 +1487,19 @@ impl App {
             .unwrap_or_default();
         let what = chosen.map(describe_disk).unwrap_or_default();
         let bitlocker = chosen.is_some_and(|d| partitions::has_bitlocker(&d.parts));
-        let (title, body) = if self.manual_mode {
-            (
+        let (title, body) = match (self.way, self.beside()) {
+            (Way::Beside, Some(partitions::Beside::Fits { size, after, .. })) => (
+                format!("Install beside Windows on {disk} and start copying?"),
+                format!("{}. The new partition is made now, and {} is copied onto it while you answer the remaining questions; its boot menu goes onto Windows' EFI partition beside Windows' own. Closing the installer after this leaves the new partition unfinished, and Windows as it is.", partitions::beside_line(&self.os, size, after), self.os),
+            ),
+            (Way::Manual, _) => (
                 "Change the disk and start copying?".to_string(),
                 format!("The changes to {disk} are made now: deleted and formatted partitions lose what is on them. {} is copied onto it while you answer the remaining questions. Closing the installer after this leaves the disk changed.", self.os),
-            )
-        } else {
-            (
+            ),
+            _ => (
                 format!("Erase {disk} and start copying?"),
                 format!("Everything on it is erased now, and {} is copied onto it while you answer the remaining questions. Closing the installer after this leaves the disk erased.", self.os),
-            )
+            ),
         };
         let (mut go, mut cancel) = (false, false);
         let id = egui::Id::unique("erase-question");
@@ -1402,7 +1522,11 @@ impl App {
             let width = ui.ctx().data(|d| d.get_temp::<f32>(width_id)).unwrap_or(90.0 + ui.spacing().item_spacing.x + 180.0);
             ui.horizontal(|ui| {
                 ui.add_space((ui.available_width() - width).max(0.0));
-                let label = if self.manual_mode { "Change and start copying" } else { "Erase and start copying" };
+                let label = match self.way {
+                    Way::Beside => "Install and start copying",
+                    Way::Manual => "Change and start copying",
+                    Way::Erase => "Erase and start copying",
+                };
                 let c = ui.add(egui::Button::new("Cancel").min_size(vec2(90.0, 34.0)));
                 let g = ui.add(egui::Button::new(RichText::new(label).color(pal.on_accent())).fill(pal.red).min_size(vec2(180.0, 34.0)));
                 (cancel, go) = (c.clicked(), g.clicked());
@@ -1651,10 +1775,10 @@ impl App {
         } else {
             format!("{} is being installed onto {disk}.", self.os)
         };
-        let half = if self.manual_mode {
-            "the partitions changed so far stay changed, and the new system on them does not start until you install again"
-        } else {
-            "it was erased, and it holds no working system until you install again"
+        let half = match self.way {
+            Way::Manual => "the partitions changed so far stay changed, and the new system on them does not start until you install again",
+            Way::Beside => "Windows is kept, and the new partition beside it holds no working system until you install again",
+            Way::Erase => "it was erased, and it holds no working system until you install again",
         };
         let (title, body) = match ask {
             CloseAsk::Ask => (
@@ -1755,9 +1879,14 @@ const BITLOCKER_NOTE: &str = "Windows on this computer is encrypted with BitLock
 /// The BitLocker note, in amber on a panel of its own: on the Disk page when any disk has BitLocker, and in the question before
 /// the disk work when that disk is the one chosen.
 fn bitlocker_note(ui: &mut egui::Ui, pal: &Palette) {
+    note_panel(ui, pal, BITLOCKER_NOTE);
+}
+
+/// A note in amber on a panel of its own (the BitLocker note, how to make room in Windows).
+fn note_panel(ui: &mut egui::Ui, pal: &Palette, text: &str) {
     egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
         ui.set_max_width(620.0);
-        ui.add(egui::Label::new(RichText::new(BITLOCKER_NOTE).color(pal.amber)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).color(pal.amber)).wrap());
     });
 }
 
@@ -2161,7 +2290,7 @@ impl eframe::App for App {
                             ("Keyboard", self.kb_chosen().map(KbChoice::label).unwrap_or_else(|| self.keymap.clone())),
                             ("Time zone", self.zones.catalog().label(&self.zone)),
                             ("Network", net_state.summary()),
-                            ("Disk", disk.map(|d| format!("{} ({}, {}), {}", if d.model.is_empty() { "Disk" } else { &d.model }, size_text(d.size), d.path, if self.manual_mode { "partitions chosen below" } else { "erased" })).unwrap_or_default()),
+                            ("Disk", disk.map(|d| format!("{} ({}, {}), {}", if d.model.is_empty() { "Disk" } else { &d.model }, size_text(d.size), d.path, match self.way { Way::Erase => "erased", Way::Beside => "beside Windows, below", Way::Manual => "partitions chosen below" })).unwrap_or_default()),
                             ("Encryption", if self.encrypt { "on".to_string() } else { "off".to_string() }),
                             ("Account", format!("{} ({})", self.name.trim(), self.login)),
                             ("Computer's name", self.hostname.clone()),
@@ -2191,13 +2320,12 @@ impl eframe::App for App {
                                 ui.end_row();
                             }
                         });
-                        if self.manual_mode {
-                            if let Some(d) = disk {
-                                ui.add_space(10.0);
-                                ui.label(RichText::new("Changes to the disk").color(pal.dim));
-                                for line in self.manual.describe(d.size, &d.parts) {
-                                    ui.label(format!("•  {line}"));
-                                }
+                        let changes = self.disk_changes();
+                        if !changes.is_empty() {
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("Changes to the disk").color(pal.dim));
+                            for line in changes {
+                                ui.add(egui::Label::new(format!("•  {line}")).wrap());
                             }
                         }
                         if let Some(note) = network::summary_note(self.net.snap.as_ref()) {
@@ -2217,7 +2345,11 @@ impl eframe::App for App {
                         ui.add_space(16.0);
                         let agree = if self.started {
                             ""
-                        } else if self.manual_mode { "I understand that the changes listed above are made to the disk (deleted and formatted partitions lose what is on them)" } else { "I understand that everything on this disk will be erased" };
+                        } else { match self.way {
+                            Way::Manual => "I understand that the changes listed above are made to the disk (deleted and formatted partitions lose what is on them)",
+                            Way::Beside => "I understand that the changes listed above are made to the disk (a new partition in its free space)",
+                            Way::Erase => "I understand that everything on this disk will be erased",
+                        } };
                         if !agree.is_empty() {
                             ui.checkbox(&mut self.agree, RichText::new(agree).color(pal.amber));
                         }
@@ -2658,7 +2790,7 @@ mod tests {
     fn the_demo_never_installs_and_its_manual_plan_is_valid() {
         let mut app = App::new();
         app.demo("disk-manual");
-        assert!(app.demo && app.command.is_none() && app.page == Page::Disk && app.manual_mode);
+        assert!(app.demo && app.command.is_none() && app.page == Page::Disk && app.way == Way::Manual);
         assert!((app.net.backend.join)(&yggdrasil_netjoin::join::Request::new("Example-5G", "x")).is_err(), "the demo joins no network");
         let d = app.chosen_disk().unwrap().clone();
         assert_eq!(app.manual.problem(d.size, &d.parts, &d.table), None, "{:?}", app.manual.problem(d.size, &d.parts, &d.table));
@@ -2977,13 +3109,18 @@ mod tests {
             app.choose_disk(&path);
             assert_eq!(app.disk.as_deref(), Some(path.as_str()));
             if empty {
-                assert!(app.mode_chosen && !app.manual_mode, "{path}: an empty disk is erased unless they say otherwise");
+                assert!(app.mode_chosen && app.way == Way::Erase, "{path}: an empty disk is erased unless they say otherwise");
                 assert_eq!(app.missing(Page::Disk), None);
             } else {
                 assert!(!app.mode_chosen, "{path}: nothing chosen for the person");
-                assert_eq!(app.missing(Page::Disk).as_deref(), Some("Choose how: erase the disk, or choose partitions"));
-                app.choose_mode(false);
-                assert!(app.mode_chosen && !app.manual_mode);
+                let how = if app.windows_on_disk() {
+                    "Choose how: beside Windows, erase the disk, or choose partitions"
+                } else {
+                    "Choose how: erase the disk, or choose partitions"
+                };
+                assert_eq!(app.missing(Page::Disk).as_deref(), Some(how), "{path}");
+                app.choose_way(Way::Erase);
+                assert!(app.mode_chosen && app.way == Way::Erase);
                 assert_eq!(app.missing(Page::Disk), None, "{path}: erasing it, chosen");
             }
         }
@@ -2991,19 +3128,289 @@ mod tests {
         let mut app = App::new();
         app.disks = demo_disks();
         app.choose_disk("/dev/nvme0n1");
-        app.choose_mode(true);
+        app.choose_way(Way::Manual);
         app.choose_disk("/dev/nvme0n1");
-        assert!(app.mode_chosen && app.manual_mode, "the same disk: kept");
+        assert!(app.mode_chosen && app.way == Way::Manual, "the same disk: kept");
         app.choose_disk("/dev/sda");
-        assert!(app.mode_chosen && !app.manual_mode, "the empty disk: erase");
+        assert!(app.mode_chosen && app.way == Way::Erase, "the empty disk: erase");
         app.choose_disk("/dev/nvme0n1");
-        assert!(!app.mode_chosen && !app.manual_mode, "back to the disk with Windows: nothing chosen again");
+        assert!(!app.mode_chosen && app.way == Way::Erase, "back to the disk with Windows: nothing chosen again");
         // the demo: `disk` before the choice, the others after it
         let mut app = App::new();
         app.demo("disk");
         assert!(!app.mode_chosen && app.missing(Page::Disk).is_some());
         app.demo("disk-erase");
         assert!(app.mode_chosen);
+    }
+
+    /// The window's whole tree after a few frames, as a screen reader finds it: each node's text (label or value).
+    fn window_says(app: &mut App) -> Vec<String> {
+        use crate::readers::tests::tree_after;
+        let mut frame = eframe::Frame::_new_kittest();
+        let nodes = tree_after(3, |ui| eframe::App::ui(app, ui, &mut frame));
+        nodes.iter().filter_map(|(_, n)| n.value().or(n.label()).map(str::to_string)).collect()
+    }
+
+    /// Whether the Disk page offers "Install beside Windows" for the chosen disk.
+    fn offers_beside(app: &mut App) -> bool {
+        use crate::readers::tests::tree;
+        use egui::accesskit::Role;
+        let pal = theme::palette(true);
+        let nodes = tree(|ui| app.disk_page(ui, &pal));
+        nodes.iter().any(|(_, n)| n.role() == Role::RadioButton && n.label() == Some("Install beside Windows"))
+    }
+
+    /// "Install beside Windows" (YGG-66) is offered only for a disk that holds Windows as lsblk shows it to the live user: a GPT
+    /// disk with an EFI partition and an NTFS (not only a recovery partition) or BitLocker one. The install program's `--disks`
+    /// JSON as the window reads it, for the disks one meets.
+    #[test]
+    fn install_beside_windows_is_offered_only_for_a_disk_that_holds_windows() {
+        for (d, _) in described() {
+            let windows = d.parts.iter().any(|p| matches!(p.fstype.as_str(), "ntfs" | "BitLocker"));
+            let path = d.path.clone();
+            let mut app = App::new();
+            app.disks = vec![d];
+            app.choose_disk(&path);
+            assert_eq!(app.windows_on_disk(), windows, "{path}");
+            assert_eq!(offers_beside(&mut app), windows, "{path}: the choice on the page");
+            // chosen anyway (a disk changed under the window): Next waits, and the plan erases nothing
+            app.choose_way(Way::Beside);
+            if !windows {
+                assert_eq!(app.missing(Page::Disk).as_deref(), Some("Windows is not on this disk: choose how to install"), "{path}");
+                assert_eq!(app.plan()["mode"], "none", "{path}");
+            }
+        }
+        let gpt_windows = r#"{"path": "/dev/nvme0n1", "size": 512110190592, "model": "Sample", "removable": false, "transport": "nvme",
+            "big_enough": true, "table": "gpt", "partitions": [
+            {"path": "/dev/nvme0n1p1", "number": 1, "start": 1048576, "size": 104857600, "fstype": "vfat", "label": "", "efi": true, "mounted": false, "fs_free": null},
+            {"path": "/dev/nvme0n1p2", "number": 2, "start": 105906176, "size": 16777216, "fstype": null, "label": null, "efi": false, "mounted": false, "fs_free": null},
+            {"path": "/dev/nvme0n1p3", "number": 3, "start": 122683392, "size": 214748364800, "fstype": "ntfs", "label": "", "efi": false, "mounted": false, "fs_free": null},
+            {"path": "/dev/nvme0n1p4", "number": 4, "start": 214871048192, "size": 786432000, "fstype": "ntfs", "label": "", "efi": false, "mounted": false, "fs_free": null}],
+            "free": []}"#;
+        let one = |table: &str, parts: &[(&str, &str, u64, bool)]| {
+            let mut at = 1u64 << 20;
+            let parts: Vec<String> = parts
+                .iter()
+                .enumerate()
+                .map(|(i, (fs, label, size, efi))| {
+                    let p = format!(
+                        r#"{{"path": "/dev/sda{n}", "number": {n}, "start": {at}, "size": {size}, "fstype": {fs}, "label": "{label}", "efi": {efi}, "mounted": false, "fs_free": null}}"#,
+                        n = i + 1,
+                        fs = if fs.is_empty() { "null".to_string() } else { format!("{fs:?}") }
+                    );
+                    at += size;
+                    p
+                })
+                .collect();
+            format!(
+                r#"{{"path": "/dev/sda", "size": 512110190592, "model": "Sample", "removable": false, "transport": "sata", "big_enough": true, "table": "{table}", "partitions": [{}], "free": []}}"#,
+                parts.join(",")
+            )
+        };
+        let cases = [
+            ("Windows on a GPT disk", gpt_windows.to_string(), true),
+            (
+                "BitLocker",
+                one("gpt", &[("vfat", "", 100 * MIB, true), ("", "", 16 * MIB, false), ("BitLocker", "", 200 * GIB, false)]),
+                true,
+            ),
+            ("a labelled C:", one("gpt", &[("vfat", "SYSTEM", 300 * MIB, true), ("ntfs", "Windows", 300 * GIB, false)]), true),
+            (
+                "Windows started the old way (MBR, no EFI partition)",
+                one("dos", &[("ntfs", "System Reserved", 500 * MIB, false), ("ntfs", "", 200 * GIB, false)]),
+                false,
+            ),
+            ("Windows' partitions on a GPT disk without an EFI partition", one("gpt", &[("ntfs", "", 200 * GIB, false)]), false),
+            ("an NTFS stick", one("dos", &[("ntfs", "STICK", 64 * GIB, false)]), false),
+            ("only a recovery partition left", one("gpt", &[("vfat", "", 100 * MIB, true), ("ntfs", "Recovery", 750 * MIB, false)]), false),
+            ("Linux", one("gpt", &[("vfat", "", GIB, true), ("ext4", "", 200 * GIB, false)]), false),
+            ("empty", one("", &[]), false),
+        ];
+        for (what, json, windows) in cases {
+            let disks = parse_disks(&serde_json::from_str(&format!("[{json}]")).unwrap());
+            assert_eq!(disks.len(), 1, "{what}");
+            let d = &disks[0];
+            assert_eq!(partitions::holds_windows(&d.parts, &d.table), windows, "{what}");
+            let mut app = App::new();
+            let path = d.path.clone();
+            app.disks = disks;
+            app.choose_disk(&path);
+            assert_eq!(offers_beside(&mut app), windows, "{what}: the choice on the page");
+        }
+    }
+
+    /// The beside plan (YGG-66): a manual plan the install program accepts as it is, its one new partition the largest free
+    /// space on the disk, Windows' EFI partition used as it is, nothing deleted, no new table.
+    #[test]
+    fn beside_windows_the_plan_takes_the_largest_free_space_and_the_install_accepts_it() {
+        use install_system::pyjson::Int;
+        let mut app = App::new();
+        app.demo("disk-beside");
+        assert_eq!(app.missing(Page::Disk), None);
+        let d = app.chosen_disk().unwrap().clone();
+        let end = d.parts.iter().map(|p| p.start + p.size).max().unwrap();
+        let plan = app.plan();
+        assert_eq!(plan["mode"], "manual");
+        assert_eq!((&plan["new_table"], &plan["delete"]), (&serde_json::json!(false), &serde_json::json!([])));
+        let create = plan["create"].as_array().unwrap();
+        assert_eq!(create.len(), 1);
+        let (start, size) = (create[0]["start"].as_u64().unwrap(), create[0]["size"].as_u64().unwrap());
+        assert_eq!(start, end.div_ceil(MIB) * MIB, "right after the recovery partition");
+        assert_eq!(start + size, (d.size - MIB) / MIB * MIB, "to one MiB before the end");
+        assert_eq!(create[0]["kind"], "linux");
+        assert_eq!(
+            plan["use"],
+            serde_json::json!([
+                {"part": "/dev/nvme0n1p1", "mount": "/boot/efi", "format": null},
+                {"part": "new:1", "mount": "/", "format": "btrfs"},
+            ])
+        );
+        assert_eq!((&plan["encrypt"], &plan["disk"]), (&serde_json::json!(true), &serde_json::json!("/dev/nvme0n1")));
+        // the install program's checks: the plan, then the plan against the disk as root reads it (the EFI partition's free
+        // space too); the demo's sample browsers and optional parts are no OS's, and not what this is about
+        let mut plan = plan;
+        for key in ["browsers", "default_browser", "extras"] {
+            plan.as_object_mut().unwrap().remove(key);
+        }
+        let read = install_system::read_plan(plan.to_string().as_bytes()).unwrap();
+        let os = install_system::conf::Os { reserved_extra: app.reserved_logins.clone(), ..Default::default() };
+        let mut exists = |_: &str| false;
+        let mut ask = install_system::plan::Ask { zoneinfo: "/usr/share/zoneinfo", account_exists: &mut exists };
+        assert_eq!(install_system::plan::check_plan(&read, &os, &mut ask), None);
+        let i = |v: u64| Int::new(i128::from(v));
+        let py = |t: &str| install_system::pyjson::s(t);
+        let disk = install_system::disks::Disk {
+            path: py(&d.path),
+            size: i(d.size),
+            model: d.model.clone(),
+            removable: false,
+            transport: py(&d.transport),
+            big_enough: true,
+            table: py(&d.table),
+            partitions: d
+                .parts
+                .iter()
+                .map(|p| install_system::disks::Part {
+                    path: py(&p.path),
+                    number: i(u64::from(p.number)),
+                    start: i(p.start),
+                    size: i(p.size),
+                    fstype: py(&p.fstype),
+                    label: py(&p.label),
+                    efi: p.efi,
+                    mounted: false,
+                    fs_free: p.efi.then_some(200 << 20),
+                })
+                .collect(),
+            free: vec![],
+        };
+        assert_eq!(install_system::install::manual_fits(&read, &disk).unwrap(), None);
+
+        // the bigger of two free spaces, before Windows here
+        let mut app = App::new();
+        app.min_bytes = 30 * GIB;
+        app.encrypt = false;
+        let mut d = sample_disk("/dev/sda", "sata", &[(1, 300 * MIB, "vfat", "", true), (2, 16 * MIB, "", "", false)]);
+        let c = partitions::Part {
+            path: "/dev/sda3".into(),
+            number: 3,
+            start: 317 * MIB + 400 * GIB,
+            size: 500 * GIB,
+            fstype: "ntfs".into(),
+            label: String::new(),
+            efi: false,
+            mounted: false,
+            fs_free: None,
+        };
+        d.parts.push(c);
+        app.disks = vec![d.clone()];
+        app.choose_disk("/dev/sda");
+        app.choose_way(Way::Beside);
+        let Some(partitions::Beside::Fits { size, after, .. }) = app.beside() else { panic!("{:?}", app.beside()) };
+        assert_eq!((size, after), (400 * GIB, false));
+        assert_eq!(app.plan()["create"][0]["start"], serde_json::json!(317 * MIB));
+        assert_eq!(app.missing(Page::Disk), None);
+        assert_eq!(
+            app.disk_changes()[0],
+            format!("{} goes into the 400 GB of free space before Windows; Windows and its files are kept", app.os)
+        );
+    }
+
+    /// What installing beside Windows does, said the same way on the Disk page, in the question before the disk work and in the
+    /// Summary (YGG-66): where the new system goes, its size, and that Windows and its files are kept.
+    #[test]
+    fn beside_windows_the_page_the_question_and_the_summary_say_what_happens() {
+        let mut app = App::new();
+        app.demo("disk-beside");
+        let line = format!("{} goes into the 530 GB of free space after Windows; Windows and its files are kept", app.os);
+        let said = window_says(&mut app);
+        assert!(said.iter().any(|t| t.starts_with(&line) && t.contains("Windows' EFI partition (/dev/nvme0n1p1)")), "{said:?}");
+        assert!(!said.iter().any(|t| t.contains("Shrink Volume")), "room enough: no hint");
+        // the question before the disk work
+        app.confirm_erase = true;
+        let said = question_says(&mut app);
+        assert!(said.iter().any(|t| t == "Install beside Windows on Sample NVMe 1TB (1.0 TB) and start copying?"), "{said:?}");
+        assert!(said.iter().any(|t| t.starts_with(&line)), "{said:?}");
+        assert!(said.iter().any(|t| t == "Install and start copying"), "{said:?}");
+        assert!(!said.iter().any(|t| t.contains("erased") || t.contains("Erase")), "nothing is erased: {said:?}");
+        // the Summary
+        let mut app = App::new();
+        app.demo("summary-beside");
+        let said = window_says(&mut app);
+        assert!(said.iter().any(|t| t == "Sample NVMe 1TB (1.0 TB, /dev/nvme0n1), beside Windows, below"), "{said:?}");
+        let bullets: Vec<&String> = said.iter().filter(|t| t.starts_with("•")).collect();
+        assert_eq!(
+            bullets,
+            [
+                &format!("•  {line}"),
+                &"•  /dev/nvme0n1p1 as /boot/efi, kept as it is".to_string(),
+                &"•  new 530 GB partition as /, formatted as btrfs".to_string()
+            ],
+            "{said:?}"
+        );
+        assert!(said.iter().any(|t| t.contains("(a new partition in its free space)")), "{said:?}");
+        assert!(!said.iter().any(|t| t.contains("will be erased")), "{said:?}");
+    }
+
+    /// Too little free space beside Windows (YGG-274): the Disk page says how to make room in Windows first (Fast Startup and
+    /// hibernation off, then Shrink Volume in Disk Management, in MB), Next waits saying how much is needed; erasing the disk
+    /// instead needs no hint. Choosing partitions by hand on such a disk shows the hint too.
+    #[test]
+    fn too_little_room_beside_windows_says_how_to_make_it_in_windows() {
+        use egui::accesskit::Role;
+        for page in ["disk-beside-full", "disk-manual-full", "disk-beside", "disk-erase"] {
+            let mut app = App::new();
+            app.demo(page);
+            app.min_bytes = 30 * GIB;
+            let full = page.ends_with("-full");
+            let hint = partitions::make_room_hint(30 * GIB, 5 * GIB);
+            let shown = page_says(&mut app, App::disk_page).iter().any(|(_, t)| *t == hint);
+            assert_eq!(shown, full, "{page}");
+            if page == "disk-beside-full" {
+                assert_eq!(
+                    app.missing(Page::Disk).as_deref(),
+                    Some("Installing beside Windows needs 30 GB of free space: make room in Windows first")
+                );
+                assert_eq!(app.plan()["mode"], "none", "never a plan that erases");
+                let said = page_says(&mut app, App::disk_page);
+                assert!(said.iter().any(|(r, t)| *r == Role::RadioButton && t == "Install beside Windows"), "still offered");
+                let pal = theme::palette(true);
+                let nodes = crate::readers::tests::tree(|ui| app.disk_page(ui, &pal));
+                let beside = nodes.iter().find(|(_, n)| n.label() == Some("Install beside Windows")).unwrap();
+                assert_eq!(beside.1.description(), Some("Needs 30 GB of free space; the largest on this disk is 5 GB"));
+                // erasing instead: no hint, nothing waits
+                app.choose_way(Way::Erase);
+                assert!(!page_says(&mut app, App::disk_page).iter().any(|(_, t)| *t == hint));
+                assert_eq!(app.missing(Page::Disk), None);
+            }
+        }
+        assert_eq!(
+            partitions::make_room_hint(30 * GIB, 5 * GIB),
+            "Make room in Windows first. The largest free space on this disk is 5 GB, and installing beside Windows needs 30 GB in \
+             one piece. In Windows, turn off Fast Startup (Control Panel > Power Options > Choose what the power buttons do) and \
+             hibernation (powercfg /h off, as administrator), so Windows closes its disk fully. Then open Disk Management, \
+             right-click C:, choose Shrink Volume and enter at least 30720 MB. Start from this USB stick again afterwards."
+        );
     }
 
     /// The erase question as a screen reader finds it: a dialog named after its question, with the disk's description in it;
@@ -3016,7 +3423,7 @@ mod tests {
         let pal = theme::palette(true);
         let mut app = App::new();
         app.demo("disk");
-        app.choose_mode(false);
+        app.choose_way(Way::Erase);
         let mut field = String::from("sample-passphrase");
         let mut frame = |app: &mut App, events: Vec<egui::Event>| {
             let input = egui::RawInput {
@@ -3101,13 +3508,13 @@ mod tests {
             assert!(BITLOCKER_NOTE.contains(words), "{words}");
         }
         // a warning, never a reason to wait
-        app.choose_mode(false);
+        app.choose_way(Way::Erase);
         assert_eq!(app.missing(Page::Disk), None);
-        // the question, erasing that disk or changing it by hand
-        for manual in [false, true] {
-            app.manual_mode = manual;
+        // the question, erasing that disk, installing beside Windows on it or changing it by hand
+        for way in [Way::Erase, Way::Beside, Way::Manual] {
+            app.way = way;
             let said = question_says(&mut app);
-            assert!(said.iter().any(|t| t == BITLOCKER_NOTE), "manual {manual}: {said:?}");
+            assert!(said.iter().any(|t| t == BITLOCKER_NOTE), "{way:?}: {said:?}");
             assert!(said.iter().any(|t| t == "/dev/nvme0n1 · NVMe · Windows (BitLocker 400 GB), Recovery, EFI"));
         }
         // the empty disk chosen: the page still says it (Windows is still on this computer), the question does not
@@ -3126,7 +3533,7 @@ mod tests {
         let checked = |n: &Node| n.toggled() == Some(Toggled::True);
         let selected = |n: &Node| n.is_selected() == Some(true);
         type Chosen = (Role, &'static str, fn(&Node) -> bool);
-        let chosen: [(&str, usize, Option<Chosen>); 13] = [
+        let chosen: [(&str, usize, Option<Chosen>); 17] = [
             ("welcome", 1, Some((Role::ListBoxOption, "English (United States)   (en_US.UTF-8)", selected))),
             ("appearance", 2, Some((Role::RadioButton, "macOS-style", checked))),
             ("network", 3, None),
@@ -3136,10 +3543,14 @@ mod tests {
             ("disk", 6, Some((Role::RadioButton, "Sample NVMe 1TB, 1.0 TB", checked))),
             ("disk-manual", 6, Some((Role::ListBoxOption, "New partition, 530 GB", selected))),
             ("disk-erase", 6, Some((Role::RadioButton, "Erase the disk", checked))),
+            ("disk-beside", 6, Some((Role::RadioButton, "Install beside Windows", checked))),
+            ("disk-beside-full", 6, Some((Role::RadioButton, "Install beside Windows", checked))),
+            ("disk-manual-full", 6, Some((Role::RadioButton, "Choose partitions", checked))),
             ("account", 7, None),
             ("browsers", 8, Some((Role::CheckBox, "Vivaldi", checked))),
             ("extras", 9, Some((Role::CheckBox, "Sarina", checked))),
             ("summary", 10, None),
+            ("summary-beside", 10, None),
         ];
         for (page, step, chosen) in chosen {
             let mut app = App::new();
@@ -3205,6 +3616,7 @@ mod tests {
             .map(|(_, n)| (n.label().map(str::to_string), n.toggled(), n.is_disabled(), n.description().map(str::to_string)))
             .collect();
         let erase = format!("{} gets the whole disk: everything on it is erased", app.os);
+        let beside = format!("{} goes into the 530 GB of free space after Windows; Windows and its files are kept", app.os);
         assert_eq!(
             radios,
             [
@@ -3215,6 +3627,7 @@ mod tests {
                     true,
                     s("/dev/sda · SATA · empty. Too small: at least 30 GB are needed")
                 ),
+                (s("Install beside Windows"), Some(Toggled::False), false, Some(beside)),
                 (s("Erase the disk"), Some(Toggled::False), false, Some(erase)),
                 (s("Choose partitions"), Some(Toggled::False), false, s("Make, delete and pick partitions yourself")),
             ],
@@ -3224,10 +3637,13 @@ mod tests {
             named(&nodes, &fields),
             [(Role::PasswordInput, s("Encryption password")), (Role::PasswordInput, s("Encryption password, the same again"))]
         );
-        app.choose_mode(true);
+        app.choose_way(Way::Manual);
         let nodes = tree(|ui| app.disk_page(ui, &pal));
         let mode = |n: &str| nodes.iter().find(|(_, x)| x.label() == Some(n)).and_then(|(_, x)| x.toggled());
-        assert_eq!((mode("Erase the disk"), mode("Choose partitions")), (Some(Toggled::False), Some(Toggled::True)));
+        assert_eq!(
+            (mode("Install beside Windows"), mode("Erase the disk"), mode("Choose partitions")),
+            (Some(Toggled::False), Some(Toggled::False), Some(Toggled::True))
+        );
     }
 
     #[test]
@@ -3237,8 +3653,8 @@ mod tests {
         let mut app = App::new();
         app.demo("disk");
         let why = |app: &App| next_waits_for(app.missing(Page::Disk).as_deref(), false, false);
-        assert_eq!(why(&app).as_deref(), Some("Choose how: erase the disk, or choose partitions"));
-        app.choose_mode(false);
+        assert_eq!(why(&app).as_deref(), Some("Choose how: beside Windows, erase the disk, or choose partitions"));
+        app.choose_way(Way::Erase);
         assert_eq!(why(&app), None, "the demo's disk page is complete once a way is chosen");
         assert_eq!(next_waits_for(None, true, false).as_deref(), Some("Checking the network…"));
         assert_eq!(next_waits_for(None, false, true).as_deref(), Some("This system has no installer"));
