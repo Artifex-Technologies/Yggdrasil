@@ -67,13 +67,32 @@ grouped by UTC offset, searchable by city, country or offset: packages/tzpicker,
 zone first, no location service asked) → Disk (the disk, then how: erase all of it, or choose partitions by hand; encryption on by default, with its password
 twice; Next asks "Erase <model> (<size>) and start copying?": confirmed, the disk is prepared, the system copied and the
 start-up image built while the remaining pages are answered, their progress beside the buttons, and there is no way back to
-the Disk page; closing the installer then leaves the disk erased) → Your account (name,
+the Disk page; closing the installer then leaves the disk erased; below) → Your account (name,
 account name made from it, computer's name, password twice) → Browsers (only when the OS offers a list: choose one or more,
 and which is the default; none is allowed, with a note that Agora has them) → the optional parts (only when the OS offers some,
 e.g. Labyrinth's AI and security: Sarina, Heimdall) → Summary (the choices; Install finishes from step 8) → Installing
 (progress, notes, errors) → Done (Restart now). Next stays greyed out with the reason beside it until a page is complete.
 
 ![The Disk page's question before the disk work starts (a sample disk)](../assets/screenshots/installer-disk-erase.png)
+
+### Disk
+
+Each disk's row has its model and size and, under them, what tells it from another disk of the same model: its device, how it
+is connected (lsblk's transport: NVMe, SATA, USB, ...), "removable" when it is, and what is on it, the biggest first and the small
+system partitions after them: `/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI`. A partition is named by its label,
+else by what its file system says (NTFS or BitLocker: Windows; ext4, btrfs, XFS and the like: Linux; LUKS: Encrypted; APFS:
+macOS; FAT and exFAT: Data), with the file system and size; an NTFS partition labelled "recovery" or an unlabelled one under
+2 GB is Recovery; the EFI partition and swap are named alone; a partition without a file system under 1 GB (the reserved
+partition Windows makes) is left out, a bigger one is "unknown data". A disk with nothing on it is "empty".
+
+How to install is chosen for the person only on an empty disk (Erase). When the disk holds anything (Windows, BitLocker,
+another system, data), neither Erase nor Choose partitions is chosen, the page says what the disk holds, and Next waits
+("Choose how: erase the disk, or choose partitions"). Choosing another disk starts over.
+
+The erase question shows the same line under its title. For a screen reader it is a dialog named after its question, and its
+buttons sit right-aligned with Cancel first, so the first Tab focuses Cancel, not the button that erases. Checked by the
+installer's tests on sample disks (Windows, BitLocker, empty, Linux, encrypted Linux with swap, a USB stick) and on the
+accessibility tree of the dialog (`the_erase_question_is_a_named_dialog_and_tab_reaches_cancel_first`).
 
 ### Appearance
 
@@ -202,8 +221,8 @@ page with made-up networks and joins nothing.
   it, a keyring is made in the new system (`pacman-key --init`, `--populate`). So `pacman -S` installs the browser from the
   medium's lists, with every signature checked, and the `pacman -Syu` fallback runs only when the mirrors have moved on.
   With nothing to download, the new system's pacman stays as the image has it (its keyring is made at its first start).
-- `COMMAND --disks` prints the disks it could install onto, as JSON: `[{"path", "size", "model", "removable", "big_enough",
-  "table", "partitions": [{"path", "number", "start", "size", "fstype", "label", "efi", "mounted"}], "free": [{"start", "size"}]}]`
+- `COMMAND --disks` prints the disks it could install onto, as JSON: `[{"path", "size", "model", "removable", "transport",
+  "big_enough", "table", "partitions": [{"path", "number", "start", "size", "fstype", "label", "efi", "mounted"}], "free": [{"start", "size"}]}]`
   (bytes). It runs as the live user (no root needed) and never offers the live medium itself.
 - `pkexec COMMAND` with the choices as one JSON object on standard input does the install, so no password is ever on a command
   line (where any local user could read it):

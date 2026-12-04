@@ -286,6 +286,89 @@ fn content(p: &Part) -> String {
     }
 }
 
+/// A file system's name as people know it ("NTFS", "FAT32"); the others as lsblk names them (btrfs, ext4).
+fn fs_known_as(fstype: &str) -> &str {
+    match fstype {
+        "ntfs" => "NTFS",
+        "vfat" => "FAT32",
+        "exfat" => "exFAT",
+        "crypto_LUKS" => "LUKS",
+        "apfs" => "APFS",
+        "hfsplus" => "HFS+",
+        x => x,
+    }
+}
+
+/// What one partition holds, for a disk's description: its name with the file system and size ("Windows (NTFS 400 GB)"), a
+/// short name for the small system partitions, or nothing worth naming (the reserved partition Windows makes, alignment).
+#[derive(Debug, PartialEq)]
+enum Holds {
+    Named(String, u64),
+    Short(&'static str),
+    Nothing,
+}
+
+fn holds(p: &Part) -> Holds {
+    let label = p.label.trim();
+    if p.efi {
+        return Holds::Short("EFI");
+    }
+    let recovery = label.to_lowercase().contains("recovery");
+    match p.fstype.as_str() {
+        "swap" => Holds::Short("swap"),
+        // Windows' recovery partition: named so, or a small unnamed NTFS partition beside Windows
+        "ntfs" if recovery || (label.is_empty() && p.size < 2 * GB) => Holds::Short("Recovery"),
+        // the 16 MB reserved partition Windows makes, BIOS boot partitions: no file system, small
+        "" if p.size < GB => Holds::Nothing,
+        "" => Holds::Named(format!("unknown data ({})", size_text(p.size)), p.size),
+        fs => {
+            let name = if !label.is_empty() {
+                label
+            } else {
+                match fs {
+                    "ntfs" | "BitLocker" => "Windows",
+                    "crypto_LUKS" => "Encrypted",
+                    "apfs" | "hfsplus" | "hfs" => "macOS",
+                    "vfat" | "exfat" => "Data",
+                    "ext2" | "ext3" | "ext4" | "btrfs" | "xfs" | "f2fs" | "jfs" | "reiserfs" | "bcachefs" | "LVM2_member" => "Linux",
+                    other => other,
+                }
+            };
+            Holds::Named(format!("{name} ({} {})", fs_known_as(fs), size_text(p.size)), p.size)
+        }
+    }
+}
+
+/// What is on a disk, in words, for its row on the Disk page and the erase question: the partitions that hold something, the
+/// biggest first, then the small system ones ("Windows (NTFS 400 GB), Recovery, EFI"), or "empty".
+pub fn contents(parts: &[Part]) -> String {
+    let mut named: Vec<(String, u64)> = vec![];
+    let mut short: Vec<&str> = vec![];
+    for p in parts {
+        match holds(p) {
+            Holds::Named(text, size) => named.push((text, size)),
+            Holds::Short(s) if !short.contains(&s) => short.push(s),
+            _ => {}
+        }
+    }
+    named.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
+    let order = ["Recovery", "swap", "EFI"];
+    short.sort_by_key(|s| order.iter().position(|o| o == s));
+    let all: Vec<String> = named.into_iter().map(|(t, _)| t).chain(short.into_iter().map(str::to_string)).collect();
+    if all.is_empty() {
+        "empty".into()
+    } else {
+        all.join(", ")
+    }
+}
+
+/// Whether a disk holds anything (Windows, BitLocker, another system, an EFI partition, data, a partition of unknown content):
+/// then the installer chooses no way to install for the person. Only a disk with nothing on it is erased unless they say
+/// otherwise.
+pub fn holds_something(parts: &[Part]) -> bool {
+    parts.iter().any(|p| holds(p) != Holds::Nothing)
+}
+
 /// The manual partitioning editor for one disk.
 pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, parts: &[Part], table: &str) {
     let segs = m.segments(disk_size, parts);

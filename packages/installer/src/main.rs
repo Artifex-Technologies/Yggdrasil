@@ -138,6 +138,8 @@ struct Disk {
     size: u64,
     model: String,
     removable: bool,
+    /// How it is connected, as lsblk says it: nvme, sata, usb, ... ("" when lsblk does not know)
+    transport: String,
     big_enough: bool,
     /// gpt, dos, or "" (no partition table)
     table: String,
@@ -206,6 +208,37 @@ fn size_text(b: u64) -> String {
     } else {
         format!("{gb:.0} GB")
     }
+}
+
+/// How a disk is connected, in words ("NVMe", "USB"), from lsblk's TRAN; None when lsblk does not know.
+fn transport_name(tran: &str) -> Option<String> {
+    let name = match tran {
+        "" => return None,
+        "nvme" => "NVMe",
+        "sata" => "SATA",
+        "ata" => "ATA",
+        "usb" => "USB",
+        "sas" => "SAS",
+        "scsi" => "SCSI",
+        "mmc" => "SD/MMC",
+        "virtio" => "virtio",
+        "ieee1394" => "FireWire",
+        other => return Some(other.to_uppercase()),
+    };
+    Some(name.to_string())
+}
+
+/// What tells one disk from another on the Disk page and in the erase question: its device, how it is connected, whether it
+/// is removable and what is on it ("/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"). Two disks of the same model
+/// differ at least in their device.
+fn describe_disk(d: &Disk) -> String {
+    let mut words = vec![d.path.clone()];
+    words.extend(transport_name(&d.transport));
+    if d.removable {
+        words.push("removable".into());
+    }
+    words.push(partitions::contents(&d.parts));
+    words.join(" · ")
 }
 
 fn run_lines(cmd: &str, args: &[&str]) -> Vec<String> {
@@ -443,6 +476,9 @@ struct App {
     disk: Option<String>,
     /// Partitions chosen by hand instead of erasing the whole disk.
     manual_mode: bool,
+    /// Whether the way to install (erase, or partitions by hand) is chosen: by the person, or for them on a disk that holds
+    /// nothing (`choose_disk`).
+    mode_chosen: bool,
     manual: partitions::Manual,
     disk_error: Option<String>,
     encrypt: bool,
@@ -509,6 +545,7 @@ fn demo_disks() -> Vec<Disk> {
             size: 1_000_204_886_016,
             model: "Sample NVMe 1TB".into(),
             removable: false,
+            transport: "nvme".into(),
             big_enough: true,
             table: "gpt".into(),
             parts: vec![
@@ -523,6 +560,7 @@ fn demo_disks() -> Vec<Disk> {
             size: 512_110_190_592,
             model: "Sample SSD 512GB".into(),
             removable: false,
+            transport: "sata".into(),
             big_enough: true,
             table: String::new(),
             parts: vec![],
@@ -551,6 +589,8 @@ impl App {
         }
         self.disks = demo_disks();
         self.disk = Some("/dev/nvme0n1".into());
+        // the sample disk holds Windows: `--demo disk` shows the page before the way to install is chosen, the others after
+        self.mode_chosen = what != "disk";
         self.crypt_pw = "sample-passphrase".into();
         self.crypt_pw2 = self.crypt_pw.clone();
         self.name = "Ada Lovelace".into();
@@ -621,6 +661,7 @@ impl App {
             disks: vec![],
             disk: None,
             manual_mode: false,
+            mode_chosen: false,
             manual: partitions::Manual::default(),
             disk_error: None,
             encrypt: true,
@@ -794,6 +835,7 @@ impl App {
                                 size: d["size"].as_u64().unwrap_or(0),
                                 model: d["model"].as_str().unwrap_or("").to_string(),
                                 removable: d["removable"].as_bool().unwrap_or(false),
+                                transport: d["transport"].as_str().unwrap_or("").to_string(),
                                 big_enough: d["big_enough"].as_bool().unwrap_or(false),
                                 table: d["table"].as_str().unwrap_or("").to_string(),
                                 parts: d["partitions"]
@@ -828,11 +870,31 @@ impl App {
         self.disks.iter().find(|d| Some(&d.path) == self.disk.as_ref())
     }
 
+    /// A disk clicked on the Disk page. Another disk starts over: its partitions unchosen, and the way to install chosen for
+    /// the person only when the disk holds nothing (erase); with Windows, BitLocker, another system or data on it they choose.
+    fn choose_disk(&mut self, path: &str) {
+        if self.disk.as_deref() == Some(path) {
+            return;
+        }
+        self.manual = partitions::Manual::default();
+        self.manual_mode = false;
+        self.mode_chosen = self.disks.iter().find(|d| d.path == path).is_some_and(|d| !partitions::holds_something(&d.parts));
+        self.disk = Some(path.to_string());
+    }
+
+    /// "Erase the disk" (false) or "Choose partitions" (true) clicked.
+    fn choose_mode(&mut self, manual: bool) {
+        self.manual_mode = manual;
+        self.mode_chosen = true;
+    }
+
     fn missing(&self, page: Page) -> Option<String> {
         match page {
             Page::Disk => {
                 if self.disk.is_none() {
                     Some("Choose a disk".into())
+                } else if !self.mode_chosen {
+                    Some("Choose how: erase the disk, or choose partitions".into())
                 } else if let Some(p) =
                     self.chosen_disk().filter(|_| self.manual_mode).and_then(|d| self.manual.problem(d.size, &d.parts, &d.table))
                 {
@@ -946,13 +1008,15 @@ impl App {
         self.rest_to = Some(self.spawn_install(ctx, format!("{first}\n"), true));
     }
 
-    /// The Disk page's point of no return: what is erased now, that the copy runs while the rest is answered, and that
-    /// closing the installer after it leaves the disk so.
+    /// The Disk page's point of no return: which disk (its device, connection and what is on it), what is erased now, that the
+    /// copy runs while the rest is answered, and that closing the installer after it leaves the disk so. A dialog named after
+    /// its question for a screen reader; Cancel comes first for Tab, before the button that erases.
     fn erase_question(&mut self, ctx: &egui::Context, pal: &Palette) {
-        let disk = self
-            .chosen_disk()
+        let chosen = self.chosen_disk();
+        let disk = chosen
             .map(|d| format!("{} ({})", if d.model.is_empty() { "the disk" } else { &d.model }, size_text(d.size)))
             .unwrap_or_default();
+        let what = chosen.map(describe_disk).unwrap_or_default();
         let (title, body) = if self.manual_mode {
             (
                 "Change the disk and start copying?".to_string(),
@@ -965,18 +1029,27 @@ impl App {
             )
         };
         let (mut go, mut cancel) = (false, false);
-        let shown = egui::Modal::new(egui::Id::unique("erase-question")).show(ctx, |ui| {
+        let id = egui::Id::unique("erase-question");
+        let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(title.clone()));
+        let shown = modal.show(ctx, |ui| {
             ui.set_width(440.0);
             ui.label(RichText::new(&title).size(18.0).strong());
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(&what).color(pal.text)).wrap());
             ui.add_space(8.0);
             ui.add(egui::Label::new(RichText::new(&body).color(pal.amber)).wrap());
             ui.add_space(14.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // right-aligned, Cancel on the left and added first (Tab order is the order widgets are added): the row's width
+            // from the last frame (the two buttons' smallest widths before that)
+            let width_id = ui.scope_id().with("buttons-width");
+            let width = ui.ctx().data(|d| d.get_temp::<f32>(width_id)).unwrap_or(90.0 + ui.spacing().item_spacing.x + 180.0);
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() - width).max(0.0));
                 let label = if self.manual_mode { "Change and start copying" } else { "Erase and start copying" };
-                go = ui
-                    .add(egui::Button::new(RichText::new(label).color(pal.on_accent())).fill(pal.red).min_size(vec2(180.0, 34.0)))
-                    .clicked();
-                cancel = ui.add(egui::Button::new("Cancel").min_size(vec2(90.0, 34.0))).clicked();
+                let c = ui.add(egui::Button::new("Cancel").min_size(vec2(90.0, 34.0)));
+                let g = ui.add(egui::Button::new(RichText::new(label).color(pal.on_accent())).fill(pal.red).min_size(vec2(180.0, 34.0)));
+                (cancel, go) = (c.clicked(), g.clicked());
+                ui.ctx().data_mut(|d| d.insert_temp(width_id, g.rect.right() - c.rect.left()));
             });
         });
         if go {
@@ -1376,13 +1449,15 @@ impl eframe::App for App {
                         heading(ui, &pal, "Where to install", "Choose the disk, then how: erase all of it, or choose partitions yourself (beside Windows, for one).");
                         for d in self.disks.clone() {
                             let on = self.disk.as_deref() == Some(d.path.as_str());
-                            let label = format!("{}   {}   {}{}", if d.model.is_empty() { "Disk" } else { &d.model }, size_text(d.size), d.path, if d.removable { "   (removable)" } else { "" });
-                            let b = egui::Button::new(RichText::new(label).color(if on { pal.on_accent() } else { pal.text })).fill(if on { pal.accent } else { pal.field }).min_size(vec2(460.0, 34.0));
+                            // the model and size, and under them what tells it from another disk: its device, how it is
+                            // connected and what is on it
+                            let (main, sub) = if on { (pal.on_accent(), pal.on_accent()) } else { (pal.text, pal.dim) };
+                            let mut job = egui::text::LayoutJob::default();
+                            RichText::new(format!("{}   {}", if d.model.is_empty() { "Disk" } else { &d.model }, size_text(d.size))).color(main).append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
+                            RichText::new(format!("\n{}", describe_disk(&d))).size(12.5).color(sub).append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
+                            let b = egui::Button::new(job).fill(if on { pal.accent } else { pal.field }).min_size(vec2(460.0, 46.0));
                             if ui.add_enabled(d.big_enough, b).on_disabled_hover_text("Too small: at least 30 GB are needed").clicked() {
-                                if self.disk.as_deref() != Some(d.path.as_str()) {
-                                    self.manual = partitions::Manual::default();
-                                }
-                                self.disk = Some(d.path.clone());
+                                self.choose_disk(&d.path);
                             }
                             ui.add_space(4.0);
                         }
@@ -1395,14 +1470,18 @@ impl eframe::App for App {
                         if let Some(d) = self.chosen_disk().cloned() {
                             ui.add_space(12.0);
                             ui.horizontal(|ui| {
-                                for (manual, name, what) in [(false, "Erase the disk", "Labyrinth gets the whole disk: everything on it is erased"), (true, "Choose partitions", "Make, delete and pick partitions yourself")] {
-                                    let on = self.manual_mode == manual;
+                                for (manual, name, what) in [(false, "Erase the disk", format!("{} gets the whole disk: everything on it is erased", self.os)), (true, "Choose partitions", "Make, delete and pick partitions yourself".to_string())] {
+                                    let on = self.mode_chosen && self.manual_mode == manual;
                                     let b = egui::Button::new(RichText::new(name).color(if on { pal.on_accent() } else { pal.text })).fill(if on { pal.accent } else { pal.field }).min_size(vec2(160.0, 32.0));
                                     if ui.add(b).on_hover_text(what).clicked() {
-                                        self.manual_mode = manual;
+                                        self.choose_mode(manual);
                                     }
                                 }
                             });
+                            // something on the disk: nothing is chosen for the person
+                            if !self.mode_chosen {
+                                ui.add(egui::Label::new(RichText::new(format!("This disk holds {}. Erase it, or choose partitions to keep what is on it and install beside it.", partitions::contents(&d.parts))).color(pal.amber)).wrap());
+                            }
                             if self.manual_mode {
                                 ui.add_space(8.0);
                                 partitions::ui(ui, &pal, &mut self.manual, d.size, &d.parts, &d.table);
@@ -2142,6 +2221,199 @@ mod tests {
         assert_eq!(parse_report("ERROR the disk is busy"), Some(Report::Error("the disk is busy".into())));
         assert_eq!(parse_report("DONE"), Some(Report::Done));
         assert_eq!(parse_report("random output"), None);
+    }
+
+    /// A disk on the Disk page as lsblk and the install program describe it: `parts` as (number, size, fstype, label, efi).
+    fn sample_disk(path: &str, transport: &str, parts: &[(u32, u64, &str, &str, bool)]) -> Disk {
+        let mut at = MIB;
+        let parts = parts
+            .iter()
+            .map(|(n, size, fs, label, efi)| {
+                let p = partitions::Part {
+                    path: if path.ends_with(|c: char| c.is_ascii_digit()) { format!("{path}p{n}") } else { format!("{path}{n}") },
+                    number: *n,
+                    start: at,
+                    size: *size,
+                    fstype: fs.to_string(),
+                    label: label.to_string(),
+                    efi: *efi,
+                    mounted: false,
+                };
+                at += size;
+                p
+            })
+            .collect();
+        Disk {
+            path: path.into(),
+            size: 1_000_204_886_016,
+            model: "Same Model 1TB".into(),
+            removable: false,
+            transport: transport.into(),
+            big_enough: true,
+            table: "gpt".into(),
+            parts,
+        }
+    }
+
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+
+    /// The disks the descriptions are tried on: Windows (the demo's), BitLocker, empty, Linux (plain, and an encrypted
+    /// Labyrinth with swap), a USB stick.
+    fn described() -> Vec<(Disk, &'static str)> {
+        let bitlocker = sample_disk(
+            "/dev/sda",
+            "sata",
+            &[
+                (1, 100 * MIB, "vfat", "", true),
+                (2, 16 * MIB, "", "", false),
+                (3, 450 * GIB, "BitLocker", "", false),
+                (4, 600 * MIB, "ntfs", "", false),
+            ],
+        );
+        let linux = sample_disk("/dev/nvme1n1", "nvme", &[(1, GIB, "vfat", "", true), (2, 464 * GIB, "btrfs", "", false)]);
+        let encrypted = sample_disk(
+            "/dev/nvme1n1",
+            "nvme",
+            &[(1, GIB, "vfat", "", true), (2, 16 * GIB, "swap", "", false), (3, 448 * GIB, "crypto_LUKS", "Labyrinth-crypt", false)],
+        );
+        let mut stick = sample_disk("/dev/sdb", "usb", &[(1, 58 * GIB, "exfat", "STICK", false)]);
+        stick.removable = true;
+        let unknown = sample_disk("/dev/vda", "", &[]);
+        vec![
+            (demo_disks()[0].clone(), "/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"),
+            (bitlocker, "/dev/sda · SATA · Windows (BitLocker 450 GB), Recovery, EFI"),
+            (demo_disks()[1].clone(), "/dev/sda · SATA · empty"),
+            (linux, "/dev/nvme1n1 · NVMe · Linux (btrfs 464 GB), EFI"),
+            (encrypted, "/dev/nvme1n1 · NVMe · Labyrinth-crypt (LUKS 448 GB), swap, EFI"),
+            (stick, "/dev/sdb · USB · removable · STICK (exFAT 58 GB)"),
+            (unknown, "/dev/vda · empty"),
+        ]
+    }
+
+    /// Each disk is told apart by its device, how it is connected and what is on it, in its row and in the erase question
+    /// (YGG-263): two disks of the same model look different.
+    #[test]
+    fn a_disk_is_described_by_its_device_connection_and_contents() {
+        for (d, want) in described() {
+            assert_eq!(describe_disk(&d), want);
+        }
+        // a small partition without a file system (Windows' reserved one) is nothing to name; a big one is
+        let reserved = sample_disk("/dev/sdc", "sata", &[(1, 16 * MIB, "", "", false)]);
+        assert_eq!(describe_disk(&reserved), "/dev/sdc · SATA · empty");
+        assert!(!partitions::holds_something(&reserved.parts));
+        let unformatted = sample_disk("/dev/sdc", "sata", &[(1, 200 * GIB, "", "", false)]);
+        assert_eq!(describe_disk(&unformatted), "/dev/sdc · SATA · unknown data (200 GB)");
+        // an NTFS data partition keeps its own name; a labelled recovery partition is "Recovery" whatever its size
+        let data =
+            sample_disk("/dev/sdc", "sata", &[(1, 900 * GIB, "ntfs", "Games", false), (2, 3 * GIB, "ntfs", "Recovery Image", false)]);
+        assert_eq!(describe_disk(&data), "/dev/sdc · SATA · Games (NTFS 900 GB), Recovery");
+        assert_eq!(transport_name("mmc").as_deref(), Some("SD/MMC"));
+        assert_eq!(transport_name("fc").as_deref(), Some("FC"), "one not listed: as lsblk says it, in capitals");
+        // the demo's erase question names the disk by model and size, and under the title by its description
+        let mut app = App::new();
+        app.demo("disk-erase");
+        assert!(app.confirm_erase);
+        assert_eq!(app.chosen_disk().map(describe_disk).as_deref(), Some("/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"));
+    }
+
+    /// With Windows, BitLocker, another system or anything else on the chosen disk no way to install is chosen for the person:
+    /// Next waits until they pick one. An empty disk is erased unless they say otherwise (YGG-263).
+    #[test]
+    fn no_way_to_install_is_chosen_for_a_disk_that_holds_something() {
+        for (d, _) in described() {
+            let mut app = App::new();
+            app.encrypt = false;
+            let empty = !partitions::holds_something(&d.parts);
+            let path = d.path.clone();
+            app.disks = vec![d];
+            app.choose_disk(&path);
+            assert_eq!(app.disk.as_deref(), Some(path.as_str()));
+            if empty {
+                assert!(app.mode_chosen && !app.manual_mode, "{path}: an empty disk is erased unless they say otherwise");
+                assert_eq!(app.missing(Page::Disk), None);
+            } else {
+                assert!(!app.mode_chosen, "{path}: nothing chosen for the person");
+                assert_eq!(app.missing(Page::Disk).as_deref(), Some("Choose how: erase the disk, or choose partitions"));
+                app.choose_mode(false);
+                assert!(app.mode_chosen && !app.manual_mode);
+                assert_eq!(app.missing(Page::Disk), None, "{path}: erasing it, chosen");
+            }
+        }
+        // another disk starts over; clicking the chosen one again keeps what was chosen
+        let mut app = App::new();
+        app.disks = demo_disks();
+        app.choose_disk("/dev/nvme0n1");
+        app.choose_mode(true);
+        app.choose_disk("/dev/nvme0n1");
+        assert!(app.mode_chosen && app.manual_mode, "the same disk: kept");
+        app.choose_disk("/dev/sda");
+        assert!(app.mode_chosen && !app.manual_mode, "the empty disk: erase");
+        app.choose_disk("/dev/nvme0n1");
+        assert!(!app.mode_chosen && !app.manual_mode, "back to the disk with Windows: nothing chosen again");
+        // the demo: `disk` before the choice, the others after it
+        let mut app = App::new();
+        app.demo("disk");
+        assert!(!app.mode_chosen && app.missing(Page::Disk).is_some());
+        app.demo("disk-erase");
+        assert!(app.mode_chosen);
+    }
+
+    /// The erase question as a screen reader finds it: a dialog named after its question, with the disk's description in it;
+    /// the first Tab focuses Cancel, not the button that erases, also when a field of the page under it had the focus (YGG-263).
+    #[test]
+    fn the_erase_question_is_a_named_dialog_and_tab_reaches_cancel_first() {
+        use egui::accesskit::{NodeId, Role};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let pal = theme::palette(true);
+        let mut app = App::new();
+        app.demo("disk");
+        app.choose_mode(false);
+        let mut field = String::from("sample-passphrase");
+        let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 620.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                // a field of the Disk page, focused before the question opens
+                let r = ui.add(egui::TextEdit::singleline(&mut field));
+                if !app.confirm_erase {
+                    r.request_focus();
+                }
+                if app.confirm_erase {
+                    app.erase_question(ui.ctx(), &pal);
+                }
+            });
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("AccessKit is on")
+        };
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        app.confirm_erase = true;
+        let mut tree = frame(&mut app, vec![]);
+        for _ in 0..2 {
+            tree = frame(&mut app, vec![]);
+        }
+        let label = |nodes: &[(NodeId, egui::accesskit::Node)], id: NodeId| {
+            nodes.iter().find(|(n, _)| *n == id).and_then(|(_, node)| node.label().map(str::to_string))
+        };
+        let dialogs: Vec<_> = tree.nodes.iter().filter(|(_, n)| n.role() == Role::Dialog).collect();
+        assert_eq!(dialogs.len(), 1, "one dialog");
+        assert_eq!(dialogs[0].1.label(), Some("Erase Sample NVMe 1TB (1.0 TB) and start copying?"), "named after its question");
+        let says: Vec<String> = tree.nodes.iter().filter_map(|(_, n)| n.value().or(n.label()).map(str::to_string)).collect();
+        assert!(says.iter().any(|t| t == "/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"), "{says:?}");
+        let tab =
+            egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(&mut app, vec![tab.clone()]);
+        let tree = frame(&mut app, vec![]);
+        assert_eq!(label(&tree.nodes, tree.focus).as_deref(), Some("Cancel"), "the first Tab");
+        frame(&mut app, vec![tab]);
+        let tree = frame(&mut app, vec![]);
+        assert_eq!(label(&tree.nodes, tree.focus).as_deref(), Some("Erase and start copying"), "the second");
+        assert!(app.confirm_erase && !app.started, "nothing was pressed");
     }
 
     #[test]
