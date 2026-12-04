@@ -89,6 +89,16 @@ How to install is chosen for the person only on an empty disk (Erase). When the 
 another system, data), neither Erase nor Choose partitions is chosen, the page says what the disk holds, and Next waits
 ("Choose how: erase the disk, or choose partitions"). Choosing another disk starts over.
 
+**BitLocker.** When any disk has a BitLocker partition (lsblk's file system `BitLocker`: Windows' BitLocker, and the Device
+Encryption of Windows Home), the Disk page says in amber, on a panel of its own, to save Windows' recovery key somewhere other
+than the computer before going on: installing beside Windows, or changing start-up settings such as Secure Boot or the boot
+order, can make Windows ask for that key at its next start, and without it Windows and its files cannot be opened. It says
+where the key is: the Microsoft account's recovery-key page (aka.ms/myrecoverykey), or in Windows, Manage BitLocker > Back up
+your recovery key. It is a warning: Next does not wait on it. The question before the disk work says it again when the disk
+with BitLocker is the one chosen, erased or changed by hand. Tested on the sample disks (`--demo disk-bitlocker` and
+`disk-bitlocker-erase` show it) through the accessibility tree of the page and of the question
+(`the_bitlocker_recovery_key_note_where_windows_is_encrypted`).
+
 The erase question shows the same line under its title. For a screen reader it is a dialog named after its question, and its
 buttons sit right-aligned with Cancel first, so the first Tab focuses Cancel, not the button that erases. Checked by the
 installer's tests on sample disks (Windows, BitLocker, empty, Linux, encrypted Linux with swap, a USB stick) and on the
@@ -347,7 +357,14 @@ to make room automatically ("install alongside"), and partitions on more than on
 
 ## How the program installs
 
-`yggdrasil-install-system` checks the computer (UEFI, the disk not in use, at least `min_size_gb`), writes a GPT with a 1 GiB EFI
+`yggdrasil-install-system` checks the computer (UEFI, the disk not in use, at least `min_size_gb`) and, at the end of that first
+step, says Secure Boot's state in plain words (`INFO Secure Boot is on`, `is off`, `is in setup mode (no keys enrolled, so
+nothing is checked at start-up)`, `this computer's firmware has no Secure Boot`, or that it could not be read), from the
+firmware's variables `SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c` and `SetupMode-8be4df61-...` under
+`/sys/firmware/efi/efivars` (src/secure_boot.rs; setup mode first, since nothing is checked then). The line is in the window's
+log and the new system's `/var/log/installer.log`, where a start-up problem is looked into; the install does the same either
+way (`step_one_says_secure_boots_state_and_installs_the_same_either_way`; each state from made-up variables:
+`secure_boot_on_off_and_setup_mode_from_the_firmwares_variables`). Then it writes a GPT with a 1 GiB EFI
 partition and the rest for the system (then `udevadm settle`, and each partition it is about to use looked for every 50 ms,
 up to 10 s, until its device is the kernel's; no fixed wait), optionally LUKS2 (the partition's old contents discarded first with `blkdiscard`, where the drive supports it, since
 neither luksFormat nor mkfs's TRIM inside the encryption clears them; two key slots, made before the copy, as the next

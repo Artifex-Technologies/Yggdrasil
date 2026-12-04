@@ -44,6 +44,7 @@ docs/INSTALLER.md describes the plan, the steps and the contract with the window
 | `src/boot_files.rs` | `boot_files_from_medium`: a package's files in /boot from the live medium, checked against its record (pacman's mtree) as `pacman -Qkk` checks them (tests: the module's own and `tests/install.rs`) |
 | `src/medium.rs` | `--check-medium`: the medium's image read and checked while the pages are answered, and the install's refusal of a damaged one (tests: `tests/medium.rs`) |
 | `src/unattended.rs`, `units/` | `--unattended`, for virtual-machine tests only: the plan from a drive of its own (tests: `tests/unattended.rs`) |
+| `src/secure_boot.rs` | Secure Boot's state from the firmware's variables (efivarfs), said at the end of step 1; only reported |
 | `src/sys.rs` | running programs, the clock; the tests put a made-up computer in its place |
 
 ## Fixed in both

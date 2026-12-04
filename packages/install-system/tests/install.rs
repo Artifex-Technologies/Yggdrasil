@@ -307,6 +307,35 @@ fn an_image_named_by_the_os_is_never_swapped_for_the_copy_in_memory() {
     assert!(f.out.iter().any(|l| l.starts_with("ERROR the system to copy was not found")), "{:?}", f.out);
 }
 
+/// Step 1 says Secure Boot's state, read from the firmware's variables (here the made-up efivars folder), in plain words; the
+/// install runs the same programs whatever it is (YGG-266: reported only).
+#[test]
+fn step_one_says_secure_boots_state_and_installs_the_same_either_way() {
+    let guid = install_system::secure_boot::GLOBAL;
+    let mut runs = vec![];
+    for (secure, setup, said) in [
+        (Some(1u8), Some(0u8), "INFO Secure Boot is on"),
+        (Some(0), Some(0), "INFO Secure Boot is off"),
+        (Some(0), Some(1), "INFO Secure Boot is in setup mode (no keys enrolled, so nothing is checked at start-up)"),
+        (None, None, "INFO this computer's firmware has no Secure Boot"),
+    ] {
+        let live = Live::new();
+        for (var, value) in [("SecureBoot", secure), ("SetupMode", setup)] {
+            if let Some(v) = value {
+                std::fs::write(live.dir.path(&format!("firmware/efi/efivars/{var}-{guid}")), [6, 0, 0, 0, v]).unwrap();
+            }
+        }
+        let mut f = live.fake();
+        assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+        let out = plain(&f.out);
+        let at = out.iter().position(|l| l == said).unwrap_or_else(|| panic!("{said}: {out:?}"));
+        assert!(out[..at].contains(&"STEP 1 10 Checking the computer".to_string()) && out[at + 1] == "STEP 2 10 Preparing the disk");
+        // the programs and their arguments, with the scratch folder's name taken out
+        runs.push(f.calls.iter().map(|(a, _)| a.join(" ").replace(&live.dir.path(""), "LIVE/")).collect::<Vec<_>>());
+    }
+    assert!(runs.windows(2).all(|w| w[0] == w[1]), "the same install whatever Secure Boot's state");
+}
+
 /// D1 of the faster install: the Disk page's confirmation sends the first part, steps 1 to 7 run while the person answers the
 /// rest, and Install sends the whole plan.
 fn first_part(full: &str) -> String {

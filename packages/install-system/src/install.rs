@@ -691,7 +691,9 @@ impl<'a> Ctx<'a> {
         } else if let Some(problem) = manual_fits(p, &choice)? {
             return stop(problem);
         }
-        Ok(())
+        // Secure Boot's state, for the log (YGG-266): reported only, the install does the same either way
+        let secure_boot = crate::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
+        self.say("INFO", secure_boot.words())
     }
 
     fn partition(&mut self, disk: &str) -> R<(String, String)> {

@@ -53,6 +53,7 @@ pub mod plan;
 pub mod prefetch;
 pub mod py;
 pub mod pyjson;
+pub mod secure_boot;
 pub mod sys;
 pub mod timing;
 pub mod unattended;

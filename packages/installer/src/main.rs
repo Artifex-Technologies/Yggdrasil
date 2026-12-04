@@ -696,8 +696,9 @@ fn demo_disks() -> Vec<Disk> {
 }
 
 impl App {
-    /// `--demo welcome|network|network-hidden|keyboard|timezone|disk|disk-manual|account|browsers|summary`: a page filled with sample choices, for
-    /// screenshots. Made-up networks too: NetworkManager is never asked and nothing is joined.
+    /// `--demo welcome|network|network-hidden|keyboard|timezone|disk|disk-manual|disk-erase|disk-bitlocker|disk-bitlocker-erase|account|browsers|summary`:
+    /// a page filled with sample choices, for screenshots (`disk-bitlocker`: the sample Windows encrypted with BitLocker). Made-up
+    /// networks too: NetworkManager is never asked and nothing is joined.
     fn demo(&mut self, what: &str) {
         self.demo = true;
         self.net = network::Net::new(network::DEMO);
@@ -715,9 +716,15 @@ impl App {
             self.net.scroll_to_form = 2;
         }
         self.disks = demo_disks();
+        if what.starts_with("disk-bitlocker") {
+            // BitLocker hides the volume's own label
+            let windows = &mut self.disks[0].parts[2];
+            windows.fstype = "BitLocker".into();
+            windows.label = String::new();
+        }
         self.disk = Some("/dev/nvme0n1".into());
         // the sample disk holds Windows: `--demo disk` shows the page before the way to install is chosen, the others after
-        self.mode_chosen = what != "disk";
+        self.mode_chosen = what != "disk" && what != "disk-bitlocker";
         self.crypt_pw = "sample-passphrase".into();
         self.crypt_pw2 = self.crypt_pw.clone();
         self.name = "Ada Lovelace".into();
@@ -751,13 +758,13 @@ impl App {
             "keyboard" => Page::Keyboard,
             "appearance" | "font" => Page::Appearance,
             "timezone" => Page::TimeZone,
-            "disk" | "disk-manual" | "disk-erase" => Page::Disk,
+            "disk" | "disk-manual" | "disk-erase" | "disk-bitlocker" | "disk-bitlocker-erase" => Page::Disk,
             "account" => Page::Account,
             "summary" => Page::Summary,
             _ => Page::Welcome,
         };
         // the Disk page's question before the disk work starts
-        self.confirm_erase = what == "disk-erase";
+        self.confirm_erase = what == "disk-erase" || what == "disk-bitlocker-erase";
     }
 
     fn new() -> App {
@@ -1123,6 +1130,101 @@ impl App {
         }
     }
 
+    /// The Disk page: the disks, each told apart by its device, connection and contents; how to install (erase, or partitions
+    /// by hand); encryption. With BitLocker on any disk, the note to have Windows' recovery key saved first.
+    fn disk_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        heading(
+            ui,
+            pal,
+            "Where to install",
+            "Choose the disk, then how: erase all of it, or choose partitions yourself (beside Windows, for one).",
+        );
+        for d in self.disks.clone() {
+            let on = self.disk.as_deref() == Some(d.path.as_str());
+            // the model and size, and under them what tells it from another disk: its device, how it is
+            // connected and what is on it
+            let (main, sub) = if on { (pal.on_accent(), pal.on_accent()) } else { (pal.text, pal.dim) };
+            let mut job = egui::text::LayoutJob::default();
+            RichText::new(format!("{}   {}", if d.model.is_empty() { "Disk" } else { &d.model }, size_text(d.size))).color(main).append_to(
+                &mut job,
+                ui.style(),
+                egui::FontSelection::Default,
+                Align::Center,
+            );
+            RichText::new(format!("\n{}", describe_disk(&d))).size(12.5).color(sub).append_to(
+                &mut job,
+                ui.style(),
+                egui::FontSelection::Default,
+                Align::Center,
+            );
+            let b = egui::Button::new(job).fill(if on { pal.accent } else { pal.field }).min_size(vec2(460.0, 46.0));
+            if ui.add_enabled(d.big_enough, b).on_disabled_hover_text("Too small: at least 30 GB are needed").clicked() {
+                self.choose_disk(&d.path);
+            }
+            ui.add_space(4.0);
+        }
+        if self.disks.is_empty() {
+            ui.label(RichText::new(self.disk_error.clone().unwrap_or_else(|| "No disk found to install onto".into())).color(pal.amber));
+        }
+        if ui.button("Look again").clicked() {
+            self.load_disks();
+        }
+        // Windows with BitLocker on any disk: its recovery key first (YGG-266); a warning, never a reason to wait
+        if self.disks.iter().any(|d| partitions::has_bitlocker(&d.parts)) {
+            ui.add_space(8.0);
+            bitlocker_note(ui, pal);
+        }
+        if let Some(d) = self.chosen_disk().cloned() {
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                for (manual, name, what) in [
+                    (false, "Erase the disk", format!("{} gets the whole disk: everything on it is erased", self.os)),
+                    (true, "Choose partitions", "Make, delete and pick partitions yourself".to_string()),
+                ] {
+                    let on = self.mode_chosen && self.manual_mode == manual;
+                    let b = egui::Button::new(RichText::new(name).color(if on { pal.on_accent() } else { pal.text }))
+                        .fill(if on { pal.accent } else { pal.field })
+                        .min_size(vec2(160.0, 32.0));
+                    if ui.add(b).on_hover_text(what).clicked() {
+                        self.choose_mode(manual);
+                    }
+                }
+            });
+            // something on the disk: nothing is chosen for the person
+            if !self.mode_chosen {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "This disk holds {}. Erase it, or choose partitions to keep what is on it and install beside it.",
+                            partitions::contents(&d.parts)
+                        ))
+                        .color(pal.amber),
+                    )
+                    .wrap(),
+                );
+            }
+            if self.manual_mode {
+                ui.add_space(8.0);
+                partitions::ui(ui, pal, &mut self.manual, d.size, &d.parts, &d.table);
+            }
+        }
+        ui.add_space(16.0);
+        ui.checkbox(
+            &mut self.encrypt,
+            if self.manual_mode { "Encrypt the system partition (/, recommended)" } else { "Encrypt the disk (recommended)" },
+        );
+        ui.label(RichText::new("Without this password nobody can read the disk, even with the computer in hand. It is asked each time the computer starts. If you forget it, the data cannot be recovered.").color(pal.dim));
+        if self.encrypt {
+            ui.add_space(6.0);
+            field(ui, &mut self.crypt_pw, "Encryption password (at least 8 characters)", true);
+            field(ui, &mut self.crypt_pw2, "The same again", true);
+            if let Some(note) = boot_layout_note(&self.keymap, &self.keymap_variant) {
+                ui.add_space(4.0);
+                ui.label(RichText::new(note).color(pal.amber));
+            }
+        }
+    }
+
     fn plan(&self) -> serde_json::Value {
         let mut plan = serde_json::json!({
             "disk": self.disk.clone().unwrap_or_default(),
@@ -1213,6 +1315,7 @@ impl App {
             .map(|d| format!("{} ({})", if d.model.is_empty() { "the disk" } else { &d.model }, size_text(d.size)))
             .unwrap_or_default();
         let what = chosen.map(describe_disk).unwrap_or_default();
+        let bitlocker = chosen.is_some_and(|d| partitions::has_bitlocker(&d.parts));
         let (title, body) = if self.manual_mode {
             (
                 "Change the disk and start copying?".to_string(),
@@ -1234,6 +1337,10 @@ impl App {
             ui.add(egui::Label::new(RichText::new(&what).color(pal.text)).wrap());
             ui.add_space(8.0);
             ui.add(egui::Label::new(RichText::new(&body).color(pal.amber)).wrap());
+            if bitlocker {
+                ui.add_space(8.0);
+                bitlocker_note(ui, pal);
+            }
             ui.add_space(14.0);
             // right-aligned, Cancel on the left and added first (Tab order is the order widgets are added): the row's width
             // from the last frame (the two buttons' smallest widths before that)
@@ -1444,6 +1551,24 @@ impl App {
             self.log.push(r);
         }
     }
+}
+
+/// What someone keeping Windows with BitLocker needs before going on (YGG-266): installing beside Windows, or changing start-up
+/// settings to start the installer (Secure Boot off, another boot order), can make Windows ask for its recovery key at its
+/// next start, and without the key Windows and its files cannot be opened.
+const BITLOCKER_NOTE: &str = "Windows on this computer is encrypted with BitLocker. Before going on, save its recovery key somewhere \
+     other than this computer (a photo of it, or on paper): installing beside Windows, or changing start-up settings such as Secure Boot \
+     or the boot order, can make Windows ask for that key when it next starts, and without it Windows and its files cannot be opened. \
+     The key is on your Microsoft account's recovery-key page (aka.ms/myrecoverykey), or in Windows: search for Manage BitLocker \
+     and choose Back up your recovery key.";
+
+/// The BitLocker note, in amber on a panel of its own: on the Disk page when any disk has BitLocker, and in the question before
+/// the disk work when that disk is the one chosen.
+fn bitlocker_note(ui: &mut egui::Ui, pal: &Palette) {
+    egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
+        ui.set_max_width(620.0);
+        ui.add(egui::Label::new(RichText::new(BITLOCKER_NOTE).color(pal.amber)).wrap());
+    });
 }
 
 /// The command for the check of the medium: the installer integration's program, when it says `check_medium = yes`.
@@ -1730,61 +1855,7 @@ impl eframe::App for App {
                             self.zone = z;
                         }
                     }
-                    Page::Disk => {
-                        heading(ui, &pal, "Where to install", "Choose the disk, then how: erase all of it, or choose partitions yourself (beside Windows, for one).");
-                        for d in self.disks.clone() {
-                            let on = self.disk.as_deref() == Some(d.path.as_str());
-                            // the model and size, and under them what tells it from another disk: its device, how it is
-                            // connected and what is on it
-                            let (main, sub) = if on { (pal.on_accent(), pal.on_accent()) } else { (pal.text, pal.dim) };
-                            let mut job = egui::text::LayoutJob::default();
-                            RichText::new(format!("{}   {}", if d.model.is_empty() { "Disk" } else { &d.model }, size_text(d.size))).color(main).append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
-                            RichText::new(format!("\n{}", describe_disk(&d))).size(12.5).color(sub).append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
-                            let b = egui::Button::new(job).fill(if on { pal.accent } else { pal.field }).min_size(vec2(460.0, 46.0));
-                            if ui.add_enabled(d.big_enough, b).on_disabled_hover_text("Too small: at least 30 GB are needed").clicked() {
-                                self.choose_disk(&d.path);
-                            }
-                            ui.add_space(4.0);
-                        }
-                        if self.disks.is_empty() {
-                            ui.label(RichText::new(self.disk_error.clone().unwrap_or_else(|| "No disk found to install onto".into())).color(pal.amber));
-                        }
-                        if ui.button("Look again").clicked() {
-                            self.load_disks();
-                        }
-                        if let Some(d) = self.chosen_disk().cloned() {
-                            ui.add_space(12.0);
-                            ui.horizontal(|ui| {
-                                for (manual, name, what) in [(false, "Erase the disk", format!("{} gets the whole disk: everything on it is erased", self.os)), (true, "Choose partitions", "Make, delete and pick partitions yourself".to_string())] {
-                                    let on = self.mode_chosen && self.manual_mode == manual;
-                                    let b = egui::Button::new(RichText::new(name).color(if on { pal.on_accent() } else { pal.text })).fill(if on { pal.accent } else { pal.field }).min_size(vec2(160.0, 32.0));
-                                    if ui.add(b).on_hover_text(what).clicked() {
-                                        self.choose_mode(manual);
-                                    }
-                                }
-                            });
-                            // something on the disk: nothing is chosen for the person
-                            if !self.mode_chosen {
-                                ui.add(egui::Label::new(RichText::new(format!("This disk holds {}. Erase it, or choose partitions to keep what is on it and install beside it.", partitions::contents(&d.parts))).color(pal.amber)).wrap());
-                            }
-                            if self.manual_mode {
-                                ui.add_space(8.0);
-                                partitions::ui(ui, &pal, &mut self.manual, d.size, &d.parts, &d.table);
-                            }
-                        }
-                        ui.add_space(16.0);
-                        ui.checkbox(&mut self.encrypt, if self.manual_mode { "Encrypt the system partition (/, recommended)" } else { "Encrypt the disk (recommended)" });
-                        ui.label(RichText::new("Without this password nobody can read the disk, even with the computer in hand. It is asked each time the computer starts. If you forget it, the data cannot be recovered.").color(pal.dim));
-                        if self.encrypt {
-                            ui.add_space(6.0);
-                            field(ui, &mut self.crypt_pw, "Encryption password (at least 8 characters)", true);
-                            field(ui, &mut self.crypt_pw2, "The same again", true);
-                            if let Some(note) = boot_layout_note(&self.keymap, &self.keymap_variant) {
-                                ui.add_space(4.0);
-                                ui.label(RichText::new(note).color(pal.amber));
-                            }
-                        }
-                    }
+                    Page::Disk => self.disk_page(ui, &pal),
                     Page::Account => self.account_page(ui, &pal),
                     Page::Browsers => {
                         heading(ui, &pal, "Browsers", "Choose one or more. The default one opens your links; the others you can get from Agora at any time.");
@@ -2658,6 +2729,59 @@ mod tests {
         let tree = frame(&mut app, vec![]);
         assert_eq!(label(&tree.nodes, tree.focus).as_deref(), Some("Erase and start copying"), "the second");
         assert!(app.confirm_erase && !app.started, "nothing was pressed");
+    }
+
+    /// The question before the disk work as a screen reader finds it: each node's text (label or value), after a few frames.
+    fn question_says(app: &mut App) -> Vec<String> {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let pal = theme::palette(true);
+        let mut tree = None;
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 620.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.erase_question(ui.ctx(), &pal));
+            out.textures_delta.clear();
+            tree = out.platform_output.accesskit_update;
+        }
+        tree.expect("AccessKit is on").nodes.iter().filter_map(|(_, n)| n.value().or(n.label()).map(str::to_string)).collect()
+    }
+
+    /// Windows with BitLocker on a disk (YGG-266): the Disk page says to have its recovery key saved before going on and where
+    /// to find it, whichever disk is chosen, and Next does not wait on it; the question before the disk work says it again
+    /// when the disk with BitLocker is the one erased or changed by hand. Without BitLocker neither says anything of it.
+    #[test]
+    fn the_bitlocker_recovery_key_note_where_windows_is_encrypted() {
+        let note = |said: &[(egui::accesskit::Role, String)]| said.iter().any(|(_, t)| t == BITLOCKER_NOTE);
+        let mut app = App::new();
+        app.demo("disk");
+        assert!(!partitions::has_bitlocker(&app.disks[0].parts));
+        assert!(!note(&page_says(&mut app, App::disk_page)), "Windows without BitLocker: nothing to say");
+        assert!(!question_says(&mut app).iter().any(|t| t == BITLOCKER_NOTE));
+        let mut app = App::new();
+        app.demo("disk-bitlocker");
+        assert_eq!(describe_disk(app.chosen_disk().unwrap()), "/dev/nvme0n1 · NVMe · Windows (BitLocker 400 GB), Recovery, EFI");
+        let said = page_says(&mut app, App::disk_page);
+        assert!(note(&said), "{said:?}");
+        for words in ["save its recovery key", "Secure Boot", "aka.ms/myrecoverykey", "Back up your recovery key"] {
+            assert!(BITLOCKER_NOTE.contains(words), "{words}");
+        }
+        // a warning, never a reason to wait
+        app.choose_mode(false);
+        assert_eq!(app.missing(Page::Disk), None);
+        // the question, erasing that disk or changing it by hand
+        for manual in [false, true] {
+            app.manual_mode = manual;
+            let said = question_says(&mut app);
+            assert!(said.iter().any(|t| t == BITLOCKER_NOTE), "manual {manual}: {said:?}");
+            assert!(said.iter().any(|t| t == "/dev/nvme0n1 · NVMe · Windows (BitLocker 400 GB), Recovery, EFI"));
+        }
+        // the empty disk chosen: the page still says it (Windows is still on this computer), the question does not
+        app.choose_disk("/dev/sda");
+        assert!(note(&page_says(&mut app, App::disk_page)));
+        assert!(!question_says(&mut app).iter().any(|t| t == BITLOCKER_NOTE));
     }
 
     /// A page as a screen reader finds it: each node's text (its label or value) in the order of the page.

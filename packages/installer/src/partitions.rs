@@ -369,6 +369,11 @@ pub fn holds_something(parts: &[Part]) -> bool {
     parts.iter().any(|p| holds(p) != Holds::Nothing)
 }
 
+/// Whether a disk has a BitLocker partition (lsblk's file system "BitLocker": Windows' encryption, Device Encryption too).
+pub fn has_bitlocker(parts: &[Part]) -> bool {
+    parts.iter().any(|p| p.fstype == "BitLocker")
+}
+
 /// The manual partitioning editor for one disk.
 pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, parts: &[Part], table: &str) {
     let segs = m.segments(disk_size, parts);
