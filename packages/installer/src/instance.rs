@@ -58,6 +58,22 @@ mod tests {
         dir
     }
 
+    /// The lock taken within a moment. A test beside these that starts a process (the holder below, the close tests' stand-in)
+    /// gives that process a copy of every open file, this lock's too, from its fork until its exec; a lock let go can look
+    /// held for that moment.
+    fn ours_soon(dir: &Path) -> bool {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if matches!(take(dir).unwrap(), Taken::Ours(_)) {
+                return true;
+            }
+            if std::time::Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     /// Two tries in one process: the second finds the first's lock and its process id; once the first lets go, it is free.
     #[test]
     fn a_second_installer_finds_the_first_one_s_lock() {
@@ -67,7 +83,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), format!("{}\n", std::process::id()));
         assert!(matches!(take(&dir).unwrap(), Taken::Theirs(Some(pid)) if pid == std::process::id()));
         drop(first);
-        assert!(matches!(take(&dir).unwrap(), Taken::Ours(_)), "free again");
+        assert!(ours_soon(&dir), "free again");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -98,7 +114,7 @@ mod tests {
         }
         holder.kill().unwrap();
         holder.wait().unwrap();
-        assert!(matches!(take(&dir).unwrap(), Taken::Ours(_)), "free once the holder is gone");
+        assert!(ours_soon(&dir), "free once the holder is gone");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

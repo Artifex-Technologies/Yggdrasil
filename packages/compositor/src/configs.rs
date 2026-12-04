@@ -319,6 +319,21 @@ mod tests {
 
     /// The folder `dir` is watched for `name` (the kernel queues a watch's events within the call that makes them, so a test
     /// needs no waiting).
+    /// `changed` within a moment. A test beside this one that starts a process (icons.rs, draw.rs) gives that process a copy
+    /// of every open file from its fork until its exec, and a file's close is only seen once that copy is gone too.
+    fn changed_soon(w: &mut Watch) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            if w.changed() {
+                return true;
+            }
+            if Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn watches(w: &Watch, dir: &Path, name: &str) -> bool {
         w.dirs.values().any(|(d, names)| d == dir && names.iter().any(|n| n == name))
     }
@@ -450,7 +465,7 @@ mod tests {
             assert!(!w.changed(), "half written ({round})");
             std::io::Write::write_all(&mut file, b"}\n").unwrap();
             drop(file);
-            assert!(w.changed(), "closed ({round})");
+            assert!(changed_soon(&mut w), "closed ({round})");
         }
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(w.changed(), "the finished file's mode set later");
