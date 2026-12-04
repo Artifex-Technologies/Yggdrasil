@@ -10,6 +10,13 @@
 //! Wine waits for the window manager to mark its window active first, so neither moved: Fallout 4 through Proton got no keys
 //! at all (found 2026-11-23). KWin sets both itself.
 //!
+//! Two connections set the X input focus, and the server takes each one's requests in its own order only. When a window
+//! leaves the keyboard (the window switcher opening, a Wayland window or nothing taking it), Smithay releases the X focus on
+//! its connection; a focus this thread gave the window, coming late, put it back on the window for good (YGG-258: an X11
+//! window kept the X focus while the switcher was open). So this thread gives the focus only to the window that has the
+//! keyboard when it gets to the job, and once the server has taken it, releases it again if the window has left the keyboard
+//! meanwhile: the last focus each connection asks for is then the compositor's newest, whichever comes last.
+//!
 //! It also keeps each X11 program's own icon (`_NET_WM_ICON`) for the dock, whose windows no desktop entry matches (a Windows
 //! program through Wine, an X11 program that installed none): the best size of it is written as a PNG, one for each window
 //! class, in the runtime folder's `yggdrasil-window-icons` (yggdrasil_conf::dirs::window_icons), where the panel looks for an
@@ -27,7 +34,9 @@
 //! connection (its _NET_WM_STATE change) before it queues its WM_STATE, and runs before this job is sent, so an older Iconic
 //! of Smithay's is always out before a newer Normal of ours, and the last value written is the newest on both.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
+use std::sync::Arc;
 
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, EventMask, InputFocus, PropMode};
@@ -97,6 +106,8 @@ pub struct Reader {
     tx: Sender<Job>,
     /// a byte written here wakes the thread for the job just sent
     wake: std::os::unix::net::UnixStream,
+    /// the X11 window that has the keyboard now (0: none), set before the X focus moves on either connection
+    keyboard: Arc<AtomicU32>,
 }
 
 impl Reader {
@@ -106,6 +117,8 @@ impl Reader {
         // the thread sleeps until a job comes (a byte on this pair says so) or XWayland has an event for it
         let (wake, woken) = std::os::unix::net::UnixStream::pair().ok()?;
         woken.set_nonblocking(true).ok()?;
+        let keyboard = Arc::new(AtomicU32::new(0));
+        let has_keyboard = keyboard.clone();
         std::thread::Builder::new()
             .name("x11-asked".into())
             .spawn(move || {
@@ -191,10 +204,19 @@ impl Reader {
                             }
                             Job::Activate(w) => {
                                 want = Some(w);
-                                if w != 0 {
+                                // a job this thread comes to late (the window has left the keyboard since) gives the focus to nobody
+                                let given = w != 0 && has_keyboard.load(Ordering::SeqCst) == w;
+                                if given {
                                     let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, w, x11rb::CURRENT_TIME);
                                 }
+                                // set_active waits for an answer: the server has taken the focus above by its end. Left the
+                                // keyboard meanwhile, the window may have been released on Smithay's connection before that:
+                                // released again here. (Given to another X11 window, its own job, next, gives it to that one.)
                                 set_active(w);
+                                if given && has_keyboard.load(Ordering::SeqCst) == 0 {
+                                    let _ = conn.set_input_focus(InputFocus::NONE, x11rb::NONE, x11rb::CURRENT_TIME);
+                                    let _ = conn.flush();
+                                }
                             }
                             Job::Iconic(w, iconic) => {
                                 let _ = conn.change_property32(PropMode::REPLACE, w, wm_state_atom, wm_state_atom, &wm_state(iconic));
@@ -221,7 +243,7 @@ impl Reader {
                 }
             })
             .ok()?;
-        Some(Reader { tx, wake })
+        Some(Reader { tx, wake, keyboard })
     }
 
     fn send(&self, job: Job) {
@@ -243,7 +265,14 @@ impl Reader {
 
     /// This X11 window has the keyboard (0: no X11 window has): marked active and given the X input focus.
     pub fn activate(&self, window: u32) {
+        self.keyboard.store(window, Ordering::SeqCst);
         self.send(Job::Activate(window));
+    }
+
+    /// The X11 window that had the keyboard has left it: the X focus this thread may still give it is not given, or taken back.
+    /// Called before Smithay's leave, which releases the X focus on its own connection.
+    pub fn left(&self) {
+        self.keyboard.store(0, Ordering::SeqCst);
     }
 }
 

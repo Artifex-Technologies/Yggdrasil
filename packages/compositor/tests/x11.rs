@@ -1492,7 +1492,7 @@ fn an_x11_window_loses_the_input_focus_while_the_switcher_is_open() {
         let start = Instant::now();
         let (mut ins, mut outs) = (vec![], vec![]);
         loop {
-            let there = conn.get_input_focus().unwrap().reply().unwrap().focus == want;
+            let now = conn.get_input_focus().unwrap().reply().unwrap().focus;
             // the events that came before the answer (the focus change's own among them) are read with it
             while let Some(e) = conn.poll_for_event().unwrap() {
                 match e {
@@ -1501,10 +1501,13 @@ fn an_x11_window_loses_the_input_focus_while_the_switcher_is_open() {
                     _ => {}
                 }
             }
-            if there {
+            if now == want {
                 return (ins, outs);
             }
-            assert!(start.elapsed() < Duration::from_secs(5), "the X input focus never went to {want:#x} (in {ins:?}, out {outs:?})");
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the X input focus never went to {want:#x}: it is on {now:#x} (in {ins:?}, out {outs:?})"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     };

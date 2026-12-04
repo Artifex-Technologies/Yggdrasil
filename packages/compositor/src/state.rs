@@ -723,7 +723,13 @@ impl smithay::input::keyboard::KeyboardTarget<App> for KbFocus {
     fn leave(&self, seat: &Seat<App>, data: &mut App, serial: Serial) {
         match self {
             KbFocus::Wl(s) => smithay::input::keyboard::KeyboardTarget::leave(s, seat, data, serial),
-            KbFocus::X11(x) => smithay::input::keyboard::KeyboardTarget::leave(x, seat, data, serial),
+            KbFocus::X11(x) => {
+                // before Smithay's release of the X focus, so a focus the second connection gives late is not left (YGG-258)
+                if let Some(r) = &data.x11_reader {
+                    r.left();
+                }
+                smithay::input::keyboard::KeyboardTarget::leave(x, seat, data, serial)
+            }
         }
     }
     fn key(
