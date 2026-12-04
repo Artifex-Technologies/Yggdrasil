@@ -6,8 +6,11 @@
 //!
 //! It is run as root (pkexec), gets the choices as one JSON object on its standard input (so no password is ever on a command
 //! line), answers `--disks` with the disks it could install onto, and reports with one line each: `STEP n N ms text` (ms, the
-//! milliseconds since it started, may be left out), `INFO`, `WARN`, `ERROR text`, `READY`, `DONE`. See docs/INSTALLER.md.
+//! milliseconds since it started, may be left out), `INFO`, `WARN`, `ERROR text`, `READY`, `DONE`. What it writes on standard
+//! output and standard error is kept as the install's log (src/install_log.rs), which the failure and Done pages save. See
+//! docs/INSTALLER.md.
 
+mod install_log;
 mod network;
 mod partitions;
 mod prefetch;
@@ -16,9 +19,10 @@ mod prefetch;
 // same code that offers the software later on the installed system (packages/device-offers).
 use device_offers::Hardware;
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, vec2, Align, CornerRadius, Layout, Margin, RichText};
 use install_system::plan::AccountProblem;
@@ -185,6 +189,112 @@ fn parse_report(line: &str) -> Option<Report> {
         "READY" => Some(Report::Ready),
         _ => None,
     }
+}
+
+/// Runs the install program (`argv`: pkexec, the program, its arguments; no password is ever among them) with `input` on its
+/// standard input, which with `keep` stays open there for the rest of a two-part plan. What it reports goes to `tx`; every line
+/// it writes on standard output and standard error, and the window's lines about it, into `log`. When it ends without saying
+/// it is done or why it stopped, the reason comes from how it ended and what it wrote on standard error (`stopped_why`).
+fn run_install(
+    argv: &[String],
+    input: &str,
+    keep: Option<&Mutex<Option<std::process::ChildStdin>>>,
+    tx: &Sender<Report>,
+    log: &Arc<Mutex<install_log::Log>>,
+    repaint: &dyn Fn(),
+) {
+    let note = |text: String| {
+        if let Ok(mut l) = log.lock() {
+            l.push(format!("installer: {text}"));
+        }
+    };
+    let child = Command::new(&argv[0]).args(&argv[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            let why = format!("the installer could not start: {e}");
+            note(why.clone());
+            let _ = tx.send(Report::Error(why));
+            repaint();
+            return;
+        }
+    };
+    note(format!("started {}", argv.join(" ")));
+    // standard error on a thread of its own, into the log as it comes; its last 200 lines kept for the reason
+    let (err_tx, err_rx) = channel();
+    if let Some(err) = child.stderr.take() {
+        let log = log.clone();
+        std::thread::spawn(move || {
+            let mut last = std::collections::VecDeque::new();
+            install_log::each_line(err, |line| {
+                if let Ok(mut l) = log.lock() {
+                    l.push(format!("stderr: {line}"));
+                }
+                if last.len() == 200 {
+                    last.pop_front();
+                }
+                last.push_back(line);
+            });
+            let _ = err_tx.send(Vec::from(last));
+        });
+    }
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input.as_bytes());
+        if let Some(Ok(mut k)) = keep.map(Mutex::lock) {
+            *k = Some(stdin);
+        }
+    }
+    let mut ended = false;
+    if let Some(out) = child.stdout.take() {
+        install_log::each_line(out, |line| {
+            if let Ok(mut l) = log.lock() {
+                l.push(line.clone());
+            }
+            if let Some(r) = parse_report(&line) {
+                ended |= matches!(r, Report::Done | Report::Error(_));
+                let _ = tx.send(r);
+                repaint();
+            }
+        });
+    }
+    let status = child.wait();
+    // standard error once it has ended too (a program it left running may hold it open: not waited for long)
+    let stderr = err_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default();
+    note(match &status {
+        Ok(s) => format!("the install program ended ({s})"),
+        Err(e) => format!("the install program could not be waited for: {e}"),
+    });
+    if !ended {
+        let why = stopped_why(&status, &stderr);
+        note(why.clone());
+        let _ = tx.send(Report::Error(why));
+    }
+    repaint();
+}
+
+/// Why the install program stopped when it did not say: a panic's message (and where), pkexec's refusal (126, 127), or its last
+/// line on standard error.
+fn stopped_why(status: &std::io::Result<std::process::ExitStatus>, stderr: &[String]) -> String {
+    if let Some(p) = install_log::panic_message(stderr) {
+        return format!("the install program stopped unexpectedly: {p}");
+    }
+    match status {
+        Ok(s) if s.code() == Some(126) || s.code() == Some(127) => "administrator rights were not given".into(),
+        Ok(s) => match stderr.iter().rev().map(|l| l.trim()).find(|l| !l.is_empty()) {
+            Some(last) => format!("the installer stopped ({s}): {last}"),
+            None => format!("the installer stopped without saying why ({s})"),
+        },
+        Err(e) => e.to_string(),
+    }
+}
+
+/// The failure and Done pages' "Save the log" once it was clicked: the places it can go and when they were read, a save under
+/// way, and how the last one went.
+struct LogSave {
+    places: Vec<install_log::Place>,
+    read: std::time::Instant,
+    saving: Option<Receiver<Result<std::path::PathBuf, String>>>,
+    saved: Option<Result<std::path::PathBuf, String>>,
 }
 
 const PASSWORDS_DIFFER: &str = "The two passwords are not the same";
@@ -525,6 +635,10 @@ struct App {
     step: (usize, usize, String),
     log: Vec<Report>,
     failed: Option<String>,
+    /// Every line the install program wrote (standard output and error) and the window's own lines about it, kept across tries
+    /// (Back after a failure keeps it), bounded; and the failure and Done pages' "Save the log" once it was clicked.
+    install_log: Arc<Mutex<install_log::Log>>,
+    save_log: Option<LogSave>,
     /// The Network step: what NetworkManager sees, a join under way, whether the step is skipped (online by cable).
     net: network::Net,
     /// Where the Network step returns to after a join, when it was opened from a later page (a USB Wi-Fi adapter plugged in).
@@ -708,6 +822,8 @@ impl App {
             step: (0, 0, String::new()),
             log: vec![],
             failed: None,
+            install_log: Default::default(),
+            save_log: None,
             net: network::Net::new(network::SYSTEM),
             return_to: None,
             // only when the OS asks for it (`prefetch = yes` in its installer integration): it runs the install program as root
@@ -720,6 +836,7 @@ impl App {
             medium_check: None,
             demo: false,
         };
+        app.note(format!("yggdrasil-installer {} on {}", env!("CARGO_PKG_VERSION"), app.os));
         let list = yggdrasil_conf::integrations::first("installer").and_then(|i| i.get("browsers").map(str::to_string));
         app.set_browsers(list.and_then(|f| std::fs::read_to_string(f).ok()).map(|t| parse_browsers(&t)).unwrap_or_default());
         let extras = yggdrasil_conf::integrations::first("installer").and_then(|i| i.get("extras").map(str::to_string));
@@ -1167,58 +1284,147 @@ impl App {
 
     /// Runs the install program with `input` on its standard input, its reports into `reports`; with `keep_open` its
     /// standard input stays open (returned) for the rest of a two-part plan.
-    fn spawn_install(
-        &mut self,
-        ctx: &egui::Context,
-        input: String,
-        keep_open: bool,
-    ) -> std::sync::Arc<std::sync::Mutex<Option<std::process::ChildStdin>>> {
-        let held = std::sync::Arc::new(std::sync::Mutex::new(None));
+    fn spawn_install(&mut self, ctx: &egui::Context, input: String, keep_open: bool) -> Arc<Mutex<Option<std::process::ChildStdin>>> {
+        let held = Arc::new(Mutex::new(None));
         let Some(cmd) = self.command.clone() else { return held };
         let (tx, rx) = channel();
         self.reports = Some(rx);
         let c = ctx.clone();
         let keep = held.clone();
+        let log = self.install_log.clone();
+        // pkexec asks for the administrator password where there is one (the live medium lets it through)
+        let argv: Vec<String> = std::iter::once("pkexec".to_string()).chain(cmd).collect();
+        std::thread::spawn(move || run_install(&argv, &input, keep_open.then_some(&keep), &tx, &log, &|| c.request_repaint()));
+        held
+    }
+
+    /// A line of the window's own in the log.
+    fn note(&self, text: String) {
+        if let Ok(mut l) = self.install_log.lock() {
+            l.push(format!("installer: {text}"));
+        }
+    }
+
+    /// The failure and Done pages' "Save the log": once clicked, the places it can go (mounted removable drives first, read
+    /// again every 2 seconds so a drive opened meanwhile shows up, then the home folder), and how the last save went.
+    fn save_log_ui(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        ui.add_space(12.0);
+        let Some(s) = &mut self.save_log else {
+            let hint = "Everything the installer and the install program said, as a file: for a bug report, or to read later";
+            if ui.button("Save the log").on_hover_text(hint).clicked() {
+                self.save_log =
+                    Some(LogSave { places: install_log::places_here(), read: std::time::Instant::now(), saving: None, saved: None });
+            }
+            return;
+        };
+        if s.read.elapsed() >= std::time::Duration::from_secs(2) {
+            s.places = install_log::places_here();
+            s.read = std::time::Instant::now();
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+        if let Some(r) = s.saving.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            s.saved = Some(r);
+            s.saving = None;
+        }
+        ui.label("Save the log to:");
+        let mut chosen = None;
+        for p in &s.places {
+            ui.horizontal(|ui| {
+                if ui.add_enabled(s.saving.is_none(), egui::Button::new(&p.name).min_size(vec2(140.0, 28.0))).clicked() {
+                    chosen = Some(p.dir.clone());
+                }
+                let where_ = if p.removable {
+                    format!("removable drive, {}", p.dir.display())
+                } else {
+                    format!("{} (on the live system: in memory until the computer restarts)", p.dir.display())
+                };
+                ui.label(RichText::new(where_).color(pal.dim));
+            });
+        }
+        if !s.places.iter().any(|p| p.removable) {
+            ui.label(
+                RichText::new(
+                    "To save it on a USB drive, plug the drive in and click the notification that comes (it opens the drive); it then shows here.",
+                )
+                .color(pal.dim),
+            );
+        }
+        if s.saving.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Saving...");
+            });
+        }
+        match &s.saved {
+            Some(Ok(path)) => {
+                ui.label(RichText::new(format!("Saved as {}", path.display())).color(pal.green));
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(format!("Could not save it: {e}")).color(pal.red));
+            }
+            None => {}
+        }
+        if let Some(dir) = chosen {
+            self.start_saving(dir, ui.ctx());
+        }
+    }
+
+    /// Saves the log into `dir` on a thread of its own (a USB drive can be slow), `save_log` then says how it went.
+    fn start_saving(&mut self, dir: std::path::PathBuf, ctx: &egui::Context) {
+        let text = self.install_log.lock().map(|l| l.text()).unwrap_or_default();
+        let Some(s) = &mut self.save_log else { return };
+        let (tx, rx) = channel();
+        s.saving = Some(rx);
+        s.saved = None;
+        let c = ctx.clone();
         std::thread::spawn(move || {
-            // pkexec asks for the administrator password where there is one (the live medium lets it through)
-            let child = Command::new("pkexec").args(&cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
-            let mut child = match child {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = tx.send(Report::Error(format!("the installer could not start: {e}")));
-                    c.request_repaint();
-                    return;
-                }
-            };
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(input.as_bytes());
-                if keep_open {
-                    if let Ok(mut k) = keep.lock() {
-                        *k = Some(stdin);
-                    }
-                }
-            }
-            let mut ended = false;
-            if let Some(out) = child.stdout.take() {
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    if let Some(r) = parse_report(&line) {
-                        ended |= matches!(r, Report::Done | Report::Error(_));
-                        let _ = tx.send(r);
-                        c.request_repaint();
-                    }
-                }
-            }
-            let status = child.wait();
-            if !ended {
-                let _ = tx.send(Report::Error(match status {
-                    Ok(s) if s.code() == Some(126) || s.code() == Some(127) => "administrator rights were not given".into(),
-                    Ok(s) => format!("the installer stopped without saying why ({s})"),
-                    Err(e) => e.to_string(),
-                }));
-            }
+            let _ = tx.send(install_log::save(&dir, &text).map_err(|e| e.to_string()));
             c.request_repaint();
         });
-        held
+    }
+
+    /// The Installing page: the progress, the notes, and when the install stopped, why (selectable, to be copied) and "Save
+    /// the log".
+    fn installing_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        heading(ui, pal, "Installing", "This takes a few minutes. Please keep the computer on.");
+        let (n, total, text) = self.step.clone();
+        let frac = if total > 0 { (n.saturating_sub(1) as f32 + 0.5) / total as f32 } else { 0.0 };
+        ui.add(egui::ProgressBar::new(frac).desired_width(460.0).fill(pal.accent));
+        ui.add_space(6.0);
+        ui.label(if total > 0 { format!("{text} ({n} of {total})") } else { "Starting...".into() });
+        if let Some(Report::Info(i)) = self.log.iter().rev().find(|r| matches!(r, Report::Info(_))) {
+            ui.label(RichText::new(i).color(pal.dim));
+        }
+        if let Some(e) = &self.failed {
+            ui.add_space(12.0);
+            ui.label(RichText::new("The installation stopped").color(pal.red).strong());
+            ui.add(egui::Label::new(RichText::new(e).color(pal.red)).selectable(true));
+            ui.label(
+                RichText::new("Nothing else was changed after this point. You can go back, change something, and try again.")
+                    .color(pal.dim),
+            );
+        }
+        self.notes(ui, pal);
+        if self.failed.is_some() {
+            self.save_log_ui(ui, pal);
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
+    /// The Done page: the notes, and "Save the log".
+    fn done_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        heading(ui, pal, "All done", &format!("{} is installed. Take out the USB stick and restart.", self.os));
+        self.notes(ui, pal);
+        self.save_log_ui(ui, pal);
+    }
+
+    /// The install program's notes (`WARN`).
+    fn notes(&self, ui: &mut egui::Ui, pal: &Palette) {
+        for r in &self.log {
+            if let Report::Warn(w) = r {
+                ui.label(RichText::new(format!("Note: {w}")).color(pal.amber));
+            }
+        }
     }
 
     fn poll(&mut self) {
@@ -1714,35 +1920,8 @@ impl eframe::App for App {
                             ui.checkbox(&mut self.agree, RichText::new(agree).color(pal.amber));
                         }
                     }
-                    Page::Installing => {
-                        heading(ui, &pal, "Installing", "This takes a few minutes. Please keep the computer on.");
-                        let (n, total, text) = self.step.clone();
-                        let frac = if total > 0 { (n.saturating_sub(1) as f32 + 0.5) / total as f32 } else { 0.0 };
-                        ui.add(egui::ProgressBar::new(frac).desired_width(460.0).fill(pal.accent));
-                        ui.add_space(6.0);
-                        ui.label(if total > 0 { format!("{text} ({n} of {total})") } else { "Starting...".into() });
-                        if let Some(Report::Info(i)) = self.log.iter().rev().find(|r| matches!(r, Report::Info(_))) {
-                            ui.label(RichText::new(i).color(pal.dim));
-                        }
-                        if let Some(e) = &self.failed {
-                            ui.add_space(12.0);
-                            ui.label(RichText::new("The installation stopped").color(pal.red).strong());
-                            ui.label(RichText::new(e).color(pal.red));
-                            ui.label(RichText::new("Nothing else was changed after this point. You can go back, change something, and try again.").color(pal.dim));
-                        }
-                        let warns: Vec<&String> = self.log.iter().filter_map(|r| if let Report::Warn(w) = r { Some(w) } else { None }).collect();
-                        for w in warns {
-                            ui.label(RichText::new(format!("Note: {w}")).color(pal.amber));
-                        }
-                        ctx.request_repaint_after(std::time::Duration::from_millis(500));
-                    }
-                    Page::Done => {
-                        heading(ui, &pal, "All done", &format!("{} is installed. Take out the USB stick and restart.", self.os));
-                        let warns: Vec<&String> = self.log.iter().filter_map(|r| if let Report::Warn(w) = r { Some(w) } else { None }).collect();
-                        for w in warns {
-                            ui.label(RichText::new(format!("Note: {w}")).color(pal.amber));
-                        }
-                    }
+                    Page::Installing => self.installing_page(ui, &pal),
+                    Page::Done => self.done_page(ui, &pal),
                 }
                 });
             });
@@ -1759,6 +1938,8 @@ impl eframe::App for App {
                         if self.failed.is_some() && ui.add(egui::Button::new("Back").min_size(vec2(90.0, 34.0))).clicked() {
                             self.failed = None;
                             self.log.clear();
+                            // the log itself is kept for the next try; what the last save said is not
+                            self.save_log = None;
                             self.step = (0, 0, String::new());
                             self.reports = None;
                             // a stop after the Disk page's confirmation starts over there (the disk may be half prepared)
@@ -2479,12 +2660,12 @@ mod tests {
         assert!(app.confirm_erase && !app.started, "nothing was pressed");
     }
 
-    /// The Account page as a screen reader finds it: each node's text (its label or value) in the order of the page.
-    fn account_page_says(app: &mut App) -> Vec<(egui::accesskit::Role, String)> {
+    /// A page as a screen reader finds it: each node's text (its label or value) in the order of the page.
+    fn page_says(app: &mut App, page: fn(&mut App, &mut egui::Ui, &Palette)) -> Vec<(egui::accesskit::Role, String)> {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let pal = theme::palette(true);
-        let mut out = ctx.run_ui(Default::default(), |ui| app.account_page(ui, &pal));
+        let mut out = ctx.run_ui(Default::default(), |ui| page(app, ui, &pal));
         out.textures_delta.clear();
         let tree = out.platform_output.accesskit_update.expect("AccessKit is on");
         // depth first from the root, as the page is laid out
@@ -2513,7 +2694,7 @@ mod tests {
         app.demo("account");
         assert_eq!(app.page, Page::Account);
         assert_eq!(app.missing(Page::Account), None, "the demo's own account");
-        assert!(!account_page_says(&mut app).iter().any(|(_, t)| t.contains("taken")), "no note while all is well");
+        assert!(!page_says(&mut app, App::account_page).iter().any(|(_, t)| t.contains("taken")), "no note while all is well");
         let taken = "That account name is taken by the system";
         let pattern = "The account name must start with a small letter and use only small letters, digits, - and _";
         for (login, why) in
@@ -2521,7 +2702,7 @@ mod tests {
         {
             app.login = login.into();
             assert_eq!(app.missing(Page::Account).as_deref(), Some(why), "{login}: Next is held back");
-            let said = account_page_says(&mut app);
+            let said = page_says(&mut app, App::account_page);
             let field = said.iter().position(|(role, t)| *role == Role::TextInput && t == login).expect("the account name's field");
             assert_eq!(said.get(field + 1).map(|(_, t)| t.as_str()), Some(why), "{login}: the reason right under the field: {said:?}");
             // the install program, given the page's plan, refuses it with the same words
@@ -2537,7 +2718,7 @@ mod tests {
         assert_eq!(app.missing(Page::Account).as_deref(), Some("The full name may not contain : or a line break"));
         app.name = "Ada Lovelace".into();
         app.hostname = "-pc".into();
-        let said = account_page_says(&mut app);
+        let said = page_says(&mut app, App::account_page);
         let field = said.iter().position(|(role, t)| *role == Role::TextInput && t == "-pc").unwrap();
         assert_eq!(said[field + 1].1, "The computer's name may use letters, digits and - (not at the start or end)");
         app.hostname = "ada-pc".into();
@@ -2563,5 +2744,78 @@ mod tests {
         assert_eq!(login_from("  Zoë-Ann X"), "zoann");
         assert_eq!(size_text(1_000_204_886_016), "1.0 TB");
         assert_eq!(size_text(512_110_190_592), "512 GB");
+    }
+
+    /// The install program panics where nothing catches it (YGG-264): a stand-in for it (a shell reading the plan, saying a
+    /// step, writing a panic on standard error, exit 101) is run as the window runs the real one. The failure page shows the
+    /// panic's message and offers "Save the log"; the saved file holds standard output, standard error and the window's own
+    /// lines, and not the password the plan carried; a second save does not overwrite the first.
+    #[test]
+    fn a_panic_is_shown_and_the_log_with_standard_error_can_be_saved() {
+        use egui::accesskit::Role;
+        let script = "cat >/dev/null; echo 'STEP 1 10 0 Checking the computer'; echo 'INFO about to fail'; \
+            printf \"thread 'main' panicked at src/install.rs:120:9:\\nindex out of bounds: the len is 0 but the index is 0\\nnote: run with \\`RUST_BACKTRACE=1\\` environment variable to display a backtrace\\n\" >&2; exit 101";
+        let argv: Vec<String> = ["sh", "-c", script].iter().map(|s| s.to_string()).collect();
+        let mut app = App::new();
+        app.pw = "sample-password-9f3k".into();
+        app.page = Page::Installing;
+        let plan = format!("{}\n", app.plan());
+        assert!(plan.contains(&app.pw), "the plan carries the password");
+        let (tx, rx) = channel();
+        run_install(&argv, &plan, None, &tx, &app.install_log, &|| {});
+        app.reports = Some(rx);
+        app.poll();
+        let why = "the install program stopped unexpectedly: index out of bounds: the len is 0 but the index is 0 (src/install.rs:120:9)";
+        assert_eq!(app.failed.as_deref(), Some(why));
+        assert_eq!(app.step, (1, 10, "Checking the computer".into()));
+        let said = page_says(&mut app, App::installing_page);
+        let at = said.iter().position(|(_, t)| t == "The installation stopped").expect("the failure is shown");
+        assert_eq!(said[at + 1].1, why, "{said:?}");
+        assert!(said.contains(&(Role::Button, "Save the log".into())), "{said:?}");
+        let text = app.install_log.lock().unwrap().text();
+        for line in [
+            "installer: yggdrasil-installer ",
+            "installer: started sh -c ",
+            "STEP 1 10 0 Checking the computer\n",
+            "INFO about to fail\n",
+            "stderr: thread 'main' panicked at src/install.rs:120:9:\n",
+            "stderr: index out of bounds: the len is 0 but the index is 0\n",
+            "installer: the install program ended (exit status: 101)\n",
+            &format!("installer: {why}\n"),
+        ] {
+            assert!(text.contains(line), "{line:?} in {text}");
+        }
+        assert!(!text.contains(&app.pw), "{text}");
+        // saved where the person chose, twice
+        let dir = std::env::temp_dir().join(format!("yggdrasil-installer-log-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        app.save_log = Some(LogSave { places: vec![], read: std::time::Instant::now(), saving: None, saved: None });
+        let ctx = egui::Context::default();
+        for name in ["installer.log", "installer-2.log"] {
+            app.start_saving(dir.clone(), &ctx);
+            let r = app.save_log.as_mut().and_then(|s| s.saving.take()).unwrap().recv_timeout(std::time::Duration::from_secs(10));
+            assert_eq!(r, Ok(Ok(dir.join(name))));
+            assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), text);
+            app.save_log.as_mut().unwrap().saved = r.unwrap().into();
+        }
+        let said = page_says(&mut app, App::installing_page);
+        assert!(said.iter().any(|(_, t)| *t == format!("Saved as {}", dir.join("installer-2.log").display())), "{said:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        // pkexec refusing, and a program that says nothing at all
+        let status =
+            |code: i32| -> std::io::Result<std::process::ExitStatus> { Ok(std::os::unix::process::ExitStatusExt::from_raw(code << 8)) };
+        assert_eq!(
+            stopped_why(&status(126), &["Error executing command as another user: Not authorized".into()]),
+            "administrator rights were not given"
+        );
+        assert_eq!(
+            stopped_why(&status(1), &["".into(), "  disk on fire  ".into(), "".into()]),
+            "the installer stopped (exit status: 1): disk on fire"
+        );
+        assert_eq!(stopped_why(&status(1), &[]), "the installer stopped without saying why (exit status: 1)");
+        // a program that cannot be started
+        let (tx, rx) = channel();
+        run_install(&["/nonexistent/install-program".to_string()], "", None, &tx, &app.install_log, &|| {});
+        assert!(matches!(rx.try_recv(), Ok(Report::Error(e)) if e.starts_with("the installer could not start: ")));
     }
 }

@@ -114,7 +114,14 @@ pub struct Ctx<'a> {
     pub bound: bool,
     /// The clock from the program's start, and what each step took (timing.rs).
     pub timing: Timing,
+    /// What the program said (`say`), the last LOG_LINES lines, for the new system's /var/log/installer.log.
+    pub said: std::collections::VecDeque<String>,
 }
+
+/// The install's log inside the new system: the lines the program said, up to the timing record.
+pub const LOG_FILE: &str = "/var/log/installer.log";
+/// At most this many lines are kept for it (an install says a few dozen).
+const LOG_LINES: usize = 5000;
 
 fn strings(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
@@ -429,13 +436,18 @@ impl<'a> Ctx<'a> {
     /// The program's work on this computer; the clock starts now.
     pub fn new(os: Os, host: Host, sys: &'a mut dyn System) -> Ctx<'a> {
         let timing = Timing::new(sys.clock());
-        Ctx { os, host, sys, bound: false, timing }
+        Ctx { os, host, sys, bound: false, timing, said: Default::default() }
     }
 
     /// print(f"{kind} {text}".rstrip(), flush=True)
     pub fn say(&mut self, kind: &str, text: &str) -> R<()> {
         let line = format!("{kind} {text}");
-        self.sys.out(pycompat::rstrip(&line))
+        let line = pycompat::rstrip(&line);
+        if self.said.len() == LOG_LINES {
+            self.said.pop_front();
+        }
+        self.said.push_back(line.to_string());
+        self.sys.out(line)
     }
 
     /// `STEP n N ms text`: step n of N begins, ms milliseconds after the program started.
@@ -501,6 +513,20 @@ impl<'a> Ctx<'a> {
             self.say("WARN", &format!("the install's timing could not be written to {}", timing::FILE))?;
         }
         self.say("TIMING", &record)
+    }
+
+    /// The lines the program said, into the new system's /var/log/installer.log (root's, readable by all like the timing
+    /// record: no password is in it, the plan's passwords only ever go to programs' standard input). The copy's progress
+    /// (`INFO copied N%`) is printed, not said, so it is not in it. Never a reason to stop the install.
+    fn write_log(&mut self) -> R<()> {
+        let path = self.t(LOG_FILE);
+        let text: String = self.said.iter().map(|l| format!("{l}\n")).collect();
+        let written =
+            py::makedirs(&py::dirname(&path)).and_then(|()| write_bytes(&path, text.as_bytes())).and_then(|()| py::chmod(&path, 0o644));
+        if written.is_err() {
+            self.say("WARN", &format!("the install's log could not be written to {LOG_FILE}"))?;
+        }
+        Ok(())
     }
 
     /// Runs a program; on failure (with `check`) stops the install with its error output.
@@ -1700,6 +1726,7 @@ FILES+=(/crypto_keyfile.bin)
             }
         }
         self.write_timing()?;
+        self.write_log()?;
         if !self.unmount_all()? {
             let target = self.os.target.clone();
             self.say("WARN", &format!("the new system stays mounted at {target} until the computer restarts"))?;

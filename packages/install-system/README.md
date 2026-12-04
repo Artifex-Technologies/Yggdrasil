@@ -23,7 +23,7 @@ from there), with the same interface:
 - the same lines out (`STEP n N text`, `INFO`, `WARN`, `ERROR`, `DONE`) and exit codes (0 done, 2 a refused plan, 1 stopped
   or not root); since 2026-12-01 `STEP n N ms text` and `DONE ms` carry the milliseconds since the program started, and a
   `TIMING` line and `/var/log/yggdrasil-install-timing.json` in the new system say what each step took (`src/timing.rs`;
-  docs/INSTALLER.md);
+  docs/INSTALLER.md); since 2026-12-04 the new system also gets `/var/log/installer.log`, the lines it said up to `TIMING`;
 - the same programs run with the same arguments in the same order (lsblk, wipefs, sfdisk, cryptsetup, mkfs.*, mount,
   unsquashfs, chroot ...), the same text on their standard input, and the same files written into the new system (fstab,
   hostname, hosts, locale.gen, locale.conf, vconsole.conf, the X11 keyboard, localtime, the sudoers drop-in, the start-up

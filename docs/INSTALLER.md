@@ -71,7 +71,7 @@ the Disk page; closing the installer then leaves the disk erased; below) → You
 account name made from it, computer's name, password twice) → Browsers (only when the OS offers a list: choose one or more,
 and which is the default; none is allowed, with a note that Agora has them) → the optional parts (only when the OS offers some,
 e.g. Labyrinth's AI and security: Sarina, Heimdall) → Summary (the choices; Install finishes from step 8) → Installing
-(progress, notes, errors) → Done (Restart now). Next stays greyed out with the reason beside it until a page is complete.
+(progress, notes, errors; Save the log once it stopped) → Done (Restart now, Save the log; below). Next stays greyed out with the reason beside it until a page is complete.
 
 ![The Disk page's question before the disk work starts (a sample disk)](../assets/screenshots/installer-disk-erase.png)
 
@@ -203,6 +203,35 @@ every polkit action without a password (`49-live-nopasswd.rules`, removed by its
 work with the kernel's own drivers and the firmware the OS carries (Labyrinth: docs/HARDWARE.md). `--demo network` shows the
 page with made-up networks and joins nothing.
 
+### Installing and Done: the log
+
+The window keeps every line the install program writes, on standard output and on standard error (`stderr: ...`), with lines
+of its own (`installer: ...`: its version and the OS, the program started, how it ended, why it stopped), in the order they
+come. It is kept across tries (Back after a failure starts over, the log goes on) and held to 1 MiB in memory: the oldest lines
+go first and the log then says how many, and a line is cut at 4 KiB. The plan is not in it: the passwords only go to the
+program's standard input.
+
+When the program ends without `DONE` or an `ERROR` line, the failure page says why from what it wrote on standard error: a
+Rust panic's message and where it happened ("the install program stopped unexpectedly: index out of bounds: ...
+(src/install.rs:120:9)"), else pkexec's refusal (exit code 126 or 127: "administrator rights were not given"), else its last
+line there. A panic inside the install itself is caught by the program and comes as `ERROR unexpected: ...`. The reason on the
+failure page can be selected and copied.
+
+"Save the log", on the failure page and on Done, lists where the log can go: the removable drives mounted for writing (USB, or
+a disk the kernel calls removable, such as an SD card; read from `/proc/self/mountinfo` and `/sys/dev/block`), by their
+folder's name, then the home folder (on the live system it is in memory until the computer restarts). The list is read again
+every 2 seconds: a USB drive plugged in shows up once it is opened (click the notification that comes when it is plugged in).
+Clicking a place writes the whole log there as `installer.log`, or `installer-2.log` and so on when there is one (none is
+overwritten, no link is followed), on a thread of its own and written through to the drive, so it can be taken out once the
+page says "Saved as ...".
+
+Tested with a stand-in for the program (a shell that reads the plan, says a step, writes a panic on standard error and exits
+101, run as the window runs the real one): the failure page shows the panic's message and the button, the saved file holds the
+standard output, standard error and window lines and not the plan's password, and a second save does not overwrite the first
+(`a_panic_is_shown_and_the_log_with_standard_error_can_be_saved`); a panic read in today's and the older format
+(`a_panic_is_read_from_standard_error`); the places from a sample mount table (`places_to_save_the_log`); the bounds
+(`the_log_is_bounded`).
+
 ## The contract with the OS's program
 
 - `COMMAND --prefetch` (as root, when the integration says `prefetch = yes`) fetches beforehand what the install will
@@ -287,7 +316,8 @@ page with made-up networks and joins nothing.
 - It reports one line each, and the window shows them: `STEP n N ms text` (step n of N started, ms milliseconds after the
   program did; the window also reads `STEP n N text` from a program that does not time its steps), `INFO text`, `WARN text`
   (shown as a note, the install goes on), `ERROR text` (it stopped), `READY` (a two-part plan's first part is done),
-  `TIMING {...}` (the timing record below; not shown), `DONE ms` (the milliseconds since it started).
+  `TIMING {...}` (the timing record below; not shown), `DONE ms` (the milliseconds since it started). The window keeps every
+  line, and what the program writes on standard error, as the install's log (above).
 - `COMMAND --check` (with the plan on stdin) checks the plan without changing anything.
 - Browsers: the installer integration may name a list, `browsers = /usr/share/OS/installer-browsers.json`, holding
   `{"browsers": [{"id", "name", "note", "chosen"}, ...]}` (anything else in an entry, how to install it, is the OS's business).
@@ -400,6 +430,13 @@ own as soon as the window sends it, so `waiting_ms` is the time from `READY` unt
 `install_to_done_ms` runs from the Install click to the record (when Install was clicked before `READY`, the rest of steps 1
 to 7 is in it). With a whole plan the program starts at the Install click and both totals are the same. The unmount after
 the record (about a second) is only in `DONE`'s milliseconds.
+
+**The log.** Right after the timing record, the program writes `/var/log/installer.log` into the new system (0644, root's):
+every line it said, one each, up to and with the `TIMING` line, without the copy's progress (`INFO copied N%`), the last 5000
+at most. No password is in it: the plan's passwords only go to chpasswd's and cryptsetup's standard input, and the program
+never says them. When it cannot be written, a `WARN` line says so and the install goes on. Tested on the made-up computer
+(`passwords_only_on_standard_input`: the file holds exactly what the program printed up to `TIMING`, without the progress, is
+0644, and no file in the new system holds a password).
 
 Tested (as Labyrinth's program) in a QEMU/OVMF virtual machine from the 2026-10-23 ISO: whole disk unencrypted (boots to a login, the account, groups,
 language, time zone and sudo as chosen) and encrypted (GRUB asks the password once). 2026-10-25: manual mode beside a

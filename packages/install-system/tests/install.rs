@@ -123,6 +123,16 @@ fn passwords_only_on_standard_input() {
     for line in f.out.iter().chain(f.err.iter()) {
         assert!(!line.contains(ACCOUNT_PW) && !line.contains(DISK_PW), "{line}");
     }
+    // the install's log in the new system (YGG-264): what the program printed up to the timing record, without the copy's
+    // progress, readable by all; the walk below finds no password in it either
+    use std::os::unix::fs::PermissionsExt;
+    let log = format!("{}{}", live.target(), install_system::install::LOG_FILE);
+    let printed: Vec<&str> = f.out.iter().map(String::as_str).filter(|l| !l.starts_with("INFO copied ")).collect();
+    let upto = printed.iter().position(|l| l.starts_with("TIMING ")).expect("a TIMING line");
+    let written = std::fs::read_to_string(&log).expect("the install's log");
+    assert_eq!(written.lines().collect::<Vec<_>>(), printed[..=upto]);
+    assert!(written.starts_with("STEP 1 10 "), "{written}");
+    assert_eq!(std::fs::metadata(&log).unwrap().permissions().mode() & 0o777, 0o644);
     let mut files = vec![std::path::PathBuf::from(live.target())];
     while let Some(p) = files.pop() {
         if p.is_dir() && !p.is_symlink() {
@@ -133,7 +143,6 @@ fn passwords_only_on_standard_input() {
         }
     }
     // the key file: random bytes, readable by no one
-    use std::os::unix::fs::PermissionsExt;
     let key = format!("{}/crypto_keyfile.bin", live.target());
     assert_eq!(std::fs::metadata(&key).unwrap().len(), 4096);
     assert_eq!(std::fs::metadata(&key).unwrap().permissions().mode() & 0o777, 0);
