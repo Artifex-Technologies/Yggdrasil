@@ -900,6 +900,61 @@ fn a_part_not_chosen_leaves_the_base_system() {
     assert!(f.installed.contains(&"monitor-rules".to_string()) && !f.installed.contains(&"monitor-git".to_string()));
 }
 
+/// An OS's own lists (YGGDRASIL_INSTALL_OS_CONF: its installer integration file; YGGDRASIL_INSTALL_OS_ROOT: where the paths
+/// it names are found; without both the test passes at once): every optional part left off, with all of their packages and
+/// every package of the base list installed, takes the parts' own packages and none of the base list. Labyrinth's
+/// tests/test_install_system.py runs it with Labyrinth's own files (its LAB-92).
+#[test]
+fn an_os_s_own_lists_never_take_its_base_system() {
+    let (Some(conf), Some(root)) = (std::env::var("YGGDRASIL_INSTALL_OS_CONF").ok(), std::env::var("YGGDRASIL_INSTALL_OS_ROOT").ok())
+    else {
+        return;
+    };
+    let text = std::fs::read_to_string(&conf).unwrap();
+    let path = |key: &str| {
+        let value = text.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().to_string()));
+        format!("{root}{}", value.unwrap_or_else(|| panic!("{conf} names no {key}")))
+    };
+    let (extras, components, base_file) = (path("extras"), path("components"), path("base_packages"));
+    let base: Vec<String> = std::fs::read_to_string(&base_file)
+        .unwrap()
+        .lines()
+        .map(|l| l.split('#').next().unwrap().trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let list = install_system::pyjson::loads(&std::fs::read_to_string(&components).unwrap(), 20).unwrap();
+    let parts: Vec<String> = list
+        .at("components")
+        .as_list()
+        .unwrap()
+        .iter()
+        .flat_map(|c| c.at("packages").as_list().unwrap_or(&[]).to_vec())
+        .filter_map(|p| p.as_str().map(String::from))
+        .collect();
+    let live = Live::new();
+    let ours = live.dir.path("share/integrations/example-installer.conf");
+    let kept: String = std::fs::read_to_string(&ours)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("extras") && !l.starts_with("components"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&ours, format!("{kept}extras = {extras}\ncomponents = {components}\nbase_packages = {base_file}\n")).unwrap();
+    let mut f = live.fake();
+    f.installed.extend(parts.iter().chain(&base).cloned());
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[("extras", "[]")])), 0, "{:?}", f.out);
+    let removed: Vec<String> = f
+        .calls
+        .iter()
+        .filter(|(a, _)| a[0] == "chroot" && a.get(4..7).is_some_and(|p| p == ["pacman", "-Rns", "--noconfirm"]))
+        .flat_map(|(a, _)| a[7..].to_vec())
+        .collect();
+    assert!(!removed.is_empty(), "the parts left off are removed: {:?}", f.out);
+    for b in &base {
+        assert!(!removed.contains(b) && f.installed.contains(b), "{b} is in the base list: {removed:?}");
+    }
+}
+
 /// Every kernel's start-up image at the same time (LAB-66 step 5): one `mkinitcpio -p PRESET` per preset, side by side, each
 /// exit code checked, the images root's alone afterwards.
 #[test]

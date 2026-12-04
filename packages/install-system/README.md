@@ -133,6 +133,11 @@ started), where the passwords go (only chpasswd's and cryptsetup's standard inpu
 checks never panic, a refused plan runs no program, and no plan makes a disk tool name anything but the chosen disk, its
 partitions and the mapper (with Windows on another disk beside it). `PROPTEST_CASES=20000 cargo test --release` for more.
 
+An OS checks its own lists with the same made-up computer: `YGGDRASIL_INSTALL_OS_CONF=<its installer integration file>
+YGGDRASIL_INSTALL_OS_ROOT=<where the paths it names are found> cargo test --test install an_os_s_own_lists_never_take_its_base_system`
+leaves every optional part off with all of their packages and the whole `base_packages` list installed, and fails if a base
+package is removed (without both variables it passes at once). Labyrinth OS's tests/test_install_system.py runs it.
+
 `parity/compare.py` runs this program and the script on the same made-up computers, each in a user and mount namespace of its
 own (`unshare -rm`, `parity/sandbox.sh`): /dev is an empty tmpfs, /mnt, /run and /sys/firmware are tmpfs, and every program
 they run is a stand-in (`parity/fake.py`) that writes down its arguments and answers from a made-up computer with disks such as
