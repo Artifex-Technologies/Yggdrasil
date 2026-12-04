@@ -493,6 +493,20 @@ impl Fake {
                 }
                 out(0, "", "")
             }
+            // useradd -m: the account's line in the new system's /etc/passwd and its home, where that system's
+            // /etc/default/useradd puts homes (HOME=; /home when it says nothing)
+            ["useradd", .., login] => {
+                let base = std::fs::read_to_string(format!("{}/etc/default/useradd", self.target))
+                    .ok()
+                    .and_then(|t| t.lines().find_map(|l| l.strip_prefix("HOME=").map(str::to_string)))
+                    .unwrap_or_else(|| "/home".into());
+                let passwd = format!("{}/etc/passwd", self.target);
+                let mut text = std::fs::read_to_string(&passwd).unwrap_or_default();
+                text.push_str(&format!("{login}:x:1000:1000::{base}/{login}:/bin/bash\n"));
+                std::fs::write(&passwd, text).unwrap();
+                std::fs::create_dir_all(format!("{}{base}/{login}", self.target)).unwrap();
+                out(0, "", "")
+            }
             ["getent", "group", g] => {
                 if self.groups.iter().any(|x| x == g) {
                     out(0, "", "")

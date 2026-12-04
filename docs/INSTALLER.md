@@ -81,7 +81,7 @@ e.g. Labyrinth's AI and security: Sarina, Heimdall) → Summary (the choices; In
 picture of it, the same cards as Settings > Appearance > Layout. The plan carries `"layout": "windows"` when Windows-style is
 chosen (nothing for the default), and the summary has a Layout line. The install program writes it into the new account's
 `~/.config/yggdrasil/panel.conf` (`layout = windows`, the rest of the file the defaults), owned by the account, right after
-making the account; with macOS-style it writes no file. Settings > Appearance changes it later (APPS_SETTINGS.md).
+making the account, in the home the new system's `/etc/passwd` gives it; with macOS-style it writes no file. Settings > Appearance changes it later (APPS_SETTINGS.md).
 
 **Font**: the system font, chosen early so the rest of the installer can be read in it: the fonts for text and for code and terminals
 from yggdrasil-conf's list (Atkinson Hyperlegible, the default, Atkinson Hyperlegible Next, Lexend, OpenDyslexic, Noto Sans;
@@ -217,8 +217,9 @@ page with made-up networks and joins nothing.
   Optional: `"font"` and `"font_mono"`, ids from yggdrasil-conf's font list (`atkinson-hyperlegible-next`,
   `opendyslexic-mono`, ...); any other value is refused ("unknown font chosen"). The file is written from the list, never from
   the plan's text. `"layout"`: `"macos"` or `"windows"` (anything else is refused: "unknown desktop layout chosen");
-  `"windows"` writes the new account's panel.conf (`INFO desktop layout: Windows-style`), and a link where its folders should
-  be is never followed (`WARN`, the layout left as it is).
+  `"windows"` writes the new account's panel.conf (`INFO desktop layout: Windows-style`) in the home the new system's
+  `/etc/passwd` names, never an assumed `/home/<login>`; with no line for the account there, or a link anywhere on the way to
+  its settings folder, nothing is written (`WARN`, the layout left as it is) and the install goes on.
 
   With partitions chosen by hand, `"mode": "manual"` and, on the chosen disk only:
 

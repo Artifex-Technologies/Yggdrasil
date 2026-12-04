@@ -318,6 +318,26 @@ pub fn network_for(data: &[u8], login: &str) -> Vec<u8> {
     out.join(&b'\n')
 }
 
+/// The home of `login` in a passwd file: the sixth field of its line, when that is an absolute path below `/` with no `..`
+/// in it (as written again from its parts, so `//` and `/./` go).
+pub(crate) fn passwd_home(passwd: &str, login: &str) -> Option<String> {
+    use std::path::{Component, Path};
+    let home = passwd.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        (f.len() == 7 && f[0] == login).then_some(f[5])
+    })?;
+    let path = Path::new(home);
+    let mut parts = vec![];
+    for c in path.components() {
+        match c {
+            Component::RootDir => {}
+            Component::Normal(n) => parts.push(n.to_str()?),
+            _ => return None,
+        }
+    }
+    (path.has_root() && !parts.is_empty()).then(|| format!("/{}", parts.join("/")))
+}
+
 /// An error as the script words it (its OSError's strerror): no file name, which here could be a network's.
 pub(crate) fn why(e: &std::io::Error) -> String {
     e.raw_os_error().map(py::strerror).unwrap_or_else(|| e.to_string())
@@ -1069,16 +1089,25 @@ impl<'a> Ctx<'a> {
 
     /// The desktop's layout chosen on the Appearance page: the Windows-style one goes into the new account's
     /// ~/.config/yggdrasil/panel.conf (yggdrasil-conf's file, which the panel and Settings read; the rest of it the defaults),
-    /// owned by the account. The macOS-style one is the default and needs no file. A link where a folder should be is never
-    /// followed.
+    /// owned by the account. The macOS-style one is the default and needs no file. The home is the one the new system's
+    /// /etc/passwd gives the account (useradd follows that system's own defaults, which may put homes elsewhere than /home);
+    /// without it nothing is written. A link where a folder should be, anywhere on the way, is never followed.
     fn account_layout(&mut self, p: &Py, login: &str) -> R<()> {
         use yggdrasil_conf::{DesktopLayout, PanelConf};
         if p.get("layout").and_then(Py::as_str).and_then(DesktopLayout::parse) != Some(DesktopLayout::Windows) {
             return Ok(());
         }
-        let config = format!("/home/{login}/.config");
+        let linked = |c: &Self, path: &str| {
+            std::path::Path::new(path).ancestors().any(|a| a != std::path::Path::new("/") && py::islink(&c.t(&a.to_string_lossy())))
+        };
+        let passwd =
+            if linked(self, "/etc/passwd") { None } else { read_plain(std::path::Path::new(&self.t("/etc/passwd"))).ok().flatten() };
+        let Some(home) = passwd.and_then(|text| passwd_home(&String::from_utf8_lossy(&text), login)) else {
+            return self.say("WARN", "the new account has no home in the new system's /etc/passwd: the desktop layout was left as it is");
+        };
+        let config = format!("{home}/.config");
         let dir = format!("{config}/yggdrasil");
-        if [format!("/home/{login}"), config.clone(), dir.clone()].iter().any(|d| py::islink(&self.t(d))) {
+        if linked(self, &dir) {
             return self.say("WARN", "the new account's settings folder is a link: the desktop layout was left as it is");
         }
         py::makedirs(&self.t(&dir))?;
@@ -1809,6 +1838,20 @@ pub fn ram_copy(sfs: &str, copytoram: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_home_is_the_accounts_line_in_passwd() {
+        let passwd = "root:x:0:0::/root:/bin/bash\nadam:x:1001:1001::/home/adam:/bin/bash\nada:x:1000:1000:Ada:/srv/people/ada:/bin/bash\n";
+        assert_eq!(passwd_home(passwd, "ada").as_deref(), Some("/srv/people/ada"));
+        assert_eq!(passwd_home(passwd, "adam").as_deref(), Some("/home/adam"));
+        assert_eq!(passwd_home(passwd, "ad"), None);
+        assert_eq!(passwd_home("", "ada"), None);
+        assert_eq!(passwd_home("ada:x:1000:1000::/home/ada\n", "ada"), None, "a line short of a field");
+        assert_eq!(passwd_home("ada:x:1000:1000:://srv//./ada/:/bin/bash", "ada").as_deref(), Some("/srv/ada"));
+        for odd in ["home/ada", "", "/", "/home/../etc", "/home/ada/.."] {
+            assert_eq!(passwd_home(&format!("ada:x:1000:1000::{odd}:/bin/bash\n"), "ada"), None, "{odd}");
+        }
+    }
 
     #[test]
     fn grub_settings_replace_the_first_line_or_are_added() {

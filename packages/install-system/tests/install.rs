@@ -414,6 +414,46 @@ fn the_windows_style_layout_goes_into_the_new_accounts_panel_conf() {
     }
 }
 
+/// The layout goes to the home the new system's /etc/passwd gives the account, wherever that system's useradd puts homes. With
+/// no line for the account there, or a link on the way to its settings folder, nothing is written and the install goes on.
+#[test]
+fn the_layout_goes_to_the_home_the_new_systems_passwd_names() {
+    let elsewhere = ("etc/default/useradd".to_string(), "GROUP=users\nHOME=/srv/people\nSHELL=/bin/bash\n".to_string());
+    let windows = plan_with(&[("layout", "\"windows\"")]);
+    let live = Live::new();
+    let mut f = live.fake();
+    f.medium.push(elsewhere.clone());
+    assert_eq!(live.run(&mut f, &[], &windows), 0, "{:?}", f.out);
+    assert!(live.read("srv/people/ada/.config/yggdrasil/panel.conf").lines().any(|l| l == "layout = windows"));
+    assert!(!std::path::Path::new(&format!("{}/home/ada", live.target())).exists());
+    let chown = f.program_calls("chown");
+    assert!(chown.iter().any(|(a, _)| a.ends_with(&["ada:".into(), "/srv/people/ada/.config".into()])), "{chown:?}");
+    assert!(f.out.contains(&"INFO desktop layout: Windows-style".to_string()));
+
+    let not_written = |live: &Live, f: &fake::Fake, why: &str| {
+        assert!(f.out.contains(&format!("WARN {why}: the desktop layout was left as it is")), "{:?}", f.out);
+        assert_eq!(plain(&f.out).last().map(String::as_str), Some("DONE"));
+        assert!(f.program_calls("chown").iter().all(|(a, _)| !a.contains(&"ada:".to_string())));
+        for home in ["home/ada", "srv/people/ada", "elsewhere/people/ada"] {
+            assert!(!std::path::Path::new(&format!("{}/{home}/.config", live.target())).exists(), "{home}");
+        }
+    };
+    // useradd said yes but the account has no line in the new system's /etc/passwd
+    let live = Live::new();
+    let mut f = live.fake();
+    f.answers.push((vec!["useradd".into()], String::new()));
+    assert_eq!(live.run(&mut f, &[], &windows), 0, "{:?}", f.out);
+    not_written(&live, &f, "the new account has no home in the new system's /etc/passwd");
+    // /srv in the new system is a link: never followed
+    let live = Live::new();
+    let mut f = live.fake();
+    f.medium.push(elsewhere);
+    std::fs::create_dir_all(format!("{}/elsewhere", live.target())).unwrap();
+    std::os::unix::fs::symlink(format!("{}/elsewhere", live.target()), format!("{}/srv", live.target())).unwrap();
+    assert_eq!(live.run(&mut f, &[], &windows), 0, "{:?}", f.out);
+    not_written(&live, &f, "the new account's settings folder is a link");
+}
+
 #[test]
 fn browsers_and_extras() {
     let live = Live::new();
