@@ -133,10 +133,24 @@ started), where the passwords go (only chpasswd's and cryptsetup's standard inpu
 checks never panic, a refused plan runs no program, and no plan makes a disk tool name anything but the chosen disk, its
 partitions and the mapper (with Windows on another disk beside it). `PROPTEST_CASES=20000 cargo test --release` for more.
 
-An OS checks its own lists with the same made-up computer: `YGGDRASIL_INSTALL_OS_CONF=<its installer integration file>
-YGGDRASIL_INSTALL_OS_ROOT=<where the paths it names are found> cargo test --test install an_os_s_own_lists_never_take_its_base_system`
-leaves every optional part off with all of their packages and the whole `base_packages` list installed, and fails if a base
-package is removed (without both variables it passes at once). Labyrinth OS's tests/test_install_system.py runs it.
+An OS checks its own files with the same made-up computer: `YGGDRASIL_INSTALL_OS_CONF=<its installer integration file>
+YGGDRASIL_INSTALL_OS_ROOT=<its system image's root, where the lists it names are found> cargo test --test install an_os_s_`
+runs four tests on them (without both variables they pass at once):
+
+- `an_os_s_own_lists_never_take_its_base_system`: every optional part left off with all of their packages and the whole
+  `base_packages` list installed; fails if a base package is removed;
+- `an_os_s_settings_make_its_install`: its name, system image, target and encrypted system's name follow the integration
+  file and the image's os-release; its `reserved_logins` and the live medium's own account (the image's sysusers.d) are
+  refused; an encrypted install writes GRUB's name and kernel options and gives the new account its `groups`;
+- `an_os_s_browsers_are_offered_and_chosen_as_listed`: every browser on its list is read, has packages or a Flathub app and
+  a launcher; what choosing each one removes and installs; the plan's checks; an install with each one chosen sets it in the
+  image's own mimeapps.list and dock and leaves the rest of them as they were;
+- `an_os_s_optional_parts_are_offered_and_planned_as_listed`: every part and component is read, each part's components exist
+  and install something; for each part chosen alone or left off alone, on a medium with all of them or none, what is kept,
+  left for the first login and removed (never a package a chosen part needs or the base system has); the plan's checks; an
+  install with every part chosen and none on the medium writes the first-login list.
+
+Labyrinth OS's tests/test_install_system.py runs them with its own files.
 
 `parity/compare.py` runs this program and the script on the same made-up computers, each in a user and mount namespace of its
 own (`unshare -rm`, `parity/sandbox.sh`): /dev is an empty tmpfs, /mnt, /run and /sys/firmware are tmpfs, and every program

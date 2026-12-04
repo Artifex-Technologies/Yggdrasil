@@ -900,47 +900,130 @@ fn a_part_not_chosen_leaves_the_base_system() {
     assert!(f.installed.contains(&"monitor-rules".to_string()) && !f.installed.contains(&"monitor-git".to_string()));
 }
 
-/// An OS's own lists (YGGDRASIL_INSTALL_OS_CONF: its installer integration file; YGGDRASIL_INSTALL_OS_ROOT: where the paths
-/// it names are found; without both the test passes at once): every optional part left off, with all of their packages and
-/// every package of the base list installed, takes the parts' own packages and none of the base list. Labyrinth's
-/// tests/test_install_system.py runs it with Labyrinth's own files (its LAB-92).
+/// An OS's own files, for the tests below (`an_os_s_...`), which an OS's own tests run on its real files (Labyrinth OS's
+/// tests/test_install_system.py does): YGGDRASIL_INSTALL_OS_CONF, its installer integration file, and
+/// YGGDRASIL_INSTALL_OS_ROOT, the root of its system image, where the lists that file names and the image's own files
+/// (os-release, sysusers.d, mimeapps.list, the dock) are found. None without both, and then those tests pass at once.
+struct OsFiles {
+    conf: install_system::conf::Conf,
+    root: String,
+}
+
+/// The lists an integration file names that the install program reads on the live system (in the image here); the first-login
+/// list is written into the new system instead.
+const OS_LISTS: [&str; 4] = ["browsers", "extras", "components", "base_packages"];
+
+impl OsFiles {
+    fn from_env() -> Option<OsFiles> {
+        let (Some(conf), Some(root)) = (std::env::var("YGGDRASIL_INSTALL_OS_CONF").ok(), std::env::var("YGGDRASIL_INSTALL_OS_ROOT").ok())
+        else {
+            return None;
+        };
+        let text = std::fs::read_to_string(&conf).unwrap_or_else(|e| panic!("{conf}: {e}"));
+        Some(OsFiles { conf: install_system::conf::parse_conf(&text), root })
+    }
+
+    /// A file of the image, by its absolute path there.
+    fn file(&self, path: &str) -> String {
+        format!("{}{path}", self.root)
+    }
+
+    /// The text of a file of the image; the test fails without it.
+    fn read(&self, path: &str) -> String {
+        let p = self.file(path);
+        std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{p}: {e}"))
+    }
+
+    /// The list the integration file names under `key`, in the image; the test fails when it names none.
+    fn list(&self, key: &str) -> String {
+        self.file(self.conf.get(key).unwrap_or_else(|| panic!("the integration file names no {key}")))
+    }
+
+    /// The integration file with its lists' paths in the image.
+    fn rooted(&self) -> install_system::conf::Conf {
+        let mut c = self.conf.clone();
+        for k in OS_LISTS {
+            if let Some(v) = self.conf.get(k) {
+                c.set(k, &self.file(v));
+            }
+        }
+        c
+    }
+
+    fn release(&self) -> install_system::conf::Conf {
+        self.read("/etc/os-release");
+        install_system::conf::os_release(&self.file("/etc/os-release"))
+    }
+
+    /// The OS's values as the install program takes them from its integration file and the image's os-release.
+    fn configured(&self) -> install_system::conf::Os {
+        install_system::conf::configure(&self.rooted(), &self.release(), None, None).unwrap()
+    }
+
+    /// The made-up computer with the OS's live system: its integration file (its lists in the image) and os-release, and on
+    /// the medium its default applications, its dock and the clean-up and finishing programs it names; its groups exist.
+    fn live(&self) -> (Live, fake::Fake) {
+        let live = Live::new();
+        let conf: String = self.rooted().0.iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
+        live.dir.write("share/integrations/example-installer.conf", &conf);
+        live.dir.write("os-release", &self.read("/etc/os-release"));
+        let mut f = live.fake();
+        for path in ["/etc/xdg/mimeapps.list", "/etc/yggdrasil/dock"] {
+            if let Ok(text) = std::fs::read_to_string(self.file(path)) {
+                f.medium.retain(|(p, _)| p != &path[1..]);
+                f.medium.push((path[1..].to_string(), text));
+            }
+        }
+        for key in ["cleanup", "finish"] {
+            if let Some(p) = self.conf.get(key).filter(|p| p.starts_with('/')) {
+                f.medium.push((p[1..].to_string(), "#!/bin/sh\n".into()));
+            }
+        }
+        for g in self.configured().groups {
+            if !f.groups.contains(&g) {
+                f.groups.push(g);
+            }
+        }
+        (live, f)
+    }
+}
+
+/// check_plan on the made-up computer's plan with these values changed (JSON text for each), for the OS.
+fn os_check(os: &install_system::conf::Os, zoneinfo: &str, changes: &[(&str, &str)]) -> Option<String> {
+    let p = install_system::pyjson::loads(&plan_with(changes), 20).unwrap();
+    let mut exists = |_: &str| false;
+    install_system::plan::check_plan(&p, os, &mut install_system::plan::Ask { zoneinfo, account_exists: &mut exists })
+}
+
+/// A list of texts as JSON.
+fn json_list(items: &[String]) -> String {
+    install_system::pyjson::Py::List(items.iter().map(|i| install_system::pyjson::s(i)).collect()).dumps()
+}
+
+/// How many entries a list file has under `key`, whatever they are (the install program reads only those with an id).
+fn listed(path: &str, key: &str) -> usize {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let data = install_system::pyjson::loads(&text, install_system::pyjson::OTHER_NESTING).unwrap_or_else(|_| panic!("{path} is not JSON"));
+    data.at(key).as_list().unwrap_or_else(|| panic!("{path} has no {key} list")).len()
+}
+
+/// An OS's own lists (OsFiles): every optional part left off, with all of their packages and every package of the base list
+/// installed, takes the parts' own packages and none of the base list (Labyrinth's LAB-92).
 #[test]
 fn an_os_s_own_lists_never_take_its_base_system() {
-    let (Some(conf), Some(root)) = (std::env::var("YGGDRASIL_INSTALL_OS_CONF").ok(), std::env::var("YGGDRASIL_INSTALL_OS_ROOT").ok())
-    else {
+    let Some(os) = OsFiles::from_env() else {
         return;
     };
-    let text = std::fs::read_to_string(&conf).unwrap();
-    let path = |key: &str| {
-        let value = text.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().to_string()));
-        format!("{root}{}", value.unwrap_or_else(|| panic!("{conf} names no {key}")))
-    };
-    let (extras, components, base_file) = (path("extras"), path("components"), path("base_packages"));
-    let base: Vec<String> = std::fs::read_to_string(&base_file)
-        .unwrap()
+    let base: Vec<String> = os
+        .read(os.conf.get("base_packages").expect("the integration file names no base_packages"))
         .lines()
         .map(|l| l.split('#').next().unwrap().trim().to_string())
         .filter(|l| !l.is_empty())
         .collect();
-    let list = install_system::pyjson::loads(&std::fs::read_to_string(&components).unwrap(), 20).unwrap();
-    let parts: Vec<String> = list
-        .at("components")
-        .as_list()
-        .unwrap()
-        .iter()
-        .flat_map(|c| c.at("packages").as_list().unwrap_or(&[]).to_vec())
-        .filter_map(|p| p.as_str().map(String::from))
-        .collect();
-    let live = Live::new();
-    let ours = live.dir.path("share/integrations/example-installer.conf");
-    let kept: String = std::fs::read_to_string(&ours)
-        .unwrap()
-        .lines()
-        .filter(|l| !l.starts_with("extras") && !l.starts_with("components"))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    std::fs::write(&ours, format!("{kept}extras = {extras}\ncomponents = {components}\nbase_packages = {base_file}\n")).unwrap();
-    let mut f = live.fake();
+    let comps = install_system::catalog::components(Some(&os.list("components")));
+    assert!(!comps.is_empty(), "{} has no components", os.list("components"));
+    let parts: Vec<String> = comps.values().flat_map(install_system::catalog::component_packages).collect();
+    let (live, mut f) = os.live();
     f.installed.extend(parts.iter().chain(&base).cloned());
     assert_eq!(live.run(&mut f, &[], &plan_with(&[("extras", "[]")])), 0, "{:?}", f.out);
     let removed: Vec<String> = f
@@ -952,6 +1035,255 @@ fn an_os_s_own_lists_never_take_its_base_system() {
     assert!(!removed.is_empty(), "the parts left off are removed: {:?}", f.out);
     for b in &base {
         assert!(!removed.contains(b) && f.installed.contains(b), "{b} is in the base list: {removed:?}");
+    }
+}
+
+/// An OS's settings make its install (OsFiles): its name, system image, target and encrypted system's name follow its
+/// integration file and os-release (docs/INSTALLER.md); its reserved accounts and the live medium's own account (the person's
+/// account its sysusers.d makes, whose saved networks the install hands to the new account) are refused for the new account;
+/// and an encrypted install on the made-up computer names the boot menu after it, starts the kernel with its options, opens
+/// the disk under that name and gives the new account its groups.
+#[test]
+fn an_os_s_settings_make_its_install() {
+    let Some(files) = OsFiles::from_env() else {
+        return;
+    };
+    let os = files.configured();
+    let release = files.release();
+    let id = release.text("ID");
+    assert!(!id.is_empty() && os.id == id, "os-release's ID is used as it is: {id:?} became {:?}", os.id);
+    if let Some(name) = files.conf.get("name") {
+        assert_eq!(os.name, name, "the name is used as it is");
+    }
+    let image = files.conf.get("medium").map_or_else(|| format!("/run/archiso/bootmnt/{id}/x86_64/airootfs.sfs"), str::to_string);
+    assert_eq!(os.sfs, image, "the system image: the one the OS names, else archiso's place for its ID");
+    assert_eq!((os.target.clone(), os.mapper.clone()), (format!("/mnt/{id}-install"), format!("{id}-root")));
+    let words = |k: &str| files.conf.text(k).split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    if !words("groups").is_empty() {
+        assert_eq!(os.groups, words("groups"));
+    }
+    if !words("kernel_options").is_empty() {
+        assert_eq!(os.kernel_options, words("kernel_options"));
+    }
+    // the live medium's own account: the person's account (uid 1000 or more) its sysusers.d makes
+    let mut accounts = vec![];
+    let dir = files.file("/etc/sysusers.d");
+    for e in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{dir}: {e}")) {
+        let p = e.unwrap().path();
+        if p.extension().and_then(|x| x.to_str()) != Some("conf") {
+            continue;
+        }
+        for l in std::fs::read_to_string(&p).unwrap().lines() {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            let uid = w.get(2).and_then(|u| u.split(':').next()).and_then(|u| u.parse::<u32>().ok());
+            if w.first() == Some(&"u") && uid.is_some_and(|u| u >= 1000) {
+                accounts.push(w[1].to_string());
+            }
+        }
+    }
+    assert_eq!(accounts, [install_system::plan::LIVE_USER], "the live account the install knows");
+    let live = Live::new();
+    for login in words("reserved_logins").iter().map(String::as_str).chain([install_system::plan::LIVE_USER]) {
+        let user = format!(r#"{{"name": "Ada Example", "login": "{login}", "password": "{ACCOUNT_PW}"}}"#);
+        assert_eq!(
+            os_check(&os, &live.host.zoneinfo, &[("user", &user)]).as_deref(),
+            Some("that account name is taken by the system"),
+            "{login}"
+        );
+    }
+    let (live, mut f) = files.live();
+    let p = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let grub = live.read("etc/default/grub");
+    assert!(grub.lines().any(|l| l == format!("GRUB_DISTRIBUTOR={}", os.name)), "{grub}");
+    let cmdline = grub.lines().find_map(|l| l.strip_prefix("GRUB_CMDLINE_LINUX_DEFAULT=")).unwrap_or_else(|| panic!("{grub}"));
+    let cmdline = cmdline.trim_matches('\'');
+    assert!(cmdline.starts_with(&(os.kernel_options.join(" ") + " ")), "{cmdline}");
+    assert!(cmdline.split(' ').any(|w| w == format!("root=/dev/mapper/{}", os.mapper)), "{cmdline}");
+    let cryptsetup = f.program_calls("cryptsetup");
+    assert!(cryptsetup.iter().any(|(a, _)| a[1] == "open" && a.last() == Some(&os.mapper)), "{cryptsetup:?}");
+    let useradd = &f.program_calls("useradd")[0].0;
+    let groups = useradd.iter().position(|a| a == "-G").map(|i| useradd[i + 1].clone());
+    assert_eq!(groups, Some(os.groups.join(",")), "{useradd:?}");
+}
+
+/// An OS's browsers (OsFiles): every entry of its list is read, with packages or a Flathub app and a launcher; choosing some
+/// removes the others' packages and installs their own; the plan names only browsers on the list, the default among those
+/// chosen; and an install on the made-up computer with each one chosen makes it open web links (the OS's mimeapps.list, the
+/// rest of it as it was) and puts it in the dock in place of the browser pinned there.
+#[test]
+fn an_os_s_browsers_are_offered_and_chosen_as_listed() {
+    use install_system::catalog::{browser_plan, entries, id, texts, BROWSER_MIME};
+    let Some(files) = OsFiles::from_env() else {
+        return;
+    };
+    let file = files.list("browsers");
+    let cat = entries(Some(&file), "browsers");
+    assert!(!cat.is_empty(), "{file} offers no browser");
+    assert_eq!(cat.len(), listed(&file, "browsers"), "every entry has an id the install program reads");
+    let ids: Vec<String> = cat.iter().map(id).collect();
+    assert!(ids.iter().all(|i| ids.iter().filter(|j| *j == i).count() == 1), "{ids:?}");
+    let packages = |b: &install_system::pyjson::Py| texts(b.at("packages"));
+    let flatpak = |b: &install_system::pyjson::Py| b.at("flatpak").as_str().filter(|f| !f.is_empty()).map(str::to_string);
+    let desktops = |b: &install_system::pyjson::Py| texts(b.at("desktop"));
+    let every: Vec<String> = cat.iter().flat_map(packages).collect();
+    for b in &cat {
+        assert!(!packages(b).is_empty() || flatpak(b).is_some(), "{}: packages or a Flathub app", id(b));
+        assert!(!desktops(b).is_empty() && desktops(b).iter().all(|d| d.ends_with(".desktop")), "{}: its launchers", id(b));
+        let p = browser_plan(&cat, &[id(b)]);
+        let own = packages(b);
+        assert_eq!((&p.install, &p.flatpaks), (&own, &flatpak(b).into_iter().collect::<Vec<_>>()), "{}", id(b));
+        let others: Vec<String> = cat.iter().filter(|o| id(o) != id(b)).flat_map(packages).filter(|x| !own.contains(x)).collect();
+        assert_eq!(p.remove, others, "{}: the others' packages go", id(b));
+    }
+    let none = browser_plan(&cat, &[]);
+    assert!(none.install.is_empty() && none.flatpaks.is_empty() && none.remove == every);
+    assert!(browser_plan(&cat, &ids).remove.is_empty());
+    // the plan
+    let os = files.configured();
+    let scratch = Live::new();
+    let check = |changes: &[(&str, &str)]| os_check(&os, &scratch.host.zoneinfo, changes);
+    assert_eq!(check(&[]), None, "no browsers: the medium's stay");
+    assert_eq!(check(&[("browsers", "[]")]), None);
+    assert_eq!(check(&[("browsers", &json_list(&ids)), ("default_browser", &format!("\"{}\"", ids[ids.len() - 1]))]), None);
+    for i in &ids {
+        assert_eq!(check(&[("browsers", &json_list(std::slice::from_ref(i))), ("default_browser", &format!("\"{i}\""))]), None, "{i}");
+        assert_eq!(check(&[("browsers", &format!("\"{i}\""))]).as_deref(), Some("unknown browser chosen"), "{i} as text");
+    }
+    let unknown = format!("{}-not-offered", ids.join("-"));
+    assert_eq!(check(&[("browsers", &json_list(&[unknown]))]).as_deref(), Some("unknown browser chosen"));
+    if ids.len() > 1 {
+        let (a, b) = (&ids[0], &ids[1]);
+        assert_eq!(
+            check(&[("browsers", &json_list(std::slice::from_ref(a))), ("default_browser", &format!("\"{b}\""))]).as_deref(),
+            Some("the default browser must be one of those chosen")
+        );
+    }
+    // each one chosen on the made-up computer, every browser's launchers there once installed
+    let pinned_ids: std::collections::HashSet<String> =
+        cat.iter().flat_map(desktops).map(|d| d.trim_end_matches(".desktop").to_string()).collect();
+    let mime_line =
+        |l: &str| l.contains('=') && !l.trim_start().starts_with('#') && BROWSER_MIME.contains(&l.split('=').next().unwrap().trim());
+    let pin_line = |l: &str| !l.trim_start().starts_with('#') && pinned_ids.contains(l.trim());
+    let without = |text: &str, line: &dyn Fn(&str) -> bool| text.lines().filter(|l| !line(l)).map(str::to_string).collect::<Vec<_>>();
+    let os_mime = std::fs::read_to_string(files.file("/etc/xdg/mimeapps.list")).ok();
+    let os_dock = std::fs::read_to_string(files.file("/etc/yggdrasil/dock")).ok();
+    for b in &cat {
+        let (live, mut f) = files.live();
+        for d in cat.iter().flat_map(desktops) {
+            f.medium.push((format!("usr/share/applications/{d}"), "[Desktop Entry]\n".into()));
+        }
+        let p = plan_with(&[("browsers", &json_list(&[id(b)])), ("default_browser", &format!("\"{}\"", id(b)))]);
+        assert_eq!(live.run(&mut f, &[], &p), 0, "{}: {:?}", id(b), f.out);
+        let desktop = desktops(b)[0].clone();
+        assert!(f.out.contains(&format!("INFO default browser: {desktop}")), "{}: {:?}", id(b), f.out);
+        let mime = live.read("etc/xdg/mimeapps.list");
+        for k in BROWSER_MIME {
+            assert!(mime.lines().any(|l| l == format!("{k}={desktop}")), "{k}: {mime}");
+        }
+        assert!(mime.lines().filter(|l| mime_line(l)).all(|l| l.ends_with(&format!("={desktop}"))), "{mime}");
+        if let Some(os_mime) = &os_mime {
+            assert_eq!(without(&mime, &mime_line), without(os_mime, &mime_line), "the rest of mimeapps.list as it was");
+        }
+        if let Some(os_dock) = &os_dock {
+            let dock = live.read("etc/yggdrasil/dock");
+            assert_eq!(without(&dock, &pin_line), without(os_dock, &pin_line), "the rest of the dock as it was");
+            let own = desktop.trim_end_matches(".desktop");
+            match os_dock.lines().position(&pin_line) {
+                Some(at) => {
+                    assert_eq!(dock.lines().filter(|l| pin_line(l)).collect::<Vec<_>>(), [own], "{dock}");
+                    assert_eq!(dock.lines().nth(at), Some(own), "in the place of the browser pinned there: {dock}");
+                }
+                None => assert!(!dock.lines().any(&pin_line), "{dock}"),
+            }
+        }
+    }
+}
+
+/// An OS's optional parts (OsFiles): every entry of its lists is read, each part names components that are on the list and
+/// install something; a part chosen is kept when the medium has it and left for the first login when it does not; a part not
+/// chosen takes its packages along, never one a chosen part needs or the base system has; the plan names only parts on the
+/// list; and an install on the made-up computer with every part chosen and none on the medium writes the first-login list.
+#[test]
+fn an_os_s_optional_parts_are_offered_and_planned_as_listed() {
+    use install_system::catalog::{base_packages, component_packages, components, entries, extras_plan, id, texts};
+    use std::collections::HashSet;
+    let Some(files) = OsFiles::from_env() else {
+        return;
+    };
+    let (file, comps_file) = (files.list("extras"), files.list("components"));
+    let cat = entries(Some(&file), "extras");
+    let comps = components(Some(&comps_file));
+    assert!(!cat.is_empty(), "{file} offers no part");
+    assert_eq!(cat.len(), listed(&file, "extras"), "every part has an id the install program reads");
+    assert_eq!(comps.len(), listed(&comps_file, "components"), "every component has an id of its own the install program reads");
+    let ids: Vec<String> = cat.iter().map(id).collect();
+    assert!(ids.iter().all(|i| ids.iter().filter(|j| *j == i).count() == 1), "{ids:?}");
+    for e in &cat {
+        let cs = texts(e.at("components"));
+        assert!(!cs.is_empty(), "{}: names its components", id(e));
+        for c in &cs {
+            let comp = comps.get(c).unwrap_or_else(|| panic!("{}: {c} is not on {comps_file}", id(e)));
+            assert!(!component_packages(comp).is_empty(), "{c}: installs something");
+        }
+    }
+    let base = base_packages(files.conf.get("base_packages").map(|p| files.file(p)).as_deref());
+    let parts = |chosen: &[String]| {
+        let mut out: Vec<String> = vec![];
+        for e in cat.iter().filter(|e| chosen.contains(&id(e))) {
+            for c in texts(e.at("components")) {
+                if !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+        }
+        out
+    };
+    let packages = |cids: &[String]| cids.iter().flat_map(|c| component_packages(comps.get(c).unwrap())).collect::<HashSet<_>>();
+    let set = |v: &[String]| v.iter().cloned().collect::<HashSet<_>>();
+    let medium: HashSet<String> = packages(&parts(&ids));
+    for e in &ids {
+        let alone = std::slice::from_ref(e);
+        let others: Vec<String> = ids.iter().filter(|i| *i != e).cloned().collect();
+        let p = extras_plan(&cat, alone, &comps, &HashSet::new(), &base);
+        assert_eq!((p.remove, p.keep, p.queue), (vec![], vec![], parts(alone)), "{e}: not on the medium, left for the first login");
+        let p = extras_plan(&cat, alone, &comps, &medium, &base);
+        assert_eq!((set(&p.keep), p.queue), (set(&parts(alone)), vec![]), "{e}: on the medium, kept");
+        let gone: HashSet<String> = &(&packages(&parts(&others)) - &packages(&parts(alone))) - &base;
+        assert_eq!(set(&p.remove), gone, "{e} alone: the others' packages go, never one it needs or the base system has");
+        let p = extras_plan(&cat, &others, &comps, &medium, &base);
+        let gone: HashSet<String> = &(&packages(&parts(alone)) - &packages(&parts(&others))) - &base;
+        assert_eq!(set(&p.remove), gone, "{e} left off: its packages go, never one a chosen part needs or the base system has");
+    }
+    let p = extras_plan(&cat, &ids, &comps, &medium, &base);
+    assert_eq!((p.remove, set(&p.keep), p.queue), (vec![], set(&parts(&ids)), vec![]));
+    assert_eq!(set(&extras_plan(&cat, &[], &comps, &medium, &base).remove), &medium - &base);
+    // the plan
+    let os = files.configured();
+    let scratch = Live::new();
+    let check = |changes: &[(&str, &str)]| os_check(&os, &scratch.host.zoneinfo, changes);
+    assert_eq!(check(&[("extras", "[]")]), None);
+    assert_eq!(check(&[("extras", &json_list(&ids))]), None);
+    for e in &ids {
+        assert_eq!(check(&[("extras", &json_list(std::slice::from_ref(e)))]), None, "{e}");
+        assert_eq!(check(&[("extras", &format!("\"{e}\""))]).as_deref(), Some("unknown optional part chosen"), "{e} as text");
+    }
+    let unknown = format!("{}-not-offered", ids.join("-"));
+    assert_eq!(check(&[("extras", &json_list(&[unknown]))]).as_deref(), Some("unknown optional part chosen"));
+    // every part chosen, none of it on the medium: all of it at the first login
+    let (live, mut f) = files.live();
+    f.installed.retain(|p| !medium.contains(p));
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[("extras", &json_list(&ids))])), 0, "{:?}", f.out);
+    let queue = parts(&ids);
+    match files.conf.get("first_login") {
+        Some(list) => {
+            let written = install_system::pyjson::loads(&live.read(&list[1..]), 20).unwrap();
+            assert_eq!(written.at("user").as_str(), Some("ada"));
+            let listed: Vec<String> = texts(written.at("components"));
+            assert_eq!(listed, queue, "{list}");
+            assert!(f.program_calls("chown").iter().any(|(a, _)| a.ends_with(&["ada".to_string(), list.to_string()])), "the new account's");
+        }
+        None => assert!(f.out.iter().any(|l| l.starts_with("INFO not on the installer, to install from Agora: ")), "{:?}", f.out),
     }
 }
 
