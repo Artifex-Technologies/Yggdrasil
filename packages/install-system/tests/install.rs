@@ -202,6 +202,130 @@ fn beside_windows_nothing_else_is_touched() {
     }
 }
 
+/// The boot menu's script for Windows as grub-mkconfig runs it (`sh SCRIPT`, its settings in the environment), with only
+/// `cat` on the search path, and os-prober too when `prober`: what it gives the menu.
+fn menu_from(live: &Live, script: &str, disable_os_prober: Option<&str>, prober: bool) -> String {
+    let bin = live.dir.path(if prober { "bin-prober" } else { "bin" });
+    std::fs::create_dir_all(&bin).unwrap();
+    let cat = ["/usr/bin/cat", "/bin/cat"].into_iter().find(|c| std::path::Path::new(c).exists()).expect("cat");
+    let _ = std::os::unix::fs::symlink(cat, format!("{bin}/cat"));
+    if prober {
+        use std::os::unix::fs::PermissionsExt;
+        let p = format!("{bin}/os-prober");
+        std::fs::write(&p, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut sh = std::process::Command::new("/bin/sh");
+    sh.arg(script).env_clear().env("PATH", &bin);
+    if let Some(v) = disable_os_prober {
+        sh.env("GRUB_DISABLE_OS_PROBER", v);
+    }
+    let out = sh.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// YGG-66: the install beside Windows (the window's "Install beside Windows" sends this plan) makes only the new partition,
+/// uses Windows' EFI partition as it is and adds only GRUB there, and gives GRUB's menu an entry that starts Windows' boot
+/// manager from that EFI partition, found by its file system's UUID; the entry is in place before the menu is written, and
+/// it gives way to os-prober where an OS turns that on (Labyrinth does).
+#[test]
+fn beside_windows_the_boot_menu_starts_windows_from_its_efi_partition() {
+    let live = Live::new();
+    let mut f = live.fake();
+    f.disks[0] = Disk::windows("/dev/vdz");
+    f.watch.push(("grub-mkconfig".into(), "etc/grub.d/26_windows".into()));
+    assert_eq!(
+        live.run(&mut f, &[], &manual_plan(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))])),
+        0,
+        "{:?}",
+        f.out
+    );
+    let script = live.read("etc/grub.d/26_windows");
+    assert!(
+        script.contains(
+            "menuentry 'Windows' --class windows --class os {\n\tinsmod part_gpt\n\tinsmod fat\n\tsearch --no-floppy --fs-uuid --set=root UUID-OF-_dev_vdz1\n\tchainloader /EFI/Microsoft/Boot/bootmgfw.efi\n}\n"
+        ),
+        "{script}"
+    );
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(format!("{}/etc/grub.d/26_windows", live.target())).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755, "grub-mkconfig runs only the scripts it can execute");
+    assert_eq!(f.seen, [("grub-mkconfig".to_string(), Some(script.clone()))], "in place when the menu is written");
+    assert!(f.out.contains(&"INFO Windows' boot manager is on the EFI partition /dev/vdz1: Windows is in the boot menu".to_string()));
+    // the UUID is the EFI partition's, read from it
+    assert!(f.calls.iter().any(|(a, _)| *a == ["blkid", "-s", "UUID", "-o", "value", "/dev/vdz1"]));
+    // only the new partition is made and formatted (and encrypted, as chosen)
+    let made: Vec<&Vec<String>> = f.program_calls("sfdisk").into_iter().map(|(a, _)| a).filter(|a| a[1] != "-J").collect();
+    assert_eq!(made, [&["sfdisk", "--append", "/dev/vdz"].map(String::from).to_vec()]);
+    assert!(f.program_calls("mkfs.vfat").is_empty() && f.program_calls("wipefs").is_empty());
+    assert_eq!(f.program_calls("cryptsetup")[0].0.last().map(String::as_str), Some("/dev/vdz4"));
+    // Windows' own partitions are named by no program; its EFI partition is only read and mounted, and only grub-install
+    // writes on it (GRUB's folder, no fallback copy over Windows' own)
+    for (a, _) in &f.calls {
+        assert!(!a.iter().any(|x| x == "/dev/vdz2" || x == "/dev/vdz3"), "{a:?}");
+        if a.iter().any(|x| x == "/dev/vdz1") {
+            assert!(a[0] == "blkid" || (a[0] == "mount" && a.len() == 3), "{a:?}");
+        }
+        let own = if a[0] == "chroot" { &a[4..] } else { &a[..] };
+        if own.iter().any(|x| x.contains("boot/efi")) && own[0] != "mount" {
+            assert_eq!(own[0], "grub-install", "{a:?}");
+            assert!(own.contains(&"--efi-directory=/boot/efi".to_string()) && !own.contains(&"--removable".to_string()), "{a:?}");
+        }
+    }
+    let mut on_esp: Vec<String> = vec![];
+    let mut todo = vec![std::path::PathBuf::from(format!("{}/boot/efi", live.target()))];
+    while let Some(p) = todo.pop() {
+        if p.is_dir() {
+            todo.extend(std::fs::read_dir(&p).unwrap().flatten().map(|e| e.path()));
+        } else {
+            on_esp.push(p.strip_prefix(format!("{}/boot/efi/", live.target())).unwrap().display().to_string());
+        }
+    }
+    on_esp.sort();
+    let mut windows: Vec<String> = fake::windows_esp_files().into_iter().map(|(p, _)| p).collect();
+    windows.sort();
+    assert_eq!(on_esp, windows, "Windows' files on its EFI partition as they were");
+    // what grub-mkconfig gets from the script: the entry, unless os-prober is on and lists Windows itself
+    let path = format!("{}/etc/grub.d/26_windows", live.target());
+    let entry = &script[script.find("menuentry").unwrap()..script.find("EOF\n").unwrap()];
+    assert_eq!(menu_from(&live, &path, None, false), entry, "GRUB's default: os-prober off");
+    assert_eq!(menu_from(&live, &path, Some("true"), true), entry, "os-prober off, though installed");
+    assert_eq!(menu_from(&live, &path, Some("false"), false), entry, "os-prober on, but not installed");
+    assert_eq!(menu_from(&live, &path, Some("false"), true), "", "os-prober on and installed: it lists Windows");
+}
+
+/// No Windows entry without Windows' boot manager on the EFI partition used: the whole disk erased, an EFI partition kept that
+/// holds another system's files only, or Windows' EFI partition formatted for the install.
+#[test]
+fn no_windows_entry_without_windows_boot_manager() {
+    let kept_linux = {
+        let mut d = Disk::windows("/dev/vdz");
+        d.parts[0].files = vec![("EFI/BOOT/BOOTX64.EFI".into(), "MZ".into()), ("EFI/other/grubx64.efi".into(), "MZ".into())];
+        d
+    };
+    for (disk, p) in [
+        (None, plan().dumps()),
+        (Some(kept_linux), manual_plan(&[])),
+        (
+            Some(Disk::windows("/dev/vdz")),
+            manual_plan(&[(
+                "use",
+                r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": "vfat"}, {"part": "new:r", "mount": "/", "format": "btrfs"}]"#,
+            )]),
+        ),
+    ] {
+        let live = Live::new();
+        let mut f = live.fake();
+        if let Some(d) = disk {
+            f.disks[0] = d;
+        }
+        assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+        assert!(!std::path::Path::new(&format!("{}/etc/grub.d/26_windows", live.target())).exists(), "{p}");
+        assert!(!f.out.iter().any(|l| l.contains("Windows is in the boot menu")), "{p}");
+    }
+}
+
 /// YGG-267: Windows' own 100 MB EFI partition is used as it is when root's read of its FAT finds room for GRUB and for
 /// Windows' own updates after it; one too full stops in step 1, before anything on the disk changes, and says why.
 #[test]

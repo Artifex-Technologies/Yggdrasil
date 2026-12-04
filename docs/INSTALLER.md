@@ -413,7 +413,8 @@ yet.
   `new_table` is true or false (or left out); partition numbers are numbers, not true or false; the ids of new partitions are
   text.
   Encryption applies to / only. An EFI partition that is kept (Windows' own, for one) gets the OS's boot loader beside what is
-  on it, and its firmware fallback file is left alone.
+  on it, and its firmware fallback file is left alone; when it holds Windows' boot manager, the boot menu gets an entry for
+  Windows ("Windows in the boot menu", below).
 - What it refuses before it changes anything (exit code 2, one `ERROR` line): anything that is not a JSON object, a value of the
   wrong kind (it gets that value's message), a name, language or keyboard with a line break at the end, a password with a line
   break in it (chpasswd reads one account per line; GRUB ends the disk's password at Enter), a time zone that is not a name under
@@ -492,6 +493,28 @@ label and folder, N the EFI partition's number; none when an entry the firmware 
 and runs its `finish` program. Labyrinth's integration file names `labyrinth-install-cleanup` and `labyrinth-install-bootfinish` for those,
 and no `boot_menu_theme`: its finishing program installs the menu's look itself, after its own GRUB settings and with other
 systems found (os-prober), so the menu is written twice (the plain one here, then the themed one) and os-prober runs once.
+
+**Windows in the boot menu.** When the EFI partition the install uses holds Windows' boot manager
+(`EFI/Microsoft/Boot/bootmgfw.efi`, the names compared without case, as FAT compares them: an EFI partition kept as it is
+beside Windows; one made or formatted for the install holds only GRUB), the program writes `/etc/grub.d/26_windows` into the
+new system before the menu is written (step 9; `INFO Windows' boot manager is on the EFI partition /dev/nvme0n1p1: Windows is
+in the boot menu`). That script gives grub-mkconfig a menu entry "Windows" after the system's own, which finds the EFI
+partition by its file system UUID (`search --no-floppy --fs-uuid --set=root 7A3B-19C2`, the UUID read with blkid) and
+chainloads `/EFI/Microsoft/Boot/bootmgfw.efi`, as os-prober's own entries do: GRUB reads nothing on Windows' partition, so it
+needs no NTFS driver, and as the system's own script every later grub-mkconfig (a kernel update, a snapshot) keeps the entry.
+Where os-prober is on (`GRUB_DISABLE_OS_PROBER=false` and os-prober installed) the script adds nothing and os-prober's entry
+lists Windows instead, so Windows is never in the menu twice. Labyrinth has os-prober in its package lists and its `finish`
+program turns it on (`labyrinth-install-bootfinish`), so its menu lists Windows through os-prober, as before this entry
+existed; an OS without os-prober (LykanOS) gets this entry. Nothing on the EFI partition changes for it; a script that cannot
+be written, or an EFI partition without a usable UUID, is a `WARN` (Windows then still starts from the firmware's boot menu).
+Tests on the made-up computer: `beside_windows_the_boot_menu_starts_windows_from_its_efi_partition` (the install beside
+Windows, encrypted: the entry names Windows' boot manager on the EFI partition's UUID, is executable and in place when
+grub-mkconfig runs; only the new partition is made, no program names Windows' own partitions, and the files on its EFI
+partition are as they were; the script, run as grub-mkconfig runs it, gives the entry, or nothing with os-prober on and
+installed) and `no_windows_entry_without_windows_boot_manager` (the whole disk erased, an EFI partition with another system's
+files only, Windows' EFI partition formatted); in `beside.rs`, `windows_boot_manager_found_without_case` and
+`the_menu_entry_starts_windows_boot_manager_by_the_efi_partitions_uuid`. Not yet started in a virtual machine with Windows on
+its disk.
 
 **The encrypted disk's key slots.** GRUB opens the disk at every start to read `/boot`, with the password typed there, and the
 start-up image opens it again with a key file, so the password is typed once. Slot 0 is that key file: 4096 random bytes the

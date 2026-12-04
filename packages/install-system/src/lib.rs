@@ -19,6 +19,7 @@
 //!  "use": [{"part": "/dev/nvme0n1p1", "mount": "/boot/efi", "format": null},                  (an existing EFI partition, kept)
 //!          {"part": "new:a", "mount": "/", "format": "btrfs"}],
 //!  "encrypt": true, "encrypt_password": "...", ...}    (encryption is for / only)
+//! (The window's "Install beside Windows" is such a plan, made for the person: src/beside.rs.)
 //!
 //! yggdrasil-install-system --check < plan.json      only check the plan, change nothing
 //! yggdrasil-install-system --disks                  the disks it could install onto (JSON), with their partitions and free space
@@ -43,6 +44,7 @@
 //! messages, the same programs with the same arguments in the same order, the same files and exit codes (parity/compare.py
 //! runs both, the script taken from git).
 
+pub mod beside;
 pub mod boot_files;
 pub mod catalog;
 pub mod conf;

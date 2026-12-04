@@ -61,6 +61,8 @@ pub struct Partition {
     pub mounted: bool,
     /// the free bytes on its FAT file system, as root reads them (None: not a FAT, or unreadable)
     pub fat_free: Option<i128>,
+    /// what is on its file system (path, text): put where it is mounted
+    pub files: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -84,10 +86,10 @@ impl Disk {
         Disk { path: path.into(), size, table: String::new(), parts: vec![] }
     }
 
-    /// 500 GB with Windows: its EFI partition (1, 300 MiB, 270 MiB of it free), its reserved partition (2), Windows (3), and
-    /// 200 GB free at the end.
+    /// 500 GB with Windows: its EFI partition (1, 300 MiB, 270 MiB of it free, Windows' boot manager on it), its reserved
+    /// partition (2), Windows (3), and 200 GB free at the end.
     pub fn windows(path: &str) -> Disk {
-        let p = |n, start_mib: i128, size_mib: i128, fs: &str, efi| Partition {
+        let p = |n, start_mib: i128, size_mib: i128, fs: &str, efi: bool| Partition {
             n,
             start: start_mib * 2048,
             sectors: size_mib * 2048,
@@ -95,6 +97,7 @@ impl Disk {
             efi,
             mounted: false,
             fat_free: efi.then_some(270 * MIB),
+            files: if efi { windows_esp_files() } else { vec![] },
         };
         Disk {
             path: path.into(),
@@ -103,6 +106,19 @@ impl Disk {
             parts: vec![p(1, 1, 300, "vfat", true), p(2, 301, 16, "", false), p(3, 317, 299 * 1024, "ntfs", false)],
         }
     }
+}
+
+/// What Windows keeps on its EFI partition, in the case Windows writes the names: its boot manager, the firmware's fallback
+/// copy of it and the boot configuration.
+pub fn windows_esp_files() -> Vec<(String, String)> {
+    [
+        ("EFI/Microsoft/Boot/bootmgfw.efi", "MZ Windows Boot Manager"),
+        ("EFI/Microsoft/Boot/BCD", "boot configuration"),
+        ("EFI/Boot/bootx64.efi", "MZ Windows Boot Manager"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect()
 }
 
 /// The made-up stick's UUID (an ISO's is its build time).
@@ -431,6 +447,7 @@ impl Fake {
                     efi: spec["type"] == "uefi",
                     mounted: false,
                     fat_free: None,
+                    files: vec![],
                 });
                 out(0, "", "")
             }
@@ -447,6 +464,7 @@ impl Fake {
                         efi: true,
                         mounted: false,
                         fat_free: None,
+                        files: vec![],
                     });
                     d.parts.push(Partition {
                         n: 2,
@@ -456,6 +474,7 @@ impl Fake {
                         efi: false,
                         mounted: false,
                         fat_free: None,
+                        files: vec![],
                     });
                 }
                 out(0, "", "")
@@ -612,6 +631,20 @@ impl System for Fake {
             p if p.starts_with("mkfs.") || p == "mkswap" => {
                 let kind = if p == "mkswap" { "swap" } else { &p[5..] };
                 self.fs.insert(argv.last().unwrap().clone(), kind.to_string());
+                out(0, "", "")
+            }
+            // a partition's files appear where it is mounted (one formatted here has none left)
+            "mount" => {
+                if let [.., dev, dst] = argv {
+                    let files =
+                        self.disks.iter().flat_map(|d| d.parts.iter().map(move |q| (part_name(&d.path, q.n), q))).find(|(p, _)| p == dev);
+                    let formatted = self.fs.contains_key(dev.as_str());
+                    for (path, text) in files.map(|(_, q)| q.files.clone()).unwrap_or_default().into_iter().filter(|_| !formatted) {
+                        let p = format!("{dst}/{path}");
+                        std::fs::create_dir_all(Path::new(&p).parent().unwrap()).unwrap();
+                        std::fs::write(p, text).unwrap();
+                    }
+                }
                 out(0, "", "")
             }
             "chroot" => self.inside(&argv[4..]),

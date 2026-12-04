@@ -27,7 +27,8 @@ pub const STEPS: [&str; 10] = [
     "Installing the boot menu",
     "Finishing",
 ];
-const MIN_ROOT: i128 = 20 * GIB;
+/// The smallest / (a manual plan's, and the free space installing beside Windows needs at least: beside.rs).
+pub const MIN_ROOT: i128 = 20 * GIB;
 const SUBVOLUMES: [(&str, &str); 4] = [("@", ""), ("@home", "home"), ("@cache", "var/cache"), ("@log", "var/log")];
 const INSIDE_PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin";
 /// A folder of pacman hooks inside the new system's own /run (a fresh tmpfs, gone at the unmount) that masks the start-up
@@ -1617,6 +1618,29 @@ FILES+=(/crypto_keyfile.bin)
         Ok(())
     }
 
+    /// Windows beside the new system (YGG-66): when the EFI partition, mounted at /boot/efi, holds Windows' boot manager (an
+    /// EFI partition kept as it is; one made or formatted now holds only GRUB), GRUB's settings get a menu entry that starts it
+    /// (beside.rs: /etc/grub.d/26_windows, by the EFI partition's file system UUID), so this menu and every later one list
+    /// Windows. Nothing on the EFI partition or on Windows' own changes for it. Never a reason to stop the install: without
+    /// the entry Windows still starts from the firmware's boot menu.
+    fn windows_entry(&mut self, esp: &str) -> R<()> {
+        use crate::beside::{grub_script, windows_boot_manager, GRUB_SCRIPT};
+        if esp.is_empty() || !windows_boot_manager(std::path::Path::new(&self.t("/boot/efi"))) {
+            return Ok(());
+        }
+        let uuid = pycompat::strip(&self.capture(&["blkid", "-s", "UUID", "-o", "value", esp], false)?).to_string();
+        let Some(script) = grub_script(&uuid) else {
+            return self.say("WARN", &format!("Windows is not in the boot menu: the EFI partition {esp} has no usable UUID"));
+        };
+        let path = self.t(GRUB_SCRIPT);
+        let written =
+            py::makedirs(&py::dirname(&path)).and_then(|()| write_bytes(&path, script.as_bytes())).and_then(|()| py::chmod(&path, 0o755));
+        if written.is_err() {
+            return self.say("WARN", &format!("Windows is not in the boot menu: {GRUB_SCRIPT} could not be written"));
+        }
+        self.say("INFO", &format!("Windows' boot manager is on the EFI partition {esp}: Windows is in the boot menu"))
+    }
+
     /// The boot menu, once GRUB and the start-up images are in place.
     fn boot_menu(&mut self) -> R<()> {
         // the plain menu first (the theme's installer keeps a copy of it to fall back on), then the OS's own look, if it has one
@@ -1724,9 +1748,11 @@ FILES+=(/crypto_keyfile.bin)
         if !self.os.boot_files_from_medium.is_empty() {
             self.timed("boot files from the install medium", |me| me.boot_files_from_medium())?;
         }
+        let esp = plan.iter().find(|u| u.1 == "/boot/efi").map(|u| arg(&u.0)).transpose()?.unwrap_or_default();
+        // Windows on the EFI partition kept: its entry, before the menu that lists it
+        self.windows_entry(&esp)?;
         self.boot_menu()?;
         // the firmware's boot entry only now: an install stopped before the Install click (or before this) changed nothing there
-        let esp = plan.iter().find(|u| u.1 == "/boot/efi").map(|u| arg(&u.0)).transpose()?.unwrap_or_default();
         self.timed("firmware boot entry (efibootmgr)", |me| me.boot_entry(&disk, &esp))?;
         self.step(10)?;
         if let Some(finish) = self.os.finish.clone().filter(|f| py::exists(&self.t(f))) {
