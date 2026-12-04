@@ -1052,6 +1052,7 @@ impl<'a> Ctx<'a> {
         let password = u.at("password").as_str().unwrap_or("");
         self.inside(&strings(&["chpasswd"]), Some(&format!("{login}:{password}\n")), true)?;
         self.inside(&strings(&["passwd", "-l", "root"]), None, false)?;
+        self.account_layout(p, &login)?;
         py::makedirs(&self.t("/etc/sudoers.d"))?;
         let sudoers = self.t(&format!("/etc/sudoers.d/10-{}-wheel", self.os.id));
         write_text(&sudoers, "# Written by yggdrasil-install-system: administrators (the wheel group) use sudo with their own password.\n%wheel ALL=(ALL:ALL) ALL\n")?;
@@ -1064,6 +1065,27 @@ impl<'a> Ctx<'a> {
         }
         self.inside(&strings(&["systemctl", "enable", "-f", "greetd.service"]), None, true)?;
         Ok(())
+    }
+
+    /// The desktop's layout chosen on the Appearance page: the Windows-style one goes into the new account's
+    /// ~/.config/yggdrasil/panel.conf (yggdrasil-conf's file, which the panel and Settings read; the rest of it the defaults),
+    /// owned by the account. The macOS-style one is the default and needs no file. A link where a folder should be is never
+    /// followed.
+    fn account_layout(&mut self, p: &Py, login: &str) -> R<()> {
+        use yggdrasil_conf::{DesktopLayout, PanelConf};
+        if p.get("layout").and_then(Py::as_str).and_then(DesktopLayout::parse) != Some(DesktopLayout::Windows) {
+            return Ok(());
+        }
+        let config = format!("/home/{login}/.config");
+        let dir = format!("{config}/yggdrasil");
+        if [format!("/home/{login}"), config.clone(), dir.clone()].iter().any(|d| py::islink(&self.t(d))) {
+            return self.say("WARN", "the new account's settings folder is a link: the desktop layout was left as it is");
+        }
+        py::makedirs(&self.t(&dir))?;
+        let conf = PanelConf { layout: DesktopLayout::Windows, ..PanelConf::default() };
+        write_text(&self.t(&format!("{dir}/panel.conf")), &conf.to_text())?;
+        self.inside(&strings(&["chown", "-R", &format!("{login}:"), &config]), None, false)?;
+        self.say("INFO", "desktop layout: Windows-style")
     }
 
     /// The networks saved in the live session (NetworkManager's files, the Wi-Fi joined there with its password) go to the new

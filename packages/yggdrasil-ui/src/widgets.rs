@@ -1,6 +1,7 @@
 //! Small controls more than one app draws the same way.
 
-use eframe::egui::{self, vec2, Color32, CornerRadius, Sense};
+use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind};
+use yggdrasil_conf::DesktopLayout;
 
 use crate::theme::Palette;
 
@@ -24,6 +25,78 @@ pub fn switch(ui: &mut egui::Ui, pal: &Palette, on: &mut bool) -> egui::Response
     let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
     ui.painter().circle_filled(egui::pos2(x, rect.center().y), 9.0, if *on { pal.on_accent() } else { Color32::WHITE });
     resp
+}
+
+/// The desktop's two layouts as Settings > Appearance and the installer offer them: each with its name and what it has.
+pub const LAYOUTS: [(DesktopLayout, &str, &str); 2] =
+    [(DesktopLayout::MacOs, "macOS-style", "Top bar and dock"), (DesktopLayout::Windows, "Windows-style", "Taskbar")];
+
+/// The layout choice: a card for each layout with a small picture of it, its name and what it has, the one in use outlined in
+/// the accent. Returns the layout clicked when it is not the one in use. To screen readers each card is a radio button named
+/// after its layout, checked when in use.
+pub fn layout_choice(ui: &mut egui::Ui, pal: &Palette, current: DesktopLayout) -> Option<DesktopLayout> {
+    let mut out = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        for (layout, name, what) in LAYOUTS {
+            let on = layout == current;
+            let (rect, resp) = ui.allocate_exact_size(vec2(172.0, 150.0), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), on, name));
+            let p = ui.painter();
+            let fill = if resp.hovered() && !on { pal.hover } else { pal.field };
+            p.rect_filled(rect, CornerRadius::same(10), fill);
+            let edge = if on { Stroke::new(2.0, pal.accent) } else { Stroke::new(1.0, pal.border) };
+            p.rect_stroke(rect, CornerRadius::same(10), edge, StrokeKind::Inside);
+            let pic = Rect::from_min_size(rect.min + vec2(14.0, 12.0), vec2(rect.width() - 28.0, 86.0));
+            layout_picture(p, pic, layout, pal);
+            let font = |size: f32| egui::FontId::proportional(size);
+            let text = if on { pal.accent } else { pal.text };
+            p.text(pos2(rect.center().x, pic.bottom() + 16.0), egui::Align2::CENTER_CENTER, name, font(14.0), text);
+            p.text(pos2(rect.center().x, pic.bottom() + 34.0), egui::Align2::CENTER_CENTER, what, font(12.0), pal.dim);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
+                out = Some(layout);
+            }
+        }
+    });
+    out
+}
+
+/// A small picture of a layout in `r`: a screen with a window on it, and the top bar and the dock, or the taskbar with its start
+/// button and apps in the middle and the status and the clock at its right end.
+fn layout_picture(p: &egui::Painter, r: Rect, layout: DesktopLayout, pal: &Palette) {
+    let wallpaper = pal.bg.lerp_to_gamma(pal.accent, 0.35);
+    p.rect_filled(r, CornerRadius::same(6), wallpaper);
+    let shelf = pal.field.lerp_to_gamma(pal.text, 0.12);
+    let mark = pal.text.gamma_multiply(0.7);
+    // a window in the middle
+    let win = Rect::from_center_size(r.center() - vec2(0.0, 4.0), vec2(r.width() * 0.5, r.height() * 0.42));
+    p.rect_filled(win, CornerRadius::same(3), pal.field);
+    p.rect_filled(Rect::from_min_size(win.min, vec2(win.width(), 6.0)), CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, shelf);
+    // the apps: the first (the start button on the taskbar) in the accent
+    let apps = |at: egui::Pos2, n: usize, start: bool| {
+        for i in 0..n {
+            let c = if i == 0 && start { pal.accent } else { mark };
+            p.rect_filled(Rect::from_min_size(at + vec2(i as f32 * 9.0, 0.0), vec2(6.0, 6.0)), CornerRadius::same(2), c);
+        }
+    };
+    match layout {
+        DesktopLayout::MacOs => {
+            p.rect_filled(Rect::from_min_size(r.min, vec2(r.width(), 7.0)), CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, shelf);
+            p.rect_filled(Rect::from_min_size(r.min + vec2(6.0, 2.5), vec2(5.0, 2.0)), CornerRadius::ZERO, mark);
+            p.rect_filled(Rect::from_min_size(pos2(r.right() - 16.0, r.top() + 2.5), vec2(10.0, 2.0)), CornerRadius::ZERO, mark);
+            let dock = Rect::from_center_size(pos2(r.center().x, r.bottom() - 9.0), vec2(5.0 * 9.0 + 7.0, 12.0));
+            p.rect_filled(dock, CornerRadius::same(4), shelf);
+            apps(dock.min + vec2(4.5, 3.0), 5, false);
+        }
+        DesktopLayout::Windows => {
+            let bar = Rect::from_min_size(pos2(r.left(), r.bottom() - 12.0), vec2(r.width(), 12.0));
+            p.rect_filled(bar, CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 }, shelf);
+            apps(pos2(r.center().x - 2.5 * 9.0 + 1.5, bar.top() + 3.0), 5, true);
+            p.rect_filled(Rect::from_min_size(pos2(r.right() - 30.0, bar.top() + 5.0), vec2(9.0, 2.0)), CornerRadius::ZERO, mark);
+            p.rect_filled(Rect::from_min_size(pos2(r.right() - 16.0, bar.top() + 4.0), vec2(10.0, 4.0)), CornerRadius::ZERO, mark);
+        }
+    }
+    p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, pal.border), StrokeKind::Inside);
 }
 
 #[cfg(test)]
@@ -56,6 +129,48 @@ mod tests {
             assert_eq!(n.toggled(), Some(want), "on or off");
             assert!(n.supports_action(egui::accesskit::Action::Click), "a reader can flip it");
         }
+    }
+
+    /// The layout choice: a radio button for each layout, named after it, the one in use checked; a click on the other one
+    /// chooses it, one on the layout in use nothing.
+    #[test]
+    fn the_layout_choice_is_two_named_radio_buttons() {
+        let ctx = egui::Context::default();
+        let pal = crate::theme::palette(true);
+        let nodes = tree(&ctx, |ui| {
+            layout_choice(ui, &pal, DesktopLayout::Windows);
+        });
+        let radios: Vec<_> = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::RadioButton).map(|(_, n)| n).collect();
+        let mut named: Vec<_> = radios.iter().map(|n| (n.label(), n.toggled())).collect();
+        named.sort_by_key(|(l, _)| l.map(str::to_lowercase));
+        use egui::accesskit::Toggled;
+        assert_eq!(named, [(Some("macOS-style"), Some(Toggled::False)), (Some("Windows-style"), Some(Toggled::True))]);
+        assert!(radios.iter().all(|n| n.supports_action(egui::accesskit::Action::Click)), "a reader can choose either");
+        // a click on each card, a press and a release in frames of their own (after one that moves the pointer there)
+        let click = |ctx: &egui::Context, at: egui::Pos2, current: DesktopLayout| {
+            let mut got = None;
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)]] {
+                let input = egui::RawInput { events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    if let Some(l) = layout_choice(ui, &pal, current) {
+                        got = Some(l);
+                    }
+                });
+                out.textures_delta.clear();
+            }
+            got
+        };
+        let ctx = egui::Context::default();
+        // the cards from the panel's top left: the first at x 0..172, the second 12 points after it
+        assert_eq!(click(&ctx, egui::pos2(270.0, 60.0), DesktopLayout::MacOs), Some(DesktopLayout::Windows));
+        assert_eq!(click(&ctx, egui::pos2(80.0, 60.0), DesktopLayout::Windows), Some(DesktopLayout::MacOs));
+        assert_eq!(click(&ctx, egui::pos2(80.0, 60.0), DesktopLayout::MacOs), None, "the layout in use: nothing to change");
     }
 
     #[test]

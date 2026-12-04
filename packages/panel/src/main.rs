@@ -223,7 +223,8 @@ impl PanelBus {
         let _ = self.0.send(BusMsg::Identify(identify_list(screens)));
     }
 
-    /// Open quick settings beside the taskbar (the Windows-style layout), or close it.
+    /// Open quick settings beside the taskbar (the Windows-style layout), or close it; in the macOS-style layout Fylgja on its
+    /// Controls section, or anything open closed (Super+A, as Win+A).
     fn toggle_quick_settings(&self) {
         let _ = self.0.send(BusMsg::ToggleQuick);
     }
@@ -1673,7 +1674,9 @@ impl State {
 
     /// Quick settings beside the taskbar, or closed (the Windows-style layout only: the macOS-style one has Fylgja's Controls).
     fn toggle_quick(&mut self) {
+        // the macOS-style layout's quick settings are Fylgja's Controls
         if !self.windows_layout() {
+            self.show_fylgja_section(fylgja::CONTROLS);
             return;
         }
         if matches!(self.popup, Some(Popup { kind: PopupKind::Quick(_), .. })) {
@@ -4767,6 +4770,21 @@ impl State {
             let hits = self.centre_hits.iter().map(|h| Hit { rect: h.rect, action: Action::Centre(h.act.clone()) }).collect();
             parts.push((a11y::Part::Centre, hits));
         }
+        // quick settings' tiles, arrows, sliders and the rows of the page shown, while it is open
+        if let Some(Popup { kind: PopupKind::Quick(st), .. }) = &self.popup {
+            let hits = self
+                .fy_hits
+                .iter()
+                .map(|h| Hit {
+                    rect: h.rect,
+                    action: match &h.act {
+                        fylgja::FAct::Quick(quick::QAct::Tiles(k)) => Action::QuickPage(*k, *k == st.tiles),
+                        a => Action::Quick(a.clone()),
+                    },
+                })
+                .collect();
+            parts.push((a11y::Part::Quick, hits));
+        }
         a.sync(&self.model, &parts, menu.as_ref());
     }
 
@@ -4777,6 +4795,15 @@ impl State {
             Action::Logo => self.toggle_start(),
             Action::QuickSettings | Action::QuickBattery(_) => self.toggle_quick(),
             Action::Centre(c) => self.centre_act(c),
+            // a screen reader's click in quick settings (a slider moves by SlideBy instead: a click has no place along it)
+            Action::Quick(fylgja::FAct::Slide(_)) => {}
+            Action::Quick(act) => self.fylgja_act(fylgja::FHit { rect: (0.0, 0.0, 0.0, 0.0), act }, 0.0),
+            Action::QuickPage(k, _) => self.quick_act(quick::QAct::Tiles(k)),
+            Action::SlideBy(who, by) => {
+                let now = quick::level(&self.model, &who).unwrap_or(0) as i32;
+                self.slide_to(&who, (now + by).clamp(0, 100) as u32);
+            }
+            Action::SlideTo(who, percent) => self.slide_to(&who, percent.min(100)),
             Action::Clock => self.toggle_calendar(),
             Action::Addon(i) => {
                 // an add-on with no card but a window of its own opens it; the others show their card (read again, so it is fresh)

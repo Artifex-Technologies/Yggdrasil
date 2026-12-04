@@ -58,7 +58,7 @@ plans (a refused plan runs nothing; no plan ever names another disk to a disk to
 
 ## The pages
 
-Welcome (language) → Font (since 2026-11-18, below) → Network (since 2026-11-14: instead of asking for a network before the installer starts, its first step
+Welcome (language) → Appearance (the layout since 2026-12-04, and the font since 2026-11-18; below) → Network (since 2026-11-14: instead of asking for a network before the installer starts, its first step
 is joining one; below) → Keyboard (first the arrangement: QWERTY, QWERTZ, AZERTY, Dvorak, Colemak or other alphabets; then the
 layouts of that kind by name, Dvorak and Colemak being variants; the live session switches to the one chosen, so the box on the
 page tries it) → Time zone (a world map with the zone bands, click your part of it, and a short list of about 80 friendly zones
@@ -74,19 +74,25 @@ e.g. Labyrinth's AI and security: Sarina, Heimdall) → Summary (the choices; In
 
 ![The Disk page's question before the disk work starts (a sample disk)](../assets/screenshots/installer-disk-erase.png)
 
-### Font
+### Appearance
 
-The system font, chosen early so the rest of the installer can be read in it: the fonts for text and for code and terminals
+**Layout**: macOS-style (the top bar and the dock, the default) or Windows-style (one taskbar), each a card with a small
+picture of it, the same cards as Settings > Appearance > Layout. The plan carries `"layout": "windows"` when Windows-style is
+chosen (nothing for the default), and the summary has a Layout line. The install program writes it into the new account's
+`~/.config/yggdrasil/panel.conf` (`layout = windows`, the rest of the file the defaults), owned by the account, right after
+making the account; with macOS-style it writes no file. Settings > Appearance changes it later (APPS_SETTINGS.md).
+
+**Font**: the system font, chosen early so the rest of the installer can be read in it: the fonts for text and for code and terminals
 from yggdrasil-conf's list (Atkinson Hyperlegible, the default, Atkinson Hyperlegible Next, Lexend, OpenDyslexic, Noto Sans;
 Atkinson Hyperlegible Mono, the default, OpenDyslexic Mono, Noto Sans Mono), only those the medium has, each as a card with its name, a line of text in it
 and a short note on what it was made for. Clicking one switches the installer's own window to it at once (the live system's
-setting is not changed). The page is left out when the medium has nothing besides the defaults. The plan carries
-`"font": id` and `"font_mono": id` (left out for the defaults), and the summary has a Font line. The install program writes
+setting is not changed). The fonts are left out when the medium has nothing besides the defaults (the page then offers the
+layout alone). The plan carries `"font": id` and `"font_mono": id` (left out for the defaults), and the summary has a Font line. The install program writes
 the computer's fontconfig file, `/etc/fonts/conf.d/56-yggdrasil-font.conf`, which the login screen and the new account use;
 Settings > Appearance > Fonts changes it later (APPS_SETTINGS.md). With the defaults it writes no file: yggdrasil-theme's
 `58-yggdrasil-default-font.conf` gives Atkinson Hyperlegible and its Mono.
 
-![The installer's Font page](../assets/screenshots/installer-font.png)
+![The installer's Appearance page](../assets/screenshots/installer-appearance.png)
 
 ### Network
 
@@ -209,7 +215,9 @@ page with made-up networks and joins nothing.
 
   Optional: `"font"` and `"font_mono"`, ids from yggdrasil-conf's font list (`atkinson-hyperlegible-next`,
   `opendyslexic-mono`, ...); any other value is refused ("unknown font chosen"). The file is written from the list, never from
-  the plan's text.
+  the plan's text. `"layout"`: `"macos"` or `"windows"` (anything else is refused: "unknown desktop layout chosen");
+  `"windows"` writes the new account's panel.conf (`INFO desktop layout: Windows-style`), and a link where its folders should
+  be is never followed (`WARN`, the layout left as it is).
 
   With partitions chosen by hand, `"mode": "manual"` and, on the chosen disk only:
 

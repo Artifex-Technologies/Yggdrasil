@@ -12,7 +12,8 @@
 #   --list         the pictures it makes, and stop
 #
 # Each picture is 1920x1080: the panel (wallpaper, top bar, dock) with the app as a window, in the dark style (in the light style
-# for a name ending in "-light"). The made-up system is in tests/screenshots: the account "example" (Example User) on "example-pc",
+# for a name ending in "-light"; in the Windows-style layout, the taskbar in place of the bar and the dock, for a Settings picture
+# whose name has "-windows"). The made-up system is in tests/screenshots: the account "example" (Example User) on "example-pc",
 # a home folder with a few files, stand-ins for the programs the apps run directly (tests/screenshots/bin/standin), a
 # laptop's sensors and, for the desktop, a graphics card (tests/screenshots/drm: an AMD card's sysfs files, made-up numbers); Settings' pages get theirs from its fixtures (packages/settings/tests/fixtures: system.json, laptop.json,
 # wifi.json, peripherals.json, displays-single.json). Two sandboxes are made, a
@@ -115,6 +116,8 @@ shots() {
     shot settings-cooling               desktop settings power:cooling system
     shot settings-cooling-curves        desktop settings power:cooling system 700
     shot settings-appearance            desktop settings appearance system
+    shot settings-appearance-dock       desktop settings appearance:dock system
+    shot settings-appearance-taskbar-windows desktop settings appearance:taskbar system
     shot settings-font                  desktop settings appearance:font system
     shot settings-font-text             desktop settings appearance:font-text system
     shot settings-font-code             desktop settings appearance:font-code system
@@ -162,7 +165,7 @@ shots() {
     shot calculator                     desktop app yggdrasil-calculator
     shot saga-md                        desktop app saga-md "/home/example/Documents/Trip plan.md"
     shot installer-welcome              desktop app yggdrasil-installer --demo welcome
-    shot installer-font                 desktop app yggdrasil-installer --demo font
+    shot installer-appearance           desktop app yggdrasil-installer --demo appearance
     shot installer-network              desktop app yggdrasil-installer --demo network
     shot installer-network-hidden       desktop app yggdrasil-installer --demo network-hidden
     shot installer-keyboard             desktop app yggdrasil-installer --demo keyboard
@@ -333,6 +336,12 @@ EOF
         local app=''
         case "$kind" in
         settings)
+            # the Windows-style layout as Settings > Appearance > Layout writes it: the panel makes the taskbar, Settings its page
+            if [[ $name == *-windows* ]]; then
+                echo 'layout = windows' >> "$HOME/.config/yggdrasil/panel.conf"
+                for i in $(seq 100); do ctl layers | grep -q yggdrasil-taskbar && break; pause 0.1; done
+                pause 2
+            fi
             local env=(YGGDRASIL_SETTINGS_FIXTURE="$fixtures/$2.json")
             [ -n "${3:-}" ] && env+=(YGGDRASIL_SETTINGS_SCROLL="$3")
             env "${env[@]}" "$target/debug/yggdrasil-settings" "$1" > "$work/$name.log" 2>&1 &
@@ -421,7 +430,12 @@ EOF
             [ "$(ctl lock | head -1)" = unlocked ] || { echo "screenshots: the lock screen did not unlock" >&2; return 1; } ;;
         settings | app)
             kill "$app" 2>/dev/null; wait "$app" 2>/dev/null || true
-            for i in $(seq 100); do [ -z "$(ctl windows)" ] && break; pause 0.1; done ;;
+            for i in $(seq 100); do [ -z "$(ctl windows)" ] && break; pause 0.1; done
+            if [[ $name == *-windows* ]]; then
+                sed -i '/^layout =/d' "$HOME/.config/yggdrasil/panel.conf"
+                for i in $(seq 100); do ctl layers | grep -q yggdrasil-dock && break; pause 0.1; done
+                pause 1
+            fi ;;
         panel)
             case "$what" in
             start) panel_call ToggleStart ;;

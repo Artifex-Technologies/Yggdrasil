@@ -236,6 +236,7 @@ pub fn defaults() -> Vec<Binding> {
         b("Super+V", Action::Clipboard, "Clipboard history and snippets"),
         b("Super+C", Action::Calendar, "Calendar"),
         b("Super+N", exec("yggdrasil-panelctl notifications"), "Notifications"),
+        b("Super+A", exec("yggdrasil-panelctl quick-settings"), "Quick settings (Fylgja's Controls in the macOS-style layout)"),
         b("Super+E", exec("minos"), "Files (Minos)"),
         b("Super+I", exec("yggdrasil-settings"), "Settings"),
         b("Super+Return", exec("ghostty"), "Terminal"),
@@ -482,10 +483,20 @@ mod tests {
         assert!(have == want, "docs/SHORTCUTS.md is out of date: YGGDRASIL_WRITE_DOCS=1 cargo test the_shortcuts_doc_is_current");
     }
 
+    /// Win+A, as Windows 11 has it: quick settings through the panel (yggdrasil-panelctl quick-settings, which is Fylgja's
+    /// Controls in the macOS-style layout), on a key no other built-in shortcut takes.
+    #[test]
+    fn win_a_opens_quick_settings() {
+        let (mods, sym) = parse_combo("Super+A").unwrap();
+        let on_it: Vec<Binding> = defaults().into_iter().filter(|b| b.mods == mods && b.sym == sym).collect();
+        assert_eq!(on_it.len(), 1, "one binding on Win+A");
+        assert_eq!(on_it[0].action, Action::Exec("yggdrasil-panelctl quick-settings".into()));
+    }
+
     /// The table's size, and the keys that go on while held: the magnifier's two and the volume and brightness keys.
     #[test]
     fn the_table_has_its_size_and_the_keys_that_repeat() {
-        assert_eq!(as_listed().len(), 74);
+        assert_eq!(as_listed().len(), 75);
         let mut repeating: Vec<(u32, String)> = defaults().iter().filter(|b| b.repeat).map(listed).map(|(m, k, _, _)| (m, k)).collect();
         repeating.sort();
         let want: Vec<(u32, String)> = [

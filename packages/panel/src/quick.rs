@@ -966,6 +966,93 @@ fn sub_page(
     }
 }
 
+/// A slider's level in percent: the brightness, the volume or an app's (None: not there).
+pub fn level(m: &Model, who: &Slider) -> Option<u32> {
+    let snap = &m.fylgja.snap;
+    match who {
+        Slider::Brightness => m.fylgja.quick.brightness,
+        Slider::Master => snap.master.map(|(v, _)| v),
+        Slider::App(id) => snap.apps.iter().find(|a| a.id == *id).map(|a| a.percent),
+        Slider::Night => None,
+    }
+}
+
+/// What a screen reader says for something in quick settings: its name with its state ("Wi-Fi, on, Example"; "Volume, 40%")
+/// and what a click does. None: not quick settings' (or no longer there).
+pub fn reader_words(a: &FAct, m: &Model) -> Option<(String, String)> {
+    let snap = &m.fylgja.snap;
+    let q = &m.fylgja.quick;
+    let on = |b: bool| if b { "on" } else { "off" };
+    let radio = |what: &str, state: &Option<(bool, String)>, joined: &str| {
+        let (is_on, name) = state.as_ref()?;
+        let with = if *is_on && !name.is_empty() { format!(", {joined} {name}") } else { String::new() };
+        Some((format!("{what}, {}{with}", on(*is_on)), format!("Turns {what} {}", on(!*is_on))))
+    };
+    Some(match a {
+        FAct::Wifi => radio("Wi-Fi", &snap.wifi, "connected to")?,
+        FAct::Bt => radio("Bluetooth", &snap.bt, "connected to")?,
+        FAct::Night => (format!("Night light, {}", on(snap.night)), String::new()),
+        FAct::Dark => (format!("Dark mode, {}", on(m.dark)), String::new()),
+        FAct::Mute => {
+            let muted = snap.master.is_some_and(|(_, muted)| muted);
+            (format!("Mute, {}", on(muted)), String::new())
+        }
+        FAct::Slide(who) => {
+            let v = level(m, who)?;
+            let name = match who {
+                Slider::Brightness => "Brightness".to_string(),
+                Slider::Master => "Volume".to_string(),
+                Slider::App(id) => format!("{} volume", snap.apps.iter().find(|a| a.id == *id)?.name),
+                Slider::Night => return None,
+            };
+            (format!("{name}, {v}%"), String::new())
+        }
+        FAct::Prev | FAct::PlayPause | FAct::Next => {
+            let media = snap.media.as_ref()?;
+            let name = match a {
+                FAct::Prev => "Previous",
+                FAct::Next => "Next",
+                _ if media.playing => "Pause",
+                _ => "Play",
+            };
+            let what = if media.artist.is_empty() { media.title.clone() } else { format!("{} by {}", media.title, media.artist) };
+            (name.to_string(), what)
+        }
+        FAct::Sink(name) => {
+            let desc = snap.sinks.iter().find(|(n, _)| n == name).map(|(_, d)| d.clone())?;
+            (desc, "Makes it the sound output".into())
+        }
+        FAct::Quick(qa) => match qa {
+            QAct::Page(Page::Main) => ("Back".into(), String::new()),
+            QAct::Page(Page::Wifi) => ("Wi-Fi networks".into(), "Opens the Wi-Fi page".into()),
+            QAct::Page(Page::Bluetooth) => ("Bluetooth devices".into(), "Opens the Bluetooth page".into()),
+            QAct::Page(Page::Sound) => ("Sound output".into(), "Opens the outputs and the volume mixer".into()),
+            QAct::Tiles(k) => (format!("Tiles, page {} of {}", k + 1, tile_pages(m)), String::new()),
+            QAct::Airplane => (format!("Airplane mode, {}", on(q.airplane?)), String::new()),
+            QAct::Accessibility => ("Accessibility".into(), "Opens Settings".into()),
+            QAct::Saver => (format!("Energy saver, {}", on(q.saver?)), String::new()),
+            QAct::Settings => ("Settings".into(), "Opens Settings".into()),
+            QAct::MoreWifi => ("More Wi-Fi settings".into(), "Opens Settings".into()),
+            QAct::MoreBluetooth => ("More Bluetooth settings".into(), "Opens Settings".into()),
+            QAct::MoreSound => ("More volume settings".into(), "Opens Settings".into()),
+            QAct::Refresh => ("Look for networks again".into(), String::new()),
+            QAct::Network(ssid) => {
+                let n = q.networks.iter().find(|n| &n.ssid == ssid)?;
+                let how = if n.secure { "secured" } else { "open" };
+                let known = if n.known { ", joined before" } else { "" };
+                (format!("{ssid}, {how}{known}, signal {}%", n.signal), "Joins it".into())
+            }
+            QAct::Device(mac) => {
+                let d = q.devices.iter().find(|d| &d.mac == mac)?;
+                let (state, does) = if d.connected { ("connected", "Disconnects it") } else { ("paired", "Connects it") };
+                (format!("{}, {state}", d.name), does.into())
+            }
+            QAct::AddDevice => ("Add a new device".into(), "Opens Settings".into()),
+        },
+        _ => return None,
+    })
+}
+
 /// A model with nothing in it, for the tests here and in taskbar.rs.
 #[cfg(test)]
 pub fn tests_model() -> Model {

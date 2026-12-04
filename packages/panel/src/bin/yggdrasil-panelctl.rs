@@ -10,7 +10,9 @@ const USAGE: &str = "\
 #
 #   start            open or close the start menu         (bind to Super)
 #   calendar         open or close the calendar (and the notification pane when it is on)
-#   notifications    Fylgja on its Notifications section
+#   notifications    Fylgja on its Notifications section (the notification centre in the Windows-style layout)
+#   quick-settings   open or close quick settings (the Windows-style layout; Fylgja on Controls in the macOS-style one)
+#                    (bind to Super+A)
 #   fylgja [N]       Fylgja on section N (0 Controls, 1 Today, 2 Stats, 3 Notifications, 4 Wallpaper, 5 Power)
 #   clipboard        open or close the clipboard window (yggdrasil-clipboard)   (bind to Super+V)
 #   ask              start or send a spoken question to the assistant   (bind to Super+S)
@@ -29,6 +31,7 @@ fn main() {
         "start" => &["ToggleStart"],
         "calendar" => &["ToggleCalendar"],
         "notifications" => &["ShowFylgja", "u", "3"],
+        "quick-settings" => &["ToggleQuickSettings"],
         "fylgja" => &["ShowFylgja", "u", if a(1).is_empty() { "0" } else { a(1) }],
         "clipboard" => {
             let e = Command::new("yggdrasil-clipboard").exec();

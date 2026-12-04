@@ -208,6 +208,12 @@ pub fn check_plan(p: &Py, os: &Os, ask: &mut Ask) -> Option<String> {
             }
         }
     }
+    // the desktop's layout (the Appearance page): macos or windows
+    if let Some(v) = p.get("layout") {
+        if !v.as_str().is_some_and(|l| yggdrasil_conf::DesktopLayout::parse(l).is_some()) {
+            return Some("unknown desktop layout chosen".into());
+        }
+    }
     if let Some(chosen) = p.get("browsers") {
         let known: Vec<String> = catalog::entries(os.browsers_file.as_deref(), "browsers").into_iter().map(|b| catalog::id(&b)).collect();
         let fine = chosen.as_list().is_some_and(|l| l.iter().all(|b| b.as_str().is_some_and(|b| known.iter().any(|k| k == b))));

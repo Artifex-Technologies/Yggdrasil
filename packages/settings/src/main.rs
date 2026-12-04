@@ -150,7 +150,7 @@ enum KeySub {
     SpellDownload,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AppSub {
     Main,
     Font,
@@ -201,7 +201,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 28] = [
         "Appearance",
         Icon::Appearance,
         "Personal",
-        "theme dark light accent wallpaper icons font typeface dyslexia dyslexic hyperlegible lexend top bar add-ons plugins notifications lock screen workspaces boot",
+        "theme dark light accent wallpaper icons font typeface dyslexia dyslexic hyperlegible lexend layout macos windows taskbar dock top bar add-ons plugins notifications lock screen workspaces boot",
     ),
     (
         Page::CloudStorage,
@@ -357,6 +357,129 @@ mod accent_tests {
         assert_eq!(app.accent_text, "hsl(120 100% 25%)", "what is typed stays as typed");
         frame(&ctx, &mut app, [224, 60, 70], vec![]);
         assert_eq!(app.accent_pick.map(|p| p.0), Some([0, 128, 0]), "still waiting: the code is being typed");
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use yggdrasil_conf::{DesktopLayout, PanelConf, TaskbarAlign, TaskbarEdge};
+
+    fn texts(ctx: &egui::Context, events: Vec<egui::Event>, draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Rect)> {
+        ui::headless::frame(ctx, events, draw)
+    }
+
+    /// Appearance in a layout, on its first level or on the bar's page: the texts drawn (nothing is clicked, nothing written).
+    fn page(layout: DesktopLayout, sub: AppSub) -> Vec<String> {
+        let mut app = App::bare();
+        app.page = Page::Appearance;
+        app.app_sub = sub;
+        app.bar_addons = Some(vec![]);
+        app.data.appearance = Some(sys::Appearance { panel: PanelConf { layout, ..PanelConf::default() }, ..Default::default() });
+        let pal = yggdrasil_ui::theme::palette(true);
+        texts(&egui::Context::default(), vec![], |ui| {
+            let c = ui.ctx().clone();
+            app.page_appearance(ui, &pal, &c);
+        })
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect()
+    }
+
+    /// The macOS-style layout has the Dock and the Top bar; the Windows-style one a Taskbar section in their place, never both.
+    /// Appearance's first level offers both layouts and names the bar's page after the one in use.
+    #[test]
+    fn the_bar_page_follows_the_layout() {
+        let has = |t: &[String], s: &str| t.iter().any(|x| x == s);
+        let mac = page(DesktopLayout::MacOs, AppSub::Bar);
+        assert!(has(&mac, "Dock") && has(&mac, "Top bar") && !has(&mac, "Taskbar"), "{mac:?}");
+        assert!(has(&mac, "Distance from edge") && !has(&mac, "Lock the taskbar"));
+        let win = page(DesktopLayout::Windows, AppSub::Bar);
+        assert!(has(&win, "Taskbar") && !has(&win, "Dock") && !has(&win, "Top bar"), "{win:?}");
+        for row in ["Position", "Alignment", "Lock the taskbar", "Auto-hide", "Background", "Start menu", "Clipboard history"] {
+            assert!(has(&win, row), "{row}: {win:?}");
+        }
+        assert!(!has(&win, "Distance from edge") && !has(&win, "Size"), "the dock's own rows are not the taskbar's");
+        for layout in [DesktopLayout::MacOs, DesktopLayout::Windows] {
+            let first = page(layout, AppSub::Main);
+            assert!(has(&first, "Layout") && has(&first, "macOS-style") && has(&first, "Windows-style"), "{first:?}");
+            assert!(has(&first, bar_page_title(layout)), "{layout:?}: {first:?}");
+        }
+        assert_eq!((bar_page_title(DesktopLayout::MacOs), bar_page_title(DesktopLayout::Windows)), ("Top bar and dock", "Taskbar"));
+        // the right-hand pane is the macOS-style layout's (the notification centre is in its place)
+        assert!(has(&page(DesktopLayout::MacOs, AppSub::Notifs), "Notification Center pane"));
+        assert!(!has(&page(DesktopLayout::Windows, AppSub::Notifs), "Notification Center pane"));
+    }
+
+    /// `yggdrasil-settings appearance:taskbar` (the taskbar's "Taskbar settings") opens the bar's page, which is the Taskbar
+    /// section in the Windows-style layout.
+    #[test]
+    fn taskbar_settings_opens_the_bar_page() {
+        assert_eq!(page_from("appearance:taskbar"), Page::Appearance);
+        for sub in ["taskbar", "dock", "bar"] {
+            assert_eq!(app_sub_from(sub), AppSub::Bar, "{sub}");
+        }
+        assert_eq!(app_sub_from(""), AppSub::Main);
+    }
+
+    /// The Taskbar section: the alignment's start is Left on a bottom or top taskbar and Top on a side one; a click on an edge,
+    /// the alignment or the lock changes what is written to panel.conf.
+    #[test]
+    fn the_taskbar_section_names_its_alignment_by_the_edge_and_changes_the_conf() {
+        let pal = yggdrasil_ui::theme::palette(true);
+        let ctx = egui::Context::default();
+        for (edge, start) in
+            [(TaskbarEdge::Bottom, "Left"), (TaskbarEdge::Top, "Left"), (TaskbarEdge::Left, "Top"), (TaskbarEdge::Right, "Top")]
+        {
+            let mut conf = PanelConf { layout: DesktopLayout::Windows, taskbar_edge: edge, ..PanelConf::default() };
+            let t: Vec<String> = texts(&ctx, vec![], |ui| {
+                taskbar_rows(ui, &pal, &mut conf);
+            })
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
+            let at = t.iter().position(|x| x == "Alignment").unwrap();
+            let after: Vec<&String> = t[at..].iter().filter(|x| *x == start || *x == "Centre").collect();
+            assert_eq!(after.len(), 2, "{edge:?}: {t:?}");
+            let other = if start == "Left" { "Top" } else { "Left" };
+            // the edges' row has all four words; the alignment row only its own
+            assert_eq!(t.iter().filter(|x| *x == other).count(), 1, "{edge:?}: {t:?}");
+        }
+        // clicks: the Top edge, then the alignment's start (now Left, a top taskbar), then the lock
+        let mut conf = PanelConf { layout: DesktopLayout::Windows, ..PanelConf::default() };
+        let click = |label: &str, nth: usize, conf: &mut PanelConf| {
+            let shown = texts(&ctx, vec![], |ui| {
+                taskbar_rows(ui, &pal, conf);
+            });
+            let at = shown.iter().filter(|(t, _)| t == label).nth(nth).unwrap_or_else(|| panic!("{label}: {shown:?}")).1.center();
+            let mut changed = false;
+            for events in ui::headless::click(at) {
+                texts(&ctx, events, |ui| changed |= taskbar_rows(ui, &pal, conf));
+            }
+            changed
+        };
+        assert!(click("Top", 0, &mut conf));
+        assert_eq!(conf.taskbar_edge, TaskbarEdge::Top);
+        assert!(click("Left", 1, &mut conf), "the alignment's Left, after the edges' Left");
+        assert_eq!(conf.taskbar_align, TaskbarAlign::Start);
+        assert!(conf.taskbar_locked);
+        let shown = texts(&ctx, vec![], |ui| {
+            taskbar_rows(ui, &pal, &mut conf);
+        });
+        // the lock's switch sits at the right end of its row (where the edges' words end), in the middle of its two lines
+        let find = |label: &str| shown.iter().find(|(t, _)| t.starts_with(label)).unwrap().1;
+        let y = (find("Lock the taskbar").top() + find("Locked, it cannot").bottom()) / 2.0;
+        let x = shown.iter().map(|(_, r)| r.right()).fold(0.0f32, f32::max);
+        let mut changed = false;
+        for events in ui::headless::click(egui::pos2(x - 10.0, y)) {
+            texts(&ctx, events, |ui| changed |= taskbar_rows(ui, &pal, &mut conf));
+        }
+        assert!(changed && !conf.taskbar_locked, "unlocked");
+        let text = conf.to_text();
+        for line in ["layout = windows", "taskbar_edge = top", "taskbar_align = start", "taskbar_locked = no", "taskbar_autohide = no"] {
+            assert!(text.lines().any(|l| l == line), "{line}: {text}");
+        }
+        assert_eq!(PanelConf::parse(&text), conf);
     }
 }
 
@@ -739,7 +862,8 @@ struct App {
     accent_text: String,
     accent_typing: bool,
     accent_pick: Option<([u8; 3], Instant)>,
-    /// Appearance > Top bar and dock: the top bar's add-ons (id, name, shown), read when the page is first shown.
+    /// Appearance > Top bar and dock (Taskbar in the Windows-style layout): the bar add-ons (id, name, shown), read when the page
+    /// is first shown.
     bar_addons: Option<Vec<(String, String, bool)>>,
     key_sub: KeySub,
     /// Peripherals: its Mouse and Keyboard pages (peripherals.rs).
@@ -948,19 +1072,7 @@ impl App {
             accent_typing: false,
             accent_pick: None,
             bar_addons: None,
-            app_sub: match start_sub().as_str() {
-                "icons" => AppSub::Icons,
-                "font" | "fonts" => AppSub::Font,
-                "font-text" | "fonts-text" => AppSub::FontText,
-                "font-code" | "fonts-code" => AppSub::FontCode,
-                "bar" => AppSub::Bar,
-                "notifs" => AppSub::Notifs,
-                "wallpaper" => AppSub::Wallpaper,
-                "lock" => AppSub::Lock,
-                "workspaces" => AppSub::Workspaces,
-                "boot" => AppSub::Boot,
-                _ => AppSub::Main,
-            },
+            app_sub: app_sub_from(&start_sub()),
             // `yggdrasil-settings keyboard:shortcuts`, and the old `yggdrasil-settings shortcuts`, open the list itself
             key_sub: if start_sub() == "shortcuts" || std::env::args().nth(1).is_some_and(|a| a.eq_ignore_ascii_case("shortcuts")) {
                 KeySub::Shortcuts
@@ -1115,6 +1227,11 @@ impl App {
                         self.page = page_from(&arg);
                         if self.page == Page::Peripherals {
                             self.peri = peripherals::State::on(peripheral_from(&arg));
+                        }
+                        // `yggdrasil-settings appearance:taskbar` (the taskbar's "Taskbar settings") with Settings already open
+                        if self.page == Page::Appearance {
+                            self.app_sub =
+                                app_sub_from(&arg.to_lowercase().split_once(':').map(|(_, s)| s.to_string()).unwrap_or_default());
                         }
                         self.power_gpu = false;
                         self.power_cpu = false;
@@ -1315,6 +1432,91 @@ fn debug_scroll() -> Option<f32> {
 }
 
 /// `yggdrasil-settings security:monitor` (or `appearance:icons`) opens a page inside the page.
+/// The Appearance page an argument's part after the colon names (`appearance:fonts`); `taskbar` and `dock` are the page of the
+/// layout in use (Taskbar or Top bar and dock), which the taskbar's "Taskbar settings" opens.
+fn app_sub_from(sub: &str) -> AppSub {
+    match sub {
+        "icons" => AppSub::Icons,
+        "font" | "fonts" => AppSub::Font,
+        "font-text" | "fonts-text" => AppSub::FontText,
+        "font-code" | "fonts-code" => AppSub::FontCode,
+        "bar" | "taskbar" | "dock" => AppSub::Bar,
+        "notifs" => AppSub::Notifs,
+        "wallpaper" => AppSub::Wallpaper,
+        "lock" => AppSub::Lock,
+        "workspaces" => AppSub::Workspaces,
+        "boot" => AppSub::Boot,
+        _ => AppSub::Main,
+    }
+}
+
+/// The title of Appearance's page for the bar, the dock and the start menu: the macOS-style layout's top bar and dock, or the
+/// Windows-style layout's taskbar (its Taskbar section takes the Dock's place, never both).
+pub(crate) fn bar_page_title(layout: yggdrasil_conf::DesktopLayout) -> &'static str {
+    match layout {
+        yggdrasil_conf::DesktopLayout::MacOs => "Top bar and dock",
+        yggdrasil_conf::DesktopLayout::Windows => "Taskbar",
+    }
+}
+
+/// The Windows-style layout's Taskbar section: the edge, the alignment (its start called Left on a bottom or top taskbar and Top
+/// on a side one), the lock, auto-hide, and the background it shares with the dock. True when something changed.
+fn taskbar_rows(ui: &mut egui::Ui, pal: &Palette, conf: &mut yggdrasil_conf::PanelConf) -> bool {
+    use yggdrasil_conf::{TaskbarAlign, TaskbarEdge};
+    let mut changed = false;
+    let edges = TaskbarEdge::ALL;
+    let names = ["Bottom", "Left", "Right", "Top"];
+    let at = edges.iter().position(|e| *e == conf.taskbar_edge).unwrap_or(0);
+    ui::row(ui, pal, true, "Position", Some("Which edge of the screen; while it is unlocked it can also be dragged there"), |ui| {
+        if let Some(i) = ui::segmented(ui, pal, &names, at) {
+            conf.taskbar_edge = edges[i];
+            changed = true;
+        }
+    });
+    let aligns = [TaskbarAlign::start_name(conf.taskbar_edge), "Centre"];
+    let at = if conf.taskbar_align == TaskbarAlign::Center { 1 } else { 0 };
+    ui::row(ui, pal, false, "Alignment", Some("Where the start button and the apps sit along it"), |ui| {
+        if let Some(i) = ui::segmented(ui, pal, &aligns, at) {
+            conf.taskbar_align = if i == 1 { TaskbarAlign::Center } else { TaskbarAlign::Start };
+            changed = true;
+        }
+    });
+    ui::row(ui, pal, false, "Lock the taskbar", Some("Locked, it cannot be dragged to another edge and its menu has no edges"), |ui| {
+        if ui::switch(ui, pal, &mut conf.taskbar_locked).changed() {
+            changed = true;
+        }
+    });
+    ui::row(
+        ui,
+        pal,
+        false,
+        "Auto-hide",
+        Some("It keeps no room for itself, so windows fill the screen, and comes out when the pointer reaches its edge"),
+        |ui| {
+            if ui::switch(ui, pal, &mut conf.taskbar_autohide).changed() {
+                changed = true;
+            }
+        },
+    );
+    let mut opacity = conf.dock_opacity as f32;
+    ui::row(ui, pal, false, "Background", Some("Opacity of the taskbar; 0% leaves just its buttons"), |ui| {
+        let r = ui::slider(ui, pal, &mut opacity);
+        if r.drag_stopped() || (r.changed() && !r.dragged()) {
+            conf.dock_opacity = opacity as u32;
+            changed = true;
+        }
+    });
+    let modes = ["Match theme", "Dark / light"];
+    let at = if conf.dock_color == yggdrasil_conf::ColorMode::Theme { 0 } else { 1 };
+    ui::row(ui, pal, false, "Color", Some("Match the theme's purple, or follow only dark and light"), |ui| {
+        if let Some(i) = ui::segmented(ui, pal, &modes, at) {
+            conf.dock_color = if i == 0 { yggdrasil_conf::ColorMode::Theme } else { yggdrasil_conf::ColorMode::Neutral };
+            changed = true;
+        }
+    });
+    changed
+}
+
 fn start_sub() -> String {
     std::env::args().nth(1).unwrap_or_default().to_lowercase().split_once(':').map(|(_, s)| s.to_string()).unwrap_or_default()
 }
@@ -2852,16 +3054,26 @@ impl App {
                 }
             }
         }
+        let windows = conf.layout == yggdrasil_conf::DesktopLayout::Windows;
+        if self.app_sub == AppSub::Main {
+            // the arrangement: the top bar and the dock, or the taskbar (the panel follows panel.conf at once)
+            ui::group(ui, pal, Some("Layout"), |ui| {
+                ui.add_space(8.0);
+                if let Some(l) = yggdrasil_ui::widgets::layout_choice(ui, pal, conf.layout) {
+                    conf.layout = l;
+                    conf_changed = true;
+                }
+                ui.add_space(8.0);
+            });
+        }
         if self.app_sub == AppSub::Main {
             ui::group(ui, pal, None, |ui| {
-                if ui::nav_row(
-                    ui,
-                    pal,
-                    true,
-                    "Top bar and dock",
-                    Some("The bar, the dock, the start menu and the notch: how they look and what they do"),
-                    |_| {},
-                ) {
+                let sub = if windows {
+                    "Where the taskbar sits and how it behaves, the start menu and the clipboard"
+                } else {
+                    "The bar, the dock, the start menu and the notch: how they look and what they do"
+                };
+                if ui::nav_row(ui, pal, true, bar_page_title(conf.layout), Some(sub), |_| {}) {
                     self.app_sub = AppSub::Bar;
                 }
                 if ui::nav_row(
@@ -2991,7 +3203,14 @@ impl App {
         let modes = ["Match theme", "Dark / light"];
         let mode_index = |m: yggdrasil_conf::ColorMode| if m == yggdrasil_conf::ColorMode::Theme { 0 } else { 1 };
         let mode_of = |i: usize| if i == 0 { yggdrasil_conf::ColorMode::Theme } else { yggdrasil_conf::ColorMode::Neutral };
-        if self.app_sub == AppSub::Bar {
+        if self.app_sub == AppSub::Bar && windows {
+            ui::group(ui, pal, Some("Taskbar"), |ui| {
+                if taskbar_rows(ui, pal, &mut conf) {
+                    conf_changed = true;
+                }
+            });
+        }
+        if self.app_sub == AppSub::Bar && !windows {
             ui::group(ui, pal, Some("Dock"), |ui| {
                 let positions = ["Bottom", "Left", "Right"];
                 let pos_index = match conf.dock_pos {
@@ -3050,7 +3269,7 @@ impl App {
                 });
             });
         }
-        if self.app_sub == AppSub::Bar {
+        if self.app_sub == AppSub::Bar && !windows {
             ui::group(ui, pal, Some("Top bar"), |ui| {
                 let mut opacity = conf.bar_opacity as f32;
                 ui::row(ui, pal, true, "Background", Some("Opacity of the bar; 0% leaves just its text"), |ui| {
@@ -3084,20 +3303,19 @@ impl App {
             });
             let mut toggled: Option<(String, bool)> = None;
             if !list.is_empty() {
-                ui::group(ui, pal, Some("Top bar add-ons"), |ui| {
+                // the add-ons sit at the taskbar's far end in the Windows-style layout
+                let (title, sub) = if windows {
+                    ("Taskbar add-ons", "Shown on the taskbar; off hides it and stops it running, without removing it")
+                } else {
+                    ("Top bar add-ons", "Shown in the top bar; off hides it and stops it running, without removing it")
+                };
+                ui::group(ui, pal, Some(title), |ui| {
                     for (k, (id, name, shown)) in list.iter_mut().enumerate() {
-                        ui::row(
-                            ui,
-                            pal,
-                            k == 0,
-                            name,
-                            Some("Shown in the top bar; off hides it and stops it running, without removing it"),
-                            |ui| {
-                                if ui::switch(ui, pal, shown).changed() {
-                                    toggled = Some((id.clone(), *shown));
-                                }
-                            },
-                        );
+                        ui::row(ui, pal, k == 0, name, Some(sub), |ui| {
+                            if ui::switch(ui, pal, shown).changed() {
+                                toggled = Some((id.clone(), *shown));
+                            }
+                        });
                     }
                 });
             }
@@ -3168,11 +3386,14 @@ impl App {
                     conf_changed = true;
                 }
             });
-                ui::row(ui, pal, false, "Notification Center pane", Some("Off: notifications are in Fylgja's Notifications section. On: a pane down the right edge, opened with the calendar (click the date)"), |ui| {
-                if ui::switch(ui, pal, &mut conf.notify_pane).changed() {
-                    conf_changed = true;
+                // the Windows-style layout has the notification centre in its place
+                if !windows {
+                    ui::row(ui, pal, false, "Notification Center pane", Some("Off: notifications are in Fylgja's Notifications section. On: a pane down the right edge, opened with the calendar (click the date)"), |ui| {
+                    if ui::switch(ui, pal, &mut conf.notify_pane).changed() {
+                        conf_changed = true;
+                    }
+                });
                 }
-            });
                 let levels = ["Off", "Critical", "Warnings", "Everything"];
                 let cur = match conf.security_alerts {
                     yggdrasil_conf::AlertLevel::Off => 0,

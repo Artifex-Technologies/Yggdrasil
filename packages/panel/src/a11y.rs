@@ -25,6 +25,8 @@ pub enum Part {
     Toasts,
     /// The Windows-style layout's notification centre, while it is open (centre.rs).
     Centre,
+    /// The Windows-style layout's quick settings, while it is open (quick.rs).
+    Quick,
 }
 
 /// The menu open in a pop-up (an app's tray menu, a dock app's, the taskbar's), for a reader: its name, its key (as the tray
@@ -44,6 +46,9 @@ const WALLPAPERS: NodeId = NodeId(6);
 const TASKBAR: NodeId = NodeId(7);
 const MENU: NodeId = NodeId(8);
 const CENTRE: NodeId = NodeId(9);
+const QUICK: NodeId = NodeId(10);
+/// How far a reader's step moves one of quick settings' sliders, in percent.
+const SLIDER_STEP: i32 = 5;
 
 /// What a reader says for an area: (role, name, extra description). None = not worth exposing.
 pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
@@ -126,13 +131,24 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
             let sound = if muted { "sound muted".to_string() } else { format!("volume {vol}%") };
             Some((Role::Button, "Quick settings".into(), format!("{}, {sound}", m.status.net.words())))
         }
+        // a slider says its level; a reader moves it up and down (`tree`)
+        Action::Quick(f) => {
+            let (name, desc) = crate::quick::reader_words(f, m)?;
+            let role = if matches!(f, crate::fylgja::FAct::Slide(_)) { Role::Slider } else { Role::Button };
+            Some((role, name, desc))
+        }
+        Action::QuickPage(k, shown) => {
+            let name = format!("Tiles, page {} of {}{}", k + 1, crate::quick::tile_pages(m), if *shown { ", shown" } else { "" });
+            Some((Role::Button, name, String::new()))
+        }
         Action::QuickBattery(_) => {
             let (pct, charging, _) = crate::quick::battery(m)?;
             let state = if charging { ", charging" } else { "" };
             Some((Role::Button, format!("Battery, {}%{state}", pct.round() as u32), "Opens quick settings".into()))
         }
-        // listed from the model (`wallpaper_list`) and the open menu (`menu_entries`), not from a surface's areas
-        Action::Wallpaper(_) | Action::MenuEntry(..) => None,
+        // listed from the model (`wallpaper_list`) and the open menu (`menu_entries`), not from a surface's areas; a slider's
+        // step is only what a reader's Increment or Decrement sends
+        Action::Wallpaper(_) | Action::MenuEntry(..) | Action::SlideBy(..) | Action::SlideTo(..) => None,
     }
 }
 
@@ -208,6 +224,20 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
                 n.add_action(AkAction::Click);
                 table.insert(id.0, h.action.clone());
             }
+            // quick settings' sliders: their level, which a reader sets (AT-SPI's Value) or moves a step up or down (no click: it has no
+            // place on them)
+            if let (Role::Slider, Action::Quick(crate::fylgja::FAct::Slide(who))) = (role, &h.action) {
+                if let Some(v) = crate::quick::level(m, who) {
+                    n.set_numeric_value(f64::from(v));
+                    n.set_min_numeric_value(0.0);
+                    n.set_max_numeric_value(100.0);
+                    n.set_numeric_value_step(f64::from(SLIDER_STEP));
+                    n.add_action(AkAction::SetValue);
+                    n.add_action(AkAction::Increment);
+                    n.add_action(AkAction::Decrement);
+                    table.insert(id.0, h.action.clone());
+                }
+            }
             nodes.push((id, n));
             groups.entry(*part as u8).or_default().push(id);
         }
@@ -226,6 +256,7 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
     let taskbar = groups.remove(&(Part::Taskbar as u8)).unwrap_or_default();
     let toasts = groups.remove(&(Part::Toasts as u8)).unwrap_or_default();
     let centre = groups.remove(&(Part::Centre as u8)).unwrap_or_default();
+    let quick = groups.remove(&(Part::Quick as u8)).unwrap_or_default();
     // the kept notifications, newest first (what the list shows when it is open)
     let mut list_kids = vec![];
     for g in m.notifs.groups().into_iter().take(10) {
@@ -254,6 +285,10 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
     if !centre.is_empty() {
         nodes.push((CENTRE, part_node(Role::Dialog, "Notification centre", centre, false)));
         kids.push(CENTRE);
+    }
+    if !quick.is_empty() {
+        nodes.push((QUICK, part_node(Role::Dialog, "Quick settings", quick, false)));
+        kids.push(QUICK);
     }
     if let Some(menu) = menu {
         let entries = menu_entries(menu);
@@ -332,13 +367,22 @@ struct Actions {
 
 impl ActionHandler for Actions {
     fn do_action(&mut self, req: ActionRequest) {
-        if req.action != AkAction::Click {
-            return;
-        }
         let action = self.table.lock().ok().and_then(|t| t.get(&req.target_node.0).cloned());
-        if let Some(a) = action {
-            let _ = self.tx.send(a);
-        }
+        let Some(a) = action else { return };
+        let _ = match (req.action, a) {
+            // a slider: set to a level (Orca, through AT-SPI's Value) or a step up or down, never a click
+            (AkAction::SetValue, Action::Quick(crate::fylgja::FAct::Slide(who))) => match req.data {
+                Some(accesskit::ActionData::NumericValue(v)) if v.is_finite() => {
+                    self.tx.send(Action::SlideTo(who, v.round().clamp(0.0, 100.0) as u32))
+                }
+                _ => return,
+            },
+            (AkAction::Increment, Action::Quick(crate::fylgja::FAct::Slide(who))) => self.tx.send(Action::SlideBy(who, SLIDER_STEP)),
+            (AkAction::Decrement, Action::Quick(crate::fylgja::FAct::Slide(who))) => self.tx.send(Action::SlideBy(who, -SLIDER_STEP)),
+            (_, Action::Quick(crate::fylgja::FAct::Slide(_))) => return,
+            (AkAction::Click, a) => self.tx.send(a),
+            _ => return,
+        };
     }
 }
 
@@ -582,5 +626,99 @@ mod tests {
         // closed: no dialog
         let (update, _) = tree(&m, &parts[..1], None);
         assert!(!update.nodes.iter().any(|(i, _)| *i == CENTRE));
+    }
+
+    /// Quick settings for a reader: a dialog whose tiles say their state (Wi-Fi with the network joined), the arrows where
+    /// they lead, the sliders their level (a reader sets it or moves it a step, never by a click), the dots which page is
+    /// shown, and a page behind its rows (a network, a device) with theirs; a reader's click on one is the click.
+    #[test]
+    fn quick_settings_have_names_and_states_a_reader_can_use() {
+        use crate::fylgja::{FAct, Slider};
+        use crate::quick::{Page, QAct};
+        let mut m = crate::quick::tests_model();
+        m.conf.layout = yggdrasil_conf::DesktopLayout::Windows;
+        m.fylgja.snap.wifi = Some((true, "Example".into()));
+        m.fylgja.snap.bt = Some((false, String::new()));
+        m.fylgja.snap.master = Some((40, false));
+        m.fylgja.snap.night = true;
+        m.fylgja.quick.airplane = Some(false);
+        m.fylgja.quick.brightness = Some(70);
+        m.fylgja.quick.networks = vec![crate::quick::Net { ssid: "Other".into(), signal: 60, secure: true, in_use: false, known: false }];
+        m.fylgja.quick.devices = vec![crate::quick::Dev { mac: "00:00:00:00:00:01".into(), name: "Headphones".into(), connected: true }];
+        let hit = |y: f32, action: Action| Hit { rect: (0.0, y, 10.0, 10.0), action };
+        let q = |a: FAct| Action::Quick(a);
+        let flyout = vec![
+            hit(0.0, q(FAct::Wifi)),
+            hit(1.0, q(FAct::Quick(QAct::Page(Page::Wifi)))),
+            hit(2.0, q(FAct::Bt)),
+            hit(3.0, q(FAct::Quick(QAct::Airplane))),
+            hit(4.0, q(FAct::Night)),
+            hit(5.0, q(FAct::Dark)),
+            hit(6.0, Action::QuickPage(0, true)),
+            hit(7.0, Action::QuickPage(1, false)),
+            hit(8.0, q(FAct::Slide(Slider::Brightness))),
+            hit(9.0, q(FAct::Mute)),
+            hit(10.0, q(FAct::Slide(Slider::Master))),
+            hit(11.0, q(FAct::Quick(QAct::Page(Page::Sound)))),
+            hit(12.0, q(FAct::Quick(QAct::Settings))),
+        ];
+        let parts = [(Part::Taskbar, vec![hit(0.0, Action::QuickSettings)]), (Part::Quick, flyout.clone())];
+        let (update, actions) = tree(&m, &parts, None);
+        let node = |a: &Action| update.nodes.iter().find(|(i, _)| *i == id_of(a)).map(|(_, n)| n).unwrap_or_else(|| panic!("{a:?}"));
+        let quick = update.nodes.iter().find(|(i, _)| *i == QUICK).map(|(_, n)| n).unwrap();
+        assert_eq!((quick.role(), quick.label(), quick.children().len()), (Role::Dialog, Some("Quick settings"), flyout.len()));
+        for (a, name) in [
+            (q(FAct::Wifi), "Wi-Fi, on, connected to Example"),
+            (q(FAct::Quick(QAct::Page(Page::Wifi))), "Wi-Fi networks"),
+            (q(FAct::Bt), "Bluetooth, off"),
+            (q(FAct::Quick(QAct::Airplane)), "Airplane mode, off"),
+            (q(FAct::Night), "Night light, on"),
+            (q(FAct::Dark), "Dark mode, on"),
+            (Action::QuickPage(0, true), "Tiles, page 1 of 1, shown"),
+            (q(FAct::Mute), "Mute, off"),
+            (q(FAct::Quick(QAct::Page(Page::Sound))), "Sound output"),
+            (q(FAct::Quick(QAct::Settings)), "Settings"),
+        ] {
+            let n = node(&a);
+            assert_eq!((n.role(), n.label()), (Role::Button, Some(name)), "{a:?}");
+            assert_eq!(actions.get(&id_of(&a).0), Some(&a), "a reader's click: {a:?}");
+        }
+        assert_eq!(node(&q(FAct::Wifi)).description(), Some("Turns Wi-Fi off"));
+        for (who, name, v) in [(Slider::Brightness, "Brightness, 70%", 70.0), (Slider::Master, "Volume, 40%", 40.0)] {
+            let n = node(&q(FAct::Slide(who.clone())));
+            assert_eq!((n.role(), n.label(), n.numeric_value()), (Role::Slider, Some(name), Some(v)));
+            assert!(n.supports_action(AkAction::Increment) && n.supports_action(AkAction::Decrement));
+            assert!(!n.supports_action(AkAction::Click), "no place along it to click");
+        }
+        // a reader's step on a slider: SlideBy, never the click (which would set it to 0); a click is refused
+        let (tx, rx) = calloop::channel::channel();
+        let table = Arc::new(Mutex::new(actions));
+        let mut handler = Actions { table, tx };
+        let volume = id_of(&q(FAct::Slide(Slider::Master)));
+        let req = |action| ActionRequest { action, target_tree: TreeId::ROOT, target_node: volume, data: None };
+        handler.do_action(req(AkAction::Click));
+        handler.do_action(req(AkAction::Increment));
+        handler.do_action(req(AkAction::Decrement));
+        handler.do_action(ActionRequest { data: Some(accesskit::ActionData::NumericValue(55.4)), ..req(AkAction::SetValue) });
+        handler.do_action(ActionRequest { data: Some(accesskit::ActionData::NumericValue(f64::NAN)), ..req(AkAction::SetValue) });
+        let sent: Vec<Action> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert_eq!(sent, [Action::SlideBy(Slider::Master, 5), Action::SlideBy(Slider::Master, -5), Action::SlideTo(Slider::Master, 55)]);
+        // the Wi-Fi page: its rows with their state
+        let page = vec![
+            hit(0.0, q(FAct::Quick(QAct::Page(Page::Main)))),
+            hit(1.0, q(FAct::Wifi)),
+            hit(2.0, q(FAct::Quick(QAct::Network("Other".into())))),
+            hit(3.0, q(FAct::Quick(QAct::Device("00:00:00:00:00:01".into())))),
+            hit(4.0, q(FAct::Quick(QAct::Refresh))),
+        ];
+        let (update, _) = tree(&m, &[(Part::Quick, page)], None);
+        let label = |a: &Action| update.nodes.iter().find(|(i, _)| *i == id_of(a)).and_then(|(_, n)| n.label().map(str::to_owned));
+        assert_eq!(label(&q(FAct::Quick(QAct::Page(Page::Main)))).as_deref(), Some("Back"));
+        assert_eq!(label(&q(FAct::Quick(QAct::Network("Other".into())))).as_deref(), Some("Other, secured, signal 60%"));
+        assert_eq!(label(&q(FAct::Quick(QAct::Device("00:00:00:00:00:01".into())))).as_deref(), Some("Headphones, connected"));
+        assert_eq!(label(&q(FAct::Quick(QAct::Refresh))).as_deref(), Some("Look for networks again"));
+        // closed: no dialog
+        let (update, _) = tree(&m, &parts[..1], None);
+        assert!(!update.nodes.iter().any(|(i, _)| *i == QUICK));
     }
 }

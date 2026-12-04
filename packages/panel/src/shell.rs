@@ -269,6 +269,13 @@ pub enum Action {
     QuickBattery(usize),
     /// Something in the notification centre (the Windows-style layout's date and time button opens it; centre.rs).
     Centre(crate::centre::CAct),
+    /// Something in quick settings (quick.rs), for a screen reader: a tile, an arrow, a slider, a row of a page behind.
+    Quick(crate::fylgja::FAct),
+    /// One of quick settings' dots: the page of tiles, and whether it is the one shown.
+    QuickPage(usize, bool),
+    /// A screen reader moved one of quick settings' sliders up or down by this many percent, or set it to a level.
+    SlideBy(crate::fylgja::Slider, i32),
+    SlideTo(crate::fylgja::Slider, u32),
 }
 
 #[derive(Clone, Debug)]

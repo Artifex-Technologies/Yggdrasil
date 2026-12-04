@@ -498,6 +498,8 @@ pub fn colour_picker(
             *text = hex(*colour);
         }
         let field = ui.add(egui::TextEdit::singleline(text).desired_width(150.0).hint_text("#7c54d6"));
+        // named for what goes in it: egui leaves a text field without a name for screen readers
+        field.ctx.accesskit_node_builder(field.id, |node| node.set_label("Colour code"));
         if field.changed() {
             if let Some(c) = parse_colour(text) {
                 *colour = c;

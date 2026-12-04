@@ -83,7 +83,11 @@ impl App {
                     l.push(d.map(|d| d.name.clone()).unwrap_or_else(|| "Device".into()));
                 }
             }
-            Page::Appearance => l.extend(appearance_levels(self.app_sub).iter().map(|s| s.to_string())),
+            Page::Appearance => {
+                // the bar's page is named after the layout in use: Top bar and dock, or Taskbar
+                let layout = self.data.appearance.as_ref().map(|a| a.panel.layout).unwrap_or(yggdrasil_conf::DesktopLayout::MacOs);
+                l.extend(appearance_levels(self.app_sub, layout).iter().map(|s| s.to_string()))
+            }
             Page::Power => {
                 if self.power_fans {
                     l.push("Cooling".into());
@@ -327,19 +331,19 @@ impl App {
 }
 
 /// The levels of an Appearance page, outermost first: "Fonts", then "Text" for Fonts > Text.
-fn appearance_levels(sub: AppSub) -> &'static [&'static str] {
+fn appearance_levels(sub: AppSub, layout: yggdrasil_conf::DesktopLayout) -> Vec<&'static str> {
     match sub {
-        AppSub::Main => &[],
-        AppSub::Font => &["Fonts"],
-        AppSub::FontText => &["Fonts", crate::fonts_ui::TEXT_TITLE],
-        AppSub::FontCode => &["Fonts", crate::fonts_ui::CODE_TITLE],
-        AppSub::Icons => &["Icons"],
-        AppSub::Bar => &["Top bar and dock"],
-        AppSub::Notifs => &["Notifications"],
-        AppSub::Wallpaper => &["Wallpaper"],
-        AppSub::Lock => &["Lock screen"],
-        AppSub::Workspaces => &["Workspaces"],
-        AppSub::Boot => &["Boot screen"],
+        AppSub::Main => vec![],
+        AppSub::Font => vec!["Fonts"],
+        AppSub::FontText => vec!["Fonts", crate::fonts_ui::TEXT_TITLE],
+        AppSub::FontCode => vec!["Fonts", crate::fonts_ui::CODE_TITLE],
+        AppSub::Icons => vec!["Icons"],
+        AppSub::Bar => vec![crate::bar_page_title(layout)],
+        AppSub::Notifs => vec!["Notifications"],
+        AppSub::Wallpaper => vec!["Wallpaper"],
+        AppSub::Lock => vec!["Lock screen"],
+        AppSub::Workspaces => vec!["Workspaces"],
+        AppSub::Boot => vec!["Boot screen"],
     }
 }
 
@@ -454,6 +458,20 @@ mod tests {
         a.app_sub = AppSub::FontCode;
         assert_eq!(a.path(), ["Appearance", "Fonts", "Code and terminals"]);
         a.rewind(Page::Appearance);
+        assert_eq!(a.path(), ["Appearance"]);
+    }
+
+    /// The bar's page is named after the layout in use, and goes back to Appearance.
+    #[test]
+    fn the_bar_page_is_named_after_the_layout() {
+        let mut a = app();
+        a.page = Page::Appearance;
+        a.app_sub = AppSub::Bar;
+        assert_eq!(a.path(), ["Appearance", "Top bar and dock"], "the macOS-style layout until read");
+        let panel = yggdrasil_conf::PanelConf { layout: yggdrasil_conf::DesktopLayout::Windows, ..Default::default() };
+        a.data.appearance = Some(crate::sys::Appearance { panel, ..Default::default() });
+        assert_eq!(a.path(), ["Appearance", "Taskbar"]);
+        assert!(a.back());
         assert_eq!(a.path(), ["Appearance"]);
     }
 

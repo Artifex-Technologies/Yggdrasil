@@ -182,7 +182,7 @@ after the list):
    ext-foreign-toplevel-list (item 6).
 2. **The shortcut table** (2026-11-12): the desktop's shortcuts are the compositor's built-in table (`src/shortcuts.rs`,
    `defaults`; docs/SHORTCUTS.md is generated from it, and a unit test fails when that file is stale), with their words and
-   command lines (Super+N, Super+S and Ctrl+Alt+S, Super+Shift+Z, Super+/ and the Ctrl taps through `yggdrasil-panelctl`;
+   command lines (Super+N, Super+A, Super+S and Ctrl+Alt+S, Super+Shift+Z, Super+/ and the Ctrl taps through `yggdrasil-panelctl`;
    Print and Super+Shift+S, Super+Shift+C, Ctrl+Shift+Esc, the magnifier, the screen reader, `loginctl lock-session`,
    XF86AudioPause), the window keys done in the
    compositor as `yggdrasil-close` and `yggdrasil-snap` do them (Super+W; the keep-running list in yggdrasil-conf; Super+Down

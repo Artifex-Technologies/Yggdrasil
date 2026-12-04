@@ -216,6 +216,8 @@ fn a_refused_plan_runs_nothing() {
         (&plan_with(&[("font", "\"opendyslexic-mono\"")]), "ERROR unknown font chosen"),
         (&plan_with(&[("font_mono", "\"lexend\"")]), "ERROR unknown font chosen"),
         (&plan_with(&[("font", "1")]), "ERROR unknown font chosen"),
+        (&plan_with(&[("layout", "\"amiga\"")]), "ERROR unknown desktop layout chosen"),
+        (&plan_with(&[("layout", "true")]), "ERROR unknown desktop layout chosen"),
     ] {
         let mut f = live.fake();
         assert_eq!(live.run(&mut f, &[], p), 2, "{p}");
@@ -387,6 +389,29 @@ fn the_chosen_font_is_the_computers() {
     let mut f = live.fake();
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
     assert!(!std::path::Path::new(&format!("{}/etc/fonts/conf.d/56-yggdrasil-font.conf", live.target())).exists());
+}
+
+/// The Windows-style layout chosen on the Appearance page: the new account's panel.conf says so (the rest of it the defaults),
+/// and the account owns its settings folder; the macOS-style one, the default, leaves no file.
+#[test]
+fn the_windows_style_layout_goes_into_the_new_accounts_panel_conf() {
+    let live = Live::new();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[("layout", "\"windows\"")])), 0, "{:?}", f.out);
+    let conf = live.read("home/ada/.config/yggdrasil/panel.conf");
+    let read = yggdrasil_conf::PanelConf::parse(&conf);
+    assert_eq!(read, yggdrasil_conf::PanelConf { layout: yggdrasil_conf::DesktopLayout::Windows, ..Default::default() }, "{conf}");
+    assert!(conf.lines().any(|l| l == "layout = windows"), "{conf}");
+    let chown = f.program_calls("chown");
+    assert!(chown.iter().any(|(a, _)| a.ends_with(&["chown".into(), "-R".into(), "ada:".into(), "/home/ada/.config".into()])), "{chown:?}");
+    assert!(f.out.contains(&"INFO desktop layout: Windows-style".to_string()));
+    for p in [plan_with(&[("layout", "\"macos\"")]), plan().dumps()] {
+        let live = Live::new();
+        let mut f = live.fake();
+        assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+        assert!(!std::path::Path::new(&format!("{}/home/ada/.config/yggdrasil/panel.conf", live.target())).exists(), "{p}");
+        assert!(f.program_calls("chown").iter().all(|(a, _)| !a.contains(&"ada:".to_string())), "{p}");
+    }
 }
 
 #[test]

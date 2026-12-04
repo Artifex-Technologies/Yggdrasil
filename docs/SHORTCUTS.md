@@ -57,6 +57,7 @@ included.
 | Win | Start menu |
 | Win + C | Calendar |
 | Win + N | Notifications |
+| Win + A | Quick settings (Fylgja's Controls in the macOS-style layout) |
 | Win + I | Settings |
 | Win + L | Lock the screen |
 | Win + / | Keyboard shortcuts |

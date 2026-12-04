@@ -7,8 +7,11 @@
 # reads the tree from the registry's desktop down (walk_atspi.py). It checks that the bar has the start button, the first
 # desktop, the clock (which opens the calendar), the notifications button and the test's own add-on; the dock its pinned app and
 # the trash; the pop-up and the kept list the notification; every button the "click" action; that a reader's click on the
-# start button opens the start menu; that the reader's focus follows the arrow keys along Fylgja's section titles; and that
-# Fylgja's Wallpaper section lists its pictures, the one in use as "current".
+# start button opens the start menu; that the reader's focus follows the arrow keys along Fylgja's section titles; that
+# Fylgja's Wallpaper section lists its pictures, the one in use as "current"; and, in the Windows-style layout, that quick
+# settings (opened by the call Super+A makes) is a dialog whose tiles, arrows and sliders say what they are and their state,
+# with the made-up Wi-Fi, Bluetooth and sound of tests/screenshots/panel-fixture.json (YGGDRASIL_PANEL_FIXTURE, which only a
+# debug build reads), and that a reader's click on the Wi-Fi arrow opens the Wi-Fi page with its networks.
 #
 #   tests/a11y/panel_a11y.sh [path/to/yggdrasil-panel]
 #       default panel: target/debug/yggdrasil-panel; Yggdrasil's compositor: $YGGDRASIL_COMPOSITOR, else
@@ -113,7 +116,7 @@ printf '%s\n' "$W/home/Walls/b-test.png" > "$W/home/.config/yggdrasil/wallpaper"
 # the bar: one add-on, the test's own, with a fixed text (nothing run)
 printf 'kind = bar-item\nname = Test add-on\ntext = 42\n' > "$W/addons/ygg-a11y-test.conf"
 "${in_test[@]}" WAYLAND_DISPLAY="$sock" YGGDRASIL_PANEL_INPUT="$W/input" YGGDRASIL_PANEL_ADDONS="$W/addons" \
-    XDG_CURRENT_DESKTOP=Yggdrasil "$panel" > "$W/panel.log" 2>&1 &
+    YGGDRASIL_PANEL_FIXTURE="$repo/tests/screenshots/panel-fixture.json" XDG_CURRENT_DESKTOP=Yggdrasil "$panel" > "$W/panel.log" 2>&1 &
 panel_pid=$!
 pids+=($!)
 up=""
@@ -205,6 +208,45 @@ for _ in $(seq 50); do
 done
 check "the wallpaper in use says so" under 'list "Fylgja, Wallpaper"' 'list item "b-test, current" - Wallpaper actions=click'
 check "another wallpaper does not" under 'list "Fylgja, Wallpaper"' 'list item "a-test" - Wallpaper actions=click'
+ctl key Escape > /dev/null
+
+# quick settings (the Windows-style layout, YGG-20): the panel follows panel.conf at once; the D-Bus call Super+A makes opens it
+printf 'layout = windows\n' > "$W/home/.config/yggdrasil/panel.conf"
+for _ in $(seq 100); do
+    ctl layers | awk -F'\t' '$2 == "yggdrasil-taskbar" && $5 != "0x0" { f = 1 } END { exit !f }' && break
+    sleep 0.1
+done
+bus call org.yggdrasil.Panel /Panel org.yggdrasil.Panel ToggleQuickSettings > /dev/null
+# Fylgja's readings first, then quick settings' own (the radios, the brightness), a second apart
+for _ in $(seq 100); do
+    walk > "$W/tree" 2> /dev/null && grep -q '^      button "Wi-Fi, on' "$W/tree" && grep -q '^      slider "Brightness' "$W/tree" && break
+    sleep 0.1
+done
+echo "What a screen reader finds of quick settings:"
+sed -n '/^    dialog "Quick settings"/,$p' "$W/tree"
+quick() { under 'dialog "Quick settings"' "$1"; }
+check "quick settings, a dialog" grep -qxF '    dialog "Quick settings"' "$W/tree"
+check "its Wi-Fi tile, on, with the network joined" quick 'button "Wi-Fi, on, connected to Example Home" - Turns Wi-Fi off actions=click'
+check "the Wi-Fi tile's arrow, where it leads" quick 'button "Wi-Fi networks" - Opens the Wi-Fi page actions=click'
+check "its Bluetooth tile, on" quick 'button "Bluetooth, on" - Turns Bluetooth off actions=click'
+check "its Airplane mode tile, off" quick 'button "Airplane mode, off" actions=click'
+check "the dots: the page of tiles shown" quick 'button "Tiles, page 1 of 2, shown" actions=click'
+check "and the other page" quick 'button "Tiles, page 2 of 2" actions=click'
+check "the brightness, a slider with its level" quick 'slider "Brightness, 70%"'
+check "the volume, a slider with its level" quick 'slider "Volume, 64%"'
+check "the volume's arrow" quick 'button "Sound output" - Opens the outputs and the volume mixer actions=click'
+check "the gear" quick 'button "Settings" - Opens Settings actions=click'
+unnamed() { ! grep -E '^ *[a-z ]+ ""( - .*)? actions=' "$W/tree" | grep -q .; }
+check "no control without a name in quick settings" unnamed
+walk --press "Wi-Fi networks"
+for _ in $(seq 50); do
+    walk > "$W/tree" 2> /dev/null && grep -q '^      button "Back"' "$W/tree" && grep -q '^      button "Library Guest' "$W/tree" && break
+    sleep 0.1
+done
+check "a reader's click on the arrow opens the Wi-Fi page, with a way back" quick 'button "Back" actions=click'
+check "a network in reach, with its state" quick 'button "Library Guest, open, signal 64%" - Joins it actions=click'
+check "one joined before" quick 'button "Cafe Corner, secured, joined before, signal 52%" - Joins it actions=click'
+check "the page's switch" quick 'button "Wi-Fi, on, connected to Example Home" - Turns Wi-Fi off actions=click'
 ctl key Escape > /dev/null
 
 running() { kill -0 "$panel_pid" 2> /dev/null; }

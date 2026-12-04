@@ -3,7 +3,7 @@
 //! (`chrome`), and one window per app that its own command toggles (`single`). Also what every app that shows names or files
 //! shares for privacy: the look-alike check of names (`lookalike`, the same file as Heimdall's) and the privacy pack's switches
 //! (`privacy_prefs`). And drag and drop with other programs on Wayland (`dnd`), which winit lacks, and small shared controls
-//! (`widgets`: the on/off switch).
+//! (`widgets`: the on/off switch, and the desktop layout choice with a picture of each).
 
 pub mod chrome;
 pub mod dnd;

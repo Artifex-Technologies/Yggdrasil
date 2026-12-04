@@ -21,7 +21,7 @@ use yggdrasil_conf::nightlight;
 use yggdrasil_conf::wallpapers;
 
 pub const SECTIONS: [&str; 6] = ["Controls", "Today", "Stats", "Notifications", "Wallpaper", "Power"];
-const CONTROLS: usize = 0;
+pub const CONTROLS: usize = 0;
 pub const NOTIFS: usize = 3;
 pub const WALLPAPER: usize = 4;
 const POWER: usize = 5;

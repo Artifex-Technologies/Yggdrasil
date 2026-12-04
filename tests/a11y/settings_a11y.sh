@@ -11,7 +11,9 @@
 # pressed, and Wi-Fi & Network), the first page's title and its rows, a row that opens a page as a button named by its title,
 # the window's own buttons, that no control on the pages visited is left without a name, that a reader's click on Wi-Fi &
 # Network and on a page's row opens that page, and that an on/off switch is a toggle button named after its row whose state
-# a reader's click flips.
+# a reader's click flips; that Appearance's layouts are radio buttons named after them, macOS-style checked, and that a
+# reader's click on Windows-style chooses it (the test's own panel.conf) and brings the Taskbar page in place of Top bar and
+# dock, whose edges, alignment (Left and Centre on a bottom taskbar), lock and auto-hide are named with their states.
 # Then Minos, in the same session, in its gallery: its window named, the files as a list of items named after them (a
 # Chinese and an Arabic name among them), what kind each is as its description, nothing left unnamed, and a reader's click
 # selecting an item.
@@ -187,6 +189,30 @@ check "no control without a name on Accessibility" unnamed "$W/tree4"
 walk --press "High contrast" 2>> "$W/walk.log"
 walk_until "$W/tree5" ' +toggle button "High contrast" \[pressed\] actions=click'
 check "a reader's click switches it on, and it says so" grep -qxE ' +toggle button "High contrast" \[pressed\] actions=click' "$W/tree5"
+# Appearance: the layout, two radio buttons; a reader's click on Windows-style chooses it, and the Taskbar page takes the Top
+# bar and dock page's place
+walk --press "Appearance" 2>> "$W/walk.log"
+walk_until "$W/tree6" ' +radio button "macOS-style" \[checked\] actions=click'
+check "the layouts, radio buttons named after them, macOS-style checked" grep -qxE ' +radio button "macOS-style" \[checked\] actions=click' "$W/tree6"
+check "and Windows-style" grep -qxE ' +radio button "Windows-style" actions=click' "$W/tree6"
+check "the page of the layout in use: Top bar and dock" grep -qxE ' +button "Top bar and dock"( - .*)? actions=click' "$W/tree6"
+check "no control without a name on Appearance" unnamed "$W/tree6"
+walk --press "Windows-style" 2>> "$W/walk.log"
+walk_until "$W/tree7" ' +button "Taskbar"( - .*)? actions=click'
+check "a reader's click chooses Windows-style, and it says so" grep -qxE ' +radio button "Windows-style" \[checked\] actions=click' "$W/tree7"
+check "written to the test's own panel.conf" grep -qx 'layout = windows' "$W/home/.config/yggdrasil/panel.conf"
+check "the Taskbar page in the place of Top bar and dock" grep -qxE ' +button "Taskbar"( - .*)? actions=click' "$W/tree7"
+walk --press "Taskbar" 2>> "$W/walk.log"
+walk_until "$W/tree8" ' +label "Appearance  ›  Taskbar"'
+check "a reader's click opens the Taskbar page" grep -qxE ' +label "Appearance  ›  Taskbar"' "$W/tree8"
+check "its edge, Bottom checked" grep -qxE ' +radio button "Bottom" \[checked\] actions=click' "$W/tree8"
+check "the alignment's start called Left on a bottom taskbar, Centre checked" \
+    grep -qxE ' +radio button "Centre" \[checked\] actions=click' "$W/tree8"
+check "the lock, a switch, on" grep -qxE ' +toggle button "Lock the taskbar" \[pressed\] actions=click' "$W/tree8"
+check "auto-hide, a switch, off" grep -qxE ' +toggle button "Auto-hide" actions=click' "$W/tree8"
+no_dock() { ! grep -qE ' +label "Distance from edge"' "$W/tree8"; }
+check "no Dock section there" no_dock
+check "no control without a name on Taskbar" unnamed "$W/tree8"
 running() { kill -0 "$settings_pid" 2> /dev/null; }
 check "Settings is still running" running
 settings_fails=$fails

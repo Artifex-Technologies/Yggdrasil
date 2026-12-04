@@ -291,10 +291,14 @@ resume configuration. That is a decision for you; see the end of this file.
 
 ## The Windows-style layout: the taskbar (2026-12-02, YGG-20) and the notification centre (2026-12-04)
 
-A second arrangement beside the macOS-style top bar and dock, set in `~/.config/yggdrasil/panel.conf` (yggdrasil-conf):
-`layout = macos | windows` (macOS-style is the default), `taskbar_edge = bottom | left | right | top`, `taskbar_align = start |
-center` (Settings names the start Left on a bottom or top taskbar and Top on a side one), `taskbar_locked` (yes by default) and
-`taskbar_autohide` (no by default). The panel follows the file as it is written. In the Windows-style layout there is no top bar
+A second arrangement beside the macOS-style top bar and dock. **Choosing it**: Settings > Appearance > Layout, a card with a
+small picture of each layout, or the installer's Appearance page for the new account (docs/INSTALLER.md); macOS-style is the
+default. Settings then has a **Taskbar** page in the place of Top bar and dock (never both): Position (Bottom, Left, Right,
+Top), Alignment (Left or Centre on a bottom or top taskbar, Top or Centre on a side one), Lock the taskbar, Auto-hide and its
+background; the taskbar's own menu opens it (Taskbar settings). The choices are kept in `~/.config/yggdrasil/panel.conf`
+(yggdrasil-conf): `layout = macos | windows`, `taskbar_edge = bottom | left | right | top`, `taskbar_align = start | center`,
+`taskbar_locked` (yes by default) and `taskbar_autohide` (no by default), and the panel follows the file as it is written, so a
+choice in Settings changes the desktop at once. In the Windows-style layout there is no top bar
 and no dock: one taskbar along an edge of the main display (`packages/panel/src/taskbar.rs`), in Yggdrasil's look (the dock's
 colour and opacity, rounded buttons, the accent), 48 px tall at the bottom or top and 64 px wide on a side, bigger with the text
 size.
@@ -313,7 +317,7 @@ size.
 - **In front of every window**, and it reserves its thickness: a maximized window stops at it. Over a full-screen window it steps
   aside, as the bar and the dock do.
 - **Its menu**: a right click on its empty part: Task Manager (only when it is installed), Taskbar settings (opens
-  Settings > Appearance), the edges Left, Top, Right and Bottom (each with a picture of that edge, the current one
+  Settings > Appearance > Taskbar), the edges Left, Top, Right and Bottom (each with a picture of that edge, the current one
   ticked) and Lock the taskbar (ticked while locked), in the panel's menu look. **Locked** (the default) the taskbar is not
   moved at all: the menu has no edges and a drag does nothing. **Unlocked**, the menu's edges move it, and so does pressing its
   empty part and dragging toward another edge: the drop preview (its outline in the accent) shows on the edge the pointer points
@@ -325,7 +329,9 @@ size.
   by a key brings it out with them. This is the dock's way back over a full-screen window (`check_dock_peek` in the panel, the same
   code): the pointer is looked at, every 100 ms through the compositor, only while the taskbar is out. While it is away nothing
   ticks: the strip waits for the pointer.
-- **Quick settings** (`packages/panel/src/quick.rs`): a click anywhere on the status button opens it beside the taskbar; a
+- **Quick settings** (`packages/panel/src/quick.rs`): a click anywhere on the status button opens it beside the taskbar, and so
+  does Super+A (as Win+A; `yggdrasil-panelctl quick-settings`, the panel's `ToggleQuickSettings` on D-Bus), which closes it
+  again; in the macOS-style layout Super+A opens Fylgja on its Controls section, that layout's quick settings. A
   right click on its battery opens the battery's card instead (the power mode and the charge limit, as the top bar's battery
   pill has them). Over it, while something plays, the card of what is playing (cover, title, artist, previous, play or pause,
   next). In it the tiles, six to a page and more behind the dots at the right (the wheel turns them too): Wi-Fi and Bluetooth
@@ -370,7 +376,12 @@ size.
   can choose. The date and time button reads the time, the date and the unread count (and "Do not disturb on"); the
   notification centre is a dialog, "Notification centre", whose buttons all have names: each notification by its app and title,
   a group's "+N notifications" or "show fewer", Do not disturb with its state, Notification settings, the month's arrows, the
-  minutes, "Focus for 30 minutes" and "End focus, 24 min left".
+  minutes, "Focus for 30 minutes" and "End focus, 24 min left". Quick settings is a dialog, "Quick settings": each tile named
+  with its state ("Wi-Fi, on, connected to" the network, "Bluetooth, off", "Night light, on"), each arrow where it leads ("Wi-Fi
+  networks", "Sound output"), the dots "Tiles, page 1 of 2, shown", the media buttons with what plays, and the brightness and
+  the volumes as sliders with their level ("Volume, 64%"), which a reader sets (AT-SPI's value) or steps by 5 %, never by a
+  click; on a page behind, "Back", the switch, each network ("Library Guest, open, signal 64%", "joined before"), each device
+  ("connected" or "paired"), each output and the links to Settings.
 
 ![The taskbar's menu](../assets/screenshots/taskbar-menu.png)
 
@@ -384,11 +395,18 @@ size.
 
 ![The notification centre beside a left taskbar, a Focus running](../assets/screenshots/notification-centre-left-focus.png)
 
+![Settings > Appearance > Taskbar, with the taskbar at the bottom](../assets/screenshots/settings-appearance-taskbar-windows.png)
+
 The pictures' notifications, Wi-Fi, Bluetooth, sound and what plays are made up (`tests/screenshots/panel-fixture.json`, read by a debug build
 of the panel named in `YGGDRASIL_PANEL_FIXTURE`; a release build never reads it).
 
 Tested: `packages/panel/src/taskbar.rs` (the edge a drag points at, where the cards go on each edge, where the apps go, the menu
-locked and unlocked), `a11y.rs` (the taskbar and its menu, and the notification centre, for a reader), `centre.rs` (the groups
+locked and unlocked), `a11y.rs` (the taskbar and its menu, the notification centre and quick settings with its sliders' steps,
+for a reader), Settings (`layout_tests`: the Dock and Top bar or the Taskbar page by the layout, the alignment's words by the
+edge, the clicks and what they write; `appearance:taskbar`), the installer (the Layout in the plan) and
+yggdrasil-install-system (the account's panel.conf written for Windows-style, none for macOS-style, an unknown layout refused),
+the compositor's table (Win+A), `tests/a11y/panel_a11y.sh` (quick settings over AT-SPI, its Wi-Fi page opened by a reader) and
+`tests/a11y/settings_a11y.sh` (Windows-style chosen and the Taskbar page opened by a reader), `centre.rs` (the groups
 folded and opened out, the list's scrolling, Focus's minutes and countdown, the note, the cards' heights, what can be clicked,
 the centre beside the taskbar on each edge, auto-hidden or not), yggdrasil-conf (Focus started, ended by time and by hand, kept
 in panel.conf), `quick.rs` (the networks, devices, radios and power profile read, the tiles
@@ -411,9 +429,11 @@ With quick settings open, 19 in 10 s (its readings and the clock's seconds, as F
 With the notification centre (2026-12-04, the same way over 60 s, so each count holds the clock's minute): closed and Focus
 off, the main thread woke 3 times in either layout, twice each (the build before: 3 and 3 macOS-style, 3 and 7 Windows-style);
 a Focus running with the centre closed, 3; the centre open, 3; open with a Focus counting down, 6. The leak test kept 6
-mappings and 2280 kB Windows-style and 9 and 2304 kB macOS-style, as before.
+mappings and 2280 kB Windows-style and 9 and 2304 kB macOS-style, as before. With the layout in Settings, Win+A and the
+reader's names in quick settings (2026-12-04, the same way): 3 in either layout, twice each, as the build before; the leak
+test again kept 6 and 2280 kB Windows-style, 9 and 2304 kB macOS-style.
 
-Known limitations: Settings does not offer the layout: it is set in panel.conf. Quick settings has no spatial sound and no
+Known limitations: Quick settings has no spatial sound and no
 brightness for external monitors (DDC), and its Wi-Fi page lists seven networks at most. Fylgja, opened by its keys, hangs from
 the screen's top edge without its section titles (the top bar draws them). The notification centre shows no app's buttons and
 no reply field (as Fylgja's list), counts Focus down in whole minutes, cannot be moved through with the keyboard beyond Escape,

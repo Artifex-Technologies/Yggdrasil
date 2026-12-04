@@ -26,7 +26,8 @@ use yggdrasil_ui::theme::{self, Palette};
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Page {
     Welcome,
-    Font,
+    /// The desktop's layout, and the system font when the medium has fonts to choose from.
+    Appearance,
     Network,
     Keyboard,
     TimeZone,
@@ -41,7 +42,7 @@ enum Page {
 
 const PAGES: [Page; 10] = [
     Page::Welcome,
-    Page::Font,
+    Page::Appearance,
     Page::Network,
     Page::Keyboard,
     Page::TimeZone,
@@ -420,7 +421,9 @@ fn os_name() -> String {
 
 struct App {
     page: Page,
-    /// The Font page: the fonts to choose from as found on the medium, and the chosen ones' ids (yggdrasil_conf::fonts).
+    /// The Appearance page: the desktop's layout (macOS-style unless Windows-style is chosen), the fonts to choose from as found
+    /// on the medium, and the chosen ones' ids (yggdrasil_conf::fonts).
+    layout: yggdrasil_conf::DesktopLayout,
     font_found: Vec<yggdrasil_ui::fonts::Found>,
     font: &'static str,
     font_mono: &'static str,
@@ -575,7 +578,7 @@ impl App {
             "extras" => Page::Extras,
             "network" | "network-hidden" => Page::Network,
             "keyboard" => Page::Keyboard,
-            "font" => Page::Font,
+            "appearance" | "font" => Page::Appearance,
             "timezone" => Page::TimeZone,
             "disk" | "disk-manual" | "disk-erase" => Page::Disk,
             "account" => Page::Account,
@@ -591,7 +594,8 @@ impl App {
         let os = os_name();
         let mut app = App {
             page: Page::Welcome,
-            // tests choose their fonts; the build machine's own fonts must not add a Font page to them
+            layout: yggdrasil_conf::DesktopLayout::MacOs,
+            // tests choose their fonts; the build machine's own fonts must not add fonts to their Appearance page
             font_found: if cfg!(test) { Vec::new() } else { yggdrasil_ui::fonts::find_choices() },
             font: yggdrasil_conf::fonts::SANS[0].id,
             font_mono: yggdrasil_conf::fonts::MONO[0].id,
@@ -698,7 +702,7 @@ impl App {
         }
     }
 
-    /// The pages shown: the Font page when the medium has a font besides the defaults, the Network page unless the computer was online by cable as Welcome was left, the Browsers page only when
+    /// The pages shown: the Network page unless the computer was online by cable as Welcome was left, the Browsers page only when
     /// the OS offers browsers, the optional parts' page only when it offers some.
     fn pages(&self) -> Vec<Page> {
         PAGES
@@ -706,7 +710,6 @@ impl App {
             .copied()
             .filter(|p| {
                 (*p != Page::Network || !self.net.skip_page)
-                    && (*p != Page::Font || font_page_wanted(&self.font_found))
                     && (*p != Page::Browsers || !self.browsers.is_empty())
                     && (*p != Page::Extras || !self.extras.is_empty())
             })
@@ -878,6 +881,10 @@ impl App {
         // the system font (left out when it is the default: then the installed system has no font file of its own, and
         // yggdrasil-theme's default file applies)
         if let Some(obj) = plan.as_object_mut() {
+            // the desktop's layout: only the Windows-style one is written into the new account (macOS-style is the default)
+            if self.layout != yggdrasil_conf::DesktopLayout::MacOs {
+                obj.insert("layout".into(), serde_json::json!(self.layout.as_str()));
+            }
             if self.font != yggdrasil_conf::fonts::SANS[0].id {
                 obj.insert("font".into(), serde_json::json!(self.font));
             }
@@ -1086,7 +1093,7 @@ fn medium_check_command(installer: Option<&yggdrasil_conf::integrations::Integra
     installer.filter(|i| i.get("check_medium") == Some("yes")).and_then(|i| i.command("command"))
 }
 
-/// Whether the medium has any font to choose besides the defaults (otherwise there is no Font page).
+/// Whether the medium has any font to choose besides the defaults (otherwise the Appearance page offers the layout alone).
 fn font_page_wanted(found: &[yggdrasil_ui::fonts::Found]) -> bool {
     found.iter().any(|f| f.file.is_some() && f.choice != &yggdrasil_conf::fonts::SANS[0] && f.choice != &yggdrasil_conf::fonts::MONO[0])
 }
@@ -1097,7 +1104,16 @@ fn font_summary(sans: &str, mono: &str) -> String {
     format!("{}, {} for code", name(sans, yggdrasil_conf::fonts::SANS), name(mono, yggdrasil_conf::fonts::MONO))
 }
 
-/// The Font page's two lists (the fonts the medium has), each with a line of text in it; the new choice when one was clicked.
+/// The summary's Layout line.
+fn layout_summary(layout: yggdrasil_conf::DesktopLayout) -> &'static str {
+    match layout {
+        yggdrasil_conf::DesktopLayout::MacOs => "macOS-style: the top bar and the dock",
+        yggdrasil_conf::DesktopLayout::Windows => "Windows-style: the taskbar",
+    }
+}
+
+/// The Appearance page's two lists of fonts (the fonts the medium has; none when it has only the defaults), each with a line of
+/// text in it; the new choice when one was clicked.
 fn font_page(
     ui: &mut egui::Ui,
     pal: &Palette,
@@ -1287,8 +1303,18 @@ impl eframe::App for App {
                         pick_list(ui, &pal, "locales", &self.locales, &mut loc, (body_h - 140.0).max(120.0), locale_label);
                         self.locale = loc;
                     }
-                    Page::Font => {
-                        heading(ui, &pal, "Font", "The letters used everywhere on the system, here too. Choose the easiest to read; Settings > Appearance > Fonts changes it later.");
+                    Page::Appearance => {
+                        heading(ui, &pal, "Appearance", "How the desktop is arranged, and the letters it uses. Settings > Appearance changes both later.");
+                        ui.label(RichText::new("Layout").color(pal.dim));
+                        ui.add_space(4.0);
+                        if let Some(l) = yggdrasil_ui::widgets::layout_choice(ui, &pal, self.layout) {
+                            self.layout = l;
+                        }
+                        if font_page_wanted(&self.font_found) {
+                            ui.add_space(18.0);
+                            ui.label(RichText::new("Font").size(18.0).family(yggdrasil_ui::fonts::bold()).color(pal.text));
+                            ui.label(RichText::new("The letters used everywhere on the system, here too. Choose the easiest to read.").color(pal.dim));
+                        }
                         if let Some((sans, mono)) = font_page(ui, &pal, &self.font_found, self.font, self.font_mono) {
                             self.font = sans;
                             self.font_mono = mono;
@@ -1489,6 +1515,7 @@ impl eframe::App for App {
                             ("Encryption", if self.encrypt { "on".to_string() } else { "off".to_string() }),
                             ("Account", format!("{} ({})", self.name.trim(), self.login)),
                             ("Computer's name", self.hostname.clone()),
+                            ("Layout", layout_summary(self.layout).to_string()),
                             ("Font", if font_page_wanted(&self.font_found) { font_summary(self.font, self.font_mono) } else { String::new() }),
                             ("Browsers", if self.browsers.is_empty() {
                                 String::new()
@@ -1759,16 +1786,38 @@ mod tests {
         assert!(app.plan().get("browsers").is_none(), "and the plan says nothing about browsers");
     }
 
+    /// The Appearance page comes right after the language on every medium; the layout is macOS-style until Windows-style is
+    /// chosen, and only that one goes into the plan (the install writes it into the new account).
     #[test]
-    fn the_font_page_shows_when_the_medium_has_fonts_and_the_plan_names_a_choice() {
+    fn the_appearance_page_offers_the_layout_and_the_plan_names_the_windows_style_one() {
+        let mut app = App::new();
+        assert!(app.font_found.is_empty());
+        assert_eq!(app.pages()[..2], [Page::Welcome, Page::Appearance], "with no fonts to choose too");
+        assert_eq!(app.layout, yggdrasil_conf::DesktopLayout::MacOs);
+        assert!(app.plan().get("layout").is_none(), "the default needs no file");
+        assert_eq!(layout_summary(app.layout), "macOS-style: the top bar and the dock");
+        app.layout = yggdrasil_conf::DesktopLayout::Windows;
+        assert_eq!(app.plan()["layout"], "windows");
+        assert_eq!(layout_summary(app.layout), "Windows-style: the taskbar");
+        // the demo opens it by either name
+        for what in ["appearance", "font"] {
+            let mut app = App::new();
+            app.demo(what);
+            assert_eq!(app.page, Page::Appearance, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_fonts_show_when_the_medium_has_some_and_the_plan_names_a_choice() {
         use yggdrasil_conf::fonts::{MONO, SANS};
         use yggdrasil_ui::fonts::Found;
         let here = |c: &'static yggdrasil_conf::fonts::Choice| Found { choice: c, file: Some("/usr/share/fonts/x.ttf".into()) };
         let mut app = App::new();
         app.font_found = vec![here(&SANS[0]), here(&MONO[0]), Found { choice: &SANS[3], file: None }];
-        assert!(!app.pages().contains(&Page::Font), "only the defaults: nothing to choose");
+        assert!(!font_page_wanted(&app.font_found), "only the defaults: nothing to choose");
         app.font_found.push(here(&SANS[1]));
-        assert_eq!(app.pages()[..2], [Page::Welcome, Page::Font], "right after the language");
+        assert!(font_page_wanted(&app.font_found));
+        assert_eq!(app.pages()[..2], [Page::Welcome, Page::Appearance], "right after the language");
         assert!(app.plan().get("font").is_none() && app.plan().get("font_mono").is_none(), "the defaults need no file");
         assert_eq!(font_summary(app.font, app.font_mono), "Atkinson Hyperlegible, Atkinson Hyperlegible Mono for code", "the default");
         app.font = SANS[1].id;
@@ -1919,20 +1968,22 @@ mod tests {
     fn backend(adapters: fn() -> Snapshot) -> network::Backend {
         network::Backend { read: adapters, adapters, rescan: || {}, radio_on: || Ok(()), join: no_join }
     }
-    /// Welcome's Next: the decision (as the window's thread makes it, here without the thread), then the next page.
+    /// Welcome's Next: the decision (as the window's thread makes it, here without the thread), then the Appearance page, and
+    /// the page after it.
     fn leave_welcome(app: &mut App) -> Option<Page> {
         let fast = std::time::Duration::from_millis(1);
         app.net.decide_now(fast * 50, fast);
-        app.next_page(Page::Welcome)
+        assert_eq!(app.next_page(Page::Welcome), Some(Page::Appearance));
+        app.next_page(Page::Appearance)
     }
 
     #[test]
     fn the_network_step_comes_after_welcome_and_never_blocks_next() {
         let mut app = App::new();
         app.net = network::Net::new(backend(unplugged));
-        assert_eq!(app.pages()[..3], [Page::Welcome, Page::Network, Page::Keyboard]);
+        assert_eq!(app.pages()[..4], [Page::Welcome, Page::Appearance, Page::Network, Page::Keyboard]);
         assert_eq!(leave_welcome(&mut app), Some(Page::Network), "Wi-Fi, offline: the page is shown");
-        assert_eq!(app.prev_page(Page::Network), Some(Page::Welcome));
+        assert_eq!(app.prev_page(Page::Network), Some(Page::Appearance));
         assert_eq!(app.prev_page(Page::Keyboard), Some(Page::Network));
         for s in [None, Some(unplugged()), Some(wired()), Some(Snapshot::default())] {
             app.net.snap = s;
@@ -1950,7 +2001,7 @@ mod tests {
         app.net = network::Net::new(backend(wired));
         assert_eq!(leave_welcome(&mut app), Some(Page::Keyboard), "wired and connected as Welcome is left: no Network page");
         assert!(!app.pages().contains(&Page::Network));
-        assert_eq!(app.prev_page(Page::Keyboard), Some(Page::Welcome), "Back from Keyboard goes to Welcome");
+        assert_eq!(app.prev_page(Page::Keyboard), Some(Page::Appearance), "Back from Keyboard goes to Appearance");
         assert_eq!(app.net.state(), network::State::Wired);
         assert_eq!(app.net.state().summary(), "Connected (wired)");
         assert_eq!(network::summary_note(app.net.snap.as_ref()), None, "and the summary has no offline note");
