@@ -389,6 +389,9 @@ pub struct App {
     switcher_hold: Mods,
     /// A mouse button pressed on the switcher: its release is not passed on either.
     switcher_button: Option<u32>,
+    /// While the switcher is open no program has the keyboard: what gets it back when the switcher closes with no window chosen
+    /// (what had it when it opened, or what was given it meanwhile: `give_keyboard`).
+    switcher_back: Option<WlSurface>,
     /// The hint while it shows (switcher.rs): Alt+Tab with no window open, Win+Tab; None (nothing kept or timed) otherwise.
     hint: Option<switcher::Hint>,
     current_ws: usize,
@@ -1159,6 +1162,7 @@ impl App {
             switcher: None,
             switcher_hold: Mods::default(),
             switcher_button: None,
+            switcher_back: None,
             hint: None,
             current_ws: 0,
             ws_count: WORKSPACES_KEPT,
@@ -1635,8 +1639,7 @@ impl App {
         let has = self.focused_surface().as_ref() == Some(surface);
         if wants == KeyboardInteractivity::Exclusive && shown && matches!(layer, Layer::Top | Layer::Overlay) {
             if !has {
-                let kb = self.keyboard.clone();
-                kb.set_focus(self, Some(KbFocus::Wl(surface.clone())), SERIAL_COUNTER.next_serial());
+                self.give_keyboard(Some(surface.clone()), SERIAL_COUNTER.next_serial());
             }
         } else if has {
             // hidden, or no longer asking
@@ -1740,6 +1743,7 @@ impl App {
         if let Some((w, _)) = self.all_windows().into_iter().find(|(w, _)| is(w)) {
             self.remember_place(&w);
         }
+        let mut last_card = false;
         if let Some(s) = surface {
             self.screen_tiled.retain(|x| x != s);
             self.foreign_removed(s);
@@ -1751,10 +1755,8 @@ impl App {
             self.opened_at.retain(|x| x != s);
             if let Some(sw) = &mut self.switcher {
                 sw.forget(s);
-                if sw.entries.is_empty() {
-                    // its last window went: nothing is left to choose
-                    self.switcher = None;
-                }
+                // its last window went: nothing is left to choose (it closes once the keyboard's next owner is known, below)
+                last_card = sw.entries.is_empty();
             }
             self.bars.remove(s);
             self.saved.retain(|(x, _)| x != s);
@@ -1795,15 +1797,17 @@ impl App {
         } else {
             self.give_keyboard(next, SERIAL_COUNTER.next_serial());
         }
+        if last_card {
+            self.switcher_closed();
+        }
         self.retile();
     }
 
-    /// Whether a panel (a layer surface, not a window) has the keyboard and may keep it (`layer_holds`).
+    /// Whether a panel (a layer surface, not a window) has the keyboard and may keep it (`layer_holds`); while the switcher is
+    /// open, whether it gets the keyboard back when the switcher closes.
     fn panel_has_keyboard(&self) -> bool {
-        match self.keyboard.current_focus() {
-            Some(KbFocus::Wl(f)) => f.alive() && self.window_for(&f).is_none() && self.layer_holds(&f),
-            _ => false,
-        }
+        let f = if self.switcher.is_some() { self.switcher_back.clone() } else { self.focused_surface() };
+        f.is_some_and(|f| f.alive() && self.window_for(&f).is_none() && self.layer_holds(&f))
     }
 
     /// The window of a surface, wherever it is (shown, minimized or on another workspace).
@@ -1835,6 +1839,11 @@ impl App {
         // while locked the keyboard is the lock's (a window opening or closing behind it must not take what is typed into the
         // lock); focus_back gives it to the window used last on unlocking
         if self.locked {
+            return;
+        }
+        // while the switcher is open the keyboard is its own: this is what gets it when the switcher closes unchosen
+        if self.switcher.is_some() {
+            self.switcher_back = surface;
             return;
         }
         let focus = surface.map(|s| {
@@ -2249,9 +2258,7 @@ impl App {
             }
             Action::NextWindow => self.cycle(1),
             Action::PrevWindow => self.cycle(-1),
-            Action::CancelSwitcher => {
-                self.switcher = None;
-            }
+            Action::CancelSwitcher => self.switcher_closed(),
             Action::CommitSwitcher => self.commit_switcher(),
             Action::TaskView => self.show_hint("Task view is not available yet"),
             Action::ToggleFloat => {
@@ -2490,6 +2497,13 @@ impl App {
                 let i = if dir > 0 { 1.min(entries.len() - 1) } else { entries.len() - 1 };
                 self.end_hint();
                 self.switcher = Some(switcher::Switcher::new(entries, i, self.switcher_output(), accent()));
+                // the keyboard is the switcher's while it is open, as on Windows, KWin and Mutter: the window leaves it now
+                // (wl_keyboard.leave; an X11 window loses the X input focus), so the keys meant for the switcher, Alt's release
+                // among them, reach no program. The window kept it before, saw Alt go down and up with nothing between, took
+                // that for a lone Alt and moved to its menu bar (VS Code, Vivaldi, GTK and Qt menus; YGG-246)
+                self.switcher_back = self.focused_surface();
+                let kb = self.keyboard.clone();
+                kb.set_focus(self, None, SERIAL_COUNTER.next_serial());
             }
         }
     }
@@ -2653,13 +2667,40 @@ impl App {
     }
 
     /// Letting go of Alt, Enter or a click: the chosen card's windows come forward (a minimized one back, one on another
-    /// workspace with it), its first window, the one used last, in front with the keyboard.
+    /// workspace with it), its first window, the one used last, in front with the keyboard (told on entering that Alt is up
+    /// when Alt's release chose it).
     fn commit_switcher(&mut self) {
         self.wake();
         let Some(sw) = self.switcher.take() else { return };
-        let Some(e) = sw.entries.get(sw.index) else { return };
-        for s in e.iter().rev() {
-            self.activate_surface(s);
+        if let Some(e) = sw.entries.get(sw.index) {
+            for s in e.iter().rev() {
+                self.activate_surface(s);
+            }
+        }
+        if self.keyboard.current_focus().is_some() {
+            self.switcher_back = None;
+        } else {
+            // none of the card's windows could come forward: the keyboard goes back as on Escape
+            self.keyboard_back();
+        }
+    }
+
+    /// The switcher closed with no window chosen (Escape, a click outside it, its last window gone).
+    fn switcher_closed(&mut self) {
+        self.switcher = None;
+        self.keyboard_back();
+    }
+
+    /// The keyboard back from the switcher to what had it when it opened (or was given it meanwhile) while that is still there
+    /// (a window on the workspace showing, a panel that may hold it: `layer_holds`), else to the window used last; nothing had
+    /// it, nothing gets it.
+    fn keyboard_back(&mut self) {
+        match self.switcher_back.take() {
+            Some(s) if s.alive() && (self.shown_window(&s).is_some() || self.layer_holds(&s)) => {
+                self.give_keyboard(Some(s), SERIAL_COUNTER.next_serial());
+            }
+            Some(_) => self.focus_back(),
+            None => {}
         }
     }
 
@@ -2676,7 +2717,7 @@ impl App {
             }
             None if !g.panel.to_f64().contains(at) => {
                 self.wake();
-                self.switcher = None;
+                self.switcher_closed();
             }
             None => {}
         }
@@ -3423,8 +3464,7 @@ impl App {
                     st.cached_state.get::<LayerSurfaceCachedState>().current().keyboard_interactivity != KeyboardInteractivity::None
                 });
                 if wants && matches!(layer, Layer::Overlay | Layer::Top) {
-                    let kb = self.keyboard.clone();
-                    kb.set_focus(self, Some(KbFocus::Wl(l.wl_surface().clone())), serial);
+                    self.give_keyboard(Some(l.wl_surface().clone()), serial);
                 }
                 return;
             }
@@ -4411,7 +4451,9 @@ impl SessionLockHandler for App {
         // From now on nothing of the session is drawn or receives input. Confirmed at once: the screen is already only the lock's.
         self.locked = true;
         self.locked_hint(true);
+        // the keyboard is the lock's now (and the window used last's after it)
         self.switcher = None;
+        self.switcher_back = None;
         self.end_hint();
         confirmation.lock();
         let kb = self.keyboard.clone();

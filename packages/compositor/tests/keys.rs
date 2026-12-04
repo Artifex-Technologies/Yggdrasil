@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::*;
+use wayland_client::Proxy;
 
 const BLUE: u32 = 0xff0000ff;
 const YELLOW: u32 = 0xffffff00;
@@ -475,8 +476,8 @@ fn alt_tab_goes_through_the_windows_most_recent_first() {
     assert_eq!(order(&comp).1, "test.a", "Shift+Tab round the start");
     comp.must("key shift+Tab");
     assert_eq!(order(&comp).1, "test.b");
-    // the keys go to the switcher, not to the window
-    assert_eq!(focused_app(&comp), "test.d");
+    // the keys go to the switcher, not to the window: no program has the keyboard while it is open (YGG-246)
+    assert_eq!(comp.focus(), "none");
     // letting go of Alt switches
     comp.must("key-up alt");
     assert!(cards(&comp).is_empty(), "closed");
@@ -511,6 +512,128 @@ fn alt_tab_goes_through_the_windows_most_recent_first() {
     assert_eq!(focused_app(&comp), "test.a");
     comp.must("key-up alt");
     assert_eq!(focused_app(&comp), "test.a", "Alt let go after Enter switches nothing more");
+}
+
+const ALT: u32 = 56;
+
+/// What the window `w` was told by its keyboard in `log`: entered (with the keys held), left, a key on it (pressed or let go).
+fn told(log: &[KbEvent], w: &Window) -> Vec<KbEvent> {
+    let id = w.surface.id();
+    log.iter()
+        .filter(|e| match e {
+            KbEvent::Enter(s, _) | KbEvent::Leave(s) => *s == id,
+            KbEvent::Key(s, _, _) => s.as_ref() == Some(&id),
+            KbEvent::Mods(_) => false,
+        })
+        .cloned()
+        .collect()
+}
+
+/// The modifiers told right after `w` was entered last in `log` (xkb's depressed mask).
+fn mods_on_entering(log: &[KbEvent], w: &Window) -> u32 {
+    let at = log.iter().rposition(|e| matches!(e, KbEvent::Enter(s, _) if *s == w.surface.id())).expect("entered");
+    log[at..].iter().find_map(|e| if let KbEvent::Mods(m) = e { Some(*m) } else { None }).expect("the modifiers on entering")
+}
+
+/// While the switcher is open no program has the keyboard (YGG-246): the window left gets wl_keyboard.leave as it opens and
+/// never Alt's release, which it would take for a lone Alt (an app with a menu bar moves to its menu); the chosen one is
+/// entered with Alt up. Escape, a click outside, and the chosen window closing meanwhile give the keyboard back.
+#[test]
+fn the_switcher_takes_the_keyboard_while_it_is_open() {
+    let _l = limit(90, "the switcher and the keyboard");
+    let comp = switcher_compositor("1280x720");
+    let mut c = comp.connect();
+    let _input = c.input();
+    let a = c.window("test.a", "test.a");
+    c.draw(&a, (400, 300), BLUE);
+    let b = c.window("test.b", "test.b");
+    c.draw(&b, (400, 300), YELLOW);
+    comp.wait(10, "B has the keyboard", |c| focused_app(c) == "test.b");
+    c.until("B entered", |s| s.kb_focus == Some(b.surface.id()));
+    fn take(c: &mut Client) -> Vec<KbEvent> {
+        c.roundtrip();
+        std::mem::take(&mut c.state.kb_log)
+    }
+    take(&mut c);
+
+    // Alt+Tab, Alt let go: B saw Alt go down, then left; A is entered with nothing held and Alt up
+    comp.must("key-down alt");
+    comp.must("key Tab");
+    assert_eq!(comp.focus(), "none", "nobody has the keyboard while the switcher is open");
+    c.until("B left", |s| s.kb_focus.is_none());
+    comp.must("key-up alt");
+    c.until("A entered", |s| s.kb_focus == Some(a.surface.id()));
+    let log = take(&mut c);
+    assert_eq!(told(&log, &b), [KbEvent::Key(Some(b.surface.id()), ALT, true), KbEvent::Leave(b.surface.id())], "{log:?}");
+    assert_eq!(told(&log, &a), [KbEvent::Enter(a.surface.id(), vec![])], "{log:?}");
+    assert_eq!(mods_on_entering(&log, &a), 0, "A is told Alt is up: {log:?}");
+    assert_eq!(focused_app(&comp), "test.a");
+
+    // Escape gives the keyboard back to the window that had it (Alt still held: it is told so)
+    comp.must("key-down alt");
+    comp.must("key Tab");
+    c.until("A left", |s| s.kb_focus.is_none());
+    comp.must("key Escape");
+    c.until("A entered again", |s| s.kb_focus == Some(a.surface.id()));
+    let log = take(&mut c);
+    let back = [KbEvent::Key(Some(a.surface.id()), ALT, true), KbEvent::Leave(a.surface.id()), KbEvent::Enter(a.surface.id(), vec![ALT])];
+    assert_eq!(told(&log, &a), back, "{log:?}");
+    assert!(told(&log, &b).is_empty(), "B was not given it: {log:?}");
+    comp.must("key-up alt");
+    assert_eq!(focused_app(&comp), "test.a");
+
+    // a click outside the switcher: the same
+    comp.must("key-down alt");
+    comp.must("key Tab");
+    c.until("A left", |s| s.kb_focus.is_none());
+    comp.must("pointer 2 2");
+    comp.must("click");
+    c.until("A entered again", |s| s.kb_focus == Some(a.surface.id()));
+    comp.must("key-up alt");
+    assert_eq!(focused_app(&comp), "test.a");
+    take(&mut c);
+
+    // Enter picks B while Alt is still held: B is told Alt is down, and hears its release
+    comp.must("key-down alt");
+    comp.must("key Tab");
+    comp.must("key Return");
+    c.until("B entered", |s| s.kb_focus == Some(b.surface.id()));
+    comp.must("key-up alt");
+    let log = take(&mut c);
+    assert_eq!(told(&log, &b), [KbEvent::Enter(b.surface.id(), vec![ALT]), KbEvent::Key(Some(b.surface.id()), ALT, false)]);
+    assert_eq!(mods_on_entering(&log, &b), 8, "B is told Alt is down: {log:?}");
+    assert_eq!(focused_app(&comp), "test.b");
+
+    // the chosen window (A) closes while the switcher is open: the switcher stays on B's card, and Alt let go gives B the
+    // keyboard back
+    comp.must("key-down alt");
+    comp.must("key Tab");
+    assert_eq!(order(&comp).1, "test.a");
+    c.until("B left", |s| s.kb_focus.is_none());
+    a.toplevel.destroy();
+    a.xdg.destroy();
+    a.surface.destroy();
+    c.roundtrip();
+    comp.wait(10, "A gone from the switcher", |c| order(c).0 == ["test.b"]);
+    assert_eq!(comp.focus(), "none", "still nobody's while it is open");
+    comp.must("key-up alt");
+    c.until("B entered", |s| s.kb_focus == Some(b.surface.id()));
+    assert_eq!(focused_app(&comp), "test.b");
+
+    // the last window closes while the switcher is open: it closes, and the keyboard is nobody's (no window is left)
+    comp.must("key-down alt");
+    comp.must("key Tab");
+    c.until("B left", |s| s.kb_focus.is_none());
+    b.toplevel.destroy();
+    b.xdg.destroy();
+    b.surface.destroy();
+    c.roundtrip();
+    comp.wait(10, "the switcher closed", |c| cards(c).is_empty());
+    comp.must("key-up alt");
+    assert_eq!(comp.focus(), "none");
+    // with no window, Alt+Tab opens no switcher and gives the keyboard to nobody
+    comp.must("key alt+Tab");
+    assert!(cards(&comp).is_empty());
 }
 
 #[test]

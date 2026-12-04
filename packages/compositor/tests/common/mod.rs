@@ -481,6 +481,8 @@ pub struct State {
     /// the surface the keyboard is on (wl_keyboard enter/leave), and the keys pressed while there: (surface, kernel code)
     pub kb_focus: Option<ObjectId>,
     pub keys: Vec<(ObjectId, u32)>,
+    /// every wl_keyboard event but the keymap and the repeat, in the order they came
+    pub kb_log: Vec<KbEvent>,
     pub keymap: bool,
     /// frame callbacks answered (wl_callback done), per window index (`Client::frame` asks for one)
     pub frames: HashMap<usize, u32>,
@@ -531,6 +533,16 @@ pub struct State {
     pub ws_removed: usize,
     pub ws_group_outputs: usize,
     pub ws_done: usize,
+}
+
+/// A wl_keyboard event: enter (the surface, the keys held, kernel codes), leave, a key (the surface with the keyboard, the
+/// kernel code, pressed or let go), the modifiers (xkb's depressed mask: Alt is Mod1, 8, in the compositor's keymap).
+#[derive(Debug, Clone, PartialEq)]
+pub enum KbEvent {
+    Enter(ObjectId, Vec<u32>),
+    Leave(ObjectId),
+    Key(Option<ObjectId>, u32, bool),
+    Mods(u32),
 }
 
 /// One workspace as ext-workspace tells it.
@@ -1108,14 +1120,24 @@ impl Dispatch<WlKeyboard, ()> for State {
                     st.keymap_text = String::from_utf8_lossy(&buf).trim_end_matches('\0').to_string();
                 }
             }
-            wl_keyboard::Event::Enter { surface, .. } => st.kb_focus = Some(surface.id()),
+            wl_keyboard::Event::Enter { surface, keys, .. } => {
+                let held = keys.as_chunks::<4>().0.iter().map(|b| u32::from_ne_bytes(*b)).collect();
+                st.kb_log.push(KbEvent::Enter(surface.id(), held));
+                st.kb_focus = Some(surface.id());
+            }
             wl_keyboard::Event::RepeatInfo { rate, delay } => st.repeats.push((rate, delay)),
-            wl_keyboard::Event::Leave { .. } => st.kb_focus = None,
-            wl_keyboard::Event::Key { key, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } => {
-                if let Some(f) = &st.kb_focus {
+            wl_keyboard::Event::Leave { surface, .. } => {
+                st.kb_log.push(KbEvent::Leave(surface.id()));
+                st.kb_focus = None;
+            }
+            wl_keyboard::Event::Key { key, state: WEnum::Value(state), .. } => {
+                let pressed = state == wl_keyboard::KeyState::Pressed;
+                st.kb_log.push(KbEvent::Key(st.kb_focus.clone(), key, pressed));
+                if let (true, Some(f)) = (pressed, &st.kb_focus) {
                     st.keys.push((f.clone(), key));
                 }
             }
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => st.kb_log.push(KbEvent::Mods(mods_depressed)),
             _ => {}
         }
     }

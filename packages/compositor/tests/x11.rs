@@ -1459,3 +1459,74 @@ fn an_x11_window_with_buttons_in_both_top_corners_gets_a_bar_and_its_x_window_mo
     let p = comp.screenshot("HEADLESS-1").at((x + 20) as usize, (y + 30 + 14) as usize);
     assert!(p.0 > 200 && p.1 > 200, "the program's own first button, below the bar: {p:?}");
 }
+
+/// While the window switcher is open no program has the keyboard (YGG-246): an X11 window loses the X input focus as it opens
+/// (FocusOut), so Alt's release reaches no X11 program either; Escape gives it back (FocusIn), and letting go of Alt gives it to
+/// the chosen window.
+#[test]
+fn an_x11_window_loses_the_input_focus_while_the_switcher_is_open() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "an X11 window and the switcher");
+    let (comp, display) = with_xwayland();
+    let (conn, screen) = x11rb::connect(Some(&display)).expect("connect to XWayland");
+    let root = conn.setup().roots[screen].root;
+    // two windows that take the focus when given it ("passive": their input hint True, no WM_TAKE_FOCUS)
+    let mut wins = vec![];
+    for class in [&b"one\0test.x1\0"[..], &b"two\0test.x2\0"[..]] {
+        let win = conn.generate_id().unwrap();
+        let aux = CreateWindowAux::new().background_pixel(0x0000ff).event_mask(EventMask::FOCUS_CHANGE);
+        conn.create_window(x11rb::COPY_DEPTH_FROM_PARENT, win, root, 0, 0, 300, 200, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+        conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, class).unwrap();
+        conn.change_property32(PropMode::REPLACE, win, AtomEnum::WM_HINTS, AtomEnum::WM_HINTS, &[1, 1, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+        conn.map_window(win).unwrap();
+        conn.flush().unwrap();
+        wins.push(win);
+    }
+    let (one, two) = (wins[0], wins[1]);
+    comp.wait(10, "the second window has the keyboard", |c| c.focus().contains("test.x2"));
+    // waits until the X input focus is on `want` (0: nobody), and says which windows heard FocusIn and FocusOut meanwhile
+    let focus_on = |want: u32| {
+        let start = Instant::now();
+        let (mut ins, mut outs) = (vec![], vec![]);
+        loop {
+            let there = conn.get_input_focus().unwrap().reply().unwrap().focus == want;
+            // the events that came before the answer (the focus change's own among them) are read with it
+            while let Some(e) = conn.poll_for_event().unwrap() {
+                match e {
+                    x11rb::protocol::Event::FocusIn(f) => ins.push(f.event),
+                    x11rb::protocol::Event::FocusOut(f) => outs.push(f.event),
+                    _ => {}
+                }
+            }
+            if there {
+                return (ins, outs);
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "the X input focus never went to {want:#x} (in {ins:?}, out {outs:?})");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    focus_on(two);
+
+    // Alt+Tab: the window in front loses the X input focus while the switcher is open
+    comp.must("key-down alt");
+    comp.must("key Tab");
+    let (_, outs) = focus_on(0);
+    assert!(outs.contains(&two), "FocusOut on the window left: {outs:?}");
+    // Escape: it has it again
+    comp.must("key Escape");
+    let (ins, _) = focus_on(two);
+    assert!(ins.contains(&two), "FocusIn on it again: {ins:?}");
+    comp.must("key-up alt");
+
+    // Alt+Tab and Alt let go: the other window has it
+    comp.must("key-down alt");
+    comp.must("key Tab");
+    focus_on(0);
+    comp.must("key-up alt");
+    let (ins, _) = focus_on(one);
+    assert!(ins.contains(&one), "FocusIn on the chosen window: {ins:?}");
+    comp.wait(10, "the first window has the keyboard", |c| c.focus().contains("test.x1"));
+}

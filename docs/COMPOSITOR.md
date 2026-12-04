@@ -214,6 +214,14 @@ Switching windows should feel as good as on Windows 11, in Yggdrasil's own look 
   to the card before and after, Up and Down to the nearest card of the row above or below, all round the ends), Enter or letting go of Alt switches,
   a click on a card switches to it, a click outside the panel or Escape closes it and nothing changes. Switching raises the
   window and gives it the keyboard; a minimized window comes back, a window on another desktop is shown there.
+- **The keyboard while it is open** (2026-12-04): no program has it, as on Windows, KWin and Mutter. The window in front
+  is told it left the keyboard as the switcher opens (an X11 window loses the X input focus), so the keys meant for the
+  switcher, Alt's release among them, reach no program; the chosen window gets the keyboard with Alt up. Before, the window
+  kept it, saw Alt go down and up with nothing between, took that for a lone Alt and moved to its menu bar (VS Code with its
+  menu bar shown, Vivaldi, GTK and Qt menus), so after Alt + Tab back typing reached the menu, not the text box. Escape, a click
+  outside the panel and the switcher closing because its last window went give the keyboard back to what had it (a window
+  given it meanwhile, such as one that opened, takes its place; one that went, the window used last); Enter while Alt is held
+  gives it to the chosen window with Alt down, as it is.
 - **Group cards.** The compositor has no grouping of its own; what it groups is what shares a screen. On each screen of the
   desktop showing, the windows snapped to its two halves (Super + Left and Super + Right; one on each side at least) are one
   card, and the windows tiled there (a tiling desktop, or a screen set to tile in Settings) are one card when there are two or
@@ -247,7 +255,9 @@ Switching windows should feel as good as on Windows 11, in Yggdrasil's own look 
 
 Proof: `tests/keys.rs`, in CI's `rust` and `compositor-headless` jobs: the order (most recent first), Tab and
 Shift + Tab going round, Alt + Shift + Tab opening on the oldest, Escape cancelling, the arrows and Enter, switching on Alt's
-release; a minimized window brought back, a click on a card, a click outside; the snapped pair as one group card (wider than a
+release; the keyboard nobody's while it is open (the window left gets wl_keyboard.leave and never Alt's release, the
+chosen one enters with Alt up; Escape, a click outside, Enter, the chosen or the last window closing meanwhile; an X11 window's
+FocusOut and FocusIn in `tests/x11.rs`); a minimized window brought back, a click on a card, a click outside; the snapped pair as one group card (wider than a
 tall window's, each window's colour on its side, a PNG snapshot `tests/snapshots/switcher-grid.png`) brought forward together;
 the frames drawn (the control socket's `frames`): none while open over still windows, a window's new picture showing on its
 card, one frame to close it and none after; one window's single card (kept, brought back from minimized, the switcher closing
