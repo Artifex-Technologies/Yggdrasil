@@ -1,5 +1,9 @@
 //! The picker: the map (click or tap a place, drag to move, pinch, Ctrl+wheel, double-click or the buttons to zoom) with the
 //! UTC offsets along its foot, and the list beside it (below it when the room is narrow), with its search box.
+//!
+//! To screen readers: the search field "Search time zones", the list "Time zones" whose items are the rows (named after the
+//! zone, its UTC offset, cities and time the description, the chosen one selected), and the zoom buttons "Zoom in" and "Zoom
+//! out". The map is for the pointer only (no stop for Tab, nothing to a reader): the list and the search do what it does.
 
 use std::sync::Arc;
 
@@ -104,7 +108,8 @@ impl Picker {
         let world = World::get();
         let cat = self.catalog.clone();
         let cur = cat.index(current);
-        let sense = if opts.enabled { Sense::click_and_drag() } else { Sense::hover() };
+        // clicks and drags, but no keyboard focus: the map has nothing for the keyboard or a screen reader (the list has)
+        let sense = if opts.enabled { Sense::CLICK | Sense::DRAG } else { Sense::hover() };
         let (rect, resp) = ui.allocate_exact_size(size, sense);
         let (w, h) = (rect.width(), rect.height());
         let local = |p: Pos2| (p.x - rect.left(), p.y - rect.top());
@@ -229,6 +234,8 @@ impl Picker {
                 let r = Rect::from_center_size(c, vec2(28.0, 28.0));
                 let off = factor < 1.0 && self.view.zoom <= 1.0;
                 let b = ui.interact(r, ui.scope_id().with(("tz-zoom", k)), if off { Sense::hover() } else { Sense::click() });
+                let name = if factor > 1.0 { "Zoom in" } else { "Zoom out" };
+                b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !off, name));
                 let fill = if b.hovered() && !off {
                     pal.hover
                 } else if light {
@@ -331,6 +338,7 @@ impl Picker {
                         .desired_width(size.x - 22.0)
                         .frame(egui::Frame::NONE),
                 )
+                .accessible_name("Search time zones")
             });
         let (search, search_h) = (search.inner, search.response.rect.height());
         let rows = cat.search(&self.search);
@@ -368,6 +376,10 @@ impl Picker {
             inner.label(egui::RichText::new("No time zone matches").color(pal.dim));
         }
         egui::ScrollArea::vertical().id_salt("tz-list").auto_shrink([false, false]).show_viewport(&mut inner, |ui, viewport| {
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                node.set_role(egui::Role::ListBox);
+                node.set_label("Time zones");
+            });
             let width = ui.available_width();
             let (all, _) = ui.allocate_exact_size(vec2(width, total), Sense::hover());
             let origin = all.min;
@@ -399,10 +411,18 @@ impl Picker {
                     p.rect_filled(body, CornerRadius::same(8), pal.hover);
                 }
                 let time = local_time(&cat.zones[shows].id, opts.clock_24h);
+                let detail = cat.row_detail(g, shows, 4);
+                // to screen readers an item of the list, named after the zone, the offset heading over it, the cities and the
+                // time the description, the chosen one selected
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListBoxOption, opts.enabled, &gr.name));
+                resp.ctx.accesskit_node_builder(resp.id, |node| {
+                    node.set_selected(chosen);
+                    node.set_description(row_said(off, &detail, &time));
+                });
                 let tg = one_line(ui, &time, FontId::monospace(12.0), pal.dim, 90.0);
                 let text_w = width - 30.0 - tg.size().x;
                 let t1 = one_line(ui, &gr.name, FontId::proportional(14.0), pal.text, text_w);
-                let t2 = one_line(ui, &cat.row_detail(g, shows, 4), FontId::proportional(12.0), pal.dim, text_w);
+                let t2 = one_line(ui, &detail, FontId::proportional(12.0), pal.dim, text_w);
                 p.galley(body.min + vec2(14.0, 5.0), t1, pal.text);
                 p.galley(body.min + vec2(14.0, 24.0), t2, pal.dim);
                 p.galley(Pos2::new(body.right() - 10.0 - tg.size().x, body.center().y - tg.size().y / 2.0), tg, pal.dim);
@@ -413,6 +433,12 @@ impl Picker {
         });
         picked
     }
+}
+
+/// What a screen reader says of a row after its name: "UTC-07:00 · Denver, Phoenix, Edmonton · 14:05" (its offset is the heading
+/// above it on screen).
+fn row_said(standard: i32, detail: &str, time: &str) -> String {
+    [utc_offset(standard).as_str(), detail, time].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join(" · ")
 }
 
 /// One line of text, cut with "…" when it is wider than `max`.
@@ -431,5 +457,50 @@ pub fn local_time(id: &str, h24: bool) -> String {
     } else {
         let h = (t.hour() + 11) % 12 + 1;
         format!("{h}:{:02} {}", t.minute(), if t.hour() < 12 { "AM" } else { "PM" })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::accesskit::{Action, Role};
+
+    /// The picker to screen readers (YGG-269): the search field, the zoom buttons and the list "Time zones" by name, each row
+    /// an item named after its zone, its offset, cities and time the description, the chosen one selected; the map is not in
+    /// the tree (nothing a reader could do with it) and nothing is left without a name.
+    #[test]
+    fn the_list_search_and_zoom_are_named_and_the_map_is_left_out() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let pal = yggdrasil_ui::theme::palette(true);
+        let mut picker = Picker::new(Arc::new(crate::catalog::tests::sample()));
+        let mut nodes = vec![];
+        // the list scrolls to the chosen zone in the first frame and shows it in the next
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 700.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                picker.show(ui, &pal, "America/Denver", Options::default());
+            });
+            out.textures_delta.clear();
+            nodes = out.platform_output.accesskit_update.expect("AccessKit is on").nodes;
+        }
+        let by = |role: Role| nodes.iter().filter(move |(_, n)| n.role() == role).map(|(_, n)| n);
+        assert_eq!(by(Role::TextInput).map(|n| n.label()).collect::<Vec<_>>(), [Some("Search time zones")]);
+        let mut zoom: Vec<_> = by(Role::Button).map(|n| (n.label(), n.is_disabled())).collect();
+        zoom.sort();
+        assert_eq!(zoom, [(Some("Zoom in"), false), (Some("Zoom out"), true)], "not zoomed in: nothing to zoom out of");
+        assert_eq!(by(Role::ListBox).map(|n| n.label()).collect::<Vec<_>>(), [Some("Time zones")]);
+        let chosen: Vec<_> = by(Role::ListBoxOption).filter(|n| n.is_selected() == Some(true)).collect();
+        assert_eq!(chosen.len(), 1, "one zone chosen");
+        assert_eq!(chosen[0].label(), Some("Mountain Time (US & Canada)"));
+        let about = chosen[0].description().unwrap_or_default();
+        assert!(about.starts_with("UTC-07:00 · Denver, Edmonton, Boise · "), "{about}");
+        assert!(by(Role::ListBoxOption).count() > 1, "the other zones, not selected");
+        for (_, n) in &nodes {
+            assert_ne!(n.role(), Role::Unknown, "the map (or anything else) as a node of no kind: {n:?}");
+            let named = n.label().is_some_and(|l| !l.is_empty());
+            assert!(named || !n.supports_action(Action::Click) || n.role() == Role::ScrollBar, "a {:?} without a name", n.role());
+        }
+        assert_eq!(row_said(-7 * 3600, "", "14:05"), "UTC-07:00 · 14:05", "a zone of one city: nothing more to say of it");
     }
 }

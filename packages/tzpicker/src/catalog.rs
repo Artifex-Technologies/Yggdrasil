@@ -481,13 +481,13 @@ fn offset_words(seconds: i32) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const H: i32 = 3600;
 
     /// A small world: offsets now and over a year (summer in the second half), for zones of three continents.
-    fn sample() -> Catalog {
+    pub(crate) fn sample() -> Catalog {
         let zone_tab = "# comment\n\
             US\t+394421-1045903\tAmerica/Denver\tMountain (most areas)\n\
             US\t+433649-1161209\tAmerica/Boise\tMountain - ID (south)\n\

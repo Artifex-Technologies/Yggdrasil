@@ -15,6 +15,7 @@ mod instance;
 mod network;
 mod partitions;
 mod prefetch;
+mod readers;
 
 // The computer as the live system shows it (/sys, /proc), for the `chosen_if_usb`, `usb_kind` and `chosen_if_machine` rules: the
 // same code that offers the software later on the installed system (packages/device-offers).
@@ -360,6 +361,14 @@ fn transport_name(tran: &str) -> Option<String> {
     };
     Some(name.to_string())
 }
+
+/// A disk by its model and size, as a screen reader names it on the Disk page ("Sample NVMe 1TB, 1.0 TB").
+fn disk_name(d: &Disk) -> String {
+    format!("{}, {}", if d.model.is_empty() { "Disk" } else { &d.model }, size_text(d.size))
+}
+
+/// Why a disk cannot be chosen.
+const TOO_SMALL: &str = "Too small: at least 30 GB are needed";
 
 /// What tells one disk from another on the Disk page and in the erase question: its device, how it is connected, whether it
 /// is removable and what is on it ("/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"). Two disks of the same model
@@ -1124,43 +1133,43 @@ impl App {
     }
 
     /// The Account page: the fields, each with what is wrong with it under it once something is typed there (the same text
-    /// as beside Next).
+    /// as beside Next). To screen readers each field is named after the label above it, and what is wrong with it is its
+    /// description.
     fn account_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         heading(ui, pal, "Your account", "You sign in with it and use it to change system settings (with sudo).");
         let problem = self.account_problem();
-        let note = |ui: &mut egui::Ui, text: String| {
-            ui.add(egui::Label::new(RichText::new(text).color(pal.amber)).wrap());
+        let note = |ui: &mut egui::Ui, field: &egui::Response, text: Option<String>| {
+            if let Some(text) = text {
+                readers::describe(field, &text);
+                ui.add(egui::Label::new(RichText::new(text).color(pal.amber)).wrap());
+            }
         };
         let about = |kinds: &[AccountProblem], typed: &str| {
             problem.filter(|p| kinds.contains(p) && !typed.is_empty()).map(|p| sentence(p.message()))
         };
-        ui.label("Your name");
-        if field(ui, &mut self.name, "e.g. Ada Lovelace", false).changed() && !self.login_touched {
+        let label = ui.label("Your name");
+        let r = field(ui, &mut self.name, "e.g. Ada Lovelace", false).labelled_by(label.id);
+        if r.changed() && !self.login_touched {
             self.login = login_from(&self.name);
         }
-        if let Some(text) = about(&[AccountProblem::FullName], &self.name) {
-            note(ui, text);
-        }
-        ui.label("Account name");
-        if field(ui, &mut self.login, "e.g. ada", false).changed() {
+        note(ui, &r, about(&[AccountProblem::FullName], &self.name));
+        let label = ui.label("Account name");
+        let r = field(ui, &mut self.login, "e.g. ada", false).labelled_by(label.id);
+        if r.changed() {
             self.login_touched = true;
         }
-        if let Some(text) = about(&[AccountProblem::Login, AccountProblem::Taken], &self.login) {
-            note(ui, text);
-        }
-        ui.label("Computer's name");
-        field(ui, &mut self.hostname, "e.g. my-laptop", false);
-        if let Some(text) = about(&[AccountProblem::Hostname], &self.hostname) {
-            note(ui, text);
-        }
+        note(ui, &r, about(&[AccountProblem::Login, AccountProblem::Taken], &self.login));
+        let label = ui.label("Computer's name");
+        let r = field(ui, &mut self.hostname, "e.g. my-laptop", false).labelled_by(label.id);
+        note(ui, &r, about(&[AccountProblem::Hostname], &self.hostname));
         ui.add_space(6.0);
-        ui.label("Password");
-        field(ui, &mut self.pw, "Password", true);
-        field(ui, &mut self.pw2, "The same again", true);
+        let label = ui.label("Password");
+        let first = field(ui, &mut self.pw, "Password", true).labelled_by(label.id);
+        let again = field(ui, &mut self.pw2, "The same again", true).accessible_name("Password, the same again");
         if let Some(text) = about(&[AccountProblem::PasswordLineBreak], &self.pw) {
-            note(ui, text);
+            note(ui, &first, Some(text));
         } else if problem.is_none() && !self.pw2.is_empty() && self.pw != self.pw2 {
-            note(ui, PASSWORDS_DIFFER.into());
+            note(ui, &again, Some(PASSWORDS_DIFFER.into()));
         }
     }
 
@@ -1192,7 +1201,12 @@ impl App {
                 Align::Center,
             );
             let b = egui::Button::new(job).fill(if on { pal.accent } else { pal.field }).min_size(vec2(460.0, 46.0));
-            if ui.add_enabled(d.big_enough, b).on_disabled_hover_text("Too small: at least 30 GB are needed").clicked() {
+            let r = ui.add_enabled(d.big_enough, b).on_disabled_hover_text(TOO_SMALL);
+            // to screen readers one of the disks to choose from, by its model and size, the line under them its description
+            readers::choice(&r, egui::Role::RadioButton, &disk_name(&d), on);
+            let what = describe_disk(&d);
+            readers::describe(&r, &if d.big_enough { what } else { format!("{what}. {TOO_SMALL}") });
+            if r.clicked() {
                 self.choose_disk(&d.path);
             }
             ui.add_space(4.0);
@@ -1219,7 +1233,10 @@ impl App {
                     let b = egui::Button::new(RichText::new(name).color(if on { pal.on_accent() } else { pal.text }))
                         .fill(if on { pal.accent } else { pal.field })
                         .min_size(vec2(160.0, 32.0));
-                    if ui.add(b).on_hover_text(what).clicked() {
+                    let r = ui.add(b).on_hover_text(what);
+                    // the two ways to install, a choice of one (neither checked until one is chosen)
+                    readers::choice(&r, egui::Role::RadioButton, name, on);
+                    if r.clicked() {
                         self.choose_mode(manual);
                     }
                 }
@@ -1250,9 +1267,12 @@ impl App {
         ui.label(RichText::new("Without this password nobody can read the disk, even with the computer in hand. It is asked each time the computer starts. If you forget it, the data cannot be recovered.").color(pal.dim));
         if self.encrypt {
             ui.add_space(6.0);
-            field(ui, &mut self.crypt_pw, "Encryption password (at least 8 characters)", true);
-            field(ui, &mut self.crypt_pw2, "The same again", true);
+            // named for screen readers, whom the hint alone would not reach once something is typed
+            let first =
+                field(ui, &mut self.crypt_pw, "Encryption password (at least 8 characters)", true).accessible_name("Encryption password");
+            field(ui, &mut self.crypt_pw2, "The same again", true).accessible_name("Encryption password, the same again");
             if let Some(note) = boot_layout_note(&self.keymap, &self.keymap_variant) {
+                readers::describe(&first, &note);
                 ui.add_space(4.0);
                 ui.label(RichText::new(note).color(pal.amber));
             }
@@ -1766,7 +1786,8 @@ fn layout_summary(layout: yggdrasil_conf::DesktopLayout) -> &'static str {
 }
 
 /// The Appearance page's two lists of fonts (the fonts the medium has; none when it has only the defaults), each with a line of
-/// text in it; the new choice when one was clicked.
+/// text in it; the new choice when one was clicked. To screen readers each card is a radio button named after its font, its
+/// line about it the description, the one chosen checked (the card's own text is not read again).
 fn font_page(
     ui: &mut egui::Ui,
     pal: &Palette,
@@ -1789,7 +1810,9 @@ fn font_page(
             let r =
                 egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.set_width(ui.available_width().min(620.0));
-                    ui.label(RichText::new(c.name).family(yggdrasil_ui::fonts::bold()).color(if on { pal.accent } else { pal.text }));
+                    let name =
+                        ui.label(RichText::new(c.name).family(yggdrasil_ui::fonts::bold()).color(if on { pal.accent } else { pal.text }));
+                    readers::hide(&name);
                     let fam = yggdrasil_ui::fonts::preview_name(c.id);
                     if yggdrasil_ui::fonts::has_family(ui.ctx(), &fam) {
                         let sample = if is_mono {
@@ -1797,11 +1820,13 @@ fn font_page(
                         } else {
                             "Reading is easier when Il1 and O0 look different."
                         };
-                        ui.label(RichText::new(sample).size(18.0).family(egui::FontFamily::Name(fam.into())));
+                        readers::hide(&ui.label(RichText::new(sample).size(18.0).family(egui::FontFamily::Name(fam.into()))));
                     }
-                    ui.add(egui::Label::new(RichText::new(c.note).size(12.5).color(pal.dim)).wrap());
+                    readers::hide(&ui.add(egui::Label::new(RichText::new(c.note).size(12.5).color(pal.dim)).wrap()));
                 });
             let r = r.response.interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            readers::choice(&r, egui::Role::RadioButton, c.name, on);
+            readers::describe(&r, c.note);
             if r.clicked() && !on {
                 out = Some(if is_mono { (sans, c.id) } else { (c.id, mono) });
             }
@@ -1818,11 +1843,30 @@ fn heading(ui: &mut egui::Ui, pal: &Palette, title: &str, sub: &str) {
     ui.add_space(14.0);
 }
 
+/// The step indicator to screen readers: page `i` (from 0) of the `count` shown.
+fn step_text(i: usize, count: usize) -> String {
+    format!("Step {} of {count}", i + 1)
+}
+
+/// Why Next (or Install) is greyed out, if it is: what the page still misses, the look at the network as Welcome is left, or a
+/// system without an install program.
+fn next_waits_for(missing: Option<&str>, checking: bool, no_installer: bool) -> Option<String> {
+    if let Some(m) = missing {
+        Some(m.to_string())
+    } else if checking {
+        Some("Checking the network…".into())
+    } else if no_installer {
+        Some("This system has no installer".into())
+    } else {
+        None
+    }
+}
+
+/// A one-line field; the caller names it for screen readers (`Response::labelled_by` its label, or `accessible_name`).
 fn field(ui: &mut egui::Ui, text: &mut String, hint: &str, secret: bool) -> egui::Response {
     ui.add(egui::TextEdit::singleline(text).hint_text(hint).password(secret).desired_width(360.0).margin(vec2(8.0, 6.0)))
 }
 
-/// A list to pick one line from (shown through `label`), the chosen one highlighted and scrolled into view when the list opens.
 impl App {
     /// The keyboard chosen now.
     fn kb_chosen(&self) -> Option<&KbChoice> {
@@ -1836,25 +1880,30 @@ impl App {
     }
 }
 
+/// A list to pick one line from (shown through `label`), the chosen one highlighted and scrolled into view when the list opens.
+/// To screen readers a list named `name` (also what tells it from another list), its lines the items, the chosen one selected.
 fn pick_list(
     ui: &mut egui::Ui,
     pal: &Palette,
-    id: &str,
+    name: &str,
     items: &[String],
     chosen: &mut String,
     height: f32,
     label: impl Fn(&str) -> String,
 ) {
-    let seen = egui::Id::unique(("pick-list-shown", id));
+    let seen = egui::Id::unique(("pick-list-shown", name));
     let first = !ui.ctx().data(|d| d.get_temp::<bool>(seen).unwrap_or(false));
-    egui::ScrollArea::vertical().id_salt(id).max_height(height).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt(name).max_height(height).show(ui, |ui| {
+        readers::list(ui, name);
         for it in items {
             let on = it == chosen;
+            let text = label(it);
             let r = ui.add(
-                egui::Button::new(RichText::new(label(it)).color(if on { pal.on_accent() } else { pal.text }))
+                egui::Button::new(RichText::new(&text).color(if on { pal.on_accent() } else { pal.text }))
                     .fill(if on { pal.accent } else { egui::Color32::TRANSPARENT })
                     .min_size(vec2(360.0, 26.0)),
             );
+            readers::item(&r, &text, on);
             if r.clicked() {
                 *chosen = it.clone();
             }
@@ -1910,17 +1959,19 @@ impl eframe::App for App {
                     chrome::window_controls(ui, &pal);
                 }
             });
-            // where in the steps we are
+            // where in the steps we are: to screen readers "Step 3 of 10", of which the bars are a picture
             let pages = self.pages();
             if let Some(i) = pages.iter().position(|p| *p == self.page) {
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                let bars = ui.horizontal(|ui| {
                     for (k, _) in pages.iter().enumerate() {
                         let c = if k <= i { pal.accent } else { pal.border };
                         let (r, _) = ui.allocate_exact_size(vec2(44.0, 4.0), egui::Sense::hover());
                         ui.painter().rect_filled(r, CornerRadius::same(2), c);
                     }
                 });
+                let said = step_text(i, pages.len());
+                bars.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
             }
             ui.add_space(16.0);
             let footer = 54.0;
@@ -1952,7 +2003,7 @@ impl eframe::App for App {
                         }
                         ui.label("Language");
                         let mut loc = self.locale.clone();
-                        pick_list(ui, &pal, "locales", &self.locales, &mut loc, (body_h - 140.0).max(120.0), locale_label);
+                        pick_list(ui, &pal, "Language", &self.locales, &mut loc, (body_h - 140.0).max(120.0), locale_label);
                         self.locale = loc;
                     }
                     Page::Appearance => {
@@ -1988,7 +2039,10 @@ impl eframe::App for App {
                             for (t, name, what) in KB_TYPES {
                                 let on = self.kb_type == t;
                                 let b = egui::Button::new(RichText::new(name).color(if on { pal.on_accent() } else { pal.text })).fill(if on { pal.accent } else { pal.field }).min_size(vec2(84.0, 30.0));
-                                if ui.add(b).on_hover_text(what).clicked() {
+                                let r = ui.add(b).on_hover_text(what);
+                                // a choice of one, what the arrangement is for its description
+                                readers::choice(&r, egui::Role::RadioButton, name, on);
+                                if r.clicked() {
                                     new_type = Some(t);
                                 }
                             }
@@ -2008,14 +2062,14 @@ impl eframe::App for App {
                         let shown: Vec<KbChoice> = self.kb_choices.iter().filter(|c| c.kind == self.kb_type).cloned().collect();
                         let keys: Vec<String> = shown.iter().map(KbChoice::key).collect();
                         let mut km = format!("{}|{}", self.keymap, self.keymap_variant);
-                        pick_list(ui, &pal, "keymaps", &keys, &mut km, (body_h - 190.0).max(120.0), |k| shown.iter().find(|c| c.key() == k).map(KbChoice::label).unwrap_or_else(|| k.to_string()));
+                        pick_list(ui, &pal, "Keyboard layout", &keys, &mut km, (body_h - 190.0).max(120.0), |k| shown.iter().find(|c| c.key() == k).map(KbChoice::label).unwrap_or_else(|| k.to_string()));
                         if km != format!("{}|{}", self.keymap, self.keymap_variant) {
                             if let Some(c) = shown.iter().find(|c| c.key() == km).cloned() {
                                 self.choose_keyboard(c);
                             }
                         }
                         ui.add_space(8.0);
-                        field(ui, &mut self.test_text, "Try your keyboard here", false);
+                        field(ui, &mut self.test_text, "Try your keyboard here", false).accessible_name("Try your keyboard here");
                     }
                     Page::TimeZone => {
                         heading(ui, &pal, "Time zone", "Where the clock should be set for. Click your part of the map, or type a city.");
@@ -2034,7 +2088,11 @@ impl eframe::App for App {
                             let on = self.chosen_browsers.contains(&b.id);
                             ui.horizontal(|ui| {
                                 let label = RichText::new(format!("{}  {}", if on { "✔" } else { "  " }, b.name)).color(if on { pal.on_accent() } else { pal.text });
-                                if ui.add(egui::Button::new(label).fill(if on { pal.accent } else { pal.field }).min_size(vec2(170.0, 32.0))).clicked() {
+                                let r = ui.add(egui::Button::new(label).fill(if on { pal.accent } else { pal.field }).min_size(vec2(170.0, 32.0)));
+                                // any number of them: a check box by the browser's name (not the ✔), its note the description
+                                readers::choice(&r, egui::Role::CheckBox, &b.name, on);
+                                readers::describe(&r, &b.note);
+                                if r.clicked() {
                                     toggle = Some(b.id.clone());
                                 }
                                 ui.label(RichText::new(&b.note).color(pal.dim));
@@ -2042,7 +2100,8 @@ impl eframe::App for App {
                             if on && self.chosen_browsers.len() > 1 {
                                 ui.horizontal(|ui| {
                                     ui.add_space(18.0);
-                                    if ui.radio(self.default_browser == b.id, "Default browser").clicked() {
+                                    // each chosen browser's "Default browser", named after the browser for a screen reader
+                                    if ui.radio(self.default_browser == b.id, "Default browser").accessible_name(format!("{} as the default browser", b.name)).clicked() {
                                         make_default = Some(b.id.clone());
                                     }
                                 });
@@ -2078,7 +2137,10 @@ impl eframe::App for App {
                             let on = self.chosen_extras.contains(&e.id);
                             ui.horizontal(|ui| {
                                 let label = RichText::new(format!("{}  {}", if on { "✔" } else { "  " }, e.name)).color(if on { pal.on_accent() } else { pal.text });
-                                if ui.add(egui::Button::new(label).fill(if on { pal.accent } else { pal.field }).min_size(vec2(170.0, 32.0))).clicked() {
+                                let r = ui.add(egui::Button::new(label).fill(if on { pal.accent } else { pal.field }).min_size(vec2(170.0, 32.0)));
+                                readers::choice(&r, egui::Role::CheckBox, &e.name, on);
+                                readers::describe(&r, &e.note);
+                                if r.clicked() {
                                     toggle = Some(e.id.clone());
                                 }
                                 ui.add(egui::Label::new(RichText::new(&e.note).color(pal.dim)).wrap());
@@ -2198,7 +2260,12 @@ impl eframe::App for App {
                         let label = if last { "Install" } else if page == Page::Network && self.net.state().note().is_some() { "Skip" } else { "Next" };
                         let next = egui::Button::new(RichText::new(label).color(pal.on_accent())).fill(if last { pal.red } else { pal.accent }).min_size(vec2(110.0, 34.0));
                         let checking = page == Page::Welcome && self.net.deciding();
-                        let r = ui.add_enabled(missing.is_none() && !checking && (self.command.is_some() || self.demo), next);
+                        let no_installer = self.command.is_none() && !self.demo;
+                        let r = ui.add_enabled(missing.is_none() && !checking && !no_installer, next);
+                        // why it waits, to screen readers as Next's description (the line beside it comes after the buttons)
+                        if let Some(why) = next_waits_for(missing.as_deref(), checking, no_installer) {
+                            readers::describe(&r, &why);
+                        }
                         if let Some(m) = missing.clone() {
                             r.on_disabled_hover_text(m);
                         } else if r.clicked() {
@@ -3047,6 +3114,134 @@ mod tests {
         app.choose_disk("/dev/sda");
         assert!(note(&page_says(&mut app, App::disk_page)));
         assert!(!question_says(&mut app).iter().any(|t| t == BITLOCKER_NOTE));
+    }
+
+    /// Every sample page in a whole window as a screen reader finds it (YGG-269; tests/a11y/installer_a11y.sh reads the same
+    /// over AT-SPI): the step it is on in words, no field, combo box, dialog or control without a name, no node a reader cannot
+    /// tell the kind of, a greyed-out Next or Install that says why, and what is chosen on the page checked or selected.
+    #[test]
+    fn every_page_says_its_step_names_its_controls_and_what_is_chosen() {
+        use crate::readers::tests::{name, tree_after};
+        use egui::accesskit::{Action, Node, Role, Toggled};
+        let checked = |n: &Node| n.toggled() == Some(Toggled::True);
+        let selected = |n: &Node| n.is_selected() == Some(true);
+        type Chosen = (Role, &'static str, fn(&Node) -> bool);
+        let chosen: [(&str, usize, Option<Chosen>); 13] = [
+            ("welcome", 1, Some((Role::ListBoxOption, "English (United States)   (en_US.UTF-8)", selected))),
+            ("appearance", 2, Some((Role::RadioButton, "macOS-style", checked))),
+            ("network", 3, None),
+            ("network-hidden", 3, Some((Role::RadioButton, "WPA/WPA2/WPA3 Personal", checked))),
+            ("keyboard", 4, Some((Role::RadioButton, "QWERTY", checked))),
+            ("timezone", 5, None),
+            ("disk", 6, Some((Role::RadioButton, "Sample NVMe 1TB, 1.0 TB", checked))),
+            ("disk-manual", 6, Some((Role::ListBoxOption, "New partition, 530 GB", selected))),
+            ("disk-erase", 6, Some((Role::RadioButton, "Erase the disk", checked))),
+            ("account", 7, None),
+            ("browsers", 8, Some((Role::CheckBox, "Vivaldi", checked))),
+            ("extras", 9, Some((Role::CheckBox, "Sarina", checked))),
+            ("summary", 10, None),
+        ];
+        for (page, step, chosen) in chosen {
+            let mut app = App::new();
+            app.demo(page);
+            let mut frame = eframe::Frame::_new_kittest();
+            let nodes = tree_after(3, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+            let step = format!("Step {step} of 10");
+            assert!(nodes.iter().any(|(_, n)| n.role() == Role::Label && n.value() == Some(step.as_str())), "{page}: {step}");
+            for (_, n) in &nodes {
+                let called = name(&nodes, n).filter(|t| !t.is_empty());
+                assert_ne!(n.role(), Role::Unknown, "{page}: a node a reader cannot tell the kind of: {n:?}");
+                let must = matches!(n.role(), Role::TextInput | Role::PasswordInput | Role::ComboBox | Role::Dialog)
+                    || n.supports_action(Action::Click) && n.role() != Role::ScrollBar;
+                assert!(!must || called.is_some(), "{page}: a {:?} without a name", n.role());
+                if n.role() == Role::Button && matches!(called.as_deref(), Some("Next" | "Skip" | "Install")) && n.is_disabled() {
+                    assert!(n.description().is_some(), "{page}: a greyed-out {called:?} says why");
+                }
+            }
+            if let Some((role, what, state)) = chosen {
+                let it = nodes.iter().find(|(_, n)| n.role() == role && n.label() == Some(what));
+                assert!(it.is_some_and(|(_, n)| state(n)), "{page}: {what} is a {role:?}, chosen: {it:?}");
+            }
+        }
+    }
+
+    /// The Account and Disk pages' fields and choices (YGG-269): every field named after the label above it (or, with only a hint
+    /// to show, after what it is for), what is wrong with a field its description; the disks and the two ways to install radio
+    /// buttons, the chosen ones checked, a disk told apart by its description and one too small greyed out saying so.
+    #[test]
+    fn the_fields_are_named_and_the_choices_say_which_is_chosen() {
+        use crate::readers::tests::{name, named, tree};
+        use egui::accesskit::{Role, Toggled};
+        let pal = theme::palette(true);
+        let s = |t: &str| Some(t.to_string());
+        let fields = [Role::TextInput, Role::PasswordInput];
+        let mut app = App::new();
+        app.demo("account");
+        let nodes = tree(|ui| app.account_page(ui, &pal));
+        assert_eq!(
+            named(&nodes, &fields),
+            [
+                (Role::TextInput, s("Your name")),
+                (Role::TextInput, s("Account name")),
+                (Role::TextInput, s("Computer's name")),
+                (Role::PasswordInput, s("Password")),
+                (Role::PasswordInput, s("Password, the same again")),
+            ]
+        );
+        // a reserved account name: the reason under the field is its description too
+        app.login = "sarina".into();
+        let why = app.missing(Page::Account).expect("sarina is reserved");
+        let nodes = tree(|ui| app.account_page(ui, &pal));
+        let login = nodes.iter().find(|(_, n)| name(&nodes, n).as_deref() == Some("Account name") && n.role() == Role::TextInput);
+        assert_eq!(login.and_then(|(_, n)| n.description()), Some(why.as_str()));
+
+        let mut app = App::new();
+        app.demo("disk");
+        app.disks[1].big_enough = false;
+        let nodes = tree(|ui| app.disk_page(ui, &pal));
+        let radios: Vec<_> = nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::RadioButton)
+            .map(|(_, n)| (n.label().map(str::to_string), n.toggled(), n.is_disabled(), n.description().map(str::to_string)))
+            .collect();
+        let erase = format!("{} gets the whole disk: everything on it is erased", app.os);
+        assert_eq!(
+            radios,
+            [
+                (s("Sample NVMe 1TB, 1.0 TB"), Some(Toggled::True), false, s("/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI")),
+                (
+                    s("Sample SSD 512GB, 512 GB"),
+                    Some(Toggled::False),
+                    true,
+                    s("/dev/sda · SATA · empty. Too small: at least 30 GB are needed")
+                ),
+                (s("Erase the disk"), Some(Toggled::False), false, Some(erase)),
+                (s("Choose partitions"), Some(Toggled::False), false, s("Make, delete and pick partitions yourself")),
+            ],
+            "nothing is chosen for the person on a disk that holds Windows"
+        );
+        assert_eq!(
+            named(&nodes, &fields),
+            [(Role::PasswordInput, s("Encryption password")), (Role::PasswordInput, s("Encryption password, the same again"))]
+        );
+        app.choose_mode(true);
+        let nodes = tree(|ui| app.disk_page(ui, &pal));
+        let mode = |n: &str| nodes.iter().find(|(_, x)| x.label() == Some(n)).and_then(|(_, x)| x.toggled());
+        assert_eq!((mode("Erase the disk"), mode("Choose partitions")), (Some(Toggled::False), Some(Toggled::True)));
+    }
+
+    #[test]
+    fn the_step_and_why_next_waits_in_words() {
+        assert_eq!(step_text(0, 10), "Step 1 of 10");
+        assert_eq!(step_text(9, 10), "Step 10 of 10");
+        let mut app = App::new();
+        app.demo("disk");
+        let why = |app: &App| next_waits_for(app.missing(Page::Disk).as_deref(), false, false);
+        assert_eq!(why(&app).as_deref(), Some("Choose how: erase the disk, or choose partitions"));
+        app.choose_mode(false);
+        assert_eq!(why(&app), None, "the demo's disk page is complete once a way is chosen");
+        assert_eq!(next_waits_for(None, true, false).as_deref(), Some("Checking the network…"));
+        assert_eq!(next_waits_for(None, false, true).as_deref(), Some("This system has no installer"));
     }
 
     /// A page as a screen reader finds it: each node's text (its label or value) in the order of the page.

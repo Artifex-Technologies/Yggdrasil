@@ -495,8 +495,13 @@ fn row_frame(ui: &mut egui::Ui, pal: &Palette, accent: bool, open: bool) -> (egu
     (rect, r)
 }
 
+/// A network's row: to screen readers a button named after the network, whether it is secured, its signal and whether this
+/// computer is on it the description, expanded while its form is open under it.
 fn wifi_row(ui: &mut egui::Ui, pal: &Palette, w: &Wifi, open: bool) -> egui::Response {
     let (rect, r) = row_frame(ui, pal, w.in_use, open);
+    crate::readers::button(&r, &w.ssid);
+    crate::readers::describe(&r, &wifi_said(w));
+    r.ctx.accesskit_node_builder(r.id, |node| node.set_expanded(open));
     let p = ui.painter();
     let fg = if w.in_use { pal.on_accent() } else { pal.text };
     let label = if w.in_use { format!("✔  {}", w.ssid) } else { w.ssid.clone() };
@@ -506,6 +511,17 @@ fn wifi_row(ui: &mut egui::Ui, pal: &Palette, w: &Wifi, open: bool) -> egui::Res
     }
     marks(p, rect, pal, w, fg);
     r
+}
+
+/// What a screen reader says of a network after its name: "Secured, 3 of 4 bars", "Connected, open, 2 of 4 bars".
+fn wifi_said(w: &Wifi) -> String {
+    let n = bars(w.signal);
+    match (w.in_use, w.secured) {
+        (true, true) => format!("Connected, secured, {n} of 4 bars"),
+        (true, false) => format!("Connected, open, {n} of 4 bars"),
+        (false, true) => format!("Secured, {n} of 4 bars"),
+        (false, false) => format!("Open, {n} of 4 bars"),
+    }
 }
 
 /// An address with a Copy button beside it.
@@ -533,8 +549,9 @@ fn form(ui: &mut egui::Ui, pal: &Palette, f: &mut Request, snap: &Snapshot, scro
     let shown = egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 0, top: 6, bottom: 6 }).show(ui, |ui| {
         let mut enter = false;
         if f.hidden {
-            let name =
-                ui.add(egui::TextEdit::singleline(&mut f.ssid).hint_text("Network name").desired_width(300.0).margin(vec2(8.0, 6.0)));
+            let name = ui
+                .add(egui::TextEdit::singleline(&mut f.ssid).hint_text("Network name").desired_width(300.0).margin(vec2(8.0, 6.0)))
+                .accessible_name("Network name");
             if f.ssid.is_empty() && ui.memory(|m| m.focused().is_none()) {
                 name.request_focus();
             }
@@ -548,7 +565,10 @@ fn form(ui: &mut egui::Ui, pal: &Palette, f: &mut Request, snap: &Snapshot, scro
                     } else {
                         pal.field
                     });
-                    if ui.add(b).clicked() {
+                    let r = ui.add(b);
+                    // a choice of one
+                    crate::readers::choice(&r, egui::Role::RadioButton, label, on);
+                    if r.clicked() {
                         f.secured = secured;
                     }
                 }
@@ -557,9 +577,11 @@ fn form(ui: &mut egui::Ui, pal: &Palette, f: &mut Request, snap: &Snapshot, scro
         }
         if asks {
             let hint = if f.hidden || f.ssid.is_empty() { "Password".to_string() } else { format!("Password for “{}”", f.ssid) };
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut f.password).hint_text(hint).password(true).desired_width(300.0).margin(vec2(8.0, 6.0)),
-            );
+            let r = ui
+                .add(
+                    egui::TextEdit::singleline(&mut f.password).hint_text(&hint).password(true).desired_width(300.0).margin(vec2(8.0, 6.0)),
+                )
+                .accessible_name(hint);
             if ui.memory(|m| m.focused().is_none()) && !(f.hidden && f.ssid.is_empty()) {
                 r.request_focus();
             }
@@ -700,6 +722,8 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net) {
             // a network that does not broadcast its name: joined by its name
             let hidden_open = net.form.as_ref().is_some_and(|f| f.hidden);
             let (rect, r) = row_frame(ui, pal, false, hidden_open);
+            crate::readers::button(&r, "Hidden network…");
+            r.ctx.accesskit_node_builder(r.id, |node| node.set_expanded(hidden_open));
             ui.painter().text(
                 rect.left_center() + vec2(12.0, 0.0),
                 Align2::LEFT_CENTER,
@@ -1000,5 +1024,44 @@ mod tests {
         assert_eq!(net.state(), State::Wired, "a cable plugged in and connected");
         assert!(net.online() && net.state().note().is_none(), "the notes go");
         assert!(!net.new_adapter);
+    }
+
+    /// The Network page to screen readers (YGG-269): each network a button by its name, whether it is secured and its signal
+    /// the description, expanded while its form is open; "Hidden network…" a button too; the hidden network's form with its
+    /// fields named and its security a choice of two, the one chosen checked.
+    #[test]
+    fn the_networks_and_the_form_are_named_for_screen_readers() {
+        use crate::readers::tests::{named, tree};
+        use egui::accesskit::{Role, Toggled};
+        let pal = yggdrasil_ui::theme::palette(true);
+        let mut net = Net::new(DEMO);
+        net.snap = Some(demo_snapshot());
+        net.form = Some(Request { hidden: true, secured: true, ..Request::default() });
+        let nodes = tree(|ui| page(ui, &pal, &mut net));
+        let rows: Vec<_> = nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Button && n.is_expanded().is_some())
+            .map(|(_, n)| (n.label().unwrap_or_default(), n.description(), n.is_expanded() == Some(true)))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Example-5G", Some("Secured, 4 of 4 bars"), false),
+                ("Example-Guest", Some("Open, 3 of 4 bars"), false),
+                ("Cafe-Example", Some("Secured, 2 of 4 bars"), false),
+                ("Example-2G", Some("Secured, 1 of 4 bars"), false),
+                ("Hidden network…", None, true),
+            ]
+        );
+        let s = |t: &str| Some(t.to_string());
+        assert_eq!(
+            named(&nodes, &[Role::TextInput, Role::PasswordInput]),
+            [(Role::TextInput, s("Network name")), (Role::PasswordInput, s("Password"))]
+        );
+        let security: Vec<_> = nodes.iter().filter(|(_, n)| n.role() == Role::RadioButton).map(|(_, n)| (n.label(), n.toggled())).collect();
+        assert_eq!(security, [(Some("None"), Some(Toggled::False)), (Some("WPA/WPA2/WPA3 Personal"), Some(Toggled::True))]);
+        // a network this computer is on says so
+        let on = Wifi { in_use: true, ssid: "Example-5G".into(), signal: 40, secured: false, bssids: vec![] };
+        assert_eq!(wifi_said(&on), "Connected, open, 2 of 4 bars");
     }
 }

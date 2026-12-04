@@ -13,6 +13,11 @@ Settings > Date & time and the installer's time zone page both show this picker.
   grouped and sorted by their standard offset from UTC. Each row names its main cities, or the countries for a row named after
   its cities. You can search by city, country, zone name or offset ("UTC-07"), and accents do not matter.
 
+For a screen reader (since 2026-12-04) the list is "Time zones": each row is an item named after its zone, with its UTC offset,
+cities and time now as the description, and the zone chosen is selected. The search field is "Search time zones" and the zoom
+buttons are "Zoom in" and "Zoom out". The map is for the pointer only: it is no stop for Tab and nothing to a reader, since the
+list and the search do everything it does.
+
 What gets saved is always one tz database name:
 
 - the row's main city;
@@ -61,4 +66,6 @@ time that gets set is unaffected: it always comes from the system's tz database.
 - reading the map file back, including a damaged one;
 - which band a point is in (Denver, Chicago, Berlin, Kolkata, the open Pacific);
 - the view's arithmetic;
-- that only the chosen band is drawn in the highlight colour.
+- that only the chosen band is drawn in the highlight colour;
+- what a screen reader finds: the list, its items and the chosen one, the search field and zoom buttons by name, and no map
+  (`the_list_search_and_zoom_are_named_and_the_map_is_left_out`).

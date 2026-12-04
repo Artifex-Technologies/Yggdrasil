@@ -436,15 +436,18 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
     }
     ui.add_space(8.0);
 
-    // the pieces as rows, to choose one
+    // the pieces as rows, to choose one: to screen readers the items of a list "Partitions", each named after its device (or
+    // "New partition", "Free space") and size, what is on it and what it is used as the description, the one chosen selected
     egui::ScrollArea::vertical().id_salt("parts").max_height(170.0).show(ui, |ui| {
+        crate::readers::list(ui, "Partitions");
         for s in &segs {
             let key = s.key();
-            let (title, sub) = match s {
-                Seg::Existing(p) => (format!("{}   {}", p.path, size_text(p.size)), content(p) + if p.mounted { " · in use" } else { "" }),
-                Seg::New(n) => (format!("New partition   {}", size_text(n.size)), "made when installing".to_string()),
-                Seg::Free { size, .. } => (format!("Free space   {}", size_text(*size)), "select to make a partition here".to_string()),
+            let (what, size, sub) = match s {
+                Seg::Existing(p) => (p.path.clone(), p.size, content(p) + if p.mounted { " · in use" } else { "" }),
+                Seg::New(n) => ("New partition".to_string(), n.size, "made when installing".to_string()),
+                Seg::Free { size, .. } => ("Free space".to_string(), *size, "select to make a partition here".to_string()),
             };
+            let title = format!("{what}   {}", size_text(size));
             let role = m
                 .use_of(&key)
                 .filter(|u| !u.mount.is_empty())
@@ -452,6 +455,8 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
                 .unwrap_or_default();
             let on = m.selected.as_deref() == Some(&key);
             let (r, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
+            crate::readers::item(&resp, &format!("{what}, {}", size_text(size)), on);
+            crate::readers::describe(&resp, &if role.is_empty() { sub.clone() } else { format!("{sub}, {role}") });
             if on {
                 ui.painter().rect_filled(r, 6.0, pal.select);
             } else if resp.hovered() {
@@ -496,10 +501,11 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
             let (start, size) = (*start, *size);
             ui.label(RichText::new("New partition in this free space").strong());
             ui.horizontal(|ui| {
-                ui.label("Size");
+                let label = ui.label("Size");
                 // the exact size of the gap is the most: "All of it" really takes all of it (not the whole GB below it)
                 let max = (size as f64 / GB as f64).max(0.3);
-                ui.add(egui::DragValue::new(&mut m.form_size).range(0.3..=max).speed(1.0).suffix(" GB").max_decimals(1));
+                ui.add(egui::DragValue::new(&mut m.form_size).range(0.3..=max).speed(1.0).suffix(" GB").max_decimals(1))
+                    .labelled_by(label.id);
                 if ui.small_button("All of it").clicked() {
                     m.form_size = size as f64 / GB as f64;
                 }
@@ -589,12 +595,13 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
     let _ = table;
 }
 
-/// "Use as" and, when it is made new, the file system.
+/// "Use as" and, when it is made new, the file system. To screen readers the drop-downs are combo boxes named after the label
+/// before them ("Use as", "File system if formatted") or, beside "Use as", "File system".
 fn use_choice(ui: &mut egui::Ui, id: &str, mount: &mut String, fs: &mut String, formatting: bool) {
     ui.horizontal(|ui| {
-        ui.label("Use as");
+        let label = ui.label("Use as");
         let shown = USES.iter().find(|(m, _, _)| m == mount).map(|(_, l, _)| *l).unwrap_or("Not used");
-        egui::ComboBox::from_id_salt(id).selected_text(shown).width(260.0).show_ui(ui, |ui| {
+        let combo = egui::ComboBox::from_id_salt(id).selected_text(shown).width(260.0).show_ui(ui, |ui| {
             for (m, label, opts) in USES {
                 if ui.selectable_label(*mount == m, label).clicked() {
                     *mount = m.to_string();
@@ -604,27 +611,30 @@ fn use_choice(ui: &mut egui::Ui, id: &str, mount: &mut String, fs: &mut String, 
                 }
             }
         });
+        combo.response.labelled_by(label.id);
         let opts = fs_options(mount);
         if formatting && opts.len() > 1 {
-            egui::ComboBox::from_id_salt((id, "fs")).selected_text(fs_name(fs)).show_ui(ui, |ui| {
+            let combo = egui::ComboBox::from_id_salt((id, "fs")).selected_text(fs_name(fs)).show_ui(ui, |ui| {
                 for o in opts {
                     if ui.selectable_label(fs == o, fs_name(o)).clicked() {
                         *fs = o.to_string();
                     }
                 }
             });
+            combo.response.accessible_name("File system");
         }
     });
     if !formatting && fs_options(mount).len() > 1 {
         ui.horizontal(|ui| {
-            ui.label("File system if formatted");
-            egui::ComboBox::from_id_salt((id, "fs2")).selected_text(fs_name(fs)).show_ui(ui, |ui| {
+            let label = ui.label("File system if formatted");
+            let combo = egui::ComboBox::from_id_salt((id, "fs2")).selected_text(fs_name(fs)).show_ui(ui, |ui| {
                 for o in fs_options(mount) {
                     if ui.selectable_label(fs == o, fs_name(o)).clicked() {
                         *fs = o.to_string();
                     }
                 }
             });
+            combo.response.labelled_by(label.id);
         });
     }
 }
@@ -734,5 +744,42 @@ mod tests {
         assert!(kept_esp_note(&parts[0]).contains("checked as the install starts"));
         m.set_use("/dev/vda1", Some(Use { mount: "/boot/efi".into(), format: Some("vfat".into()) }));
         assert_eq!(m.problem(size, &parts, "gpt").as_deref(), Some("An EFI partition formatted for the install needs at least 260 MB"));
+    }
+
+    /// The partitions to screen readers (YGG-269): a list "Partitions" whose items are named after the device (or "New
+    /// partition", "Free space") and size, what is on each and its use the description, the one chosen selected; the "Use as"
+    /// and file system drop-downs are combo boxes by name, and a new partition's size field is named after its label.
+    #[test]
+    fn the_partitions_are_a_list_and_the_drop_downs_are_named() {
+        use crate::readers::tests::{name, named, tree};
+        use egui::accesskit::Role;
+        let (size, parts) = windows_disk();
+        let pal = yggdrasil_ui::theme::palette(true);
+        let end = parts.iter().map(|p| p.start + p.size).max().unwrap();
+        let mut m = Manual::demo(&parts, end, size - end - MIB);
+        let nodes = tree(|u| ui(u, &pal, &mut m, size, &parts, "gpt"));
+        let list = nodes.iter().find(|(_, n)| n.role() == Role::ListBox).expect("a list");
+        assert_eq!(list.1.label(), Some("Partitions"));
+        let items: Vec<_> = nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::ListBoxOption)
+            .map(|(_, n)| (n.label().unwrap_or_default(), n.description().unwrap_or_default(), n.is_selected() == Some(true)))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("/dev/vda1, 300 MB", "EFI system partition (FAT32), as /boot/efi, kept", false),
+                ("/dev/vda2, 299 GB", "NTFS", false),
+                ("New partition, 201 GB", "made when installing, as /, formatted", true),
+            ]
+        );
+        let s = |t: &str| Some(t.to_string());
+        assert_eq!(named(&nodes, &[Role::ComboBox]), [(Role::ComboBox, s("Use as")), (Role::ComboBox, s("File system"))]);
+        // free space chosen: the size field is named after its label
+        m.create.clear();
+        m.selected = m.segments(size, &parts).last().map(Seg::key);
+        let nodes = tree(|u| ui(u, &pal, &mut m, size, &parts, "gpt"));
+        let sized = nodes.iter().find(|(_, n)| n.role() == Role::SpinButton).map(|(_, n)| name(&nodes, n));
+        assert_eq!(sized, Some(s("Size")));
     }
 }

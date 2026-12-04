@@ -141,6 +141,8 @@ jobs:
           (cd packages/settings && cargo build --locked)
           # Minos for the screen-reader test (tests/a11y/settings_a11y.sh)
           (cd packages/minos && cargo build --locked)
+          # the installer for its screen-reader test (tests/a11y/installer_a11y.sh: its --demo pages, nothing installed)
+          (cd packages/installer && cargo build --locked)
           # the session's window keys and log-out (yggdrasil-snap, -close, -logout), on the compositor through yggdrasil-wm
           (cd packages/wm && cargo build --locked)
           # the lock screen's test build goes to a folder of its own, never mixed up with the real one
@@ -162,13 +164,14 @@ jobs:
           YGGDRASIL_TEST_CURSORS="$GITHUB_WORKSPACE/target/test-cursors" \
           YGGDRASIL_TEST_APPS_REQUIRED=1 \
             cargo test --locked --test apps --test behaviour --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input -- --test-threads=2
-      - name: Screen readers, the panel, the lock screen, Settings and Minos (tests/a11y, AT-SPI on an accessibility bus of the test's own)
-        timeout-minutes: 8
+      - name: Screen readers, the panel, the lock screen, Settings, Minos and the installer (tests/a11y, AT-SPI on an accessibility bus of the test's own)
+        timeout-minutes: 10
         run: |
           tests/a11y/panel_a11y.sh target/debug/yggdrasil-panel
           tests/a11y/lock_a11y.sh target/test-auth/debug/yggdrasil-lock
           # egui apps (eframe's AccessKit), drawn in software as in the headless tests above
           tests/a11y/settings_a11y.sh target/debug/yggdrasil-settings target/debug/minos
+          tests/a11y/installer_a11y.sh target/debug/yggdrasil-installer
       - name: The login screen on three screens in cage (the sign-in on the main display only, the others black; power buttons, the default picture, its accessibility copy)
         timeout-minutes: 10
         run: |

@@ -71,7 +71,8 @@ the Disk page; closing the installer then leaves the disk erased; below) → You
 account name made from it, computer's name, password twice) → Browsers (only when the OS offers a list: choose one or more,
 and which is the default; none is allowed, with a note that Agora has them) → the optional parts (only when the OS offers some,
 e.g. Labyrinth's AI and security: Sarina, Heimdall) → Summary (the choices; Install finishes from step 8) → Installing
-(progress, notes, errors; Save the log once it stopped) → Done (Restart now, Save the log; below). Next stays greyed out with the reason beside it until a page is complete.
+(progress, notes, errors; Save the log once it stopped) → Done (Restart now, Save the log; below). Next stays greyed out with the reason beside it until a page is complete (to a screen reader, the reason is Next's description;
+"Screen readers" below).
 
 ![The Disk page's question before the disk work starts (a sample disk)](../assets/screenshots/installer-disk-erase.png)
 
@@ -290,6 +291,59 @@ lock; the screenshots' sample windows (`--demo`) take none, and `--demo already-
 two tries in one process and with two processes, the holder then killed as a crash would end it, and the lock free at once
 (`a_second_installer_finds_the_first_one_s_lock`, `the_lock_goes_with_the_process_that_held_it`), and the second window's
 buttons (`a_second_installer_window_offers_the_first_one`).
+
+### Screen readers
+
+Since 2026-12-04 (YGG-269) a screen reader (Orca, over AT-SPI) hears every page by name and state, also what the installer
+draws by hand. On every page: the window "Install", the step it is on as "Step 3 of 10" (the bars under the title are only a
+picture of it), and Next (or Skip, or Install) with, while it is greyed out, the reason as its description: the line beside it
+on screen comes after the buttons, so the reason is heard on Next itself ("Choose how: erase the disk, or choose partitions",
+"Tick the box to confirm the changes to the disk", "Checking the network…"). Page by page:
+
+- **Welcome** and **Keyboard**: the languages and the keyboards are lists, "Language" and "Keyboard layout", whose items are the
+  lines, the one chosen selected. The keyboard's arrangement (QWERTY, QWERTZ, AZERTY, Dvorak, Colemak, other alphabets) is a
+  choice of radio buttons, what each is for the description; the box to try the keyboard is "Try your keyboard here".
+- **Appearance**: the two layouts are radio buttons; each font card is a radio button named after its font, its line about it
+  the description, the one chosen checked (its name, sample and line are not read a second time).
+- **Network**: each Wi-Fi network is a button named after it, "Secured, 3 of 4 bars" or "Connected, open, 2 of 4 bars" its
+  description, expanded while its form is open under it; "Hidden network…" is a button too. In the form the name field is
+  "Network name", the password field is named after what it asks ("Password for “NAME”"), and the security is a choice of
+  two radio buttons, the one chosen checked.
+- **Time zone**: the search field is "Search time zones"; the list "Time zones" has the rows as items named after the zone,
+  their UTC offset, cities and time now the description ("UTC-07:00 · Denver, Boise, ... · 14:05"), the zone chosen
+  selected; the map's zoom buttons are "Zoom in" and "Zoom out" (greyed out when there is nothing to zoom out of). The map
+  itself is for the pointer only: no Tab stop, nothing to a reader, since the list and the search do what it does. The
+  picker is Settings' Date & time one (packages/tzpicker), so Settings has the same.
+- **Disk**: each disk is a radio button named after its model and size ("Sample NVMe 1TB, 1.0 TB"), what tells it from another
+  disk its description ("/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"), the one chosen checked; one too small is
+  greyed out and says so. Erase the disk and Choose partitions are radio buttons, neither checked until one is chosen. The
+  encryption password fields are "Encryption password" (the keyboard warning, when there is one, its description) and
+  "Encryption password, the same again". By hand, the pieces of the disk are the list "Partitions", each item named after its
+  device (or "New partition", "Free space") and size, what is on it and its use the description ("EFI system partition
+  (FAT32), as /boot/efi, kept"), the one chosen selected; the drop-downs are combo boxes "Use as", "File system" and "File
+  system if formatted", and a new partition's size is "Size". The question before the disk work is a dialog named after it
+  (above).
+- **Your account**: each field is named after the label above it ("Your name", "Account name", "Computer's name", "Password"),
+  the second password "Password, the same again"; what is wrong with a field, shown under it, is its description too.
+- **Browsers** and the **optional parts**: each is a check box named after it, its note the description, checked when chosen;
+  "Default browser", shown when more than one is chosen, is a radio button named after its browser ("Vivaldi as the default
+  browser").
+
+Nothing of this is built while no screen reader listens (egui builds no tree then). Proof: `tests/a11y/installer_a11y.sh`
+(CI, the `compositor-headless` job) runs each `--demo` page (welcome, appearance, network, network-hidden, keyboard, timezone,
+disk, disk-manual, disk-erase, account, browsers, extras, summary) on Yggdrasil's compositor in its headless mode with an
+accessibility bus of its own, reads the tree over AT-SPI as Orca does (`walk_atspi.py --states`) and checks that no entry,
+password field, combo box, dialog or control is without a name and no node is "unknown", that "Step N of 10" is there with
+the page's number, that the chosen language, layout, fonts, security, keyboard, time zone, disk, way to install, partition,
+browser and optional part are checked or selected, and that a greyed-out Next says why; and that a reader's click on Firefox
+checks it and on Erase the disk chooses it and lets Next go on: 122 checks, about 25 seconds. The tree before this change had
+the Wi-Fi rows, the font cards, the time zones and the map as unnamed "unknown" nodes, every field as `entry ""`, nothing
+checked or selected and no step; the test fails with one name, one state, the step or Next's reason taken out. The same in the
+installer's tests: every sample page in a whole window (`every_page_says_its_step_names_its_controls_and_what_is_chosen`), the
+Account and Disk pages' fields and choices (`the_fields_are_named_and_the_choices_say_which_is_chosen`), the Network page
+(`the_networks_and_the_form_are_named_for_screen_readers`), the partitions (`the_partitions_are_a_list_and_the_drop_downs_are_named`)
+and the time zone picker (`the_list_search_and_zoom_are_named_and_the_map_is_left_out`). Not heard with Orca on a real session
+yet.
 
 ## The contract with the OS's program
 

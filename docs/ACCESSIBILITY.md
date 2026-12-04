@@ -1,5 +1,13 @@
 # Accessibility audit (2026-10-16)
 
+**Status 2026-12-04 (YGG-269):** the installer speaks on every page: the step it is on ("Step 3 of 10"), why Next is greyed out
+(its description), each field by the label above it, the Wi-Fi rows, disks, partitions, font cards and time zones by name with
+what is chosen checked or selected, and its drop-downs, search field and zoom buttons by name (docs/INSTALLER.md, "Screen
+readers"). The time zone picker is shared, so Settings > Date & time has the same list, search and buttons, and its map is no
+longer an unnamed Tab stop. Proof: `tests/a11y/installer_a11y.sh` (CI) reads all 13 `--demo` pages over AT-SPI and finds no
+field, combo box, dialog or control without a name and no "unknown" node; the tree before had the hand-drawn rows and cards
+as unnamed "unknown" nodes and every field as `entry ""`. Not heard with Orca on a real session yet.
+
 **Status 2026-12-02 (YGG-234):** what the egui apps draw by hand has a name and a state for screen readers now. The on/off
 switch (`yggdrasil_ui::widgets::switch`) is a toggle button named after its row, pressed when on. In Settings a row that opens a
 page is a button named by its title, its grey line the description (the › after it is skipped); a Wi-Fi network's or a
@@ -105,7 +113,7 @@ on one: those results are listed as "unverified".
 | Lock screen | custom (`yggdrasil-lock`) | **Yes** since 2026-12-01: its window, the password field and what it says (AccessKit over AT-SPI); its on-screen keyboard's button and keys since 2026-12-02 | Password typing and Enter only | the account's own text size and high contrast since 2026-12-02; an on-screen keyboard of its own (item 8) |
 | Login screen | custom (`yggdrasil-greeter`, the lock's code) | **Yes** since 2026-12-02: the window "Sign in", the password field, the power buttons with their labels, the session and the account as combo boxes with their names (YGG-92) and what it says (the lock's a11y.rs) | Typing, Enter, Up/Down for the account, F2 for the session, Tab to the power buttons and Enter on them; by touch, drop-downs for the session and the account (item 8) | text size and high contrast when an account shares them (item 4); the lock screen's on-screen keyboard (item 8) |
 | Calculator | egui | as above | as above | |
-| Boot menu / installer | GRUB / `yggdrasil-installer` (egui, eframe 0.38) | installer: as the egui apps above (not checked on its own yet); GRUB: none | installer: Tab and arrows in egui widgets | Labyrinth's live medium has a boot entry with speech (the console read aloud by espeakup; item 6); Calamares is no longer used (removed from Labyrinth's ISO on 2026-11-07) |
+| Boot menu / installer | GRUB / `yggdrasil-installer` (egui, eframe 0.38) | installer: **Yes** since 2026-12-04 (YGG-269, status above): every page by name and state, the step it is on and why Next waits, checked over AT-SPI (`tests/a11y/installer_a11y.sh`); GRUB: none | installer: Tab and arrows in egui widgets | Labyrinth's live medium has a boot entry with speech (the console read aloud by espeakup; item 6); Calamares is no longer used (removed from Labyrinth's ISO on 2026-11-07) |
 | Compositor features (zoom, high contrast colours, sticky keys) | were KWin and kaccess; today Yggdrasil's compositor | | Super+Alt+= / - / 0 for the zoom | The compositor zooms around the pointer (also Zoom in Settings > Accessibility). High contrast is a palette of the egui apps, the panel and the lock and login screens, not the compositor's. **Sticky, slow and bounce keys are missing since KDE left (2026-10-24)** |
 
 On this machine (rechecked 2026-11-04): the AT-SPI bus is running (`at-spi2-core` is installed); **Orca and Speech Dispatcher are not

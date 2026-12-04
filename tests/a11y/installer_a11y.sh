@@ -1,0 +1,314 @@
+#!/bin/bash
+# The installer for screen readers (YGG-269): every page of its --demo read over AT-SPI the way Orca finds it.
+#
+# The installer is an egui app: eframe describes its window to screen readers through AccessKit over AT-SPI, and what it draws
+# by hand (Wi-Fi rows, disks, partitions, font cards, time zones, the step it is on) gives egui its role, name and state. This
+# runs the installer's sample pages (`--demo PAGE`: sample disks, made-up networks and account, nothing installed or joined,
+# NetworkManager never asked) one after the other on Yggdrasil's compositor in its headless mode, drawn in software, with an
+# accessibility bus of its own switched on before the installer starts, as when Orca already runs; each page's tree is read
+# from the registry's desktop down with each control's state (walk_atspi.py --states). On every page it checks that no entry,
+# password field, combo box or dialog, and no control a reader can click, is left without a name, and that no node is of an
+# unknown kind (egui's "unknown": a click target it was told nothing about); that the step indicator is in the tree as "Step N of 10" with the page's number; that what is chosen on the page is checked or
+# selected (the language, the layout and fonts, the hidden network's security, the keyboard's arrangement and layout, the time
+# zone, the disk, the way to install, the partition, the browser, the optional part); and that a greyed-out Next (or Install)
+# says why in its description. Then a reader's clicks: Firefox on the Browsers page becomes checked, and Erase the disk on the
+# Disk page becomes checked and lets Next go on.
+#
+#   tests/a11y/installer_a11y.sh [path/to/yggdrasil-installer]
+#       default: target/debug/yggdrasil-installer (cargo build in packages/installer); Yggdrasil's compositor:
+#       $YGGDRASIL_COMPOSITOR, else target/debug/yggdrasil-compositor
+#       INSTALLER_A11Y_TREES=DIR keeps each page's tree in DIR (PAGE.tree), to compare a build with another
+#
+# It never touches the running desktop: every program starts from an empty environment with the test's own runtime folder,
+# Wayland socket, home folder, session bus and accessibility bus, no system bus (as panel_a11y.sh). `--demo` never installs
+# anything and never asks for an administrator password.
+# Needs dbus-daemon, busctl, at-spi2-core, python-dbus and Mesa (the installer draws through EGL in software, llvmpipe).
+# Exit status: 0 passed, 1 failed, 2 something needed is missing.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+installer=$(realpath -m "${1:-$repo/target/debug/yggdrasil-installer}")
+comp=$(realpath -m "${YGGDRASIL_COMPOSITOR:-$repo/target/debug/yggdrasil-compositor}")
+for b in "$installer" "$comp"; do [ -x "$b" ] || { echo "installer_a11y.sh: missing $b (cargo build it first)"; exit 2; }; done
+libexec() { local d; for d in /usr/lib /usr/libexec /usr/lib/at-spi2-core; do [ -x "$d/$1" ] && { echo "$d/$1"; return; }; done; }
+launcher=$(libexec at-spi-bus-launcher)
+registry=$(libexec at-spi2-registryd)
+[ -n "$launcher" ] && [ -n "$registry" ] || { echo "installer_a11y.sh: needs at-spi2-core (at-spi-bus-launcher, at-spi2-registryd)"; exit 2; }
+for t in dbus-daemon busctl python3; do command -v "$t" > /dev/null || { echo "installer_a11y.sh: needs $t"; exit 2; }; done
+python3 -I -c 'import dbus' 2> /dev/null || { echo "installer_a11y.sh: needs python-dbus"; exit 2; }
+mesa=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+[ -f "$mesa" ] || { echo "installer_a11y.sh: needs Mesa's EGL ($mesa)"; exit 2; }
+keep=${INSTALLER_A11Y_TREES:-}
+[ -z "$keep" ] || mkdir -p "$keep" || { echo "installer_a11y.sh: cannot make $keep"; exit 2; }
+
+# short: a socket's path must fit in 108 bytes
+W=$(mktemp -d "${TMPDIR:-/tmp}/ygg-a11y.XXXXXX")
+mkdir -p "$W/run" "$W/home/.config/yggdrasil"
+chmod 0700 "$W/run"
+S=unix:path=$W/bus
+# an array, not a function: a program started in the background with it has its own pid in $! (a function would run in a
+# subshell of its own, and killing that subshell would leave the program running)
+in_test=(env -i PATH=/usr/bin LANG=C.UTF-8 HOME="$W/home" XDG_RUNTIME_DIR="$W/run" DBUS_SESSION_BUS_ADDRESS="$S"
+    DBUS_SYSTEM_BUS_ADDRESS="unix:path=$W/no-system-bus" GSETTINGS_BACKEND=memory)
+bus() { "${in_test[@]}" busctl --address="$S" "$@"; }
+# the test's processes still running: they carry its runtime folder
+ours() {
+    local p
+    for p in /proc/[0-9]*; do grep -qzxF "XDG_RUNTIME_DIR=$W/run" "$p/environ" 2> /dev/null && echo "${p#/proc/}"; done
+}
+pids=()
+cleanup() {
+    local i left
+    for ((i = ${#pids[@]} - 1; i >= 0; i--)); do kill "${pids[i]}" 2> /dev/null; wait "${pids[i]}" 2> /dev/null; done
+    left=$(ours)
+    if [ -n "$left" ]; then
+        echo "note  ended what was left running: $(for p in $left; do cat "/proc/$p/comm"; done 2> /dev/null | tr '\n' ' ')"
+        kill $left 2> /dev/null
+        for _ in $(seq 20); do [ -z "$(ours)" ] && break; sleep 0.1; done
+    fi
+    rm -rf "$W"
+}
+trap cleanup EXIT
+
+cat > "$W/bus.conf" << EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type><listen>$S</listen>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
+EOF
+"${in_test[@]}" dbus-daemon --config-file="$W/bus.conf" --nofork > /dev/null 2>&1 &
+pids+=($!)
+for _ in $(seq 50); do [ -S "$W/bus" ] && break; sleep 0.1; done
+[ -S "$W/bus" ] || { echo "installer_a11y.sh: the session bus did not start"; exit 1; }
+
+# the accessibility bus, as a desktop session has it: the launcher owns org.a11y.Bus (GetAddress, IsEnabled) and starts the
+# bus itself (a plain dbus-daemon, its socket in the runtime folder); the registry is the desktop that screen readers start from
+"${in_test[@]}" ATSPI_DBUS_IMPLEMENTATION=dbus-daemon "$launcher" --launch-immediately > "$W/launcher.log" 2>&1 &
+pids+=($!)
+for _ in $(seq 50); do bus status org.a11y.Bus > /dev/null 2>&1 && break; sleep 0.1; done
+A=$(bus call org.a11y.Bus /org/a11y/bus org.a11y.Bus GetAddress 2> /dev/null | sed -n 's/^s "\(.*\)"$/\1/p')
+case "$A" in
+    "unix:path=$W/"*) ;;
+    *) echo "installer_a11y.sh: no accessibility bus of the test's own (got '$A')"; cat "$W/launcher.log"; exit 1 ;;
+esac
+a11y() { "${in_test[@]}" busctl --address="$A" "$@"; }
+"${in_test[@]}" AT_SPI_BUS_ADDRESS="$A" "$registry" > "$W/registry.log" 2>&1 &
+pids+=($!)
+for _ in $(seq 50); do a11y status org.a11y.atspi.Registry > /dev/null 2>&1 && break; sleep 0.1; done
+a11y status org.a11y.atspi.Registry > /dev/null 2>&1 || { echo "installer_a11y.sh: the registry did not start"; cat "$W/registry.log"; exit 1; }
+
+"${in_test[@]}" YGGDRASIL_COMPOSITOR_XWAYLAND=0 "$comp" --headless --size 1600x900 > "$W/compositor.log" 2>&1 &
+pids+=($!)
+up=""
+for _ in $(seq 100); do
+    sock=$(sed -n 's/^WAYLAND_DISPLAY=//p' "$W/compositor.log" | head -1)
+    ctl_sock=$(sed -n 's/^YGGDRASIL_COMPOSITOR_CTL=//p' "$W/compositor.log" | head -1)
+    [ -n "$sock" ] && [ -S "$W/run/$sock" ] && [[ $ctl_sock == "$W/run/"* ]] && [ -S "$ctl_sock" ] && { up=1; break; }
+    sleep 0.1
+done
+[ -n "$up" ] || { echo "installer_a11y.sh: the compositor did not start"; cat "$W/compositor.log"; exit 1; }
+ctl() { "${in_test[@]}" "$comp" ctl --socket "$ctl_sock" "$@"; }
+
+# a screen reader is running: accessibility is on before the installer starts
+bus set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
+# AccessKit names the application after the program's file; the tree with each control's state
+walk() { "${in_test[@]}" AT_SPI_BUS_ADDRESS="$A" python3 -I "$here/walk_atspi.py" "$(basename "$installer")" "$@"; }
+# walk_until FILE PATTERN: the tree into FILE, again until a line of it is PATTERN (a grep -E pattern for the whole line)
+walk_until() {
+    for _ in $(seq 50); do
+        walk --states > "$1" 2>> "$W/walk.log" && grep -qxE "$2" "$1" && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+fails=0
+check() { # check WHAT COMMAND...: "ok" when the command succeeds, else "FAIL"
+    local what=$1
+    shift
+    if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; fails=$((fails + 1)); fi
+}
+has() { grep -qxE "$2" "$1"; }
+# a node a reader cannot name: an entry, a password field, a combo box or a dialog without a name, any control a reader can
+# click without one (a scroll bar's name is empty everywhere), or a node of no known role ("unknown": egui was not told what
+# it is, or "role N": a role walk_atspi.py does not know)
+unnamed() {
+    ! grep -E '^ *(entry|password text|combo box|dialog) ""' "$1" | grep -q . &&
+        ! grep -E '^ *[a-z ]+ ""( - .*)?( \[[a-z,]+\])? actions=' "$1" | grep -v '^ *scroll bar ' | grep -q . &&
+        ! grep -qE '^ *(unknown|role [0-9]+) ' "$1"
+}
+# a greyed-out Next, Skip or Install says why: its description
+next_says_why() { ! grep -E '^ *button "(Next|Skip|Install)"( \[[a-z,]*disabled[a-z,]*\])? actions=' "$1" | grep -q disabled; }
+
+installer_pid=""
+# show PAGE: the installer's sample PAGE, until its window's buttons are in its tree, and a second more (a list scrolls to what
+# is chosen in it in its first frames); the tree in $W/PAGE.tree
+show() {
+    local page=$1 shown=""
+    "${in_test[@]}" USER=example WAYLAND_DISPLAY="$sock" LIBGL_ALWAYS_SOFTWARE=1 __EGL_VENDOR_LIBRARY_FILENAMES="$mesa" \
+        WGPU_BACKEND=gl "$installer" --demo "$page" > "$W/$page.log" 2>&1 &
+    installer_pid=$!
+    pids+=($!)
+    for _ in $(seq 1200); do
+        ctl windows 2> /dev/null | awk -F'\t' '$1 == "yggdrasil-installer" && $4 != "0x0" { f = 1 } END { exit !f }' &&
+            { shown=1; break; }
+        kill -0 "$installer_pid" 2> /dev/null || break
+        sleep 0.1
+    done
+    [ -n "$shown" ] || { echo "installer_a11y.sh: the installer's window did not show (--demo $page)"; tail -20 "$W/$page.log"; return 1; }
+    for _ in $(seq 100); do
+        walk --states > "$W/$page.tree" 2>> "$W/walk.log" && grep -qE '^ +button "Close"' "$W/$page.tree" && break
+        sleep 0.2
+    done
+    sleep 1
+    walk --states > "$W/$page.tree" 2>> "$W/walk.log"
+    [ -z "$keep" ] || cp "$W/$page.tree" "$keep/$page.tree"
+}
+# done_with: the installer of this page ended, and gone from the registry before the next one starts
+done_with() {
+    kill "$installer_pid" 2> /dev/null
+    wait "$installer_pid" 2> /dev/null
+    for _ in $(seq 50); do walk > /dev/null 2>&1 || break; sleep 0.1; done
+}
+
+running() { kill -0 "$installer_pid" 2> /dev/null; }
+shown_tree=""
+# PAGE STEP: each sample page, and the number of its step among the ten
+for p in welcome:1 appearance:2 network:3 network-hidden:3 keyboard:4 timezone:5 disk:6 disk-manual:6 disk-erase:6 account:7 \
+    browsers:8 extras:9 summary:10; do
+    page=${p%:*}
+    step=${p#*:}
+    echo "--demo $page"
+    if ! show "$page"; then
+        fails=$((fails + 1))
+        done_with
+        continue
+    fi
+    t=$W/$page.tree
+    check "$page: the window, named after its title" has "$t" '  frame "Install"'
+    check "$page: no entry, field, combo box, dialog or control without a name, no unknown node" unnamed "$t"
+    check "$page: the step indicator, Step $step of 10" has "$t" " +label \"Step $step of 10\""
+    check "$page: a greyed-out Next says why" next_says_why "$t"
+    case $page in
+        welcome)
+            check "$page: the languages, a list" has "$t" ' +list box "Language"'
+            check "$page: the language chosen, selected" has "$t" ' +list item "English \(United States\)   \(en_US\.UTF-8\)" \[selected\] actions=click'
+            ;;
+        appearance)
+            check "$page: the layout chosen, checked" has "$t" ' +radio button "macOS-style" \[checked\] actions=click'
+            check "$page: the other layout, not checked" has "$t" ' +radio button "Windows-style" actions=click'
+            # the font cards only when the computer has fonts to choose from (find_choices, through fontconfig): then the
+            # page has its Font heading
+            if grep -qxE ' +label "Font"' "$t"; then
+                check "$page: the text font chosen, checked" has "$t" ' +radio button "Atkinson Hyperlegible" - .* \[checked\] actions=click'
+                check "$page: the code font chosen, checked" has "$t" ' +radio button "Atkinson Hyperlegible Mono" - .* \[checked\] actions=click'
+                check "$page: a font not chosen, described, not checked" has "$t" ' +radio button "Lexend" - [^[]+ actions=click'
+            else
+                echo "note  no font cards here (the medium's fonts are not on this computer)"
+            fi
+            ;;
+        network)
+            check "$page: a Wi-Fi network, a button named after it" has "$t" ' +button "Example-5G" - Secured, 4 of 4 bars actions=click'
+            check "$page: an open one" has "$t" ' +button "Example-Guest" - Open, 3 of 4 bars actions=click'
+            check "$page: the hidden network's row" has "$t" ' +button "Hidden network…" actions=click'
+            ;;
+        network-hidden)
+            check "$page: the hidden network's name field" has "$t" ' +entry "Network name" actions=.*'
+            check "$page: its password field" has "$t" ' +password text "Password" actions=.*'
+            check "$page: the security chosen, checked" has "$t" ' +radio button "WPA/WPA2/WPA3 Personal" \[checked\] actions=click'
+            check "$page: the other security, not checked" has "$t" ' +radio button "None" actions=click'
+            check "$page: the real address, ticked" has "$t" " +check box \"Use this computer's real address .*\" \[checked\] actions=click"
+            ;;
+        keyboard)
+            check "$page: the arrangement chosen, checked" has "$t" ' +radio button "QWERTY" - Most keyboards \[checked\] actions=click'
+            check "$page: another arrangement, not checked" has "$t" ' +radio button "AZERTY" - French, Belgian actions=click'
+            check "$page: the keyboards, a list" has "$t" ' +list box "Keyboard layout"'
+            # the keyboards are XKB's (xkeyboard-config's list)
+            if [ -f /usr/share/X11/xkb/rules/base.lst ]; then
+                check "$page: the keyboard chosen, selected" has "$t" ' +list item "[^"]*\(us\)" \[selected\] actions=click'
+            else
+                echo "note  no keyboard list here (no /usr/share/X11/xkb/rules/base.lst)"
+            fi
+            check "$page: the box to try it, named" has "$t" ' +entry "Try your keyboard here" actions=.*'
+            ;;
+        timezone)
+            check "$page: the search field, named" has "$t" ' +entry "Search time zones" actions=.*'
+            check "$page: the zoom buttons" has "$t" ' +button "Zoom in" actions=click'
+            check "$page: and" has "$t" ' +button "Zoom out"( \[disabled\])?( actions=click)?'
+            check "$page: the time zones, a list" has "$t" ' +list box "Time zones"'
+            # the zones are the system's tz database's
+            if [ -f /usr/share/zoneinfo/zone.tab ]; then
+                check "$page: the zone chosen, selected, its offset, cities and time the description" \
+                    has "$t" ' +list item "Mountain Time \(US & Canada\)" - UTC-07:00 · Denver.* \[selected\] actions=click'
+            else
+                echo "note  no time zones here (no /usr/share/zoneinfo/zone.tab)"
+            fi
+            ;;
+        disk)
+            check "$page: the disk chosen, checked, told apart by its description" \
+                has "$t" ' +radio button "Sample NVMe 1TB, 1\.0 TB" - /dev/nvme0n1 · NVMe · Windows \(NTFS 400 GB\), Recovery, EFI \[checked\] actions=click'
+            check "$page: the other disk, not checked" has "$t" ' +radio button "Sample SSD 512GB, 512 GB" - /dev/sda · SATA · empty actions=click'
+            check "$page: the ways to install, neither chosen yet" has "$t" ' +radio button "Erase the disk" - .* actions=click'
+            check "$page: and" has "$t" ' +radio button "Choose partitions" - .* actions=click'
+            check "$page: the encryption password fields, named" has "$t" ' +password text "Encryption password" actions=.*'
+            check "$page: and" has "$t" ' +password text "Encryption password, the same again" actions=.*'
+            check "$page: Next says why it waits" \
+                has "$t" ' +button "Next" - Choose how: erase the disk, or choose partitions \[disabled\] actions=click'
+            ;;
+        disk-manual)
+            check "$page: the disk chosen, checked" has "$t" ' +radio button "Sample NVMe 1TB, 1\.0 TB" - .* \[checked\] actions=click'
+            check "$page: the way to install chosen, checked" has "$t" ' +radio button "Choose partitions" - .* \[checked\] actions=click'
+            check "$page: the partitions, a list" has "$t" ' +list box "Partitions"'
+            check "$page: a partition, named, what is on it the description" \
+                has "$t" ' +list item "/dev/nvme0n1p3, 400 GB" - Windows \(NTFS\) actions=click'
+            check "$page: the partition chosen, selected" has "$t" ' +list item "New partition, [0-9]+ GB" - made when installing, as /, formatted \[selected\] actions=click'
+            check "$page: its use, a combo box named after its label" has "$t" ' +combo box "Use as"( - .*)? actions=.*'
+            check "$page: its file system, a combo box" has "$t" ' +combo box "File system"( - .*)? actions=.*'
+            ;;
+        disk-erase)
+            check "$page: the question, a dialog named after it" has "$t" ' +dialog "Erase Sample NVMe 1TB \(1\.0 TB\) and start copying\?"'
+            check "$page: the way to install chosen, checked" has "$t" ' +radio button "Erase the disk" - .* \[checked\] actions=click'
+            ;;
+        account)
+            for f in "Your name" "Account name" "Computer's name"; do
+                check "$page: the field $f, named after its label" has "$t" " +entry \"$f\" actions=.*"
+            done
+            check "$page: the password, named after its label" has "$t" ' +password text "Password" actions=.*'
+            check "$page: and again" has "$t" ' +password text "Password, the same again" actions=.*'
+            ;;
+        browsers)
+            check "$page: the browser chosen, a check box, checked" has "$t" ' +check box "Vivaldi" - .* \[checked\] actions=click'
+            check "$page: one not chosen" has "$t" ' +check box "Firefox" - .* actions=click'
+            # a reader's click chooses Firefox, and the default browser can then be chosen
+            walk --press "Firefox" 2>> "$W/walk.log"
+            walk_until "$W/browsers2.tree" ' +check box "Firefox" - .* \[checked\] actions=click'
+            check "$page: a reader's click chooses a browser, and it says so" has "$W/browsers2.tree" ' +check box "Firefox" - .* \[checked\] actions=click'
+            check "$page: the default browser, a radio button named after the browser" \
+                has "$W/browsers2.tree" ' +radio button "Vivaldi as the default browser" \[checked\] actions=click'
+            check "$page: no control without a name after it" unnamed "$W/browsers2.tree"
+            ;;
+        extras)
+            check "$page: the part chosen, a check box, checked" has "$t" ' +check box "Sarina" - Your local AI assistant \[checked\] actions=click'
+            check "$page: one not chosen" has "$t" ' +check box "Heimdall" - Watches this computer for attacks actions=click'
+            ;;
+        summary)
+            check "$page: the box to tick, named" has "$t" ' +check box "I understand that the changes listed above .*" actions=click'
+            check "$page: Install says why it waits" \
+                has "$t" ' +button "Install" - Tick the box to confirm the changes to the disk \[disabled\] actions=click'
+            ;;
+    esac
+    if [ "$page" = disk ]; then
+        # a reader's click chooses Erase the disk: checked, and Next no longer waits
+        walk --press "Erase the disk" 2>> "$W/walk.log"
+        walk_until "$W/disk2.tree" ' +radio button "Erase the disk" - .* \[checked\] actions=click'
+        check "$page: a reader's click chooses Erase the disk, and it says so" has "$W/disk2.tree" ' +radio button "Erase the disk" - .* \[checked\] actions=click'
+        check "$page: Next goes on then" has "$W/disk2.tree" ' +button "Next" actions=click'
+    fi
+    check "$page: the installer is still running" running
+    # the tree of the first page with a failure, to see why
+    [ "$fails" = 0 ] || [ -n "$shown_tree" ] || { shown_tree=1; echo "The tree of --demo $page (the first 60 lines):"; head -60 "$t"; }
+    done_with
+done
+[ -s "$W/walk.log" ] && tail -5 "$W/walk.log"
+[ "$fails" = 0 ] && { echo "installer_a11y.sh: passed"; exit 0; }
+echo "installer_a11y.sh: $fails failed"
+exit 1
