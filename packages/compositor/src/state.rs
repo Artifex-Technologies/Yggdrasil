@@ -3512,8 +3512,10 @@ impl App {
                 let factor = if own_settings { self.scroll_factor_of(&event.device().name()) } else { 1.0 };
                 let of = |a: Axis| (event.amount(a), event.amount_v120(a));
                 let frame = crate::input::axis_frame(event.time(), event.source(), factor, of(Axis::Horizontal), of(Axis::Vertical));
-                pointer.axis(self, frame);
-                pointer.frame(self);
+                if let Some(frame) = frame {
+                    pointer.axis(self, frame);
+                    pointer.frame(self);
+                }
             }
             _ => {}
         }

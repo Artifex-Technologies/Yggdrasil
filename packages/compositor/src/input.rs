@@ -197,20 +197,24 @@ pub fn scroll(m: &Mouse, v: f64) -> f64 {
     v * m.scroll * if m.natural { -1.0 } else { 1.0 }
 }
 
-/// One scroll event as programs get it (wl_pointer's axis frame). `h` and `v` are libinput's value for the horizontal and the
-/// vertical axis (None: that axis is not in the event) and its wheel steps (120 a notch); `factor` is input.conf's scroll
-/// factor. A touchpad (finger) tells that an axis stopped with a value of 0 on it; only then is axis_stop sent for that axis.
-/// An axis that is not in the event did not stop: a vertical two-finger scroll is not a stop of the horizontal axis on every
-/// frame (the laptop, 2026-11-19).
+/// One scroll event as programs get it (wl_pointer's axis frame), or None when it holds nothing to tell. `h` and `v` are
+/// libinput's value for the horizontal and the vertical axis (None: that axis is not in the event) and its wheel steps (120 a
+/// notch); `factor` is input.conf's scroll factor. A touchpad (finger) and scrolling by moving the pointer (continuous: a
+/// TrackPoint with its middle button held, a mouse's scroll button) tell that an axis stopped with a value of 0 on it; only
+/// then is axis_stop sent for that axis, as wlroots does (YGG-245: a TrackPoint's scroll had no end, and a program waiting for
+/// one may stop scrolling). An axis that is not in the event did not stop: a vertical two-finger scroll is not a stop of the
+/// horizontal axis on every frame (the laptop, 2026-11-19). A frame with nothing but its source is not sent: the protocol's
+/// axis_source never comes on its own (a wheel's event of 0 is no scroll).
 pub fn axis_frame(
     time: InputTime,
     source: smithay::backend::input::AxisSource,
     factor: f64,
     h: (Option<f64>, Option<f64>),
     v: (Option<f64>, Option<f64>),
-) -> smithay::input::pointer::AxisFrame {
+) -> Option<smithay::input::pointer::AxisFrame> {
     use smithay::backend::input::{Axis, AxisSource};
     let mut frame = smithay::input::pointer::AxisFrame::new(time).source(source);
+    let mut told = false;
     for (a, (amount, v120)) in [(Axis::Horizontal, h), (Axis::Vertical, v)] {
         let value = factor * amount.unwrap_or_else(|| v120.unwrap_or(0.0) * 15.0 / 120.0);
         if value != 0.0 {
@@ -218,12 +222,14 @@ pub fn axis_frame(
             if let Some(d) = v120 {
                 frame = frame.v120(a, d as i32);
             }
+            told = true;
         }
-        if source == AxisSource::Finger && amount == Some(0.0) {
+        if matches!(source, AxisSource::Finger | AxisSource::Continuous) && amount == Some(0.0) {
             frame = frame.stop(a);
+            told = true;
         }
     }
-    frame
+    told.then_some(frame)
 }
 
 /// How far the pointer goes for a movement of the mouse (libinput's flat profile: times 1 + speed).
@@ -284,7 +290,8 @@ mod tests {
             1.0,
             (None, None),
             (Some(-3.5), None),
-        );
+        )
+        .unwrap();
         assert_eq!((f.axis, f.stop, f.source), ((0.0, -3.5), (false, false), Some(AxisSource::Finger)));
         // the fingers lifted: libinput's 0 on the vertical axis is its stop
         let f = super::axis_frame(
@@ -293,7 +300,8 @@ mod tests {
             1.0,
             (None, None),
             (Some(0.0), None),
-        );
+        )
+        .unwrap();
         assert_eq!(f.stop, (false, true));
         let f = super::axis_frame(
             smithay::backend::input::InputTime::from_millis(20),
@@ -301,7 +309,8 @@ mod tests {
             1.0,
             (Some(0.0), None),
             (Some(0.0), None),
-        );
+        )
+        .unwrap();
         assert_eq!(f.stop, (true, true), "both stopped");
         // a wheel never stops; its notches are kept, the value comes from them when libinput gives none, times the factor
         let f = super::axis_frame(
@@ -310,8 +319,10 @@ mod tests {
             2.0,
             (None, None),
             (None, Some(120.0)),
-        );
+        )
+        .unwrap();
         assert_eq!((f.axis, f.v120, f.stop), ((0.0, 30.0), Some((0, 120)), (false, false)));
+        // a wheel's event of 0 is no frame at all (never a lone axis_source)
         let f = super::axis_frame(
             smithay::backend::input::InputTime::from_millis(30),
             AxisSource::Wheel,
@@ -319,7 +330,29 @@ mod tests {
             (None, None),
             (Some(0.0), Some(0.0)),
         );
-        assert_eq!(f.stop, (false, false));
+        assert!(f.is_none(), "{f:?}");
+    }
+
+    /// YGG-245: scrolling by moving the pointer (a TrackPoint with its middle button held) ends with libinput's 0, and that is
+    /// axis_stop as a touchpad's is; a frame with nothing in it but its source is not sent. Wheel clicks are as before.
+    #[test]
+    fn a_continuous_scroll_ends_with_a_stop_and_no_lone_source() {
+        use smithay::backend::input::{AxisSource, InputTime};
+        let f = super::axis_frame(InputTime::from_millis(10), AxisSource::Continuous, 1.0, (None, None), (Some(4.0), None)).unwrap();
+        assert_eq!((f.axis, f.v120, f.stop, f.source), ((0.0, 4.0), None, (false, false), Some(AxisSource::Continuous)));
+        let f = super::axis_frame(InputTime::from_millis(20), AxisSource::Continuous, 1.0, (None, None), (Some(0.0), None)).unwrap();
+        assert_eq!((f.axis, f.stop, f.source), ((0.0, 0.0), (false, true), Some(AxisSource::Continuous)), "the end is a stop");
+        let f = super::axis_frame(InputTime::from_millis(20), AxisSource::Continuous, 1.0, (Some(0.0), None), (Some(0.0), None)).unwrap();
+        assert_eq!(f.stop, (true, true));
+        // nothing on either axis: no frame (wl_pointer.axis_source alone in a frame is what the protocol rules out)
+        for source in [AxisSource::Continuous, AxisSource::Finger, AxisSource::Wheel, AxisSource::WheelTilt] {
+            assert!(super::axis_frame(InputTime::from_millis(30), source, 1.0, (None, None), (None, None)).is_none(), "{source:?}");
+        }
+        // a wheel click: its value and notch, no stop, as before
+        let f = super::axis_frame(InputTime::from_millis(40), AxisSource::Wheel, 1.0, (None, None), (Some(15.0), Some(120.0))).unwrap();
+        assert_eq!((f.axis, f.v120, f.stop, f.source), ((0.0, 15.0), Some((0, 120)), (false, false), Some(AxisSource::Wheel)));
+        let f = super::axis_frame(InputTime::from_millis(50), AxisSource::Wheel, 1.0, (Some(-15.0), Some(-120.0)), (None, None)).unwrap();
+        assert_eq!((f.axis, f.v120, f.stop), ((-15.0, 0.0), Some((-120, 0)), (false, false)));
     }
 
     use super::*;
