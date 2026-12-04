@@ -17,18 +17,18 @@ license=('MPL-2.0')
 # the six reading fonts: Appearance > Fonts offers them on every system (Atkinson Hyperlegible and Atkinson Hyperlegible Mono,
 # the defaults, come with yggdrasil-theme too; fonts depend on nothing, so no cycle). Arch's ttf-atkinson-hyperlegible, the
 # other five from Labyrinth's [labyrinth] repository. rclone and fuse3: Apps > Minos > Cloud drives signs in to a cloud drive
-# and mounts it, on every system, older installs too (YGG-255)
+# and mounts it, on every system, older installs too (YGG-255). vulkan-tools: Games' launch option (yggdrasil-gpu-run) names
+# each card to Proton by its Vulkan name (vulkaninfo); without it the option is still offered and Proton may draw on another card
 depends=('gcc-libs' 'yggdrasil-spell' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libglvnd' 'fontconfig'
          'networkmanager' 'bluez-utils' 'libpulse' 'power-profiles-daemon' 'pciutils' 'polkit'
          'ttf-atkinson-hyperlegible' 'ttf-atkinson-hyperlegible-next' 'ttf-atkinson-hyperlegible-mono' 'ttf-lexend'
-         'otf-opendyslexic' 'otf-opendyslexic-mono' 'rclone' 'fuse3')
+         'otf-opendyslexic' 'otf-opendyslexic-mono' 'rclone' 'fuse3' 'vulkan-tools')
 optdepends=('ufw: firewall page'
             'hwdata: Wi-Fi & Network: who made each access point (the IEEE list, read offline; pciutils brings it too)'
             "cuda: the graphics card unlock's correctness check and benchmark (gpuunlock bench)"
             'plymouth: the boot screen (Appearance > Boot screen)'
             'grub: the graphics card unlock picks its boot entry for one start (Power, Developer options)'
             'nvidia-utils: the Graphics card page (Power, Developer options): readout and fan control'
-            'vulkan-tools: Games: the exact name of each card, so Proton draws on the chosen card'
             'lsfg-vk: Games: frame generation (Lossless Scaling), from Agora'
             'iio-sensor-proxy: a 2-in-1 turns its screen with the device (tablet mode)'
             'wvkbd: the on-screen keyboard (tablet mode, Super+Ctrl+O, the top bar button), from Agora'
