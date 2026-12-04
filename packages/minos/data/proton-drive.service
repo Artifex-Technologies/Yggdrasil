@@ -1,6 +1,6 @@
 # systemd USER unit (shipped with Minos): mounts Proton Drive at ~/ProtonDrive so Minos shows it under "Cloud", like OneDrive in
 # Windows Explorer. The control socket (private to you, in the runtime folder) lets Minos show syncing / failed uploads and retry them.
-# Needs an rclone remote named "proton" of type "protondrive": Minos's "Connect Proton Drive" makes it (or `rclone config`).
+# Needs an rclone remote named "proton" of type "protondrive": Minos's "Connect Proton Drive" makes it.
 # Minos enables it when you connect (systemctl --user enable --now proton-drive); nothing runs until then.
 [Unit]
 Description=Proton Drive mount (rclone)
