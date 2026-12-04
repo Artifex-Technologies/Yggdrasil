@@ -14,6 +14,8 @@ from there), with the same interface:
 - since 2026-12-02 (Rust only): the files a package keeps in /boot that the system image lacks, copied from the live medium
   and checked against the package's record, for the packages the OS names (`boot_files_from_medium`; `src/boot_files.rs`;
   docs/INSTALLER.md);
+- since 2026-12-04 (Rust only): an optional part not chosen never removes a package of the OS's base system, the list the OS
+  names in `base_packages` (`src/catalog.rs`, `extras_plan`; docs/INSTALLER.md);
 - since 2026-11-26 (Rust only): an encrypted disk's key slots, the key file's made first with luksFormat and the password's
   added before the copy, and since 2026-12-02 the password's slot is Argon2id (docs/INSTALLER.md, "The encrypted disk's key
   slots"), so `parity/compare.py`'s encrypted installs differ from the script there (its cryptsetup stand-in knows the

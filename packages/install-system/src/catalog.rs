@@ -146,6 +146,15 @@ pub fn component_packages(c: &Py) -> Vec<String> {
     v
 }
 
+/// The OS's base system (the integration's "base_packages" file): one package name a line, '#' starting a comment. None when
+/// the OS names no such file or it cannot be read: then only what a chosen part needs is kept.
+pub fn base_packages(path: Option<&str>) -> HashSet<String> {
+    let Some(text) = path.and_then(|p| std::fs::read(p).ok()).and_then(|b| decode(&b).ok()) else {
+        return HashSet::new();
+    };
+    universal(&text).lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()).map(str::to_string).collect()
+}
+
 /// A component's name for messages (its id when it has none in text).
 pub fn component_name(comps: &Dict, cid: &str) -> String {
     comps.get(cid).and_then(|c| c.at("name").as_str()).unwrap_or(cid).to_string()
@@ -154,7 +163,7 @@ pub fn component_name(comps: &Dict, cid: &str) -> String {
 /// What choosing optional parts means for the new system.
 #[derive(Debug, PartialEq)]
 pub struct ExtrasPlan {
-    /// the packages of parts not chosen that the system has (and the chosen ones do not need)
+    /// the packages of parts not chosen that the system has (and the chosen ones do not need, and the base system has not)
     pub remove: Vec<String>,
     /// the chosen components it already has (kept: their services are switched on)
     pub keep: Vec<String>,
@@ -162,7 +171,8 @@ pub struct ExtrasPlan {
     pub queue: Vec<String>,
 }
 
-pub fn extras_plan(catalog: &[Py], chosen: &[String], comps: &Dict, installed: &HashSet<String>) -> ExtrasPlan {
+/// `base`: the OS's base system (base_packages), never removed: a component that also names one of its packages leaves it.
+pub fn extras_plan(catalog: &[Py], chosen: &[String], comps: &Dict, installed: &HashSet<String>, base: &HashSet<String>) -> ExtrasPlan {
     let (mut keep, mut queue, mut drop) = (vec![], vec![], vec![]);
     for e in catalog {
         for cid in texts(e.at("components")) {
@@ -183,7 +193,7 @@ pub fn extras_plan(catalog: &[Py], chosen: &[String], comps: &Dict, installed: &
     let mut remove: Vec<String> = vec![];
     for cid in &drop {
         for x in comps.get(cid).map(component_packages).unwrap_or_default() {
-            if installed.contains(&x) && !wanted.contains(&x) && !remove.contains(&x) {
+            if installed.contains(&x) && !wanted.contains(&x) && !base.contains(&x) && !remove.contains(&x) {
                 remove.push(x);
             }
         }
@@ -281,11 +291,11 @@ mod tests {
         let cat = entries(Some(&written(&d, "e.json", EXTRAS)), "extras");
         let comps = components(Some(&written(&d, "c.json", COMPONENTS)));
         let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<HashSet<String>>();
-        let p = extras_plan(&cat, &sv(&["monitor"]), &comps, &set(&["assistant-git", "monitor-git", "clamav"]));
+        let p = extras_plan(&cat, &sv(&["monitor"]), &comps, &set(&["assistant-git", "monitor-git", "clamav"]), &HashSet::new());
         assert_eq!((p.remove, p.keep, p.queue), (sv(&["assistant-git"]), sv(&["monitor"]), vec![]));
-        let p = extras_plan(&cat, &sv(&["assistant", "monitor"]), &comps, &set(&[]));
+        let p = extras_plan(&cat, &sv(&["assistant", "monitor"]), &comps, &set(&[]), &HashSet::new());
         assert_eq!((p.remove, p.keep, p.queue), (vec![], vec![], sv(&["assistant", "monitor"])));
-        let p = extras_plan(&cat, &[], &comps, &set(&["monitor-git"]));
+        let p = extras_plan(&cat, &[], &comps, &set(&["monitor-git"]), &HashSet::new());
         assert_eq!((p.remove, p.keep, p.queue), (sv(&["monitor-git"]), vec![], vec![]), "what the medium lacks is not removed");
         let odd = components(Some(&written(
             &d,
@@ -315,11 +325,44 @@ mod tests {
             r#"{"components": [{"id": "reader", "packages": ["orca", "espeak-ng"]}, {"id": "assistant", "packages": ["espeak-ng"], "pkgbuild": "assistant-git"}]}"#,
         )));
         let medium: HashSet<String> = ["orca", "espeak-ng", "assistant-git"].iter().map(|s| s.to_string()).collect();
-        let p = extras_plan(&cat, &sv(&["assistant"]), &comps, &medium);
+        let p = extras_plan(&cat, &sv(&["assistant"]), &comps, &medium, &HashSet::new());
         assert_eq!((p.remove, p.keep, p.queue), (sv(&["orca"]), sv(&["assistant"]), vec![]));
-        let p = extras_plan(&cat, &sv(&["assistant"]), &comps, &["orca", "espeak-ng"].iter().map(|s| s.to_string()).collect());
+        let p =
+            extras_plan(&cat, &sv(&["assistant"]), &comps, &["orca", "espeak-ng"].iter().map(|s| s.to_string()).collect(), &HashSet::new());
         assert_eq!((p.remove, p.queue), (sv(&["orca"]), sv(&["assistant"])), "installed at the first login: still wanted");
-        let p = extras_plan(&cat, &[], &comps, &medium);
+        let p = extras_plan(&cat, &[], &comps, &medium, &HashSet::new());
         assert_eq!(p.remove, sv(&["orca", "espeak-ng", "assistant-git"]));
+    }
+
+    /// The base system's packages stay when a part not chosen names one (Labyrinth's LAB-91: the asus component listed asusctl
+    /// and ROG Control Center, which every install has): only the part's own packages go. The base list is read as Labyrinth's
+    /// packages.base is written; without one nothing more is held back.
+    #[test]
+    fn a_base_package_a_dropped_part_names_stays() {
+        let d = Dir::new();
+        let cat = entries(Some(&written(&d, "e.json", r#"{"extras": [{"id": "asus", "components": ["asus"]}]}"#)), "extras");
+        let comps = components(Some(&written(
+            &d,
+            "c.json",
+            r#"{"components": [{"id": "asus", "packages": ["asusctl", "rog-control-center", "asus-own"]}]}"#,
+        )));
+        let base = base_packages(Some(&written(
+            &d,
+            "packages.base",
+            "# laptops
+asusctl
+  rog-control-center  
+
+bash # a note
+",
+        )));
+        assert_eq!(base, ["asusctl", "rog-control-center", "bash"].iter().map(|s| s.to_string()).collect());
+        let medium: HashSet<String> = ["asusctl", "rog-control-center", "asus-own"].iter().map(|s| s.to_string()).collect();
+        let p = extras_plan(&cat, &[], &comps, &medium, &base);
+        assert_eq!((p.remove, p.keep, p.queue), (sv(&["asus-own"]), vec![], vec![]));
+        let only_base: HashSet<String> = ["asusctl", "rog-control-center"].iter().map(|s| s.to_string()).collect();
+        assert!(extras_plan(&cat, &[], &comps, &only_base, &base).remove.is_empty(), "nothing of the base system goes");
+        assert_eq!(extras_plan(&cat, &[], &comps, &medium, &HashSet::new()).remove, sv(&["asusctl", "rog-control-center", "asus-own"]));
+        assert!(base_packages(None).is_empty() && base_packages(Some("/nonexistent/packages.base")).is_empty());
     }
 }

@@ -40,7 +40,8 @@ pub fn wanted(choices: &Py, os: &Os, installed: &mut dyn FnMut(&str) -> bool) ->
         let catalog = catalog::entries(os.extras_file.as_deref(), "extras");
         let comps = catalog::components(os.components_file.as_deref());
         let have: HashSet<String> = comps.values().flat_map(catalog::component_packages).filter(|x| installed(x)).collect::<HashSet<_>>();
-        for cid in catalog::extras_plan(&catalog, &ids("extras"), &comps, &have).queue {
+        // only the queue: the base list changes what is removed, never what is fetched
+        for cid in catalog::extras_plan(&catalog, &ids("extras"), &comps, &have, &HashSet::new()).queue {
             // the repositories' packages only: what comes from the AUR or a recipe is built at the first login
             out.extend(comps.get(&cid).map(|c| catalog::texts(c.at("packages"))).unwrap_or_default());
         }

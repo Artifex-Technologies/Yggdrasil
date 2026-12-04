@@ -840,6 +840,26 @@ fn a_removal_one_by_one_asks_once_a_round() {
     assert!(!f.installed.iter().any(|i| i.starts_with("monitor")));
 }
 
+/// A part not chosen never takes a package of the OS's base system (`base_packages`; Labyrinth's LAB-91, where a component
+/// listed tools every install has): its own packages go, the base ones stay, and nothing more is asked of pacman for them.
+#[test]
+fn a_part_not_chosen_leaves_the_base_system() {
+    let live = Live::new();
+    let conf = live.dir.path("share/integrations/example-installer.conf");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, format!("{text}base_packages = {}\n", live.dir.path("os/packages.base"))).unwrap();
+    live.dir.write("os/packages.base", "# every install has these\nmonitor-rules\nbash\n");
+    live.dir.write("os/components.json", r#"{"components": [{"id": "monitor", "packages": ["monitor-git", "monitor-rules"]}]}"#);
+    let mut f = live.fake();
+    f.installed.extend(["monitor-git", "monitor-rules"].map(String::from));
+    let p = plan_with(&[("extras", "[]")]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    assert!(f.out.contains(&"INFO removing what was not chosen: monitor-git".to_string()), "{:?}", f.out);
+    let removals: Vec<Vec<String>> = f.program_calls("pacman").iter().map(|(a, _)| a[4..].to_vec()).filter(|a| a[1] == "-Rns").collect();
+    assert_eq!(removals, [["pacman", "-Rns", "--noconfirm", "monitor-git"]]);
+    assert!(f.installed.contains(&"monitor-rules".to_string()) && !f.installed.contains(&"monitor-git".to_string()));
+}
+
 /// Every kernel's start-up image at the same time (LAB-66 step 5): one `mkinitcpio -p PRESET` per preset, side by side, each
 /// exit code checked, the images root's alone afterwards.
 #[test]

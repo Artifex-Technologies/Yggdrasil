@@ -45,6 +45,7 @@ only, in one call (`mount --rbind --make-rslave`), and the cleanup makes everyth
 | `check_medium` | `yes`: the window runs `COMMAND --check-medium` (with pkexec) as it opens: the medium's image is read and checked while the person chooses (below) | the medium is not checked |
 | `components` | what each optional part installs and switches on | |
 | `first_login` | where chosen parts the medium lacks are written down (`{"user", "components"}`) for the OS's own first-login program | they are left for Agora |
+| `base_packages` | the OS's base system: one package name a line, `#` comments (Labyrinth's `packages.base`). A part not chosen never takes one of these away, even when its component names it | a part not chosen takes all of its packages that no chosen part needs |
 | `boot_files_from_medium` | packages (names, space between) whose files in /boot the system image lacks and the install medium carries at the same path: copied from the medium and checked against the package's record (below) | such a package stays without its /boot files until its next update |
 
 Paths are absolute, without `..`.
@@ -274,7 +275,8 @@ page with made-up networks and joins nothing.
   mouse and wireless receiver has), `printer` (USB printer class) or `gamepad` (an Xbox controller's own interface); a Corsair fan
   controller is then no Corsair keyboard. That matching is packages/device-offers' library, which the installed system uses again to
   offer the same software later (once online, or when such a device is plugged in). The plan carries `"extras": [ids chosen]`; with
-  no file there is no page and no key. (Labyrinth installs what the medium does not carry at the first login, online.)
+  no file there is no page and no key. (Labyrinth installs what the medium does not carry at the first login, online.) A part
+  left off takes its component's packages from the new system, except those a chosen part needs and those in `base_packages`.
 
 Modes: `erase` (the whole disk) and `manual` (partitions chosen by hand, Calamares-style). Not supported: shrinking a partition
 to make room automatically ("install alongside"), and partitions on more than one disk in one install.

@@ -125,6 +125,8 @@ pub struct Os {
     pub extras_file: Option<String>,
     pub components_file: Option<String>,
     pub first_login_file: Option<String>,
+    /// The OS's base system: packages an optional part not chosen never takes away, even when its component names one.
+    pub base_packages_file: Option<String>,
     /// Packages whose files in /boot are taken from the live medium (boot_files.rs): mkarchiso leaves the image's /boot empty.
     pub boot_files_from_medium: Vec<String>,
     /// What GRUB is set up with, in order: a short menu and no submenu or recovery entries.
@@ -150,6 +152,7 @@ impl Default for Os {
             extras_file: None,
             components_file: None,
             first_login_file: None,
+            base_packages_file: None,
             boot_files_from_medium: vec![],
             grub_defaults: [
                 ("GRUB_TIMEOUT", "2"),
@@ -220,6 +223,7 @@ pub fn configure(conf: &Conf, release: &Conf, env_sfs: Option<&str>, env_target:
     os.extras_file = absolute(conf.get("extras"));
     os.components_file = absolute(conf.get("components"));
     os.first_login_file = absolute(conf.get("first_login"));
+    os.base_packages_file = absolute(conf.get("base_packages"));
     os.boot_files_from_medium = pycompat::split(conf.text("boot_files_from_medium"))
         .into_iter()
         .filter(|n| crate::boot_files::package_name(n))
@@ -283,6 +287,7 @@ mod tests {
             ("groups", "users wheel"),
             ("min_size_gb", "40"),
             ("first_login", "/var/lib/n/first.json"),
+            ("base_packages", "/usr/share/n/packages.base"),
             ("boot_files_from_medium", "memtest86+-efi ../x Bad"),
         ]);
         let os = configure(&conf, &release, None, None).unwrap();
@@ -296,6 +301,7 @@ mod tests {
         assert_eq!(os.groups, ["users", "wheel"]);
         assert_eq!(os.min_bytes, 40 * GIB);
         assert_eq!(os.first_login_file.as_deref(), Some("/var/lib/n/first.json"));
+        assert_eq!(os.base_packages_file.as_deref(), Some("/usr/share/n/packages.base"));
         assert_eq!(os.boot_files_from_medium, ["memtest86+-efi"], "package names only");
         assert_eq!(os.grub_defaults.last().unwrap(), &("GRUB_DISTRIBUTOR".to_string(), "LykanOS".to_string()));
         let os = configure(&Conf::default(), &Conf::from_pairs(&[("NAME", "Labyrinth OS"), ("ID", "labyrinth")]), None, None).unwrap();

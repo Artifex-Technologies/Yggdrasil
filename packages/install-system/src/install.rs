@@ -1324,7 +1324,8 @@ impl<'a> Ctx<'a> {
         let comps = catalog::components(self.os.components_file.as_deref());
         let names: Vec<String> = comps.values().flat_map(catalog::component_packages).collect();
         let installed = self.installed_of(&names, true)?;
-        let plan = catalog::extras_plan(&catalog, &chosen, &comps, &installed);
+        let base = catalog::base_packages(self.os.base_packages_file.as_deref());
+        let plan = catalog::extras_plan(&catalog, &chosen, &comps, &installed, &base);
         if !plan.remove.is_empty() {
             self.say("INFO", &format!("removing what was not chosen: {}", plan.remove.join(", ")))?;
             let kept = self.remove_packages(&plan.remove)?;
