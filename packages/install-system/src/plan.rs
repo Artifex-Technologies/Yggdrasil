@@ -1,6 +1,8 @@
 //! The plan, checked before anything is done (check_plan): an error message, or None when it can be installed. The patterns
 //! are matched by hand, whole (the script's fullmatch), on ASCII as its character classes were.
 
+use std::collections::HashSet;
+
 use crate::catalog;
 use crate::conf::Os;
 use crate::py;
@@ -108,10 +110,69 @@ fn get<'a>(p: &'a Py, key: &str, default: &'a Py) -> &'a Py {
     p.get(key).unwrap_or(default)
 }
 
-/// Whether an account name belongs to the system: the live medium's accounts are the new system's too (`exists` asks the
-/// account database, as pwd.getpwnam did).
-pub fn login_taken(os: &Os, login: &str, exists: &mut dyn FnMut(&str) -> bool) -> bool {
-    RESERVED.contains(&login) || os.reserved_extra.contains(login) || exists(login)
+/// What is wrong with the account or the computer's name: the first thing found. One check for both sides: the installer
+/// window's Account page (before Next) and the plan here (before anything is done), so a name the page lets through is never
+/// refused after the disk work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountProblem {
+    /// not [a-z_][a-z0-9_-]{0,31}
+    Login,
+    /// root, live, greeter, one of the OS's `reserved_logins`, or an account the system already has
+    Taken,
+    NoPassword,
+    PasswordLineBreak,
+    /// a ':' or a line break in the full name
+    FullName,
+    Hostname,
+}
+
+impl AccountProblem {
+    /// What the install program says (after `ERROR`); the window shows it too.
+    pub fn message(self) -> &'static str {
+        match self {
+            AccountProblem::Login => "the account name must start with a small letter and use only small letters, digits, - and _",
+            AccountProblem::Taken => "that account name is taken by the system",
+            AccountProblem::NoPassword => "the account needs a password",
+            // chpasswd reads "login:password" lines: after a line break the rest would be another account's line (root's, say)
+            AccountProblem::PasswordLineBreak => "the account's password may not contain a line break",
+            AccountProblem::FullName => "the full name may not contain : or a line break",
+            AccountProblem::Hostname => "the computer's name may use letters, digits and - (not at the start or end)",
+        }
+    }
+}
+
+/// The account and the computer's name as text (None: a plan's value of another kind).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Account<'a> {
+    pub login: Option<&'a str>,
+    pub password: Option<&'a str>,
+    pub name: Option<&'a str>,
+    pub hostname: Option<&'a str>,
+}
+
+/// The account checked: the name's pattern, then whether it belongs to the system (root, live and greeter, the OS's own
+/// `reserved_logins`, and every account the live medium has, which are the new system's too: `exists` asks the account
+/// database, as pwd.getpwnam did), the password, the full name and the computer's name.
+pub fn account_problem(a: &Account, reserved: &HashSet<String>, exists: &mut dyn FnMut(&str) -> bool) -> Option<AccountProblem> {
+    let Some(login) = a.login.filter(|l| login_ok(l)) else {
+        return Some(AccountProblem::Login);
+    };
+    if RESERVED.contains(&login) || reserved.contains(login) || exists(login) {
+        return Some(AccountProblem::Taken);
+    }
+    let Some(password) = a.password.filter(|pw| !pw.is_empty()) else {
+        return Some(AccountProblem::NoPassword);
+    };
+    if password.contains(['\r', '\n', '\0']) {
+        return Some(AccountProblem::PasswordLineBreak);
+    }
+    if a.name.is_none_or(|n| n.contains([':', '\n', '\0'])) {
+        return Some(AccountProblem::FullName);
+    }
+    if !a.hostname.is_some_and(hostname_ok) {
+        return Some(AccountProblem::Hostname);
+    }
+    None
 }
 
 /// What check_plan needs from the computer: the zoneinfo folder and the account database.
@@ -120,32 +181,18 @@ pub struct Ask<'a> {
     pub account_exists: &'a mut dyn FnMut(&str) -> bool,
 }
 
-/// The account and the computer's name.
+/// The account and the computer's name, from the plan (account_problem).
 fn check_account(p: &Py, os: &Os, ask: &mut Ask) -> Option<String> {
     let empty = Py::Str(String::new());
     let empty_user = Py::Dict(Default::default());
     let u = if p.at("user").as_dict().is_some() { p.at("user") } else { &empty_user };
-    let (login, password, name) = (get(u, "login", &empty), get(u, "password", &empty), get(u, "name", &empty));
-    let Some(login) = login.as_str().filter(|l| login_ok(l)) else {
-        return Some("the account name must start with a small letter and use only small letters, digits, - and _".into());
+    let account = Account {
+        login: get(u, "login", &empty).as_str(),
+        password: get(u, "password", &empty).as_str(),
+        name: get(u, "name", &empty).as_str(),
+        hostname: get(p, "hostname", &empty).as_str(),
     };
-    if login_taken(os, login, ask.account_exists) {
-        return Some("that account name is taken by the system".into());
-    }
-    let Some(password) = password.as_str().filter(|pw| !pw.is_empty()) else {
-        return Some("the account needs a password".into());
-    };
-    // chpasswd reads "login:password" lines: after a line break the rest would be another account's line (root's, say)
-    if password.contains(['\r', '\n', '\0']) {
-        return Some("the account's password may not contain a line break".into());
-    }
-    if name.as_str().is_none_or(|n| n.contains([':', '\n', '\0'])) {
-        return Some("the full name may not contain : or a line break".into());
-    }
-    if !fits(get(p, "hostname", &empty), hostname_ok) {
-        return Some("the computer's name may use letters, digits and - (not at the start or end)".into());
-    }
-    None
+    account_problem(&account, &os.reserved_extra, ask.account_exists).map(|problem| problem.message().to_string())
 }
 
 /// The plan, checked: an error message, or None when it can be installed. A value of the wrong kind (a number where text
@@ -373,5 +420,39 @@ mod tests {
         }
         assert!(part_id_ok("a-_9") && !part_id_ok("") && !part_id_ok(&"a".repeat(17)) && !part_id_ok("a b"));
         assert!(keymap_ok("us") && !keymap_ok("dvorak; rm") && !keymap_ok(""));
+    }
+
+    /// The one account check, as the installer window's Account page and the plan use it (YGG-265): each rule, the first
+    /// problem only, and the account database asked only for a name that passed the others.
+    #[test]
+    fn the_account_check_the_window_shares() {
+        let reserved: HashSet<String> = ["sarina", "heimdall"].iter().map(|s| s.to_string()).collect();
+        let asked = std::cell::RefCell::new(vec![]);
+        let check = |a: Account| {
+            account_problem(&a, &reserved, &mut |l: &str| {
+                asked.borrow_mut().push(l.to_string());
+                ["nobody", "taken"].contains(&l)
+            })
+        };
+        let ok = Account { login: Some("ada"), password: Some("pw"), name: Some("Ada Example"), hostname: Some("ada-pc") };
+        assert_eq!(check(ok), None);
+        for login in ["root", "live", "greeter", "sarina", "heimdall", "nobody", "taken"] {
+            assert_eq!(check(Account { login: Some(login), ..ok }), Some(AccountProblem::Taken), "{login}");
+        }
+        let long = "a".repeat(33);
+        for login in [Some("Ada"), Some("1ada"), Some(""), Some("a b"), Some(long.as_str()), None] {
+            assert_eq!(check(Account { login, ..ok }), Some(AccountProblem::Login), "{login:?}");
+        }
+        assert_eq!(*asked.borrow(), ["ada", "nobody", "taken"], "only a name that is neither malformed nor reserved is looked up");
+        assert_eq!(check(Account { password: Some(""), ..ok }), Some(AccountProblem::NoPassword));
+        assert_eq!(check(Account { password: None, ..ok }), Some(AccountProblem::NoPassword));
+        assert_eq!(check(Account { password: Some("a\nroot:x"), ..ok }), Some(AccountProblem::PasswordLineBreak));
+        assert_eq!(check(Account { name: Some("Ada: Example"), ..ok }), Some(AccountProblem::FullName));
+        assert_eq!(check(Account { name: None, ..ok }), Some(AccountProblem::FullName));
+        assert_eq!(check(Account { name: Some(""), ..ok }), None, "an empty full name is the window's business");
+        assert_eq!(check(Account { hostname: Some("-x"), ..ok }), Some(AccountProblem::Hostname));
+        assert_eq!(check(Account { hostname: None, ..ok }), Some(AccountProblem::Hostname));
+        assert_eq!(check(Account { login: Some("root"), hostname: Some("-x"), ..ok }), Some(AccountProblem::Taken), "the first found");
+        assert_eq!(AccountProblem::Taken.message(), "that account name is taken by the system");
     }
 }

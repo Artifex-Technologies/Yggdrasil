@@ -15,11 +15,13 @@ mod prefetch;
 // The computer as the live system shows it (/sys, /proc), for the `chosen_if_usb`, `usb_kind` and `chosen_if_machine` rules: the
 // same code that offers the software later on the installed system (packages/device-offers).
 use device_offers::Hardware;
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 
 use eframe::egui::{self, vec2, Align, CornerRadius, Layout, Margin, RichText};
+use install_system::plan::AccountProblem;
 use yggdrasil_ui::chrome;
 use yggdrasil_ui::theme::{self, Palette};
 
@@ -185,20 +187,25 @@ fn parse_report(line: &str) -> Option<Report> {
     }
 }
 
+const PASSWORDS_DIFFER: &str = "The two passwords are not the same";
+
 /// A login name from a full name: "Ada Lovelace" -> "ada".
 fn login_from(name: &str) -> String {
     name.split_whitespace().next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase()
 }
 
-fn login_ok(l: &str) -> bool {
-    let mut c = l.chars();
-    matches!(c.next(), Some('a'..='z' | '_'))
-        && l.len() <= 32
-        && c.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+/// The OS's own account names that are not offered (its installer integration's `reserved_logins`), read as the install
+/// program reads its integration file.
+fn reserved_logins() -> HashSet<String> {
+    use install_system::conf;
+    let integration = conf::installer_integration(&conf::INTEGRATION_DIRS);
+    conf::configure(&integration, &conf::os_release("/etc/os-release"), None, None).map(|os| os.reserved_extra).unwrap_or_default()
 }
 
-fn hostname_ok(h: &str) -> bool {
-    !h.is_empty() && h.len() <= 63 && !h.starts_with('-') && !h.ends_with('-') && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+/// A message of the install program's ("that account name is taken by the system") as the window writes it, from a capital.
+fn sentence(text: &str) -> String {
+    let mut c = text.chars();
+    c.next().map(|first| first.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 fn size_text(b: u64) -> String {
@@ -487,6 +494,12 @@ struct App {
     name: String,
     login: String,
     login_touched: bool,
+    /// What the Account page checks the account name against besides root, live and greeter: the OS's reserved names and
+    /// this system's account database (on the live medium the image's accounts, which the new system has too), the last
+    /// answer kept so the database is not asked every frame.
+    reserved_logins: HashSet<String>,
+    account_exists: fn(&str) -> bool,
+    known_account: std::cell::RefCell<Option<(String, bool)>>,
     hostname: String,
     pw: String,
     pw2: String,
@@ -607,6 +620,10 @@ impl App {
             self.manual = partitions::Manual::demo(&d.parts, end, free);
             self.manual_mode = true;
         }
+        // the reserved names of the sample OS (Labyrinth's, beside the sample optional parts below) when the system has none
+        if self.reserved_logins.is_empty() {
+            self.reserved_logins = ["sarina", "heimdall"].iter().map(|s| s.to_string()).collect();
+        }
         if self.extras.is_empty() {
             self.set_extras(parse_extras(r#"{"title":"AI and security","intro":"Optional. Both can be added or removed later in Agora.","extras":[{"id":"sarina","name":"Sarina","note":"Your local AI assistant","chosen":true},{"id":"heimdall","name":"Heimdall","note":"Watches this computer for attacks"}]}"#, &|_| false, &Hardware::default(), ""));
         }
@@ -670,6 +687,9 @@ impl App {
             name: String::new(),
             login: String::new(),
             login_touched: false,
+            reserved_logins: reserved_logins(),
+            account_exists: install_system::sys::account_exists,
+            known_account: Default::default(),
             pw: String::new(),
             pw2: String::new(),
             agree: false,
@@ -910,20 +930,79 @@ impl App {
             Page::Account => {
                 if self.name.trim().is_empty() {
                     Some("Type your name".into())
-                } else if !login_ok(&self.login) {
-                    Some("The account name must start with a small letter (letters, digits, - and _)".into())
-                } else if !hostname_ok(&self.hostname) {
-                    Some("The computer's name may use letters, digits and -".into())
-                } else if self.pw.is_empty() {
-                    Some("Choose a password".into())
+                } else if let Some(problem) = self.account_problem() {
+                    Some(sentence(problem.message()))
                 } else if self.pw != self.pw2 {
-                    Some("The two passwords are not the same".into())
+                    Some(PASSWORDS_DIFFER.into())
                 } else {
                     None
                 }
             }
             Page::Summary if !self.agree && !self.started => Some("Tick the box to confirm the changes to the disk".into()),
             _ => None,
+        }
+    }
+
+    /// The Account page checked as the install program checks the plan (install_system::plan::account_problem): the
+    /// account name (its pattern; root, live, greeter, the OS's reserved names, an account the system has), the password,
+    /// the full name and the computer's name.
+    fn account_problem(&self) -> Option<AccountProblem> {
+        let account = install_system::plan::Account {
+            login: Some(&self.login),
+            password: Some(&self.pw),
+            name: Some(self.name.trim()),
+            hostname: Some(&self.hostname),
+        };
+        let mut exists = |login: &str| {
+            let mut known = self.known_account.borrow_mut();
+            if let Some((_, there)) = known.as_ref().filter(|(l, _)| l == login) {
+                return *there;
+            }
+            let there = (self.account_exists)(login);
+            *known = Some((login.to_string(), there));
+            there
+        };
+        install_system::plan::account_problem(&account, &self.reserved_logins, &mut exists)
+    }
+
+    /// The Account page: the fields, each with what is wrong with it under it once something is typed there (the same text
+    /// as beside Next).
+    fn account_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        heading(ui, pal, "Your account", "You sign in with it and use it to change system settings (with sudo).");
+        let problem = self.account_problem();
+        let note = |ui: &mut egui::Ui, text: String| {
+            ui.add(egui::Label::new(RichText::new(text).color(pal.amber)).wrap());
+        };
+        let about = |kinds: &[AccountProblem], typed: &str| {
+            problem.filter(|p| kinds.contains(p) && !typed.is_empty()).map(|p| sentence(p.message()))
+        };
+        ui.label("Your name");
+        if field(ui, &mut self.name, "e.g. Ada Lovelace", false).changed() && !self.login_touched {
+            self.login = login_from(&self.name);
+        }
+        if let Some(text) = about(&[AccountProblem::FullName], &self.name) {
+            note(ui, text);
+        }
+        ui.label("Account name");
+        if field(ui, &mut self.login, "e.g. ada", false).changed() {
+            self.login_touched = true;
+        }
+        if let Some(text) = about(&[AccountProblem::Login, AccountProblem::Taken], &self.login) {
+            note(ui, text);
+        }
+        ui.label("Computer's name");
+        field(ui, &mut self.hostname, "e.g. my-laptop", false);
+        if let Some(text) = about(&[AccountProblem::Hostname], &self.hostname) {
+            note(ui, text);
+        }
+        ui.add_space(6.0);
+        ui.label("Password");
+        field(ui, &mut self.pw, "Password", true);
+        field(ui, &mut self.pw2, "The same again", true);
+        if let Some(text) = about(&[AccountProblem::PasswordLineBreak], &self.pw) {
+            note(ui, text);
+        } else if problem.is_none() && !self.pw2.is_empty() && self.pw != self.pw2 {
+            note(ui, PASSWORDS_DIFFER.into());
         }
     }
 
@@ -1500,23 +1579,7 @@ impl eframe::App for App {
                             }
                         }
                     }
-                    Page::Account => {
-                        heading(ui, &pal, "Your account", "You sign in with it and use it to change system settings (with sudo).");
-                        ui.label("Your name");
-                        if field(ui, &mut self.name, "e.g. Ada Lovelace", false).changed() && !self.login_touched {
-                            self.login = login_from(&self.name);
-                        }
-                        ui.label("Account name");
-                        if field(ui, &mut self.login, "e.g. ada", false).changed() {
-                            self.login_touched = true;
-                        }
-                        ui.label("Computer's name");
-                        field(ui, &mut self.hostname, "e.g. my-laptop", false);
-                        ui.add_space(6.0);
-                        ui.label("Password");
-                        field(ui, &mut self.pw, "Password", true);
-                        field(ui, &mut self.pw2, "The same again", true);
-                    }
+                    Page::Account => self.account_page(ui, &pal),
                     Page::Browsers => {
                         heading(ui, &pal, "Browsers", "Choose one or more. The default one opens your links; the others you can get from Agora at any time.");
                         let mut toggle = None;
@@ -2416,13 +2479,88 @@ mod tests {
         assert!(app.confirm_erase && !app.started, "nothing was pressed");
     }
 
+    /// The Account page as a screen reader finds it: each node's text (its label or value) in the order of the page.
+    fn account_page_says(app: &mut App) -> Vec<(egui::accesskit::Role, String)> {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let pal = theme::palette(true);
+        let mut out = ctx.run_ui(Default::default(), |ui| app.account_page(ui, &pal));
+        out.textures_delta.clear();
+        let tree = out.platform_output.accesskit_update.expect("AccessKit is on");
+        // depth first from the root, as the page is laid out
+        let mut said = vec![];
+        let mut todo = vec![tree.tree.as_ref().map(|t| t.root).unwrap_or(tree.focus)];
+        while let Some(id) = todo.pop() {
+            let Some((_, node)) = tree.nodes.iter().find(|(n, _)| *n == id) else { continue };
+            // (a text's runs repeat it)
+            if let Some(text) = node.label().or(node.value()).filter(|_| node.role() != egui::accesskit::Role::TextRun) {
+                said.push((node.role(), text.to_string()));
+            }
+            todo.extend(node.children().iter().rev().copied());
+        }
+        said
+    }
+
+    /// The Account page refuses what the install program would refuse after the disk work (YGG-265): with `--demo account`,
+    /// "sarina" (the sample OS's reserved name) or "root" holds Next back, the reason right under the account name's field;
+    /// likewise an account the system already has. The page and the install program's check of the plan say the same.
     #[test]
-    fn names_are_checked_as_the_installer_does() {
+    fn the_account_page_refuses_what_the_install_would() {
+        use egui::accesskit::Role;
+        let mut app = App::new();
+        app.reserved_logins.clear();
+        app.account_exists = |login| login == "nobody";
+        app.demo("account");
+        assert_eq!(app.page, Page::Account);
+        assert_eq!(app.missing(Page::Account), None, "the demo's own account");
+        assert!(!account_page_says(&mut app).iter().any(|(_, t)| t.contains("taken")), "no note while all is well");
+        let taken = "That account name is taken by the system";
+        let pattern = "The account name must start with a small letter and use only small letters, digits, - and _";
+        for (login, why) in
+            [("sarina", taken), ("root", taken), ("heimdall", taken), ("live", taken), ("nobody", taken), ("Sarina", pattern)]
+        {
+            app.login = login.into();
+            assert_eq!(app.missing(Page::Account).as_deref(), Some(why), "{login}: Next is held back");
+            let said = account_page_says(&mut app);
+            let field = said.iter().position(|(role, t)| *role == Role::TextInput && t == login).expect("the account name's field");
+            assert_eq!(said.get(field + 1).map(|(_, t)| t.as_str()), Some(why), "{login}: the reason right under the field: {said:?}");
+            // the install program, given the page's plan, refuses it with the same words
+            let plan = install_system::read_plan(app.plan().to_string().as_bytes()).unwrap();
+            let os = install_system::conf::Os { reserved_extra: app.reserved_logins.clone(), ..Default::default() };
+            let mut exists = |l: &str| l == "nobody";
+            let mut ask = install_system::plan::Ask { zoneinfo: "/usr/share/zoneinfo", account_exists: &mut exists };
+            assert_eq!(install_system::plan::check_plan(&plan, &os, &mut ask).map(|m| sentence(&m)).as_deref(), Some(why), "{login}");
+        }
+        // the other fields' reasons under them, too
+        app.login = "ada".into();
+        app.name = "Ada: Lovelace".into();
+        assert_eq!(app.missing(Page::Account).as_deref(), Some("The full name may not contain : or a line break"));
+        app.name = "Ada Lovelace".into();
+        app.hostname = "-pc".into();
+        let said = account_page_says(&mut app);
+        let field = said.iter().position(|(role, t)| *role == Role::TextInput && t == "-pc").unwrap();
+        assert_eq!(said[field + 1].1, "The computer's name may use letters, digits and - (not at the start or end)");
+        app.hostname = "ada-pc".into();
+        app.pw2 = "something else".into();
+        assert_eq!(app.missing(Page::Account).as_deref(), Some(PASSWORDS_DIFFER));
+        // the account database is asked once for a name, not every frame
+        let mut app = App::new();
+        static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        app.account_exists = |_| {
+            ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            false
+        };
+        app.demo("account");
+        for _ in 0..5 {
+            assert_eq!(app.missing(Page::Account), None);
+        }
+        assert_eq!(ASKED.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_login_from_the_full_name_and_sizes_in_words() {
         assert_eq!(login_from("Ada Lovelace"), "ada");
         assert_eq!(login_from("  Zoë-Ann X"), "zoann");
-        assert!(login_ok("ada") && login_ok("_svc") && login_ok("a-1"));
-        assert!(!login_ok("Ada") && !login_ok("1ada") && !login_ok(""));
-        assert!(hostname_ok("my-laptop") && !hostname_ok("-x") && !hostname_ok("a b"));
         assert_eq!(size_text(1_000_204_886_016), "1.0 TB");
         assert_eq!(size_text(512_110_190_592), "512 GB");
     }

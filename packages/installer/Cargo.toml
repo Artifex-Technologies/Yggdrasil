@@ -24,6 +24,10 @@ yggdrasil-netjoin = { path = "../netjoin" }
 # eframe's features as packages/yggdrasil-ui/Cargo.toml lists them (no system_fonts, no winit title bars)
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "wgpu", "x11"] }
 serde_json = "1.0.151"
+# the Account page's check is the install program's own (install_system::plan::account_problem), with the OS's reserved names
+# read as that program reads them and the same account database: a name the page lets through is never refused after the
+# disk work
+yggdrasil-install-system = { path = "../install-system" }
 
 [profile.release]
 opt-level = "s"

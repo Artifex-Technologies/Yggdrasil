@@ -57,6 +57,16 @@ pub trait System {
 /// The computer itself.
 pub struct Real;
 
+/// Whether this system's account database (pwd.getpwnam: /etc/passwd and the other sources NSS asks) has an account of
+/// that name. On the live medium these are the image's accounts and the live one; the installer window asks the same.
+pub fn account_exists(login: &str) -> bool {
+    let Ok(name) = std::ffi::CString::new(login) else {
+        return false;
+    };
+    // getpwnam's record is not kept: only whether there is one
+    unsafe { !libc::getpwnam(name.as_ptr()).is_null() }
+}
+
 /// A program as Python started it: an argument with a NUL in it is a ValueError before anything runs.
 fn command(argv: &[String]) -> R<Command> {
     if argv.iter().any(|a| a.contains('\0')) {
@@ -218,10 +228,7 @@ impl System for Real {
     }
 
     fn account_exists(&mut self, login: &str) -> bool {
-        let Ok(name) = std::ffi::CString::new(login) else {
-            return false;
-        };
-        unsafe { !libc::getpwnam(name.as_ptr()).is_null() }
+        account_exists(login)
     }
 
     fn euid(&mut self) -> u32 {

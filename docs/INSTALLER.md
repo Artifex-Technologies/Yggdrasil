@@ -94,6 +94,20 @@ buttons sit right-aligned with Cancel first, so the first Tab focuses Cancel, no
 installer's tests on sample disks (Windows, BitLocker, empty, Linux, encrypted Linux with swap, a USB stick) and on the
 accessibility tree of the dialog (`the_erase_question_is_a_named_dialog_and_tab_reaches_cancel_first`).
 
+### Your account
+
+The page checks the account with the install program's own check (`install_system::plan::account_problem`, the one that
+checks the plan), so a name the page lets through is not refused after the disk was prepared: the account name's pattern;
+root, live and greeter; the OS's `reserved_logins` (Labyrinth: sarina, heimdall), read from its integration file as the
+install program reads it; every account the system's account database has (getpwnam, the same function the install program
+calls: on the live medium these are the image's accounts, which the new system has too, and the install program asks the
+live system's database as well, never the copied one); a password without line breaks; a full name without `:`; the
+computer's name. What is wrong shows in amber right under its field once something is typed there, and beside Next, which
+stays greyed out. The answer for an account name is kept, so the database is asked once per name, not every frame. Tested on
+`--demo account` (whose sample OS reserves sarina and heimdall): "sarina", "root", "live" and an account the system has are
+refused with the reason under the field, and the install program's check of the page's plan says the same
+(`the_account_page_refuses_what_the_install_would`); the shared check's rules: `the_account_check_the_window_shares`.
+
 ### Appearance
 
 **Layout**: macOS-style (the top bar and the dock, the default) or Windows-style (one taskbar), each a card with a small
