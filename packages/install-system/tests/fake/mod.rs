@@ -139,6 +139,8 @@ pub struct Fake {
     pub clock: Arc<AtomicU64>,
     /// told when the program says READY (a test's stand-in for the window, sending the rest of the plan)
     pub on_ready: Option<std::sync::mpsc::Sender<()>>,
+    /// the window's end of standard input, closed when this program runs (a test's stand-in for the window closing then)
+    pub hang_up: Option<(String, std::os::unix::net::UnixStream)>,
     /// what systemd-detect-virt --vm says ("none": not a virtual machine)
     pub virt: String,
     /// the groups of jobs run at the same time (System::together), as they were asked
@@ -236,6 +238,7 @@ impl Fake {
             mirror: Mirror { offline: false, medium_old: false, synced: false, avail: 8 * GB },
             clock: Arc::new(AtomicU64::new(1_000_000)),
             on_ready: None,
+            hang_up: None,
             virt: "none".into(),
             together: vec![],
             watch: vec![],
@@ -545,6 +548,12 @@ impl System for Fake {
         let failing = self.fail_at == Some(self.calls.len() - 1);
         self.failed.push(failing);
         let own = if argv[0] == "chroot" { &argv[4..] } else { argv };
+        if self.hang_up.as_ref().is_some_and(|(prog, _)| own.first() == Some(prog)) {
+            self.hang_up = None;
+            // the program's own reader of standard input sees the end at once (a socket closed by its other end); a moment
+            // for it to say so, as the program goes on meanwhile
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
         for (prog, path) in &self.watch {
             if argv[0] == "chroot" && own.first() == Some(prog) {
                 let p = format!("{}/{path}", self.target);

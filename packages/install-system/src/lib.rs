@@ -169,8 +169,8 @@ pub fn medium_with(env: &Env, host: Host, sys: &mut dyn System, stop: &dyn Fn() 
 
 /// A two-part plan's second line, read on a thread of its own as soon as it comes (the Install click, timed), and taken once
 /// steps 1 to 7 are done (`READY` says so): the whole plan, checked, and with every value of the first part unchanged (the
-/// disk is prepared for those). Standard input closing first (the window closed, or it went back to the Disk page) stops the
-/// install there.
+/// disk is prepared for those). Standard input closing first (the window closed) stops the install before its next step
+/// (`Ctx::step`), or here when it closes while READY waits.
 fn rest_of_plan(ctx: &mut Ctx, first: &Py, rest: &std::sync::mpsc::Receiver<(String, u64)>) -> R<Py> {
     let ready = ctx.timing.now();
     ctx.say("READY", "")?;
@@ -253,9 +253,15 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
     let came = two_part.then(|| {
         let (tx, rx) = std::sync::mpsc::channel();
         let clock = ctx.timing.clock();
+        // standard input closing without the rest (the window closed): the install stops before its next step (YGG-268)
+        let hung_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        ctx.hung_up = Some(hung_up.clone());
         std::thread::spawn(move || {
             let mut line = String::new();
             let _ = std::io::BufRead::read_line(&mut input, &mut line);
+            if line.trim().is_empty() {
+                hung_up.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             let _ = tx.send((line, clock()));
         });
         rx

@@ -401,16 +401,63 @@ fn a_two_part_plan_prepares_the_disk_before_the_account_comes() {
     assert_eq!(live.read("etc/hostname"), "test-pc\n");
 }
 
+/// A two-part plan's first part on standard input, which closes once READY is said (the window closed while READY waited for
+/// the Install click).
+fn first_part_then_closed_at_ready(live: &Live, f: &mut fake::Fake) -> i32 {
+    use std::io::Write;
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    f.on_ready = Some(ready_tx);
+    let (ours, mut window) = std::os::unix::net::UnixStream::pair().unwrap();
+    window.write_all(format!("{}\n", first_part(&plan().dumps())).as_bytes()).unwrap();
+    let closer = std::thread::spawn(move || {
+        ready_rx.recv().unwrap();
+        drop(window);
+    });
+    let code = live.run_from(f, Box::new(ours));
+    closer.join().unwrap();
+    code
+}
+
 #[test]
 fn the_first_part_alone_stops_after_the_copy_and_unmounts() {
-    // the window closed (or went back to the Disk page): standard input ends without the rest
+    // the window closed at READY: standard input ends without the rest
     let live = Live::new();
     let mut f = live.fake();
-    let full = plan().dumps();
-    assert_eq!(live.run(&mut f, &[], &format!("{}\n", first_part(&full))), 1, "{:?}", f.out);
+    assert_eq!(first_part_then_closed_at_ready(&live, &mut f), 1, "{:?}", f.out);
     assert!(f.out.iter().any(|l| l.starts_with("ERROR stopped before the rest of the choices came")), "{:?}", f.out);
     assert!(f.program_calls("useradd").is_empty());
     assert!(f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"]), "unmounted");
+}
+
+/// YGG-268: the window closed during the disk part (here while / is formatted, in step 4), its standard input with it. The
+/// install stops before the next step, not after the copy and the start-up image: nothing is copied, it says why, unmounts
+/// and closes the encrypted disk, and the firmware's boot entries stay as they were.
+#[test]
+fn a_window_closed_during_the_disk_part_stops_the_install_before_its_next_step() {
+    use std::io::Write;
+    let live = Live::new();
+    let mut f = live.fake();
+    let before = f.nvram.clone();
+    let full = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
+    let (ours, mut window) = std::os::unix::net::UnixStream::pair().unwrap();
+    window.write_all(format!("{}\n", first_part(&full)).as_bytes()).unwrap();
+    f.hang_up = Some(("mkfs.btrfs".into(), window));
+    assert_eq!(live.run_from(&mut f, Box::new(ours)), 1, "{:?}", f.out);
+    let out = plain(&f.out);
+    assert_eq!(
+        out[out.len() - 2..],
+        [
+            "STEP 4 10 Formatting",
+            "ERROR stopped before step 5 (copying the system): the installer was closed before the rest of the choices came"
+        ],
+        "{out:?}"
+    );
+    assert!(!out.contains(&"READY".to_string()));
+    assert!(f.program_calls("unsquashfs").is_empty(), "nothing copied");
+    assert!(f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"]), "unmounted");
+    assert!(f.calls.iter().any(|(a, _)| a[..2] == ["cryptsetup", "close"]), "the encrypted disk closed");
+    assert_eq!(f.nvram, before);
+    assert!(f.program_calls("efibootmgr").is_empty() && f.program_calls("grub-install").is_empty());
 }
 
 #[test]
@@ -1623,8 +1670,7 @@ fn an_install_stopped_before_the_click_leaves_the_firmware_alone() {
     let live = Live::new();
     let mut f = live.fake();
     let before = f.nvram.clone();
-    let full = plan().dumps();
-    assert_eq!(live.run(&mut f, &[], &format!("{}\n", first_part(&full))), 1, "{:?}", f.out);
+    assert_eq!(first_part_then_closed_at_ready(&live, &mut f), 1, "{:?}", f.out);
     assert!(f.out.iter().any(|l| l.starts_with("ERROR stopped before the rest of the choices came")), "{:?}", f.out);
     assert!(!f.program_calls("grub-install").is_empty(), "GRUB itself went onto the EFI partition");
     assert!(f.program_calls("efibootmgr").is_empty());

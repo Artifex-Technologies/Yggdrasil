@@ -11,6 +11,7 @@
 //! docs/INSTALLER.md.
 
 mod install_log;
+mod instance;
 mod network;
 mod partitions;
 mod prefetch;
@@ -152,6 +153,17 @@ struct Disk {
     parts: Vec<partitions::Part>,
 }
 
+/// Closing the window while the install program runs (YGG-268).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CloseAsk {
+    /// Keep installing, or stop and close.
+    Ask,
+    /// It can no longer be told to stop: the window stays.
+    CannotStop,
+    /// Told to stop: the window closes once it has ended.
+    Stopping,
+}
+
 /// What the install program said, line by line.
 #[derive(Clone, Debug, PartialEq)]
 enum Report {
@@ -162,6 +174,8 @@ enum Report {
     /// Steps 1 to 7 of a two-part plan are done: the rest of the plan may come.
     Ready,
     Done,
+    /// The install program has ended (the window's own report, after its last line).
+    Exited,
 }
 
 fn parse_report(line: &str) -> Option<Report> {
@@ -215,6 +229,7 @@ fn run_install(
             let why = format!("the installer could not start: {e}");
             note(why.clone());
             let _ = tx.send(Report::Error(why));
+            let _ = tx.send(Report::Exited);
             repaint();
             return;
         }
@@ -269,6 +284,7 @@ fn run_install(
         note(why.clone());
         let _ = tx.send(Report::Error(why));
     }
+    let _ = tx.send(Report::Exited);
     repaint();
 }
 
@@ -628,6 +644,10 @@ struct App {
     /// answered (a two-part plan); its standard input, for the rest of the plan at Install.
     started: bool,
     rest_to: Option<std::sync::Arc<std::sync::Mutex<Option<std::process::ChildStdin>>>>,
+    /// The install program runs (the disk part or the install), until it has ended.
+    running: bool,
+    /// Closing the window while it runs: the question on screen, or the stop under way (YGG-268).
+    close_ask: Option<CloseAsk>,
     /// Steps 1 to 7 are done (READY).
     ready: bool,
     /// The Disk page's "Erase and start copying" question is on screen.
@@ -698,9 +718,10 @@ fn demo_disks() -> Vec<Disk> {
 }
 
 impl App {
-    /// `--demo welcome|network|network-hidden|keyboard|timezone|disk|disk-manual|disk-erase|disk-bitlocker|disk-bitlocker-erase|account|browsers|summary`:
-    /// a page filled with sample choices, for screenshots (`disk-bitlocker`: the sample Windows encrypted with BitLocker). Made-up
-    /// networks too: NetworkManager is never asked and nothing is joined.
+    /// `--demo welcome|network|network-hidden|keyboard|timezone|disk|disk-manual|disk-erase|disk-bitlocker|disk-bitlocker-erase|account|browsers|summary|close`:
+    /// a page filled with sample choices, for screenshots (`disk-bitlocker`: the sample Windows encrypted with BitLocker; `close`:
+    /// the question when the window is closed while the system is copied). Made-up networks too: NetworkManager is never asked
+    /// and nothing is joined. (`--demo already-running` is the second window's, `main`.)
     fn demo(&mut self, what: &str) {
         self.demo = true;
         self.net = network::Net::new(network::DEMO);
@@ -767,6 +788,14 @@ impl App {
         };
         // the Disk page's question before the disk work starts
         self.confirm_erase = what == "disk-erase" || what == "disk-bitlocker-erase";
+        // the window closed while the system is copied (the disk part, during the Account page)
+        if what == "close" {
+            self.page = Page::Account;
+            self.started = true;
+            self.running = true;
+            self.step = (5, 10, "Copying the system".into());
+            self.close_ask = Some(CloseAsk::Ask);
+        }
     }
 
     fn new() -> App {
@@ -826,6 +855,8 @@ impl App {
             reports: None,
             started: false,
             rest_to: None,
+            running: false,
+            close_ask: None,
             ready: false,
             confirm_erase: false,
             step: (0, 0, String::new()),
@@ -1399,6 +1430,7 @@ impl App {
         let Some(cmd) = self.command.clone() else { return held };
         let (tx, rx) = channel();
         self.reports = Some(rx);
+        self.running = true;
         let c = ctx.clone();
         let keep = held.clone();
         let log = self.install_log.clone();
@@ -1537,6 +1569,137 @@ impl App {
         }
     }
 
+    /// A close of the window (its close button, Alt+F4, the taskbar) while the install program runs is held back and asked
+    /// about (`close_question`); once a stop asked for has ended the program, the window closes. With nothing running it
+    /// closes at once.
+    fn guard_close(&mut self, ctx: &egui::Context) {
+        if self.close_ask == Some(CloseAsk::Stopping) && !self.running {
+            self.close_ask = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if !self.running || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if self.close_ask.is_none() {
+            self.close_ask = Some(if self.failed.is_some() {
+                // it stopped already and is unmounting: closes when it has ended
+                CloseAsk::Stopping
+            } else if self.can_stop() {
+                CloseAsk::Ask
+            } else {
+                CloseAsk::CannotStop
+            });
+            // the question where it can be seen
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
+    /// Whether the install program can still be told to stop: in the disk part its standard input is held for the rest of
+    /// the plan, and its closing stops the program before its next step (or at READY). Once Install sent the rest, nothing
+    /// can tell it to stop.
+    fn can_stop(&self) -> bool {
+        self.rest_to.as_ref().is_some_and(|to| to.lock().is_ok_and(|s| s.is_some()))
+    }
+
+    /// Stop and close: the install program's standard input closes, the way the install program is told to stop.
+    fn stop_install(&mut self) {
+        if let Some(to) = self.rest_to.take() {
+            if let Ok(mut s) = to.lock() {
+                s.take();
+            }
+        }
+        self.note("the window was closed during the install: the install program was told to stop".into());
+        self.close_ask = Some(CloseAsk::Stopping);
+    }
+
+    /// The question when the window is closed while the install program runs: what it is doing, and that stopping leaves the
+    /// disk half-written; Keep installing first for Tab, before Stop and close. When it can no longer be stopped it says so
+    /// and the window stays; once told to stop, it says it is stopping until the program has ended. A dialog named after its
+    /// question for a screen reader.
+    fn close_question(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(ask) = self.close_ask else { return };
+        let disk = self
+            .chosen_disk()
+            .map(|d| format!("{} ({})", if d.model.is_empty() { "the disk" } else { &d.model }, size_text(d.size)))
+            .unwrap_or_else(|| "the disk".into());
+        let (n, total, text) = &self.step;
+        let doing = if *n > 0 {
+            format!("{} is being installed onto {disk}: {} (step {n} of {total}).", self.os, text.to_lowercase())
+        } else {
+            format!("{} is being installed onto {disk}.", self.os)
+        };
+        let half = if self.manual_mode {
+            "the partitions changed so far stay changed, and the new system on them does not start until you install again"
+        } else {
+            "it was erased, and it holds no working system until you install again"
+        };
+        let (title, body) = match ask {
+            CloseAsk::Ask => (
+                "Stop installing?",
+                format!("{doing} Stopping now leaves the disk half-written: {half}. The install stops at the end of its current step (copying the system can take a few minutes), then this window closes."),
+            ),
+            CloseAsk::CannotStop => (
+                "The install cannot be stopped now",
+                format!("{doing} Once Install is clicked the install program can no longer be told to stop, and stopping it while it writes the boot menu could leave the computer unable to start. The installer stays open until it is done."),
+            ),
+            CloseAsk::Stopping => (
+                "Stopping the install",
+                if self.failed.is_some() {
+                    "The install stopped. This window closes once the disk is unmounted.".to_string()
+                } else {
+                    format!("{doing} It stops at the end of this step, the disk is unmounted, and then this window closes.")
+                },
+            ),
+        };
+        let (mut keep, mut stop) = (false, false);
+        let id = egui::Id::unique("close-question");
+        let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(title));
+        let shown = modal.show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.label(RichText::new(title).size(18.0).strong());
+            ui.add_space(8.0);
+            ui.add(egui::Label::new(RichText::new(&body).color(if ask == CloseAsk::Ask { pal.amber } else { pal.text })).wrap());
+            ui.add_space(14.0);
+            match ask {
+                CloseAsk::Stopping => {
+                    ui.spinner();
+                }
+                CloseAsk::CannotStop => {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        keep = ui.add(egui::Button::new("Keep installing").min_size(vec2(140.0, 34.0))).clicked();
+                    });
+                }
+                CloseAsk::Ask => {
+                    // right-aligned, Keep installing added first (Tab order is the order widgets are added): the row's width
+                    // from the last frame
+                    let width_id = ui.scope_id().with("buttons-width");
+                    let width = ui.ctx().data(|d| d.get_temp::<f32>(width_id)).unwrap_or(140.0 + ui.spacing().item_spacing.x + 140.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space((ui.available_width() - width).max(0.0));
+                        let k = ui.add(egui::Button::new("Keep installing").min_size(vec2(140.0, 34.0)));
+                        let s = ui.add(
+                            egui::Button::new(RichText::new("Stop and close").color(pal.on_accent()))
+                                .fill(pal.red)
+                                .min_size(vec2(140.0, 34.0)),
+                        );
+                        (keep, stop) = (k.clicked(), s.clicked());
+                        ui.ctx().data_mut(|d| d.insert_temp(width_id, s.rect.right() - k.rect.left()));
+                    });
+                }
+            }
+        });
+        // Escape or a click beside it keeps installing; nothing closes the stopping note
+        let dismissed = ask != CloseAsk::Stopping && shown.should_close();
+        if stop {
+            self.stop_install();
+        } else if keep || dismissed {
+            self.close_ask = None;
+        }
+    }
+
     fn poll(&mut self) {
         let Some(rx) = &self.reports else { return };
         while let Ok(r) = rx.try_recv() {
@@ -1549,6 +1712,10 @@ impl App {
                 }
                 Report::Ready => self.ready = true,
                 Report::Done => self.page = Page::Done,
+                Report::Exited => {
+                    self.running = false;
+                    continue;
+                }
                 _ => {}
             }
             self.log.push(r);
@@ -1710,7 +1877,6 @@ impl eframe::App for App {
         let dark = *DARK.get_or_init(theme::system_dark);
         theme::apply(&ctx, dark, accent);
         let pal = theme::palette_for(dark, accent);
-        self.poll();
         let mut go: Option<Page> = None;
         if self.page == Page::Welcome && self.net.decided() {
             go = self.next_page(Page::Welcome);
@@ -2094,11 +2260,31 @@ impl eframe::App for App {
         if self.confirm_erase {
             self.erase_question(&ctx, &pal);
         }
+        if self.close_ask.is_some() {
+            self.close_question(&ctx, &pal);
+        }
         chrome::outline(&ctx, &pal);
+    }
+
+    /// Also while the window is minimized or hidden: the install program's reports, and a close asked for meanwhile (from the
+    /// taskbar, or by the session) is held back while it runs.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll();
+        self.guard_close(ctx);
     }
 }
 
 fn main() -> eframe::Result {
+    let demo = std::env::args().skip_while(|a| a != "--demo").nth(1);
+    if demo.as_deref() == Some("already-running") {
+        return already_running(None, |_| false);
+    }
+    // one installer at a time (YGG-268; not for the screenshots' sample windows); without a runtime folder, no lock
+    let _lock = match std::env::var_os("XDG_RUNTIME_DIR").filter(|_| demo.is_none()).map(|d| instance::take(std::path::Path::new(&d))) {
+        Some(Ok(instance::Taken::Theirs(pid))) => return already_running(pid, instance::raise),
+        Some(Ok(instance::Taken::Ours(held))) => Some(held),
+        _ => None,
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 620.0])
@@ -2117,6 +2303,81 @@ fn main() -> eframe::Result {
             let mut app = App::new();
             app.start_medium_check();
             Ok(Box::new(app))
+        }),
+    )
+}
+
+/// The second installer window (YGG-268): another one is open, and an install may run in it. Show it brings that one to the
+/// front (`raise`, by its process id) and closes this one; Close closes this one.
+struct AlreadyRunning {
+    pid: Option<u32>,
+    raise: fn(u32) -> bool,
+    /// Show it found no window to bring to the front.
+    not_found: bool,
+}
+
+impl AlreadyRunning {
+    fn show(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        ui.label(RichText::new("The installer is already open").size(20.0).strong());
+        ui.add_space(8.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new("Only one installer can run at a time: an install may be under way in the other window.").color(pal.text),
+            )
+            .wrap(),
+        );
+        if self.not_found {
+            ui.add_space(8.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new("It could not be brought to the front: look for it among the open windows.").color(pal.amber),
+                )
+                .wrap(),
+            );
+        }
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            let show =
+                ui.add(egui::Button::new(RichText::new("Show it").color(pal.on_accent())).fill(pal.accent).min_size(vec2(110.0, 34.0)));
+            let close = ui.add(egui::Button::new("Close").min_size(vec2(90.0, 34.0)));
+            if show.clicked() {
+                if self.pid.is_some_and(self.raise) {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                } else {
+                    self.not_found = true;
+                }
+            }
+            if close.clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+    }
+}
+
+impl eframe::App for AlreadyRunning {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        theme::apply_accessibility(ui.ctx());
+        let dark = theme::system_dark();
+        let accent = theme::system_accent();
+        theme::apply(ui.ctx(), dark, accent);
+        let pal = theme::palette_for(dark, accent);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin::same(24)))
+            .show(ui, |ui| self.show(ui, &pal));
+    }
+}
+
+fn already_running(pid: Option<u32>, raise: fn(u32) -> bool) -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([520.0, 220.0]).with_title("Install").with_app_id("yggdrasil-installer"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Install",
+        options,
+        Box::new(move |cc| {
+            yggdrasil_ui::fonts::want_bold(&cc.egui_ctx);
+            Ok(Box::new(AlreadyRunning { pid, raise, not_found: false }))
         }),
     )
 }
@@ -2945,5 +3206,202 @@ mod tests {
         let (tx, rx) = channel();
         run_install(&["/nonexistent/install-program".to_string()], "", None, &tx, &app.install_log, &|| {});
         assert!(matches!(rx.try_recv(), Ok(Report::Error(e)) if e.starts_with("the installer could not start: ")));
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
+    /// One frame as eframe runs it, for what closing the window involves: `App::logic` (the install program's reports, a
+    /// close asked for), then the close question as `App::ui` shows it; `close`: the window was asked to close in this frame.
+    /// What a screen reader finds (each node's text), the focused node's label, and the commands the window gave.
+    fn close_frame(
+        ctx: &egui::Context,
+        app: &mut App,
+        close: bool,
+        events: Vec<egui::Event>,
+    ) -> (Vec<String>, Option<String>, Vec<egui::ViewportCommand>) {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 620.0))),
+            events,
+            ..Default::default()
+        };
+        if close {
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        }
+        let pal = theme::palette(true);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut out = ctx.run_ui(input, |ui| {
+            eframe::App::logic(app, ui.ctx(), &mut frame);
+            if app.close_ask.is_some() {
+                app.close_question(ui.ctx(), &pal);
+            }
+        });
+        out.textures_delta.clear();
+        let tree = out.platform_output.accesskit_update.expect("AccessKit is on");
+        let says = tree.nodes.iter().filter_map(|(_, n)| n.value().or(n.label()).map(str::to_string)).collect();
+        let focus = tree.nodes.iter().find(|(id, _)| *id == tree.focus).and_then(|(_, n)| n.label().map(str::to_string));
+        (says, focus, out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default())
+    }
+
+    /// Frames until `done` (the install program's reports come from another thread), at most 10 s.
+    fn frames_until(ctx: &egui::Context, app: &mut App, done: impl Fn(&App) -> bool) -> Vec<egui::ViewportCommand> {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut commands = vec![];
+        while !done(app) {
+            assert!(std::time::Instant::now() < until, "waited 10 s");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            commands.extend(close_frame(ctx, app, false, vec![]).2);
+        }
+        commands.extend(close_frame(ctx, app, false, vec![]).2);
+        commands
+    }
+
+    /// YGG-268: the window closed during the disk part. A stand-in for the install program (a shell that reads the first part
+    /// of the plan, says steps 1 and 2, then waits for the rest, and stops as the real one does when its standard input
+    /// closes first) is run as the window runs the real one. The close is held back and asked about: what is happening, that
+    /// stopping leaves the disk half-written, Keep installing first for Tab. Keep installing leaves everything running; Stop
+    /// and close closes the program's standard input, it stops, and only once it has ended does the window close.
+    #[test]
+    fn closing_during_the_disk_part_asks_and_stops_the_install_program_first() {
+        let script = "read first; echo 'STEP 1 10 0 Checking the computer'; echo 'STEP 2 10 5 Preparing the disk'; \
+            if read rest; then echo 'DONE 9'; else \
+            echo 'ERROR stopped before step 3 (encrypting): the installer was closed before the rest of the choices came'; \
+            sleep 0.2; exit 1; fi";
+        let argv: Vec<String> = ["sh", "-c", script].iter().map(|s| s.to_string()).collect();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new();
+        app.demo("account");
+        // the disk part as start_disk_phase starts it
+        let held = Arc::new(Mutex::new(None));
+        let (tx, rx) = channel();
+        app.reports = Some(rx);
+        app.running = true;
+        app.started = true;
+        app.rest_to = Some(held.clone());
+        let log = app.install_log.clone();
+        let program = std::thread::spawn(move || run_install(&argv, "{\"stage\": \"disk\"}\n", Some(&held), &tx, &log, &|| {}));
+        frames_until(&ctx, &mut app, |a| a.step.0 == 2);
+        // closed: held back, and asked
+        let (_, _, commands) = close_frame(&ctx, &mut app, true, vec![]);
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose), "{commands:?}");
+        assert_eq!(app.close_ask, Some(CloseAsk::Ask));
+        let (says, _, _) = close_frame(&ctx, &mut app, false, vec![]);
+        let (says2, _, _) = close_frame(&ctx, &mut app, false, vec![]);
+        assert_eq!(says, says2);
+        assert!(says.iter().any(|t| t == "Stop installing?"), "{says:?}");
+        let body = says.iter().find(|t| t.contains("half-written")).expect("what stopping does");
+        let doing = format!("{} is being installed onto Sample NVMe 1TB (1.0 TB): preparing the disk (step 2 of 10).", app.os);
+        assert!(body.starts_with(&doing), "{body}");
+        assert!(says.contains(&"Keep installing".to_string()) && says.contains(&"Stop and close".to_string()));
+        // Keep installing comes first for Tab, and keeps installing
+        close_frame(&ctx, &mut app, false, vec![key(egui::Key::Tab)]);
+        let (_, focus, _) = close_frame(&ctx, &mut app, false, vec![]);
+        assert_eq!(focus.as_deref(), Some("Keep installing"));
+        close_frame(&ctx, &mut app, false, vec![key(egui::Key::Enter)]);
+        assert_eq!(app.close_ask, None);
+        assert!(app.running && app.can_stop(), "still installing");
+        // closed again: Tab on to Stop and close
+        close_frame(&ctx, &mut app, true, vec![]);
+        assert_eq!(app.close_ask, Some(CloseAsk::Ask));
+        let mut focus = None;
+        for _ in 0..3 {
+            close_frame(&ctx, &mut app, false, vec![key(egui::Key::Tab)]);
+            focus = close_frame(&ctx, &mut app, false, vec![]).1;
+            if focus.as_deref() == Some("Stop and close") {
+                break;
+            }
+        }
+        assert_eq!(focus.as_deref(), Some("Stop and close"));
+        let (_, _, commands) = close_frame(&ctx, &mut app, false, vec![key(egui::Key::Enter)]);
+        assert_eq!(app.close_ask, Some(CloseAsk::Stopping));
+        assert!(!commands.contains(&egui::ViewportCommand::Close), "not before the program has ended");
+        let (says, _, _) = close_frame(&ctx, &mut app, false, vec![]);
+        assert!(says.iter().any(|t| t == "Stopping the install"), "{says:?}");
+        // a close meanwhile is held back too
+        let (_, _, commands) = close_frame(&ctx, &mut app, true, vec![]);
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+        // the program stops (its standard input closed), says why, and ends: then the window closes
+        let commands = frames_until(&ctx, &mut app, |a| !a.running);
+        program.join().unwrap();
+        assert!(commands.contains(&egui::ViewportCommand::Close), "{commands:?}");
+        assert_eq!(
+            app.failed.as_deref(),
+            Some("stopped before step 3 (encrypting): the installer was closed before the rest of the choices came")
+        );
+        let (_, _, commands) = close_frame(&ctx, &mut app, true, vec![]);
+        assert!(!commands.contains(&egui::ViewportCommand::CancelClose), "closes");
+        assert!(app.install_log.lock().unwrap().text().contains("installer: the window was closed during the install"));
+    }
+
+    /// Once Install sent the rest of the plan, the install program can no longer be told to stop: closing the window says so,
+    /// and the window stays. With no install program running, it closes at once; after a failure, once the program has ended.
+    #[test]
+    fn closing_after_install_was_clicked_says_it_cannot_be_stopped() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new();
+        app.demo("account");
+        let (_, _, commands) = close_frame(&ctx, &mut app, true, vec![]);
+        assert!(!commands.contains(&egui::ViewportCommand::CancelClose), "nothing running: closes");
+        app.page = Page::Installing;
+        app.running = true;
+        app.step = (8, 10, "Setting up your account and apps".into());
+        let (_, _, commands) = close_frame(&ctx, &mut app, true, vec![]);
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+        assert_eq!(app.close_ask, Some(CloseAsk::CannotStop));
+        let (says, _, _) = close_frame(&ctx, &mut app, false, vec![]);
+        assert!(says.iter().any(|t| t == "The install cannot be stopped now"), "{says:?}");
+        assert!(says.iter().any(|t| t.contains("setting up your account and apps (step 8 of 10)") && t.contains("stays open")));
+        assert!(!says.contains(&"Stop and close".to_string()));
+        close_frame(&ctx, &mut app, false, vec![key(egui::Key::Tab)]);
+        close_frame(&ctx, &mut app, false, vec![key(egui::Key::Enter)]);
+        assert_eq!(app.close_ask, None);
+        assert!(app.running);
+        // stopped by a failure, still unmounting: no question, it closes once the program has ended
+        app.failed = Some("copying the system failed".into());
+        close_frame(&ctx, &mut app, true, vec![]);
+        assert_eq!(app.close_ask, Some(CloseAsk::Stopping));
+        app.running = false;
+        let (_, _, commands) = close_frame(&ctx, &mut app, false, vec![]);
+        assert!(commands.contains(&egui::ViewportCommand::Close));
+    }
+
+    /// The second installer window (YGG-268): it says the installer is already open; Show it brings the first one to the
+    /// front by its process id and closes this one, or says it could not; Close closes it.
+    #[test]
+    fn a_second_installer_window_offers_the_first_one() {
+        let pal = theme::palette(true);
+        // each window its own context (the focus is remembered in it)
+        let frame = |ctx: &egui::Context, w: &mut AlreadyRunning, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| w.show(ui, &pal));
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.expect("AccessKit is on");
+            let says: Vec<String> = tree.nodes.iter().filter_map(|(_, n)| n.value().or(n.label()).map(str::to_string)).collect();
+            (says, out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default())
+        };
+        for (pid, shown) in [(Some(4321), true), (Some(77), false), (None, false)] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut w = AlreadyRunning { pid, raise: |pid| pid == 4321, not_found: false };
+            let (says, _) = frame(&ctx, &mut w, vec![]);
+            assert!(says.contains(&"The installer is already open".to_string()), "{says:?}");
+            assert!(says.iter().any(|t| t.contains("an install may be under way in the other window")));
+            frame(&ctx, &mut w, vec![key(egui::Key::Tab)]);
+            let (_, commands) = frame(&ctx, &mut w, vec![key(egui::Key::Enter)]);
+            assert_eq!(commands.contains(&egui::ViewportCommand::Close), shown, "{pid:?}");
+            let (says, _) = frame(&ctx, &mut w, vec![]);
+            assert_eq!(says.iter().any(|t| t.contains("could not be brought to the front")), !shown, "{pid:?}");
+        }
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut w = AlreadyRunning { pid: Some(1), raise: |_| unreachable!(), not_found: false };
+        for _ in 0..2 {
+            frame(&ctx, &mut w, vec![key(egui::Key::Tab)]);
+        }
+        let (_, commands) = frame(&ctx, &mut w, vec![key(egui::Key::Enter)]);
+        assert!(commands.contains(&egui::ViewportCommand::Close), "Close");
     }
 }

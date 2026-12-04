@@ -261,6 +261,36 @@ standard output, standard error and window lines and not the plan's password, an
 (`a_panic_is_read_from_standard_error`); the places from a sample mount table (`places_to_save_the_log`); the bounds
 (`the_log_is_bounded`).
 
+### Closing the window while it installs
+
+From the Disk page's confirmation until the install program has ended, closing the window (its close button, Alt+F4, the
+taskbar, also while it is minimized) does not close it at once. While the disk part runs, a question says what is happening
+("... is being installed onto Sample NVMe 1TB (1.0 TB): copying the system (step 5 of 10).") and that stopping leaves the disk
+half-written: an erased disk holds no working system until the next install, and partitions changed by hand stay changed with
+a new system on them that does not start. "Keep installing" comes first for Tab (Escape and a click beside the question keep
+installing too); "Stop and close" closes the install program's standard input, the way the program is told to stop (the
+contract below): it then stops before its next step (or at
+`READY`), says why and unmounts, and the window shows "Stopping the install" until the program has ended, then closes. Once
+Install sent the rest of the plan, nothing can tell the program to stop, and stopping it while it writes the boot menu could
+leave the computer unable to start: the question then says it cannot be stopped now, offers only "Keep installing", and the
+window stays. After a failure, while the program is still unmounting, the window closes as soon as it has ended. `--demo close`
+shows the question during the copy. Tested with a stand-in for the install program (a shell that reads the first part, says
+two steps, and stops as the real one does when its standard input closes), run as the window runs the real one: the close is
+held back, the question says the step, Keep installing keeps it running, Stop and close closes its standard input, the
+stopping note shows, a close meanwhile is held back too, and the window closes only after the program said why and ended
+(`closing_during_the_disk_part_asks_and_stops_the_install_program_first`); after Install, and after a failure
+(`closing_after_install_was_clicked_says_it_cannot_be_stopped`).
+
+Only one installer window runs at a time: the first takes an exclusive lock on `yggdrasil-installer.lock` in the session's
+runtime folder (`XDG_RUNTIME_DIR`) and writes its process id in it; the kernel lets go of the lock when that process ends,
+however it ends. A second window says "The installer is already open" (an install may be under way in it) and offers "Show
+it", which brings the first window to the front through the compositor (found by its process id) and closes the second, and
+"Close"; when the first cannot be found it says to look for it among the open windows. Without a runtime folder there is no
+lock; the screenshots' sample windows (`--demo`) take none, and `--demo already-running` shows the second window. Tested with
+two tries in one process and with two processes, the holder then killed as a crash would end it, and the lock free at once
+(`a_second_installer_finds_the_first_one_s_lock`, `the_lock_goes_with_the_process_that_held_it`), and the second window's
+buttons (`a_second_installer_window_offers_the_first_one`).
+
 ## The contract with the OS's program
 
 - `COMMAND --prefetch` (as root, when the integration says `prefetch = yes`) fetches beforehand what the install will
@@ -342,7 +372,11 @@ standard output, standard error and window lines and not the plan's password, an
   click leaves the firmware's boot entries as they were); then the
   program says `READY` and reads the second line, the whole plan, checked in full, every value of the first line unchanged
   (otherwise it stops: "the disk's choices changed after it was prepared"). Standard input ending first (the window closed)
-  stops it there, unmounted. Without `"stage"`, the plan is the whole of standard input, as before, and the same ten steps run
+  stops it before its next step, from step 2 to 7 ("stopped before step 5 (copying the system): the installer was closed
+  before the rest of the choices came"), or at `READY` ("stopped before the rest of the choices came"), with everything
+  unmounted and an encrypted / closed, as for any other stop; the steps already done stay done (tests:
+  `a_window_closed_during_the_disk_part_stops_the_install_before_its_next_step`,
+  `the_first_part_alone_stops_after_the_copy_and_unmounts`). Without `"stage"`, the plan is the whole of standard input, as before, and the same ten steps run
   in one go.
 - It reports one line each, and the window shows them: `STEP n N ms text` (step n of N started, ms milliseconds after the
   program did; the window also reads `STEP n N text` from a program that does not time its steps), `INFO text`, `WARN text`

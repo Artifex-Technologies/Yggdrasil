@@ -115,6 +115,9 @@ pub struct Ctx<'a> {
     pub timing: Timing,
     /// What the program said (`say`), the last LOG_LINES lines, for the new system's /var/log/installer.log.
     pub said: std::collections::VecDeque<String>,
+    /// A two-part plan's standard input closed before the rest of the plan came (the window was closed, YGG-268): set by the
+    /// thread that reads the rest, and the install stops before its next step instead of going on unseen until READY.
+    pub hung_up: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// The install's log inside the new system: the lines the program said, up to the timing record.
@@ -435,7 +438,7 @@ impl<'a> Ctx<'a> {
     /// The program's work on this computer; the clock starts now.
     pub fn new(os: Os, host: Host, sys: &'a mut dyn System) -> Ctx<'a> {
         let timing = Timing::new(sys.clock());
-        Ctx { os, host, sys, bound: false, timing, said: Default::default() }
+        Ctx { os, host, sys, bound: false, timing, said: Default::default(), hung_up: None }
     }
 
     /// print(f"{kind} {text}".rstrip(), flush=True)
@@ -449,8 +452,16 @@ impl<'a> Ctx<'a> {
         self.sys.out(line)
     }
 
-    /// `STEP n N ms text`: step n of N begins, ms milliseconds after the program started.
+    /// `STEP n N ms text`: step n of N begins, ms milliseconds after the program started. Steps 2 to 7 do not begin once a
+    /// two-part plan's standard input closed without the rest: the install stops there (ERROR, and everything unmounted, as
+    /// for any other stop), leaving the disk as the steps before made it.
     fn step(&mut self, n: usize) -> R<()> {
+        if (2..=7).contains(&n) && self.hung_up.as_ref().is_some_and(|h| h.load(std::sync::atomic::Ordering::SeqCst)) {
+            return stop(format!(
+                "stopped before step {n} ({}): the installer was closed before the rest of the choices came",
+                STEPS[n - 1].to_lowercase()
+            ));
+        }
         let ms = self.timing.step(n, STEPS[n - 1]);
         self.say("STEP", &format!("{n} {} {ms} {}", STEPS.len(), STEPS[n - 1]))
     }
