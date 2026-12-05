@@ -20,6 +20,10 @@ from there), with the same interface:
   added before the copy, and since 2026-12-02 the password's slot is Argon2id (docs/INSTALLER.md, "The encrypted disk's key
   slots"), so `parity/compare.py`'s encrypted installs differ from the script there (its cryptsetup stand-in knows the
   script's calls);
+- since 2026-12-04 (Rust only): Windows' NTFS partition shrunk to make room beside it (a hand-made layout's `shrink`:
+  ntfsresize's dry run, the file system, then the partition's end), refused with the reason when Windows is hibernated, kept
+  its disk for a fast start, was not shut down properly or marked it to be checked; and `--probe DISK`, the disk read as root
+  for the window (each NTFS partition's state, a FAT's free space) (`src/ntfs.rs`; docs/INSTALLER.md);
 - the same lines out (`STEP n N text`, `INFO`, `WARN`, `ERROR`, `DONE`) and exit codes (0 done, 2 a refused plan, 1 stopped
   or not root); since 2026-12-01 `STEP n N ms text` and `DONE ms` carry the milliseconds since the program started, and a
   `TIMING` line and `/var/log/yggdrasil-install-timing.json` in the new system say what each step took (`src/timing.rs`;
@@ -46,6 +50,7 @@ docs/INSTALLER.md describes the plan, the steps and the contract with the window
 | `src/unattended.rs`, `units/` | `--unattended`, for virtual-machine tests only: the plan from a drive of its own (tests: `tests/unattended.rs`) |
 | `src/secure_boot.rs` | Secure Boot's state from the firmware's variables (efivarfs), said at the end of step 1; only reported |
 | `src/esp.rs` | the EFI partition's room: the free space on a kept one's FAT (counted in its FAT, as root), checked against what the install writes there; the window checks the same |
+| `src/ntfs.rs` | Windows' NTFS partition: what it can give (ntfsresize --info, with 20 GB or a tenth kept free), whether Windows left it in use (its hibernation file and journal read as libntfs-3g reads them), `--probe`, and the shrink (tests: the module's own, `tests/install.rs`, and `tests/ntfs_images.rs` with the real ntfsprogs on image files) |
 | `src/sys.rs` | running programs, the clock; the tests put a made-up computer in its place |
 
 ## Fixed in both

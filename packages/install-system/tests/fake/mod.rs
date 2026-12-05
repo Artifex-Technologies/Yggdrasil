@@ -63,6 +63,86 @@ pub struct Partition {
     pub fat_free: Option<i128>,
     /// what is on its file system (path, text): put where it is mounted
     pub files: Vec<(String, String)>,
+    /// an NTFS file system, as ntfsresize, ntfscat and ntfsls find it
+    pub ntfs: Option<Ntfs>,
+}
+
+/// An NTFS file system on a made-up partition (YGG-309).
+#[derive(Clone, Debug)]
+pub struct Ntfs {
+    /// the file system's size (a shrink makes it smaller), its bytes in use and ntfsresize's smallest size for it
+    pub size: i128,
+    pub used: i128,
+    pub min: i128,
+    /// marked to be checked (Windows' dirty flag; ntfsresize sets it as it shrinks)
+    pub dirty: bool,
+    /// hiberfil.sys's bytes (None: no such file)
+    pub hiberfil: Option<Vec<u8>>,
+    /// the start of the journal ($LogFile)
+    pub journal: Vec<u8>,
+    /// a Windows folder at its root
+    pub windows: bool,
+}
+
+/// A journal ($LogFile) of `len` bytes as Windows leaves it: two restart pages (4 KiB each, version `major`.`minor`, one
+/// client in use, marked clean or not), the rest emptied (0xFF). The pages are byte for byte those of ntfs.rs's tests, which
+/// ntfs-3g.probe read the same way in an image (tests/ntfs_images.rs writes them into real ones).
+pub fn journal(len: usize, (major, minor): (u16, u16), clean: bool) -> Vec<u8> {
+    let page = |lsn: i64| {
+        let mut b = vec![0u8; 4096];
+        let mut put = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
+        put(0, b"RSTR");
+        put(4, &0x1Eu16.to_le_bytes());
+        put(6, &9u16.to_le_bytes());
+        put(16, &4096u32.to_le_bytes());
+        put(20, &4096u32.to_le_bytes());
+        put(24, &0x30u16.to_le_bytes());
+        put(26, &minor.to_le_bytes());
+        put(28, &major.to_le_bytes());
+        // the restart area: its LSN, one client (none free, the first in use), clean or not, the journal's size
+        let ra = 0x30;
+        put(ra, &lsn.to_le_bytes());
+        put(ra + 8, &1u16.to_le_bytes());
+        put(ra + 10, &0xFFFFu16.to_le_bytes());
+        put(ra + 12, &0u16.to_le_bytes());
+        put(ra + 14, &(if clean { 2u16 } else { 0 }).to_le_bytes());
+        // the sequence numbers' bits, as many as the journal's size leaves of 67
+        put(ra + 16, &(67 - (usize::BITS - len.leading_zeros())).to_le_bytes());
+        put(ra + 20, &0xD0u16.to_le_bytes());
+        put(ra + 22, &0x30u16.to_le_bytes());
+        put(ra + 24, &(len as i64).to_le_bytes());
+        put(ra + 36, &0x30u16.to_le_bytes());
+        put(ra + 38, &0x40u16.to_le_bytes());
+        put(ra + 40, &1u32.to_le_bytes());
+        // its client, "NTFS"
+        let c = ra + 0x30;
+        put(c, &lsn.to_le_bytes());
+        put(c + 8, &lsn.to_le_bytes());
+        put(c + 16, &0xFFFFu16.to_le_bytes());
+        put(c + 18, &0xFFFFu16.to_le_bytes());
+        put(c + 20, &1u16.to_le_bytes());
+        put(c + 28, &8u32.to_le_bytes());
+        for (i, ch) in "NTFS".encode_utf16().enumerate() {
+            put(c + 32 + 2 * i, &ch.to_le_bytes());
+        }
+        // the update sequence: number 1 at the end of each 512 bytes (the bytes it stands for are zero)
+        put(0x1E, &1u16.to_le_bytes());
+        for i in 1..=8 {
+            put(i * 512 - 2, &1u16.to_le_bytes());
+        }
+        b
+    };
+    let mut log = page(0x1000);
+    log.extend(page(0x1000));
+    log.resize(len, 0xFF);
+    log
+}
+
+impl Ntfs {
+    /// Windows shut down fully: no hibernation file, the journal emptied, nothing marked.
+    pub fn clean(size: i128, used: i128, min: i128) -> Ntfs {
+        Ntfs { size, used, min, dirty: false, hiberfil: None, journal: vec![0xFF; 70_000], windows: true }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -98,6 +178,7 @@ impl Disk {
             mounted: false,
             fat_free: efi.then_some(270 * MIB),
             files: if efi { windows_esp_files() } else { vec![] },
+            ntfs: None,
         };
         Disk {
             path: path.into(),
@@ -105,6 +186,16 @@ impl Disk {
             table: "gpt".into(),
             parts: vec![p(1, 1, 300, "vfat", true), p(2, 301, 16, "", false), p(3, 317, 299 * 1024, "ntfs", false)],
         }
+    }
+
+    /// 500 GB with Windows taking all of it but 4 GiB at the end (too little to install beside it): its EFI partition (1),
+    /// its reserved partition (2) and Windows (3: about 495 GiB, 150 GiB in use, shut down fully), Windows' folder on it.
+    pub fn windows_full(path: &str) -> Disk {
+        let mut d = Disk::windows(path);
+        let c = &mut d.parts[2];
+        c.sectors = (500 * GB - 4 * GB - MIB) / 512 - c.start;
+        c.ntfs = Some(Ntfs::clean(c.sectors * 512, 150 * GB, 140 * GB));
+        d
     }
 }
 
@@ -400,6 +491,18 @@ impl Fake {
         let Some(d) = self.disk(&disk) else {
             return out(1, "", "no such disk\n");
         };
+        // -N n: partition n changed in place (only its size: ", SECTORS"), its start and the rest kept
+        if let Some(i) = a.iter().position(|x| x == "-N") {
+            let n: u32 = a.get(i + 1).and_then(|x| x.parse().ok()).unwrap_or(0);
+            let sectors = stdin.unwrap_or("").trim().strip_prefix(',').and_then(|x| x.trim().parse::<i128>().ok());
+            return match (d.parts.iter_mut().find(|q| q.n == n), sectors) {
+                (Some(q), Some(sectors)) => {
+                    q.sectors = sectors;
+                    out(0, "", "")
+                }
+                _ => out(1, "", "sfdisk: unexpected -N\n"),
+            };
+        }
         let first = a.first().map(String::as_str);
         match first {
             Some("-J") => {
@@ -448,6 +551,7 @@ impl Fake {
                     mounted: false,
                     fat_free: None,
                     files: vec![],
+                    ntfs: None,
                 });
                 out(0, "", "")
             }
@@ -465,6 +569,7 @@ impl Fake {
                         mounted: false,
                         fat_free: None,
                         files: vec![],
+                        ntfs: None,
                     });
                     d.parts.push(Partition {
                         n: 2,
@@ -475,11 +580,65 @@ impl Fake {
                         mounted: false,
                         fat_free: None,
                         files: vec![],
+                        ntfs: None,
                     });
                 }
                 out(0, "", "")
             }
             _ => out(1, "", "sfdisk: unexpected\n"),
+        }
+    }
+
+    /// The made-up NTFS on a partition device.
+    fn ntfs_of(&mut self, dev: &str) -> Option<&mut Ntfs> {
+        self.disks
+            .iter_mut()
+            .flat_map(|d| {
+                let path = d.path.clone();
+                d.parts.iter_mut().map(move |q| (part_name(&path, q.n), q))
+            })
+            .find(|(p, _)| p == dev)
+            .and_then(|(_, q)| q.ntfs.as_mut())
+    }
+
+    /// ntfsresize as ntfs-3g 2026.11.30's says it (its words captured from runs on image files; its errors on standard output).
+    fn ntfsresize(&mut self, a: &[String], stdin: Option<&str>) -> Output {
+        const HEAD: &str = "ntfsresize v2026.11.30 (libntfs-3g)\n";
+        const DIRTY: &str = "ERROR: Volume is scheduled for check.\nRun chkdsk /f and please try again, or see option -f.\n";
+        let dev = a.last().cloned().unwrap_or_default();
+        let opts: Vec<&str> = a[..a.len().saturating_sub(1)].iter().map(String::as_str).collect();
+        let Some(n) = self.ntfs_of(&dev) else {
+            return out(1, &format!("{HEAD}The device '{dev}' doesn't have a valid NTFS.\n"), "");
+        };
+        if n.dirty && !opts.contains(&"--force") {
+            return out(1, &format!("{HEAD}{DIRTY}"), "");
+        }
+        let in_use = format!("Space in use       : {} MB (50.0%)\n", (n.used + 999_999) / 1_000_000);
+        let size = opts.iter().position(|o| *o == "--size").and_then(|i| opts.get(i + 1)).and_then(|x| x.parse::<i128>().ok());
+        match (opts.as_slice(), size) {
+            (["--info", "--no-progress-bar"], _) => out(
+                0,
+                &format!("{HEAD}Device name        : {dev}\n{in_use}You might resize at {} bytes or {} MB (freeing 1 MB).\n", n.min, n.min / 1_000_000),
+                "",
+            ),
+            (_, Some(new)) if new < n.min => out(
+                1,
+                &format!("{HEAD}{in_use}ERROR: New size can't be less than the space already occupied by data.\nYou either need to delete unused files or see the -i option.\n"),
+                "",
+            ),
+            (["--no-action", "--no-progress-bar", "--size", _], Some(_)) => {
+                out(0, &format!("{HEAD}{in_use}The read-only test run ended successfully.\n"), "")
+            }
+            (["--no-progress-bar", "--size", _], Some(new)) => {
+                if stdin != Some("y\n") {
+                    return out(1, &format!("{HEAD}Are you sure you want to proceed (y/[n])? OK quitting. NO CHANGES have been made to your NTFS volume.\n"), "");
+                }
+                n.size = new;
+                n.dirty = true;
+                n.journal = vec![0xFF; 70_000];
+                out(0, &format!("{HEAD}{in_use}Schedule chkdsk for NTFS consistency check at Windows boot time ...\nSuccessfully resized NTFS on device '{dev}'.\n"), "")
+            }
+            _ => out(1, &format!("{HEAD}ntfsresize: unexpected\n"), ""),
         }
     }
 
@@ -602,6 +761,12 @@ impl System for Fake {
                 }
             }
             "sfdisk" => self.sfdisk(rest, stdin),
+            "ntfsresize" => self.ntfsresize(rest, stdin),
+            "ntfsls" => match self.ntfs_of(argv.last().unwrap()) {
+                Some(n) if n.dirty => out(2, "Volume is scheduled for check.\n", ""),
+                Some(n) => out(0, if n.windows { "$Recycle.Bin/\nProgram Files/\nWindows/\npagefile.sys\n" } else { "data.bin\n" }, ""),
+                None => out(1, "", "Failed to mount\n"),
+            },
             "systemd-detect-virt" => {
                 if self.virt == "none" {
                     out(1, "none\n", "")
@@ -722,6 +887,29 @@ impl System for Fake {
 
     fn fat_free(&mut self, dev: &str) -> Option<i128> {
         self.disks.iter().flat_map(|d| d.parts.iter().map(move |q| (part_name(&d.path, q.n), q))).find(|(p, _)| p == dev)?.1.fat_free
+    }
+
+    /// ntfscat of hiberfil.sys or of the journal (inode 2) on the made-up NTFS, as its first bytes.
+    fn first_bytes(&mut self, argv: &[String], n: usize) -> R<install_system::sys::Head> {
+        use install_system::sys::Head;
+        self.clock.fetch_add(TICK, Ordering::SeqCst);
+        self.calls.push((argv.to_vec(), None));
+        self.failed.push(false);
+        let a: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let (dev, what) = match a.as_slice() {
+            ["ntfscat", "-i", "2", dev] => (dev.to_string(), "journal"),
+            ["ntfscat", dev, "hiberfil.sys"] => (dev.to_string(), "hiberfil"),
+            _ => return Ok(Head { bytes: vec![], code: Some(1), stderr: "unexpected\n".into() }),
+        };
+        let Some(ntfs) = self.ntfs_of(&dev).cloned() else {
+            return Ok(Head { bytes: vec![], code: Some(1), stderr: "Failed to mount\n".into() });
+        };
+        let file = if what == "journal" { Some(ntfs.journal) } else { ntfs.hiberfil };
+        Ok(match file {
+            None => Head { bytes: vec![], code: Some(1), stderr: "ERROR: Couldn't open inode: No such file or directory\n".into() },
+            Some(b) if b.len() >= n => Head { bytes: b[..n].to_vec(), code: None, stderr: String::new() },
+            Some(b) => Head { bytes: b, code: Some(0), stderr: String::new() },
+        })
     }
 
     fn euid(&mut self) -> u32 {

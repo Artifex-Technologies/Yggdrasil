@@ -17,8 +17,9 @@ jobs:
       - name: Tools
         # pixman: the compositor's software renderer (its headless tests run a compositor in the container); seatd: libseat, which
         # the compositor's hardware backend links (it is never started here); xorg-xwayland: its X11 tests (tests/x11.rs);
-        # pipewire and clang: yggdrasil-screencast (PipeWire's headers through bindgen, and a PipeWire of its own in its test)
-        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig pam dbus libxcrypt libinput mesa libvlc pixman seatd xorg-xwayland pipewire clang
+        # pipewire and clang: yggdrasil-screencast (PipeWire's headers through bindgen, and a PipeWire of its own in its test);
+        # ntfsprogs and ntfs-3g: install-system's shrink of Windows' partition, on image files (tests/ntfs_images.rs)
+        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig pam dbus libxcrypt libinput mesa libvlc pixman seatd xorg-xwayland pipewire clang ntfsprogs ntfs-3g
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
         with:
           persist-credentials: false
@@ -34,6 +35,8 @@ jobs:
           export YGGDRASIL_TEST_PORTAL_REQUIRED=1
           # and the Task Manager's under Labyrinth's nice limit (the container's --ulimit above)
           export YGGDRASIL_TEST_NICE_LIMIT_REQUIRED=1
+          # and install-system's NTFS shrink with the real ntfsprogs, on image files (packages/install-system/tests/ntfs_images.rs)
+          export YGGDRASIL_TEST_NTFS_REQUIRED=1
           for d in packages/*/; do
             [ -f "$d/Cargo.toml" ] || continue
             # formatting (rustfmt.toml at the top) and lints: the debt cleared on 2026-11-11 must not come back

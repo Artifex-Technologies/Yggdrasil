@@ -21,6 +21,9 @@ pub struct Part {
     /// The free bytes on its FAT file system (an EFI partition kept as it is needs room: esp.rs); None for another file
     /// system, or when it cannot be read (`--disks` runs as the live user, who cannot read disks).
     pub fs_free: Option<i128>,
+    /// What an NTFS partition says about being shrunk (ntfs.rs), read as root by `--probe` and by step 1 before a shrink;
+    /// None for another file system, and in `--disks` (the live user cannot read disks).
+    pub ntfs: Option<crate::ntfs::Ntfs>,
 }
 
 /// A disk it could install onto.
@@ -64,6 +67,7 @@ impl Disk {
                                 ("efi", Py::Bool(q.efi)),
                                 ("mounted", Py::Bool(q.mounted)),
                                 ("fs_free", q.fs_free.map_or(Py::None, int)),
+                                ("ntfs", q.ntfs.as_ref().map_or(Py::None, crate::ntfs::Ntfs::to_py)),
                             ])
                         })
                         .collect(),
@@ -316,7 +320,7 @@ impl Ctx<'_> {
                 (Py::Str(t), Py::Str(p)) if t == "vfat" => self.sys.fat_free(p),
                 _ => None,
             };
-            parts.push(Part { path, number, start, size, fstype, label, efi, mounted, fs_free });
+            parts.push(Part { path, number, start, size, fstype, label, efi, mounted, fs_free, ntfs: None });
         }
         parts.sort_by_key(|q| q.start.value);
         let used: Vec<(i128, i128)> = parts.iter().map(|q| (q.start.value, q.size.value)).collect();

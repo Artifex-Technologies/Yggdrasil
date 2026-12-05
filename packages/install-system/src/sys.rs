@@ -18,6 +18,15 @@ pub struct Job {
     pub ms: u64,
 }
 
+/// The first bytes a program wrote (`System::first_bytes`): those bytes, its exit code (None: it was stopped once they had
+/// come) and its standard error.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Head {
+    pub bytes: Vec<u8>,
+    pub code: Option<i32>,
+    pub stderr: String,
+}
+
 /// What subprocess.run(..., capture_output=True, text=True) gave back.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Output {
@@ -51,6 +60,10 @@ pub trait System {
     /// The free bytes on the FAT file system on a partition (esp.rs), None when it cannot be read: for the check of an EFI
     /// partition kept as it is.
     fn fat_free(&mut self, dev: &str) -> Option<i128>;
+    /// The first `n` bytes a program writes on its standard output, and no more: once they have come it is stopped (a file
+    /// of gigabytes is never read whole). It reads nothing (standard input is /dev/null). For ntfs.rs's look at the start of
+    /// Windows' hibernation file and journal.
+    fn first_bytes(&mut self, argv: &[String], n: usize) -> R<Head>;
     fn euid(&mut self) -> u32;
     /// print(line, flush=True)
     fn out(&mut self, line: &str) -> R<()>;
@@ -239,6 +252,39 @@ impl System for Real {
         crate::esp::read_free(dev)
     }
 
+    fn first_bytes(&mut self, argv: &[String], n: usize) -> R<Head> {
+        let mut c = command(argv)?;
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = c.spawn().map_err(|e| oserror(&e, &argv[0]))?;
+        let mut err_pipe = child.stderr.take().unwrap();
+        let errors = std::thread::spawn(move || {
+            let mut b = vec![];
+            let _ = err_pipe.read_to_end(&mut b);
+            b
+        });
+        let mut out = child.stdout.take().unwrap();
+        let mut bytes = vec![0u8; n];
+        let mut got = 0;
+        while got < n {
+            match out.read(&mut bytes[got..]) {
+                Ok(0) => break,
+                Ok(k) => got += k,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(oserror(&e, &argv[0])),
+            }
+        }
+        bytes.truncate(got);
+        // enough: the rest is not read, the program stopped (its output closed first, so it cannot wait on a full pipe)
+        let stopped = got == n;
+        drop(out);
+        if stopped {
+            let _ = child.kill();
+        }
+        let status = child.wait().map_err(|e| oserror(&e, &argv[0]))?;
+        let stderr = universal(&decode(&errors.join().unwrap_or_default())?);
+        Ok(Head { bytes, code: if stopped { None } else { Some(exit_code(status)) }, stderr })
+    }
+
     fn euid(&mut self) -> u32 {
         unsafe { libc::geteuid() }
     }
@@ -283,5 +329,21 @@ mod tests {
         assert_eq!(done[1].outputs.iter().map(|o| o.code).collect::<Vec<_>>(), [0, 1], "stopped at the failure");
         assert_eq!(done[2].outputs[0], Output { code: 0, stdout: String::new(), stderr: String::new() }, "stdin is /dev/null");
         assert!(done[0].ms >= 400);
+    }
+
+    /// Harmless programs only: the first bytes of a long output and the program stopped, or all of a short one with its exit
+    /// code and standard error.
+    #[test]
+    fn the_first_bytes_of_a_program_and_no_more() {
+        let from = std::time::Instant::now();
+        let head = Real.first_bytes(&argv(&["yes", "abc"]), 4096).unwrap();
+        assert_eq!(head.bytes.len(), 4096);
+        assert!(head.bytes.starts_with(b"abc\nabc\n"));
+        assert_eq!(head.code, None, "stopped once they came");
+        assert!(from.elapsed() < std::time::Duration::from_secs(5));
+        let short = Real.first_bytes(&argv(&["sh", "-c", "printf HIBR; echo oops >&2; exit 3"]), 4096).unwrap();
+        assert_eq!(short, Head { bytes: b"HIBR".to_vec(), code: Some(3), stderr: "oops\n".into() });
+        let nothing = Real.first_bytes(&argv(&["cat"]), 16).unwrap();
+        assert_eq!((nothing.bytes.len(), nothing.code), (0, Some(0)), "stdin is /dev/null");
     }
 }

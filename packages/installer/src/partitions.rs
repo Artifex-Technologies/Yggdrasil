@@ -40,6 +40,9 @@ pub struct Part {
     /// The free bytes on its FAT file system, when the install program could read them (`--disks` runs as the live user, who
     /// cannot read disks: then None, and the install's step 1 reads them as root).
     pub fs_free: Option<u64>,
+    /// An NTFS partition's state as root reads it (the install program's `--probe`, YGG-309): how far it can be shrunk, or why
+    /// not now. None until it was read, and for other file systems.
+    pub ntfs: Option<install_system::ntfs::Ntfs>,
 }
 
 /// A partition to be made.
@@ -99,6 +102,8 @@ pub struct Manual {
     /// By key (device or "new:id").
     pub uses: Vec<(String, Use)>,
     pub selected: Option<String>,
+    /// Windows' partition shrunk first, and its new size (YGG-309): only "Install beside Windows" sets it (`beside`).
+    pub shrink: Option<(String, u64)>,
     next_id: u32,
     /// The form for a new partition: size in GB, use, file system.
     form_size: f64,
@@ -126,7 +131,13 @@ impl Manual {
     pub fn segments(&self, disk_size: u64, parts: &[Part]) -> Vec<Seg> {
         let mut used: Vec<Seg> = vec![];
         if !self.new_table {
-            used.extend(parts.iter().filter(|p| !self.delete.contains(&p.number)).cloned().map(Seg::Existing));
+            used.extend(parts.iter().filter(|p| !self.delete.contains(&p.number)).cloned().map(|mut p| {
+                // Windows' partition at its size once shrunk
+                if let Some((_, size)) = self.shrink.as_ref().filter(|(path, _)| *path == p.path) {
+                    p.size = *size;
+                }
+                Seg::Existing(p)
+            }));
         }
         used.extend(self.create.iter().cloned().map(Seg::New));
         used.sort_by_key(Seg::start);
@@ -153,13 +164,17 @@ impl Manual {
         let alive = |key: &str| {
             key.starts_with("new:") || parts.iter().any(|p| p.path == key && !self.new_table && !self.delete.contains(&p.number))
         };
-        serde_json::json!({
+        let mut plan = serde_json::json!({
             "mode": "manual",
             "new_table": self.new_table,
             "delete": deleted,
             "create": self.create.iter().map(|n| serde_json::json!({"id": n.id, "start": n.start, "size": n.size, "kind": kind(&format!("new:{}", n.id))})).collect::<Vec<_>>(),
             "use": self.uses.iter().filter(|(k, u)| !u.mount.is_empty() && alive(k)).map(|(k, u)| serde_json::json!({"part": k, "mount": u.mount, "format": u.format})).collect::<Vec<_>>(),
-        })
+        });
+        if let (Some((part, size)), Some(obj)) = (&self.shrink, plan.as_object_mut()) {
+            obj.insert("shrink".into(), serde_json::json!({"part": part, "size": size}));
+        }
+        plan
     }
 
     /// What is still missing before it can be installed (None: ready).
@@ -283,14 +298,20 @@ pub enum Beside {
     /// It fits: the new system's partitions (the layout `Manual::beside`, so the plan is a manual one), the size of the free
     /// space it takes, and whether that lies after Windows (else before it).
     Fits { manual: Manual, size: u64, after: bool },
-    /// Too little free space: the most there is in one piece (0: none), and what is needed.
-    TooSmall { largest: u64, needs: u64 },
+    /// Too little free space, and Windows' NTFS partition (`windows`) can be shrunk to make room (YGG-309): the layout (the
+    /// shrink, then the new system in the room made), Windows' size `from` and `to`, the room for the new system (`size`), and
+    /// the least and most it can be.
+    Shrink { manual: Manual, windows: String, from: u64, to: u64, size: u64, least: u64, most: u64 },
+    /// Too little free space: the most there is in one piece (0: none), what is needed, and why Windows' partition cannot be
+    /// shrunk to make room, when the install program read it and said so (None: not read, or BitLocker).
+    TooSmall { largest: u64, needs: u64, refused: Option<String> },
 }
 
 /// Where "Install beside Windows" puts the new system: the largest free space on the disk, when it holds as much as Erase
 /// needs of a whole disk (`min_bytes`, the OS's `min_size_gb`, and never less than / needs): the install program's own choice
-/// (install_system::beside::place), so the plan's partition fits its check exactly.
-pub fn beside(disk_size: u64, parts: &[Part], min_bytes: u64) -> Beside {
+/// (install_system::beside::place), so the plan's partition fits its check exactly. Without that much, Windows' NTFS partition
+/// shrunk to make room (`shrink`) when the install program read it as root and found nothing against it.
+pub fn beside(disk_size: u64, parts: &[Part], min_bytes: u64, wanted: Option<u64>) -> Beside {
     let used: Vec<(i128, i128)> = parts.iter().map(|p| (i128::from(p.start), i128::from(p.size))).collect();
     let windows_end = parts.iter().filter(|p| windows_part(p)).max_by_key(|p| p.size).map_or(0, |p| p.start + p.size);
     match install_system::beside::place(&used, i128::from(disk_size), i128::from(min_bytes)) {
@@ -298,8 +319,57 @@ pub fn beside(disk_size: u64, parts: &[Part], min_bytes: u64) -> Beside {
             let (start, size) = (start as u64, size as u64);
             Beside::Fits { manual: Manual::beside(parts, start, size), size, after: start >= windows_end }
         }
-        Err(short) => Beside::TooSmall { largest: short.largest.max(0) as u64, needs: short.needs as u64 },
+        Err(short) => shrink(disk_size, parts, short.largest.max(0) as u64, short.needs as u64, wanted),
     }
+}
+
+/// Windows' own NTFS partition, the one "Install beside Windows" may shrink: the one with a Windows folder at its root when the
+/// install program could tell (`--probe`), else the largest.
+pub fn windows_ntfs(parts: &[Part]) -> Option<&Part> {
+    let ntfs: Vec<&Part> = parts.iter().filter(|p| p.fstype == "ntfs" && windows_part(p)).collect();
+    ntfs.iter().find(|p| p.ntfs.as_ref().is_some_and(|n| n.windows)).or_else(|| ntfs.iter().max_by_key(|p| p.size)).copied()
+}
+
+/// Too little free space beside Windows (`largest`, `needs`): Windows' NTFS partition shrunk so that the new system gets
+/// `wanted` bytes (None: half of what Windows can give, at least what it needs; whole GB, kept within what it can be), the room
+/// made between its new end and the next partition (install_system::ntfs::room: Windows keeps its used space and 20 GB or a
+/// tenth of it free). Not when the partition was not read as root yet, is BitLocker (no NTFS to read), was refused, or cannot
+/// give enough.
+fn shrink(disk_size: u64, parts: &[Part], largest: u64, needs: u64, wanted: Option<u64>) -> Beside {
+    let too_small = |refused: Option<String>| Beside::TooSmall { largest, needs, refused };
+    let Some((c, n)) = windows_ntfs(parts).and_then(|c| c.ntfs.as_ref().map(|n| (c, n))) else {
+        return too_small(None);
+    };
+    if let Some(why) = &n.refused {
+        return too_small(Some(format!("Windows' C: cannot be shrunk now: {why}")));
+    }
+    let used: Vec<(i128, i128)> = parts.iter().map(|p| (i128::from(p.start), i128::from(p.size))).collect();
+    let room = install_system::ntfs::room(&used, i128::from(disk_size), (i128::from(c.start), i128::from(c.size)), n.smallest());
+    let (least, most) = (needs.div_ceil(GB) * GB, room.most.max(0) as u64 / GB * GB);
+    if most < least {
+        let can = if room.most > 0 { format!("can give at most {}", size_text(room.most as u64)) } else { "has no room to give".into() };
+        return too_small(Some(format!(
+            "Windows' C: {can}: Windows uses {} of it and keeps 20 GB or a tenth of it free",
+            size_text(n.used.max(0) as u64)
+        )));
+    }
+    let size = wanted.unwrap_or((most / 2).max(least)).clamp(least, most) / GB * GB;
+    let (start, to) = (room.new_start(i128::from(size)) as u64, room.shrunk(i128::from(size)) as u64);
+    let mut manual = Manual::beside(parts, start, size);
+    manual.shrink = Some((c.path.clone(), to));
+    Beside::Shrink { manual, windows: c.path.clone(), from: c.size, to, size, least, most }
+}
+
+/// What shrinking Windows to install beside it does, in the words the Disk page, the question before the disk work and the
+/// Summary use ("Windows' C: shrinks from 925 GB to 600 GB, Labyrinth OS goes into the 325 GB made; Windows checks its disk at
+/// its next start").
+pub fn shrink_line(os: &str, from: u64, to: u64, size: u64) -> String {
+    format!(
+        "Windows' C: shrinks from {} to {}, {os} goes into the {} made; Windows checks its disk at its next start",
+        size_text(from),
+        size_text(to),
+        size_text(size)
+    )
 }
 
 /// What "Install beside Windows" does, in the words the Disk page, the question before the disk work and the Summary use
@@ -321,16 +391,34 @@ pub fn too_small_line(needs: u64) -> String {
 /// space in one piece for installing beside it. Shrinking is Windows' own Disk Management's (it asks in MB, its MB a MiB);
 /// Fast Startup and hibernation off first, so Windows closes its disk fully rather than leaving it half-open for the next start.
 pub fn make_room_hint(needs: u64, largest: u64) -> String {
+    room_hint(
+        "Make room in Windows first",
+        needs,
+        largest,
+        "In Windows, turn off Fast Startup (Control Panel > Power Options > Choose what the power buttons do) and hibernation \
+         (powercfg /h off, as administrator), so Windows closes its disk fully. Then open",
+    )
+}
+
+/// The Disk page's panel when Windows' C: cannot be shrunk from here (YGG-309): the reason, then how to make room in Windows
+/// instead; its Fast Startup steps not a second time when the reason (hibernated, Fast Startup) has just given them.
+pub fn refused_hint(why: &str, needs: u64, largest: u64) -> String {
+    if why.contains("turn off Fast Startup") {
+        format!("{why}. {}", room_hint("Or make room in Windows yourself", needs, largest, "After those steps, open"))
+    } else {
+        format!("{why}. {}", make_room_hint(needs, largest))
+    }
+}
+
+fn room_hint(lead: &str, needs: u64, largest: u64, open: &str) -> String {
     let has = if largest == 0 {
         "This disk has no free space".to_string()
     } else {
         format!("The largest free space on this disk is {}", size_text(largest))
     };
     format!(
-        "Make room in Windows first. {has}, and installing beside Windows needs {} in one piece. In Windows, turn off Fast Startup \
-         (Control Panel > Power Options > Choose what the power buttons do) and hibernation (powercfg /h off, as administrator), so \
-         Windows closes its disk fully. Then open Disk Management, right-click C:, choose Shrink Volume and enter at least {} MB. \
-         Start from this USB stick again afterwards.",
+        "{lead}. {has}, and installing beside Windows needs {} in one piece. {open} Disk Management, right-click C:, choose \
+         Shrink Volume and enter at least {} MB. Start from this USB stick again afterwards.",
         size_text(needs),
         needs.div_ceil(MIB)
     )
@@ -728,6 +816,7 @@ mod tests {
             efi,
             mounted: false,
             fs_free: None,
+            ntfs: None,
         };
         (500 * GB, vec![p(1, MIB, 300 * MIB, "vfat", true), p(2, 301 * MIB, 299 * GB, "ntfs", false)])
     }
@@ -744,6 +833,103 @@ mod tests {
         assert_eq!(segs.len(), 2, "Windows' space joins the free space");
         m.new_table = true;
         assert_eq!(m.segments(size, &parts).len(), 1, "a new table: all of it is free");
+    }
+
+    /// YGG-309: too little free space beside Windows, and Windows' NTFS partition read as root: shrunk to make room, by as much
+    /// as asked within what Windows can give (its used space and 20 GB or a tenth of it kept free), the new system in the room
+    /// made before Windows' recovery partition; not before it was read, not BitLocker, not when it was refused or cannot give
+    /// enough.
+    #[test]
+    fn beside_windows_shrinks_it_when_there_is_too_little_room() {
+        use install_system::ntfs::{Ntfs, Refusal};
+        let p = |n: u32, start: u64, size: u64, fs: &str, label: &str, efi: bool| Part {
+            path: format!("/dev/vda{n}"),
+            number: n,
+            start,
+            size,
+            fstype: fs.into(),
+            label: label.into(),
+            efi,
+            mounted: false,
+            fs_free: None,
+            ntfs: None,
+        };
+        // 500 GB: the EFI partition, Windows' C: (498 GB), its recovery partition; under 1 GB free at the end
+        let (disk, c_start, c_size) = (500 * GB, 301 * MIB, 498 * GB);
+        let parts = vec![
+            p(1, MIB, 300 * MIB, "vfat", "", true),
+            p(2, c_start, c_size, "ntfs", "", false),
+            p(3, c_start + c_size, 750 * MIB, "ntfs", "Recovery", false),
+        ];
+        let read = |n: Ntfs| {
+            let mut parts = parts.clone();
+            parts[1].ntfs = Some(n);
+            parts
+        };
+        let fine = Ntfs { used: 100 * GB as i128, min: 90 * GB as i128, windows: true, refused: None };
+        // not read yet: what there is and what is needed only
+        assert!(matches!(beside(disk, &parts, 30 * GB, None), Beside::TooSmall { needs, refused: None, .. } if needs == 30 * GB));
+        // 100 GB used: Windows keeps 120 GB (100 and 20 free), so up to 378 GB for the new system; half of that by default
+        let Beside::Shrink { manual, windows, from, to, size, least, most } = beside(disk, &read(fine.clone()), 30 * GB, None) else {
+            panic!("{:?}", beside(disk, &read(fine.clone()), 30 * GB, None))
+        };
+        assert_eq!((windows.as_str(), from, least, most, size, to), ("/dev/vda2", c_size, 30 * GB, 378 * GB, 189 * GB, 309 * GB));
+        assert_eq!(manual.create, [NewPart { id: "1".into(), start: c_start + to, size }], "right after Windows' new end");
+        assert_eq!(manual.shrink, Some(("/dev/vda2".to_string(), to)));
+        assert_eq!(manual.problem(disk, &read(fine.clone()), "gpt"), None, "the new partition fits beside the shrunk Windows");
+        // the disk as it will be: Windows at its new size, the new partition right after it, then the recovery partition
+        let segs: Vec<(String, u64, u64)> = manual.segments(disk, &parts).iter().map(|s| (s.key(), s.start(), s.size())).collect();
+        assert_eq!(
+            segs[1..4],
+            [("/dev/vda2".into(), c_start, to), ("new:1".into(), c_start + to, size), ("/dev/vda3".into(), c_start + c_size, 750 * MIB)]
+        );
+        let plan = manual.plan(&parts);
+        assert_eq!(plan["shrink"], serde_json::json!({"part": "/dev/vda2", "size": to}));
+        assert_eq!(plan["create"][0]["start"], serde_json::json!(c_start + to));
+        // as much as asked, within what it can be
+        for (wanted, got) in [(Some(325 * GB), 325 * GB), (Some(GB), 30 * GB), (Some(900 * GB), 378 * GB), (Some(100 * GB + MIB), 100 * GB)]
+        {
+            let Beside::Shrink { size, to, .. } = beside(disk, &read(fine.clone()), 30 * GB, wanted) else { panic!() };
+            assert_eq!((size, to), (got, c_size - got), "{wanted:?}");
+        }
+        // refused, with the install program's reason
+        let hibernated = Ntfs { refused: Some(Refusal::Hibernated.words()), ..fine.clone() };
+        let Beside::TooSmall { refused: Some(why), .. } = beside(disk, &read(hibernated), 30 * GB, None) else { panic!() };
+        assert!(why.starts_with("Windows' C: cannot be shrunk now: Windows is hibernated or was shut down with Fast Startup on"), "{why}");
+        // its steps once: the reason gives the Fast Startup ones, making room in Windows the rest
+        let panel = refused_hint(&why, 30 * GB, 5 * GB);
+        assert_eq!(panel.matches("turn off Fast Startup").count(), 1, "{panel}");
+        assert!(panel.contains(". Or make room in Windows yourself. The largest free space on this disk is 5 GB"), "{panel}");
+        assert!(
+            panel.ends_with(
+                "After those steps, open Disk Management, right-click C:, choose Shrink Volume and enter at least \
+                 30720 MB. Start from this USB stick again afterwards."
+            ),
+            "{panel}"
+        );
+        let dirty = format!("Windows' C: cannot be shrunk now: {}", Refusal::Dirty.words());
+        assert_eq!(refused_hint(&dirty, 30 * GB, 5 * GB), format!("{dirty}. {}", make_room_hint(30 * GB, 5 * GB)));
+        // too full to give 30 GB: 460 GB used, 20 GB kept free (a tenth would be 51 GB: 460 is nine tenths of 511)
+        let full = Ntfs { used: 460 * GB as i128, min: 450 * GB as i128, ..fine.clone() };
+        let Beside::TooSmall { refused: Some(why), .. } = beside(disk, &read(full), 30 * GB, None) else { panic!() };
+        assert_eq!(why, "Windows' C: has no room to give: Windows uses 460 GB of it and keeps 20 GB or a tenth of it free");
+        let tight = Ntfs { used: 440 * GB as i128, min: 430 * GB as i128, ..fine.clone() };
+        let Beside::TooSmall { refused: Some(why), .. } = beside(disk, &read(tight), 30 * GB, None) else { panic!() };
+        assert_eq!(why, "Windows' C: can give at most 9 GB: Windows uses 440 GB of it and keeps 20 GB or a tenth of it free");
+        // BitLocker: nothing to read, the steps in Windows instead
+        let mut bitlocker = read(fine.clone());
+        bitlocker[1].fstype = "BitLocker".into();
+        assert!(matches!(beside(disk, &bitlocker, 30 * GB, None), Beside::TooSmall { refused: None, .. }));
+        // enough free space: nothing shrunk
+        let mut roomy = read(fine);
+        roomy[1].size = 400 * GB;
+        roomy[2].start = c_start + 400 * GB;
+        assert!(matches!(beside(disk, &roomy, 30 * GB, None), Beside::Fits { .. }));
+        assert_eq!(
+            shrink_line("Labyrinth OS", 925 * GB, 600 * GB, 325 * GB),
+            "Windows' C: shrinks from 925 GB to 600 GB, Labyrinth OS goes into the 325 GB made; Windows checks its disk at its \
+             next start"
+        );
     }
 
     #[test]
@@ -779,7 +965,7 @@ mod tests {
         bitlocker[1].fstype = "BitLocker".into();
         assert!(holds_windows(&bitlocker, "gpt"));
         // the free space after Windows (500 GB disk, 300 MiB + 299 GB used)
-        let Beside::Fits { manual, size: free, after } = beside(size, &parts, 30 << 30) else { panic!() };
+        let Beside::Fits { manual, size: free, after } = beside(size, &parts, 30 << 30, None) else { panic!() };
         let start = (MIB + 300 * MIB + 299 * GB).div_ceil(MIB) * MIB;
         assert_eq!((free, after), ((size - MIB) / MIB * MIB - start, true));
         assert_eq!(manual.create, [NewPart { id: "1".into(), start, size: free }]);
@@ -790,13 +976,13 @@ mod tests {
         );
         assert!(beside_line("Labyrinth OS", 120 << 30, false).contains("free space before Windows"));
         // not enough: what is needed and what there is, the OS's minimum or what / needs, whichever is more
-        let Beside::TooSmall { largest, needs } = beside(size, &parts, free + MIB) else { panic!() };
+        let Beside::TooSmall { largest, needs, refused: None } = beside(size, &parts, free + MIB, None) else { panic!() };
         assert_eq!((largest, needs), (free, free + MIB));
-        let Beside::TooSmall { needs, .. } = beside(315 * GB, &parts, 10 << 30) else { panic!() };
+        let Beside::TooSmall { needs, .. } = beside(315 * GB, &parts, 10 << 30, None) else { panic!() };
         assert_eq!(needs, 20 << 30, "/ needs 20 GB whatever the OS says");
         assert_eq!(too_small_line(30 << 30), "Installing beside Windows needs 30 GB of free space: make room in Windows first");
         // no free space at all
-        let Beside::TooSmall { largest: 0, needs } = beside(300 * MIB + 299 * GB + 2 * MIB, &parts, 30 << 30) else { panic!() };
+        let Beside::TooSmall { largest: 0, needs, .. } = beside(300 * MIB + 299 * GB + 2 * MIB, &parts, 30 << 30, None) else { panic!() };
         let hint = make_room_hint(needs, 0);
         assert!(
             hint.starts_with(
