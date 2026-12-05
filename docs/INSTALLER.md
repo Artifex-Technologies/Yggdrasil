@@ -13,15 +13,76 @@ command = /usr/bin/yggdrasil-install-system
 
 Without such a file the window says the system has no installer and offers nothing.
 
+## Walkthrough
+
+The pages in the order they come, each as the window shows it (`yggdrasil-installer --demo PAGE`: a sample computer with a
+disk that holds Windows, a sample account, made-up networks; nothing is installed). What each page does in detail is under
+"The pages" below.
+
+1. **Welcome**: the language the installer and the new system speak.
+
+   ![The installer's Welcome page](../assets/screenshots/installer-welcome.png)
+
+2. **Appearance**: the desktop's layout (top bar and dock, or a taskbar) and the system font.
+
+   ![The installer's Appearance page](../assets/screenshots/installer-appearance.png)
+
+3. **Network**: join a wired or Wi-Fi network first, or go on without one; a hidden network by its name, with this computer's
+   own address for a network that reserves one.
+
+   ![The installer's Network page (made-up networks)](../assets/screenshots/installer-network.png)
+
+   ![The installer's Network page, joining a hidden network](../assets/screenshots/installer-network-hidden.png)
+
+4. **Keyboard**: first the arrangement (QWERTY, QWERTZ, AZERTY, Dvorak, Colemak, other alphabets), then the layout by name,
+   tried in the box on the page.
+
+   ![The installer's Keyboard page](../assets/screenshots/installer-keyboard.png)
+
+5. **Time zone**: click your part of the world map, or pick from the short list beside it (the second picture in the light
+   style).
+
+   ![The installer's Time zone page](../assets/screenshots/installer-timezone.png)
+
+   ![The installer's Time zone page in the light style](../assets/screenshots/installer-timezone-light.png)
+
+6. **Disk**: the disk, then how: beside Windows, erase all of it, or partitions by hand; encryption is on by default. Next
+   asks once more before anything is written, and from then on the system is copied while the remaining pages are answered.
+
+   ![The Disk page: the sample disk, before the way is chosen](../assets/screenshots/installer-disk.png)
+
+   ![The Disk page: beside Windows](../assets/screenshots/installer-disk-beside.png)
+
+   ![The Disk page: partitions by hand (sample disks)](../assets/screenshots/installer-disk-manual.png)
+
+   ![The Disk page's question before the disk work starts](../assets/screenshots/installer-disk-erase.png)
+
+7. **Your account**: your name, the account name made from it, the computer's name and the password (a sample name here).
+
+   ![The installer's account page](../assets/screenshots/installer-account.png)
+
+8. **Browsers** (only when the system offers a list): one or more, and which is the default.
+
+   ![The installer's Browsers page](../assets/screenshots/installer-browsers.png)
+
+9. **Optional parts** (only when the system offers some, such as Labyrinth's AI and security).
+
+   ![The installer's optional parts page](../assets/screenshots/installer-extras.png)
+
+10. **Summary**: every choice on one page; Install finishes the work, then Installing shows the progress and Done offers
+    Restart now and Save the log.
+
+    ![The installer's Summary page, installing beside Windows](../assets/screenshots/installer-summary-beside.png)
+
 ## yggdrasil-install-system
 
-Since 2026-11-07 (it was Labyrinth's `labyrinth-install-system` until then; LykanOS needed the same one). It partitions (the
+It partitions (the
 whole disk: a 1 GiB EFI partition and the rest; or the partitions chosen by hand), encrypts / with LUKS2 if asked (one password,
 typed in GRUB), makes btrfs with the subvolumes `@`, `@home`, `@cache`, `@log` (ext4 or XFS by hand), copies the medium's system,
 sets up language, keyboard, time zone, the computer's name and the account (an administrator through sudo; root stays locked),
 switches on greetd, builds the start-up image and installs GRUB. The networks joined in the live session (NetworkManager's
 `/etc/NetworkManager/system-connections`, the Wi-Fi with its password) go to the new system as they are, so it is online at its first
-start (since 2026-11-12, as Calamares' networkcfg does): the folder root's alone (0700), each file 0600, plain files only (a link is
+start (as Calamares' networkcfg does): the folder root's alone (0700), each file 0600, plain files only (a link is
 never followed), and a profile only the live account could use (`permissions=user:live:;`) becomes the new account's; the log says
 how many, never a network's name. The live system's /dev and /run/udev are bound into the new system one way
 only, in one call (`mount --rbind --make-rslave`), and the cleanup makes everything under the new system a slave before
@@ -50,17 +111,12 @@ only, in one call (`mount --rbind --make-rslave`), and the cleanup makes everyth
 
 Paths are absolute, without `..`.
 
-Since 2026-11-11 it is Rust (`packages/install-system`, see its README): the same plan, checks and messages, the same programs
-with the same arguments in the same order, the same files and exit codes as the Python script it replaced, which I kept in
-`packages/installer/helpers/python` with its tests for a rollback until 2026-11-15 (git has them). `parity/compare.py`
-takes the script from git and runs both on made-up computers in a namespace of their own, with every disk tool a
-stand-in, and compares everything they do; `cargo test` runs the install on a made-up computer in the test itself, with random
+Its code is `packages/install-system` (see its README); `cargo test` there runs the install on a made-up computer in the test itself, with random
 plans (a refused plan runs nothing; no plan ever names another disk to a disk tool).
 
 ## The pages
 
-Welcome (language) → Appearance (the layout since 2026-12-04, and the font since 2026-11-18; below) → Network (since 2026-11-14: instead of asking for a network before the installer starts, its first step
-is joining one; below) → Keyboard (first the arrangement: QWERTY, QWERTZ, AZERTY, Dvorak, Colemak or other alphabets; then the
+Welcome (language) → Appearance (the layout, and the font; below) → Network (joining one is the installer's own step; below) → Keyboard (first the arrangement: QWERTY, QWERTZ, AZERTY, Dvorak, Colemak or other alphabets; then the
 layouts of that kind by name, Dvorak and Colemak being variants; the live session switches to the one chosen, so the box on the
 page tries it) → Time zone (a world map with the zone bands, click your part of it, and a short list of about 80 friendly zones
 grouped by UTC offset, searchable by city, country or offset: packages/tzpicker, the same picker as Settings'; the live system's
@@ -75,8 +131,6 @@ and which is the default; none is allowed, with a note that Agora has them) → 
 e.g. Labyrinth's AI and security: Sarina, Heimdall) → Summary (the choices; Install finishes from step 8) → Installing
 (progress, notes, errors; Save the log once it stopped) → Done (Restart now, Save the log; below). Next stays greyed out with the reason beside it until a page is complete (to a screen reader, the reason is Next's description;
 "Screen readers" below).
-
-![The Disk page's question before the disk work starts (a sample disk)](../assets/screenshots/installer-disk-erase.png)
 
 ### Disk
 
@@ -93,7 +147,7 @@ another system, data), no way to install is chosen, the page says what the disk 
 disk, or choose partitions"; on a disk with Windows "Choose how: beside Windows, erase the disk, or choose partitions").
 Choosing another disk starts over.
 
-**Install beside Windows** (since 2026-12-04, YGG-66) is the first way to install when the chosen disk holds Windows: a GPT
+**Install beside Windows** (YGG-66) is the first way to install when the chosen disk holds Windows: a GPT
 disk with an EFI partition and an NTFS partition that is not only Windows' recovery partition, or a BitLocker one (what lsblk
 shows the live user; a Windows started the old way, from an MBR disk without an EFI partition, is not offered it). The new
 system goes into the largest free space on the disk (on MiB boundaries, as the install program counts it), as one partition
@@ -125,7 +179,7 @@ refuses to shrink (the reason above the steps) and while Windows' partition has 
 `--demo disk-manual-full` show it (the sample Windows taking all of the disk but 5 GB); tested by
 `too_little_room_beside_windows_says_how_to_make_it_in_windows`.
 
-**Windows shrunk to make room** (since 2026-12-04, YGG-309). With too little free space beside an unencrypted Windows, the
+**Windows shrunk to make room** (YGG-309). With too little free space beside an unencrypted Windows, the
 window asks the install program to read the disk as root (`pkexec COMMAND --probe DISK`, on a thread of its own: "Checking
 whether Windows' C: can be shrunk to make room…" with a spinner, Next waiting) as soon as the disk is chosen and Install beside
 Windows is chosen or no way is chosen yet. Windows' C: is its NTFS partition with a `Windows` folder at its root (else the
@@ -236,8 +290,6 @@ the computer's fontconfig file, `/etc/fonts/conf.d/56-yggdrasil-font.conf`, whic
 Settings > Appearance > Fonts changes it later (APPS_SETTINGS.md). With the defaults it writes no file: yggdrasil-theme's
 `58-yggdrasil-default-font.conf` gives Atkinson Hyperlegible and its Mono.
 
-![The installer's Appearance page](../assets/screenshots/installer-appearance.png)
-
 ### Network
 
 The wired connection when a cable is in, and the Wi-Fi networks in range (name, signal bars, a lock for a secured one, the
@@ -286,7 +338,7 @@ default. Labyrinth's medium has such a setting (its security monitor, Heimdall, 
 Heimdall's Wi-Fi guard also switches a profile with the real address back to a private one for the next connection on a network
 it does not treat as home: the real address holds for the connection made here; for it to stay on the installed system, the
 network is made a home network with the real address in Heimdall there (`sudo heimdall-wifi-guard trust --home --real-address`
-while connected). Since Heimdall's trust levels (2026-11-15), plain `sudo heimdall-wifi-guard trust` only makes a network
+while connected). Since Heimdall's trust levels, plain `sudo heimdall-wifi-guard trust` only makes a network
 **trusted**: no "untrusted" notices, every protection kept, a private address. `trust --home` is a home network (the device list
 and discovery on), and `heimdall-wifi-guard discoverable on|off` lets others on one network find this computer whatever its
 level (the switch on the network's page in Settings > Wi-Fi & Network). Heimdall's docs/WIFI_TRUST.md. The demo's addresses are
@@ -374,7 +426,7 @@ buttons (`a_second_installer_window_offers_the_first_one`).
 
 ### Screen readers
 
-Since 2026-12-04 (YGG-269) a screen reader (Orca, over AT-SPI) hears every page by name and state, also what the installer
+A screen reader (Orca, over AT-SPI) hears every page by name and state, also what the installer
 draws by hand. On every page: the window "Install", the step it is on as "Step 3 of 10" (the bars under the title are only a
 picture of it), and Next (or Skip, or Install) with, while it is greyed out, the reason as its description: the line beside it
 on screen comes after the buttons, so the reason is heard on Next itself ("Choose how: erase the disk, or choose partitions",
@@ -643,15 +695,15 @@ grub-mkconfig runs; only the new partition is made, no program names Windows' ow
 partition are as they were; the script, run as grub-mkconfig runs it, gives the entry, or nothing with os-prober on and
 installed) and `no_windows_entry_without_windows_boot_manager` (the whole disk erased, an EFI partition with another system's
 files only, Windows' EFI partition formatted); in `beside.rs`, `windows_boot_manager_found_without_case` and
-`the_menu_entry_starts_windows_boot_manager_by_the_efi_partitions_uuid`. Not yet started in a virtual machine with Windows on
-its disk.
+`the_menu_entry_starts_windows_boot_manager_by_the_efi_partitions_uuid`. Known limitation: it has not been started in a virtual
+machine with Windows on its disk.
 
 **The encrypted disk's key slots.** GRUB opens the disk at every start to read `/boot`, with the password typed there, and the
 start-up image opens it again with a key file, so the password is typed once. Slot 0 is that key file: 4096 random bytes the
 start-up image carries, PBKDF2 at its minimum of 1000 rounds (opened at once). No guessing cost helps a key nobody can guess,
 and GRUB tries the typed password on slot 0 first, which fails in milliseconds; an Argon2id slot 0 would add its whole cost in
 GRUB and again in the start-up image. Slot 1 is the password: Argon2id on one thread with at most 512 MiB of memory, calibrated
-by cryptsetup to 2 s (`--pbkdf argon2id --pbkdf-parallel 1 --pbkdf-memory 524288 --iter-time 2000`), since 2026-12-02. Every
+by cryptsetup to 2 s (`--pbkdf argon2id --pbkdf-parallel 1 --pbkdf-memory 524288 --iter-time 2000`),. Every
 guess at a stolen disk's password then costs half a gibibyte of memory as well as the time, so guessing on graphics cards,
 which speeds PBKDF2 up many times over, gains little. GRUB (2.14 and later) runs Argon2 on one thread; measured in a VM on my
 PC (GRUB 2.16, KVM), it opened this slot in 3.5 s, a PBKDF2 slot calibrated to 2 s in 3.9 s, and cryptsetup's default
@@ -717,18 +769,16 @@ never says them. When it cannot be written, a `WARN` line says so and the instal
 (`passwords_only_on_standard_input`: the file holds exactly what the program printed up to `TIMING`, without the progress, is
 0644, and no file in the new system holds a password).
 
-Tested (as Labyrinth's program) in a QEMU/OVMF virtual machine from the 2026-10-23 ISO: whole disk unencrypted (boots to a login, the account, groups,
-language, time zone and sudo as chosen) and encrypted (GRUB asks the password once). 2026-10-25: manual mode beside a
+Tested in a QEMU/OVMF virtual machine: whole disk unencrypted (boots to a login, the account, groups,
+language, time zone and sudo as chosen) and encrypted (GRUB asks the password once); manual mode beside a
 Windows-like layout (its EFI partition kept, a new 40 GB / in the free space, encrypted): the EFI partition was not formatted,
 GRUB went into EFI/Labyrinth without a fallback copy, and the system started to the login screen after one password in GRUB.
 
 Known limit: GRUB reads the encryption password with a US keyboard layout. With another layout (AZERTY, QWERTZ, Dvorak ...)
-the same keys give other characters there. Since 2026-11-07 the disk page says so in amber under the password fields when the
+the same keys give other characters there. The disk page says so in amber under the password fields when the
 chosen keyboard is not plain US. A GRUB keymap (`grub-kbdcomp`, with `ckbcomp` from CachyOS's repository) only works with GRUB's
 `at_keyboard` input, which on many UEFI computers cannot read a USB keyboard at all: that would lock the person out, so it waits
 for a test on real hardware.
-
-Calamares was removed from Labyrinth's ISO on 2026-11-07; this installer is the only one on the medium.
 
 ## An unattended install in a virtual machine
 

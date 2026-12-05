@@ -177,6 +177,7 @@ shots() {
     shot installer-keyboard             desktop app yggdrasil-installer --demo keyboard
     shot installer-timezone             desktop app yggdrasil-installer --demo timezone
     shot installer-timezone-light       desktop app yggdrasil-installer --demo timezone
+    shot installer-disk                 desktop app yggdrasil-installer --demo disk
     shot installer-disk-manual          desktop app yggdrasil-installer --demo disk-manual
     shot installer-disk-erase           desktop app yggdrasil-installer --demo disk-erase
     shot installer-disk-beside          desktop app yggdrasil-installer --demo disk-beside
@@ -194,6 +195,8 @@ shots() {
     shot installer-disk-beside-refused  desktop app yggdrasil-installer --demo disk-beside-refused
     shot installer-disk-beside-refused-light desktop app yggdrasil-installer --demo disk-beside-refused
     shot installer-account              desktop app yggdrasil-installer --demo account
+    shot installer-browsers             desktop app yggdrasil-installer --demo browsers
+    shot installer-extras               desktop app yggdrasil-installer --demo extras
     shot lock-screen                    desktop lock
     # last: the Agents pill stays in the bar once its made-up agents are written
     shot agents                         desktop panel plain
