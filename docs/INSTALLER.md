@@ -143,7 +143,8 @@ let it finish.
 
 How much Windows keeps: its used space and 20 GB free, or a tenth of its new size free, whichever is more (a Windows feature
 update asks for about 20 GB free, and NTFS slows and fragments when nearly full), and never less than the smallest size
-ntfsresize allows; on MiB boundaries. Windows is not shrunk, and the panel on making room in Windows says why first, when:
+ntfsresize allows; on MiB boundaries. Windows is not shrunk, and the panel on making room in Windows says why first (its Fast
+Startup steps once: after a reason that gives them, it goes on "Or make room in Windows yourself"), when:
 
 - Windows is hibernated or was shut down with Fast Startup on: its `hiberfil.sys` is shorter than 4 KiB or starts with `hibr`
   or `HIBR` ("Windows is hibernated or was shut down with Fast Startup on, so its disk is still in use: in Windows, turn off

@@ -308,8 +308,8 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 keyboard:4 timezone:5
         disk-beside-refused)
             check "$page: the way to install chosen, checked, why Windows cannot be shrunk its description" \
                 has "$t" " +radio button \"Install beside Windows\" - Needs [0-9]+ GB of free space; the largest on this disk is 5 GB\\. Windows' C: cannot be shrunk now: Windows is hibernated or was shut down with Fast Startup on, .*powercfg /h off.* \\[checked\\] actions=click"
-            check "$page: the reason above how to make room in Windows, on the page" \
-                has "$t" " +label \"Windows' C: cannot be shrunk now: Windows is hibernated .*\\. Make room in Windows first\\. .*Shrink Volume.*\""
+            check "$page: the reason above how to make room in Windows, its Fast Startup steps once, on the page" \
+                has "$t" " +label \"Windows' C: cannot be shrunk now: Windows is hibernated .*powercfg /h off.*\\. Or make room in Windows yourself\\. .*After those steps, open Disk Management, right-click C:, choose Shrink Volume.*\""
             check "$page: no slider" lacks "$t" ' +slider .*'
             check "$page: Next says why it waits" \
                 has "$t" ' +button "Next" - Installing beside Windows needs [0-9]+ GB of free space: make room in Windows first \[disabled\] actions=click'

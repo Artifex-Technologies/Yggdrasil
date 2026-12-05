@@ -1532,8 +1532,11 @@ impl App {
                             ui.label("Checking whether Windows' C: can be shrunk to make room…");
                         });
                     } else {
-                        let hint = partitions::make_room_hint(needs, largest);
-                        note_panel(ui, pal, &refused.map_or(hint.clone(), |why| format!("{why}. {hint}")));
+                        let panel = match refused {
+                            Some(why) => partitions::refused_hint(&why, needs, largest),
+                            None => partitions::make_room_hint(needs, largest),
+                        };
+                        note_panel(ui, pal, &panel);
                     }
                 }
             }
@@ -3652,9 +3655,10 @@ mod tests {
                 format!("Needs 30 GB of free space; the largest on this disk is 5 GB. Windows' C: cannot be shrunk now: {reason}").as_str()
             )
         );
-        let hint = partitions::make_room_hint(30 * GIB, 5 * GIB);
+        let panel = partitions::refused_hint(&format!("Windows' C: cannot be shrunk now: {reason}"), 30 * GIB, 5 * GIB);
         let said = page_says(&mut app, App::disk_page);
-        assert!(said.iter().any(|(_, t)| *t == format!("Windows' C: cannot be shrunk now: {reason}. {hint}")), "{said:?}");
+        assert!(said.iter().any(|(_, t)| *t == panel), "{said:?}");
+        assert_eq!(panel.matches("turn off Fast Startup").count(), 1, "{panel}");
         assert!(!said.iter().any(|(r, _)| *r == Role::Slider));
         assert_eq!(
             app.missing(Page::Disk).as_deref(),

@@ -391,16 +391,34 @@ pub fn too_small_line(needs: u64) -> String {
 /// space in one piece for installing beside it. Shrinking is Windows' own Disk Management's (it asks in MB, its MB a MiB);
 /// Fast Startup and hibernation off first, so Windows closes its disk fully rather than leaving it half-open for the next start.
 pub fn make_room_hint(needs: u64, largest: u64) -> String {
+    room_hint(
+        "Make room in Windows first",
+        needs,
+        largest,
+        "In Windows, turn off Fast Startup (Control Panel > Power Options > Choose what the power buttons do) and hibernation \
+         (powercfg /h off, as administrator), so Windows closes its disk fully. Then open",
+    )
+}
+
+/// The Disk page's panel when Windows' C: cannot be shrunk from here (YGG-309): the reason, then how to make room in Windows
+/// instead; its Fast Startup steps not a second time when the reason (hibernated, Fast Startup) has just given them.
+pub fn refused_hint(why: &str, needs: u64, largest: u64) -> String {
+    if why.contains("turn off Fast Startup") {
+        format!("{why}. {}", room_hint("Or make room in Windows yourself", needs, largest, "After those steps, open"))
+    } else {
+        format!("{why}. {}", make_room_hint(needs, largest))
+    }
+}
+
+fn room_hint(lead: &str, needs: u64, largest: u64, open: &str) -> String {
     let has = if largest == 0 {
         "This disk has no free space".to_string()
     } else {
         format!("The largest free space on this disk is {}", size_text(largest))
     };
     format!(
-        "Make room in Windows first. {has}, and installing beside Windows needs {} in one piece. In Windows, turn off Fast Startup \
-         (Control Panel > Power Options > Choose what the power buttons do) and hibernation (powercfg /h off, as administrator), so \
-         Windows closes its disk fully. Then open Disk Management, right-click C:, choose Shrink Volume and enter at least {} MB. \
-         Start from this USB stick again afterwards.",
+        "{lead}. {has}, and installing beside Windows needs {} in one piece. {open} Disk Management, right-click C:, choose \
+         Shrink Volume and enter at least {} MB. Start from this USB stick again afterwards.",
         size_text(needs),
         needs.div_ceil(MIB)
     )
@@ -878,6 +896,19 @@ mod tests {
         let hibernated = Ntfs { refused: Some(Refusal::Hibernated.words()), ..fine.clone() };
         let Beside::TooSmall { refused: Some(why), .. } = beside(disk, &read(hibernated), 30 * GB, None) else { panic!() };
         assert!(why.starts_with("Windows' C: cannot be shrunk now: Windows is hibernated or was shut down with Fast Startup on"), "{why}");
+        // its steps once: the reason gives the Fast Startup ones, making room in Windows the rest
+        let panel = refused_hint(&why, 30 * GB, 5 * GB);
+        assert_eq!(panel.matches("turn off Fast Startup").count(), 1, "{panel}");
+        assert!(panel.contains(". Or make room in Windows yourself. The largest free space on this disk is 5 GB"), "{panel}");
+        assert!(
+            panel.ends_with(
+                "After those steps, open Disk Management, right-click C:, choose Shrink Volume and enter at least \
+                 30720 MB. Start from this USB stick again afterwards."
+            ),
+            "{panel}"
+        );
+        let dirty = format!("Windows' C: cannot be shrunk now: {}", Refusal::Dirty.words());
+        assert_eq!(refused_hint(&dirty, 30 * GB, 5 * GB), format!("{dirty}. {}", make_room_hint(30 * GB, 5 * GB)));
         // too full to give 30 GB: 460 GB used, 20 GB kept free (a tenth would be 51 GB: 460 is nine tenths of 511)
         let full = Ntfs { used: 460 * GB as i128, min: 450 * GB as i128, ..fine.clone() };
         let Beside::TooSmall { refused: Some(why), .. } = beside(disk, &read(full), 30 * GB, None) else { panic!() };
