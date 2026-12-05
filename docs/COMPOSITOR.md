@@ -3,23 +3,17 @@
 Yggdrasil's own Wayland compositor (Rust, on [Smithay](https://github.com/Smithay/smithay)): the piece that would let the screen
 lock, the idle manager, the panel and the login screen all run on one compositor that Yggdrasil controls. Source: `packages/compositor`.
 
-**Today (2026-11-29):** Yggdrasil's desktop runs on this compositor and on no other. The login entry "Yggdrasil" starts
+Yggdrasil's desktop runs on this compositor and on no other. The login entry "Yggdrasil" starts
 `yggdrasil-compositor-session` (Rust, `packages/session/src/own_session.rs`), which starts the compositor on the hardware
 (`--drm`) with the session's autostart as its first program. The session also gives game stats (MangoHud, for a game
 started with `MANGOHUD=1`) Yggdrasil's look: one slim line across the top centre in the accent colour and the desktop's
 font, written to `$XDG_RUNTIME_DIR/yggdrasil-mangohud.conf` at sign-in and named in `MANGOHUD_CONFIGFILE`
-(`packages/session/src/gamestats.rs`); a `~/.config/MangoHud/MangoHud.conf` of my own, or a file I name myself, wins. When an update of the compositor does not start, the login
-screen's Safe Mode entries start the desktop that last worked ([SAFE_MODE.md](SAFE_MODE.md)). The compositor also runs nested
-in a window (below), headless, with no screen at all, for tests (2026-11-10, next section), and on the screen of a virtual
-machine (the hardware backend's first milestone, 2026-11-15). Our own desktop pieces are tested on it in CI, headless (since
-2026-11-10).
+(`packages/session/src/gamestats.rs`); a `~/.config/MangoHud/MangoHud.conf` of my own, or a file I name myself, wins. When an
+update of the compositor does not start, the login screen's Safe Mode entries start the desktop that last worked
+([SAFE_MODE.md](SAFE_MODE.md)). The compositor also runs nested in a window (below), headless, with no screen at all, for
+tests (next section), and on the screen of a virtual machine. Our own desktop pieces are tested on it in CI, headless.
 
-Until 2026-11-29 the desktop ran as a session on Hyprland while this compositor was written (KDE, and with it KWin, went on
-2026-10-24). Hyprland's display crashes (2026-11-14) brought the hardware backend forward. On 2026-11-29 I removed Hyprland:
-its session, its configuration and the tools' Hyprland side are gone from the code. The sections below are dated, and each
-says what was built and checked on its day.
-
-## The hardware backend: milestone 1 (2026-11-15)
+## The hardware backend
 
     yggdrasil-compositor --drm [--run COMMAND ...]
 
@@ -35,8 +29,8 @@ and need root): the panel's bar, notch and dock and Settings drawn on the virtua
 from its EDID ("RHT QEMU Monitor (Virtual-1)", 1920x1080 at 75 Hz), a mode change from wlr-randr reaching the CRTC, foot typed
 into and clicked through libinput, Ctrl+Alt+F2/F3/F4 and back with logind and with seatd, with OpenGL ES and with pixman, and
 the console back after `ctl quit` and after SIGTERM. Idle (60 s, only the panel): 0.012 % of a core with OpenGL ES, 0.0074 % with
-pixman (with Settings open too: 0.31-0.36 % until Settings stopped waking to look for changes on 2026-11-15, 0.008 % since); 62-64 MB resident with OpenGL ES (44 MB of it the GPU driver's libraries), 22.6 MB with pixman. Every number and what is
-left: [packages/compositor/README.md](../packages/compositor/README.md#the-hardware-backend-milestone-1-2026-11-15).
+pixman (with Settings open too: 0.008 %); 62-64 MB resident with OpenGL ES (44 MB of it the GPU driver's libraries), 22.6 MB with pixman. Every number and what is
+left: [packages/compositor/README.md](../packages/compositor/README.md#the-hardware-backend).
 
 What the VM taught: logind lets a session switch terminals only through polkit (`org.freedesktop.login1.chvt`, allowed for the
 active session): without polkit the switch is refused; Labyrinth has polkit. QEMU's `screendump` has no surface for a virgl
@@ -49,7 +43,7 @@ screen switched to a smaller mode left Settings partly off it (floating windows 
 their screen when its mode or scale changes or it goes, on the headless and hardware backends alike: `placement::inside`,
 `tests/behaviour.rs`).
 
-## The hardware backend: the laptop (built and first run on the laptop 2026-11-19)
+## The hardware backend on a laptop
 
 What a laptop needs, for my ThinkPad X1 Yoga (Intel Iris Xe): the internal screen known by its connector (eDP, LVDS, DSI) and
 given a CRTC first; the lid (closed with a monitor on: the panel leaves its CRTC as if unplugged; alone: dark, for logind to
@@ -59,11 +53,11 @@ screen's size (1.25 for the laptop's 14-inch 1920x1200 panel, what I had chosen 
 TrackPoint's settings from input.conf; the touchscreen as wl_touch and the pen as a pointer; and screen copies drawn again on the
 GPU (grim, the panel's previews). The rules have unit tests and the touchscreen a headless test; the rest is tried by hand on
 the laptop's text console with `packages/compositor/tests/laptop-tty.sh`. What each part does and whether it has been checked:
-[packages/compositor/README.md](../packages/compositor/README.md#the-laptop-milestone-2-built-and-first-run-2026-11-19).
+[packages/compositor/README.md](../packages/compositor/README.md#the-laptop).
 
-## The hardware backend: a friend's first boot (2026-11-25)
+## The hardware backend on a machine nobody set up
 
-My friends will not edit monitors.lua, so the defaults have to be right on a machine nobody set up, and one switch should tell a
+Nobody edits monitors.lua on a new machine, so the defaults have to be right on a machine nobody set up, and one switch should tell a
 driver's fault from mine. A screen no rule names now runs at its own size at the fastest rate it has for it (an ultrawide
 came up at the 60 Hz its EDID names first), and at its own mode when the GPU refuses that one at the first modeset; a mode the GPU refuses, then or later from Settings, leaves the screen at the mode it has for programs and
 Settings too, so nothing shows a rate the screen is not running. `highrr` and `highres` stay at the screen's own shape, so a
@@ -76,16 +70,16 @@ watcher's turn, counted from a panel that sits upright, replaces it a moment lat
 ends, the Night Light tint is taken off the CRTCs before the GPUs are let go, so the next session is not tinted; the same
 before Ctrl+Alt+Fn shows another terminal, and the tint goes back on when the compositor's terminal shows again. The GPU
 priority, the cursor plane switch, the panel orientation and the tint at the end are ideas from reading Valve's gamescope (no
-code taken). Unit tests cover the rules, the mode choice with two real monitors' mode lists as Hyprland listed them; none of
+code taken). Unit tests cover the rules, the mode choice with two real monitors' mode lists; none of
 it has run on hardware yet. Each part and its check:
-[packages/compositor/README.md](../packages/compositor/README.md#a-friends-first-boot-2026-11-25).
+[packages/compositor/README.md](../packages/compositor/README.md#on-a-machine-nobody-set-up).
 
-## Headless: the hidden test mode (built 2026-11-10)
+## Headless: the hidden test mode
 
     yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S]]... [--run COMMAND ...]
 
 (`--backend headless` is the same.) No window, no screen, no GPU and no input devices: each output is a picture in memory, drawn with
-Smithay's software renderer (pixman), so it runs in a CI container. Source: `src/headless.rs`. Since 2026-12-02
+Smithay's software renderer (pixman), so it runs in a CI container. Source: `src/headless.rs`.
 `YGGDRASIL_COMPOSITOR_RENDERER=gles` draws the screens with OpenGL ES on Mesa's software device instead (still no GPU), each
 changed frame read back into its picture: the hardware backend's way of drawing, for the colour filters' shader (below).
 - **Outputs**: `--outputs 2 --size 1600x900 --scale 1.5` gives two alike, `--output 1600x900 --output 1280x720@1.5` one of each;
@@ -108,7 +102,7 @@ changed frame read back into its picture: the hardware backend's way of drawing,
 - **Lightness**: as nested, nothing is drawn while nothing changes; a burst of commits is folded into at most one frame per 16 ms.
 - **The panel runs on it**: the wallpaper, the top bar and the dock map and draw (wlr-layer-shell, xdg-output, wlr-foreign-toplevel,
   fractional scale, viewporter, cursor-shape are the same code as nested), at scale 1 and 1.5, and follow a size change. Its window
-  previews come through ext-foreign-toplevel-list and ext-image-copy-capture since 2026-11-12 (below).
+  previews come through ext-foreign-toplevel-list and ext-image-copy-capture (below).
 
 Tests (`cargo test` in `packages/compositor`; the CI's rust job runs them): 30 in all, 24 unit tests (5 new: the options, sizes
 and scales, the refused runtime folder) and 6 end-to-end ones in `tests/headless.rs`, where a small Wayland client of the test's own
@@ -126,7 +120,7 @@ after the warm-up and after 20 rounds); the leaky panel (the parent of c79d95f) 
 rounds, about 490 MB). The same in the rootless podman container (`--podman`): main 9 mappings, pass; leaky 374, fail. For
 comparison headless sway in that container: main 12, pass; leaky 617, fail.
 
-**The panel with a finger** (`packages/panel/tests/touch.sh`, the same CI job, 2026-11-22): taps through the compositor's headless
+**The panel with a finger** (`packages/panel/tests/touch.sh`, the same CI job): taps through the compositor's headless
 `touch-down`/`touch-up` on the start button, the notch (tap and pull) and away from each popover; a long press on a dock app of
 the test's own (pinned, never started) and a tap on its menu's Remove from dock; and with `TOUCH_APP` a long press on that
 program's dock icon, then its window minimized and brought back through the menu's Show windows. It holds the laptop's touch bugs
@@ -134,10 +128,10 @@ fixed: a tap outside a popover closes it while the finger is down, the composito
 panel had taken the finger as still down and ignored the next touch; a long press on a dock app minimized it as its window list
 opened; and a long press listed the windows, so a finger had no way to the app's menu (YGG-147). Proof: the panel before the fix
 fails "the next tap on the start button" and "a tap on the notch"; with it all pass (and the dock checks with the Calculator).
-The panel before YGG-147 (2026-12-01) fails the three menu checks with no program running, and 6 of the 20 checks with the
+The panel before YGG-147 fails the three menu checks with no program running, and 6 of the 20 checks with the
 Calculator; with it all pass.
 
-**2026-11-12: Yggdrasil's own programs are tested on it** (details, the full list of commands and tests, what the desktop does
+**Yggdrasil's own programs are tested on it** (details, the full list of commands and tests, what the desktop does
 on it and its known limitations: [packages/compositor/README.md](../packages/compositor/README.md)). The control
 socket now also makes input inside the compositor (`key`, `type`, `pointer`, `click`: no input device is opened) and reports
 `focus`, `workspace`, `lock`, `free` and every window with its workspace and states. Headless it offers wlr-screencopy (grim and
@@ -148,12 +142,12 @@ the keyboard exclusively (the start menu) gets it at once and gives it back; a s
 test-auth build on two outputs) run in CI's `compositor-headless` job, and on a desktop through `tests/apps-podman.sh` in a
 container with no devices and no network. One test there is for a program of another
 repository, the Argus app (argus-app against its fake Flipper on a socket): skipped unless its programs are named, even in CI;
-Argus's `argus-tools/crates/argus-app/smoke-yggdrasil.sh` names them and runs it in the same container (2026-11-13).
+Argus's `argus-tools/crates/argus-app/smoke-yggdrasil.sh` names them and runs it in the same container.
 
 Not built headless yet: GPU buffers (linux-dmabuf is not offered: shared memory only). Outputs added or removed while running and
-placed other than side by side came on 2026-11-12 (below), and so did the window previews and the pointer:
+placed other than side by side are built (below), and so are the window previews and the pointer:
 
-**2026-11-12: the dock's window previews and the pointer** (items 6 and 7 of the README's list; details in
+**The dock's window previews and the pointer** (items 6 and 7 of the README's list; details in
 [packages/compositor/README.md](../packages/compositor/README.md)). The panel takes pictures of windows through
 ext-foreign-toplevel-list, ext-image-capture-source and ext-image-copy-capture, so the compositor offers them
 (`src/capture.rs`; the list is Smithay's): each window drawn on its own at its screen's scale, covered, on another desktop or
@@ -166,24 +160,23 @@ picture like a hardware cursor plane, so only `screenshot ... pointer`, grim -c 
 (`tests/pointer.rs`, with snapshots, Yggdrasil's own arrow among them). GPU buffers for the copies (dmabuf) come with the
 hardware backend. The same day it took Settings > Peripherals' mouse and keyboard settings (`input.conf`, read with yggdrasil-wm's parser at
 start and on reload, which Settings asks for through yggdrasil-wm once it has saved the file): key repeat for every program, and headless the virtual
-mouse's speed, scrolling and left-handed buttons (`src/input.rs`, `tests/input.rs`). And since 2026-11-13 no floating
+mouse's speed, scrolling and left-handed buttons (`src/input.rs`, `tests/input.rs`). And no floating
 window opens bigger than its screen: one bigger than the free room is made as big as it less the outer gap and centred
 (`placement.rs`'s `open`), remembered places are put back no bigger than the screen is now, and a dialog of
 the same process counts as the same program for them.
 
-**2026-11-12: Yggdrasil's own tools talk to it through yggdrasil-wm** (`packages/wm`, the layer they share): the panel's desktop
+**Yggdrasil's own tools talk to it through yggdrasil-wm** (`packages/wm`, the layer they share): the panel's desktop
 buttons, window zones, Snap Assist and the dock's minimize, `yggdrasil-snap`, `yggdrasil-close` and the idle manager's pointer find
 the compositor by its control socket for their Wayland display.
 The control socket got the desktop commands they use (`src/wmctl.rs`: windows with numbers of their own, desktops, screens, the
 pointer, placing, maximizing, minimizing and closing windows); a window's title can no longer add lines to an answer. Proof in
 the headless tests (`tests/tools.rs`, `tests/apps.rs`); details in [packages/compositor/README.md](../packages/compositor/README.md).
-Until 2026-11-29 the layer had a second backend, for Hyprland, held to recorded Hyprland 0.57.1 answers; it is gone.
-Later that day the rest moved too: the Task Manager, the clipboard's paste, `yggdrasil-logout`, Settings (Displays, reload, the
+The rest of the desktop uses it too: the Task Manager, the clipboard's paste, `yggdrasil-logout`, Settings (Displays, reload, the
 shortcuts list, focusing a pop-out), the game fixes, the pointer theme, the shortcuts card and config-error toast, the browser
 warm-up, the portal, the screenshot tool and splash and the installer's keyboard try-out; the control socket gained the
 commands for them (window processes, layers, bindings, reload, paste, the pointer theme, the keyboard layout, exit).
 
-**2026-11-12: the session's shortcut table and window look** (items 2 and 4 of the README's list; details and known limitations in
+**The session's shortcut table and window look** (items 2 and 4 of the README's list; details and known limitations in
 [packages/compositor/README.md](../packages/compositor/README.md)). The compositor's built-in table holds the desktop's shortcuts
 ([SHORTCUTS.md](SHORTCUTS.md) is generated from it, and a unit test fails when that file is stale), with their words and command
 lines, taps on a modifier (Super for the start menu, Ctrl for Find my mouse) and repeat for held volume, brightness and magnifier
@@ -192,17 +185,17 @@ shadow, the gaps (a maximized window keeps 8 and its border, 9 in all, all round
 easing out), none with "reduce motion". `tests/keys.rs` (stand-ins on the compositor's PATH) and `tests/look.rs` (PNG snapshots, a stopped clock for the
 frames in an animation) run in CI's `compositor-headless` job and in `tests/apps-podman.sh`.
 
-**2026-11-12: the system's keyboard, the screens' settings and window places** (items 3 and 5 of the README's list; details in
+**The system's keyboard, the screens' settings and window places** (items 3 and 5 of the README's list; details in
 [packages/compositor/README.md](../packages/compositor/README.md)). The keyboard layout is the system's, from the file the
 installer and localectl write (`/etc/X11/xorg.conf.d/00-keyboard.conf`, then `/etc/vconsole.conf`), taken again when it changes.
 The screens follow Settings > Displays' `~/.config/yggdrasil/monitors.lua` (modes, scales, places, screens off), and the standard wlr-output-management protocol lists and changes them; headless, screens are plugged in and out while it
 runs, and the windows on a screen that goes move to the first one. Windows come back where a program's last one closed (the
 session's `window-places` file), windows opening on a screen set to tile
 (`~/.config/yggdrasil/tiling`) tile there, and Steam's own maximize request is ignored. `tests/outputs.rs` and `tests/places.rs`
-(with two PNG snapshots) run in CI's `compositor-headless` job and in `tests/apps-podman.sh`. That day Settings itself still
-refused to change a screen on this compositor; it lists and changes them since (packages/compositor/README.md, item 1).
+(with two PNG snapshots) run in CI's `compositor-headless` job and in `tests/apps-podman.sh`. Settings lists and changes the
+screens through it (packages/compositor/README.md, item 1).
 
-## Window switching: Alt + Tab (2026-11-19)
+## Window switching: Alt + Tab
 
 Switching windows should feel as good as on Windows 11, in Yggdrasil's own look (`src/switcher.rs`, `src/icons.rs`):
 - **Alt + Tab** opens a panel of cards in rows that wrap and stay centred on the screen of the window with the keyboard. Each card
@@ -214,7 +207,7 @@ Switching windows should feel as good as on Windows 11, in Yggdrasil's own look 
   to the card before and after, Up and Down to the nearest card of the row above or below, all round the ends), Enter or letting go of Alt switches,
   a click on a card switches to it, a click outside the panel or Escape closes it and nothing changes. Switching raises the
   window and gives it the keyboard; a minimized window comes back, a window on another desktop is shown there.
-- **The keyboard while it is open** (2026-12-04): no program has it, as on Windows, KWin and Mutter. The window in front
+- **The keyboard while it is open**: no program has it, as on Windows, KWin and Mutter. The window in front
   is told it left the keyboard as the switcher opens (an X11 window loses the X input focus), so the keys meant for the
   switcher, Alt's release among them, reach no program; the chosen window gets the keyboard with Alt up. Before, the window
   kept it, saw Alt go down and up with nothing between, took that for a lone Alt and moved to its menu bar (VS Code with its
@@ -228,7 +221,7 @@ Switching windows should feel as good as on Windows 11, in Yggdrasil's own look 
   more. The group card shows their pictures where they are on the screen, side by side, titled "Group | TITLE and N other
   windows" with the icon of the one used last; choosing it brings them all forward, the one used last in front with the
   keyboard. Every other window, minimized ones and those on other desktops included, is a card of its own.
-- **One window, or none** (2026-12-01): Alt + Tab is never silent. With one window (or one group) the panel opens with its one
+- **One window, or none**: Alt + Tab is never silent. With one window (or one group) the panel opens with its one
   card, chosen, as on Windows; letting go of Alt keeps it in front, or brings it back when it was minimized. With no window at
   all, a hint says "No windows open": a small panel in the switcher's dark style with one line, centred on the screen the
   switcher would use, for 1.5 s. Win + Tab shows the hint "Task view is not available yet" the same way. A hint is one picture
@@ -268,14 +261,13 @@ every machine; the titles are drawn when a font is found.
 
 Known limitations: there is no blur or dimming behind the panel (too dear for the software renderer); minimized windows and
 windows on other desktops show the last picture they drew (they are not asked for new ones); hovering a card does not choose
-it; it has not yet been tried by hand nested or in the test machine (the host keeps Alt + Tab nested).
+it; it has not been tried by hand nested or in the test machine (the host keeps Alt + Tab nested).
 
-## Full screen and the windows over it: one stacking order (2026-11-19)
+## Full screen and the windows over it: one stacking order
 
-On Hyprland I knew this bug: a game full screen, a smaller window opened over it, and then switching back was refused, or the
+The bug this is for: a game full screen, a smaller window opened over it, and then switching back was refused, or the
 small window stayed drawn while clicks passed through it into the game. It comes from the drawing order and the input order
-(what the pointer hits, which window has the keyboard) coming from different places. Before I moved the laptop to this
-compositor it had to be proven not to do that.
+(what the pointer hits, which window has the keyboard) coming from different places; here both come from one order.
 
 **How it works.** Smithay's `Space` holds the windows back to front, and it is the only order there is
 (`packages/compositor/src/state/stacking.rs`):
@@ -323,24 +315,24 @@ window a workspace shows with the keyboard is the one used last there, which is 
 another without it. Not tried headless: real games through Proton and XWayland (X11's own stacking is kept with
 `raise_window` when a window is raised, and a full screen X11 window is drawn opaque).
 
-## Status (2026-10-18): first version, runs nested in a window only
+## Nested in a window, X11 programs, drag and drop
 
 It opens a window on the running desktop (winit backend) and serves its own Wayland socket; programs started with `--run` use it:
 
     yggdrasil-compositor --run /usr/bin/yggdrasil-settings --run dbus-run-session -- /usr/bin/yggdrasil-panel
 
-Nested, it cannot touch the session it runs in: it is just another window on the running desktop (that was KWin when the checks below were made).
+Nested, it cannot touch the session it runs in: it is just another window on the running desktop.
 
 What works (each checked by hand in the nested window):
 - **Windows** (xdg-shell): toplevels open cascaded, a click raises one and gives it the keyboard, closing hands the keyboard to the next; popups are placed.
 - **Panels and backgrounds** (wlr-layer-shell): the whole Labyrinth desktop runs in it: the wallpaper, the top bar, Fylgja's notch and the dock from `yggdrasil-panel` drew correctly beside a Settings window.
 - **Screen lock** (ext-session-lock): `yggdrasil-lock` locked, typed the test password and unlocked (exit 0). While locked only the locker's own picture is drawn and only it gets input.
 - **Idle** (ext-idle-notify): `yggdrasil-idle` was told when the user went idle, and its dimming overlay (layer-shell + viewporter) was accepted.
-- **Moving a window** by its own title bar (the xdg `move` request): dragging Settings' title area moved the window; checked with a real pointer drag. **Resizing, maximize and full screen** (the matching requests, remembering and restoring the old size) are written but not yet tried by hand. Since 2026-11-24 a program's own move and resize requests are followed only while the button is held on one of that program's own surfaces (a subsurface or a menu of it counts): Smithay hands the request on with nothing but its serial, and every program can learn the serials. A request made with another program's press moves and resizes nothing (`tests/grabs.rs`), nor does one made with the compositor's own Super+drag or grip, which starts on no program's surface. Since 2026-11-25 the same goes for a finger on a touchscreen: a request made with a finger down on one of the program's own surfaces is followed until that finger lifts or the touchscreen cancels it (the program hears nothing of that finger meanwhile but its lift; other fingers go on as they were), and one made with another program's finger moves and resizes nothing (`tests/grabs.rs`, headless). Only a finger still down counts: Smithay keeps the first finger's serial until every finger is up, so a request made with a finger that has already lifted while another is still down (a palm beside it), even once a new finger has taken its slot, moves and resizes nothing, and once every finger has lifted the next finger reaches the program under it (`tests/grabs.rs`). A window moved or resized by hand, with the pointer or a finger, is drawn where the hand puts it at every frame, not animated after it; a button or a finger held anywhere else stops no other window's animation (since 2026-12-01, YGG-144: a thumb resting on the touchscreen froze them all) (`tests/look.rs`, animations on).
-- **Window list for the panel** (`wlr-foreign-toplevel-management`, written here because Smithay does not ship it): the panel found it, the top bar showed the active window's title ("Settings") and the dock lit a dot under its icon. Activate, close, minimize, maximize and full screen from the panel are written (minimized windows are kept aside and brought back by activate) but not yet tried by hand.
-- **Shortcuts handled by the compositor** (`shortcuts.rs`; when this was written they were KDE's `kglobalacceld`): the Super key on its own (start menu, through the panel's D-Bus service), Super+E/I/L/V/S/C/F/Q, Alt+F4, Alt+Tab, Super+arrows (maximize, restore or minimize, snap left and right), Super+Return. `~/.config/yggdrasil/shortcuts.conf` changes or removes any of them. Checked in the nested window with test bindings (the host desktop keeps the Super key and Alt+Tab to itself): Ctrl+Shift+Left snapped the focused window to the left half, and Ctrl+Shift+Space opened the panel's start menu. The Super tap, Alt+Tab and the rest are written but could not be tried there.
+- **Moving a window** by its own title bar (the xdg `move` request): dragging Settings' title area moved the window; checked with a real pointer drag. **Resizing, maximize and full screen** (the matching requests, remembering and restoring the old size) are written but not tried by hand. A program's own move and resize requests are followed only while the button is held on one of that program's own surfaces (a subsurface or a menu of it counts): Smithay hands the request on with nothing but its serial, and every program can learn the serials. A request made with another program's press moves and resizes nothing (`tests/grabs.rs`), nor does one made with the compositor's own Super+drag or grip, which starts on no program's surface. The same goes for a finger on a touchscreen: a request made with a finger down on one of the program's own surfaces is followed until that finger lifts or the touchscreen cancels it (the program hears nothing of that finger meanwhile but its lift; other fingers go on as they were), and one made with another program's finger moves and resizes nothing (`tests/grabs.rs`, headless). Only a finger still down counts: Smithay keeps the first finger's serial until every finger is up, so a request made with a finger that has already lifted while another is still down (a palm beside it), even once a new finger has taken its slot, moves and resizes nothing, and once every finger has lifted the next finger reaches the program under it (`tests/grabs.rs`). A window moved or resized by hand, with the pointer or a finger, is drawn where the hand puts it at every frame, not animated after it; a button or a finger held anywhere else stops no other window's animation (YGG-144: a thumb resting on the touchscreen froze them all) (`tests/look.rs`, animations on).
+- **Window list for the panel** (`wlr-foreign-toplevel-management`, written here because Smithay does not ship it): the panel found it, the top bar showed the active window's title ("Settings") and the dock lit a dot under its icon. Activate, close, minimize, maximize and full screen from the panel are written (minimized windows are kept aside and brought back by activate) but not tried by hand.
+- **Shortcuts handled by the compositor** (`shortcuts.rs`): the Super key on its own (start menu, through the panel's D-Bus service), Super+E/I/L/V/S/C/F/Q, Alt+F4, Alt+Tab, Super+arrows (maximize, restore or minimize, snap left and right), Super+Return. `~/.config/yggdrasil/shortcuts.conf` changes or removes any of them. Checked in the nested window with test bindings (the host desktop keeps the Super key and Alt+Tab to itself): Ctrl+Shift+Left snapped the focused window to the left half, and Ctrl+Shift+Space opened the panel's start menu. The Super tap, Alt+Tab and the rest are written but could not be tried there.
 - **Window controls** drawn by the compositor for programs that ask for server-side decoration (`xdg-decoration`, mostly Qt programs): no title bar, only a grip and the round minimize, maximize and close buttons in the top right corner of the window with no background of their own (they take on the look of the program under them), level with the program's own menu or tool bar; the program keeps the whole height of its window. Drag by the grip (double click maximizes); or hold Super and drag anywhere with the left button to move, the right button to resize; grips just outside the edges resize too. A program that asks to draw its own controls (Minos, Settings, the Marketplace) gets none. `YGGDRASIL_COMPOSITOR_DECORATE=all` gives every window the pill (for testing). Checked in the nested window with Wireshark: the pill sat beside its menu row. Moving by the grip, Super+drag and the edge grips are written but were not tried by hand.
-  - **Where the buttons go** (YGG-225, 2026-12-01): a program with buttons of its own in its top right corner had them covered
+  - **Where the buttons go** (YGG-225): a program with buttons of its own in its top right corner had them covered
     (Spotify through XWayland: its bell, friends and profile). The compositor now looks at the window's top strip a moment after
     it shows, twice more while the program fills it in (1.5 and 5 seconds later) and again after its size changes: the top right
     corner when it is calm (one colour, nothing drawn on it), else the top left when that is, else a **bar** above the program's
@@ -353,18 +345,18 @@ What works (each checked by hand in the nested window):
     compositor for the next look. Source: `src/corners.rs` (the decision), `src/state/bar.rs`, `readback::corners`. Tests:
     `tests/controls.rs` (a calm corner, buttons top right, buttons in both corners: the bar, the program's new size and a click
     on its first button landing in its own pixels) and `tests/x11.rs` (an X11 window's bar, its X window moved below it).
-- **Resize grips around every floating window** (since 2026-11-25): before, only the windows the compositor decorates had grips, so a program that draws its own frame without a shadow to resize by (Vivaldi and other Chromium browsers, Electron programs such as VS Code where they draw no shadow) could be resized only from a strip 3 or 4 pixels wide inside its edge, and the pointer did not change just outside it. Now any window that floats (not tiled, maximized, full screen or snapped) has the compositor's grips 6 pixels out from its edges wherever its own surface does not reach: a program with its own resize border in its shadow (GTK, VS Code where it draws one) keeps it. The pointer shows the arrows for the edge over a grip and while a window is being resized (`resize_look` in `state.rs`). Checked headless with a real Vivaldi (its right edge dragged from 3 pixels outside it: 1260 to 1337 pixels wide, the arrows from 5 pixels inside to 5 outside) and VS Code (Wayland and X11, at scale 1 and 1.25); `tests/grabs.rs` covers it.
+- **Resize grips around every floating window**: before, only the windows the compositor decorates had grips, so a program that draws its own frame without a shadow to resize by (Vivaldi and other Chromium browsers, Electron programs such as VS Code where they draw no shadow) could be resized only from a strip 3 or 4 pixels wide inside its edge, and the pointer did not change just outside it. Now any window that floats (not tiled, maximized, full screen or snapped) has the compositor's grips 6 pixels out from its edges wherever its own surface does not reach: a program with its own resize border in its shadow (GTK, VS Code where it draws one) keeps it. The pointer shows the arrows for the edge over a grip and while a window is being resized (`resize_look` in `state.rs`). Checked headless with a real Vivaldi (its right edge dragged from 3 pixels outside it: 1260 to 1337 pixels wide, the arrows from 5 pixels inside to 5 outside) and VS Code (Wayland and X11, at scale 1 and 1.25); `tests/grabs.rs` covers it.
 - **Window switcher** (Alt+Tab): holding Alt shows a card for each window, most recently used first; Tab moves on, Shift+Tab goes back, Escape cancels, letting go of Alt picks. Checked with Ctrl+Tab in the nested window (the host keeps Alt+Tab).
-- **Workspaces** (four): Super+Ctrl+1..4 and Super+Ctrl+Left/Right switch, Super+Ctrl+Shift+1..4 send the focused window to another one; the dock still lists every window and activating one on another workspace goes there. Checked: sending a window away, and showing only it on the other workspace. The panel's workspace buttons follow these too since 2026-11-12 (through yggdrasil-wm and the control socket, headless; tested).
+- **Workspaces** (four): Super+Ctrl+1..4 and Super+Ctrl+Left/Right switch, Super+Ctrl+Shift+1..4 send the focused window to another one; the dock still lists every window and activating one on another workspace goes there. Checked: sending a window away, and showing only it on the other workspace. The panel's workspace buttons follow these too (through yggdrasil-wm and the control socket, headless; tested).
 - **Multimedia keys** are bound to `yggdrasil-mediakey` (in the panel package) (volume, mute, microphone, the running player, brightness). They could not be tried in the nested window, because the host desktop takes those keys; held keys do not repeat yet.
 - **Workspace profiles** (`tiling.rs`): each workspace is **standard** (windows float) or **tiling** (a "dwindle" layout: the first window takes the left half, the next the top right, and so on, with gaps). `~/.config/yggdrasil/workspaces.conf` sets a default (standard, tiling, or **ask** each time an empty workspace is opened) and an exception per workspace; Settings > Appearance > Workspaces writes it and the compositor reads it again when it changes. Super+T floats or tiles one window. Checked in the nested window: with "ask" the question appeared on the empty workspace, Right and Enter chose Tiling, and the three windows that opened afterwards were laid out side by side.
 - Pointer and keyboard (from the host window), wheel, wl_output with xdg-output, clipboard (data device), viewporter, shm.
 
-**X11 programs (XWayland), built 2026-11-04, tried by hand 2026-11-05** (xterm, glxgears, the panel inside the compositor; see
+**X11 programs (XWayland)** (xterm, glxgears, the panel inside the compositor; see
 "Tried by hand" below) (`src/xwayland.rs`; for Steam's client, games through Proton
 or Wine, and older programs). The X11 display is bound when the compositor starts and printed as `DISPLAY=:n`; programs given with
 `--run` and programs started by shortcuts get that DISPLAY (never the host's), and XWayland itself starts when the first X11 program
-connects (since 2026-11-24, below). `YGGDRASIL_COMPOSITOR_XWAYLAND=0` leaves it out. What is written:
+connects (below). `YGGDRASIL_COMPOSITOR_XWAYLAND=0` leaves it out. What is written:
 - An X11 window is placed, tiled, listed for the panel (dock, top bar), shown in Alt+Tab and given the keyboard like a Wayland
   window; the keyboard also sets the X input focus, without which XWayland passes keys to none of its windows. It gets the window
   controls unless it says it draws its own (Motif hints: Steam and most games do). Activate, minimize, maximize, full screen,
@@ -379,7 +371,7 @@ connects (since 2026-11-24, below). `YGGDRASIL_COMPOSITOR_XWAYLAND=0` leaves it 
   manager, are drawn where they ask, on top, never get the keyboard and are not listed; a click on one goes to it.
 - A window the compositor placed (tiled, maximized, full screen, snapped) keeps its place when it asks for another; others may change
   their size but not move themselves.
-- **What a window asked for before it was shown** (2026-11-05): a game that wants to start full screen, or a program that wants
+- **What a window asked for before it was shown**: a game that wants to start full screen, or a program that wants
   to start maximized, sets `_NET_WM_STATE` before its window is shown. Smithay's window manager reads it when the window is
   mapped (on Smithay main), and the window is full screen or maximized from its first frame (`src/xwayland.rs`,
   map_window_request); when that ends, it goes back to the place it would have had. Steam's is ignored, as its maximize requests
@@ -390,7 +382,7 @@ connects (since 2026-11-24, below). `YGGDRASIL_COMPOSITOR_XWAYLAND=0` leaves it 
   programs too: Smithay offers it only to the focused program).
 - Full screen X11 windows are drawn opaque (a shader that ignores the alpha channel), so a game that leaves junk in it no longer
   shows the desktop through in patches. X11 windows without an alpha visual were already opaque (XWayland hands them over as XRGB).
-- **Games are drawn opaque windowed too** (2026-11-05): a Steam game (X11 class `steam_app_<id>`) or a Windows program through Wine
+- **Games are drawn opaque windowed too**: a Steam game (X11 class `steam_app_<id>`) or a Windows program through Wine
   or Proton (`<name>.exe`), whatever its alpha channel holds. Anything else that needs it goes in `~/.config/yggdrasil/opaque.conf`,
   one app id (X11 class) per line, read again when it changes.
 - **Dock icons for X11 programs** (in the panel): a window is matched to its desktop entry by
@@ -400,14 +392,14 @@ connects (since 2026-11-24, below). `YGGDRASIL_COMPOSITOR_XWAYLAND=0` leaves it 
   and reads the `SteamAppId` Steam started it with (only that variable), then matches as above (2026-11-22; checked on the
   headless compositor with a made-up game entry and icon).
 
-**Tried by hand (2026-11-05, in a nested window on the desktop of that day, a Hyprland session):**
+**Tried by hand (in a nested window):**
 - xterm shows with the window controls; typing reaches it (keyboard focus and the X input focus).
 - Clipboard both ways: `wl-copy` on the compositor's display was read by `xclip` on its X display, and the other way round.
 - `xterm -fullscreen` (it sets `_NET_WM_STATE_FULLSCREEN` before its window shows, as games do) opened full screen.
 - glxgears (OpenGL through XWayland) ran at about 90 frames a second, drawn and moved like any window.
 - Close on glxgears, which does not take part in WM_DELETE_WINDOW: Smithay destroyed its window and left it running with no
   window. **Fixed:** a program that takes part is asked politely and one that does not has its connection ended (XKillClient,
-  as KWin and other compositors do); glxgears then ended with "fatal IO error", as under KWin. Since 2026-11-24 this is fixed in our
+  as KWin and other compositors do); glxgears then ended with "fatal IO error", as under KWin. This is fixed in our
   Smithay fork itself (X11Surface::close; the fork is described below), with another of Smithay's X11 bugs: every X11 event was
   dropped after the window manager set the primary screen until it made another request (it ignored that request's sequence
   number, which every following event carries). A third, a new window's first place and size converted with 1.25 taken as 1,
@@ -417,7 +409,7 @@ connects (since 2026-11-24, below). `YGGDRASIL_COMPOSITOR_XWAYLAND=0` leaves it 
   window is marked inactive and the window now on top becomes the active one.
 - The panel inside the compositor: the minimized xterm was in the dock; a click brought it back with the keyboard, and the top
   bar named it.
-- **Steam and games (2026-11-05):** Steam's client runs: its window, its menus (in place, with hover), its pop-ups (closed with
+- **Steam and games:** Steam's client runs: its window, its menus (in place, with hover), its pop-ups (closed with
   their own buttons), the dock entry with a dot per window, the top bar's name.
   - Steam asked for a 1373x1080 window on the 1280x800 screen, and its launch-options question, centred on that window, landed
     off the edge where nobody could answer it, so the game never started. **Fixed:** a window is never bigger than the space the
@@ -426,8 +418,7 @@ connects (since 2026-11-24, below). `YGGDRASIL_COMPOSITOR_XWAYLAND=0` leaves it 
   - Dead Space 2 through Proton 11: the Wine dialogs ("Activation successful!") showed with the window controls; the game's
     window (`steam_app_47780`) went full screen and minimized itself when Steam took the focus (old DirectX 9 games do), the
     dock showed it with the game's own icon and brought it back full screen with the keyboard. It then drew only a thin strip
-    at the top left. The same run in a nested Hyprland at the same size drew the whole picture (Hyprland ignored a program's
-    own minimize, so the game never minimized there). The strip was the game's picture cut to a minimized window's size: Wine
+    at the top left. The strip was the game's picture cut to a minimized window's size: Wine
     learns a window was restored from ICCCM's WM_STATE going from Iconic back to Normal, and Smithay 0.7 wrote WM_STATE only
     on map and unmap. **Fixed:** minimizing sets WM_STATE to Iconic and restoring sets it to Normal (`x11asked.rs`); the game
     now comes back whole, and keys reach it. Smithay main's `set_hidden`, which minimizing and restoring call too, writes the
@@ -439,35 +430,34 @@ connects (since 2026-11-24, below). `YGGDRASIL_COMPOSITOR_XWAYLAND=0` leaves it 
 - Not tried by hand: drag and drop (built 2026-11-24 and tested headless: `tests/dnd.rs`, below) and resizing an X11 window
   from its edges (`tests/x11.rs` drags the compositor's grip).
 - Small gaps seen: the dock shows a plain icon for xterm (its desktop entry names an XPM picture the panel does not load). The
-  dock's hover preview of an X11 window, once empty, shows it (tests/x11.rs and tests/apps.rs, 2026-11-24).
+  dock's hover preview of an X11 window, once empty, shows it (tests/x11.rs and tests/apps.rs).
 
 X11 programs are told the desktop's pointer theme and size (Xcursor.theme and Xcursor.size in XWayland's X resources, at
 X11's scale, set again when the theme changes; `tests/x11.rs`). X11 programs draw at the screens' resolution (since
 2026-11-22): XWayland is told the screens in pixels and Xft.dpi to match, so on a 1920x1200 screen at 125 % a game is offered
 1920x1200 and a GTK program keeps its size; `stretch = true` in `~/.config/yggdrasil/xwayland.conf` keeps the old way (the
 scaled-down 1536x960 stretched, Xft.dpi 96); `tests/x11.rs` checks both. XWayland starts when the first X11 program connects
-(since 2026-11-24): the X11 display is bound when the compositor starts, so DISPLAY is known at once (`DISPLAY=:n` is printed
+: the X11 display is bound when the compositor starts, so DISPLAY is known at once (`DISPLAY=:n` is printed
 and given to the programs it starts), and nothing of XWayland runs until a program connects to it; then XWayland starts on
 those sockets and accepts the program once its window manager is ready, so even a window mapped at once is managed
 (`tests/x11.rs`). This needs a change to Smithay (`X11Sockets` and `XWayland::spawn_with_sockets`: the sockets bound apart
 from starting XWayland), carried in our Smithay fork (below). An X11 program's own icon (`_NET_WM_ICON`) shows in the
-dock when no desktop entry matches its window (a Windows program through Wine, say; since 2026-11-24): the compositor keeps the
+dock when no desktop entry matches its window (a Windows program through Wine, say): the compositor keeps the
 best size of it as a PNG for each window class in the runtime folder's `yggdrasil-window-icons` (read on a thread of its own
 when the window shows, and again when its title changes), and the panel looks there for an icon its theme does not have and
 watches the folder, so the icon shows a moment after the window (`tests/x11.rs`, `tests/apps.rs`). When XWayland goes away
 (it crashed or was killed), its windows go and the next X11 program starts a new one on the same display, so programs already
-told DISPLAY reach it (since 2026-11-24, `tests/x11.rs`), whichever of the display's two sockets the first program came
+told DISPLAY reach it (`tests/x11.rs`), whichever of the display's two sockets the first program came
 through: the abstract one, which programs on libxcb try first, or the socket file, the only one x11rb uses since its 0.14 (the
-tests' own programs). The compositor watches both until a program connects, then leaves both to XWayland. Before 2026-11-25 the
-watch on the other socket stayed, and after a first program through the file it held the abstract socket's name, so the display
-could not be bound again (`tests/x11.rs`, `tests/dnd.rs`). A paste or a drop still being handed over when it goes ends with it:
+tests' own programs). The compositor watches both until a program connects, then leaves both to XWayland, so the display can be bound again
+(`tests/x11.rs`, `tests/dnd.rs`). A paste or a drop still being handed over when it goes ends with it:
 the clipboard or the middle-click selection in either direction, and a drop's data. A Wayland program writing into its pipe
 finds it closed (EPIPE); one reading gets what was already in the pipe, then its end; one whose drop on an X11 window was not
 finished yet is told the drop was cancelled. This holds also when the compositor was busy and an X11 program had asked for the
 same paste again. The compositor goes on, and the next X11 program starts XWayland again (`tests/dnd.rs`). Before, the
 compositor ended as soon as such a pipe became ready: Smithay's window manager kept each transfer as an event source of its
 own, and its handler asked for the window manager that was gone. A drop's dragging program also waited for an end that never
-came. The fix is in our Smithay fork (below). The X11 display has XSETTINGS (since 2026-11-24; kept by Smithay's
+came. The fix is in our Smithay fork (below). The X11 display has XSETTINGS (kept by Smithay's
 window manager, fed by the compositor): GTK programs under X11 get their DPI (Xft/DPI, matching Xft.dpi), the pointer's theme and size, and GTK's theme,
 icon theme, font and font settings from GTK's settings.ini, and follow a change at once (a new pointer theme, or settings.ini
 rewritten by ygg-theme or Settings, seen a moment after it is written: the compositor watches its config files; `tests/x11.rs`).
@@ -505,7 +495,7 @@ finger lifted while another is still down (Smithay keeps the first finger's seri
 next finger reaches the window under it. This check is the compositor's own (`dnd_requested`,
 not in our Smithay fork); an X11 program's drag is checked by the fork's first XDND fix (below). A drag made with the button
 turns the pointer into a closed hand and draws the drag's icon under the pointer; one made with a finger draws its icon under
-that finger and leaves the pointer as it is (since 2026-11-25). The mouse and a finger can each drag at once, each with its
+that finger and leaves the pointer as it is. The mouse and a finger can each drag at once, each with its
 own look. A drag's look lasts exactly as long as that drag: it ends when the drag is dropped, and when it ends without a drop
 (a touchscreen's cancel, another grab taking the button or the finger, or the dragging program going away), which Smithay
 main reports through `DndGrabHandler::cancelled` without saying whose drag it was; the compositor's own grab around each drag
@@ -531,7 +521,7 @@ was not finished yet is cancelled (`tests/dnd.rs`). A fifth cancels a drop on an
 (XdndFinished) 10 s after the drop: before, an X11 program that hung after taking a drop left the dragging program waiting,
 and stopped every X11 program's drag, until it ended. A sixth passes a finger's lift on to XWayland when an X11 program drags
 with a finger: before, that drag never dropped, and XWayland kept the finger, and the pointer's left button, down
-(`tests/dnd.rs`). A seventh (since 2026-11-25) keeps a Wayland program's drag from every X11 program until its drop: X11 cannot
+(`tests/dnd.rs`). A seventh keeps a Wayland program's drag from every X11 program until its drop: X11 cannot
 tell which program asks for the data, so the window manager gives it only once it has told the X11 window under the drag of a
 drop that window accepted (XdndDrop, its last answer, XdndStatus, taking the drag), and only until that window finishes or the
 drop ends (at most the 10 s). Before that, and for a drop the window refused (before the button was let go, or in its answer
@@ -543,7 +533,7 @@ drop on them does nothing (`tests/dnd.rs`). Known limitation: during an accepted
 (at most the 10 s), any X11 program that asks is given the data too, since X11 cannot tell it from the target.
 
 **Our Smithay fork** (github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit in
-packages/compositor/Cargo.toml): Smithay's main branch (followed since 2026-11-24; at 46643d20 since 2026-11-26, merged in)
+packages/compositor/Cargo.toml): Smithay's main branch (followed; at 46643d20, merged in)
 with eighteen commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
 but one that only formats a line. Among them, they bind the X11 sockets apart from
 starting XWayland (XWayland on the first X11 program, above); fix two X11 window manager bugs (close, and the events dropped
@@ -570,31 +560,31 @@ To try it: `yggdrasil-compositor --run xterm` (typing, its menus on Ctrl+click, 
 (`--run steam`: its menus, the clipboard both ways with a Wayland program, minimize and restore from the dock), then a Proton
 game full screen (no see-through patches, keys and mouse reach it). `YGGDRASIL_COMPOSITOR_DEBUG=1` also shows XWayland's own messages.
 
-Known limitations (2026-11-19): resize, maximize, full screen and minimize,
+Known limitations: resize, maximize, full screen and minimize,
 a full screen window covering the top bar and dock, GPU clients (linux-dmabuf), idle inhibit, primary selection, cursor
-shapes and xdg-activation are built but not yet tried by hand. X11 programs were tried by hand on Smithay 0.7 (xterm,
-glxgears, Steam and two games, 2026-11-05, above); on Smithay main (2026-11-24) only xterm and glxgears have been, in the test
-machine, not yet Steam or a game. It has four workspaces, and up to nine
+shapes and xdg-activation are built but not tried by hand. X11 programs were tried by hand on Smithay 0.7 (xterm,
+glxgears, Steam and two games, 2026-11-05, above); on Smithay main only xterm and glxgears have been, in the test
+machine, not Steam or a game. It has four workspaces, and up to nine
 when more are used (other programs see, switch and add them through `ext-workspace`; the panel follows them through yggdrasil-wm). On the hardware
 backend, hotplug has not been tried on real hardware; explicit sync for NVIDIA is built and checked nested on an RTX 2080 Ti
-but not yet on the hardware backend, and a machine with two GPUs picks the one with the screens (not tried on two cards);
-VRR (while a full screen window covers the screen, paced by its frames and not by the pointer or the panels) is built but not yet seen with a game;
+but not on the hardware backend, and a machine with two GPUs picks the one with the screens (not tried on two cards);
+VRR (while a full screen window covers the screen, paced by its frames and not by the pointer or the panels) is built but not seen with a game;
 direct scanout of a full screen
 window (its buffer on the primary plane, offered only while the compositor draws it exactly as the program made it: not while
 it is stretched, faded, rounded or cut) is built and unit-tested, but has not been seen on a real GPU yet
 (packages/compositor/README.md, "Games on the hardware backend"); there is no tearing control (Smithay has no asynchronous
 page flips yet). Screen sharing through the portal (ScreenCast:
 yggdrasil-portal, the share picker and yggdrasil-screencast, packages/screencast) is built and tested headless, whole screens in
-shared memory, but not yet tried with a browser or OBS; screenshots and picked colours through the portal (the same backend)
-are tested headless but not yet tried with a program by hand. It is developed in a virtual machine, never on the live session, and the
+shared memory, but not tried with a browser or OBS; screenshots and picked colours through the portal (the same backend)
+are tested headless but not tried with a program by hand. It is developed in a virtual machine, never on the live session, and the
 headless tests run in CI the whole time.
 
 Debugging: `YGGDRASIL_COMPOSITOR_DEBUG=1` prints pointer positions, button presses and move requests. To drive it from a script, move the host pointer
 with `ydotool` in small steps (the host accelerates movement by about 1.7x) and read the positions it prints.
 
-## Colour filters (2026-12-02, YGG-209)
+## Colour filters
 
-Settings > Accessibility's colour filters left with Hyprland on 2026-11-29: they were its screen shaders. They are back, done by
+Settings > Accessibility's colour filters are done by
 this compositor (`packages/compositor/src/filter.rs`): greyscale, protanopia, deuteranopia and tritanopia, chosen in Settings
 (panel.conf's `color_filter`, which the compositor reads as the file is written, so a choice shows at once and again after a
 sign-in). Every step of the old shaders was linear (colour to the eye's cone responses, the missing cone made from the other
@@ -629,7 +619,7 @@ OpenGL ES: four colours through each filter read back as the matrix makes them, 
 freed with the filter off); `tests/outputs.rs` `a_colour_filter_draws_every_screen_through_its_matrix_at_once` (headless with
 OpenGL ES, two screens and a third plugged in: a filtered pixel on each, greyscale from the file at the start, protanopia and
 off the moment the file changes, nothing drawn while nothing changes). In the test machine (virgl, which has no CTM, so the
-shader way, 2026-12-02): the whole screen grey with greyscale (Settings' purple accent 124,84,214 became 102,102,102), the
+shader way): the whole screen grey with greyscale (Settings' purple accent 124,84,214 became 102,102,102), the
 accent 124,104,239 with protanopia, as the matrices make them, each the moment the file was written; idle 0.00 ms of CPU in 20 s
 with the filter on and off; with software drawing (`YGGDRASIL_COMPOSITOR_RENDERER=pixman`) the colours as they are and the
 log line saying no filter. The CTM way has not been seen on a real GPU yet.
@@ -643,7 +633,7 @@ against 22.3-22.7 ms, about 4.4 ms more for the pass. Idle with the filter on: 0
 ## Lightness (a rule for all of Yggdrasil)
 Yggdrasil must stay as light and quick as the features allow, on any machine, including old and small ones. For the compositor that means: nothing is drawn while
 nothing changes (a frame is drawn only after a program committed a picture, input arrived or a setting changed, and a frame with no change is not even sent on);
-no polling (the config files are watched with inotify and read only when one of them changes, since 2026-11-25, a tenth of a second after the last change, with a timer only for that tenth; until then a look at them every 2 seconds); pictures such as the window controls and the switcher are drawn once and kept until what they show changes.
+no polling (the config files are watched with inotify and read only when one of them changes, a tenth of a second after the last change, with a timer only for that tenth); pictures such as the window controls and the switcher are drawn once and kept until what they show changes.
 Measured 2026-10-18 on this computer, nested: the compositor used about 2 % of a core while idle because it redrew 60 times a second; after the change it uses 0 %.
 Measured 2026-11-12 headless (release build, software drawing, 1920x1080, a bar, a dock and three 800x600 windows), before and after
 the window look: idle 0.004 % and 0.005 % of a core, 25.6 and 26.3 MB resident; a window opening costs about 0.1 s of CPU spread
@@ -652,7 +642,7 @@ and 5, the same set): idle 0.006 % of a core, 26.4-26.5 MB resident (before: 0.0
 6 and 7, the same set, five runs): idle 0.006 % of a core (560-621 µs in 10 s, before 547-572), 26.5-26.8 MB resident (before
 26.6-26.7); a window's picture for the dock costs 1.1-1.2 ms of CPU (800x600), and the pointer costs nothing while it rests. On the hardware (the test machine, 2026-11-15, 60 s with the panel): 0.012 % of a core with OpenGL ES (62-64 MB resident, 44
 MB of it the GPU driver's libraries), 0.0074 % with pixman (22.6 MB); its only wake-ups then are the 2-second look at the config
-files. XWayland on the first X11 program (2026-11-24, headless at 1920x1080, three runs each, debug builds): before, an idle
+files. XWayland on the first X11 program (headless at 1920x1080, three runs each, debug builds): before, an idle
 compositor with XWayland on ran an Xwayland of 90 MB resident (23 MB proportional to what it shares) beside its own 38 MB; after,
 no Xwayland until an X11 program connects, and the compositor 35 MB. Its memory nested (about 117 MB) is mostly the graphics driver's context; the panel is about 89 MB, the idle manager 3 MB, the polkit agent 8 MB.
 Measured 2026-11-24 headless (release builds, software drawing, this PC): the time from starting a program until the compositor
@@ -660,10 +650,10 @@ has its first picture, on a fresh compositor each time (the median of three; the
 slower): Calculator 91 ms, 2048 92 ms, Player 93 ms, Settings 105 ms, Sudoku 106 ms, Saga MD 108 ms, Task Manager 111 ms, Agora
 124 ms (without network), Minos 170 ms. With four 1270x710 windows on a 2560x1440 screen (Minos, Settings, Saga MD, Calculator)
 the compositor drew nothing and used no CPU in 30 s idle, at 53 MB resident; dragging one of them over the other three cost
-about 1 ms of CPU a frame (300 ms for 302 frames in 6.8 s). The egui apps themselves draw nothing while idle since YGG-17:
-0 frames in 60 s for Minos and the Calculator (before: Minos about 28 a second, the Calculator 6). The window switcher (2026-11-19): nothing while closed; open, one frame
+about 1 ms of CPU a frame (300 ms for 302 frames in 6.8 s). The egui apps themselves draw nothing while idle (YGG-17):
+0 frames in 60 s for Minos and the Calculator. The window switcher: nothing while closed; open, one frame
 and then only what changes (numbers in "Window switching" above).
-Smithay main against Smithay 0.7 (2026-11-24, the builds side by side): in the test machine (release builds, 1920x1080 at 75 Hz,
+Smithay main against Smithay 0.7 (the builds side by side): in the test machine (release builds, 1920x1080 at 75 Hz,
 the own session's environment, every thread of the compositor) idle and a full screen program cost the same within the runs'
 spread: 60 s with the panel took 6.26 against 5.47 ms of CPU with OpenGL ES (0.010 and 0.009 % of a core, 33 wake-ups each,
 62.5 and 62.1 MB resident) and 4.29 against 3.52 ms in software without 3D (48.9 and 47.8 MB); a full screen glxgears at 75
@@ -671,7 +661,7 @@ frames a second, 2.45-2.56 against 2.33-2.62 % of a core. A window drawing 75 fr
 runs of 20 s) costs a little more: 11.29 against 10.71 % of a core (11.11-11.48 and 10.55-10.87), about 5 % more a frame.
 Headless (debug builds, `tests/look.rs idle_cost`, two runs each): idle 3243-3279 against 3229-3352 µs in 10 s, an 800x600
 window drawn anew 1.93-1.95 against 1.84 ms, 44.6 against 42.6-43.1 MB resident (about 2 MB more).
-The config files watched instead of looked at every 2 seconds (2026-11-25, `packages/compositor/src/configs.rs`), measured
+The config files watched instead of looked at every 2 seconds (`packages/compositor/src/configs.rs`), measured
 headless at 1920x1080 on this PC, the builds before and after side by side: with nothing on the screen, 30 s of idling took 15
 passes over the screen, 15 wake-ups of the compositor's main thread and 1.0-1.1 ms of CPU before (release builds; 3.0 ms in debug
 builds), and none of the three after, at the same memory (23.0-23.3 and 23.1-23.2 MB resident). With a bar, a dock and three
@@ -679,7 +669,7 @@ builds), and none of the three after, at the same memory (23.0-23.3 and 23.1-23.
 builds 3569-3837 against 0), 30.5 against 30.6-30.7 MB resident, an 800x600 window drawn anew 0.92-0.98 against 0.92-1.09 ms a
 frame (within the runs' spread). A change to one of the files is in force a moment later (below), and nothing wakes the
 compositor while none changes (`tests/headless.rs`).
-A file saved in steps (2026-11-25, YGG-138): Vim and Emacs save by renaming the file to a backup, then making, writing and
+A file saved in steps (YGG-138): Vim and Emacs save by renaming the file to a backup, then making, writing and
 closing a new one, and the watch read a file the moment it changed, so a save stalled for a millisecond or two was read while
 the file was missing or half written: monitors.lua read while it was missing set the screens to their own size, pulled the
 pointer onto them and set them back once the file was written (headless, 2 ms between the steps). Now the files are read once
@@ -695,7 +685,7 @@ between the steps, the backup removed after): each save sets the screens once, a
 the file's screen reaches, and tells programs the key repeat once, the file's, and the compositor is asleep again after (the
 build before: the screens set twice a save and the pointer pulled to 1599,599; the default key repeat told first). Idle it
 still costs nothing (`tests/look.rs idle_cost`, debug builds, two runs: 0 µs of CPU in 10 s).
-The panel's window zones and the mouse's left button (2026-11-25, `packages/panel/src/zones.rs`, docs/ZONES.md), measured
+The panel's window zones and the mouse's left button (`packages/panel/src/zones.rs`, docs/ZONES.md), measured
 headless at 1600x900 on this PC, debug builds of the panel before and after, alternating, three runs each: wake-ups of the
 panel's main thread (its voluntary context switches) and its time on the CPU, with a FIFO in its input folder standing in for
 the mouse (the build before took only real devices, so a measurement-only `LD_PRELOAD` shim, loaded into both, answered their
@@ -711,13 +701,13 @@ again on each look after the pointer moved, and now only when it goes to another
 after: the drawing had slowed the looks to about one every 60 ms). The drop was seen 9-27 ms after the release before (at the
 next 30 ms look) and at once after (0 ms, the release's own event). Idle, 0-1 wake-ups in 3 s both. `tests/apps.rs` holds the
 drag, the drop, the pointer moving within a zone and a held button with zones off to this.
-Settings > Power's root services (tune, casefan, gpufan) are Rust since 2026-11-09 (docs/APPS_SETTINGS.md): about 2.8 MB each on
+Settings > Power's root services (tune, casefan, gpufan) are Rust (docs/APPS_SETTINGS.md): about 2.8 MB each on
 their own, plus about 26 MB while libnvidia-ml is initialised (the NVIDIA driver's own cost, the same in any language), and tune
-reads /dev/kmsg instead of keeping a journalctl child (about 46 MB). The Python versions were about 40 MB each with swap counted.
+reads /dev/kmsg instead of keeping a journalctl child (about 46 MB).
 
-What stays in memory, and what bounds it (YGG-88, 2026-12-02). Rust keeps memory from being corrupted, not from being kept: a
-list that only grows is a leak all the same. On the laptop on 2026-11-20 the panel went from 163 to 174 MB resident in 9 minutes,
-and on Hyprland it had once reached 567 MB after 15 hours. Every list, map and cache that lives as long as the compositor or
+What stays in memory, and what bounds it (YGG-88). Rust keeps memory from being corrupted, not from being kept: a
+list that only grows is a leak all the same. On the laptop on 2026-11-20 the panel went from 163 to 174 MB resident in 9 minutes.
+Every list, map and cache that lives as long as the compositor or
 the panel is below, with what bounds it or clears it; `tests/churn.rs` holds both to it under load ("Under churn", below).
 
 The compositor:
@@ -725,7 +715,7 @@ The compositor:
   X11 window when XWayland ends): its handles in the dock's window list (wlr-foreign-toplevel) and in the standard one
   (ext-foreign-toplevel-list), its capture sessions, its title bar, corners and decorations, its place in the focus order, its card
   in the switcher, its saved size, and its place in the lists of windows snapped, floating, tiled, peeked at, parked on another
-  desktop, minimized and not yet placed. Since YGG-88 also a window that went before its first picture (it stayed in the list of
+  desktop, minimized and not yet placed. Also (YGG-88) a window that went before its first picture (it stayed in the list of
   windows to place), and an X11 window destroyed without being hidden first (its surface was not passed on, so nothing kept by
   surface went).
 - Cleared when its program goes: the window lists of the dock and the notch (wlr-foreign-toplevel managers and handles) and the
@@ -743,7 +733,7 @@ The compositor:
   few kB each); the pointer's pictures (the shapes of the theme in use, at the sizes in use); the X11 windows left alone (64 ids);
   the closing windows' pictures (while they shrink away); the switcher's cards and icons (while it is open); the keys held, the
   touch points and the queued key actions; the lists read from the config files.
-- Nothing for a minimized window's picture (the dock's window list shows it since 2026-12-02): its surface keeps the program's
+- Nothing for a minimized window's picture (the dock's window list shows it): its surface keeps the program's
   last buffer until the program commits another, shown or not, as every surface does (Smithay's renderer state, and on the GPU
   the texture made from it), and a copy draws the window on its own from that; a session's first copy is made at once, so it
   never waits for a frame that a window out of sight does not draw. The buffer goes as it always did, with the next commit or
@@ -761,7 +751,7 @@ The panel:
   are taken on one thread for the panel's whole life (until YGG-88 a new thread every time the list opened) on one connection to the
   compositor an opening (before: a new one every second), a window at a time with 0.7 s to answer; a window that gives none is not
   asked again in that opening, a minimized one only once an opening (its last picture, dimmed under its tag: it is not drawn, so
-  it does not change out of sight; until 2026-12-02 it was not asked and kept the app's icon), and each picture is shrunk a row
+  it does not change out of sight), and each picture is shrunk a row
   at a time from the compositor's shared memory (before: copied whole and then held again as numbers for the first pass, 2 MB and
   more a window, every second).
 - Icons: drawn once for a name, a size and a colour, up to 16 MB, then the least recently used go (YGG-88: every notification's
@@ -772,7 +762,7 @@ The panel:
 - Notifications: at most 200, their pictures with them, and now their unread marks and their groups opened out with them too
   (YGG-88: the marks of notifications dropped as the oldest stayed, and the badge counted them).
 - The rest: pop-ups at most 3; each surface's buffers at most 4, the others given back when the compositor returns them, all with
-  the surface (since 2026-11-09); the screens removed when they go (the bar, the dock and the wallpaper made anew); tray icons gone
+  the surface; the screens removed when they go (the bar, the dock and the wallpaper made anew); tray icons gone
   when their program leaves the session bus, their menus kept only for the icons shown; the screen reader's table replaced at each
   change; one watch a folder.
 
@@ -796,7 +786,7 @@ and +0.3 MB against +0.3 and +0.3 MB), and the panel's CPU time over a run the s
 debug builds, the dock and the window list drawn again at every click and rest).
 
 
-## Under churn: memory and stalls (YGG-87, 2026-12-02)
+## Under churn: memory and stalls
 
 On 2026-11-20 the laptop's dock froze for about 18 s while I switched and closed windows fast, and nothing checked the
 compositor's memory or its answers under such a load. `packages/compositor/tests/churn.rs` does now: CI's `compositor-churn`
@@ -810,7 +800,7 @@ windows hidden and shown again, and programs that end with their window showing.
 windows that stay all along (a click focuses, minimizes or goes to the next window of the app), rests on one until its window
 list shows (with its window pictures), holds Alt and presses Tab, taps Alt+Tab, clicks in the middle of the screen, and
 minimizes one of them, rests on its icon until its window list shows (with the minimized window's last picture) and brings it
-back (since 2026-12-02); the churned windows belong to those four programs and to three others whose icons come and go. A control request every 10 ms and
+back; the churned windows belong to those four programs and to three others whose icons come and go. A control request every 10 ms and
 a small surface on the overlay layer that draws itself again at every frame callback, as a video does, watch the compositor
 all along.
 
@@ -836,7 +826,7 @@ control request wait 711 ms and a frame come 731 ms late, and the test failed. A
 a mapping each, so 9 of them fail it. Known limitation: a leak smaller than about 5 kB a window stays within the 6 MB.
 
 What it found: nothing in the compositor; its memory comes back and the longest wait under this load is 60-90 ms in a debug
-build. The panel's memory, printed each round and not yet checked then, grew from about 48 MB to 78-84 MB over the 1,380
+build. The panel's memory, printed each round and not checked then, grew from about 48 MB to 78-84 MB over the 1,380
 windows, most of it in the first ten rounds: the window list's pictures, each taken on a thread of its own, left their memory
 with the allocator (YGG-88, "Lightness" above). Since then the test checks the panel too (its buffers in the compositor are
 checked by `packages/panel/tests/leak-stress.sh`). Measured on this PC after the change (debug builds, runs of 20 rounds): the
@@ -844,31 +834,8 @@ panel grew by 0.25, 0.26, -0.01 and 0.36 MB, by 0.22 and 0.31 MB with glibc's th
 MB over 30 rounds; its files by none and its mappings by -2 to +2; the panel before the change fails it (+28 MB). The margin of 3 MB is eight times the most measured and a tenth of the growth it is
 for. Known limitation: a leak in the panel smaller than about 2.5 kB a window stays within the 3 MB.
 
-Minimized windows' pictures (2026-12-02): with the step that minimizes a resident, opens its window list and brings it back
+Minimized windows' pictures: with the step that minimizes a resident, opens its window list and brings it back
 (12 times a run), the panel that pictures minimized windows grew by 0.23 and 0.17 MB and the compositor by 0.03 and 0.23 MB
 (files +1 and +2, mappings +1 and +2); the panel before, which left them out, by 0.55 MB and the compositor by 0.35 MB in the
 same churn (debug builds, runs of 20 rounds, alternating).
 
-
-## The bake-off (set up 2026-10-23)
-
-Decision rule (owner, 2026-10-23): the compositor was to be chosen by measurement on this machine's real games and a CAD model,
-with the shell on standard protocols whichever won. `tools/bakeoff/yggdrasil-bakeoff` adds one login entry per candidate, each
-starting the compositor with only Steam in it. Round 1 also had KWin alone and the full Plasma desktop as the baseline; Hyprland
-won, KDE is gone, and those two entries were removed from the tool (2026-10-26). The desktop then ran on Hyprland until
-2026-11-29, when I removed it for Yggdrasil's own compositor; its entry left the tool on 2026-11-30. The results of all three
-stay in `~/bakeoff` for the report. The table is round 1 as it was set up:
-
-| Entry | Compositor | Notes |
-| --- | --- | --- |
-| Bake-off: KWin alone | `kwin_wayland --xwayland --exit-with-session=steam` | KDE's compositor without Plasma; removed with KDE |
-| Bake-off: Hyprland | Hyprland (0.56 then), a generated Lua config | games could tear (`immediate` rule), VRR per `yggdrasil-bakeoff vrr`; removed with Hyprland |
-| Bake-off: Yggdrasil's own compositor | `yggdrasil-compositor --drm --run steam` (added 2026-11-23), the screen at `highrr` through `YGGDRASIL_COMPOSITOR_MONITORS` | VRR per `yggdrasil-bakeoff vrr` (`YGGDRASIL_COMPOSITOR_VRR`); a full screen game's buffer may go to the screen directly (primary plane); no tearing control yet; the session ends when Steam does |
-| Bake-off: COSMIC compositor | cosmic-comp 1.0 (Smithay, Rust) | Steam is started into it once its Wayland and X sockets exist |
-| Bake-off: gamescope | Valve's, `gamescope -e -f -- steam -gamepadui` | the Steam Deck way; a candidate for a game session, not for the desktop |
-| Bake-off: Plasma | the full KDE desktop | baseline; removed with KDE |
-
-MangoHud measures every Vulkan game started there (Proton games are): 20 s after the game starts, 90 s of frame times, no overlay,
-into `~/bakeoff/NAME-vrrX/`. `yggdrasil-bakeoff report` compares average FPS, 1% and 0.1% lows, frame-time spread and stutters.
-Round 1 is with variable refresh off everywhere; round 2 (`yggdrasil-bakeoff vrr on`) with it on. Not measured: input latency (it needs
-a camera or a photodiode), and the CAD model in Daedalus; Yggdrasil's own compositor has not been through the bake-off.

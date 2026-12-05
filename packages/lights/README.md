@@ -46,8 +46,7 @@ purple until it is changed), one colour, full brightness, every device together:
   speed 1 (fast) to 3 (slow); `setBreathSingle(r, g, b)`, `setBreathDual(r, g, b, r2, g2, b2)` and `setBreathRandom()`;
   `setWave(1 | 2)` (to the right, to the left); and the ripple, which sits on the interface `razer.device.lighting.custom`,
   not `.chroma`: `setRipple(r, g, b, 0.05)` and `setRippleRandomColour(0.05)` (the daemon draws the ripple itself, every
-  0.05 s, from the keys it reads). Until 2026-12-01 the ripple was looked for on `.chroma`, so a real keyboard never offered
-  it. Which form runs is read from `getEffect` (`breathDual`, `starlightRandom`, `rippleRandomColour` ...), the colours from
+  0.05 s, from the keys it reads). Which form runs is read from `getEffect` (`breathDual`, `starlightRandom`, `rippleRandomColour` ...), the colours from
   `getEffectColors` (the first and the second). A speed or a direction that differs from what the device says
   (`getEffectSpeed`, `getWaveDir`) is a change; one it does not tell is sent.
 - Razer devices are reached through OpenRazer's daemon on the session bus (`razer.rs`, the same code Settings uses for
@@ -84,7 +83,7 @@ An effect a device lacks is drawn by `watch` (`draw.rs`), frame by frame, on a d
   off screen and the screensaver, whenever the idle watch acts on them (Settings > Power) and "Keyboard and mouse lights off
   while dimmed" is on (the default). It also stops while the screen is locked, a lock by hand (Super+L) too: the service follows
   logind's LockedHint for the session (signals on the system bus, no polling), which the compositor sets as it locks and
-  unlocks (since 2026-12-02, YGG-227).
+  unlocks (YGG-227).
 - **A frame** is OpenRazer's `setKeyRow` bytes (each row: its number, its first and last column, then red, green and blue for
   each light) followed by `setCustom`, as OpenRazer's own ripple sends each of its frames. Each frame is worked out from the
   time alone, so any moment's frame can be made again (the tests do).

@@ -15,14 +15,14 @@ Heimdall (`security`), Limbo (`apps`), the bar add-ons in this repository (`bar-
 
 The installer integration's `extras` file (its optional parts, also the device list the installed system offers from:
 [INSTALLER.md](INSTALLER.md), packages/device-offers) ticks an entry by `chosen_if_exists`, `chosen_if_usb` (+ `usb_kind`) and
-`chosen_if_machine`. Since 2026-12-02 `chosen_if_machine` may be a list of rules of which any one will do, and a rule may say
+`chosen_if_machine`. `chosen_if_machine` may be a list of rules of which any one will do, and a rule may say
 `present` (a path that must exist) beside `absent`; one rule as an object works as before. An older Yggdrasil ticks nothing
 by a list. Used by: Labyrinth OS's `installer-extras.json` (its `firmware-updates` entry: a laptop, or a Thunderbolt
-controller). Since 2026-12-02 an entry may also say `chosen_if_cmdline`, a word on the live system's kernel command line
+controller). An entry may also say `chosen_if_cmdline`, a word on the live system's kernel command line
 (`/proc/cmdline`, whole words) that ticks it in the installer; the installed system's device offers ignore it. An older
 Yggdrasil ticks nothing by it. Used by: Labyrinth OS's `accessibility` entry (`accessibility=on`, its boot entry with speech).
 
-Since 2026-12-02 the installer integration may say `boot_files_from_medium`, package names: the files each keeps in /boot that
+The installer integration may say `boot_files_from_medium`, package names: the files each keeps in /boot that
 the system image lacks (mkarchiso empties its /boot) are copied from the same path on the live medium (archiso's
 `/run/archiso/bootmnt`) before the boot menu is written, and kept only when they are what the package's record says
 ([INSTALLER.md](INSTALLER.md)). An older Yggdrasil ignores the key: the package stays without those files until its next
@@ -33,7 +33,8 @@ start).
 
 A file whose first line is `approved` or `held`, then one `name old -> new` line per update tried; Settings > General >
 Software Update reads it each time it shows the updates ([INTEGRATIONS.md](INTEGRATIONS.md), "assistant").
-Used by: Sarina (the writer).
+Used by: no assistant at present (Sarina's integration file, in Labyrinth OS's `sarina-git` package, names none); Settings
+then says nothing about updates being tried.
 
 ### The appearance file (`~/.config/yggdrasil/appearance.conf`)
 
@@ -74,8 +75,8 @@ Used by: Minos, Settings.
 
 The egui apps' shared look: palette and accent, widgets, the system font, accessibility (`theme::apply_accessibility`),
 drop-downs (`packages/yggdrasil-ui`). Programs outside this repository depend on it by git URL pinned to a commit, so a change
-to its public functions reaches them only when they move their pin. Its functions take eframe's and egui's types: since
-2026-12-02 those of eframe/egui 0.38 (0.36 before), so a program moving its pin past that change moves to eframe 0.38 with it
+to its public functions reaches them only when they move their pin. Its functions take eframe's and egui's types, those of
+eframe/egui 0.38, so a program moving its pin to a commit with 0.38 moves to eframe 0.38 with it
 (and leaves eframe's `system_fonts` off as this repository's apps do, or gets the font scan they avoid:
 `packages/yggdrasil-ui/Cargo.toml`). `fonts::install` and every reload of the fonts set the context's font providers to
 yggdrasil-ui's own (Chinese, Japanese, Korean and Arabic from the installed Noto fonts, looked up only when such a letter is
@@ -114,7 +115,7 @@ session runs the switch by itself, so Orca reads the installer).
 | the security monitor's loopback API (the `security` integration's `api`): `GET /v1/alerts?n=60` and, to wait for the next alert, `GET /v1/alerts/wait?after=N&timeout=S` (`{"seq":M}`; a 404 means it cannot be waited on) | Heimdall | the panel's security notifications (`packages/panel/src/notify.rs`, `AlertWatch`) |
 | `heimdall-multilink status --json` | Heimdall | Settings > Wi-Fi & Network > Several connections at once |
 | `heimdall-net-gate get`, `pkexec /usr/bin/heimdall-net-gate set yes\|no` | Heimdall | Settings > Wi-Fi & Network > Connect before sign-in; Safe Mode without network asks `get` and waits for the gate to let go before it switches networking off |
-| Remote-access holds: the switch `/etc/heimdall/remote-access-holds.json` (`{"auto_hold": true}`), the records `/var/lib/heimdall-holds/holds.json`, `heimdall-respond.path`; changed with `pkexec /usr/bin/heimdalld respond on\|off` (exit 0 done, 1 not changed; on starts the unit too) and `pkexec /usr/bin/heimdalld respond release ID\|all` (exit 0 released, 1 not fully, 2 no such hold), under Heimdall's polkit action `org.heimdall.respond`. A Heimdall without `/usr/share/polkit-1/actions/org.heimdall.respond.policy` is one from before `respond on\|off` (2026-12-02): for it the switch is still written with `pkexec /usr/bin/tee` and the unit started with `pkexec /usr/bin/systemctl enable --now heimdall-respond.path`, until every machine has the newer Heimdall | Heimdall | Settings > Security > Remote-access holds (`packages/settings/src/holds_ui.rs`) |
+| Remote-access holds: the switch `/etc/heimdall/remote-access-holds.json` (`{"auto_hold": true}`), the records `/var/lib/heimdall-holds/holds.json`, `heimdall-respond.path`; changed with `pkexec /usr/bin/heimdalld respond on\|off` (exit 0 done, 1 not changed; on starts the unit too) and `pkexec /usr/bin/heimdalld respond release ID\|all` (exit 0 released, 1 not fully, 2 no such hold), under Heimdall's polkit action `org.heimdall.respond`. A Heimdall without `/usr/share/polkit-1/actions/org.heimdall.respond.policy` is one from before `respond on\|off`: for it the switch is written with `pkexec /usr/bin/tee` and the unit started with `pkexec /usr/bin/systemctl enable --now heimdall-respond.path` | Heimdall | Settings > Security > Remote-access holds (`packages/settings/src/holds_ui.rs`) |
 | Names beside addresses: the switch is Heimdall's NetworkManager drop-in `/etc/systemd/system/NetworkManager.service.d/heimdall-dns-names.conf` (there is on); changed with `pkexec /usr/bin/heimdalld dns-names on\|off` (exit 0 done; 1 not done, or on with a restart that failed, its first error line saying which), under Heimdall's polkit action `org.heimdall.dns-names`, whose file `/usr/share/polkit-1/actions/org.heimdall.dns-names.policy` is there exactly when Heimdall has the switch | Heimdall | Settings > Security > the monitor's page, Names beside addresses (`packages/settings/src/dnsnames_ui.rs`) |
 | The reading font packages `ttf-atkinson-hyperlegible-next`, `ttf-atkinson-hyperlegible-mono`, `ttf-lexend`, `otf-opendyslexic`, `otf-opendyslexic-mono` (and Arch's `ttf-atkinson-hyperlegible`) | Labyrinth OS's `[labyrinth]` repository (its docs/CONTRACTS.md) | yggdrasil-theme's depends (the two defaults), yggdrasil-settings' (all six) |
 | Every session's RLIMIT_NICE 20, soft and hard (back down to nice 0, never below), from `/etc/security/limits.d/20-labyrinth-nice.conf` through pam_limits, for the desktop's session and `user@.service` | Labyrinth OS (`labyrinth-system-files`; its docs/CONTRACTS.md) | the Task Manager's Efficiency mode turning off completely (`packages/taskmanager/src/efficiency.rs`); where the limit is lower it says the priority stays low until the program restarts |

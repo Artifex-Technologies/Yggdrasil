@@ -74,5 +74,5 @@ they are skipped, except in CI (`YGGDRASIL_TEST_SCREENCAST_REQUIRED`), where tha
 - Shared memory only: each frame is copied twice (the compositor's buffer, then PipeWire's), not passed on the GPU (dmabuf).
 - Whole screens only, not single windows.
 - The size is the screen's when it starts; a screen that changes size ends the stream.
-- Not yet tried by hand with a browser or OBS in the own compositor's session; the tests drive the portal as the frontend does.
+- Not tried by hand with a browser or OBS in the own compositor's session; the tests drive the portal as the frontend does.
 - The picker's choice is not remembered between sessions (no restore tokens).

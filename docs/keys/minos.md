@@ -48,7 +48,7 @@ drives opens the Settings page. A green dot is a mounted drive, a red one an err
 Settings without a restart; whether a drive is mounted is read from the mount table every few seconds on a thread. Code:
 `src/cloudside.rs`.
 
-**Menu > Settings...** (Minos's own settings, in a window over Minos; they moved here from Settings on 2026-11-26): where it
+**Menu > Settings...** (Minos's own settings, in a window over Minos): where it
 opens, Browsing (search inside subfolders, show hidden items, and Proton Drive's file marks once Proton Drive was added), the
 see-through window and how solid it is, and a button to Settings > Cloud Storage. Each change is saved at once into the
 desktop's settings file (read again first, so another program's changes stay) and every open Minos window follows within a
@@ -67,7 +67,7 @@ entry is there only when heimdall-scrub is installed, for one file at a time, an
 downloaded yet. Code: `src/privacy.rs` (the menu's Privacy entries; the place for more of them) and `start_scrub` / `poll_scrubs`
 in `src/main.rs`.
 
-**Right-click > Remove hidden info** (2026-11-15; on one file Heimdall's `heimdall-strip` can clean: photos, videos, music, PDFs,
+**Right-click > Remove hidden info** (on one file Heimdall's `heimdall-strip` can clean: photos, videos, music, PDFs,
 Office and LibreOffice documents, ZIP files): it writes a copy beside it, "name (clean).ext" ("name (clean 2).ext" when that is
 taken; never over a file, the original never changed), without what is hidden in it: the place a photo or video was taken (GPS),
 the camera or phone, the author, the company, who changed it last, the template's path, comments and dates. The window lists what

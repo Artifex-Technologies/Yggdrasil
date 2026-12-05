@@ -6,7 +6,7 @@ Typing goes to the search line.
 | --- | --- |
 | ↑ / ↓ | Move through the list |
 | Enter | Copy the item and close |
-| Shift + Enter | Copy and paste it into the window you came from (on Hyprland) |
+| Shift + Enter | Copy and paste it into the window you came from (on Yggdrasil's compositor) |
 | Tab | Switch between History and Snippets |
 | Delete (with an empty search line), Ctrl + Delete | Remove the item |
 | Ctrl + P | Pin or unpin it |
