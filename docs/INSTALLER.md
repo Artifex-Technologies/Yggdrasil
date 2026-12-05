@@ -66,7 +66,7 @@ page tries it) → Time zone (a world map with the zone bands, click your part o
 grouped by UTC offset, searchable by city, country or offset: packages/tzpicker, the same picker as Settings'; the live system's
 zone first, no location service asked) → Disk (the disk, then how: install beside Windows when the disk holds it, erase all of it, or choose partitions by hand; encryption on by default, with its password
 twice; Next asks "Erase <model> (<size>) and start copying?" (beside Windows: "Install beside Windows on <model> (<size>) and
-start copying?"): confirmed, the disk is prepared, the system copied and the
+start copying?", or "Shrink Windows and install beside it on <model> (<size>)?" when Windows is shrunk to make room): confirmed, the disk is prepared, the system copied and the
 start-up image built while the remaining pages are answered, their progress beside the buttons, and there is no way back to
 the Disk page; closing the installer then leaves the disk erased (beside Windows: the new partition unfinished, Windows as it
 was); below) → Your account (name,
@@ -119,9 +119,55 @@ needed and how much there is, Next waits ("Installing beside Windows needs 30 GB
 and a panel on the page says how to make room in Windows first: turn off Fast Startup (Control Panel > Power Options > Choose
 what the power buttons do) and hibernation (`powercfg /h off`, as administrator), so Windows closes its disk fully; then in
 Disk Management right-click C:, choose Shrink Volume and enter at least the size needed in MB (30720 MB for 30 GB); then start
-from the USB stick again. The panel shows also with Choose partitions, and not once Erase the disk is chosen. The installer
-does not shrink Windows' partition itself. `--demo disk-beside-full` and `--demo disk-manual-full` show it (the sample Windows
-taking all of the disk but 5 GB); tested by `too_little_room_beside_windows_says_how_to_make_it_in_windows`.
+from the USB stick again. The panel shows also with Choose partitions, and not once Erase the disk is chosen. Where the
+installer can shrink Windows itself (next paragraph) it does that instead; the panel stays for BitLocker, for a Windows it
+refuses to shrink (the reason above the steps) and while Windows' partition has not been read. `--demo disk-beside-full` and
+`--demo disk-manual-full` show it (the sample Windows taking all of the disk but 5 GB); tested by
+`too_little_room_beside_windows_says_how_to_make_it_in_windows`.
+
+**Windows shrunk to make room** (since 2026-12-04, YGG-309). With too little free space beside an unencrypted Windows, the
+window asks the install program to read the disk as root (`pkexec COMMAND --probe DISK`, on a thread of its own: "Checking
+whether Windows' C: can be shrunk to make room…" with a spinner, Next waiting) as soon as the disk is chosen and Install beside
+Windows is chosen or no way is chosen yet. Windows' C: is its NTFS partition with a `Windows` folder at its root (else the
+largest NTFS partition of Windows'). When nothing stands against it, Install beside Windows shrinks C:: the page says what is
+shrunk and why ("There is not enough free space beside Windows, so Windows' C: (/dev/nvme0n1p3, 925 GB, 180 GB of it used) is
+shrunk to make room. Windows keeps its files, and at least 20 GB or a tenth of it free."), and a slider "Space for Labyrinth
+OS" sets the room in whole GB, from what installing beside Windows needs (the OS's `min_size_gb`) to the most Windows can give,
+half of that to start with. The new system goes into the room made between C:'s new end and the next partition (Windows'
+recovery partition, usually), laid out as for free space (one / partition, Windows' EFI partition kept). The button's
+description, the slider's description, the line on the page, the question before the disk work and the Summary's first change
+all say the same: "Windows' C: shrinks from 925 GB to 600 GB, Labyrinth OS goes into the 325 GB made; Windows checks its disk
+at its next start". The question's button is "Shrink Windows and start copying", the Summary's box to tick says "(Windows' C:
+shrunk, a new partition in the room made)", and the Done page says that Windows checks its disk the next time it starts and to
+let it finish.
+
+How much Windows keeps: its used space and 20 GB free, or a tenth of its new size free, whichever is more (a Windows feature
+update asks for about 20 GB free, and NTFS slows and fragments when nearly full), and never less than the smallest size
+ntfsresize allows; on MiB boundaries. Windows is not shrunk, and the panel on making room in Windows says why first, when:
+
+- Windows is hibernated or was shut down with Fast Startup on: its `hiberfil.sys` is shorter than 4 KiB or starts with `hibr`
+  or `HIBR` ("Windows is hibernated or was shut down with Fast Startup on, so its disk is still in use: in Windows, turn off
+  Fast Startup ... and hibernation (powercfg /h off, as administrator), shut Windows down, then start from this USB stick
+  again");
+- its journal (`$LogFile`) is version 2.0, metadata Windows keeps for a fast start ("Windows kept its disk open for a fast start
+  (Fast Startup): ..."), or open and not marked clean ("Windows was not shut down properly: start Windows, shut it down, then
+  start from this USB stick again");
+- Windows marked it to be checked (ntfsresize: "Volume is scheduled for check"; "start Windows, let it check its disk, shut it
+  down, then start from this USB stick again");
+- it is mounted, ntfsresize cannot read it (its own words), or Windows cannot give as much as installing beside it needs
+  ("Windows' C: can give at most 9 GB: Windows uses 440 GB of it and keeps 20 GB or a tenth of it free");
+- the read as root failed ("Windows' C: could not be checked (the administrator's permission was not given)"); Look again reads
+  it again.
+
+The first two are libntfs-3g's own rules, which ntfs-3g applies before it mounts a partition for writing (ntfsresize does not
+look at either: it opens the partition the way forensic tools do). The journal's restart pages are checked field by field as
+libntfs-3g checks them (page sizes, version, update sequence, restart area, client lists), the newer of the two counting.
+BitLocker is never read: the steps in Windows (above) stay its way. `--demo disk-beside-shrink`, `disk-beside-shrink-ask` (the
+question), `summary-beside-shrink` and `disk-beside-refused` (Windows hibernated) show it. Tests: in the window,
+`beside_windows_shrinks_c_and_says_so_everywhere` (the plan passes the install program's `check_plan` and `manual_fits` against
+the disk as root reads it), `the_shrink_is_offered_only_for_an_unencrypted_windows_without_room` and
+`what_root_read_goes_into_the_listed_disk`; in partitions.rs `beside_windows_shrinks_it_when_there_is_too_little_room`; the
+install program's below ("Windows' partition shrunk").
 
 **BitLocker.** When any disk has a BitLocker partition (lsblk's file system `BitLocker`: Windows' BitLocker, and the Device
 Encryption of Windows Home), the Disk page says in amber, on a panel of its own, to save Windows' recovery key somewhere other
@@ -350,7 +396,8 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
 - **Disk**: each disk is a radio button named after its model and size ("Sample NVMe 1TB, 1.0 TB"), what tells it from another
   disk its description ("/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"), the one chosen checked; one too small is
   greyed out and says so. Install beside Windows, Erase the disk and Choose partitions are radio buttons, none checked until one
-  is chosen. The
+  is chosen. With Windows shrunk, the room for the new system is a slider "Space for Labyrinth OS" (its value and range in GB,
+  what the shrink does its description); a reason Windows cannot be shrunk is in Install beside Windows' description. The
   encryption password fields are "Encryption password" (the keyboard warning, when there is one, its description) and
   "Encryption password, the same again". Install beside Windows, when offered, is the first of the ways to install, what it does
   (or how much free space it needs) its description; the note on making room in Windows is a label. By hand, the pieces of the disk are the list "Partitions", each item named after its
@@ -366,14 +413,15 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
 
 Nothing of this is built while no screen reader listens (egui builds no tree then). Proof: `tests/a11y/installer_a11y.sh`
 (CI, the `compositor-headless` job) runs each `--demo` page (welcome, appearance, network, network-hidden, keyboard, timezone,
-disk, disk-manual, disk-erase, disk-beside, disk-beside-full, disk-manual-full, account, browsers, extras, summary,
-summary-beside) on Yggdrasil's compositor in its headless mode with an
+disk, disk-manual, disk-erase, disk-beside, disk-beside-full, disk-beside-shrink, disk-beside-shrink-ask, disk-beside-refused,
+disk-manual-full, account, browsers, extras, summary, summary-beside, summary-beside-shrink) on Yggdrasil's compositor in its headless mode with an
 accessibility bus of its own, reads the tree over AT-SPI as Orca does (`walk_atspi.py --states`) and checks that no entry,
 password field, combo box, dialog or control is without a name and no node is "unknown", that "Step N of 10" is there with
 the page's number, that the chosen language, layout, fonts, security, keyboard, time zone, disk, way to install, partition,
 browser and optional part are checked or selected, that a greyed-out Next says why, that Install beside Windows says what it
-does and the `-full` pages show how to make room in Windows; and that a reader's click on Firefox
-checks it and on Erase the disk chooses it and lets Next go on: 156 checks, about 30 seconds. The tree before this change had
+does and the `-full` pages show how to make room in Windows, that the shrink's slider has its name, value and range (`walk_atspi.py
+--states` prints `value=N range=MIN..MAX` for a slider) and a refused Windows says why; and that a reader's click on Firefox
+checks it and on Erase the disk chooses it and lets Next go on: 190 checks, about 30 seconds. The tree before this change had
 the Wi-Fi rows, the font cards, the time zones and the map as unnamed "unknown" nodes, every field as `entry ""`, nothing
 checked or selected and no step; the test fails with one name, one state, the step or Next's reason taken out. The same in the
 installer's tests: every sample page in a whole window (`every_page_says_its_step_names_its_controls_and_what_is_chosen`), the
@@ -415,9 +463,17 @@ yet.
   medium's lists, with every signature checked, and the `pacman -Syu` fallback runs only when the mirrors have moved on.
   With nothing to download, the new system's pacman stays as the image has it (its keyring is made at its first start).
 - `COMMAND --disks` prints the disks it could install onto, as JSON: `[{"path", "size", "model", "removable", "transport",
-  "big_enough", "table", "partitions": [{"path", "number", "start", "size", "fstype", "label", "efi", "mounted", "fs_free"}], "free":
-  [{"start", "size"}]}]` (bytes; `fs_free`: the free bytes on a FAT file system, null for others and where the partition
-  cannot be read). It runs as the live user (no root needed, so `fs_free` is null there) and never offers the live medium itself.
+  "big_enough", "table", "partitions": [{"path", "number", "start", "size", "fstype", "label", "efi", "mounted", "fs_free",
+  "ntfs"}], "free": [{"start", "size"}]}]` (bytes; `fs_free`: the free bytes on a FAT file system, null for others and where the
+  partition cannot be read; `ntfs`: below). It runs as the live user (no root needed, so `fs_free` and `ntfs` are null there)
+  and never offers the live medium itself.
+- `pkexec COMMAND --probe DISK` prints that one disk the same way, read as root, and changes nothing: `fs_free` read, and for
+  each NTFS partition `"ntfs": {"used", "min", "windows", "refused"}`: the bytes in use (ntfsresize's MB of 1,000,000), the
+  smallest size ntfsresize allows, whether a `Windows` folder is at its root, and why it cannot be shrunk now (the reason in
+  words, as above) or null. It runs `ntfsresize --info`, reads the first 4 KiB of `hiberfil.sys` and the first 64 KiB of the
+  journal (`ntfscat`) and lists the root folder (`ntfsls`). Exit codes: 0, 1 not root, 2 not a disk it could install onto (the
+  live medium itself, or no such disk). The window uses it for shrinking Windows; it also gives the window an EFI partition's
+  free space before the install's step 1, which the check of a kept EFI partition can use.
 - `pkexec COMMAND` with the choices as one JSON object on standard input does the install, so no password is ever on a command
   line (where any local user could read it):
 
@@ -500,8 +556,9 @@ yet.
   left off takes its component's packages from the new system, except those a chosen part needs and those in `base_packages`.
 
 Modes: `erase` (the whole disk) and `manual` (partitions chosen by hand, Calamares-style; the window's Install beside Windows
-is a manual plan too). Not supported: shrinking a partition to make room (the window says how to shrink Windows' in Windows
-first), and partitions on more than one disk in one install.
+is a manual plan too). A manual plan may shrink Windows' NTFS partition first, `"shrink": {"part": "/dev/nvme0n1p3", "size":
+644245094400}` (bytes; its end on a MiB boundary; not with `"new_table": true`), the new partitions then going into the room
+made ("Windows' partition shrunk", below). Not supported: partitions on more than one disk in one install.
 
 ## How the program installs
 
@@ -531,6 +588,40 @@ label and folder, N the EFI partition's number; none when an entry the firmware 
 and runs its `finish` program. Labyrinth's integration file names `labyrinth-install-cleanup` and `labyrinth-install-bootfinish` for those,
 and no `boot_menu_theme`: its finishing program installs the menu's look itself, after its own GRUB settings and with other
 systems found (os-prober), so the menu is written twice (the plain one here, then the themed one) and os-prober runs once.
+
+**Windows' partition shrunk** (YGG-309). With `shrink` in the plan, step 1 reads Windows' partition again as root before
+anything on the disk changes (`INFO checking Windows' partition /dev/nvme0n1p3 before shrinking it (ntfsresize --info)`: the
+same reading as `--probe`), and refuses the plan, in step 1, with the reason when Windows left it in use, when it is not
+Windows' NTFS partition, is mounted, is used by the plan as well, or would be smaller than Windows keeps ("cannot be shrunk
+below N MB: Windows uses N MB of it and keeps 20 GB or a tenth of it free"). Step 2 then, before anything else on the disk:
+
+1. `ntfsresize --no-action --no-progress-bar --size BYTES PART`, the dry run; if it fails the install stops with ntfsresize's
+   words: "Windows' partition PART cannot be shrunk; nothing on the disk was changed. ntfsresize's dry run said: ...";
+2. `ntfsresize --no-progress-bar --size BYTES PART`, its question answered `y` (never `--force`, which would also let it past a
+   partition Windows marked to be checked); if it fails, "... could not be shrunk; the partition table was not changed.
+   ntfsresize said: ...". ntfsresize moves what lies beyond the new end, shrinks the file system, empties the journal and marks
+   the partition to be checked, so Windows runs chkdsk at its next start;
+3. `sfdisk --wipe never --wipe-partitions never -N N DISK` with `, SECTORS`: the partition's end moves, its start, type, UUID,
+   name and attributes kept (sgdisk is not on the medium);
+4. the new partitions, as for any manual plan.
+
+The file system is shrunk before its partition, so a failure in between leaves a smaller file system in a partition as big as
+before, which Windows starts from ("Windows' file system on PART was shrunk, but its partition could not be ...; Windows still
+starts"). The window's question and Done page say that Windows checks its disk. Needs `ntfsprogs` (ntfsresize, ntfscat,
+ntfsls), a dependency of the `yggdrasil-installer` package. Tests (`tests/install.rs`, on the made-up computer):
+`shrinking_windows_the_file_system_first_then_its_partition_then_the_new_one` (the order, the answer, never `--force`, the
+start kept, the volume marked), `a_failing_dry_run_or_shrink_leaves_the_partition_table_untouched`,
+`a_volume_windows_left_in_use_is_refused_before_anything_changes` (hibernated, a short `hiberfil.sys`, the fast-start journal,
+an unclean one, marked to be checked, mounted: none reaches `ntfsresize --size`), `windows_is_never_shrunk_below_what_it_keeps`,
+`the_probe_reads_windows_partition_and_changes_nothing`; random plans with a shrink in `tests/properties.rs` (only the
+partition named is resized, a dry run first); the plan's checks in `a_shrink_of_windows_is_checked_before_anything_runs`;
+ntfsresize's words and the journal's checks in `src/ntfs.rs`. `tests/ntfs_images.rs` runs the real ntfsprogs on image files in
+cargo's own folder, never on a device (each program's paths are checked to be regular files there first): a 128 MiB volume made
+with `mkntfs` and 24 MiB of files is read, refused below its files by the dry run with both images unchanged, shrunk to 64 MiB
+with its files intact and marked to be checked, and its partition's end moved by sfdisk in a GPT disk image (start, type, UUID,
+name and the disk's id kept); and each state Windows leaves (hibernated, a short `hiberfil.sys`, the fast-start journal, an
+unclean one, a half-written restart page, a clean one) is written into an image and read as ntfs-3g.probe reads it (its exit
+code 0, 14 or 15). CI installs ntfsprogs and ntfs-3g and sets `YGGDRASIL_TEST_NTFS_REQUIRED=1`, so a missing tool fails it.
 
 **Windows in the boot menu.** When the EFI partition the install uses holds Windows' boot manager
 (`EFI/Microsoft/Boot/bootmgfw.efi`, the names compared without case, as FAT compares them: an EFI partition kept as it is

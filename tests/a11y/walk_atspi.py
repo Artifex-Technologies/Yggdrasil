@@ -4,8 +4,9 @@ name, description and actions, read with plain D-Bus calls (python-dbus) on the 
 
   walk_atspi.py APP               the tree of the application called APP, one node a line, indented by depth:
                                   role "name" - description actions=click
-  walk_atspi.py APP --states      the same with what a screen reader says of a control's state after its description:
-                                  role "name" - description [checked,pressed,selected,disabled] actions=click
+  walk_atspi.py APP --states      the same with what a screen reader says of a control's state after its description, and
+                                  a slider's value and range:
+                                  role "name" - description [checked,pressed,selected,disabled] value=N range=MIN..MAX actions=click
   walk_atspi.py APP --press NAME  do the first action of APP's first node called NAME, as a screen reader's "click" does
   walk_atspi.py APP --focused     the nodes of APP that have the focus (AT-SPI's "focused" state), one a line: role "name"
 
@@ -17,6 +18,7 @@ import dbus
 
 ACCESSIBLE = "org.a11y.atspi.Accessible"
 ACTION = "org.a11y.atspi.Action"
+VALUE = "org.a11y.atspi.Value"
 DESKTOP = ("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root")
 # libatspi's names for the roles of the panel's, the lock's and the egui apps' nodes; over D-Bus a role is only its number
 ROLES = {
@@ -94,6 +96,20 @@ def states(ref, acts):
     return " [%s]" % ",".join(shown) if shown else ""
 
 
+def number(x):
+    x = float(x)
+    return "%d" % x if x == int(x) else "%g" % x
+
+
+def value(ref):
+    """A slider's (any node with the Value interface's) " value=N range=MIN..MAX", else nothing."""
+    try:
+        now, low, high = (prop(ref, VALUE, n) for n in ("CurrentValue", "MinimumValue", "MaximumValue"))
+    except dbus.DBusException:
+        return ""  # a node without the Value interface
+    return " value=%s range=%s..%s" % (number(now), number(low), number(high))
+
+
 def name_of(ref):
     try:
         return str(prop(ref, ACCESSIBLE, "Name"))
@@ -129,7 +145,7 @@ def main():
     with_states = len(sys.argv) == 3
     for depth, ref, role, name, description, acts in nodes(app):
         description = " - " + description if description else ""
-        state = states(ref, acts) if with_states else ""
+        state = states(ref, acts) + value(ref) if with_states else ""
         print('%s%s "%s"%s%s%s' % ("  " * depth, role, name, description, state, " actions=" + ",".join(acts) if acts else ""))
 
 

@@ -131,12 +131,12 @@ check() { # check WHAT COMMAND...: "ok" when the command succeeds, else "FAIL"
 }
 has() { grep -qxE "$2" "$1"; }
 lacks() { ! grep -qxE "$2" "$1"; }
-# a node a reader cannot name: an entry, a password field, a combo box or a dialog without a name, any control a reader can
+# a node a reader cannot name: an entry, a password field, a combo box, a dialog or a slider without a name, any control a reader can
 # click without one (a scroll bar's name is empty everywhere), or a node of no known role ("unknown": egui was not told what
 # it is, or "role N": a role walk_atspi.py does not know)
 unnamed() {
-    ! grep -E '^ *(entry|password text|combo box|dialog) ""' "$1" | grep -q . &&
-        ! grep -E '^ *[a-z ]+ ""( - .*)?( \[[a-z,]+\])? actions=' "$1" | grep -v '^ *scroll bar ' | grep -q . &&
+    ! grep -E '^ *(entry|password text|combo box|dialog|slider) ""' "$1" | grep -q . &&
+        ! grep -E '^ *[a-z ]+ ""( - .*)?( \[[a-z,]+\])?( value=[^ ]+ range=[^ ]+)? actions=' "$1" | grep -v '^ *scroll bar ' | grep -q . &&
         ! grep -qE '^ *(unknown|role [0-9]+) ' "$1"
 }
 # a greyed-out Next, Skip or Install says why: its description
@@ -177,7 +177,8 @@ running() { kill -0 "$installer_pid" 2> /dev/null; }
 shown_tree=""
 # PAGE STEP: each sample page, and the number of its step among the ten
 for p in welcome:1 appearance:2 network:3 network-hidden:3 keyboard:4 timezone:5 disk:6 disk-manual:6 disk-erase:6 \
-    disk-beside:6 disk-beside-full:6 disk-manual-full:6 account:7 browsers:8 extras:9 summary:10 summary-beside:10; do
+    disk-beside:6 disk-beside-full:6 disk-beside-shrink:6 disk-beside-shrink-ask:6 disk-beside-refused:6 disk-manual-full:6 \
+    account:7 browsers:8 extras:9 summary:10 summary-beside:10 summary-beside-shrink:10; do
     page=${p%:*}
     step=${p#*:}
     echo "--demo $page"
@@ -289,6 +290,30 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 keyboard:4 timezone:5
             check "$page: Next says why it waits" \
                 has "$t" ' +button "Next" - Installing beside Windows needs [0-9]+ GB of free space: make room in Windows first \[disabled\] actions=click'
             ;;
+        disk-beside-shrink)
+            check "$page: the way to install chosen, checked, Windows shrunk its description" \
+                has "$t" " +radio button \"Install beside Windows\" - Windows' C: shrinks from 925 GB to 600 GB, .* goes into the 325 GB made; Windows checks its disk at its next start \\[checked\\] actions=click"
+            check "$page: the room for the new system, a slider named, its value and range, what it does its description" \
+                has "$t" " +slider \"Space for [^\"]+\" - Windows' C: shrinks from 925 GB to 600 GB, .* goes into the 325 GB made; Windows checks its disk at its next start value=325 range=30\\.\\.725( actions=.*)?"
+            check "$page: what is shrunk and why, said on the page" \
+                has "$t" " +label \"There is not enough free space beside Windows, so Windows' C: \\(/dev/nvme0n1p3, 925 GB, 180 GB of it used\\) is shrunk to make room\\..*\""
+            check "$page: no note on making room" lacks "$t" ' +label "Make room in Windows first\. .*"'
+            check "$page: Next goes on" has "$t" ' +button "Next" actions=click'
+            ;;
+        disk-beside-shrink-ask)
+            check "$page: the question, a dialog named after it" has "$t" ' +dialog "Shrink Windows and install beside it on Sample NVMe 1TB \(1\.0 TB\)\?"'
+            check "$page: what it does, in it" has "$t" " +label \"Windows' C: shrinks from 925 GB to 600 GB, .* goes into the 325 GB made; Windows checks its disk at its next start\\. Windows' partition is checked again and shrunk now .*\""
+            check "$page: its button says Windows is shrunk" has "$t" ' +button "Shrink Windows and start copying" actions=click'
+            ;;
+        disk-beside-refused)
+            check "$page: the way to install chosen, checked, why Windows cannot be shrunk its description" \
+                has "$t" " +radio button \"Install beside Windows\" - Needs [0-9]+ GB of free space; the largest on this disk is 5 GB\\. Windows' C: cannot be shrunk now: Windows is hibernated or was shut down with Fast Startup on, .*powercfg /h off.* \\[checked\\] actions=click"
+            check "$page: the reason above how to make room in Windows, on the page" \
+                has "$t" " +label \"Windows' C: cannot be shrunk now: Windows is hibernated .*\\. Make room in Windows first\\. .*Shrink Volume.*\""
+            check "$page: no slider" lacks "$t" ' +slider .*'
+            check "$page: Next says why it waits" \
+                has "$t" ' +button "Next" - Installing beside Windows needs [0-9]+ GB of free space: make room in Windows first \[disabled\] actions=click'
+            ;;
         disk-manual-full)
             check "$page: the way to install chosen, checked" has "$t" ' +radio button "Choose partitions" - .* \[checked\] actions=click'
             check "$page: how to make room in Windows first, on the page" has "$t" ' +label "Make room in Windows first\. .*Shrink Volume.*"'
@@ -327,6 +352,11 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 keyboard:4 timezone:5
                 has "$t" ' +label "•  .* goes into the 530 GB of free space after Windows; Windows and its files are kept"'
             check "$page: the box to tick says a new partition" \
                 has "$t" ' +check box "I understand that the changes listed above are made to the disk \(a new partition in its free space\)" actions=click'
+            ;;
+        summary-beside-shrink)
+            check "$page: Windows shrunk, first among the changes to the disk" has "$t" " +label \"•  Windows' C: shrinks from 925 GB to 600 GB, .* goes into the 325 GB made; Windows checks its disk at its next start\""
+            check "$page: the box to tick says Windows is shrunk" \
+                has "$t" " +check box \"I understand that the changes listed above are made to the disk \\(Windows' C: shrunk, a new partition in the room made\\)\" actions=click"
             ;;
     esac
     if [ "$page" = disk ]; then
