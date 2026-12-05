@@ -7,12 +7,10 @@ the space around windows and picks which layouts the sheet shows (`~/.config/ygg
 
 ## How a drag is noticed
 
-Only a **Super+drag** opens the sheet. I decided that on my machine on 2026-10-25, when the desktop still ran on Hyprland
-(0.56 then), and the panel has kept the rule on Yggdrasil's own compositor:
+Only a **Super+drag** opens the sheet:
 
-- **Nothing told the panel about a drag.** Hyprland's Lua events covered windows, workspaces, monitors and keys; none fired
-  when a window started or stopped moving. A binding on the left mouse button kept the release from ending Hyprland's window
-  move: the window went on following the pointer after the drop until the next click. So the panel watches the button itself.
+- **The panel watches the left button itself** (from the kernel); the compositor's `watch` stream says when a window starts
+  and stops being moved.
 - **Title-bar drags were not zoned.** Dragging by the title bar is the app's own move (xdg_toplevel.move). Once the window was
   placed away from the pointer the app never heard the button come up, and picked the window up again as soon as the pointer
   moved (Vivaldi, VS Code, Minos, Agora, Obsidian and Ghostty all did). Super+drag is the compositor's own move and ends
@@ -41,8 +39,7 @@ So the panel does it all (`packages/panel/src/zones.rs`):
 2. **The drag** (`Spotter`): while the left button is held, a window is being moved and no popup of the panel is open, a 60 ms
    timer runs; it stops when the button comes up or the move ends. The compositor says when a window starts and stops being
    moved on its `watch` stream ("move", "moved"), which the panel already reads for the desktops. A button held without a move
-   (selecting text, holding a scroll bar) wakes the panel no more than idle (YGG-145, 2026-12-01; before, every held button
-   ran the timer: 148 wake-ups in 3 s). Each tick asks the compositor for the window in front, and the first tick of a press remembers it and
+   (selecting text, holding a scroll bar) wakes the panel no more than idle (YGG-145). Each tick asks the compositor for the window in front, and the first tick of a press remembers it and
    where it was. Once that window, floating, has moved more than 6 px, each tick also asks for the pointer and the screens. When
    the pointer is at the notch (within 180 px of the middle of its screen, no lower than 30 px under the bar), the panel asks once
    per drag whether Super is held (the control socket's `modifiers`). If so, the sheet opens (unless window zones are off, no layout is
@@ -84,15 +81,11 @@ and drops an id it does not know.
 
 ## Checked
 
-- 2026-10-25, on Hyprland (the compositor then): a test window sent the same three dispatches the panel sent landed at exactly
-  the computed rectangle (left half of a 3440x1440 screen with a 28 px bar, a 70 px dock and an 8 px gap: 8,36 at 1708x1326).
-- 2026-11-24, on a virtual mouse: a mask of the event types in 4 bytes is refused, and `EVIOCGMASK` shows motion (`EV_REL`) and
+- On a virtual mouse: a mask of the event types in 4 bytes is refused, and `EVIOCGMASK` shows motion (`EV_REL`) and
   `EV_MSC` still passing; in 8 bytes it is taken and only `EV_KEY` passes.
-- 2026-11-25, on Yggdrasil's own compositor, headless: with window zones off, a held button woke the panel 49 times a second (its
-  60 ms look for a drag) and now not once. During a drag the sheet no longer opens the mouse a second time to ask the button 33
-  times a second, asks the compositor for the pointer alone (half the wake-ups), is no longer drawn again with the bar and the
-  dock each time the pointer moves within a zone (a debug build at work 3.2-3.4 s of 4 s of moving before, 15 ms now), and the
-  drop is seen at the release (numbers in [COMPOSITOR.md](COMPOSITOR.md), "Lightness").
+- On Yggdrasil's own compositor, headless: with window zones off, a held button does not wake the panel. During a drag the
+  sheet keeps one hold on the mouse, asks the compositor for the pointer alone, and is not drawn again with the bar and the dock
+  each time the pointer moves within a zone (a debug build at work 15 ms of 4 s of moving), and the drop is seen at the release (numbers in [COMPOSITOR.md](COMPOSITOR.md), "Lightness").
 - Tests: the geometry (`packages/yggdrasil-conf`: gaps at edges and between zones, the bar and dock strips, a second screen at
   scale 1.5, a rotated screen); the button (`packages/panel`, src/zones.rs: a pipe stands in for a mouse, a left-button press
   wakes the spotter, another button changes nothing, the release ends its ticking and forgets the drag; in a folder of the test's
@@ -101,15 +94,6 @@ and drops an id it does not know.
   compositor, headless (`packages/compositor`, tests/apps.rs): the keyboard path (the sheet opens on the window's screen, and a
   click on a zone puts a terminal exactly at its rectangle) and the drag, with a FIFO as the panel's mouse (a Super+drag to the
   notch opens the sheet, the mouse held open once; a quick jump of the pointer onto a zone drops nothing; the pointer moving
-  within that zone for a second keeps the panel at work no more than 200 ms of it, where drawing the sheet, the bar and the dock
-  again on each look kept a debug build at work 870 ms; the button's release puts the terminal exactly in the left zone; zones
+  within that zone for a second keeps the panel at work no more than 200 ms of it; the button's release puts the terminal exactly in the left zone; zones
   turned off in `zones.conf` close the mouse, and a held button wakes the panel no more than an idle one; on again, the mouse is
   opened again).
-
-## Verified on my machine (2026-10-25, on Hyprland, the compositor then)
-
-- Super+drag to the notch and a drop on a zone: the window is placed and stays (title-bar drags, before they were left out, were
-  placed but then followed the pointer again).
-- Snap Assist's window list and placing a window through it (a foot window of the test's own, `cargo test -- --ignored live`).
-- Hyprland's `hl.is_key_down` reported a held Super (zones.log): a drag answered true opened the sheet, the drop was seen as the
-  left button coming up and the window went to its zone; a drag answered false opened nothing.

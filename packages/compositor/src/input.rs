@@ -18,7 +18,7 @@
 //!   (by its name, and a touchpad's companion "-mouse" device, which carries a ThinkPad's TrackPoint buttons): its speed from
 //!   `[trackpoint]`, and it scrolls while its middle button is held, as the session sets it. A device's own section comes first.
 //! - **Device names** (`device_name`): lower case, spaces as `-`, `-1`, `-2` ... after a name already taken. input.conf's
-//!   sections have named devices so since the desktop ran on Hyprland, so a file written then still means the same devices.
+//!   sections have always named devices so, so an older file still means the same devices.
 
 use smithay::backend::input::InputTime;
 use yggdrasil_wm::input::{self, Accel, ClickMethod, InputConf, Pointer, ScrollMethod};

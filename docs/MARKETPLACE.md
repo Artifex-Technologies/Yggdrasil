@@ -10,7 +10,7 @@ No hidden installs. **Get** opens a terminal (Ghostty) and runs the command show
 - **Repositories you add** (Sources, bottom of the sidebar): an https address to a catalog file, or the Omarchy plugin registry. Adding shows a warning and needs a tick: *(the system) has not tested or reviewed anything from this source; it is up to you to decide what to trust.* Their apps are marked "Not reviewed by" the system (an amber dot in lists, a notice on the page). A repository cannot mark itself reviewed, cannot define components, and package names that are not plain names are dropped (they end up in a shell command).
 - **Omarchy plugins** (`omacom/omarchy-plugin-marketplace` registry.json, ~5,600 listings): browse and search only. They are QML for Omarchy's own shell and run unsandboxed there, so there is no install button; **View** opens the plugin's repository. Plugins tagged `games` show under Play. The plugins I wanted (timer, health, browser warm-up, agent usage, Proton Authenticator, controllers, 2048, Sudoku) were instead rewritten in Rust as native apps; they are in the system's catalog (Plugins, or Play for the games) and install like any reviewed app (THIRD_PARTY_NOTICES.md names each original).
 
-## Look-alike names (2026-11-15)
+## Look-alike names
 A listing whose name imitates another is marked "Look-alike name" (amber, where the subtitle is) in every list, and its name is
 drawn with hidden characters written out (`<U+200B>`). That is a name with letters from another alphabet ("Vivаldi" with a
 Cyrillic а), fullwidth or mathematical letters, invisible or direction-changing characters (`yggdrasil-ui/src/lookalike.rs`, the
@@ -21,7 +21,7 @@ On while Settings > Security > Privacy > "Warn about look-alike names" is (`look
 `~/.config/heimdall/privacy.json`; read when the lists are built). Code: `src/names.rs`. Agora has no Flathub or AUR search of
 its own, so the names it lists come from the catalogs only; those are the ones checked.
 
-## Device software, offered by itself (2026-11-13)
+## Device software, offered by itself
 Software for this computer's devices (Razer, Corsair, Logitech, gaming mice, printers, a laptop's fingerprint reader) is offered
 without opening Agora: once the computer is online, when such a USB device is plugged in, and at sign-in, one notification names
 what is missing, with **Install** (the component command, root steps through the password box) and **Don't ask again**. Closing it
@@ -44,51 +44,50 @@ link that lists everything of that publisher's in the catalogs, and a search for
 the catalog the app is in, as before; a catalog someone added cannot name a publisher (it could claim another maker's name).
 
 ## Known limitations
-Plugins from the Omarchy registry are not installed (the ones wanted were rewritten in Rust, above). No ratings, no pin to the start menu from an app's page, and searches are not remembered. (Pin to dock: built 2026-11-07, on an installed app's page when it has a menu
+Plugins from the Omarchy registry are not installed (the ones wanted were rewritten in Rust, above). No ratings, no pin to the start menu from an app's page, and searches are not remembered. (Pin to dock is on an installed app's page when it has a menu
 entry; `yggdrasil_conf::dock`, which the panel re-reads within a second.)
 
-## Descriptions and screenshots (added 2026-10-17)
+## Descriptions and screenshots
 An app's page can show a fuller description, screenshots, the licence, the maker and the website. The data is AppStream, the standard store metadata:
 - **The app's own** (`appstreamcli dump`, from the installed app: no network). The ArtCraft apps ship good metadata with screenshots.
 - **Flathub's public AppStream service** (`https://flathub.org/api/v2/appstream/<id>`) for the apps in the system's catalog that are on Flathub (`flathub` field). Cached in `~/.cache/yggdrasil/market/details`.
 - Pictures are downloaded from where that data points (Flathub's media server, the app's repository) into `~/.cache/yggdrasil/market/img`, HTTPS only, 8 MB each.
-- **Icons** (added 2026-11-15): the vendor's own, from this computer, else Flathub's, else the address in the system catalog's `icon_url` (for apps on neither, such as the ArtCraft apps from the AUR: their repository's icon, pinned to a commit). That address is fetched once in the background, HTTPS only (redirects too), at most 1 MB, and kept in `~/.cache/yggdrasil/market/icons` under the app's id only if its content is a PNG (up to 1024 px a side) or an SVG that draws only itself (no scripts, pictures or links outside the file). Then the brand logo, the icon pack's, and the letter tile.
+- **Icons**: the vendor's own, from this computer, else Flathub's, else the address in the system catalog's `icon_url` (for apps on neither, such as the ArtCraft apps from the AUR: their repository's icon, pinned to a commit). That address is fetched once in the background, HTTPS only (redirects too), at most 1 MB, and kept in `~/.cache/yggdrasil/market/icons` under the app's id only if its content is a PNG (up to 1024 px a side) or an SVG that draws only itself (no scripts, pictures or links outside the file). Then the brand logo, the icon pack's, and the letter tile.
 
 **Nothing is fetched until you say yes.** The first app page with remote data asks ("Show screenshots and a fuller description?"); the answer is kept in `~/.config/yggdrasil/market/settings.json` and can be changed under Sources. Added repositories cannot set these fields (they are read only from the system's own catalog), so a repository cannot make the Marketplace contact an address of its choosing.
 
-## Install progress, reinstall (2026-10-17)
+## Install progress, reinstall
 Installs, removals and updates of **reviewed** apps now run inside the Marketplace: the Get pill fills as it goes, the app's page shows a progress card (what it is doing, a bar, and "Show details" for the output), and **Activity** in the sidebar lists everything running or finished (the badge counts running ones). A desktop notification says when it is done. **Reinstall** (next to Remove, on an installed reviewed app) runs the install again without `--needed`.
 - Commands: `pkexec pacman -S/-Rs --noconfirm` (repositories), `yay -S --noconfirm --sudo /usr/lib/agora/sudo` (AUR), `flatpak install --user` (Flathub), the integration's `component` command with `install`/`remove` (components, with `AGORA_SUDO=/usr/lib/agora/sudo`), `yay -Syu` for "Update all".
 - Administrator rights are asked for through the desktop's own password box (polkit); `/usr/lib/agora/sudo` is a stand-in for `sudo` that yay and the component command use. A dismissed box shows as "Cancelled".
 - Apps from repositories you added are not run this way: they still open a terminal, so their prompts (an AUR build file, for instance) can be read before saying yes.
-- One package operation runs at a time (2026-11-24): another one started meanwhile shows "Waiting" and starts when the one before it ends (they share the package database's lock); one cancelled while it waits is dropped.
-- An AUR build says which package it is on (2026-11-24): "Building libexample (1 of 2)", then "Packaging" and "Installing", from yay's `(n/m) Parsing SRCINFO` lines and makepkg's `==> Making package`. The bar follows the builds (each package a share of it), not pacman's installs of build dependencies in between, and makepkg's own steps (its source download, "Removing libtool files") keep the build's words. Tested on a recorded install (`packages/market/tests/fixtures/yay-aur-build.txt`).
+- One package operation runs at a time: another one started meanwhile shows "Waiting" and starts when the one before it ends (they share the package database's lock); one cancelled while it waits is dropped.
+- An AUR build says which package it is on: "Building libexample (1 of 2)", then "Packaging" and "Installing", from yay's `(n/m) Parsing SRCINFO` lines and makepkg's `==> Making package`. The bar follows the builds (each package a share of it), not pacman's installs of build dependencies in between, and makepkg's own steps (its source download, "Removing libtool files") keep the build's words. Tested on a recorded install (`packages/market/tests/fixtures/yay-aur-build.txt`).
 
-## Cancel, history, smoother bar (2026-10-17)
+## Cancel, history, smoother bar
 - **Cancel** (on the progress card): the user-level programs (yay, makepkg, flatpak) are stopped through their process group; the administrator part runs inside `/usr/lib/agora/pkg-root` (started with pkexec, one password box), which watches a cancel file in `/run/user/<uid>/agora/` and, on cancel, stops pacman, removes the packages that run had added (the set of installed packages before and after) and the package files it downloaded. The Marketplace removes an AUR build's folders in `~/.cache/yay` and uninstalls a Flatpak it had just added. A cancelled install is not put in the history. `pkg-root` (packages/agora-helpers) accepts only `pacman` install and remove commands with a short list of options, plain package names, and a cancel file inside the invoking user's runtime folder (`packages/agora-helpers/tests/pkg_root.rs`).
 - **History** (sidebar, above Sources): apps whose install (or reinstall) *finished*, newest first, with the date; Open or Get beside each one, "Clear history". Kept in `~/.local/share/yggdrasil/market/history.json`. Cancelled and failed installs, removals and updates are not added.
 - **Bar:** downloading and installing are two stretches of one bar (each half, when there was a download; pacman's per-file download bars and its `(n/m)` install counts are read), it never goes backwards, it starts moving the moment the job begins, moves on gently while a build gives no numbers, and is eased toward each new value so it glides.
 
-## Editions: Labyrinth and LykanOS (2026-10-17)
-The Marketplace is shared by Labyrinth OS and LykanOS, formerly Chymaera OS (the Artifex ecosystem; [LykanOS](https://github.com/Artifex-Technologies/LykanOS)). The integration's `edition`, else `/etc/os-release` `ID=`, picks the edition (`AGORA_EDITION=lykanos` tries the other one). An app in the catalog can carry `"editions": ["lykanos"]` and is then listed only there; no `editions` means both. LykanOS's `ID=` is `lykanos`; Labyrinth's catalog still marks its LykanOS-only entries with the old name `chymaera`, so they have to be renamed there to show on LykanOS. LykanOS-only today: Ghidra and reverse engineering, Wireshark. Penetration-testing tools such as Argus go in the same way (add the entry with `"editions": ["lykanos"]` once it has a package or a source). Labyrinth's own listing and descriptions say nothing about penetration testing: Sarina is described as a helper and companion. Repositories users add cannot set `editions`. Not changed: the Labyrinth image still contains the reverse-engineering component and its preset (`components.json`, `labyrinth-rea`); say if LykanOS-only components should leave the Labyrinth image too.
+## Editions: Labyrinth and LykanOS
+The Marketplace is shared by Labyrinth OS and LykanOS (the Artifex ecosystem; [LykanOS](https://github.com/Artifex-Technologies/LykanOS)). The integration's `edition`, else `/etc/os-release` `ID=`, picks the edition (`AGORA_EDITION=lykanos` tries the other one). An app in the catalog can carry `"editions": ["lykanos"]` and is then listed only there; no `editions` means both. LykanOS's `ID=` is `lykanos`; Labyrinth's catalog still marks its LykanOS-only entries with the old name `chymaera`, so they have to be renamed there to show on LykanOS. LykanOS-only today: Ghidra and reverse engineering, Wireshark. Penetration-testing tools such as Argus go in the same way (add the entry with `"editions": ["lykanos"]` once it has a package or a source). Labyrinth's own listing and descriptions say nothing about penetration testing: Sarina is described as a helper and companion. Repositories users add cannot set `editions`. Not changed: the Labyrinth image still contains the reverse-engineering component and its preset (`components.json`, `labyrinth-rea`); say if LykanOS-only components should leave the Labyrinth image too.
 
-## Updates (2026-10-17)
-The Updates page used to read pacman's local database, which is only as fresh as the last `pacman -Sy`, so it said "up to date" while updates existed. It now looks properly, in the background and again every half hour while the window is open: the repositories through a private copy of the sync databases (like `checkupdates`, refreshed under `fakeroot` with a copy of pacman.conf that does not check signatures, because without root the keyring cannot be read; the list is only names and versions, the update itself still checks everything), and the AUR with `yay -Qua`. **The system's own builds** (the `local_builds` list in its catalog and the folders in the integration's `own_builds`, on Labyrinth `/usr/share/labyrinth/pkgbuilds`: Sarina, Heimdall, Limbo, the WhiteSur themes ...) are left out, because the AUR has unrelated packages with the same names (a different `heimdall-git`, a different WhiteSur version). "Update all" is one run of `yay -Syu --noconfirm --sudo /usr/lib/agora/sudo --ignore <those>`: yay's root steps go through
+## Updates
+The Updates page does not trust pacman's local database, which is only as fresh as the last `pacman -Sy`. It looks for itself, in the background and again every half hour while the window is open: the repositories through a private copy of the sync databases (like `checkupdates`, refreshed under `fakeroot` with a copy of pacman.conf that does not check signatures, because without root the keyring cannot be read; the list is only names and versions, the update itself still checks everything), and the AUR with `yay -Qua`. **The system's own builds** (the `local_builds` list in its catalog and the folders in the integration's `own_builds`, on Labyrinth `/usr/share/labyrinth/pkgbuilds`: Sarina, Heimdall, Limbo, the WhiteSur themes ...) are left out, because the AUR has unrelated packages with the same names (a different `heimdall-git`, a different WhiteSur version). "Update all" is one run of `yay -Syu --noconfirm --sudo /usr/lib/agora/sudo --ignore <those>`: yay's root steps go through
 `pkg-root`, which turns yay's refresh (`pacman -S -y`) into a full repository upgrade (a refresh alone would leave the system half
 updated), then installs the AUR builds (`pacman -U`, package files only, `--config /etc/pacman.conf` only). Because one process asks
 for every step, the password box asks once: the polkit action `org.yggdrasil.agora.packages` (`auth_admin_keep`, for
 `/usr/lib/agora/pkg-root` only) remembers it for polkit's few minutes. An update whose AUR builds take longer than that asks again.
 It has no Cancel (cancelling a system upgrade half-way is not safe).
 
-What Update all leaves alone (2026-11-29): only a package installed from outside every repository that is not known to come from
+What Update all leaves alone: only a package installed from outside every repository that is not known to come from
 the AUR (an own build made on this computer, something installed by hand), since yay would replace it with an AUR package of the
-same name. The names go to pacman's `--ignore`, which holds back a repository's update too; until this date every own build was
-in the list by name, so on a system that gets them from the operating system's repository the desktop's own updates (the panel,
-Agora, the security monitor ...) were skipped at every press while the page went on counting them. After a job Agora also reads
+same name. The names go to pacman's `--ignore`, which holds back a repository's update too, so a package the operating system's
+repository has (the panel, Agora, the security monitor ...) is never on that list. After a job Agora also reads
 the operating system's catalog again when an update replaced it, so new apps show without closing the window.
 
-Since 2026-12-01 the Updates page says which updates Update all will hold back. An AUR update for a package on that list
-(installed by hand with yay, for example) is no longer counted with the rest, which would show it as waiting forever. It is
+The Updates page says which updates Update all will hold back. An AUR update for a package on that list
+(installed by hand with yay, for example) is not counted with the rest, where it would show as waiting forever. It is
 listed under **Held back** with the reason: it was installed outside Agora, so its updates are held back, and an AUR package of
 the same name cannot replace it. Each such package has two choices:
 
@@ -99,18 +98,18 @@ the same name cannot replace it. Each such package has two choices:
 
 Held-back updates are not counted in the Updates badge.
 
-A component (the operating system's own optional software) asks once as well (2026-11-27): the sudo stand-in sends every pacman
+A component (the operating system's own optional software) asks once as well: the sudo stand-in sends every pacman
 command through `pkg-root`, whoever started it, and the component's own root steps (setup commands, groups, services) are one
-`COMPONENT setup ID...` step that `pkg-root` runs (packages/agora-helpers/README.md). The whole install runs under the sudo stand-in as a broker (2026-11-28), which makes every request in it, the component command's
+`COMPONENT setup ID...` step that `pkg-root` runs (packages/agora-helpers/README.md). The whole install runs under the sudo stand-in as a broker, which makes every request in it, the component command's
 and its yay's, so a component with parts from the AUR asks once too (polkit remembers the password for the one program that asked). Before, a device offer's install asked at
 each of yay's steps, and each setup command, group or service asked on its own.
 
-One password for every install while Agora is open (2026-12-01): Agora itself is the broker now. It listens at
+One password for every install while Agora is open: Agora itself is the broker now. It listens at
 `/run/user/UID/agora/broker-PID.sock` (its own process id; the folder 0700, the socket 0600) and gives every job
 `AGORA_SUDO_BROKER`, so each request of yay's or the component command's sudo stand-in comes to Agora, which starts pkexec
 itself (with pkg-root and the job's cancel file, as the stand-in would) and reads what it prints into the job. Only programs
 started by Agora, of the same user, are answered (`pkg_root::broker::serve`). Those requests go to one helper Agora keeps for
-a while (`pkexec /usr/lib/agora/pkg-root --serve`, my wish of 2026-11-20, YGG-95): the password is asked when it starts, and it
+a while (`pkexec /usr/lib/agora/pkg-root --serve`, YGG-95): the password is asked when it starts, and it
 runs every pkg-root request of Agora's installs and updates until 15 minutes after the last one, 30 minutes at most, and
 ends at once when Agora closes. Each request is a fresh run of pkg-root with all its rules; the helper's input and output are
 Agora's pipes alone. A repository install, reinstall or removal goes the same way (as the stand-in's `pacman`). With a
@@ -118,7 +117,7 @@ pkg-root too old to serve, each request is plain pkexec, and polkit keeps the pa
 AUR install asked a second time for marking the package as installed on purpose (`pacman -D --asexplicit`). Without a runtime
 folder Agora cannot listen, and each install asks for itself as before.
 
-### A step that stalls, and what jobs printed (2026-12-01, YGG-194)
+### A step that stalls, and what jobs printed (YGG-194)
 
 A running job that prints nothing for four minutes says so on its card: "Stalled: nothing new for N minutes". The case that
 prompted it: `waydroid init` stopped mid-download when the internet dropped and ran on for ever. An install or a removal
@@ -128,9 +127,8 @@ again. Update all has no Cancel, so its card only says it may still be working. 
 them under **Earlier jobs**, and **Show output** opens one in a window, also after Agora was closed. Tested: the stall
 check (silence, a new line, a job that waits or ended), and the kept files and their pruning.
 
-Downloads in Agora's AUR builds give up on a dead server. A download that stopped mid-way (the case: pdfcraft-bin's source,
-64 MB in, on 2026-11-26) used to hold Update all for ever, because makepkg's curl has no low-speed limit. Every yay run
-of Agora's now gets `--makepkgconf ~/.cache/yggdrasil/agora/makepkg.conf`. That file reads the system's settings in
+Downloads in Agora's AUR builds give up on a dead server. Without that, a download that stops mid-way would hold Update all for ever, because makepkg's curl has no low-speed limit.
+Every yay run of Agora's gets `--makepkgconf ~/.cache/yggdrasil/agora/makepkg.conf`. That file reads the system's settings in
 makepkg's own order (`/etc/makepkg.conf`, `/etc/makepkg.conf.d/*.conf`, then the account's own `makepkg.conf`) and adds
 `--speed-limit 1024 --speed-time 60` to curl's http and https agents. A download that sends under 1 KB/s for a minute then
 ends with an error, after curl's own retries. A test sources the file with bash and checks every agent and the system's

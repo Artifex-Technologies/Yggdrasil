@@ -14,11 +14,10 @@ Chromium-based ones: Chromium, Google Chrome, Brave, Microsoft Edge, Vivaldi, He
 `--silent-launch --keep-alive-for-test`. The first flag starts it with no window. The second keeps it running:
 without it, Chromium quits as soon as its extensions have loaded, because nothing is holding it open.
 
-Until 2026-11-13 it used `--no-startup-window` instead of `--silent-launch`. With that flag, `--keep-alive-for-test`
-works only while the browser's background mode is on (Chromium's "Continue running background apps" setting, stored as
-`background_mode` in the profile's `Local State` file; it also puts the browser's icon in the tray). I had turned
-background mode off in Vivaldi to keep its icon out of the tray, so from then on the browser quit within a second of
-every start, and the service started it again every minute. I tested this with Vivaldi 8.3, each start under `timeout`:
+It does not use `--no-startup-window`: with that flag, `--keep-alive-for-test` works only while the browser's background
+mode is on (Chromium's "Continue running background apps" setting, stored as `background_mode` in the profile's
+`Local State` file; it also puts the browser's icon in the tray). With background mode off the browser quits within a
+second of every start. Tested with Vivaldi 8.3, each start under `timeout`:
 
 | Flags (with `--ozone-platform=wayland`)          | Background mode off | Background mode on |
 |--------------------------------------------------|---------------------|--------------------|

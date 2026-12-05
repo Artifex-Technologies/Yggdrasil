@@ -19,7 +19,7 @@
 
 // shared with the lock screen, which also reads its own lock.conf, wallpaper and avatar
 mod a11y;
-#[allow(dead_code)]
+#[allow(dead_code)] // shared with the lock screen: the signed-in account's own look is the lock's only
 mod design;
 mod draw;
 mod greetd;
@@ -922,8 +922,8 @@ fn session_name(text: &str) -> Option<String> {
     None
 }
 
-/// The sessions to offer: every file in `dir` but the compositor bake-off's (measuring sessions with only Steam in them); the
-/// configured one first. A configured command that is not a file is offered as itself.
+/// The sessions to offer: every file in `dir`, the configured one first. A configured command that is not a file is offered
+/// as itself.
 pub fn sessions_in(dir: &std::path::Path, chosen: Option<&str>) -> Vec<Session> {
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
         .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "desktop")).collect())
@@ -932,9 +932,6 @@ pub fn sessions_in(dir: &std::path::Path, chosen: Option<&str>) -> Vec<Session> 
     let mut out: Vec<(String, Session)> = vec![];
     for p in files {
         let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        if stem.starts_with("bakeoff-") {
-            continue;
-        }
         let Ok(text) = std::fs::read_to_string(&p) else { continue };
         if let Some((cmd, env)) = parse_session(&text) {
             out.push((stem.clone(), Session { name: session_name(&text).unwrap_or(stem), cmd, env }));
@@ -1202,7 +1199,7 @@ fn main() {
 #[cfg(test)]
 mod session_tests {
     #[test]
-    fn sessions_offered_configured_first_without_the_bakeoff() {
+    fn sessions_offered_configured_first() {
         let d = std::env::temp_dir().join(format!("ygg-session-list-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("plasma.desktop"), "[Desktop Entry]\nName=Plasma (Wayland)\nExec=startplasma-wayland\nDesktopNames=KDE\n")
@@ -1212,10 +1209,9 @@ mod session_tests {
             "[Desktop Entry]\nName=Yggdrasil\nExec=/usr/bin/yggdrasil-compositor-session\nDesktopNames=Yggdrasil\n",
         )
         .unwrap();
-        std::fs::write(d.join("bakeoff-kwin.desktop"), "[Desktop Entry]\nName=Bake-off\nExec=x\n").unwrap();
         std::fs::write(d.join("hyprland.desktop"), "[Desktop Entry]\nName=Hyprland\nExec=Hyprland\n").unwrap();
         let l = super::sessions_in(&d, Some("yggdrasil"));
-        // another desktop somebody installed is offered like any other (Hyprland too, now that it is no part of Yggdrasil)
+        // another desktop somebody installed is offered like any other
         assert_eq!(l.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Yggdrasil", "Hyprland", "Plasma (Wayland)"]);
         assert_eq!(super::hint_text(&l, 0, 1), "Yggdrasil session \u{b7} F2 to change");
         assert_eq!(super::hint_text(&l, 2, 2), "Plasma (Wayland) session \u{b7} F2 to change \u{b7} Up/Down: another user");

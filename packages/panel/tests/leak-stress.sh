@@ -2,14 +2,14 @@
 # The panel must not leave its pictures behind in the compositor.
 #
 # Every picture the panel shows is a wl_buffer in a memfd called "yggdrasil-panel"; the compositor maps each one while the buffer
-# lives. Dropping a buffer without destroying it (found 2026-11-09: 819 of them, about 4 GB, kept by Hyprland after a day and a
-# half) leaves the mapping in the compositor. This runs the panel in a throw-away headless compositor (wlr-layer-shell, no screen,
+# lives. Dropping a buffer without destroying it (819 of them, about 4 GB, after a day and a half) leaves the mapping in the
+# compositor. This runs the panel in a throw-away headless compositor (wlr-layer-shell, no screen,
 # no GPU), makes it build new pictures many times over (notification pop-ups, the calendar, the shortcuts card, the screen changing
 # size), and counts the panel's memfd mappings in the compositor's /proc/PID/smaps. It fails when they grew past a small bound
 # after the warm-up.
 #
 # Two compositors can host it: headless sway (the default), and Yggdrasil's own compositor in its headless mode
-# (packages/compositor, `--headless`), which is to replace Hyprland one day. The test is the same on both.
+# (packages/compositor, `--headless`). The test is the same on both.
 #
 #   packages/panel/tests/leak-stress.sh [--compositor sway|yggdrasil] [path/to/yggdrasil-panel]
 #                          default panel: target/debug/yggdrasil-panel, then release; Yggdrasil's compositor is

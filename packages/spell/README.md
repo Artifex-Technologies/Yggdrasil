@@ -24,8 +24,8 @@ keeps **one word list** that all your apps share.
     `global.txt` (for everyone) and `pending.txt` (words one account offered, without saying which; readable by the `wheel`
     group only).
   - Administrators choose in Settings (Share / Don't share), through `pkexec /usr/lib/yggdrasil/spell-global approve|deny WORD`
-    (`src/bin/spell-global.rs`, which becomes `yggdrasil-spell global ...`; a shell script until 2026-11-12, so no shell runs
-    as root between pkexec and the word list now).
+    (`src/bin/spell-global.rs`, which becomes `yggdrasil-spell global ...`; no shell runs as root between pkexec and the
+    word list).
     A word denied never reaches the shared list.
   - Shared words reach every app's list like a word pack that is on, and never join an account's own list.
 
@@ -60,9 +60,9 @@ yggdrasil-spell global shared | pending | merge | approve WORD... | deny WORD...
 
 Still open:
 
-- Electron apps take part in autocorrect only when started with `--enable-wayland-ime`. Since 2026-11-07 a switch under "Correct
+- Electron apps take part in autocorrect only when started with `--enable-wayland-ime`. A switch under "Correct
   as I type" (and `yggdrasil-spell electron on|off|status`) writes it into `~/.config/electron-flags.conf` (apps on Arch's
   electron, Obsidian among them) and `code-flags.conf` (VS Code), marked as Yggdrasil's; off takes out only that line. Off by
-  default: with some Electron versions the flag has caused doubled or lost keys. Not yet tried with VS Code and Obsidian here.
+  default: with some Electron versions the flag has caused doubled or lost keys. Not tried with VS Code and Obsidian here.
 - Word packs by size (SCOWL's small, medium and large English lists) are not built; the packs now are the cspell-dicts topic
   lists (tech terms, companies, gaming, names).

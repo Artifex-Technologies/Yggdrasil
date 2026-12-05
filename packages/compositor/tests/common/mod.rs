@@ -4,7 +4,7 @@
 //! Nothing here opens a screen, a GPU or an input device: the compositor draws in memory (pixman), and keys and the pointer are
 //! made inside it through its control socket. Every process started here dies with the test (PR_SET_PDEATHSIG), and a test that
 //! runs past its limit ends the whole test program, so a hang never outlives CI's step.
-#![allow(dead_code)]
+#![allow(dead_code)] // each test file uses its own part
 
 use std::collections::HashMap;
 use std::fs::File;

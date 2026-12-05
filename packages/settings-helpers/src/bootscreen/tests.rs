@@ -173,8 +173,7 @@ fn only_a_branding_file_names_the_animation() {
 }
 
 /// YGG-73, run by hand (`cargo test --release --lib -- --ignored a_12_mp_photo_peak --nocapture`): the peak memory of
-/// making the picture theme from a 12 MP photo (4000 x 3000 JPEG), from a peak reset just before it (/proc/self/clear_refs);
-/// the bar is the Python's 129.8 MB for the whole program (docs/PORT_NUMBERS.md).
+/// making the picture theme from a 12 MP photo (4000 x 3000 JPEG), from a peak reset just before it (/proc/self/clear_refs).
 #[test]
 #[ignore = "a measurement: run by hand, in release"]
 fn a_12_mp_photo_peak() {

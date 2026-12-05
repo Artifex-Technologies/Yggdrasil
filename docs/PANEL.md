@@ -1,0 +1,199 @@
+# The panel: top bar, dock and taskbar
+
+`yggdrasil-panel` (`packages/panel`) draws the desktop's top bar, dock, tray, start menu, calendar, notifications, wallpaper
+and Fylgja ([FYLGJA.md](FYLGJA.md), [NOTIFICATIONS.md](NOTIFICATIONS.md)), or, in the Windows-style layout, one taskbar
+(below). `yggdrasil-panelctl` sends it commands (for example `yggdrasil-panelctl quick-settings`).
+
+## The main display
+
+The top bar is on every monitor; the dock only on the **main display**. That is the monitor at the top left until another is
+chosen in Settings > Displays ("Make this my main display"), saved in `~/.config/yggdrasil/display.conf` by its make and model
+(the port only decides between two alike), so it stays main on another port; when it is unplugged the top-left one takes over.
+Notifications, the on-screen volume and the menus opened by a key follow it, and the compositor makes it X11's primary
+monitor. The panel watches the settings folder (inotify) and the screens (Wayland events), so the dock moves at once. The login
+screen shows its sign-in on the same display ([LOGIN_SCREEN.md](LOGIN_SCREEN.md)).
+
+![The start menu: pinned apps, every app, search, and your name with the power choices](../assets/screenshots/start-menu.png)
+
+![The calendar, from the date in the top bar](../assets/screenshots/calendar.png)
+
+## Apps and icons appear at once
+
+An app installed or removed shows in the start menu, search and the dock at once, and so does a new or replaced icon: the
+panel watches the app folders (every XDG data folder's `applications`, Flatpak's exports, `~/.local/share/applications`) and
+the folders of the icon packs in use (inotify), and takes up a package's burst of files once it has been quiet for 0.5 s.
+Folders that are not there yet (Flatpak before its first app) are waited for. Past the inotify watch limit the panel says so
+once in its log and looks every 4 s instead.
+
+## Idle when nothing happens
+
+No timer ticks, no program is started, nothing is looked at. The panel's short timers run only during what they are for (a
+held key, the dock's peek over a full-screen window, a drag to the notch, the dock's window list) and are dropped when it ends;
+the clock wakes on the minute (every second only while seconds show); the desktops, network and Bluetooth are read again when
+the compositor or NetworkManager and BlueZ signal a change; the add-ons, the volume and the brightness wait for theirs.
+Measured headless (the compositor's `--headless`, a private D-Bus, voluntary context switches from /proc): all its threads
+wake about 200 times a minute (about 100 with the screen-reader support off).
+`the_panel_ticks_only_while_something_goes_on` (`packages/compositor/tests/apps.rs`) holds it there. What still wakes it:
+
+- **The `blocking` crate's thread pool** (through zbus): its release 1.7.0 keeps an idle pool thread for good and wakes it
+  twice a second, and AccessKit's (the screen-reader support) D-Bus connection starts one: 120 wake-ups a minute. Every
+  package's lock file holds blocking at 1.6.2, whose idle threads end after half a second; a CI step (`checks.yml`) fails when a lock
+  file holds 1.7.0. The hold stays until a release after 1.7.0 has the fix (upstream issue 83). Measured headless over a
+  minute with an accessibility bus: 130 wake-ups with 1.7.0, 9 with 1.6.2; 14 with a screen reader on.
+- **Security alerts**: the panel waits on the security monitor's `GET /v1/alerts/wait` (Heimdall's docs/CONTRACTS.md), which
+  answers when an alert is raised: one request a minute while nothing happens. A monitor without that call is asked every
+  few seconds.
+- **Night Light** (yggdrasil-conf, shared with Settings) sleeps until the clock next changes the light (a turn-on or
+  turn-off, each minute of a fade, the end of a hand switch, at most an hour ahead) on a wall-clock timer, or until the other
+  program writes its files or the time zone changes (inotify); without a schedule it does not wake at all.
+
+## The dock with a finger
+
+A tap is a left click (the app opens, comes forward or is minimized) and a long press (half a second) is the right click: the
+app's menu (new window, close, App settings, keep in dock). A finger cannot rest on an icon the way the pointer does to list
+the app's windows, so while the app runs its menu starts with **Show windows**, which opens that list (with the mouse too). A
+pinned app slid along the dock within that half second still moves to another place. `packages/panel/tests/touch.sh` checks
+it on the headless compositor.
+
+## The Windows-style layout: the taskbar, quick settings and the notification centre
+
+A second arrangement beside the macOS-style top bar and dock. **Choosing it**: Settings > Appearance > Layout, a card with a
+small picture of each layout, or the installer's Appearance page for the new account ([INSTALLER.md](INSTALLER.md)); macOS-style is the
+default. Settings then has a **Taskbar** page in the place of Top bar and dock (never both): Position (Bottom, Left, Right,
+Top), Alignment (Left or Centre on a bottom or top taskbar, Top or Centre on a side one), Lock the taskbar, Auto-hide and its
+background; the taskbar's own menu opens it (Taskbar settings). The choices are kept in `~/.config/yggdrasil/panel.conf`
+(yggdrasil-conf): `layout = macos | windows`, `taskbar_edge = bottom | left | right | top`, `taskbar_align = start | center`,
+`taskbar_locked` (yes by default) and `taskbar_autohide` (no by default), and the panel follows the file as it is written, so a
+choice in Settings changes the desktop at once. In the Windows-style layout there is no top bar
+and no dock: one taskbar along an edge of the main display (`packages/panel/src/taskbar.rs`), in Yggdrasil's look (the dock's
+colour and opacity, rounded buttons, the accent), 48 px tall at the bottom or top and 64 px wide on a side, bigger with the text
+size.
+
+- **What it holds.** The start button and the apps (the dock's: pinned first, then the running ones), at its start or in its
+  middle; at the far end the bar add-ons, the tray's icons (the ones with no room and the hidden ones behind a chevron), the
+  status button (the network's and the sound's icons, and a laptop's battery) and the date and time button: the time and the
+  date in two lines (the short date on a side) and a bell with the count of unread notifications on it (a moon in its place
+  while Do not disturb is on). The focused app has a lit button and a long accent line on the
+  side toward the screen's edge, a running one a short line. Clicks are the dock's: focus, minimize, the next window; resting on
+  an app lists its windows; a right click opens its menu ("Pin to taskbar" or "Unpin from taskbar"); a pinned app is dragged
+  along the taskbar to another place. The date and time button opens the notification centre.
+- **Beside it, on any edge.** The start menu, an app's menu and window list, the add-ons' cards, the tray's menus, quick
+  settings and the notification centre open beside the taskbar at the button they came from (`taskbar::Hang`), kept on the screen; the start menu of a
+  centred taskbar in the middle, as Windows 11's.
+- **In front of every window**, and it reserves its thickness: a maximized window stops at it. Over a full-screen window it steps
+  aside, as the bar and the dock do.
+- **Its menu**: a right click on its empty part: Task Manager (only when it is installed), Taskbar settings (opens
+  Settings > Appearance > Taskbar), the edges Left, Top, Right and Bottom (each with a picture of that edge, the current one
+  ticked) and Lock the taskbar (ticked while locked), in the panel's menu look. **Locked** (the default) the taskbar is not
+  moved at all: the menu has no edges and a drag does nothing. **Unlocked**, the menu's edges move it, and so does pressing its
+  empty part and dragging toward another edge: the drop preview (its outline in the accent) shows on the edge the pointer points
+  at (the screen cut along its diagonals, as Windows decides), and on release the taskbar moves there. The edge and the lock are
+  written to panel.conf.
+- **Auto-hide** (`taskbar_autohide`): the taskbar reserves nothing (windows fill the screen) and stays away; a strip one pixel
+  thick along its edge takes the pointer arriving there and brings it out over the windows. It goes 0.4 s after the pointer has
+  left its reach (its thickness and 24 px), and a menu or card it opened keeps it out; the start menu or the notification centre opened
+  by a key brings it out with them. This is the dock's way back over a full-screen window (`check_dock_peek` in the panel, the same
+  code): the pointer is looked at, every 100 ms through the compositor, only while the taskbar is out. While it is away nothing
+  ticks: the strip waits for the pointer.
+- **Quick settings** (`packages/panel/src/quick.rs`): a click anywhere on the status button opens it beside the taskbar, and so
+  does Super+A (as Win+A; `yggdrasil-panelctl quick-settings`, the panel's `ToggleQuickSettings` on D-Bus), which closes it
+  again; in the macOS-style layout Super+A opens Fylgja on its Controls section, that layout's quick settings. A
+  right click on its battery opens the battery's card instead (the power mode and the charge limit, as the top bar's battery
+  pill has them). Over it, while something plays, the card of what is playing (cover, title, artist, previous, play or pause,
+  next). In it the tiles, six to a page and more behind the dots at the right (the wheel turns them too): Wi-Fi and Bluetooth
+  (a click switches them, the arrow opens their page; the Wi-Fi tile is named after the network joined), Airplane mode (every
+  radio, as the airplane key does), Accessibility (Settings > Accessibility), Energy saver (power-profiles-daemon's power
+  saver), Night light and Dark mode; then the brightness (a laptop's own screen) and the volume (its speaker mutes, its arrow
+  opens the Sound output page), and at its foot the battery's level and a gear for Settings. Anything this computer does not
+  have is left out, never greyed out: no Wi-Fi or Bluetooth adapter, no radio switch, no power profiles, no backlight, no sound
+  server, no battery. **Wi-Fi page**: the switch, the networks in reach (strength, a lock on a secured one, the one joined
+  first); a click joins a network joined before at once and opens Settings to join any other (its password, its sign-in page);
+  More Wi-Fi settings and a fresh look for networks. **Bluetooth page**: the switch, the paired devices (a click connects or
+  disconnects one), Add a new device and More Bluetooth settings. **Sound output page**: the outputs (a click makes one the one in
+  use), the volume mixer (each app that plays, with its own volume) and More volume settings. Each page has a back arrow;
+  Escape closes it. It reads Fylgja's Controls (the same readings, every second while it is open) and the brightness, the
+  radios, the power profile, and the networks or the devices while their page shows; nothing is read while it is closed. The
+  status button's sound icon follows the volume as the volume pop-up hears it change, without looking.
+- **The notification centre** (`packages/panel/src/centre.rs`): the date and time button opens it beside the taskbar as quick
+  settings opens (above a bottom taskbar, beside a side one, below a top one); so do Super+N (as Win+N) and the panel's
+  `ToggleCalendar` on D-Bus. A second click, Escape or a click elsewhere closes it. Two cards, in Windows 11's arrangement:
+  - **Notifications**: the title, with Do not disturb (the moon) and Clear all on its right; Clear all only while there is
+    something to clear. While Do not disturb is on, a note says so (with the time a Focus ends), or that the quiet hours are on
+    and until when, with a link to Settings > Appearance > Notifications. Then the notifications grouped by app, the app with
+    the newest first: each group shows its newest, and "+4 notifications" opens it out ("Show fewer" folds it again). A click
+    on a notification opens it as a click on its pop-up does; pointed at, an x puts it away, and the x beside the app's name
+    clears all of that app's. The wheel scrolls a long list. They are the same notifications as Fylgja's list and the
+    right-hand pane (`notify.rs`): what is cleared, Do not disturb and an opened group are theirs too, and the centre open
+    marks them read (the bell's count goes).
+  - **Calendar**: today's date (a click goes back to this month) with a caret that folds the month away and back, and the
+    month with arrows to the one before and after (the wheel over it turns it too). At its foot **Focus**: minus, the minutes
+    (5 to 240, 30 at first), plus and a Focus button. Focus is Do not disturb for that many minutes: it is on at once, the foot
+    counts the minutes left and offers End focus, and when the time is up Do not disturb goes off by itself, also with the
+    centre closed. The end is kept in panel.conf (`notify_dnd_until`, beside `notify_dnd`; 0 when Do not disturb was turned
+    on by hand), so a Focus outlasts a restart of the panel, and one whose time ran out while the panel was not running ends
+    when it starts. Do not disturb switched by hand (here, in Fylgja's list or in Settings) ends a running Focus; turned on by
+    hand it stays on until it is turned off. The month folded away and the minutes chosen are kept while the panel runs.
+  - Light: nothing in it is timed while it is closed. The panel already wakes once a minute for the clock; Focus has no timer
+    of its own: that wake-up is set for whichever comes first, the next minute or Focus's end, and while the centre is open,
+    the next minute of its countdown (no seconds are shown, so nothing ticks every second).
+- **Screen readers**: the taskbar is a tool bar, "Taskbar", with the buttons the bar and the dock have (the start menu, each app
+  and its state, the add-ons, the tray, the clock); an open menu (the taskbar's, an app's, a tray icon's) is a menu of its
+  entries, the edges radio buttons with the current one checked and "Lock the taskbar" a check box with its state, each a reader
+  can choose. The date and time button reads the time, the date and the unread count (and "Do not disturb on"); the
+  notification centre is a dialog, "Notification centre", whose buttons all have names: each notification by its app and title,
+  a group's "+N notifications" or "show fewer", Do not disturb with its state, Notification settings, the month's arrows, the
+  minutes, "Focus for 30 minutes" and "End focus, 24 min left". Quick settings is a dialog, "Quick settings": each tile named
+  with its state ("Wi-Fi, on, connected to" the network, "Bluetooth, off", "Night light, on"), each arrow where it leads ("Wi-Fi
+  networks", "Sound output"), the dots "Tiles, page 1 of 2, shown", the media buttons with what plays, and the brightness and
+  the volumes as sliders with their level ("Volume, 64%"), which a reader sets (AT-SPI's value) or steps by 5 %, never by a
+  click; on a page behind, "Back", the switch, each network ("Library Guest, open, signal 64%", "joined before"), each device
+  ("connected" or "paired"), each output and the links to Settings.
+
+![The taskbar's menu](../assets/screenshots/taskbar-menu.png)
+
+![The taskbar on the left with the start menu](../assets/screenshots/taskbar-left-start.png)
+
+![Quick settings](../assets/screenshots/quick-settings.png)
+
+![Quick settings' Wi-Fi page](../assets/screenshots/quick-settings-wifi.png)
+
+![The notification centre over a bottom taskbar, Do not disturb on](../assets/screenshots/notification-centre.png)
+
+![The notification centre beside a left taskbar, a Focus running](../assets/screenshots/notification-centre-left-focus.png)
+
+![Settings > Appearance > Taskbar, with the taskbar at the bottom](../assets/screenshots/settings-appearance-taskbar-windows.png)
+
+The pictures' notifications, Wi-Fi, Bluetooth, sound and what plays are made up (`tests/screenshots/panel-fixture.json`, read by a debug build
+of the panel named in `YGGDRASIL_PANEL_FIXTURE`; a release build never reads it).
+
+Tested: `packages/panel/src/taskbar.rs` (the edge a drag points at, where the cards go on each edge, where the apps go, the menu
+locked and unlocked), `a11y.rs` (the taskbar and its menu, the notification centre and quick settings with its sliders' steps,
+for a reader), Settings (`layout_tests`: the Dock and Top bar or the Taskbar page by the layout, the alignment's words by the
+edge, the clicks and what they write; `appearance:taskbar`), the installer (the Layout in the plan) and
+yggdrasil-install-system (the account's panel.conf written for Windows-style, none for macOS-style, an unknown layout refused),
+the compositor's table (Win+A), `tests/a11y/panel_a11y.sh` (quick settings over AT-SPI, its Wi-Fi page opened by a reader) and
+`tests/a11y/settings_a11y.sh` (Windows-style chosen and the Taskbar page opened by a reader), `centre.rs` (the groups
+folded and opened out, the list's scrolling, Focus's minutes and countdown, the note, the cards' heights, what can be clicked,
+the centre beside the taskbar on each edge, auto-hidden or not), yggdrasil-conf (Focus started, ended by time and by hand, kept
+in panel.conf), `quick.rs` (the networks, devices, radios and power profile read, the tiles
+and sliders only for what there is, the pages' heights), and on the headless compositor
+`quick_settings_opens_beside_the_taskbar_with_its_pages` (the status button, the Wi-Fi page and back, Escape, its readings
+only while open), `the_notification_centre_opens_beside_the_taskbar_and_focus_ends_by_itself` (the date and time button, the
+centre above the taskbar, Focus started from it and written to panel.conf, Escape, Focus's end reached with the centre closed and
+Do not disturb off again, the panel's wake-ups open and closed) and `the_windows_layout_has_one_taskbar_that_moves_to_any_edge` in `packages/compositor/tests/apps.rs`: no bar and no dock, the
+taskbar at the bottom and the room it reserves, a drag to the left with its preview, the menu's Top, the lock from the menu and
+a drag that then does nothing, an app's window list, a full-screen window, auto-hide, and the layouts switched both ways. The
+leak test (`packages/panel/tests/leak-stress.sh`, `LEAK_LAYOUT=windows`: the taskbar's menu, quick settings, the notification centre with
+the round's notification in it and the taskbar moved to every edge each round) and the churn test (`packages/compositor/tests/churn.rs`, `YGGDRASIL_CHURN_LAYOUT=windows`: the taskbar's app
+buttons clicked and rested on) run in CI in both layouts. Measured on my PC (debug builds, 20 rounds each): the leak test keeps 6 mappings and 2280 kB
+Windows-style (9 and 2304 kB macOS-style); the churn test grows the compositor by 1.1 MB and the panel by 0.25 MB (allowed 6
+and 3 MB). Idle, headless over 60 s, the panel's main thread wakes 3 times in either layout (the clock's minute), with the
+notification centre closed or open and with or without a Focus running (6 with the centre open and a Focus counting down);
+quick settings open reads every second, as Fylgja's open card does.
+
+Known limitations: Quick settings has no spatial sound and no
+brightness for external monitors (DDC), and its Wi-Fi page lists seven networks at most. Fylgja, opened by its keys, hangs from
+the screen's top edge without its section titles (the top bar draws them). The notification centre shows no app's buttons and
+no reply field (as Fylgja's list), counts Focus down in whole minutes, cannot be moved through with the keyboard beyond Escape,
+and forgets the month folded away and the minutes chosen when the panel restarts (a running Focus is kept).
+

@@ -8,7 +8,7 @@
 //! /etc/pam.d/sudo, a marker and `auth sufficient pam_fprintd.so`. "sufficient": a finger lets sudo in, and no finger (Ctrl+C,
 //! the time running out, no reader) falls through to the password as before, so the line can never lock anyone out. `fingerprint
 //! sudo off` takes exactly those two lines out again and nothing else. The lock screen, the login screen and the password boxes
-//! do not use it (yet): see the plan in docs/DESKTOP.md, "Fingerprint reader".
+//! do not use it (docs/LAPTOP.md, "Fingerprint reader").
 
 use std::path::Path;
 

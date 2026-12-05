@@ -10,8 +10,7 @@
 //!   The pointer stays outside the pass (on its own plane, or drawn over the filtered picture).
 //! - **Nothing in software drawing** (pixman: Safe Mode, a machine without OpenGL ES): Settings says so.
 //!
-//! The colour-blind filters are the Daltonize algorithm's, with its matrices, as the shaders Settings wrote for Hyprland until
-//! 2026-11-29: the colour is turned into the eye's cone responses (LMS), the
+//! The colour-blind filters are the Daltonize algorithm's, with its matrices: the colour is turned into the eye's cone responses (LMS), the
 //! missing cone made from the other two (what the person sees), back into RGB; what is lost (the colour minus what is seen) is
 //! moved into channels the person tells apart. Every step is linear, so the whole is one matrix: I + SHIFT x (I - seen). The
 //! pixel is clamped to 0..1 at the end, as the shader did (the CTM clamps the same way).
@@ -285,7 +284,7 @@ impl RenderElement<GlesRenderer> for FilterElement {
 mod tests {
     use super::*;
 
-    /// The shader Settings wrote for Hyprland, step by step (GLSL's mat3 columns turned into rows here).
+    /// The Daltonize shader, step by step (GLSL's mat3 columns turned into rows here).
     fn old_shader(name: ColorFilter, c: [f64; 3]) -> [f64; 3] {
         let mul = |m: &[f64; 9], v: [f64; 3]| -> [f64; 3] { std::array::from_fn(|r| (0..3).map(|k| m[r * 3 + k] * v[k]).sum()) };
         if name == ColorFilter::Greyscale {

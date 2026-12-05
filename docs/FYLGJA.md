@@ -5,6 +5,10 @@ top bar's middle that opens into a card. Hover to open, wheel to move between se
 pointer away to close; or open it by a shortcut and use it with the keyboard alone (below). Code:
 `packages/panel/src/fylgja.rs`.
 
+![Fylgja, Stats: processor, graphics card, memory, disk, network, the busiest apps](../assets/screenshots/fylgja-stats.png)
+
+![Fylgja: the notification history](../assets/screenshots/fylgja-notifications.png)
+
 ## How it behaves
 
 - Rest the pointer on the closed tab for about a moment and, if something is playing, a small card
@@ -21,7 +25,7 @@ pointer away to close; or open it by a shortcut and use it with the keyboard alo
 
 ## The keyboard
 
-Since 2026-12-01 (YGG-215) the notch can be used without the mouse. It has the keyboard when a shortcut opened it (or after a
+The notch can be used (YGG-215) without the mouse. It has the keyboard when a shortcut opened it (or after a
 click on the card, when the pointer opened it); then:
 
 | Keys | What it does |
@@ -49,7 +53,7 @@ focus on "Fylgja, Stats"; closed, the panel holds no focus).
 ## Sections
 
 Controls, Today, Stats, Notifications, Wallpaper, Power (in that order). The clipboard history, once a section here, is a window
-of its own since 2026-10-25: `yggdrasil-clipboard` (Super+V), see [packages/clipboard/README.md](../packages/clipboard/README.md).
+of its own: `yggdrasil-clipboard` (Super+V), see [packages/clipboard/README.md](../packages/clipboard/README.md).
 
 | Section | State |
 | --- | --- |
@@ -62,7 +66,7 @@ of its own since 2026-10-25: `yggdrasil-clipboard` (Super+V), see [packages/clip
 
 ## Night Light
 
-Yggdrasil's own code since 2026-12-01 (YGG-219; hyprsunset, of the Hyprland project, did it until then), shared by the notch and
+Yggdrasil's own code (YGG-219), shared by the notch and
 Settings > Displays (the same settings, shown as rows there): `packages/yggdrasil-conf/src/nightlight.rs`. What the screen shows
 is worked out from the settings and the clock; the tint is a colour matrix (the light's colour at that temperature, red, green
 and blue each scaled by its share) that the compositor puts into every screen's gamma table, set through its control socket
@@ -80,7 +84,7 @@ first line is read once when that file is not there yet.
 
 ## Wallpaper
 
-Since 2026-12-02 (YGG-214) the section says which picture is in use, takes folders of my own, and has a slideshow. Settings >
+The section (YGG-214) says which picture is in use, takes folders of my own, and has a slideshow. Settings >
 Appearance > Wallpaper has the same choices; both write `~/.config/yggdrasil/wallpapers.conf` (`key = value` lines,
 `packages/yggdrasil-conf/src/wallpapers.rs`), and the panel takes up a change from either as it is written.
 
@@ -121,21 +125,18 @@ then the picture that was due put up as the panel starts and shown as the wallpa
 in 3 s) with the slideshow on; `the_panel_ticks_only_while_something_goes_on` still passes with it off. tests/a11y/panel_a11y.sh
 reads "b-test, current" over AT-SPI.
 
-## Not verified yet
+## Known limitations
 
-- Adding a folder through the file chooser on a real session (the portal call is the one Settings' Fonts uses; the tests
-  write the folder into wallpapers.conf), the slideshow across a real suspend, and its wait during a real game.
-- The keyboard focus spoken by Orca on a real session (the test reads it from an accessibility bus of its own).
-- Wi-Fi and Bluetooth toggles with a real adapter (the VM has none), Night Light on a real screen since it is Yggdrasil's own (the schedule, the fades, the hand switch and the file are tested, and the compositor's tint through its control socket headless), Dark mode from the tile, choosing another sound output (the VM has one), seeking by clicking the progress bar (not built: it is display only)
-- Media buttons and the volume sliders against a real player (the VM has no audio; a stand-in player
-  showed the card, cover and buttons drawing correctly).
-- Per-app volume rows.
-- Stats on real hardware: the NVIDIA readings (`nvidia-smi`; only the parsing is tested against a sample line), AMD (read from `/sys`, untested), Intel graphics (not read at all), the disk's model name on an NVMe drive, the CPU clock on a real machine. The VM showed CPU, RAM, disk, uptime, top apps and the speed test working (179 Mbps down, 33 up).
-- The speed test is approximate (a few streams of a few MB); a gigabit line will read low.
-- Super+V and Super+S pressed on a real keyboard. Under KDE they were written into `kglobalshortcutsrc`;
-  now Yggdrasil's compositor binds them (`packages/compositor/src/shortcuts.rs`: Super+V opens
-  `yggdrasil-clipboard`, Super+S talks to the assistant through `yggdrasil-panelctl`: a tap starts a hands-free conversation, a tap ends it).
-- Hibernate in the Power section on real hardware.
-- Cover pictures from the web (Spotify) are fetched once with `curl` and cached in
-  `~/.cache/yggdrasil/fylgja/`.
-- Seen once: the card sat 28 px too high after clicking a dot and I could not make it happen again.
+- Not tried on a real session or real hardware: adding a wallpaper folder through the file chooser (the tests write the
+  folder into wallpapers.conf), the slideshow across a suspend and its wait during a game, Orca reading the keyboard focus
+  (the test reads it from an accessibility bus of its own), the Wi-Fi and Bluetooth toggles with a real adapter, Night Light on
+  a real screen (the schedule, the fades, the hand switch and the file are tested, and the compositor's tint through its
+  control socket headless), choosing another sound output, the media buttons, the volume sliders and the per-app volume rows
+  against a real player, Super+V and Super+S on a real keyboard (`packages/compositor/src/shortcuts.rs` binds them), and
+  Hibernate.
+- The progress bar is display only: clicking it does not seek.
+- Stats: the NVIDIA readings come from `nvidia-smi` (only the parsing is tested, against a sample line); AMD is read from
+  `/sys` and untested; Intel graphics are not read.
+- The speed test is approximate (a few streams of a few MB); a gigabit line reads low.
+- Cover pictures from the web (Spotify) are fetched once with `curl` and cached in `~/.cache/yggdrasil/fylgja/`.
+- Once the card sat 28 px too high after clicking a dot; it has not happened again.

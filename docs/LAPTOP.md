@@ -1,0 +1,44 @@
+# On a laptop
+
+What `packages/laptop` (in Settings' package, `yggdrasil-settings`) and Settings' `battery` helper add on a laptop or a 2-in-1.
+On a computer without the hardware each part says so and stops, and Settings shows nothing of it.
+
+## Battery
+
+The battery sits beside the clock in the top bar; its drop-down has the power mode and the charge limit, and Settings > Power
+the same (Settings' `battery` helper, `/usr/lib/yggdrasil/battery`, a bar add-on fed by `battery watch` at login, with
+low-battery warnings). Brightness is in the volume and brightness pop-up.
+
+## Tablet mode and rotation
+
+`/usr/lib/yggdrasil/tablet watch` is autostarted; it says "off" and stops on a computer without an accelerometer or a
+tablet-mode switch. Folding the screen back flips the switch; the compositor gets the switch's event and runs `tablet mode on`
+or `tablet mode off`, which tell the watcher. Folded, the built-in screen (eDP) follows the accelerometer through
+iio-sensor-proxy: the watcher gives the turn to the compositor through yggdrasil-wm (the control socket's `transform`), and the
+compositor turns the touchscreen and the built-in pen with the screen so a touch lands under the finger; opened, it goes
+upright. The sensor is claimed only while it is followed. The compositor keeps the turn when it reads Settings' monitors.lua
+again.
+
+The on-screen keyboard (wvkbd, Agora's "On-screen keyboard") shows while folded and no keyboard is plugged in by USB or
+Bluetooth (read from /sys, no input device is opened). It types through the compositor's zwp_virtual_keyboard_v1 (the
+compositor's README, "Sandboxed programs" and "On-screen keyboards"), which sandboxed programs are not offered. Super+Ctrl+O
+and the top bar's keyboard button show or hide it on demand, folded or not, through `yggdrasil-osk` (the watcher is told
+`osk toggle`; the choice holds until the laptop is folded or opened again; on a computer without tablet mode `yggdrasil-osk`
+keeps the keyboard itself until the next press; [ACCESSIBILITY.md](ACCESSIBILITY.md)). The lock screen asks the watcher
+(`keyboard?`) and shows its own keyboard while wvkbd is wanted. Settings > Displays has Lock rotation and the keyboard switch
+(`~/.config/yggdrasil/tablet.conf`).
+
+Known limitations: the turn's direction and the touch turn have been checked with a pretend iio-sensor-proxy (`packages/laptop`'s
+tests), not on a laptop.
+
+## Fingerprint reader
+
+fprintd and libfprint are an online component (Agora's "Fingerprint reader"; the installer ticks it when a reader libfprint
+supports is plugged in). Until Secure Boot is on and the system disk is encrypted, a finger cannot be added and sudo
+cannot take one; Settings says which is missing. Then Settings > Users > Fingerprint enrols a finger (fprintd asks for your password through the polkit
+agent) and removes them. **Fingerprint for sudo** is a switch there, off until you turn it on: `pkexec
+/usr/lib/yggdrasil/fingerprint sudo on` (`org.yggdrasil.fingerprint.sudo`, an administrator's password every time) puts a
+marker line and `auth sufficient pam_fprintd.so` at the top of /etc/pam.d/sudo; "sufficient", so no finger (Ctrl+C, the time
+running out, no reader) falls through to the password as before. `sudo off` takes exactly those two lines out.
+
+Known limitations: the lock screen, the password boxes (polkit) and the login screen do not take a fingerprint.
