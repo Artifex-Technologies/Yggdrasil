@@ -4,7 +4,7 @@
 (its description), each field by the label above it, the Wi-Fi rows, disks, partitions, font cards and time zones by name with
 what is chosen checked or selected, and its drop-downs, search field and zoom buttons by name (docs/INSTALLER.md, "Screen
 readers"). The time zone picker is shared, so Settings > Date & time has the same list, search and buttons, and its map is no
-longer an unnamed Tab stop. Proof: `tests/a11y/installer_a11y.sh` (CI) reads all 13 `--demo` pages over AT-SPI and finds no
+longer an unnamed Tab stop. Proof: `tests/a11y/installer_a11y.sh` (CI) reads every `--demo` page over AT-SPI and finds no
 field, combo box, dialog or control without a name and no "unknown" node; the tree before had the hand-drawn rows and cards
 as unnamed "unknown" nodes and every field as `entry ""`. Not heard with Orca on a real session yet.
 
