@@ -114,6 +114,7 @@ Each app's main keys; the link has all of them.
 | Event Viewer | F5 read again, Ctrl + F find (Enter searches the whole log), ↑ ↓ move between entries | [keys/events.md](keys/events.md) |
 | Calculator | type the sum, Enter works it out, Esc clears | [keys/calculator.md](keys/calculator.md) |
 | Saga MD (Markdown) | Ctrl + E formatted / source, Ctrl + S save, Ctrl + O open, Alt + ← back, Ctrl + + / − / 0 text size | [keys/saga-md.md](keys/saga-md.md) |
+| Notes | Ctrl + N / T new tab, Ctrl + W close tab, Ctrl + Tab next tab, Ctrl + S save, Ctrl + F find, Ctrl + H replace, Alt + Z word wrap, Ctrl + + / − / 0 text size | [keys/notes.md](keys/notes.md) |
 | Video player | Space or K play / pause, ← → or J / L step, ↑ ↓ volume, M mute, F full screen, O open | [keys/player.md](keys/player.md) |
 | 2048 | arrows, WASD or HJKL slide, U undo, N new game | [keys/2048.md](keys/2048.md) |
 | Sudoku | arrows or HJKL move, 1-9 place, N notes, U undo, Shift + H hint, P pause | [keys/sudoku.md](keys/sudoku.md) |

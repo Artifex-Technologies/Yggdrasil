@@ -47,6 +47,7 @@ real programs on it, and the login screen runs in cage on three screens; the pac
 | `packages/share-picker` | `yggdrasil-share-picker` | the question before a screen is shared: which screens a program may see ([README](packages/share-picker/README.md)) |
 | `packages/calculator`, `packages/weather` | | small apps ([docs/WEATHER.md](docs/WEATHER.md)) |
 | `packages/saga-md` | `saga-md` | Saga MD, the Markdown reader: a Markdown or text file formatted, or its source to read and edit; Ctrl + E switches ([README](packages/saga-md/README.md)) |
+| `packages/notes` | `yggdrasil-notes` | Notes, laid out like Windows 11's Notepad: plain text in tabs, every tab kept on disk as I type, so closing never asks to save and the tabs come back after a restart or a crash; paste is always plain text; find and replace, word wrap ([README](packages/notes/README.md)) |
 | `packages/spell` | `yggdrasil-spell`, `yggdrasil-autocorrect` | spell checking in every app: the Hunspell dictionaries, one word list your apps share, a list shared by the computer, and correct as you type ([README](packages/spell/README.md)) |
 | `packages/clipboard` | `yggdrasil-clipboard` | clipboard history and snippets (Win + V) |
 | `packages/colorpicker` | `yggdrasil-colorpicker` | pick a colour anywhere on the screen and copy it (Win + Shift + C) |

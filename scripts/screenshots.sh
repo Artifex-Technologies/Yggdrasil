@@ -57,6 +57,9 @@ declare -A ACTIONS=(
     [events-security]="tap 1100 395; wait 2"
     [minos-privacy-menu]="pointer 900 322; click right; wait 3"
     [calculator]="type 1299*12"
+    [notes]="key ctrl+t; type Call the garage about the brakes; key return; type Thursday or Friday morning; key ctrl+t; type Shopping; key return; type milk, flour, lemons; key return; type olive oil, oat milk; key ctrl+h; type milk; tap 630 296; type almond milk"
+    [notes-light]="key ctrl+t; type Call the garage about the brakes; key return; type Thursday or Friday morning; key ctrl+t; type Shopping; key return; type milk, flour, lemons; key return; type olive oil, oat milk; key ctrl+h; type milk; tap 630 296; type almond milk"
+    [notes-undo]="key ctrl+t; type Call the garage about the brakes; key ctrl+t; type Shopping; key ctrl+t; type Draft for the neighbours; key ctrl+w"
     [settings-software-update-available]="tap 816 425; wait 2"
     [settings-software-update-history]="tap 806 567; wait 3; tap 795 300; wait 2"
     [settings-network-heimdall]="tap 1435 364; wait 4; scroll 200; wait 1; scroll 200; wait 1; scroll 200; wait 1; scroll 150; wait 2"
@@ -164,6 +167,9 @@ shots() {
     shot marketplace                    desktop app agora
     shot calculator                     desktop app yggdrasil-calculator
     shot saga-md                        desktop app saga-md "/home/example/Documents/Trip plan.md"
+    shot notes                          desktop app yggdrasil-notes /home/example/Documents/Recipes.md
+    shot notes-light                    desktop app yggdrasil-notes /home/example/Documents/Recipes.md
+    shot notes-undo                     desktop app yggdrasil-notes /home/example/Documents/Recipes.md
     shot installer-welcome              desktop app yggdrasil-installer --demo welcome
     shot installer-appearance           desktop app yggdrasil-installer --demo appearance
     shot installer-network              desktop app yggdrasil-installer --demo network
@@ -214,7 +220,7 @@ outside() {
     fi
     if [ $build = 1 ]; then
         local p
-        for p in compositor panel settings minos taskmanager events market calculator saga-md installer lock agent-usage; do
+        for p in compositor panel settings minos taskmanager events market calculator saga-md notes installer lock agent-usage; do
             (cd "$repo/packages/$p" && cargo build --locked)
         done
         # the lock screen's test build (a stand-in password check) goes to a folder of its own, never mixed with the real one
@@ -363,6 +369,8 @@ EOF
         app)
             local prog=$1
             shift
+            # Notes brings back the tabs it had: each of its pictures starts with none
+            [ "$prog" != yggdrasil-notes ] || rm -rf "$HOME/.local/state/yggdrasil/notes"
             "$target/debug/$prog" "$@" > "$work/$name.log" 2>&1 &
             app=$! ;;
         panel)

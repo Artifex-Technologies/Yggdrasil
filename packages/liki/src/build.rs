@@ -89,6 +89,7 @@ const NATIVE: &[(&str, &[(&str, &str)])] = &[
         "calculator",
         &[("apps", "yggdrasil-calculator"), ("apps", "accessories-calculator"), ("apps", "org.kde.kcalc"), ("apps", "calculator")],
     ),
+    ("notes", &[("apps", "yggdrasil-notes"), ("apps", "accessories-text-editor")]),
     ("timer", &[("apps", "yggdrasil-timer")]),
     // the password box (its window's app id): a lock, which the dock blinks behind in the highlight colour
     ("lock", &[("apps", "yggdrasil-polkit")]),

@@ -44,6 +44,9 @@ fn the_package_build_writes_the_natives_only() {
         "apps/scalable/application-default-icon.svg",
         // the password box's own icon (a lock), so the dock does not draw the default one for it
         "apps/scalable/yggdrasil-polkit.svg",
+        // Notes, under its own name and the standard one its desktop file asks for
+        "apps/scalable/yggdrasil-notes.svg",
+        "apps/scalable/accessories-text-editor.svg",
         "places/scalable/folder.svg",
         "mimetypes/scalable/application-pdf.svg",
         "devices/scalable/drive-harddisk.svg",
