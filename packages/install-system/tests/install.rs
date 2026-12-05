@@ -5,8 +5,8 @@ mod fake;
 
 use fake::{manual_plan, plain, plan, plan_with, Disk, Live, ACCOUNT_PW, DISK_PW};
 
-const DISK_TOOLS: [&str; 10] =
-    ["wipefs", "sfdisk", "blkdiscard", "mkfs.btrfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "mkswap", "cryptsetup", "mount"];
+const DISK_TOOLS: [&str; 11] =
+    ["wipefs", "sfdisk", "blkdiscard", "mkfs.btrfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "mkswap", "cryptsetup", "mount", "ntfsresize"];
 
 /// Every device a disk tool was given: only the chosen disk, its partitions and the encrypted system's mapper.
 fn devices_touched(f: &fake::Fake) -> Vec<String> {
@@ -384,6 +384,16 @@ fn a_refused_plan_runs_nothing() {
         (&plan_with(&[("font", "1")]), "ERROR unknown font chosen"),
         (&plan_with(&[("layout", "\"amiga\"")]), "ERROR unknown desktop layout chosen"),
         (&plan_with(&[("layout", "true")]), "ERROR unknown desktop layout chosen"),
+        (&manual_plan(&[("shrink", "\"/dev/vdz3\"")]), "ERROR the partition to shrink is not described properly"),
+        (&manual_plan(&[("shrink", r#"{"part": "/dev/vdz3", "size": 5}"#)]), "ERROR the partition to shrink is not described properly"),
+        (
+            &manual_plan(&[("shrink", r#"{"part": "vdz3", "size": 107374182400}"#)]),
+            "ERROR the partition to shrink is not described properly",
+        ),
+        (
+            &manual_plan(&[("new_table", "true"), ("shrink", r#"{"part": "/dev/vdz3", "size": 107374182400}"#)]),
+            "ERROR a partition cannot be shrunk on a new partition table",
+        ),
     ] {
         let mut f = live.fake();
         assert_eq!(live.run(&mut f, &[], p), 2, "{p}");
@@ -425,6 +435,9 @@ fn the_disks_it_offers() {
     // the free space on its FAT (YGG-267), none on the others
     let fs_free: Vec<Option<i128>> = win.at("partitions").as_list().unwrap().iter().map(|q| q.at("fs_free").whole()).collect();
     assert_eq!(fs_free, [Some(270 * fake::MIB), None, None]);
+    // Windows' NTFS is never read for --disks (the live user cannot; --probe does as root)
+    assert!(win.at("partitions").as_list().unwrap().iter().all(|q| *q.at("ntfs") == install_system::pyjson::Py::None));
+    assert!(!f.calls.iter().any(|(a, _)| a[0].starts_with("ntfs")));
     let free = win.at("free").as_list().unwrap();
     assert_eq!(free.len(), 1);
     assert!(f.out[0].starts_with("[{\"path\": \"/dev/vdz\", \"size\": 536870912000, \"model\": \"TEST DISK 0001\""), "{}", f.out[0]);
@@ -2045,4 +2058,243 @@ fn a_record_that_cannot_be_read_copies_nothing() {
         memtest_lines(&f),
         [format!("WARN memtest86+-efi (Advanced memory diagnostic tool EFI version): its record could not be read (invalid gzip header), so nothing was copied into /boot; {MEMTEST_LATER}")]
     );
+}
+
+/// A plan beside Windows on `Disk::windows_full` (/dev/vdz) as the window makes it when Windows' partition is shrunk so that
+/// `gib` GiB follow it (install_system::ntfs::room): the shrink, and the new / in the room made. (plan, Windows' new size, the
+/// new partition's start)
+fn shrink_plan(gib: i128, extra: &[(&str, &str)]) -> (String, i128, i128) {
+    use install_system::ntfs;
+    let d = Disk::windows_full("/dev/vdz");
+    let c = &d.parts[2];
+    let used: Vec<(i128, i128)> = d.parts.iter().map(|q| (q.start * 512, q.sectors * 512)).collect();
+    let n = c.ntfs.as_ref().unwrap();
+    let room = ntfs::room(&used, d.size, (c.start * 512, c.sectors * 512), ntfs::smallest(n.used, n.min));
+    let wanted = gib * fake::GB;
+    assert!(wanted <= room.most, "{gib} GiB fits");
+    let (size, start) = (room.shrunk(wanted), room.new_start(wanted));
+    let create = format!(r#"[{{"id": "r", "start": {start}, "size": {wanted}, "kind": "linux"}}]"#);
+    let shrink = format!(r#"{{"part": "/dev/vdz3", "size": {size}}}"#);
+    let mut changes: Vec<(&str, &str)> = vec![("create", &create), ("shrink", &shrink)];
+    changes.extend_from_slice(extra);
+    (manual_plan(&changes), size, start)
+}
+
+fn ntfsresize_resizes(a: &[String]) -> bool {
+    a[0] == "ntfsresize" && a.iter().any(|x| x == "--size")
+}
+
+/// YGG-309: Windows' partition shrunk to make room beside it: step 1 reads it again (ntfsresize --info, hiberfil.sys, the
+/// journal), then step 2 runs ntfsresize's dry run, the shrink of the file system (its question answered, never --force), the
+/// partition's new end (sfdisk -N: its start and the rest kept), and only then makes the new partition in the room made.
+#[test]
+fn shrinking_windows_the_file_system_first_then_its_partition_then_the_new_one() {
+    let live = Live::new();
+    let mut f = live.fake();
+    f.disks[0] = Disk::windows_full("/dev/vdz");
+    let start_before = f.disks[0].parts[2].start;
+    let (p, size, start) = shrink_plan(100, &[]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let at = |what: &str, found: &dyn Fn(&[String], Option<&str>) -> bool| {
+        f.calls.iter().position(|(a, i)| found(a, i.as_deref())).unwrap_or_else(|| panic!("no {what}: {:?}", f.calls))
+    };
+    let size_text = size.to_string();
+    let info = at("info", &|a, _| a == ["ntfsresize", "--info", "--no-progress-bar", "/dev/vdz3"]);
+    let hiberfil = at("hiberfil.sys", &|a, _| a == ["ntfscat", "/dev/vdz3", "hiberfil.sys"]);
+    let journal = at("journal", &|a, _| a == ["ntfscat", "-i", "2", "/dev/vdz3"]);
+    let dry =
+        at("dry run", &|a, i| a == ["ntfsresize", "--no-action", "--no-progress-bar", "--size", &size_text, "/dev/vdz3"] && i == Some(""));
+    let real = at("shrink", &|a, i| a == ["ntfsresize", "--no-progress-bar", "--size", &size_text, "/dev/vdz3"] && i == Some("y\n"));
+    let end = at("the partition's end", &|a, i| {
+        a == ["sfdisk", "--wipe", "never", "--wipe-partitions", "never", "-N", "3", "/dev/vdz"] && i == Some(&format!(", {}\n", size / 512))
+    });
+    let new = at("the new partition", &|a, _| a.len() > 1 && a[..2] == ["sfdisk", "--append"]);
+    assert!(info < hiberfil && hiberfil < journal && journal < dry && dry < real && real < end && end < new, "{:?}", f.calls);
+    assert!(!f.calls.iter().any(|(a, _)| a[0] == "ntfsresize" && a.iter().any(|x| x == "--force" || x == "-f")), "never forced");
+    // the partition: its start kept, its end where the plan put it, the file system as big; marked to be checked
+    let c = f.disks[0].parts.iter().find(|q| q.n == 3).unwrap();
+    assert_eq!((c.start, c.sectors * 512), (start_before, size));
+    let n = c.ntfs.as_ref().unwrap();
+    assert_eq!(n.size, size);
+    assert!(n.dirty, "chkdsk runs at Windows' next start");
+    // the new / right after it, in the room made
+    let r = f.disks[0].parts.iter().find(|q| q.n == 4).unwrap();
+    assert_eq!((r.start * 512, r.sectors * 512), (start, 100 * fake::GB));
+    assert_eq!(start_before * 512 + size, start, "Windows ends where the new partition starts");
+    let out = plain(&f.out);
+    let step = |n: &str| out.iter().position(|l| l.starts_with(&format!("STEP {n} "))).unwrap();
+    let said = |text: &str| out.iter().position(|l| l.contains(text)).unwrap_or_else(|| panic!("{text}: {out:?}"));
+    assert!(said("checking Windows' partition /dev/vdz3 before shrinking it") < step("2"));
+    assert!(step("2") < said("shrinking Windows' partition /dev/vdz3"));
+    assert!(said("Windows checks its disk at its next start") < step("3"));
+    assert_eq!(out.last().unwrap(), "DONE");
+}
+
+/// A dry run that fails, or a shrink that fails, stops the install with ntfsresize's words before the partition table is
+/// touched: nothing but sfdisk's reading of the table, no partition made, Windows' partition as it was.
+#[test]
+fn a_failing_dry_run_or_shrink_leaves_the_partition_table_untouched() {
+    for (failing, said) in [
+        (&["ntfsresize", "--no-action"][..], "nothing on the disk was changed. ntfsresize's dry run said: failed (made up)"),
+        (&["ntfsresize", "--no-progress-bar", "--size"][..], "the partition table was not changed. ntfsresize said: failed (made up)"),
+    ] {
+        let live = Live::new();
+        let mut f = live.fake();
+        f.disks[0] = Disk::windows_full("/dev/vdz");
+        f.fail.push(failing.iter().map(|x| x.to_string()).collect());
+        let before = format!("{:?}", f.disks[0]);
+        let (p, _, _) = shrink_plan(100, &[]);
+        assert_eq!(live.run(&mut f, &[], &p), 1, "{:?}", f.out);
+        let error = f.out.iter().find(|l| l.starts_with("ERROR")).unwrap();
+        assert!(error.starts_with("ERROR Windows' partition /dev/vdz3 ") && error.ends_with(said), "{error}");
+        assert!(f.calls.iter().all(|(a, _)| a[0] != "sfdisk" || a[1] == "-J"), "{:?}", f.calls);
+        // (the clean-up after a failure closes what might be open: cryptsetup close changes no disk)
+        let made = |a: &[String]| a[0] == "wipefs" || a[0].starts_with("mkfs") || (a[0] == "cryptsetup" && a[1] != "close");
+        assert!(!f.calls.iter().any(|(a, _)| made(a)), "{:?}", f.calls);
+        assert_eq!(format!("{:?}", f.disks[0]), before, "Windows' partition and the table as they were");
+        if failing[1] == "--no-action" {
+            assert!(!f.calls.iter().any(|(a, _)| ntfsresize_resizes(a) && a[1] != "--no-action"), "no shrink after a failed dry run");
+        }
+    }
+}
+
+/// A Windows hibernated or shut down with Fast Startup on, its journal unclean or kept for a fast start, its volume marked to
+/// be checked, or its partition mounted: step 1 refuses with the reason, and ntfsresize is never asked to resize.
+#[test]
+fn a_volume_windows_left_in_use_is_refused_before_anything_changes() {
+    let mut hibr = b"HIBR".to_vec();
+    hibr.resize(64 * 1024, 0);
+    // what Windows left, how, and the reason given
+    type Case = (&'static str, Box<dyn Fn(&mut fake::Partition)>, &'static str);
+    let cases: [Case; 6] = [
+        (
+            "hibernated",
+            Box::new(move |c| c.ntfs.as_mut().unwrap().hiberfil = Some(hibr.clone())),
+            "Windows is hibernated or was shut down with Fast Startup on",
+        ),
+        (
+            "fast start",
+            Box::new(|c| c.ntfs.as_mut().unwrap().journal = fake::journal(70_000, (2, 0), true)),
+            "Windows kept its disk open for a fast start",
+        ),
+        (
+            "unclean",
+            Box::new(|c| c.ntfs.as_mut().unwrap().journal = fake::journal(70_000, (1, 1), false)),
+            "Windows was not shut down properly",
+        ),
+        ("dirty", Box::new(|c| c.ntfs.as_mut().unwrap().dirty = true), "Windows has marked it to be checked"),
+        ("short hiberfil.sys", Box::new(|c| c.ntfs.as_mut().unwrap().hiberfil = Some(vec![0; 100])), "Windows is hibernated"),
+        ("mounted", Box::new(|c| c.mounted = true), "/dev/vdz3 is in use (mounted)"),
+    ];
+    for (what, make, reason) in cases {
+        let live = Live::new();
+        let mut f = live.fake();
+        f.disks[0] = Disk::windows_full("/dev/vdz");
+        make(&mut f.disks[0].parts[2]);
+        let (p, _, _) = shrink_plan(100, &[]);
+        assert_eq!(live.run(&mut f, &[], &p), 1, "{what}: {:?}", f.out);
+        let out = plain(&f.out);
+        let error = out.iter().find(|l| l.starts_with("ERROR")).unwrap();
+        assert!(error.contains(reason), "{what}: {error}");
+        if what != "mounted" {
+            assert!(error.starts_with("ERROR Windows' partition /dev/vdz3 cannot be shrunk now: "), "{what}: {error}");
+        }
+        assert!(!out.iter().any(|l| l.starts_with("STEP 2 ")), "{what}: stopped in step 1");
+        assert!(!f.calls.iter().any(|(a, _)| ntfsresize_resizes(a)), "{what}: {:?}", f.calls);
+        assert!(f.calls.iter().all(|(a, _)| a[0] != "sfdisk"), "{what}");
+    }
+    // a working Windows: shrunk (the same plan, nothing changed in it)
+    let live = Live::new();
+    let mut f = live.fake();
+    f.disks[0] = Disk::windows_full("/dev/vdz");
+    assert_eq!(live.run(&mut f, &[], &shrink_plan(100, &[]).0), 0, "{:?}", f.out);
+}
+
+/// Windows keeps its used space and 20 GB (or a tenth) free: a plan that shrinks it further is refused in step 1 with the
+/// numbers; one at exactly the smallest size goes through.
+#[test]
+fn windows_is_never_shrunk_below_what_it_keeps() {
+    use install_system::ntfs;
+    let d = Disk::windows_full("/dev/vdz");
+    let c = &d.parts[2];
+    let n = c.ntfs.as_ref().unwrap();
+    // as the probe reads it: its used space in whole MB of 1,000,000
+    let used = (n.used + 999_999) / 1_000_000 * 1_000_000;
+    let smallest = ntfs::smallest(used, n.min);
+    let used_all: Vec<(i128, i128)> = d.parts.iter().map(|q| (q.start * 512, q.sectors * 512)).collect();
+    let room = ntfs::room(&used_all, d.size, (c.start * 512, c.sectors * 512), smallest);
+    let most = room.most;
+    // a MiB more for the new system than Windows can give
+    let too_far = room.shrunk(most + fake::MIB);
+    let create =
+        format!(r#"[{{"id": "r", "start": {}, "size": {}, "kind": "linux"}}]"#, room.new_start(most + fake::MIB), most + fake::MIB);
+    let shrink = format!(r#"{{"part": "/dev/vdz3", "size": {too_far}}}"#);
+    let live = Live::new();
+    let mut f = live.fake();
+    f.disks[0] = d.clone();
+    assert_eq!(live.run(&mut f, &[], &manual_plan(&[("create", &create), ("shrink", &shrink)])), 1);
+    assert!(
+        f.out.contains(&format!(
+            "ERROR Windows' partition /dev/vdz3 cannot be shrunk below {} MB: Windows uses {} MB of it and keeps 20 GB or a tenth of it free",
+            smallest / fake::MIB,
+            used / fake::MIB
+        )),
+        "{:?}",
+        f.out
+    );
+    assert!(!f.calls.iter().any(|(a, _)| ntfsresize_resizes(a)));
+    // all the room there is: Windows at its smallest
+    let create = format!(r#"[{{"id": "r", "start": {}, "size": {most}, "kind": "linux"}}]"#, room.new_start(most));
+    let shrink = format!(r#"{{"part": "/dev/vdz3", "size": {}}}"#, room.shrunk(most));
+    let mut f = live.fake();
+    f.disks[0] = d;
+    assert_eq!(live.run(&mut f, &[], &manual_plan(&[("create", &create), ("shrink", &shrink)])), 0, "{:?}", f.out);
+    assert_eq!(f.disks[0].parts[2].sectors * 512, room.shrunk(most));
+    assert!(room.shrunk(most) >= smallest);
+}
+
+/// `--probe DISK`: the disk read as root (a FAT's free space, each NTFS partition's state), reading only; never as the live
+/// user, and only a disk it could install onto.
+#[test]
+fn the_probe_reads_windows_partition_and_changes_nothing() {
+    let live = Live::new();
+    let mut f = live.fake();
+    f.disks[0] = Disk::windows_full("/dev/vdz");
+    assert_eq!(live.run(&mut f, &["--probe", "/dev/vdz"], ""), 0, "{:?}", f.out);
+    let d = install_system::pyjson::loads(&f.out[0], 20).unwrap();
+    assert_eq!(d.at("path").as_str(), Some("/dev/vdz"));
+    let parts = d.at("partitions").as_list().unwrap();
+    assert_eq!(parts[0].at("fs_free").whole(), Some(270 * fake::MIB), "the EFI partition's free space, read as root");
+    assert_eq!(*parts[0].at("ntfs"), install_system::pyjson::Py::None);
+    let n = parts[2].at("ntfs");
+    assert_eq!(n.at("used").whole(), Some((150 * fake::GB + 999_999) / 1_000_000 * 1_000_000));
+    assert_eq!(n.at("min").whole(), Some(140 * fake::GB));
+    assert_eq!(n.at("windows"), &install_system::pyjson::Py::Bool(true));
+    assert_eq!(*n.at("refused"), install_system::pyjson::Py::None);
+    // reading only: lsblk, and ntfsresize --info, ntfscat and ntfsls on Windows' partition
+    for (a, _) in &f.calls {
+        assert!(matches!(a[0].as_str(), "lsblk" | "findmnt" | "ntfsresize" | "ntfscat" | "ntfsls"), "{a:?}");
+        assert!(a[0] != "ntfsresize" || a[1..] == ["--info", "--no-progress-bar", "/dev/vdz3"], "{a:?}");
+    }
+    // a hibernated Windows: the reason, in words
+    let mut f = live.fake();
+    f.disks[0] = Disk::windows_full("/dev/vdz");
+    f.disks[0].parts[2].ntfs.as_mut().unwrap().hiberfil = Some(b"HIBR".repeat(1024));
+    assert_eq!(live.run(&mut f, &["--probe", "/dev/vdz"], ""), 0);
+    let d = install_system::pyjson::loads(&f.out[0], 20).unwrap();
+    let refused = d.at("partitions").as_list().unwrap()[2].at("ntfs").at("refused").as_str().unwrap().to_string();
+    assert!(refused.starts_with("Windows is hibernated or was shut down with Fast Startup on"), "{refused}");
+    // as the live user: nothing run
+    let mut f = live.fake();
+    f.euid = 1000;
+    assert_eq!(live.run(&mut f, &["--probe", "/dev/vdz"], ""), 1);
+    assert_eq!(f.out, ["ERROR yggdrasil-install-system --probe needs root"]);
+    assert!(f.calls.is_empty());
+    // the live USB, or no disk at all
+    for disk in ["/dev/sdy", "/dev/nope"] {
+        let mut f = live.fake();
+        assert_eq!(live.run(&mut f, &["--probe", disk], ""), 2);
+        assert_eq!(f.out, [format!("ERROR {disk} is not a disk it could install onto")]);
+        assert!(!f.calls.iter().any(|(a, _)| a[0].starts_with("ntfs")));
+    }
 }

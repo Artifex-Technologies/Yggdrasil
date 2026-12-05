@@ -5,7 +5,7 @@
 
 use install_system::install::Host;
 use install_system::py::R;
-use install_system::sys::{Clock, Job, Output, System};
+use install_system::sys::{Clock, Head, Job, Output, System};
 use libfuzzer_sys::fuzz_target;
 
 #[derive(Default)]
@@ -42,6 +42,10 @@ impl System for Nothing {
     }
     fn fat_free(&mut self, _dev: &str) -> Option<i128> {
         None
+    }
+    fn first_bytes(&mut self, _argv: &[String], _n: usize) -> R<Head> {
+        self.calls += 1;
+        Ok(Head { bytes: vec![], code: Some(1), stderr: "not run\n".into() })
     }
     fn euid(&mut self) -> u32 {
         0

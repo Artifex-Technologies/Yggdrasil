@@ -3300,6 +3300,7 @@ mod tests {
                     efi: p.efi,
                     mounted: false,
                     fs_free: p.efi.then_some(200 << 20),
+                    ntfs: None,
                 })
                 .collect(),
             free: vec![],

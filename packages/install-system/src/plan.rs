@@ -317,6 +317,20 @@ pub fn check_manual(p: &Py) -> Option<String> {
         Ok(deletes) if deletes.iter().all(|n| n.whole().is_some_and(|n| n > 0)) => {}
         _ => return Some("a partition to delete is not a number".into()),
     }
+    // Windows' NTFS partition shrunk first (YGG-309): which one, and its new size in bytes
+    match p.at("shrink") {
+        Py::None => {}
+        sh if sh.as_dict().is_some() => {
+            let part_ok = sh.at("part").as_str().is_some_and(device_ok);
+            if !part_ok || sh.at("size").whole().is_none_or(|s| s < MIB) {
+                return Some("the partition to shrink is not described properly".into());
+            }
+            if p.at("new_table").truthy() {
+                return Some("a partition cannot be shrunk on a new partition table".into());
+            }
+        }
+        _ => return Some("the partition to shrink is not described properly".into()),
+    }
     let uses: Vec<&Py> = match p.at("use") {
         v if !v.truthy() => vec![],
         Py::List(l) => l.iter().map(|u| if u.as_dict().is_some() { u } else { &NONE }).collect(),

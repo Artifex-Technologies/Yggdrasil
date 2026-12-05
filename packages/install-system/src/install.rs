@@ -688,7 +688,7 @@ impl<'a> Ctx<'a> {
         self.medium_checked()?;
         let disk = p.at("disk").as_str().unwrap_or("").to_string();
         let choice = self.disks()?.into_iter().find(|d| d.path.as_str() == Some(disk.as_str()));
-        let Some(choice) = choice else {
+        let Some(mut choice) = choice else {
             return stop(format!("{disk} cannot be installed onto (not a disk, read-only, or the {name} USB itself)"));
         };
         if !choice.big_enough {
@@ -699,8 +699,18 @@ impl<'a> Ctx<'a> {
             if !pycompat::split(&mounted).is_empty() {
                 return stop(format!("something on {disk} is in use (mounted); close it first"));
             }
-        } else if let Some(problem) = manual_fits(p, &choice)? {
-            return stop(problem);
+        } else {
+            // Windows' partition to be shrunk (YGG-309): read again as root now, before anything on the disk changes
+            if let Some(dev) = p.at("shrink").at("part").as_str() {
+                let q = choice.partitions.iter_mut().find(|q| q.path.as_str() == Some(dev) && q.fstype.as_str() == Some("ntfs"));
+                if let Some(q) = q.filter(|q| !q.mounted) {
+                    self.say("INFO", &format!("checking Windows' partition {dev} before shrinking it (ntfsresize --info)"))?;
+                    q.ntfs = Some(self.ntfs_state(dev)?);
+                }
+            }
+            if let Some(problem) = manual_fits(p, &choice)? {
+                return stop(problem);
+            }
         }
         // Secure Boot's state, for the log (YGG-266): reported only, the install does the same either way
         let secure_boot = crate::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
@@ -734,6 +744,22 @@ impl<'a> Ctx<'a> {
             self.run(&strings(&["wipefs", "-a", &disk]), None, true)?;
             self.run(&strings(&["sfdisk", "--wipe", "always", &disk]), Some("label: gpt\n"), true)?;
         } else {
+            // Windows' partition shrunk first (YGG-309): the file system, then the partition's end, before anything else
+            if let Some(dev) = p.at("shrink").at("part").as_str() {
+                let size = p.at("shrink").at("size").whole().unwrap_or(0);
+                let digits: String = {
+                    let rev: Vec<char> = dev.chars().rev().take_while(char::is_ascii_digit).collect();
+                    rev.into_iter().rev().collect()
+                };
+                let Ok(n) = digits.parse::<u32>() else {
+                    return stop(format!("{dev} has no partition number"));
+                };
+                let table = self.sfdisk_table(&disk)?;
+                let ss = to_int(get(&table, "sectorsize")?.unwrap_or(&Py::Int(Int::new(512))))?.value;
+                let dev = dev.to_string();
+                self.shrink_ntfs(&disk, n, &dev, size, ss)?;
+                self.settle()?;
+            }
             // a number given twice is deleted once
             let mut numbers: Vec<Int> = p
                 .at("delete")
@@ -1823,8 +1849,23 @@ pub fn manual_fits(p: &Py, d: &Disk) -> R<Option<String>> {
             Some(_) => {}
         }
     }
+    // Windows' NTFS partition to be shrunk first (YGG-309): its new size counts for the free space
+    let shrink = match p.at("shrink") {
+        Py::None => None,
+        sh => Some((sh.at("part").as_str().unwrap_or("").to_string(), sh.at("size").whole().unwrap_or(0))),
+    };
+    if let Some((partname, size)) = &shrink {
+        let q = d.partitions.iter().rev().find(|q| q.path.as_str() == Some(partname.as_str()));
+        if let Some(problem) = shrink_problem(partname, *size, q.filter(|q| !new_table && !is_deleted(q.number.value)), d, p) {
+            return Ok(Some(problem));
+        }
+    }
+    let size_now = |q: &crate::disks::Part| match &shrink {
+        Some((partname, size)) if q.path.as_str() == Some(partname.as_str()) => *size,
+        _ => q.size.value,
+    };
     let kept: Vec<(i128, i128)> =
-        d.partitions.iter().filter(|q| !is_deleted(q.number.value)).map(|q| (q.start.value, q.size.value)).collect();
+        d.partitions.iter().filter(|q| !is_deleted(q.number.value)).map(|q| (q.start.value, size_now(q))).collect();
     let gaps = free_space(&kept, MIB, d.size.value - MIB);
     let mut taken: Vec<(i128, i128)> = vec![];
     let creates = p.at("create").as_list().unwrap_or(&[]);
@@ -1881,6 +1922,45 @@ pub fn manual_fits(p: &Py, d: &Disk) -> R<Option<String>> {
         }
     }
     Ok(None)
+}
+
+/// What is wrong with shrinking `partname` (`q`, None when it is not a partition on the disk or is being deleted) to `size`
+/// bytes (YGG-309), or None: an NTFS partition, not in use or used by the plan, made smaller and ending on a MiB, and no smaller
+/// than Windows' smallest (ntfs.rs), with nothing the root side found against shrinking it now.
+fn shrink_problem(partname: &str, size: i128, q: Option<&crate::disks::Part>, d: &Disk, p: &Py) -> Option<String> {
+    let Some(q) = q else {
+        return Some(format!("{partname} is not a partition on {} (or it is being deleted)", d.path.py_str()));
+    };
+    if q.fstype.as_str() != Some("ntfs") {
+        return Some(format!("{partname} is not an NTFS partition: only Windows' NTFS partition can be shrunk"));
+    }
+    if q.mounted {
+        return Some(format!("{partname} is in use (mounted)"));
+    }
+    if p.at("use").as_list().unwrap_or(&[]).iter().any(|u| u.at("part").as_str() == Some(partname)) {
+        return Some(format!("{partname} is shrunk, and cannot be used for the new system as well"));
+    }
+    if size <= 0 || size >= q.size.value {
+        return Some(format!("{partname} is not made smaller by the size given"));
+    }
+    if (q.start.value + size) % MIB != 0 {
+        return Some(format!("{partname} shrunk to {size} bytes would not end on a MiB boundary"));
+    }
+    let Some(n) = &q.ntfs else {
+        return Some(format!("Windows' partition {partname} was not checked before shrinking it"));
+    };
+    if let Some(why) = &n.refused {
+        return Some(format!("Windows' partition {partname} cannot be shrunk now: {why}"));
+    }
+    if size < n.smallest() {
+        return Some(format!(
+            "Windows' partition {partname} cannot be shrunk below {} MB: Windows uses {} MB of it and keeps {} GB or a tenth of it free",
+            n.smallest() / MIB,
+            n.used / MIB,
+            crate::ntfs::KEEP_FREE / GIB
+        ));
+    }
+    None
 }
 
 /// A keyring folder copied with its modes (gnupg's private-keys-v1.d is 700, its keys 600): folders and files only, never the
@@ -1994,6 +2074,7 @@ mod tests {
             efi,
             mounted: false,
             fs_free,
+            ntfs: None,
         };
         let windows = 200 * GIB;
         Disk {
@@ -2028,6 +2109,69 @@ mod tests {
             OTHER_NESTING,
         )
         .unwrap()
+    }
+
+    /// YGG-309: a plan that shrinks Windows' partition (to 150 GB here) and puts the new system in the room made: refused
+    /// unless it is Windows' NTFS partition, read before (step 1 or --probe) and not refused, shrunk no further than it keeps,
+    /// ending on a MiB, and not used for the new system as well.
+    #[test]
+    fn a_shrink_of_windows_is_checked_before_anything_runs() {
+        let windows_at = 117 * MIB;
+        // the plan: `shrink` (none: Windows kept whole), the new / at `start`, and `more` partitions used
+        let plan = |shrink: Option<(&str, i128)>, start: i128, more: &str| {
+            let shrink = shrink.map(|(part, size)| format!(r#""shrink": {{"part": "{part}", "size": {size}}},"#)).unwrap_or_default();
+            loads(
+                &format!(
+                    r#"{{"disk": "/dev/vda", "mode": "manual", "new_table": false, "delete": [], {shrink}
+                    "create": [{{"id": "a", "start": {start}, "size": {}, "kind": "linux"}}],
+                    "use": [{{"part": "/dev/vda1", "mount": "/boot/efi", "format": null}}, {more}
+                            {{"part": "new:a", "mount": "/", "format": "btrfs"}}]}}"#,
+                    100 * GIB
+                ),
+                OTHER_NESTING,
+            )
+            .unwrap()
+        };
+        let to = |part: &str, size: i128| plan(Some((part, size)), windows_at + size, "");
+        let read = |n: Option<crate::ntfs::Ntfs>| {
+            let mut d = beside_windows(100, Some(200 * MIB));
+            d.partitions[2].ntfs = n;
+            d
+        };
+        let fine = || read(Some(crate::ntfs::Ntfs { used: 60 * GIB, min: 55 * GIB, windows: true, refused: None }));
+        let refused = |p: &Py, d: &Disk| manual_fits(p, d).unwrap().unwrap_or_default();
+        let shrunk = to("/dev/vda3", 150 * GIB);
+        assert_eq!(manual_fits(&shrunk, &fine()).unwrap(), None);
+        // the same new partition without the shrink overlaps Windows
+        assert!(manual_fits(&plan(None, windows_at + 150 * GIB, ""), &fine()).unwrap().is_some());
+        assert_eq!(refused(&shrunk, &read(None)), "Windows' partition /dev/vda3 was not checked before shrinking it");
+        let hibernated = read(Some(crate::ntfs::Ntfs::refused(crate::ntfs::Refusal::Hibernated)));
+        assert!(refused(&shrunk, &hibernated)
+            .starts_with("Windows' partition /dev/vda3 cannot be shrunk now: Windows is hibernated or was shut down with Fast Startup on"));
+        // 60 GB used: 80 GB at least (60 + 20; a tenth free decides from 180 GB used on)
+        assert_eq!(
+            refused(&to("/dev/vda3", 70 * GIB), &fine()),
+            "Windows' partition /dev/vda3 cannot be shrunk below 81920 MB: Windows uses 61440 MB of it and keeps 20 GB or a tenth of \
+             it free"
+        );
+        assert_eq!(manual_fits(&to("/dev/vda3", 80 * GIB), &fine()).unwrap(), None);
+        assert_eq!(
+            refused(&to("/dev/vda1", 50 * MIB), &fine()),
+            "/dev/vda1 is not an NTFS partition: only Windows' NTFS partition can be shrunk"
+        );
+        assert_eq!(refused(&to("/dev/vda3", 200 * GIB), &fine()), "/dev/vda3 is not made smaller by the size given");
+        assert_eq!(
+            refused(&plan(Some(("/dev/vda3", 150 * GIB + 512)), windows_at + 151 * GIB, ""), &fine()),
+            format!("/dev/vda3 shrunk to {} bytes would not end on a MiB boundary", 150 * GIB + 512)
+        );
+        assert_eq!(refused(&to("/dev/vda9", 150 * GIB), &fine()), "/dev/vda9 is not a partition on /dev/vda (or it is being deleted)");
+        let mut mounted = fine();
+        mounted.partitions[2].mounted = true;
+        assert_eq!(refused(&shrunk, &mounted), "/dev/vda3 is in use (mounted)");
+        // shrunk, and used for the new system as well
+        let twice =
+            plan(Some(("/dev/vda3", 150 * GIB)), windows_at + 150 * GIB, r#"{"part": "/dev/vda3", "mount": "/home", "format": null},"#);
+        assert_eq!(refused(&twice, &fine()), "/dev/vda3 is shrunk, and cannot be used for the new system as well");
     }
 
     /// YGG-267: Windows' own 100 MB EFI partition is used as it is when its file system has room for GRUB and for Windows'

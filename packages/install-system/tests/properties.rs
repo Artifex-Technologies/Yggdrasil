@@ -156,8 +156,21 @@ fn manual() -> impl Strategy<Value = String> {
     );
     let delete = prop::sample::select(vec![vec![], vec![], vec![], vec![], vec![3], vec![3, 2], vec![2], vec![9], vec![1]]);
     let new_table = prop::sample::select(vec!["false", "false", "false", "false", "false", "true", "null", "\"false\""]);
-    (root_start, root_size, second, esp, root, extra, delete, new_table, any::<bool>()).prop_map(
-        |(rs, rz, second, esp, root, extra, delete, new_table, encrypt)| {
+    // Windows' partition shrunk (YGG-309): far enough, too far (60 GB used), the wrong partition or disk, not described
+    let shrink = prop::option::weighted(
+        0.25,
+        prop::sample::select(vec![
+            r#"{"part": "/dev/vdz3", "size": 107374182400}"#.to_string(),
+            r#"{"part": "/dev/vdz3", "size": 214748364800}"#.to_string(),
+            r#"{"part": "/dev/vdz3", "size": 53687091200}"#.to_string(),
+            r#"{"part": "/dev/vdz2", "size": 8388608}"#.to_string(),
+            r#"{"part": "/dev/vdy3", "size": 107374182400}"#.to_string(),
+            r#"{"part": "vdz3", "size": 1}"#.to_string(),
+            "true".to_string(),
+        ]),
+    );
+    (root_start, root_size, second, esp, root, extra, delete, new_table, any::<bool>(), shrink).prop_map(
+        |(rs, rz, second, esp, root, extra, delete, new_table, encrypt, shrink)| {
             let mut create = vec![format!(r#"{{"id": "a", "start": {rs}, "size": {rz}, "kind": "linux"}}"#)];
             if let Some((st, sz, k)) = second {
                 create.push(format!(r#"{{"id": "b", "start": {st}, "size": {sz}, "kind": "{k}"}}"#));
@@ -169,15 +182,20 @@ fn manual() -> impl Strategy<Value = String> {
             if let Some((p, m, f)) = extra {
                 uses.push(format!(r#"{{"part": "{p}", "mount": "{m}", "format": {f}}}"#));
             }
-            fake::plan_with(&[
-                ("mode", "\"manual\""),
-                ("new_table", new_table),
-                ("delete", &format!("{delete:?}")),
-                ("create", &format!("[{}]", create.join(", "))),
-                ("use", &format!("[{}]", uses.join(", "))),
-                ("encrypt", if encrypt { "true" } else { "false" }),
-                ("encrypt_password", "\"pw-DISK-secret-2\""),
-            ])
+            let mut changes = vec![
+                ("mode", "\"manual\"".to_string()),
+                ("new_table", new_table.to_string()),
+                ("delete", format!("{delete:?}")),
+                ("create", format!("[{}]", create.join(", "))),
+                ("use", format!("[{}]", uses.join(", "))),
+                ("encrypt", if encrypt { "true" } else { "false" }.to_string()),
+                ("encrypt_password", "\"pw-DISK-secret-2\"".to_string()),
+            ];
+            if let Some(shrink) = shrink {
+                changes.push(("shrink", shrink));
+            }
+            let changes: Vec<(&str, &str)> = changes.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            fake::plan_with(&changes)
         },
     )
 }
@@ -187,13 +205,22 @@ fn changed() -> impl Strategy<Value = String> {
     (prop::sample::select(KEYS[..16].to_vec()), json()).prop_map(|(k, v)| fake::plan_with(&[(k, &v)]))
 }
 
-const DISK_TOOLS: [&str; 9] = ["wipefs", "sfdisk", "mkfs.btrfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "mkswap", "cryptsetup", "mount"];
+const DISK_TOOLS: [&str; 10] =
+    ["wipefs", "sfdisk", "mkfs.btrfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "mkswap", "cryptsetup", "mount", "ntfsresize"];
+
+/// The chosen disk: Windows on it shut down properly, 60 GB of it used, so it can be shrunk to 80 GB.
+fn windows(path: &str) -> Disk {
+    let mut d = Disk::windows(path);
+    let c = &mut d.parts[2];
+    c.ntfs = Some(fake::Ntfs::clean(c.sectors * 512, 60 * fake::GB, 55 * fake::GB));
+    d
+}
 
 /// Runs a plan on a computer with Windows on /dev/vdz (the chosen disk) and on /dev/vdy, and checks what it may and may not do.
 fn check(plan: &str) -> Result<(), TestCaseError> {
     let live = Live::new();
     let mut f = live.fake();
-    f.disks = vec![Disk::windows("/dev/vdz"), Disk::windows("/dev/vdy"), Disk::empty("/dev/sdy", 16 * fake::GB)];
+    f.disks = vec![windows("/dev/vdz"), Disk::windows("/dev/vdy"), Disk::empty("/dev/sdy", 16 * fake::GB)];
     let before: Vec<u32> = f.disks[0].parts.iter().map(|q| q.n).collect();
     let code = live.run(&mut f, &[], plan);
     prop_assert!([0, 1, 2].contains(&code));
@@ -214,7 +241,18 @@ fn check(plan: &str) -> Result<(), TestCaseError> {
     }
     prop_assert_eq!(f.disks[1].parts.len(), 3, "the other disk is as it was");
     let p = install_system::read_plan(plan.as_bytes()).unwrap();
-    let wiped = f.calls.iter().any(|(a, _)| a[0] == "wipefs" || (a[0] == "sfdisk" && a[1] == "--wipe"));
+    // Windows' file system resized only as the plan's shrink names it, after a dry run of the same
+    let shrink = p.at("shrink").at("part").as_str();
+    let resized: Vec<&Vec<String>> =
+        f.calls.iter().map(|(a, _)| a).filter(|a| a[0] == "ntfsresize" && a.contains(&"--size".to_string())).collect();
+    for a in &resized {
+        prop_assert_eq!(Some(a.last().unwrap().as_str()), shrink, "resized {:?}", a);
+    }
+    if let Some(real) = resized.iter().position(|a| a[1] != "--no-action") {
+        prop_assert!(real > 0 && resized[real - 1][1] == "--no-action", "no dry run before {:?}", resized[real]);
+    }
+    // (a shrink's `sfdisk --wipe never --wipe-partitions never -N` keeps everything)
+    let wiped = f.calls.iter().any(|(a, _)| a[0] == "wipefs" || (a[0] == "sfdisk" && a[1] == "--wipe" && a[2] != "never"));
     let whole = p.at("mode").as_str() == Some("erase") || p.at("new_table") == &Py::Bool(true);
     prop_assert!(!wiped || whole, "the table was wiped for a plan that keeps it");
     if !whole {
@@ -269,7 +307,7 @@ fn some_random_manual_plans_get_installed() {
         let plan = manual().new_tree(&mut runner).unwrap().current();
         let live = Live::new();
         let mut f = live.fake();
-        f.disks = vec![Disk::windows("/dev/vdz"), Disk::windows("/dev/vdy")];
+        f.disks = vec![windows("/dev/vdz"), Disk::windows("/dev/vdy")];
         if live.run(&mut f, &[], &plan) == 0 {
             done += 1;
         }
@@ -289,7 +327,7 @@ fn why_random_manual_plans_stop() {
         let plan = manual().new_tree(&mut runner).unwrap().current();
         let live = Live::new();
         let mut f = live.fake();
-        f.disks = vec![Disk::windows("/dev/vdz"), Disk::windows("/dev/vdy")];
+        f.disks = vec![windows("/dev/vdz"), Disk::windows("/dev/vdy")];
         live.run(&mut f, &[], &plan);
         *why.entry(f.out.last().unwrap().clone()).or_default() += 1;
     }

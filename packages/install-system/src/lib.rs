@@ -20,9 +20,15 @@
 //!          {"part": "new:a", "mount": "/", "format": "btrfs"}],
 //!  "encrypt": true, "encrypt_password": "...", ...}    (encryption is for / only)
 //! (The window's "Install beside Windows" is such a plan, made for the person: src/beside.rs.)
+//! With too little free space beside Windows, the plan can shrink Windows' NTFS partition first, to a size in bytes (its end on
+//! a MiB boundary), and put the new partition in the room made (src/ntfs.rs):
+//!  "shrink": {"part": "/dev/nvme0n1p3", "size": 644245094400}
 //!
 //! yggdrasil-install-system --check < plan.json      only check the plan, change nothing
 //! yggdrasil-install-system --disks                  the disks it could install onto (JSON), with their partitions and free space
+//! yggdrasil-install-system --probe DISK             one of them read as root (JSON, as --disks writes a disk): a FAT's free
+//!                                                    space, and whether each NTFS partition can be shrunk and how far
+//!                                                    (src/ntfs.rs); reads only
 //! yggdrasil-install-system --prefetch < choices      fetch beforehand what the install will download (src/prefetch.rs):
 //!                                                    {"browsers": [...], "extras": [...]} on one line; stops when stdin closes
 //! yggdrasil-install-system --unattended             virtual-machine tests only: the plan from a drive of its own
@@ -52,6 +58,7 @@ pub mod disks;
 pub mod esp;
 pub mod install;
 pub mod medium;
+pub mod ntfs;
 pub mod plan;
 pub mod prefetch;
 pub mod py;
@@ -216,6 +223,26 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
         return match ctx.disks() {
             Ok(found) => match ctx.sys.out(&Py::List(found.iter().map(|d| d.to_py()).collect()).dumps()) {
                 Ok(()) => 0,
+                Err(e) => traceback(ctx.sys, e),
+            },
+            Err(e) => traceback(ctx.sys, e),
+        };
+    }
+    if first == Some("--probe") {
+        if ctx.sys.euid() != 0 {
+            return match ctx.say("ERROR", &format!("{PROG} --probe needs root")) {
+                Ok(()) => 1,
+                Err(e) => traceback(ctx.sys, e),
+            };
+        }
+        let disk = args.get(1).cloned().unwrap_or_default();
+        return match ctx.probe(&disk) {
+            Ok(Some(d)) => match ctx.sys.out(&d.to_py().dumps()) {
+                Ok(()) => 0,
+                Err(e) => traceback(ctx.sys, e),
+            },
+            Ok(None) => match ctx.say("ERROR", &format!("{disk} is not a disk it could install onto")) {
+                Ok(()) => 2,
                 Err(e) => traceback(ctx.sys, e),
             },
             Err(e) => traceback(ctx.sys, e),
