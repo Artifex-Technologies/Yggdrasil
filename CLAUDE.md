@@ -34,7 +34,7 @@ Labyrinth OS; packages are `VERSION-<build number>`.
 - Privacy: no personal details in commits, code or docs: no names of people, account names, hostnames, IPs, MACs, SSIDs,
   serials or emails. Write docs in the first person as the owner ("I decided"), and "Sarina", not "her". Scan the staged diff
   before every push.
-- Push as you go; stage files by explicit path, `git pull --rebase` before pushing.
+- Land work through pull requests: one per finished item, on a branch named after its ID, merged with a merge commit once CI is green (`gh pr merge --merge --delete-branch`); small doc fixes may go straight to main. Stage files by explicit path, `git pull --rebase` before pushing.
 - Never touch the running desktop, its displays or input devices from a session or a test: the compositor is tried headless,
   nested, or in a virtual machine, never on the live session; tests use stand-ins and fixtures, never the real system.
 - Yggdrasil must stay light and quick on any machine, down to a Raspberry Pi (aarch64): nothing drawn while nothing changes, no
