@@ -1,5 +1,5 @@
 #!/bin/sh
-# sandbox.sh WORLD COMMAND...: for the cancel tests and the parity runs. Started inside `unshare -rm` (a user and mount
+# sandbox.sh WORLD COMMAND...: for the cancel tests. Started inside `unshare -rm` (a user and mount
 # namespace of its own, gone with the process tree): an empty /run/user with WORLD/agora as /run/user/1000/agora, and
 # WORLD/cache as pacman's /var/cache/pacman/pkg, so nothing of the real ones is seen or touched.
 w=$1

@@ -564,7 +564,7 @@ thread_local! {
 }
 
 /// The merged service's dry run: every line this thread prints starts with "[tag] ", so each part's account can be told
-/// from the others' (parity/compare.py compares them part by part with the helpers run one by one).
+/// from the others'.
 pub fn set_tag(tag: Option<&'static str>) {
     TAG.with(|t| t.set(tag));
 }

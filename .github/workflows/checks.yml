@@ -203,7 +203,7 @@ jobs:
           su ci -c "cd '$GITHUB_WORKSPACE' && for d in packages/pkgbuilds/*/; do (cd \$d && makepkg --printsrcinfo >/dev/null) || exit 1; done"
       - name: The compositor package's install note names the builds left in /usr/local
         run: tests/pkgbuilds/compositor_install.sh
-      - name: No lock file holds blocking 1.7.0 (its idle threads never exit; docs/DESKTOP.md)
+      - name: No lock file holds blocking 1.7.0 (its idle threads never exit; docs/PANEL.md)
         run: |
           bad=""
           for f in packages/*/Cargo.lock; do

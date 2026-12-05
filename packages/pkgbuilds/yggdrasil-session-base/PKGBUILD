@@ -3,9 +3,8 @@
 # log-out yggdrasil-logout (Rust, packages/wm: they speak to whichever compositor runs), the magnifier and the screen reader
 # switch (packages/session), and the rule that lets the person at the screen read their own mice and touchpads.
 #
-# yggdrasil-compositor depends on it. Until 2026-11-29 all of this was inside yggdrasil-session, the session on Hyprland,
-# which is gone (and yggdrasil-xmove with it, a helper only Hyprland needed): this package takes their place, so an update
-# swaps them in one step and the session's target is never missing while a desktop runs.
+# yggdrasil-compositor depends on it. conflicts/replaces stay for installs that still have the old yggdrasil-session or
+# yggdrasil-xmove packages: an update swaps them in one step and the session's target is never missing while a desktop runs.
 pkgname=yggdrasil-session-base
 pkgver=1.0.0
 pkgrel=1

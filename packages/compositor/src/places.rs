@@ -7,7 +7,7 @@
 //! (app id or X11 class, x, y, width, height in the layout's logical pixels), and its next window opens there when the middle of
 //! that spot is still on a screen (kept clear of the bar and the dock after). Only floating windows count: not tiled, maximized,
 //! full screen or minimized, at least 120 x 80; a dialog or a second window of a program that has one open is left where the
-//! program puts it. The file has had this form since the desktop ran on Hyprland, so a place kept then is still found.
+//! program puts it. The file has always had this form, so an older place is still found.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

@@ -2,7 +2,7 @@
 //! down (nothing is started), and its disks are /dev/vdz and the like. The new system goes into a scratch folder, and the live
 //! system's places (integration files, zoneinfo, /sys/firmware/efi, resolv.conf, saved networks) are scratch folders too.
 
-#![allow(dead_code)]
+#![allow(dead_code)] // each test file uses its own part
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

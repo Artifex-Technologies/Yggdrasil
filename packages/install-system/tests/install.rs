@@ -1,5 +1,5 @@
 //! The install on a made-up computer (tests/fake): the steps it says, the programs it runs, the files it leaves in the new
-//! system, and where the passwords go. (parity/compare.py compares all of this with the Python script, program by program.)
+//! system, and where the passwords go.
 
 mod fake;
 

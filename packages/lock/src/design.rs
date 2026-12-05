@@ -93,7 +93,6 @@ impl Look {
     }
 
     /// The signed-in account's own choice (its panel.conf), as the lock screen draws it.
-    #[allow(dead_code)] // the lock screen's (the login screen reads only its copy)
     pub fn own() -> Look {
         Look::of(&yggdrasil_conf::greeter::Access::of(&yggdrasil_conf::PanelConf::load()))
     }

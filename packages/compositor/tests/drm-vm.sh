@@ -12,9 +12,9 @@
 #                              foot, XWayland, fonts, wlr-randr; tty1 logs `ygg` in by itself and starts ~/drm-start
 #   drm-vm.sh deploy           copy the release builds (compositor, panel, Settings) into the guest's ~/bin
 #   drm-vm.sh start [ARGS]     start the compositor on tty1 through logind: --drm ARGS (default: the panel and Settings), with
-#                              the session's environment (session/yggdrasil-compositor-session's exports), then
+#                              the session's environment (as packages/session/src/own_session.rs sets it), then
 #                              YGG_DRM_ENV="VAR=value ..." (YGGDRASIL_COMPOSITOR_RENDERER=pixman, ..._DEBUG=1)
-#   drm-vm.sh session PKG...   the whole desktop from packages, with no Hyprland in the guest: adds Labyrinth's package
+#   drm-vm.sh session PKG...   the whole desktop from packages: adds Labyrinth's package
 #                              repository once, installs the given package files (yggdrasil-session-base, yggdrasil-compositor;
 #                              their dependencies come from the repository), and tty1 starts yggdrasil-compositor-session as
 #                              the login screen does. `drm-vm.sh start` goes back to the bare compositor from ~/bin
@@ -98,9 +98,10 @@ start)
   shift
   args=${*:---run dbus-run-session -- yggdrasil-panel --run yggdrasil-settings}
   # the session's own environment first, so the panel and programs act as they do there (the panel takes the bar and the dock
-  # away over a full screen window only in Yggdrasil's own session, XDG_CURRENT_DESKTOP); its quotes made double ones for ssh
-  env="$(grep '^export ' "$HERE/../session/yggdrasil-compositor-session" | tr "'" '"')
-"
+  # away over a full screen window only in Yggdrasil's own session, XDG_CURRENT_DESKTOP): packages/session/src/own_session.rs's
+  env='export XDG_CURRENT_DESKTOP=Yggdrasil-Compositor:Yggdrasil XDG_SESSION_DESKTOP=yggdrasil XDG_SESSION_TYPE=wayland
+export QT_QPA_PLATFORM="wayland;xcb" GDK_BACKEND="wayland,x11" MOZ_ENABLE_WAYLAND=1 ELECTRON_OZONE_PLATFORM_HINT=auto
+'
   for kv in ${YGG_DRM_ENV:-}; do env="${env}export $kv
 "; done
   ssh_ "XDG_RUNTIME_DIR=/run/user/1000 bin/yggdrasil-compositor ctl quit 2>/dev/null; sleep 1; rm -f ~/drm-session ~/drm-safe
@@ -124,7 +125,6 @@ session)
     sudo pacman -U --noconfirm $names >/dev/null
     grep -q drm-session ~/drm-start || sed -i '1a [ -f ~/drm-session ] \&\& { export LIBSEAT_BACKEND=logind; cd ~; exec yggdrasil-compositor-session > ~/session.log 2>\&1; }' ~/drm-start
     rm -f ~/drm-safe; touch ~/drm-session; sudo systemctl restart getty@tty1; sleep 14
-    echo \"Hyprland: \$(pacman -Q hyprland 2>&1 | head -1)\"
     echo \"session target: \$(XDG_RUNTIME_DIR=/run/user/1000 systemctl --user is-active yggdrasil-session.target)\"
     echo \"running: \$(ps -eo comm --no-headers | grep '^yggdrasil' | sort -u | tr '\n' ' ')\"
     journalctl --user -t yggdrasil-compositor-session --since -1min --no-pager -o cat | tail -2"

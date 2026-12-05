@@ -229,7 +229,9 @@ pub fn edit_words(change: impl FnOnce(&mut WordList)) -> Result<(Report, usize, 
 }
 
 /// Held while the word lists are read and written; dropping it releases the lock.
-pub struct Lock(#[allow(dead_code)] std::fs::File);
+pub struct Lock {
+    _file: std::fs::File,
+}
 
 pub fn lock() -> Result<Lock, String> {
     let dir = crate::words::dir();
@@ -238,7 +240,7 @@ pub fn lock() -> Result<Lock, String> {
     use std::os::fd::AsRawFd;
     // SAFETY: flock on a descriptor owned by the returned guard; closing it releases the lock
     unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
-    Ok(Lock(f))
+    Ok(Lock { _file: f })
 }
 
 fn sync_locked() -> Result<(Report, usize, usize), String> {
