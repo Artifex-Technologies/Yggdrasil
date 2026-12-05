@@ -1,0 +1,92 @@
+# Built-in apps
+
+The apps that come with Yggdrasil, each in the same egui look (packages/yggdrasil-ui). Apps offered in Agora are not here: the
+operating system's catalog lists them. Every picture is a 1920×1080 desktop with made-up data (an example account, computer,
+files and numbers); how they are made: [SCREENSHOTS.md](SCREENSHOTS.md). Each app's keys: [SHORTCUTS.md](SHORTCUTS.md).
+
+## Settings
+
+Every setting of the desktop and the computer in one window: Wi-Fi & Network, Bluetooth, Displays, Sound, Peripherals, Power,
+Appearance, Apps, Games, Security, Users, Date & Time and the rest. Pages for what the operating system adds (an assistant, a
+security monitor) appear only when it provides them. Every page with a picture: [APPS_SETTINGS.md](APPS_SETTINGS.md).
+
+![Settings > Appearance](../assets/screenshots/settings-appearance.png)
+
+## Minos, the file manager
+
+Tabs, places, details with chosen columns, a preview pane, queued copies and moves, and cloud drives. It is also every
+program's open and save dialog (through the portal). Right-click > Remove hidden info and Scrub location sounds write a cleaned
+copy beside a file. Keys and menus: [keys/minos.md](keys/minos.md).
+
+![Minos: tabs, places, details](../assets/screenshots/minos-explorer.png)
+
+![Minos: right-click > Scrub location sounds and Remove hidden info](../assets/screenshots/minos-privacy-menu.png)
+
+![Minos's own settings](../assets/screenshots/minos-settings.png)
+
+## Agora, the app store
+
+The operating system's catalog, the Arch repositories, the AUR and Flathub in one place, with apps whose name imitates another
+marked "Look-alike name": [MARKETPLACE.md](MARKETPLACE.md).
+
+![Agora](../assets/screenshots/marketplace.png)
+
+## Notes
+
+Plain text in tabs, laid out like Windows 11's Notepad. Every tab is kept on disk as it is typed, so closing never asks to save
+and the tabs come back after a restart or a crash: [packages/notes](../packages/notes/README.md).
+
+![Notes](../assets/screenshots/notes.png)
+
+## Calculator
+
+A standard calculator with a history that turns scientific when the window is widened: [keys/calculator.md](keys/calculator.md).
+
+![The calculator](../assets/screenshots/calculator.png)
+
+## Task Manager
+
+Ctrl + Shift + Esc, laid out like Windows 11's: processes with network and GPU columns and Efficiency mode, a Performance page
+for every graphics card, startup apps, users, details and services: [packages/taskmanager](../packages/taskmanager/README.md).
+
+![The Task Manager: Performance, a graphics card's page](../assets/screenshots/taskmanager.png)
+
+![The Task Manager: Processes](../assets/screenshots/taskmanager-processes.png)
+
+## Event Viewer
+
+The System, Application, Security and Setup logs, the kernel's messages and a log for each desktop program and service, with
+levels, filters, an entry's details, live tail and export: [packages/events](../packages/events/README.md).
+
+![The Event Viewer: the System log (made-up entries)](../assets/screenshots/events.png)
+
+![The Event Viewer: Security, an entry's details open](../assets/screenshots/events-security.png)
+
+## Saga MD
+
+The Markdown reader: a Markdown or text file formatted, or its source to read and edit; Ctrl + E switches:
+[packages/saga-md](../packages/saga-md/README.md).
+
+![Saga MD](../assets/screenshots/saga-md.png)
+
+## Lock screen and login screen
+
+The lock screen and the login screen, each with selectable designs, the on-screen keyboard and power buttons:
+[LOCKSCREEN.md](LOCKSCREEN.md), [LOGIN_SCREEN.md](LOGIN_SCREEN.md).
+
+![The lock screen (the Split design)](../assets/screenshots/lock-screen.png)
+
+## Installer
+
+Installs the operating system from its live medium; every page with a picture: [INSTALLER.md](INSTALLER.md#walkthrough).
+
+![The installer's Welcome page](../assets/screenshots/installer-welcome.png)
+
+## Other built-in apps
+
+- **Video player** (`yggdrasil-player`): VLC (libVLC) in Yggdrasil's window; it looks nothing up online. Keys:
+  [keys/player.md](keys/player.md).
+- **Clipboard** (`yggdrasil-clipboard`, Win + V): clipboard history and snippets: [keys/clipboard.md](keys/clipboard.md).
+- **Colour picker** (`yggdrasil-colorpicker`, Win + Shift + C): pick a colour anywhere on the screen and copy it:
+  [keys/colorpicker.md](keys/colorpicker.md).
+- **Password box** (`yggdrasil-polkit`): administrator actions, Wi-Fi and VPN passwords, and Bluetooth pairing.
