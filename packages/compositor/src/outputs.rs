@@ -2,7 +2,8 @@
 //! through `App::configure_outputs`:
 //! - **Settings > Displays' file**, `~/.config/yggdrasil/monitors.lua` (Settings writes it and asks the compositor to reload):
 //!   `hl.monitor({ output = "DP-1", mode = "2560x1440@143.97", position = "0x0", scale = 1.25 })` and
-//!   `hl.monitor({ output = "HDMI-A-1", disabled = true })` lines, the form the file has had since the desktop ran on Hyprland.
+//!   `hl.monitor({ output = "HDMI-A-1", disabled = true })` lines (Hyprland's Lua form, which the file has always had, so an
+//!   older file still works).
 //!   Read at start, when it changes (the config files' watch, configs.rs, and `reload`), and for a screen that appears. A
 //!   screen it does not name gets its own size at the fastest rate it has for it (`own_mode`: an ultrawide at 3440x1440@180,
 //!   not the 60 Hz its EDID names first), its own scale (headless: the command line's) and the next place to the right.
@@ -152,11 +153,9 @@ pub fn closest_mode(modes: &[Mode], want: Mode) -> Option<Mode> {
         .copied()
 }
 
-/// Settings > Displays' file; YGGDRASIL_COMPOSITOR_MONITORS names another (the bake-off's session gives its own).
+/// Settings > Displays' file.
 pub fn monitors_path() -> PathBuf {
-    std::env::var_os("YGGDRASIL_COMPOSITOR_MONITORS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| yggdrasil_conf::dirs::config().join("monitors.lua"))
+    yggdrasil_conf::dirs::config().join("monitors.lua")
 }
 
 /// A Lua line without its `--` comment (one inside a string stays).

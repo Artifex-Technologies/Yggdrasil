@@ -1,6 +1,5 @@
 //! The program itself, run as a program: only what changes nothing (a plan refused, --check, --disks), with a PATH that holds
-//! nothing but stand-ins writing down that they were called. (The installs are run by tests/install.rs on a made-up computer,
-//! and as programs by parity/compare.py, in a namespace of their own.)
+//! nothing but stand-ins writing down that they were called. (The installs are run by tests/install.rs on a made-up computer.)
 
 mod fake;
 

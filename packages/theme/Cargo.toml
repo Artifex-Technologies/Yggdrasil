@@ -15,11 +15,6 @@ path = "src/lib.rs"
 name = "ygg-theme"
 path = "src/bin/ygg-theme.rs"
 
-# the parity runs (parity/compare.py): GTK 4's own theme retinted in any accent
-[[example]]
-name = "theme_retint"
-path = "examples/theme_retint.rs"
-
 # libgtk-4 is opened at run time (dlopen), only for gtk4-theme; without it the theme falls back as the script's did
 [dependencies]
 libc = "0.2"
@@ -42,7 +37,7 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# ygg-cursors draws the whole theme when the package is built: built for speed, its time is the build's (docs/PORT_NUMBERS.md)
+# ygg-cursors draws the whole theme when the package is built: built for speed, its time is the build's
 [profile.release.package.yggdrasil-cursors]
 opt-level = 3
 # the preview sheet's PNG (only ygg-cursors uses it)

@@ -34,7 +34,6 @@ inotify = { version = "0.11", default-features = false }
 # razer.rs's tests: a stand-in for OpenRazer's daemon on a private connection (no bus, no device)
 [dev-dependencies]
 zbus = { version = "5", features = ["p2p"] }
-serde_json = "1"
 
 [profile.release]
 opt-level = "s"

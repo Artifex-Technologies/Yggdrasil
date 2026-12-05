@@ -39,7 +39,6 @@ Name=Yggdrasil idle watch
 Comment=Logs how long you have been away (observe-only unless idle.conf says mode = act)
 Exec=/usr/bin/yggdrasil-idle
 NoDisplay=true
-X-KDE-autostart-phase=2
 EOT
   # the lid's suspend-then-hibernate (Settings > Power > When the lid is closed): asleep 25 minutes, then hibernate (closed 5 min,
   # then 30 min from closing); Settings writes /etc/systemd/sleep.conf.d/50-yggdrasil-lid.conf when the times change

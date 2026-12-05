@@ -71,6 +71,7 @@ impl Act {
     }
 
     /// logind's methods: whether it may be done, and doing it.
+    // the test build (feature test-auth) answers with stand-ins and never asks logind
     #[cfg_attr(feature = "test-auth", allow(dead_code))]
     fn methods(self) -> (&'static str, &'static str) {
         match self {
@@ -83,6 +84,7 @@ impl Act {
 
 /// logind's answer to CanPowerOff and the others: "yes" and "challenge" (polkit would ask for a password; the call may still
 /// be refused) show the button, "no" and "na" (not on this machine, e.g. no suspend in a virtual machine) do not.
+// the test build (feature test-auth) answers with stand-ins and never asks logind
 #[cfg_attr(feature = "test-auth", allow(dead_code))]
 pub fn offered(answer: &str) -> bool {
     matches!(answer, "yes" | "challenge")

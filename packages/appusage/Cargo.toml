@@ -14,11 +14,6 @@ path = "src/lib.rs"
 name = "labyrinth-appusage"
 path = "src/main.rs"
 
-# the parity runs (parity/compare.py): the service's counting fed from a file of steps instead of the cgroup tree
-[[example]]
-name = "appusage_replay"
-path = "examples/appusage_replay.rs"
-
 [dependencies]
 libc = "0.2"
 yggdrasil-pycompat = { path = "../pycompat" }

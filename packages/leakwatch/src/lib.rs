@@ -24,7 +24,7 @@ pub const KEEP_SECS: u64 = 26 * 3600;
 /// The shortest history a verdict needs.
 pub const MIN_SPAN_SECS: u64 = 4 * 3600;
 /// Compositors whose shared buffers are looked at (their smaps must be readable, so the person's own).
-pub const COMPOSITORS: &[&str] = &["Hyprland", "sway", "yggdrasil-compo"];
+pub const COMPOSITORS: &[&str] = &["sway", "yggdrasil-compo"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

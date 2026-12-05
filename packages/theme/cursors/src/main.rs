@@ -483,7 +483,7 @@ pub type Frame = (Img, (u32, u32));
 const TEXT_SHAPE: &str = "help";
 
 /// Most threads that draw: each has its own 8x canvas (2.4 MB at 96 px) and its rows, and more than this saves little
-/// time (docs/PORT_NUMBERS.md)
+/// time
 const MAX_THREADS: usize = 4;
 
 /// The threads that draw: the CPUs this process may use, at most the jobs the build allows (make's -jN or --jobs=N in
