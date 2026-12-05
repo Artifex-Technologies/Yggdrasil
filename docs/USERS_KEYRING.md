@@ -7,7 +7,7 @@ Two pieces that keep the login password and gnome-keyring's login keyring togeth
 - **Change password**: current, new, new again, a strength bar, the usual checks (8 or more characters, different from the current one, both new ones equal).
   It changes the password through the system's own `passwd`, run in a terminal of its own (`script -qefc passwd /dev/null`) and answered question by question.
   That is the point: `passwd` goes through PAM with the old and the new password, so `pam_gnome_keyring` (the `-password optional` line in
-  `/etc/pam.d/passwd`) changes the keyring's password with it. KDE's Users page (gone with KDE) used AccountsService, which has no old password and would leave the keyring behind.
+  `/etc/pam.d/passwd`) changes the keyring's password with it. AccountsService is not used: it has no old password and would leave the keyring behind.
   Failures are put in plain words ("The current password is not right.", "The new password is too weak: ...", "do not match").
 - Tested with a stand-in `passwd` (right answers, wrong current password, weak new password); the real `passwd` was never run by the tests.
 - **Other accounts:** adding and removing them, the full name and the account type go through the account helper (`/usr/lib/yggdrasil/account`, packages/settings-helpers), with an administrator's password through pkexec.
@@ -25,19 +25,19 @@ Two pieces that keep the login password and gnome-keyring's login keyring togeth
 - Both are built but not installed system-wide on this machine (release builds of the egui crates take minutes): `cargo build --release` in each folder, then install to `/usr/bin`.
 
 
-## Other accounts (added 2026-10-16)
+## Other accounts
 
 Settings > Users now lists the other accounts (uid 1000 and up, without the accounts the operating system keeps for itself) and can add one (full name, user name,
 standard or administrator, password with strength meter), make one an administrator or standard, and remove one (home folder kept unless
 you tick "also delete their files"). Each change asks for an administrator password (polkit action `org.yggdrasil.account.manage`, always
-asks). The work is done by `/usr/lib/yggdrasil/account` (`packages/settings-helpers`, Rust, run with pkexec; its tests in `packages/settings-helpers/tests/account.rs`; the Python script it replaced was kept in `packages/settings/helpers/python/account` until 2026-11-15; git has it):
+asks). The work is done by `/usr/lib/yggdrasil/account` (`packages/settings-helpers`, Rust, run with pkexec; its tests in `packages/settings-helpers/tests/account.rs`):
 it validates names, puts the password on standard input only (never a command line), and refuses the account that asked, the accounts
 listed in `/etc/yggdrasil/protected-accounts` (one per line, `name*` for a prefix; Labyrinth lists its assistant account there), logged-in accounts,
 system users, and removing or demoting the last administrator. Not tested: a real run through pkexec (it needs your password). It ships
 with the yggdrasil-settings package, with its polkit policy.
 A new account's keyring is created at its first login, with its login password.
 
-## Chromium and Electron apps use the keyring (YGG-201, 2026-12-01)
+## Chromium and Electron apps use the keyring (YGG-201)
 Chromium and every app that ships its own Electron (Anthropic's Claude app, Proton's Mail and Pass apps) choose where to keep
 passwords and sign-ins by the desktop's name. They do not know "Yggdrasil", so they used plain files ("safeStorage not
 available"). Vivaldi and VS Code were fine only because each has a flags file with `--password-store=gnome-libsecret`.
@@ -50,5 +50,5 @@ What else reads it:
 - **Qt** does not choose its theme by it in this session, because `QT_QPA_PLATFORMTHEME` is set.
 - **Java** reads it for its desktop name.
 
-The session's test checks the variable is set. Not yet seen on screen: the Claude app's log should say safeStorage is
+The session's test checks the variable is set. Not seen on screen: the Claude app's log should say safeStorage is
 available, and a sign-in should survive a restart.

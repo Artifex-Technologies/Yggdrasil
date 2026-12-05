@@ -70,9 +70,9 @@ In the test machine (`packages/compositor/tests/drm-vm.sh`), with the desktop in
 `drm-vm.sh safe` starts Safe Mode on the machine's screen as the login screen's entry does, `drm-vm.sh safe --network` the
 one with network, `drm-vm.sh safe off` goes back to the normal session.
 
-## The proof (2026-11-29, in the test machine)
+## The proof (in the test machine)
 
-The desktop was installed from packages, with no Hyprland in the machine, and used as a person would use it:
+The desktop was installed from packages and used as a person would use it:
 
 1. **The mark.** The normal session started at 21:05:25; at 21:15:25 its journal said "the desktop has run 600 s: its 10
    programs are marked good for Safe Mode".

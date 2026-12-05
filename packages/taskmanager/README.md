@@ -55,7 +55,7 @@ families. Which process holds a connection is looked up only when a connection o
 hold, and then only in the processes whose number of open files changed (the size of /proc/PID/fd), with a walk through all
 of them at most every 10 seconds; a connection no process shows is not looked for again. Measured on my PC the same way as the
 graphics below (headless in cage with software drawing, release build, 30 s on the Processes tab, the share of one core with
-the drawing), before and after (2026-12-02): 6.8-7.4 % in five runs, 7.1-7.5 % in four.
+the drawing), before and after: 6.8-7.4 % in five runs, 7.1-7.5 % in four.
 
 Tested (`cargo test`, net.rs): tcp_info from a made-up netlink answer (loopback, IPv6, a truncated message, an old kernel's
 shorter tcp_info), the rate maths, which process holds which socket on a made-up /proc (a new socket, a hidden process, a long
@@ -125,14 +125,14 @@ changes (the size of /proc/PID/fd), so a look reads fdinfo only for the few proc
 files only to root, so on these cards the engines and per-process numbers are your own programs', and the page says so.
 
 Measured on my PC (RTX 2080 Ti, open driver 620; headless in cage with software drawing, release build, two runs of 30 s per
-tab, the share of one core including the drawing), before and after (2026-11-15): Processes 5.9-6.0 % and 6.3 %, Details
+tab, the share of one core including the drawing), before and after: Processes 5.9-6.0 % and 6.3 %, Details
 7.2-7.3 % and 7.4-7.5 %, Performance 7.0 % and 6.6-6.7 % (before, counting the nvidia-smi it started every 2 seconds; now the
 card is read every second), a card's own page 6.6 %. The graphics look itself costs about 3 ms of CPU on Processes and Details,
 and on Performance about 2.5 ms plus 7 ms every 2 seconds for the slow numbers. libnvidia-ml adds about 26 MB to the program
 once loaded (the driver's own cost, as for Settings' power helpers).
 
 Tested on: NVIDIA here. AMD and Intel only with the kernel documentation's examples and files laid out like their drivers'
-(`cargo test`: drm.rs and gpu.rs); not yet on such hardware.
+(`cargo test`: drm.rs and gpu.rs); not on such hardware.
 
 Ideas for the graphics part from [gputaskman](https://github.com/shanselman/gputaskman) (MIT, Python): per-process engines and
 memory, runtimes from mapped libraries, Ollama's loaded models; no code from it.

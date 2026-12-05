@@ -1,8 +1,8 @@
-# Login screen (replaced SDDM)
+# Login screen
 
-**Status 2026-11-29:** this is the login screen on the owner's PC: greetd is enabled and starts `yggdrasil-greeter` in cage, the
-session it starts is `yggdrasil-compositor` (the login entry "Yggdrasil": the desktop on its own compositor), and SDDM is not
-installed (KDE is gone since 2026-10-24).
+greetd starts `yggdrasil-greeter` in cage, and the session it starts is the login entry "Yggdrasil"
+(`/usr/bin/yggdrasil-compositor-session`: the desktop on its own compositor). The operating system ships greetd's settings
+(Labyrinth OS: `/etc/greetd/config.toml`, which starts `cage -s -- yggdrasil-greeter` as the `greeter` user).
 
 `yggdrasil-greeter` (built from `packages/lock`, next to the lock screen) draws the login screen with the same designs as the lock
 screen (Split by default). It talks to **greetd**, which runs PAM and starts the session; the greeter only passes along what was typed.
@@ -20,7 +20,7 @@ screen (Split by default). It talks to **greetd**, which runs PAM and starts the
 - Accounts listed: user ids 1000 and up with a real shell.
 - A second question from PAM (a changed-password prompt, a second factor) is refused with a message; use a terminal for those.
 
-## Power buttons and the default picture (2026-12-02, YGG-34)
+## Power buttons and the default picture (YGG-34)
 
 - **Suspend** (only when the machine can), **Restart** and **Shut down**, bottom right on the main display (the other screens
   stay black). A click, or Enter or Space on one reached with Tab, asks once: the button turns to the accent colour and reads
@@ -53,7 +53,7 @@ screen (Split by default). It talks to **greetd**, which runs PAM and starts the
   `\n` Enter) one every half second. The greeters in the test have the test's own runtime and home folders and bus
   addresses that lead nowhere. CI runs it in the `compositor-headless` job.
 
-## Text size and high contrast (2026-12-02, YGG-34)
+## Text size and high contrast (YGG-34)
 
 - The login screen runs as `greeter` and cannot read anyone's panel.conf, so it has a copy of its own:
   `/var/lib/yggdrasil/greeter/accessibility.conf` (`text_scale = 100..250`, `high_contrast = yes|no`). Settings >
@@ -78,7 +78,7 @@ screen (Split by default). It talks to **greetd**, which runs PAM and starts the
   made writable by others is ignored (the test build reads `YGGDRASIL_GREETER_ACCESSIBILITY`, owned by the test, instead
   of the system's copy).
 
-## On-screen keyboard (2026-12-02, YGG-32)
+## On-screen keyboard (YGG-32)
 
 The login screen has the lock screen's own keyboard ([LOCKSCREEN.md](LOCKSCREEN.md), "On-screen keyboard";
 `packages/lock/src/osk.rs`): the round button with the keyboard sign beside the password field shows or hides it, on the main
@@ -90,7 +90,7 @@ button and the keys as on the lock screen. Test: the last part of
 build in cage: Ctrl+O in `YGGDRASIL_GREETER_TEST_KEYS` clicks the button where it was drawn; the keyboard drawn along the
 bottom of the main display, the other screens still black, no power button pressed).
 
-## Session and account by touch (2026-12-02, YGG-92)
+## Session and account by touch (YGG-92)
 
 F2 stays the way to change the session, and Down and Up the way to change the account, with the hint line under the field as
 before; with a mouse or the keys nothing else shows. With a finger there was no way at all, so:
@@ -129,7 +129,7 @@ before; with a mouse or the keys nothing else shows. With a finger there was no 
   Ctrl+T, Ctrl+P, Ctrl+U and Ctrl+N in `YGGDRASIL_GREETER_TEST_KEYS` as a finger's taps (on an empty corner, on the session
   box, on the account box, on the first other name in the open list).
 
-## Several screens (2026-11-13)
+## Several screens
 
 The sign-in (clock, account, password) is on the **main display** only; every other screen is plain black, in the same frame.
 
@@ -139,8 +139,8 @@ The sign-in (clock, account, password) is on the **main display** only; every ot
 - Now the window is black (one black pixel stretched over it, wp_single_pixel_buffer + wp_viewporter; no memory) and the sign-in
   is a subsurface of its own, the main display's size, placed over that screen (`packages/lock/src/screens.rs`). The places
   come from xdg-output, the names, makers and models from wl_output; screens plugged in or out while it is up are followed.
-  A compositor that keeps the window on one screen gets the sign-in over the whole window, as before.
-- No screen is switched off: black only. Turning outputs off is what crashed Hyprland on NVIDIA (a flip timeout), and cage
+  A compositor that keeps the window on one screen gets the sign-in over the whole window.
+- No screen is switched off: black only. Turning outputs off can end in a flip timeout on NVIDIA, and cage
   has no output-power protocol; switching one off through wlr-output-management would be a full modeset at the login screen.
 - **Which screen is main** is the latest sign-in's choice in Settings > Displays. The greeter runs as `greeter` and cannot read
   home folders, so the panel hands the choice over at each sign-in and whenever it changes: `pkexec
@@ -160,21 +160,12 @@ The sign-in (clock, account, password) is on the **main display** only; every ot
   parser with hostile input, the helper's writing, and `packages/lock/tests/greeter_screens.rs`: the greeter in cage with
   three headless screens, pixels checked (sign-in on exactly one screen, the others all black), in CI too.
 
-## Status (2026-10-23)
-- **Run with the real greetd** on this machine (a test instance on VT 8, greetd 0.10.3, cage 0.3.1): greetd opened the greeter's PAM
-  session for the `greeter` account, cage and the greeter started and stayed up. Note: greetd switches to its terminal by itself
-  (`switch = true` is its default), so a test instance takes the screen. Signing in through it, and the switch itself, are a step
-  in the owner's to-do script (with `back-to-sddm.sh` as the way back). It was done: greetd is the login manager now and SDDM has been
-  removed with KDE, so that way back no longer applies.
+## Tests
 
-## Status (2026-10-18)
-- Built and **tested in a nested Hyprland window with a stand-in greetd** (a Python server speaking the same protocol): a wrong password
-  shows "Wrong password" and cancels the session; the right password sends `start_session` with the configured command and the greeter
-  exits 0. The protocol part (`greetd.rs`) has unit tests (right password, wrong password, info messages, a second question, a dead connection).
-- **Not tested with the real greetd**, and not enabled here: SDDM was still the login manager on this machine then. The files are ready:
-  `/etc/greetd/config.toml` (starts `cage -s -- yggdrasil-greeter` as the `greeter` user), `/etc/pam.d/greetd` (the keyring unlocks at
-  sign-in like with SDDM) and `/etc/labyrinth/greeter.conf` (now `/etc/yggdrasil/greeter.conf`).
-- To try it in a virtual machine (Limbo): `pacman -S greetd cage`, `systemctl disable sddm`, `systemctl enable greetd`, restart.
-  A way back: `systemctl disable greetd; systemctl enable sddm` from a text console (Ctrl+Alt+F3).
-- Known limitations: none of the ones listed here then are left (the power buttons, the picture for accounts without one, the
-  text size and high contrast of [ACCESSIBILITY.md](ACCESSIBILITY.md) and the on-screen keyboard came on 2026-12-02, above).
+- The protocol part (`greetd.rs`) has unit tests: right password, wrong password, info messages, a second question, a dead
+  connection. With a stand-in greetd a wrong password shows "Wrong password" and cancels the session; the right password sends
+  `start_session` with the session's command and the greeter exits 0.
+- Run with the real greetd (greetd 0.10.3, cage 0.3.1): greetd opened the greeter's PAM session for the `greeter` account, and
+  cage and the greeter started and stayed up. greetd switches to its terminal by itself (`switch = true` is its default), so a
+  test instance takes the screen.
+- `packages/lock/tests/greeter_screens.rs` runs the greeter in cage on three headless screens in CI (above).

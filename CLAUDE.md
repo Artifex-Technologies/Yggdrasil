@@ -6,8 +6,7 @@ Yggdrasil is a desktop environment written in Rust: the desktop of Labyrinth OS,
 so nothing here may depend on one operating system (what an OS adds comes through integration files, docs/INTEGRATIONS.md).
 Every program is its own Cargo project under `packages/` (panel, compositor, settings, session, lock and login screens, Minos,
 Agora, installer, and the small apps and helpers); the README's table lists them. It runs on its own compositor
-(`packages/compositor`, on Smithay; the session's start and Safe Mode are `packages/session`). Hyprland is no longer used:
-its session and the tools' Hyprland side are gone from the code (2026-11-29); what is left are words in docs and comments.
+(`packages/compositor`, on Smithay; the session's start and Safe Mode are `packages/session`).
 
 ## Build and test
 
@@ -38,7 +37,7 @@ Labyrinth OS; packages are `VERSION-<build number>`.
 - Never touch the running desktop, its displays or input devices from a session or a test: the compositor is tried headless,
   nested, or in a virtual machine, never on the live session; tests use stand-ins and fixtures, never the real system.
 - Yggdrasil must stay light and quick on any machine, down to a Raspberry Pi (aarch64): nothing drawn while nothing changes, no
-  busy polling, measure before and after (docs/COMPOSITOR.md, "Lightness"; docs/PORT_NUMBERS.md).
+  busy polling, measure before and after (docs/COMPOSITOR.md, "Lightness").
 - Everything of ours is Rust. No KDE: nothing of it is started, called or linked.
 - Public docs describe what is built, how to use and test it, and the proof; a short "Known limitations" is allowed, plans
   and to-do lists are not.

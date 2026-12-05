@@ -13,7 +13,7 @@ Settings > Date & time and the installer's time zone page both show this picker.
   grouped and sorted by their standard offset from UTC. Each row names its main cities, or the countries for a row named after
   its cities. You can search by city, country, zone name or offset ("UTC-07"), and accents do not matter.
 
-For a screen reader (since 2026-12-04) the list is "Time zones": each row is an item named after its zone, with its UTC offset,
+For a screen reader the list is "Time zones": each row is an item named after its zone, with its UTC offset,
 cities and time now as the description, and the zone chosen is selected. The search field is "Search time zones" and the zoom
 buttons are "Zoom in" and "Zoom out". The map is for the pointer only: it is no stop for Tab and nothing to a reader, since the
 list and the search do everything it does.

@@ -3,8 +3,8 @@
 A bar add-on for Yggdrasil, one pill: **Agents**. The AI agents on this computer, and how much of Claude's limits is used.
 Adapted from Omarchy's agent-usage plugin (robzolkos/omarchy-agent-usage, MIT).
 
-Until 2026-11-28 the limits had a pill of their own beside it ("Claude 27% · 2d 12h"). Two pills for one subject took too
-much of a laptop's bar, so the limits are lines of the Agents card now: each window (weekly, 5-hour, model-scoped) with its
+The limits have no pill of their own (two pills for one subject take too much of a laptop's bar); they are lines of the
+Agents card: each window (weekly, 5-hour, model-scoped) with its
 value, when it resets, and for the week how far an even pace would be.
 
 The pill itself says what I look at most: the week's usage and the time left until it resets ("81% · 48h"), with a ring for the
@@ -25,7 +25,7 @@ Answers are cached for four minutes.
 Claude, Sarina, and one for every other service with an agent here, so the more services are added the more tabs there are
 (one service alone needs none). A tab lists that service's agents that run now with their state (working or idle), usage
 and reset time where known, and when each last did something; Claude's tab also has Claude's limits, and Sarina has her tab
-while she is installed, also when she does not run. An agent that does not run has no row (since 2026-11-30): a conversation
+while she is installed, also when she does not run. An agent that does not run has no row: a conversation
 that is restarted leaves its old note behind each time, still looking active through the transcript it shares with the new
 one, and the list filled with "stopped" agents that were all the same conversation. Where the rows come from:
 

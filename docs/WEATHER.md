@@ -11,7 +11,7 @@ disagree, and learn from measurements which to trust at your location.
 | --- | --- | --- |
 | [Open-Meteo](https://open-meteo.com/en/docs) | **Yes** | Free for non-commercial use, no key. Serves NOAA GFS, ECMWF IFS and DWD ICON, plus a 30-member ensemble and place search. Their terms are theirs; commercial use needs a paid key |
 | [aviationweather.gov](https://aviationweather.gov) METAR | **Yes**, for measurements | Free, no key, worldwide airport observations; the "truth" forecasts are scored against |
-| [api.weather.gov](https://www.weather.gov/documentation/services-web-api) (NWS) | Not yet | Free, no key, needs a User-Agent; `/points` -> grid forecast and alerts. Verified reachable. US coverage is the likely limit (the page does not state it). The natural next addition: official alerts |
+| [api.weather.gov](https://www.weather.gov/documentation/services-web-api) (NWS) | No | Free, no key, needs a User-Agent; `/points` -> grid forecast and alerts. Verified reachable. US coverage is the likely limit (the page does not state it). The natural next addition: official alerts |
 | AccuWeather, The Weather Company / Weather Channel, OpenWeather, Tomorrow.io | No | Need an account or paid key, and the free tiers are rate-limited and restrict redistribution. A `Provider` trait is where they would go if you bring a key. Not looked into in detail |
 
 Everyone gets different numbers because the services run different models. Averaging

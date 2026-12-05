@@ -5,9 +5,8 @@ program, ours and others' (browsers, Sunshine, system services), in any language
 
 ## Why
 
-On 2026-11-09 the panel had left 819 of its old images with the compositor (Hyprland then): about 4 GB after a day and a
-half. The panel itself looked small (121 MB), because the memory was counted in the compositor's process. So the leak watch
-looks in two places:
+A program can leak memory that is counted in another process: images it hands to the compositor and never lets go count in
+the compositor's process, so the program itself looks small. So the leak watch looks in two places:
 
 - **Each program**: its memory in RAM plus what of it was pushed out to swap (`VmRSS` + `VmSwap` in `/proc/PID/status`), so a
   leak that is being swapped out still counts.

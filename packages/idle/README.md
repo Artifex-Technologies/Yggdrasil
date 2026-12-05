@@ -23,10 +23,8 @@ kernel could have given.
 The runs take turns on one worker thread, so the idle loop never waits for a daemon, and every D-Bus call has a 2 s limit.
 Hooks of my own still work: each executable file in `~/.config/yggdrasil/idle.d` runs with `lights-off` or `lights-on`.
 
-Until 2026-11-12 this was a shell hook (`/usr/lib/yggdrasil/idle.d/keyboard-lights`, run through busctl). A list it left
-behind has the same format and is put back once. The port changed two things on purpose: a laptop backlight named
-`vendor::kbd_backlight` (the usual name) was turned off by the hook but never put back, because its name check allowed no
-`:`; and the hook put back any digits it found in the list (150 for a Razer zone, more than a backlight's maximum).
+A laptop backlight named `vendor::kbd_backlight` (the usual name) is put back like any other, and a number in the list beyond
+what the zone or backlight takes is never written.
 
 ## Tests
 
@@ -36,31 +34,6 @@ behind has the same format and is put back once. The port changed two things on 
   inside the test, with a scratch folder for `/sys/class/leds`; each step's calls, list and resulting brightness are
   checked: my desk (a keyboard at 75, a mouse at 0 with its logo at 75 and wheel at 40, a keypad, a mouse mat, a headset, a
   name D-Bus refuses, two laptop backlights), no daemon, a list left from an earlier session with a daemon that comes up
-  late, a daemon that never comes, a hostile list, and the two deliberate differences above. Until 2026-11-15 these were a
-  differential against the old shell hook (`tests/fixtures/keyboard-lights.sh`), run with a stand-in busctl on the PATH;
-  the hook went after its week's soak, and git keeps it with the differential (commit f9c76a5).
+  late, a daemon that never comes, a hostile list, a `vendor::kbd_backlight` and numbers out of range.
 - **property tests** on the list's parser: random bytes, non-numbers, huge values and bad names are never put back, and
   what the Rust code writes reads back the same.
-
-## Why Rust: measured
-
-Measured on 2026-11-12 on my desktop (16 threads) with the ignored test `lights::tests::measure`: the old hook, using the
-real busctl, and the Rust code against the same made-up openrazer daemon and logind (a separate process) on a private bus
-with no service files, so nothing can be started on it. My desk as above: six Razer zones and two backlights lit. 30 runs
-of each after two warm-up rounds, old and new taking turns; the Rust time includes connecting to both buses, as each run
-does. Median, with the 10th to 90th percentile.
-
-| | old hook (sh + busctl) | Rust (in yggdrasil-idle) | change |
-| --- | --- | --- | --- |
-| lights-off, wall | 100.1 ms (96.9–101.2) | 2.82 ms (2.44–3.20) | −97 %, 97.3 ms faster |
-| lights-off, CPU | 104.8 ms | 1.24 ms | −99 % |
-| lights-on, wall | 20.5 ms (19.7–21.6) | 0.91 ms (0.80–1.05) | −96 %, 19.6 ms faster |
-| lights-on, CPU | 17.8 ms | 0.51 ms | −97 % |
-| processes started, lights-off | 175 | 0 (2 short-lived threads: the two bus connections) | |
-| processes started, lights-on | 21 | 0 (2 threads) | |
-
-Every busctl call was a process of its own, and every `$(...)` and pipe in the hook another: 175 processes to turn off
-eight lights. The idle log also stopped starting `date` for each line.
-
-The ignored test `measure` went with the hook on 2026-11-15; to measure again, check out commit f9c76a5, where it and its
-instructions are (it runs in user, mount and PID namespaces of its own, with the real buses' sockets covered).

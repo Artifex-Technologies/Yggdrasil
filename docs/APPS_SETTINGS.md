@@ -1,20 +1,18 @@
 # Settings > Apps, Developer options, and the per-app controls
 
-Built 2026-10-15/16. Code: `packages/settings/src/appmgr.rs` (what is known about each app, and changes to it),
-`apps_ui.rs` (the pages), the power-limit helper `packages/power-helpers/src/powerlimit.rs` (installed as `/usr/lib/yggdrasil/powerlimit`; the Python one it replaced and
-its tests were kept in `helpers/python/` and `tests/` until 2026-11-15), and, for the per-app network rules and sandbox, the operating system's launcher declared in its
+Code: `packages/settings/src/appmgr.rs` (what is known about each app, and changes to it),
+`apps_ui.rs` (the pages), the power-limit helper `packages/power-helpers/src/powerlimit.rs` (installed as `/usr/lib/yggdrasil/powerlimit`), and, for the per-app network rules and sandbox, the operating system's launcher declared in its
 `apps` integration (INTEGRATIONS.md; on Labyrinth `labyrinth-launch` and `labyrinth-appnet`, tested in Labyrinth's repository).
 `cargo test` in `packages/settings`.
 
-## The layout (2026-11-13)
+## The layout
 
 I reorganised Settings on the model of a tablet's settings (its structure, not its look; the colours stay Yggdrasil's):
 the sidebar holds grouped rows with the open page as a filled pill in the accent colour, and each page is rounded cards of
 rows, a row that opens a page ending in ›, and a small grey note under a card where it needs one. The sidebar's groups, in
 order: Connections, Devices (Battery last, after Power), Personal (General at its top, then Accessibility, Appearance, Cloud
-Storage), Apps, Privacy & security, System (Users, then the assistant). Settings opens on General all the same. On 2026-11-26 I
-moved Cloud Storage out of Apps > Minos into the sidebar, the assistant (Sarina) from Personal to System, and Minos's own
-settings (where it opens, hidden items, the see-through window) out of Settings into Minos itself (Menu > Settings...,
+Storage), Apps, Privacy & security, System (Users, then the assistant). Settings opens on General all the same. Minos's own
+settings (where it opens, hidden items, the see-through window) are in Minos itself (Menu > Settings...,
 [docs/keys/minos.md](keys/minos.md)), since Minos is a system app.
 
 - **The way back** (`src/nav.rs`): one header above every page, outside the scrolling part, shows the path ("Appearance ›
@@ -26,7 +24,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   Language & Region (`localectl`: the system's language for every account, and a separate format region when there is one).
   About and Date & Time moved here from the sidebar; the search still finds them, and `yggdrasil-settings about`,
   `datetime`, `storage` and `language` open them inside General. A page inside another is marked by `parent()` in main.rs.
-  **Software Update** (`src/sysupdate.rs`, since 2026-11-17; laid out like Windows 11's Windows Update page, drawn in
+  **Software Update** (`src/sysupdate.rs`; laid out like Windows 11's Windows Update page, drawn in
   Yggdrasil's look) has a big update icon with a badge (a green check when up to date, an accent dot when updates wait, a
   shield when the assistant approved them), "You're up to date" or "6 updates available" with "Last checked: Today, 21:20"
   (12- or 24-hour as the panel's clock), and Check for updates. Checking needs no root and never touches pacman's own
@@ -49,7 +47,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     problem (the hook for Sarina's update follow-up).
   - **App Updates** opens Agora's Updates (apps, Flatpaks, our own packages). No count: Agora works it out live (yay and
     Flatpak over the network), which is not cheap enough for this page.
-  - **Firmware** (`src/firmware.rs`, since 2026-12-02; `yggdrasil-settings firmware` opens it): firmware for the BIOS,
+  - **Firmware** (`src/firmware.rs`; `yggdrasil-settings firmware` opens it): firmware for the BIOS,
     Thunderbolt, docks, fingerprint readers, disks and other devices, through fwupd, from the Linux Vendor Firmware Service
     (LVFS, fwupd.org), where Lenovo, Dell, HP and other makers publish it; no account. I put it here, next to the system's
     updates, because it is an update like them (Windows and macOS keep firmware in their update page too); About only
@@ -108,7 +106,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   (NetworkManager's "IP configuration could not be reserved" or "the base network connection was interrupted", as a phone's
   hotspot does with a weak mobile signal) is said in plain words (`src/noaddress.rs`): the first time "joined but gave no
   address this time", the second in a row "Joined NAME, but it is not giving out an address", with the phone's signal to
-  check. Since 2026-11-14 Other Networks ends with
+  check. Other Networks ends with
   **Hidden network…**: the name, the security (None or WPA/WPA2/WPA3 Personal) and the password, for a network that does not
   broadcast its name (the profile is marked hidden). The join window shows the address the network will see, with a Copy
   button: the adapter's own one, or, while NetworkManager's configuration gives each Wi-Fi network a private address (as
@@ -122,7 +120,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   computer has never joined", and a click on it asks **Join it anyway?** first (its password would go to that router). When
   nothing is heard with an address, or the profile remembers none, the row behaves as before. NetworkManager's own auto-join
   does not ask Settings: on Labyrinth, Heimdall's `heimdall-wifi-aps` holds that join (Heimdall's docs/WIFI_TRUST.md).
-  Since 2026-11-15 there is no **Scan again** button: while the list, or a Wi-Fi network's own page (its "Last seen"), is on
+  There is no **Scan again** button: while the list, or a Wi-Fi network's own page (its "Last seen"), is on
   screen and the window is in front, Settings asks NetworkManager for a scan every 12 seconds (NetworkManager allows one
   about every 10) and reads the lists 5 seconds later (`src/wifi_live.rs`; the request is RequestScan over D-Bus in
   `packages/netjoin/src/scan.rs`). A quiet "Searching…" under the lists says so. The list stays in place as results come in:
@@ -131,33 +129,33 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   in the background or minimised, a network is being joined, or Settings has quit; the scanning thread then waits without
   waking. Tests: the schedule (never more often than every 12 s, also when the page is closed and opened again) and the list
   order, without NetworkManager; the request against a made-up NetworkManager on a private socket.
-  Since 2026-11-15, **Several connections at once** (`src/multilink_ui.rs`, shown when Heimdall's `heimdall-multilink-git` is
+  **Several connections at once** (`src/multilink_ui.rs`, shown when Heimdall's `heimdall-multilink-git` is
   installed; Heimdall/docs/MULTILINK.md) has its own page under the lists. It has the switch, every connection with its role
   (**Use**, **Backup only**, **Off**), and under **Limits** a largest share of new connections (none, 25, 50 or 75 %) and a
   data cap in MB per day or month. While the feature is on, each connection's line shows its speed now and its share of new
   connections, and the top line shows the combined speed. Notes under the cards say when it helps and when it does not: the
   connections must reach the internet by different ways (Wi-Fi and Ethernet from one router do not), one download over one
-  connection is never faster, sites may ask for a login again, and it pauses with a VPN on. Since 2026-12-01 (Heimdall's best
-  mode, HEI-88) a **How** row chooses **The better one** (one connection at a time: the Wi-Fi or Ethernet while it is good,
+  connection is never faster, sites may ask for a login again, and it pauses with a VPN on. A **How** row (Heimdall's best
+  mode, HEI-88) chooses **The better one** (one connection at a time: the Wi-Fi or Ethernet while it is good,
   a phone while the Wi-Fi drops, loses checks or lags; connections stuck on the poor one are closed so programs reconnect) or
   **Spread**; in best mode the top line says which connection new ones take and why, and a poor connection's line says why
   and when it counts as good again. Changes run `pkexec /usr/bin/heimdall-multilink on|off|mode|set ...` (the administrator's
   password, remembered for a few minutes). The figures come
   from the service's status file once a second, and from `heimdall-multilink status --json` every 5 seconds while it is off.
   They are read only while the page is open and the window is in front, and the window is woken only when they changed.
-  Since 2026-11-30, **Connect before sign-in** (`src/netgate.rs`, shown when Heimdall has its `heimdall-net-gate`;
+  **Connect before sign-in** (`src/netgate.rs`, shown when Heimdall has its `heimdall-net-gate`;
   Heimdall/docs/NET_GATE.md) is one switch under the lists for the whole computer, Wi-Fi and Ethernet alike. On, saved
   networks connect when the computer starts, as always. Off, there is no network from power-on until someone signs in, and
   none once the last person has signed out. Settings reads `heimdall-net-gate get` and changes it with
   `pkexec /usr/bin/heimdall-net-gate set yes|no`, so the change asks for the administrator's password; switching it off
   takes effect at the next sign-out, switching it on at once.
-  Since 2026-11-17 a saved network's Heimdall group (`src/wifitrust.rs`) also has **This network is** (Home router, Mesh,
+  A saved network's Heimdall group (`src/wifitrust.rs`) also has **This network is** (Home router, Mesh,
   Phone hotspot, Travel / hotel, Other) under the trust level and the discoverable switch, with what Heimdall makes of the
   choice under it. It is read with `heimdall-wifi-guard kind --uuid UUID` when the page opens and set with `pkexec
   /usr/bin/heimdall-wifi-guard kind KIND --uuid UUID` (polkit's default: the administrator's password), then read again. On an
   untrusted network the list is shown off with "Trust this network first", and the guard is not asked. Heimdall has no
   suggestion of its own yet, so none is shown (the to-do is in Heimdall's docs/WIFI_TRUST.md).
-  Since 2026-11-18 a saved **wired** network's page has a Heimdall group too (`wired_trust_group` in `src/wifi_ui.rs`, the
+  A saved **wired** network's page has a Heimdall group too (`wired_trust_group` in `src/wifi_ui.rs`, the
   model in `src/wifitrust.rs`; Heimdall's docs/WIFI_TRUST.md, "Wired networks"). A wired network is untrusted (a hardware
   address of its own, no computer name sent) until made home. **This is my home network** has **Make it home**, with **Keep
   my real hardware address** (for a router that reserves an address for this computer) beside it; it runs `pkexec
@@ -167,7 +165,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   hardware address there is the real one. The state is read from `heimdall-wifi-guard status` when the page opens and after a
   change: the line `  NAME: home (wired), router ...`, and for the connected one `wired now: NAME, LEVEL; a hardware address
   of its own here: yes|no`. A Heimdall without that line for the connected wired network gets "Needs a newer Heimdall".
-  Also since 2026-11-17, a device's page in **Devices** has **What it is**: "This device is" with TV or streaming stick, Phone
+  Also, a device's page in **Devices** has **What it is**: "This device is" with TV or streaming stick, Phone
   or tablet, Computer, Game console, Speaker, Printer, Smart-home device, Router or Other, correcting the list's guess (the
   grey line names the guess once corrected, and the list offers the guess back). The security integration keeps it: its
   `devices_kind` command (Heimdall: `heimdalld lan kind`, docs/INTEGRATIONS.md) runs through pkexec with the hardware address
@@ -200,7 +198,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   Microphone: the input device, a level meter while the page is open (`pw-record`, 16 kHz mono, the loudest sample of each
   50 ms; stopped when the page is left; without it no level row), volume and mute. Sound keeps the output and a row to Microphone.
 
-- **Private microphone** (`src/privmic.rs`, 2026-11-15): a switch on Security under Privacy, and the same switch under
+- **Private microphone** (`src/privmic.rs`): a switch on Security under Privacy, and the same switch under
   Peripherals > Microphone. Heimdall's "Microphone (private)" sits between the real microphone and every app (calls in the
   browser, Teams, Zoom, Webex, Discord, recorders), and takes out the sounds that can place or date a call or a recording:
   aircraft overhead (their pitch glide can be matched to public flight tracks) and mains hum (it follows the power grid's
@@ -212,14 +210,14 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   and what it cannot do is in Heimdall's docs. On Labyrinth OS Sarina's voice input records the private microphone like every
   app; there is no exception and no switch for one.
 
-- **Sarina's voice input uses the real microphone** (LykanOS only, 2026-11-15): a second switch under Private microphone, off
+- **Sarina's voice input uses the real microphone** (LykanOS only): a second switch under Private microphone, off
   by default, shown only when /etc/os-release says `ID=lykanos` and `heimdall-private-mic status --json` says
   `"lykanos":true`, and only while the private microphone is on. On, the one stream of Sarina's voice questions (the panel's
   Super+S recording, which names itself with the node property `heimdall.private-mic.exempt = "sarina-voice"`) records the
   real microphone; every other app stays on the private one. It runs `heimdall-private-mic sarina-raw on|off` (argv). The
   property is on every voice recording and means nothing unless that switch is on, so Labyrinth OS ignores it.
 
-- **Disguise my voice** (2026-11-18): a switch under Private microphone, off by default, and while it is on a "Voice" row
+- **Disguise my voice**: a switch under Private microphone, off by default, and while it is on a "Voice" row
   with Lower or Higher. The private microphone then shifts my voice's pitch and formants, with a little variation per
   session, so it is not recognised at a casual listen. The row's grey line says plainly that a determined listener can partly
   undo it (it is light signal processing; how and how well is in Heimdall's docs/VOICE_DISGUISE.md). It runs
@@ -228,7 +226,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   shown only while the private microphone is on (off, apps record the real microphone) and only when Heimdall's program
   reports the disguise (an older one leaves the fields out, and the row stays hidden).
 
-- **The privacy pack** (`src/privpack.rs`, 2026-11-15): four more switches in the same Privacy card on Security, one per part,
+- **The privacy pack** (`src/privpack.rs`): four more switches in the same Privacy card on Security, one per part,
   all on by default. I want people safe without having to find these, so off is the choice that needs a click.
   - **Check downloads**: Heimdall's downloads guard (`heimdall-fileguard`, a user service) looks at each finished download
     (~/Downloads and the torrent clients' download folders) and says in a notification when the file would contact a server
@@ -253,7 +251,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   and keeps any other key; Heimdall's guard follows it by itself; Minos and Agora read it when they need it
   (`yggdrasil-ui/src/privacy_prefs.rs`). A made-up system (the screenshots' fixture) shows every switch on and changes nothing.
 
-- **Remote-access holds** (`src/holds_ui.rs`, 2026-12-02): a group of its own at the end of Security, for Heimdall's
+- **Remote-access holds** (`src/holds_ui.rs`): a group of its own at the end of Security, for Heimdall's
   holds (Heimdall's docs/REMOTE_ACCESS.md, "Phase 4: holds"). With holds on, a critical alert about a remote-access tool I
   have not approved (AnyDesk, TeamViewer, Sunshine, Tailscale, a tunnel such as ngrok, and the rest of Heimdall's list), or
   about a command-and-control implant, makes Heimdall hold the tool: its services stopped and disabled, its connections
@@ -265,7 +263,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     tools I have not approved, or releasing a hold), and Heimdall enables and starts `heimdall-respond.path` itself where it
     does not run. Off runs `heimdalld respond off`; what is held stays held. When the switch is on but the unit does not
     run, a row says nothing is held and offers Start it, which runs `heimdalld respond on` again. A Heimdall from before
-    that command (it came with Heimdall d97d0d1, 2026-12-02) has no
+    that command (it came with Heimdall d97d0d1) has no
     `/usr/share/polkit-1/actions/org.heimdall.respond.policy`, which is how Settings tells it apart; for it the switch
     keeps the two steps that Heimdall documented, each through pkexec:
     `systemctl enable --now heimdall-respond.path` when that unit does not run (the card then says the password is asked
@@ -289,7 +287,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     Release against a stand-in pkexec that writes down each command line and what it read, so the command lines are
     checked against Heimdall's contract; pkexec and sudo are never run.
 
-- **Names beside addresses** (`src/dnsnames_ui.rs`, 2026-12-02): a group on the security monitor's page, below "Who
+- **Names beside addresses** (`src/dnsnames_ui.rs`): a group on the security monitor's page, below "Who
   connected where", for Heimdall's switch (Heimdall's docs/ARCHITECTURE.md, "Names beside addresses"). On, Heimdall reads
   the names programs look up from the DNS cache's log and keeps each beside the address it gave, in memory only, for its
   checks of new connections; the names are never saved or shown in the alerts. Off by default. The row says the risk in
@@ -305,13 +303,13 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     made-up system reads both files from its fixture and changes nothing. The tests run the switch against a stand-in
     pkexec that writes down its command line; pkexec and sudo are never run.
 
-- **Appearance > Accent color** (`src/main.rs`, `accent_own_row`): the ten colours to click, and since 2026-12-01 **A color of
+- **Appearance > Accent color** (`src/main.rs`, `accent_own_row`): the ten colours to click, and **A color of
   your own**, the same picker as Peripherals > Lighting (`ui::colour_picker`: the saturation and brightness square with a hue
   slider, and a field that takes `#7c54d6`, `7c54d6`, `124,84,214`, `rgb(124 84 214)` or `hsl(258 62% 59%)`). Applying an
   accent makes every program's colours again (`ygg-theme apply --accent`, the icons), so a colour picked is applied only once
   it has stayed put for 0.6 s with no button held, and a code once the field is left or Enter is pressed (`#7c5` is a colour
   too, on the way to `#7c54d6`). The field shows the accent in use, also after a click on one of the ten.
-- **Appearance > Layout** (since 2026-12-04, YGG-20): macOS-style (the top bar and the dock) or Windows-style (one taskbar),
+- **Appearance > Layout** (YGG-20): macOS-style (the top bar and the dock) or Windows-style (one taskbar),
   each a card with a small picture of it (`yggdrasil_ui::widgets::layout_choice`, drawn, no image files; the installer's
   Appearance page has the same cards). A click writes `layout` to panel.conf and the panel changes over at once. The page
   under it follows the layout, never both: **Top bar and dock** (the Dock, the Top bar and their add-ons) in the macOS-style
@@ -336,14 +334,13 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   choices and file (`~/.config/yggdrasil/wallpapers.conf`, `yggdrasil-conf`'s `wallpapers.rs`): a change in either shows in
   the other, and the panel runs the slideshow ([FYLGJA.md](FYLGJA.md), "Wallpaper").
 
-- **Appearance > Fonts** (`src/fonts_ui.rs`, since 2026-11-18; `yggdrasil-settings appearance:fonts`), laid out like Windows
+- **Appearance > Fonts** (`src/fonts_ui.rs`; `yggdrasil-settings appearance:fonts`), laid out like Windows
   11's Fonts page since my first try of it the same evening: **Add fonts** at the top (the drop area and "Browse and install
   fonts"), then **System font** as two rows, **Text** and **Code and terminals**, each showing the font in use drawn in its own
   letters and opening a page of its own (Appearance › Fonts › Text, `appearance:font-text`; `appearance:font-code`), then the
   installed fonts as cards. Each kind's page lists the choices, each with a line of text in it, a plain note on what it was
-  made for, and Use or In use: Atkinson Hyperlegible (the default since 2026-11-19) and Atkinson Hyperlegible Next (the
-  Braille Institute's, for low vision readers), Lexend, OpenDyslexic and Noto Sans (the default until then, with letters for
-  almost every language); for code Atkinson Hyperlegible Mono (the default), OpenDyslexic Mono and Noto Sans Mono. A font
+  made for, and Use or In use: Atkinson Hyperlegible (the default) and Atkinson Hyperlegible Next (the
+  Braille Institute's, for low vision readers), Lexend, OpenDyslexic and Noto Sans (with letters for almost every language); for code Atkinson Hyperlegible Mono (the default), OpenDyslexic Mono and Noto Sans Mono. A font
   that is not installed says so and cannot be chosen. The package depends on all six, `ttf-atkinson-hyperlegible` (Arch's),
   `ttf-atkinson-hyperlegible-next`, `ttf-atkinson-hyperlegible-mono`, `ttf-lexend`, `otf-opendyslexic` and
   `otf-opendyslexic-mono` (Labyrinth's `[labyrinth]` repository), so an update brings them to a system installed without
@@ -360,7 +357,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     `the_default_file_names_the_defaults` (yggdrasil-conf) checks that it names exactly the first of each list, and runs
     `fc-pattern` on a scratch configuration: fontconfig reads it without a complaint, it comes before a stand-in
     60-latin.conf, and a 56 file render() wrote comes before it, for all four generic names.
-  - **The font chosen is the system font, the login screen's too** (no separate switch since 2026-11-18). Use writes your own
+  - **The font chosen is the system font, the login screen's too** (no separate switch). Use writes your own
     file at once, no password, and then the computer's, `/etc/fonts/conf.d/56-yggdrasil-font.conf` (the login screen's, and
     every account's without a choice of its own), through pkexec and `/usr/lib/yggdrasil/fontconf set SANS MONO` (ids from the
     list or `-`; `org.yggdrasil.fontconf.set`, an administrator's password kept a few minutes, like the other system-wide
@@ -371,9 +368,9 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     either wins over the default (58) and the distribution's Noto Sans (60-latin.conf).
   - **No size here:** text size is display scaling's and Accessibility's "Text and control size" (panel.conf's `text_scale`);
     the Fonts page no longer repeats it.
-  - **GTK's and GNOME's own font names** (since 2026-12-01): GTK and GNOME's settings store keep a font name of their own,
+  - **GTK's and GNOME's own font names**: GTK and GNOME's settings store keep a font name of their own,
     which programs read instead of fontconfig's generic names, so a choice that only changed fontconfig left them on their
-    old font (on my PC Noto Sans and Hack, from KDE's days). Use therefore also runs `ygg-theme fonts` (packages/theme,
+    old font. Use therefore also runs `ygg-theme fonts` (packages/theme,
     `files::apply_fonts`, on a thread of its own), which reads the choice in effect from the two fontconfig files and writes
     it in the size each place already had (11 where it had none): `gtk-font-name` in `~/.config/gtk-3.0/settings.ini` and
     `gtk-4.0/settings.ini` (X11 programs get it through the compositor's XSETTINGS, which follows settings.ini, and through
@@ -443,7 +440,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     and +7.1 MB; with Atkinson Hyperlegible Next and Mono 7.5 ms and +5.2 MB. The real bold face is loaded only by an app that
     asks for it (`fonts::want_bold`, the installer's headings): it would add about 1.4 MB to every app that never draws it.
   - **Chinese, Japanese, Korean and Arabic** (YGG-235): neither the system font nor egui's own fonts have these letters
-    (until 2026-12-02 the egui apps drew them as boxes). They come from Noto's fonts when those are installed: Noto Sans CJK
+    They come from Noto's fonts when those are installed: Noto Sans CJK
     (Noto Serif CJK when only that is), its Simplified Chinese face first and the language's own for Japanese, Korean and
     Traditional Chinese (they write some Han characters differently), and Noto Sans Arabic or Noto Naskh Arabic
     (`yggdrasil-ui/src/fonts.rs`, `Fallback`). Nothing is done for them at start: egui asks for a font only when a letter no
@@ -469,7 +466,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     own, only for the cards on screen), its name and how many styles it has, a search box above them, and on each card "···"
     with Remove for a font you added (the system's are removed with their package, not here). Your fonts go to
     `~/.local/share/fonts` (no password), then `fc-cache` for that folder. Dropping works on Wayland through yggdrasil-ui's
-    `dnd.rs` (Minos's drag and drop, shared since 2026-11-18: winit has none there).
+    `dnd.rs` (Minos's drag and drop, shared: winit has none there).
   - **Every file is checked before it is installed**, whatever it came from. It is first copied into a private folder
     (`~/.cache/yggdrasil/font-import`, 0700); Heimdall's file guard checks that copy (`heimdall-fileguard scan --json`; a .zip
     is unpacked by the guard itself, `heimdall-fileguard extract --json --only ttf,otf,ttc,woff2`, with its own limits:
@@ -488,7 +485,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
 
 ## The pages
 
-- **The list** (2026-11-13, as on a tablet): a card at the top with Default Apps ("Manage default apps", no longer in the
+- **The list** (as on a tablet): a card at the top with Default Apps ("Manage default apps", no longer in the
   sidebar; `yggdrasil-settings default` still opens it, inside Apps), Optional software and Minos (they were tabs), then a
   search field and every visible desktop entry A to Z, a card per letter. It can also be sorted by Usage (how often it was
   opened from here) or Size (its folders under ~/.config, ~/.cache, ~/.local/share, ~/.var/app). System tools (settings panels, Avahi, ...) are hidden
@@ -503,7 +500,7 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   the Wi-Fi list has. The row or its (i) opens the drive's own page (the header shows "Cloud Storage › its name"): its kind, its
   folder with Open in Minos, its state, Mount / Unmount and "At sign-in" (rclone remotes), and Remove (asks first; removes the
   rclone sign-in and the mount service, never files in the cloud). In Minos's sidebar a mounted drive shows how full it is as
-  its row's bar (red past 90 %), and its hover text says "5 GB used of 15 GB" (since 2026-12-01, YGG-182). That figure is
+  its row's bar (red past 90 %), and its hover text says "5 GB used of 15 GB" (YGG-182). That figure is
   `rclone about REMOTE: --json`, asked on a thread of its own at most every five minutes a drive and never on a frame. A
   service without quotas shows only what is used, and no bar. **Add a cloud drive**: "What to add" is a drop-down of
   Proton Drive, Google Drive, OneDrive, Dropbox, Box, WebDAV / Nextcloud, S3, an existing rclone remote, or a folder a sync app
@@ -516,7 +513,21 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
   Wi-Fi only" next to an app's network switch, and the selected power mode's CPU and graphics-card limits under Power. Stored as
   `developer = yes` in ~/.config/yggdrasil/panel.conf.
 
-- **Games** (`yggdrasil-settings games`, 2026-11-05): the graphics cards a game can draw on, fixes for particular games, and frame generation.
+- **Displays** (laid out like Windows 11's): with two or more displays attached (a disconnected one counts), a box at the
+  top shows each display to scale, numbered by connector (1, 2, 3). Drag one to arrange them: it lands edge to edge with the
+  others, lined up when it is near, and a display left apart moves back in. The places are written to
+  `~/.config/yggdrasil/monitors.lua` when it is let go, with the main display at 0,0. Click a display to select it (accent
+  colour); only its settings show below: resolution, refresh rate and scale, orientation, a variable refresh rate where the
+  display has one (as the desktop sets it, full-screen games, always or off), "Make this my main display" ([PANEL.md](PANEL.md),
+  "The main display"), the tiling switch, and the mode: Extend (the default), Duplicate (the same picture as another display)
+  or Disconnect (`disabled = true` in monitors.lua). A disconnected display stays in the box, smaller and grey, with Connect
+  among its settings; the last display showing the desktop cannot be disconnected. A change of resolution, refresh rate,
+  orientation or mode asks "Keep these display settings?" and is put back after 15 s unless kept; a thread of Settings' own
+  waits for the answer, so the change is put back even when Settings is on the screen that went black. **Identify** has the
+  panel show each display's number large in its middle for 3 s. With one display there is no box: its settings show at once,
+  without Disconnect. On a 2-in-1, Lock rotation and the on-screen keyboard's switch ([LAPTOP.md](LAPTOP.md)). HDR is not
+  offered. Dragging is unit-tested (`displays.rs`: the snapping, the joining up, the main display at 0,0).
+- **Games** (`yggdrasil-settings games`): the graphics cards a game can draw on, fixes for particular games, and frame generation.
   - Every card, with what it does: which one shows the screen, which one the computer started on, its driver. Read by
     `yggdrasil-gpu-run list --json` (packages/settings-helpers, Rust, installed as /usr/bin/yggdrasil-gpu-run), the same code that later starts
     the game, so the numbers on the page are the numbers it takes.
@@ -525,8 +536,8 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     AMD or Intel (Mesa) `DRI_PRIME=pci-...` and `MESA_VK_DEVICE_SELECT`, hiding an NVIDIA card with `non_NVIDIA_only`; for every
     card `DXVK_FILTER_DEVICE_NAME` and `VKD3D_FILTER_DEVICE_NAME` (Proton's DirectX translation) when vulkaninfo names it. The
     picture still reaches the screen through the card the monitor is plugged into (the drivers copy it across). Tested against
-    a pretend two-card /sys (an RTX 2070 with an Arc B580); not yet on a real second card.
-  - **Game fixes** (2026-11-05): per-game fixes for installed Steam games, each with Apply / Undo. `helpers/game-fix`
+    a pretend two-card /sys (an RTX 2070 with an Arc B580); not on a real second card.
+  - **Game fixes**: per-game fixes for installed Steam games, each with Apply / Undo. `helpers/game-fix`
     (/usr/lib/yggdrasil/game-fix) applies the catalogue `data/game-fixes.json` (/usr/share/yggdrasil/game-fixes.json): per game,
     settings files ("Key = value" or ini) and the values to set, which can be the screen's size ({width}, {height}: the
     largest monitor, from the compositor through yggdrasil-wm, or xrandr). A file is backed up before its first change (FILE.yggdrasil-backup), or marked
@@ -534,14 +545,14 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     Proton has not started yet shows "Start the game once first". No administrator rights. First fixes: **Dead Space 2**
     (its menu never offers 21:9; settings.txt at the screen's size, V-Sync off: true 21:9 tried at 3440x1440) and
     **Fallout 4** (the settings files its launcher would make, from its templates, at the screen's size, borderless; the
-    world fills 21:9 (confirmed by the owner in play), the HUD stays 16:9 and stretched; and a launch option that starts the game without Bethesda's launcher, which kept the keyboard
-    once the game was up: tried by the owner 2026-11-05, keys work; since 2026-11-30 also 60 frames a second: the game's own
+    world fills 21:9 (confirmed in play), the HUD stays 16:9 and stretched; and a launch option that starts the game without Bethesda's launcher, which kept the keyboard
+    once the game was up: tried by hand, keys work; also 60 frames a second: the game's own
     vsync ran it at a whole fraction of the screen's rate, 48 on my 144 Hz screen, because its physics break above 60, so the
     fix switches that vsync off (`iPresentInterval=0` in both files) and its launch option caps the game at 60 through DXVK,
     `env DXVK_FRAME_RATE=60 ...`). A fix's `launch` is offered with Copy launch option (with
     `kairos` in front when frame generation is installed); Steam keeps launch options to itself, so it is copied,
     not written. Tests: `packages/settings-helpers/src/gamefix/tests.rs`. Patches to games' code come per game.
-  - **Frame generation (preview)**, Kairos, Labyrinth's own (`labyrinth-framegen` until 2026-11-07; from Agora): every installed Steam game (from the
+  - **Frame generation (preview)**, Kairos, Labyrinth's own (from Agora): every installed Steam game (from the
     appmanifests in all Steam libraries; Proton and Steam's runtimes left out) with Off / 2x / 3x / 4x, saved at once to
     `~/.config/kairos/games.conf` (`<app id> <off|2|3|4>`; the old `~/.config/labyrinth-framegen/games.conf` is read until the first
     change). The game needs `kairos %command%` (the old `labyrinth-framegen %command%` still works) in its
@@ -559,18 +570,18 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     `LSFGVK_MULTIPLIER`) and off in the game (`DISABLE_LSFGVK=1`, gamescope's card variables taken away). The extra frames are
     made on card M from gamescope's output. Once lsfg-vk and Lossless Scaling are there (before that the row is not), with two
     cards the page offers it with Copy launch option: the frames on the card the monitor is plugged into, the game on the other.
-    Checked on one card (2026-11-05): gamescope's SDL output loads implicit Vulkan layers (Mesa's device-select was inserted)
+    Checked on one card: gamescope's SDL output loads implicit Vulkan layers (Mesa's device-select was inserted)
     and presents through vkCreateSwapchainKHR / vkQueuePresentKHR, where lsfg-vk works. (MangoHud cannot show this: it skips
-    any process named gamescope.) Not yet run with lsfg-vk and Lossless Scaling, nor on two real cards. Costs a little input
+    any process named gamescope.) Not run with lsfg-vk and Lossless Scaling, nor on two real cards. Costs a little input
     latency, as on Windows.
 
   ![Settings > Games](../assets/screenshots/settings-games.png)
 
-- **Peripherals** (`yggdrasil-settings peripherals`, `mouse`, `keyboard`, `lighting`; 2026-11-12): the mouse and the keyboard,
+- **Peripherals** (`yggdrasil-settings peripherals`, `mouse`, `keyboard`, `lighting`): the mouse and the keyboard,
   each on its own page, with the DPI and polling rate of the devices that have them, and Lighting for their lights. It took
   the old Keyboard page's place in the sidebar; `yggdrasil-settings keyboard:shortcuts` and `shortcuts` still open the
   shortcut list.
-  - **Device software** (2026-11-24): what this computer's devices ask for that is not installed, as the sign-in offer
+  - **Device software**: what this computer's devices ask for that is not installed, as the sign-in offer
     finds it (`/usr/lib/yggdrasil/device-offers --json`, packages/device-offers, in Agora's package), with Install, and Ask again for the ones answered
     "Don't ask again". Shown only when there is something; nothing is installed without the click.
   - **Mouse:** pointer speed, mouse acceleration (adaptive, or flat as most games want), scroll speed, natural scrolling and
@@ -580,18 +591,18 @@ settings (where it opens, hidden items, the see-through window) out of Settings 
     the sign-in screen: `localectl set-x11-keymap`, which asks for the password, then the running session at once), and
     "Keyboard and mouse lights off while dimmed", moved here from Power (the same `lights_off` in
     `~/.config/yggdrasil/idle.conf`). Below them Shortcuts, Spelling and languages, and the Color Picker, as before.
-  - **Lighting** (2026-11-30): the colour and effect of keyboard and mouse lights, which took the lighting rows off each
+  - **Lighting**: the colour and effect of keyboard and mouse lights, which took the lighting rows off each
     Razer device's card. **Match the desktop's colour** (on by default) gives the lights the accent colour from Appearance,
     and they follow it when it changes; off, a colour of my own: a picker (a saturation and brightness square with a hue
     slider), a field that takes a code as people write them (`#7c54d6`, `7c54d6`, `#f80`, `124,84,214`, `rgb(124 84 214)`,
     `hsl(258 62% 59%)`) and the colours in use (the last few chosen and what the devices show now) to click. **Effect**: off,
     one colour, spectrum, breathing, wave (with its direction), and a keyboard's own: reactive (a key lights when pressed)
-    and stars, each with a speed, and ripple (a ring from the key pressed; drawn by OpenRazer's daemon); flame (2026-12-01),
+    and stars, each with a speed, and ripple (a ring from the key pressed; drawn by OpenRazer's daemon); flame,
     which no device has: the lighting service draws it, 15 frames a second while it is chosen, on every device that takes a
     whole frame, and draws stars and breathing the same way on a mouse that lacks them; the row says which device it draws
     for; and a brightness. A
     device by itself is offered the effects it has; with every device together all are offered, and the row names the
-    devices that show the nearest they have instead (one colour on a mouse for reactive). **Colours** (2026-12-01): breathing
+    devices that show the nearest they have instead (one colour on a mouse for reactive). **Colours**: breathing
     and stars in one colour, two (a breath in each by turns; each star in one of them) or random ones, and a ripple in one
     or random ones, where the device has that form (my keyboard has all of them); with two, a second picker under the first.
     While the lights follow the desktop the first colour is the accent and the second is my own. A device that has the effect
@@ -699,24 +710,21 @@ About only when switched on, have no picture.
 
 ## How it works
 
-- **Nothing drawn while nothing changes** (2026-11-15, `src/refresh.rs`): egui draws a whole new picture each time the window
-  wakes, and on a compositor that draws with the GPU each picture is a buffer to compose. Settings used to wake every 5 seconds
-  on every page, every second for the text size (the shared look's check of panel.conf) and every 4 seconds on the pages that
-  follow changes made elsewhere, only to look. Now those pages (About, Displays, Sound, Appearance, Firewall, Date & Time,
-  Security, VPN, Power; Battery every 30 s, Bluetooth's controllers every 5 s, the app list every 4 s) are read again on a
-  thread of their own, and the window wakes only when what was read differs from what the page shows; the reads stop while
-  something is dragged or typed and while the window is in the background. The settings folder is watched with inotify (the
-  text size, reduced motion, the style and the accent wake it when written). Live readouts (the graphics card's and the
-  processor's graphs, the fans, the camera and the microphone) still draw while they are on screen, and only then; the Wi-Fi
-  list wakes the window once per scan (every 12 s) while it is on screen and the window is in front. Measured
-  in the compositor's test machine (`packages/compositor/tests/drm-vm.sh`, OpenGL ES on virgl, 60 s idle with the panel and
-  Settings on General): the compositor 185 ms of CPU = 0.31 % of a core before, 4.7 ms = 0.008 % after (the panel alone:
-  0.012 %); Settings itself 0.6 ms in 30 s. On Displays: 0.71 % before, 0.020 % after. Headless (Mesa in software, 30 s on
-  General): 10 new pictures and 0.93 % of a core in Settings before, none and 0.001 % after.
-- **SIGTERM, SIGINT and SIGHUP** (2026-11-15, `src/quit.rs`) close the window as its close button does, and the
-  single-instance socket goes with it (a forced end after 3 s if the window cannot draw any more). Before, Settings started by
-  my compositor on the hardware inherited these signals blocked and never ended on them, so a shutdown waited for it ("A
-  stop job is running"); the compositor no longer passes them on blocked either. Tests: `quit.rs` (each signal, with the
+- **Nothing drawn while nothing changes** (`src/refresh.rs`): egui draws a whole new picture each time the window wakes, and on
+  a compositor that draws with the GPU each picture is a buffer to compose. So the pages that follow changes made elsewhere
+  (About, Displays, Sound, Appearance, Firewall, Date & Time, Security, VPN, Power; Battery every 30 s, Bluetooth's
+  controllers every 5 s, the app list every 4 s) are read again on a thread of their own, and the window wakes only when what
+  was read differs from what the page shows; the reads stop while something is dragged or typed and while the window is in
+  the background. The settings folder is watched with inotify (the text size, reduced motion, the style and the accent wake it
+  when written). Live readouts (the graphics card's and the processor's graphs, the fans, the camera and the microphone) draw
+  only while they are on screen; the Wi-Fi list wakes the window once per scan (every 12 s) while it is on screen and the
+  window is in front. Measured in the compositor's test machine (`packages/compositor/tests/drm-vm.sh`, OpenGL ES on virgl,
+  60 s idle with the panel and Settings on General): the compositor 4.7 ms of CPU = 0.008 % of a core (the panel alone:
+  0.012 %); Settings itself 0.6 ms in 30 s; on Displays 0.020 %. Headless (Mesa in software, 30 s on General): no new
+  pictures and 0.001 % of a core in Settings.
+- **SIGTERM, SIGINT and SIGHUP** (`src/quit.rs`) close the window as its close button does, and the
+  single-instance socket goes with it (a forced end after 3 s if the window cannot draw any more); Settings unblocks them
+  itself, so a shutdown never waits for it, and the compositor does not pass them on blocked either. Tests: `quit.rs` (each signal, with the
   mask blocked by the parent and not), `tests/apps.rs` in the compositor (the real Settings ends with 0 on SIGTERM).
 - **labyrinth-launch ID** starts an app inside its own systemd scope and slice (`lapp_<id>.slice`; no dash in the name, so it
   sits directly under the user manager). The panel (dock, start menu) and Settings use it. It counts launches
@@ -738,12 +746,11 @@ About only when switched on, have no picture.
   change); the root service `yggdrasil-powerlimit.service` (the operating system switches it on) applies the active mode's limits on every mode change (CPU: `scaling_max_freq` as a percent
   of `cpuinfo_max_freq`; GPU: `nvidia-smi -pl`). Verified on the RTX 2080 Ti and the Intel pstate CPU; restored to defaults.
   On the Power page they sit in the Power mode group, under the mode selector, for the mode that is selected: Processor, then
-  Graphics card (each with a reset icon left of its slider); choosing another mode shows and changes that mode's limits (my layout, 2026-10-27).
+  Graphics card (each with a reset icon left of its slider); choosing another mode shows and changes that mode's limits (my layout).
   While the graphics card unlock is armed or measured, `/var/lib/yggdrasil/gpu-unlock/power-hold` exists and no mode goes above
   the card's default watts (the modes' own limits stay saved and come back when the hold ends); `powerlimit get` reports it as
-  `gpu.hold` and the slider stops there. Rust since pkgrel 36 (ported 2026-11-09 with its tests and dry-run parity,
-  below); `powerlimit watch` is now a part of yggdrasil-power.
-- **Graphics card page** (built 2026-10-27, my design; `src/gpu.rs`): the Graphics card row's title opens it. An
+  `gpu.hold` and the slider stops there. `powerlimit watch` is a part of yggdrasil-power (below).
+- **Graphics card page** (my design; `src/gpu.rs`): the Graphics card row's title opens it. An
   Afterburner-style panel for an NVIDIA card: a live readout (temperature, power against the limit, core and memory clocks,
   load, video memory, fans, and what is holding the clocks back) with the last two minutes as small graphs, each on its own
   fixed scale, the value at a moment on hover; the selected power mode's power limit; and the fans (`/usr/lib/yggdrasil/gpufan`):
@@ -756,9 +763,9 @@ About only when switched on, have no picture.
     service `yggdrasil-gpufan`, which drives the fans through NVML (no X server needed). Never below the card's lowest
     speed; at 85 °C or more, full speed. A speed comes down only once the card is 3 °C cooler. If the temperature cannot be
     read, the fans go back to the card. Stopping the service, or a crash (`ExecStopPost`), gives the fans back to the card;
-    checked on the RTX 2080 Ti with a kill -9. Rust since 2026-11-09 (below). Tests: `packages/power-helpers/src/gpufan/tests.rs`.
+    checked on the RTX 2080 Ti with a kill -9. Rust (below). Tests: `packages/power-helpers/src/gpufan/tests.rs`.
   - **Fixtures:** debug builds read `$YGGDRASIL_GPUFAN_FIXTURE` for screenshots of each mode.
-- **Cooling: case fans and pumps** (helper and service 2026-11-04; Settings > Power > Cooling 2026-11-05, `src/fans.rs`): `casefan` drives a Corsair
+- **Cooling: case fans and pumps** (Settings > Power > Cooling, `src/fans.rs`): `casefan` drives a Corsair
   Commander Pro (kernel driver `corsair_cpro`) as the root service `yggdrasil-casefan`.
   - **The page** (Power > Cooling, or `yggdrasil-settings power:cooling`; `power:fans` also works): the processor's and the card's temperatures,
     whether fan control is on, and for each port its speed now (percent and RPM, or "no speed signal").
@@ -786,10 +793,10 @@ About only when switched on, have no picture.
   - After a clean stop, fans go to 60 % and the pump to 100 %; after a crash (`SERVICE_RESULT` not success), everything goes to
     100 %. The Commander Pro keeps the last speed it was given until it loses power; it does not go back to its own stored
     curves by itself.
-  - Setting: `/etc/yggdrasil/case-fans.json`. Rust since 2026-11-09 (below). Tests: `packages/power-helpers/src/casefan/tests.rs`.
+  - Setting: `/etc/yggdrasil/case-fans.json`. Rust (below). Tests: `packages/power-helpers/src/casefan/tests.rs`.
   - On the owner's PC: port 1 is the graphics card's pump (about 3,830 RPM whatever it is set to), port 6 the 3,000 RPM Noctua
     exhaust, and port 5 the 80mm Noctua over the cables and RAM, which reports no speed (its own curves, never below 35 %).
-- **Security > Limbo** (2026-11-05, `src/limbo_ui.rs`; `yggdrasil-settings security:limbo`): Limbo's sandboxes, written against
+- **Security > Limbo** (`src/limbo_ui.rs`; `yggdrasil-settings security:limbo`): Limbo's sandboxes, written against
   Limbo's protocol (Limbo `docs/SETTINGS_PAGE.md`, "Protocol") through the `limbo` command, so the page never speaks HTTP.
   - Shown without a password (`limbo settings show --json` over `user.sock`, for members of `limbo-users`): Limbo's version,
     whether KVM is available, the space used (base images, the guests' own changes, evidence), each guest (system, running,
@@ -798,14 +805,14 @@ About only when switched on, have no picture.
   - **Ask for my password for Limbo changes:** the switch (`pkexec limbo settings password on|off`).
   - **New guests get:** the processors and memory a guest gets when its description names none (0 is Limbo's own, 2 and
     4096 MiB; `pkexec limbo settings defaults CPUS MEMORY_MB`, read from `limbo settings show`'s status; needs a Limbo
-    with 37099a0). Not yet looked at on screen.
+    with 37099a0). Not looked at on screen.
   - **Start, Stop, Free space** on the person's own guests: run as the person; when Limbo answers `password_required` the
     same command runs again through pkexec. A held guest has no buttons; its row says "held by Heimdall".
-  - **Snapshots…** on a stopped guest that has a disk of its own (since 2026-12-01, Limbo's LIM-21; needs a Limbo with
+  - **Snapshots…** on a stopped guest that has a disk of its own (Limbo's LIM-21; needs a Limbo with
     37bdb43). The window lists the guest's snapshots, oldest first, with their times in UTC (`limbo instance snapshots NAME
     --json`, as the person). Take a snapshot now is greyed out at Limbo's limit of 8. Each snapshot has Go back… (what
     changed since is deleted; the snapshot stays) and Forget…, and both ask first (`limbo instance snapshot | restore |
-    forget-snapshot`, through pkexec when Limbo asks for the password). Not yet looked at on screen.
+    forget-snapshot`, through pkexec when Limbo asks for the password). Not looked at on screen.
   - **Network** of each own guest (root's choice, so always through pkexec; from its next start): No network, Internet only,
     or Listed addresses. A guest on listed addresses shows each one (address, protocol, port, from the effective `allow` list
     Limbo gives) with Remove, and a field to add one (`ADDRESS:tcp|udp:PORT`, IPv6 and `/BITS` too). `--allow` replaces the
@@ -818,7 +825,7 @@ About only when switched on, have no picture.
   - Quarantine decisions are not here: they are Heimdall's (Security > the monitor's page).
   - A Limbo from before this protocol is named as such ("older than this page"); one that does not run, or a person not in
     `limbo-users`, gets a plain line saying what to do. Read every 5 s only while the page is open.
-- **Processor page** (built 2026-10-27, my design; `src/cpu.rs`): the Processor row's title opens it, like the Graphics
+- **Processor page** (my design; `src/cpu.rs`): the Processor row's title opens it, like the Graphics
   card's, with its own pop-out window (`--cpu-window`, app id `yggdrasil-cpu`).
   - **Readout:** package temperature and the hottest core, clocks (average and fastest), load and package power, with the
     same graphs (they fill their box from the first seconds, then cover the last two minutes). Read from sysfs and /proc once a second while the panel is shown; the power comes from the
@@ -838,40 +845,23 @@ About only when switched on, have no picture.
   - **What is guarded:** power limits and turbo are kept in /etc/yggdrasil/tuning.json and applied at every start
     unguarded, since they cannot freeze anything. The processor's own values are read once per start of the computer.
   - **Checked on the i9-9900K and the 2080 Ti** with lower values only (multipliers down one, core -50 MHz) and back.
-    Rust since 2026-11-09 (below). Tests: `packages/power-helpers/src/tune/tests.rs`.
-- **tune, casefan, gpufan and powerlimit in Rust** (2026-11-09, `packages/power-helpers`): the four root helpers above run
-  all the time (gpufan while a fan curve is on) and were Python on a Rust desktop. The port keeps their interface so Settings
-  and the units do not change: commands, arguments, environment variables, JSON (byte for byte), settings and state files,
-  exit codes, log lines, and every safety rule. The other helpers (account, bootscreen, gpuunlock, game-fix, gpu-run) stay
-  Python for now.
-  - **Status:** the package installs the Rust tune, casefan, gpufan and powerlimit at the same `/usr/lib/yggdrasil/` paths
-    (tune, casefan and gpufan since pkgrel 35, powerlimit since 36, with the merged service below). The Python scripts and
-    their tests were kept in `helpers/python/` for a rollback until 2026-11-15 (git has them); the packages before
-    (pkgrel 35 for the merged service, 34 for the Python helpers) are the way back.
+    Rust (below). Tests: `packages/power-helpers/src/tune/tests.rs`.
+- **tune, casefan, gpufan and powerlimit** (`packages/power-helpers`): the four root helpers above. Their interface is what
+  Settings and the units rely on: commands, arguments, environment variables, JSON, settings and state files, exit codes, log
+  lines, and every safety rule.
   - **Light:** no crate but libc, no async runtime, one thread each; libnvidia-ml is opened at run time (dlopen), so
     without the NVIDIA driver they run and say so. `tune watch` reads the kernel's messages from `/dev/kmsg` instead of a
     `journalctl -k -f` child (journalctl only when /dev/kmsg cannot be opened; the service logs which one it reads).
-  - **Memory, measured 2026-11-09:** each Rust helper is about 2.8 MB on its own; `nvmlInit` adds about 26 MB in any
-    process (the NVIDIA 620 driver maps libcuda and starts a thread), so with the card open each is about 29 MB. The Python
-    ones showed 16.5 MB (casefan) and 19 MB (tune) resident but had about 23 MB each swapped to zram, so about 40 MB each,
-    and tune's journalctl child held another 46 MB: about 88 MB for tune, about 29 MB in Rust.
+  - **Memory:** each helper is about 2.8 MB on its own; `nvmlInit` adds about 26 MB in any process (the NVIDIA 620 driver
+    maps libcuda and starts a thread), so with the card open each is about 29 MB.
   - **Dry run:** every command takes `--dry-run` (each write is printed as `dry run: ...`, nothing is written: no sysfs, MSR,
     NVML set call, file, systemctl or logger), and with it `--root DIR` (every system path under DIR, the card from
     DIR/nvml.json: no hardware at all) and `--steps N` (N rounds of a service's loop on a virtual clock).
-  - **Parity:** the 44 cases of the Python tests are Rust tests with the same names and expectations, and powerlimit's six
-    (`tests/test_settings_powerlimit.py`, and `test_gpuunlock.py`'s PowerHold, which tests powerlimit's hold).
-    `parity/compare.py` runs the Rust helpers and the Python scripts (through `parity/py_dryrun.py`, which replaces only
-    their outside) in dry runs on the same fake trees: the tests' fixtures, more cases around them, and samples of a real
-    computer from `parity/record.py` (read-only), plus casefan's loop over 1,216 temperature sequences. In a fake tree the
-    commands that only ask (busctl for the power mode, `nvidia-smi --query-gpu`) answer from `ROOT/commands.json`, which
-    record.py fills from this computer's answers. On 2026-11-09, with a sample of my PC: 120 of 120 cases (37 of them
-    powerlimit's) and all sequences the same.
-  - **Different on purpose:** a setting whose "ports" is not an object crashed the Python casefan, leaving the ports at
-    their last speed (its `reset` crashed too); the Rust one treats it as a failure: every port at 100 %, after a clean stop
-    too, since which port is the pump cannot be told. The help text adds the dry-run paragraph. Python tracebacks become one
-    "helper: message" line, still exit code 1. `tune watch` logs where it reads the kernel's messages from. powerlimit: an
-    infinite number from nvidia-smi (Python crashed on `round(inf)`) counts as no answer, like "[N/A]".
-- **One service, yggdrasil-power** (2026-11-09, `packages/power-helpers/src/power.rs`, `/usr/lib/yggdrasil/power`):
+  - **Failures:** a setting whose "ports" is not an object is a failure for casefan: every port at 100 %, after a clean stop
+    too, since which port is the pump cannot be told. An unexpected error is one "helper: message" line, exit code 1. An
+    infinite number from nvidia-smi counts as no answer, like "[N/A]".
+  - **Tests:** `cargo test` in `packages/power-helpers` (fake hwmon trees, a fake card, stand-in MSRs, powerlimit's hold).
+- **One service, yggdrasil-power** (`packages/power-helpers/src/power.rs`, `/usr/lib/yggdrasil/power`):
   `nvmlInit` costs every process about 26 MB, and three always-on services paid it separately (tune, casefan, and gpufan
   with a curve). yggdrasil-power runs the loops of tune watch, casefan run, gpufan run and powerlimit watch in one process,
   one thread each (no async runtime), with the card opened once and shared (NVML is thread-safe; it is shut down when no
@@ -884,7 +874,7 @@ About only when switched on, have no picture.
     part (an alias of yggdrasil-power would have restarted tune too, which clears a trial, and `gpufan set auto`'s
     `disable --now` would have stopped everything). yggdrasil-power has no [Install]; the switches pull it in, and it stops
     when none is on. Settings, the polkit rules and the installer (which enables yggdrasil-powerlimit) do not change.
-  - **Requires, not BindsTo** (checked 2026-11-09 with stand-in units in a user manager): with BindsTo a crash of the service
+  - **Requires, not BindsTo** (checked with stand-in units in a user manager): with BindsTo a crash of the service
     stopped the switches before its ExecStopPost ran, so that saw no part switched on (casefan's failure stop would have been
     missed), and the restart found nothing to run. With Requires a crash or a kill -9 leaves the switches on for
     ExecStopPost, then systemd restarts them with the service; restarting one switch leaves the service and the others
@@ -902,25 +892,17 @@ About only when switched on, have no picture.
     service with exit code 1. Whatever way the service ends, ExecStopPost (`power stopped`) makes the stop of each part still
     switched on from a new process, and systemd starts the service again after 5 s. Without NVML, casefan cannot read the
     card, so its ports go to 100 % as before, while tune and powerlimit go on.
-  - **Parity:** `compare.py` also runs the merged service's dry run (each line it prints starts with `[part]`) and checks,
-    part by part, the same lines in the same order and the same exit code as each helper run on its own followed by its old
-    ExecStopPost (`casefan reset`, `gpufan reset`): 17 of 17 cases the same on 2026-11-09 (the tests' trees, a card whose
-    readings run out, no driver, a failing init, no Commander Pro, gpufan on auto, the tuning guard, an Xid, mode changes,
-    parts switched off, and my PC's sample). The supervisor's isolation rules have their own tests (`src/power/tests.rs`).
-  - **Memory, measured 2026-11-09** (dry runs on a sample of my PC with the real card loaded, `--real-card`): the merged
-    service 29.6 MB resident (24.0 MB proportional), six threads; on their own tune 29.1, casefan 28.7, gpufan 28.8 and the
-    Rust powerlimit 2.7 MB, 89.2 MB together. Running on my PC before the switch: tune 29.8, casefan 29.4 and the Python
-    powerlimit 11.5 MB (plus 2.9 MB in swap), and gpufan another 29 MB while a curve is on. CPU is noise either way
-    (about 0.1 % of a core for all four).
-  - **Status:** the package installs it (pkgrel 36): `/usr/lib/yggdrasil/power`, yggdrasil-power.service, the four units as
-    its switches, and the Rust powerlimit. Kept on the branch `power-service-switch` (the daily publish builds main) until it
-    has run on my PC. To go back: reinstall pkgrel 35, then start the four units again (they are separate services again).
-- **Graphics card unlock** (`/usr/lib/yggdrasil/gpuunlock`, built 2026-10-27 as Phase 0 of Labyrinth OS's
+  - **Tests:** the supervisor's rules (switching parts on and off, clean stops, restarts, isolation, a stalled part) have their
+    own tests (`src/power/tests.rs`); the merged service's dry run prints each line with its `[part]`.
+  - **Memory** (dry runs on a sample of my PC with the real card loaded, `--real-card`): the merged service 29.6 MB resident
+    (24.0 MB proportional), six threads; on their own tune 29.1, casefan 28.7, gpufan 28.8 and powerlimit 2.7 MB, 89.2 MB
+    together. CPU is about 0.1 % of a core for all four.
+- **Graphics card unlock** (`/usr/lib/yggdrasil/gpuunlock`, Phase 0 of Labyrinth OS's
   [GPU_UNLOCK.md](https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/GPU_UNLOCK.md)): a "Tensor-rate unlock"
   row under the Graphics card row, only with Developer options on and only for a card listed exactly (device, board, VBIOS, driver series)
   in `/usr/share/yggdrasil/gpu-unlock/supported.json`; any other card gets no row at all, and `gpuunlock status --json` keeps
   the reason.
-  - **Method:** since 2026-10-27, nlzy/turing-unlock's kernel module, which loads before the NVIDIA driver and acts only with
+  - **Method:** nlzy/turing-unlock's kernel module, which loads before the NVIDIA driver and acts only with
     `turing_unlock.targets=` on the command line.
   - **Arming:** asks for the password every time (polkit `auth_admin`), needs the module, its firmware and its mkinitcpio
     hook installed and a visible boot menu, takes a snapshot, and holds the power.
@@ -928,10 +910,10 @@ About only when switched on, have no picture.
     the first entry with the option, printed by `/etc/grub.d/41_gpu_unlock` only while armed. The owner picks it by hand at
     a restart; it is never the default.
   - **Following an attempt:** `yggdrasil-gpu-unlock-boot.service` and `-verify.service` follow it. The attempt is known by
-    the option in /proc/cmdline, the result by the module's kernel log, and the entry goes away after its one try. The helper is Rust since 2026-11-13 (`packages/settings-helpers`, `gpuunlock`; the fragment calls `gpuunlock grub-entry`). Tests: `packages/settings-helpers/src/gpuunlock_tests.rs`, and `parity/gpuunlock.py` against the Python script, taken from git (`ff5b6de`, the commit before the switch; the copy kept in `helpers/python/` with its tests went on 2026-11-15). A debug build reads the status from
+    the option in /proc/cmdline, the result by the module's kernel log, and the entry goes away after its one try. The helper is Rust (`packages/settings-helpers`, `gpuunlock`; the fragment calls `gpuunlock grub-entry`). Tests: `packages/settings-helpers/src/gpuunlock_tests.rs`. A debug build reads the status from
   `$YGGDRASIL_GPUUNLOCK_FIXTURE` (for screenshots of the other states).
 
-## Ask before connecting (built 2026-10-16)
+## Ask before connecting
 
 An app's page has "Ask before connecting to a new place". In that mode (`labyrinth-appnet set APP ask`) the app may use loopback and
 the destinations you have allowed; any other connection is dropped by nftables after one rate-limited log line (with the user id).
@@ -946,15 +928,12 @@ Three small pieces turn that into a question:
 - Settings lists "Places you decided about" with Forget (asked again next time). It talks to the service through
   `/run/labyrinth/appnet-ask.sock`, so changing a decision needs no password; the kernel tells the service whose apps are whose.
 
-Only apps you set to Ask are affected, so the package manager, time sync and Heimdall are never asked about (the roadmap's "do not
-repeat Vipre's over-protectiveness"). Honest limits: an address, not a name (a big content network can look like many addresses);
-your own programs could answer the questions too (OpenSnitch and Little Snitch share this); a connection waits for your answer, so
-apps may show a short "connecting" delay the first time. Not built: names from DNS or SNI, incoming connections, a default of Ask for
-new apps.
+Only apps you set to Ask are affected, so the package manager, time sync and Heimdall are never asked about. Known limitations: an
+address, not a name (a big content network can look like many addresses); your own programs could answer the questions too
+(OpenSnitch and Little Snitch share this); a connection waits for your answer, so apps may show a short "connecting" delay the first
+time; there are no names from DNS or SNI, no questions for incoming connections, and new apps do not start in Ask.
 
-Tests: `python tests/test_labyrinth_appnet_ask.py` (rules, question engine, the real socket service with a fake kernel log and a fake
-notify-send); `unshare -Urn bash tests/appnet_ask/netns_test.sh` (real nftables: dropped, allowed, allowed at run time, in a throw-away
-namespace); `sudo bash tests/appnet_ask/kernel_log_check.sh` (the real kernel log line against the parser: NOT run yet, it needs root).
+The three pieces are Labyrinth OS's (`packages/tools`, `appnet_ask.rs`, in its repository), and so are their tests.
 
 ## Limits (be honest about them)
 
@@ -973,7 +952,7 @@ namespace); `sudo bash tests/appnet_ask/kernel_log_check.sh` (the real kernel lo
 - Software Update: the updates count as validated only when an assistant writes the `update_verdict` file (docs/INTEGRATIONS.md);
   there are no advanced options (check automatically, update source, AUR updates).
 - Firmware: one device at a time, always its newest release (fwupd's choice); no downgrades, no other branches, no LVFS
-  testing remote and no reports to LVFS from the page (fwupdmgr in a terminal does those). Not yet tried against a real fwupd:
+  testing remote and no reports to LVFS from the page (fwupdmgr in a terminal does those). Not tried against a real fwupd:
   the page was built from fwupd's source and tested with fixtures.
 - The network kind ("This network is") is your choice only: Heimdall's suggestion is not shown, and a new network that cannot
   be classified is not asked about.
