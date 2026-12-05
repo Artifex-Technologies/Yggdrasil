@@ -19,6 +19,7 @@ Chymaera OS; [LykanOS](https://github.com/Artifex-Technologies/LykanOS)) will us
 | Compositor | `yggdrasil-compositor` | on Smithay; the desktop's only compositor since 2026-11-29 ([COMPOSITOR.md](COMPOSITOR.md)). It runs on the hardware (DRM/KMS), nested in a window, or headless for tests |
 | Calculator, weather | `yggdrasil-calculator`, `yggdrasil-weather` | small apps |
 | Saga MD (Markdown reader) | `saga-md` | Markdown and text files, formatted or as their source (replaced ghostwriter, KDE's, 2026-11-08) |
+| Notes | `yggdrasil-notes` | plain text in tabs, kept on disk as I type, like Windows 11's Notepad ([README](../packages/notes/README.md)) |
 | Look for other programs (colour scheme, GTK colours, cursors) | `ygg-theme`, `ygg-cursors` (package `yggdrasil-theme`; [THEME.md](THEME.md)) | replaced WhiteSur |
 | Icons | `liki-build` and the others (package `liki-icon-theme`; [LIKI.md](LIKI.md)) | the pack is Liki |
 | Shared library and settings file | `yggdrasil-ui`, `yggdrasil-conf`; `~/.config/yggdrasil/` | renamed from `labyrinth-ui`, `labyrinth-conf` and `~/.config/labyrinth/` on 2026-10-23 |
