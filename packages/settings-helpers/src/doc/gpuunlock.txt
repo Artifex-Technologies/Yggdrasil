@@ -1,6 +1,6 @@
 gpuunlock: the tensor-rate unlock for a tested GeForce card (Settings > Power > Graphics card, Developer options).
 
-The plan, its safety rules and its phases are in Labyrinth OS, docs/GPU_UNLOCK.md (section 12: the method since 2026-10-27). In
+How to use it and its safety rules: Labyrinth OS, docs/GPU_UNLOCK.md, "How to use it" and "Safety rules". In
 short: only a card whose identity matches an entry of the support table exactly is offered the unlock. The unlock itself is
 nlzy/turing-unlock's kernel module, which loads from the start-up image before the graphics driver and does nothing unless
 `turing_unlock.targets=` is on the kernel command line. Arming adds one boot-menu entry with that option, which I pick by hand

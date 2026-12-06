@@ -170,7 +170,7 @@ impl T {
         t.root("etc/mkinitcpio.conf.d/zz-turing-unlock.conf", "MODULES+=(turing_unlock)\n");
         t.boot("aaaa-1111", "root=UUID=3118e509 rw quiet splash");
         t.card(&MSI, OPEN, true);
-        // the locked baseline Phase 2 records (arming waits for it); no test runs the real benchmark
+        // the locked baseline `gpuunlock bench --baseline` records (arming waits for it); no test runs the real benchmark
         put(
             &t.state("baseline.json"),
             json::dumps(&with(&locked(), &[("bdf", json!(MSI.bdf)), ("vbios", json!(MSI.vbios.to_uppercase()))])),

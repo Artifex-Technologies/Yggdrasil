@@ -1,8 +1,8 @@
 //! gpuunlock: the tensor-rate unlock for a tested GeForce card (Settings > Power > Graphics card, Developer options), run as
-//! root through pkexec and by two services. The Python script's behaviour (doc/gpuunlock.txt is its help, unchanged): the
+//! root through pkexec and by two services. The Python script's behaviour (doc/gpuunlock.txt is its help): the
 //! card read from sysfs and the driver's /proc files, the support table matched exactly, what blocks arming, the one-try boot
 //! entry, the attempt markers across starts, the module's own result, the benchmark judged by rule 8, the heat watch and the
-//! power hold. The plan and its safety rules: Labyrinth OS docs/GPU_UNLOCK.md.
+//! power hold. How to use it and the safety rules: Labyrinth OS docs/GPU_UNLOCK.md, "How to use it" and "Safety rules".
 //!
 //! New here: `gpuunlock grub-entry`, which /etc/grub.d/41_gpu_unlock calls: it prints the one-try entry while an attempt is
 //! armed, after the checks the shell fragment made with grep (one entry of ours, one kernel line ending in the option for one
@@ -930,7 +930,7 @@ impl Gpu {
     fn module_problem(&self) -> R<Option<String>> {
         let (code, out) = self.run(&["modinfo", "-F", "filename", "turing_unlock"], 10)?;
         if code != 0 || pycompat::strip(&out).is_empty() {
-            return Ok(Some("The turing_unlock module is not installed (Phase 2 installs it)".into()));
+            return Ok(Some("The turing_unlock module is not installed (Labyrinth OS docs/GPU_UNLOCK.md, \"How to use it\")".into()));
         }
         if !Path::new(&self.at(MODULE_FIRMWARE)).is_dir() {
             return Ok(Some("The turing_unlock firmware is not installed".into()));

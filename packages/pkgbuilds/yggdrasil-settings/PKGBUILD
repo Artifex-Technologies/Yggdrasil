@@ -134,10 +134,11 @@ package() {
   install -Dm644 "$_src/data/yggdrasil-powerlimit.service" "$pkgdir/usr/lib/systemd/system/yggdrasil-powerlimit.service"
   # the graphics card unlock (Power, Developer options; offered only on a card in the support table): the helper, its table,
   # its password rule, the boot menu fragment (prints nothing unless an attempt is armed) and the two services that follow an
-  # attempt (they start only while one is pending; arming enables them). Plan: Labyrinth OS docs/GPU_UNLOCK.md. The fragment
+  # attempt (they start only while one is pending; arming enables them). How to use it and the safety rules: Labyrinth OS
+  # docs/GPU_UNLOCK.md, "How to use it" and "Safety rules". The fragment
   # is a few lines of sh that call `gpuunlock grub-entry` and always exit 0
   install -Dm755 "$srcdir/target/release/gpuunlock" "$pkgdir/usr/lib/yggdrasil/gpuunlock"
-  # its correctness check and tensor benchmark, compiled with nvcc on first use (Phase 2; needs the cuda package)
+  # its correctness check and tensor benchmark, compiled with nvcc on first use (needs the cuda package)
   install -Dm644 "$_src/helpers/gpuunlock-bench.cu" "$pkgdir/usr/lib/yggdrasil/gpuunlock-bench.cu"
   install -Dm644 "$_src/data/gpu-unlock-supported.json" "$pkgdir/usr/share/yggdrasil/gpu-unlock/supported.json"
   install -Dm644 "$_src/data/org.yggdrasil.gpuunlock.policy" "$pkgdir/usr/share/polkit-1/actions/org.yggdrasil.gpuunlock.policy"

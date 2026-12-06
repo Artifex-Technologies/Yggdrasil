@@ -1242,7 +1242,7 @@ pub fn parse_power_limits(json: &str) -> Option<PowerLimits> {
     Some(PowerLimits { gpu, modes })
 }
 
-/// What `gpuunlock status --json` says (/usr/lib/yggdrasil/gpuunlock; the plan is Labyrinth OS docs/GPU_UNLOCK.md).
+/// What `gpuunlock status --json` says (/usr/lib/yggdrasil/gpuunlock; its states: Labyrinth OS docs/GPU_UNLOCK.md, "How to use it").
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GpuUnlock {
     /// unsupported, supported, armed, unlocked, failed, throttled, secure-boot or no-nvidia
