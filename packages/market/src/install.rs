@@ -37,7 +37,7 @@ impl Op {
             Op::Install => "installed",
             Op::Reinstall => "reinstalled",
             Op::Remove => "removed",
-            Op::UpdateAll => "updated",
+            Op::UpdateAll => "completed",
         }
     }
 }
