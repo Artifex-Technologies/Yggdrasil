@@ -2414,9 +2414,17 @@ impl App {
             let look = crate::look::Look::load();
             if look != self.look {
                 let gaps = (look.gaps_in, look.gaps_out, look.border) != (self.look.gaps_in, self.look.gaps_out, self.look.border);
+                let controls = look.controls != self.look.controls;
                 self.look = look;
                 if gaps {
                     self.retile();
+                }
+                if controls {
+                    // the controls of the other layout are another size: each window's corner is looked at again for them
+                    let now = std::time::Instant::now();
+                    for c in self.corners.values_mut() {
+                        c.look_again(now);
+                    }
                 }
             }
         }
@@ -2868,13 +2876,37 @@ impl App {
         }
         let loc = self.space.element_location(w)?;
         let size = window_geometry(w).size;
-        let right = loc.x + size.w - deco::PILL_W - deco::MARGIN_X;
+        let layout = self.look.controls;
+        let (width, margin) = (deco::width(layout), deco::margin_x(layout));
+        let right = loc.x + size.w - width - margin;
+        // Windows-style buttons sit at the very top, in the corner, on a bar too
+        let in_bar = if layout == yggdrasil_conf::DesktopLayout::Windows { 0 } else { (bar_height(w) - deco::PILL_H) / 2 };
         let at = match self.controls_place(w) {
             crate::corners::Place::Right => (right, loc.y + deco::MARGIN_Y),
-            crate::corners::Place::Left => (loc.x + deco::MARGIN_X, loc.y + deco::MARGIN_Y),
-            crate::corners::Place::Bar => (right, loc.y + (bar_height(w) - deco::PILL_H) / 2),
+            crate::corners::Place::Left => (loc.x + margin, loc.y + deco::MARGIN_Y),
+            crate::corners::Place::Bar => (right, loc.y + in_bar),
         };
-        Some(Rectangle::new(at.into(), (deco::PILL_W, deco::PILL_H).into()))
+        Some(Rectangle::new(at.into(), (width, deco::PILL_H).into()))
+    }
+
+    /// What a window's controls are drawn from: the layout, whether the window is in front and maximized, the button under the
+    /// pointer, whether the program's top strip under them is dark (as its corner was found, else the desktop's style), and how
+    /// round the window's corner is where the Windows-style close button sits in it.
+    fn bar_key(&self, w: &Window, surface: &WlSurface) -> BarKey {
+        let corner = self.corners.get(surface);
+        let dark = match corner.and_then(|c| c.seen_color()) {
+            Some([r, g, b]) => 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) < 128_000,
+            None => self.look.dark,
+        };
+        let in_corner = self.controls_place(w) != crate::corners::Place::Left;
+        BarKey {
+            layout: self.look.controls,
+            active: self.focused_surface().as_ref() == Some(surface),
+            hover: self.bar_hover.as_ref().filter(|(s, _)| s == surface).map(|(_, h)| *h),
+            maximized: win_has(w, xdg_toplevel::State::Maximized),
+            dark,
+            corner: if in_corner { self.look.rounding } else { 0 },
+        }
     }
 
     /// Super and the left button move the window under the pointer, Super and the right button resize it (from the nearest corner).
@@ -3101,10 +3133,7 @@ impl App {
             let (rect, alpha) = crate::look::place(&mut wl.borrow_mut(), goal, asked.is_some(), self.look.animate, by_hand, now);
             // the controls sit on top of the program's own picture, so they come first in a front-to-back list
             if let (Some(r), Some(surface)) = (self.bar_rect(&w), surface_of(&w)) {
-                let key = BarKey {
-                    active: self.focused_surface().as_ref() == Some(&surface),
-                    hover: self.bar_hover.as_ref().filter(|(s, _)| s == &surface).map(|(_, h)| *h),
-                };
+                let key = self.bar_key(&w, &surface);
                 if self.bars.get(&surface).map(|b| b.key != key).unwrap_or(true) {
                     self.bars.insert(surface.clone(), deco::make(key));
                 }

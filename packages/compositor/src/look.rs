@@ -45,6 +45,11 @@ pub struct Look {
     pub inactive: [u8; 4],
     /// Animations on (no "reduce motion").
     pub animate: bool,
+    /// The dark style (Settings > Appearance).
+    pub dark: bool,
+    /// The layout (Settings > Appearance > Layout), which the window controls follow (deco.rs: macOS's round buttons or
+    /// Windows 11's).
+    pub controls: yggdrasil_conf::DesktopLayout,
 }
 
 impl Look {
@@ -63,13 +68,16 @@ impl Look {
             active: [r, g, b, 0xcc],
             inactive: if dark { [255, 255, 255, 0x14] } else { [0, 0, 0, 0x18] },
             animate: !reduce_motion,
+            dark,
+            controls: yggdrasil_conf::DesktopLayout::MacOs,
         }
     }
 
-    /// From appearance.conf (accent, style) and panel.conf (reduce motion).
+    /// From appearance.conf (accent, style) and panel.conf (reduce motion, the layout).
     pub fn load() -> Look {
         let a = yggdrasil_conf::appearance::load();
-        Look::new(a.accent, a.dark, yggdrasil_conf::PanelConf::load().reduce_motion)
+        let p = yggdrasil_conf::PanelConf::load();
+        Look { controls: p.layout, ..Look::new(a.accent, a.dark, p.reduce_motion) }
     }
 
     /// The files it is read from, to read it again when one changes.

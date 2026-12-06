@@ -138,3 +138,54 @@ fn buttons_in_both_top_corners_give_the_window_a_bar_above_its_picture() {
     let at = c.state.pointer_at;
     assert!((at.0 - 20.0).abs() < 1.5 && (at.1 - 14.0).abs() < 1.5, "the pointer in the program's own pixels: {at:?}");
 }
+
+/// YGG-346: in the Windows-style layout (Settings > Appearance > Layout, panel.conf) the controls are Windows 11's: plain glyphs
+/// in the window's very corner with nothing behind them, light on the program's dark strip; a faint grey behind the button under
+/// the pointer and red behind close; a click on maximize maximizes, and restore shows then (two squares); close asks the program
+/// to close.
+#[test]
+fn the_windows_style_layout_gives_windows_11_buttons() {
+    let _l = limit(60, "Windows-style controls");
+    let comp = Compositor::start_env(&["--size", "1600x900"], &[("YGGDRASIL_COMPOSITOR_DECORATE", "all")], |dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), "reduce_motion = yes\nlayout = windows\n").unwrap();
+    });
+    let mut c = comp.connect();
+    let w = c.window("test.app", "Windows-style");
+    c.draw(&w, SIZE, DARK);
+    comp.wait(5, "the window is listed", |c| c.window("test.app").is_some());
+    let (x, y, ww, _) = rect(&comp);
+    // deco.rs: 46 pixels a button, the glyphs 10 across in the middle of each, the window's 28-pixel top row
+    let at = |pic: &Picture, dx: i32, dy: i32| pic.at((x + ww - dx) as usize, (y + dy) as usize);
+    let light = |p: (u8, u8, u8)| p.0 > 150 && p.1 > 150 && p.2 > 150;
+    // close's X through its middle, 23 in from the right edge; maximize's square from 74 to 65 in, 9 to 18 down
+    comp.wait(8, "the close glyph light on the dark strip", |c| light(at(&c.screenshot("HEADLESS-1"), 23, 14)));
+    let shot = comp.screenshot("HEADLESS-1");
+    assert!(light(at(&shot, 74, 9)) && light(at(&shot, 65, 18)), "maximize's square");
+    assert!(near(at(&shot, 69, 13), RGB_DARK), "hollow");
+    assert!(near(at(&shot, 23, 4), RGB_DARK) && near(at(&shot, 69, 4), RGB_DARK), "nothing behind the buttons");
+    assert!(!near(at(&shot, 14, 14), CLOSE), "no traffic lights");
+    // under the pointer: a faint grey behind maximize (white at 8 % over the program's colour), red behind close
+    comp.must(&format!("pointer {} {}", x + ww - 69, y + 22));
+    comp.wait(5, "maximize's grey", |c| near(at(&c.screenshot("HEADLESS-1"), 80, 4), (38, 38, 42)));
+    assert!(near(at(&comp.screenshot("HEADLESS-1"), 30, 4), RGB_DARK), "only behind the button under the pointer");
+    comp.must(&format!("pointer {} {}", x + ww - 23, y + 22));
+    comp.wait(5, "close's red", |c| near(at(&c.screenshot("HEADLESS-1"), 38, 4), (0xc4, 0x2b, 0x1c)));
+    // maximize, then the window maximized shows restore: the front square lower, its top left corner empty
+    comp.must(&format!("pointer {} {}", x + ww - 69, y + 14));
+    comp.must("click");
+    c.until("the maximized size", |s| s.wins[w.index].size.0 > SIZE.0);
+    c.draw(&w, SIZE, DARK);
+    comp.wait(5, "maximized", |c| c.window("test.app").is_some_and(|w| w.has("maximized")));
+    // the pointer off the buttons (one under it stays lit until it moves)
+    comp.must("pointer 800 600");
+    let (x, y, ww, _) = rect(&comp);
+    let at = |pic: &Picture, dx: i32, dy: i32| pic.at((x + ww - dx) as usize, (y + dy) as usize);
+    comp.wait(5, "restore's two squares", |c| {
+        let p = c.screenshot("HEADLESS-1");
+        light(at(&p, 74, 11)) && light(at(&p, 65, 9)) && near(at(&p, 74, 9), RGB_DARK)
+    });
+    // close: the program is asked to close
+    comp.must(&format!("pointer {} {}", x + ww - 23, y + 14));
+    comp.must("click");
+    c.until("the program asked to close", |s| s.wins[w.index].close_asked);
+}

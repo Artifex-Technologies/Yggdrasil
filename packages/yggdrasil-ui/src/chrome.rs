@@ -1,13 +1,19 @@
 //! Minos draws its own title bar, as Vivaldi and Spotify do: the top strip (menu, theme, status)
 //! doubles as the title bar, with the window buttons at its right end, so there is no separate
-//! grey system title bar above it and no frame below. The buttons are macOS traffic lights in the
-//! Windows order (minimize, maximize, close), matching the rest of the desktop.
+//! grey system title bar above it and no frame below. The buttons follow Settings > Appearance > Layout (YGG-346): in the
+//! macOS-style layout macOS traffic lights in the Windows order (minimize, maximize, close); in the Windows-style layout
+//! Windows 11's plain buttons (a line, a square, or two squares while maximized, an X) the full height of the strip and in the
+//! window's top right corner. A change of layout reaches open windows at once: `theme::apply_accessibility` reads panel.conf
+//! again when the settings folder changes and hands the layout to `set_layout`, so nothing is read per frame.
 //!
 //! Without a system frame the window manager offers no edges to resize by, so `resize_edges`
 //! turns the outer few pixels of the window into resize handles.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use eframe::egui::viewport::ResizeDirection;
-use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense, Stroke, ViewportCommand};
+use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, ViewportCommand};
+use yggdrasil_conf::DesktopLayout;
 
 use crate::theme::Palette;
 
@@ -20,6 +26,39 @@ const TOUCH_EDGE: f32 = 22.0; // width of the invisible resize handles
 const MINIMIZE: Color32 = Color32::from_rgb(0xfe, 0xbc, 0x2e);
 const MAXIMIZE: Color32 = Color32::from_rgb(0x28, 0xc8, 0x40);
 const CLOSE: Color32 = Color32::from_rgb(0xff, 0x5f, 0x57);
+
+/// Windows 11's buttons: each this wide, with a glyph this many points across, drawn in lines one point wide.
+const WIN_BUTTON: f32 = 46.0;
+const GLYPH: f32 = 10.0;
+/// How near the window's top and right edges the strip may end (the app's own margin) for its Windows-style buttons to be
+/// moved out onto those edges, into the window's corner as Windows 11 has them.
+const SNAP: f32 = 16.0;
+/// Close under the pointer: Windows 11's red, and a little darker while pressed.
+const CLOSE_RED: Color32 = Color32::from_rgb(0xc4, 0x2b, 0x1c);
+const CLOSE_RED_PRESSED: Color32 = Color32::from_rgb(0xb0, 0x27, 0x19);
+
+/// The layout last read from panel.conf (`set_layout`): true for the Windows-style one.
+static WINDOWS: AtomicBool = AtomicBool::new(false);
+
+/// The layout the window buttons are drawn for: the macOS-style one until `set_layout` says otherwise.
+pub fn layout() -> DesktopLayout {
+    if WINDOWS.load(Ordering::Relaxed) {
+        DesktopLayout::Windows
+    } else {
+        DesktopLayout::MacOs
+    }
+}
+
+/// The window buttons follow `layout` (Settings > Appearance > Layout, panel.conf's `layout`); true when that changed, so the
+/// window is drawn again. `theme::apply_accessibility` calls it whenever it reads panel.conf.
+pub fn set_layout(layout: DesktopLayout) -> bool {
+    swap_layout(&WINDOWS, layout)
+}
+
+fn swap_layout(cell: &AtomicBool, layout: DesktopLayout) -> bool {
+    let windows = layout == DesktopLayout::Windows;
+    cell.swap(windows, Ordering::Relaxed) != windows
+}
 
 /// Whether the window is maximized: the compositor says so and it nearly fills its screen. The compositor's word alone
 /// is not taken: one said "maximized" for a floating window (1280x800 on a 3440x1440 screen: YGG-75), which then read "Restore"
@@ -50,8 +89,12 @@ pub fn fills(w: f32, h: f32, screen_w: f32, screen_h: f32) -> bool {
 /// takes no keyboard focus, so it is no stop for Tab and nothing (unnamed) to screen readers.
 pub fn drag_area(ui: &mut egui::Ui, width: f32) {
     let (_, resp) = ui.allocate_exact_size(vec2(width.max(0.0), ui.available_height().max(30.0)), Sense::CLICK | Sense::DRAG);
+    drag(ui.ctx(), &resp);
+}
+
+/// A press and drag on `resp` moves the window; a double-click maximizes or restores it.
+fn drag(ctx: &egui::Context, resp: &egui::Response) {
     if resp.drag_started_by(egui::PointerButton::Primary) {
-        let ctx = ui.ctx();
         if ctx.input(|i| i.any_touches()) {
             // a finger: the compositor will not move a window for a touch, so it is moved from here (touchmove.rs)
             if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
@@ -63,31 +106,73 @@ pub fn drag_area(ui: &mut egui::Ui, width: f32) {
         }
     }
     if resp.double_clicked() {
-        let m = maximized(ui.ctx());
-        ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!m));
+        let m = maximized(ctx);
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(!m));
     }
 }
 
 /// Width the window buttons take, for laying out the strip.
 pub fn controls_width() -> f32 {
-    3.0 * BUTTON + 2.0 * GAP + 10.0
+    width(layout())
 }
 
-/// Minimize, maximize and close, drawn as traffic lights; the symbol shows while hovering the group.
+fn width(layout: DesktopLayout) -> f32 {
+    match layout {
+        DesktopLayout::MacOs => 3.0 * BUTTON + 2.0 * GAP + 10.0,
+        DesktopLayout::Windows => 3.0 * WIN_BUTTON,
+    }
+}
+
+/// Minimize, maximize (or restore) and close, as the desktop's layout draws them: traffic lights whose symbols show while the
+/// group is hovered, or Windows 11's buttons. Either way each is a button to screen readers, named as its tooltip.
 pub fn window_controls(ui: &mut egui::Ui, pal: &Palette) {
-    let (area, group) = ui.allocate_exact_size(vec2(controls_width(), 30.0), Sense::hover());
+    controls_for(ui, pal, layout());
+}
+
+fn controls_for(ui: &mut egui::Ui, pal: &Palette, layout: DesktopLayout) {
+    match layout {
+        DesktopLayout::MacOs => traffic_lights(ui),
+        DesktopLayout::Windows => windows_buttons(ui, pal),
+    }
+}
+
+/// The buttons' names (their tooltips): Restore in the middle while the window is maximized.
+fn names(maximized: bool) -> [&'static str; 3] {
+    ["Minimize", if maximized { "Restore" } else { "Maximize" }, "Close"]
+}
+
+/// What button `i` (minimize, maximize, close) does.
+fn press(ctx: &egui::Context, i: usize) {
+    match i {
+        0 => minimize(ctx),
+        1 => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized(ctx))),
+        _ => ctx.send_viewport_cmd(ViewportCommand::Close),
+    }
+}
+
+/// The three lights in `area` (the group's allocation), left to right.
+fn light_rects(area: Rect) -> [Rect; 3] {
+    let y = area.center().y;
+    [0, 1, 2].map(|i| {
+        let cx = area.left() + 5.0 + BUTTON / 2.0 + i as f32 * (BUTTON + GAP);
+        Rect::from_center_size(pos2(cx, y), vec2(BUTTON, BUTTON))
+    })
+}
+
+/// The macOS-style buttons: traffic lights, the symbol showing while hovering the group.
+fn traffic_lights(ui: &mut egui::Ui) {
+    let (area, group) = ui.allocate_exact_size(vec2(width(DesktopLayout::MacOs), 30.0), Sense::hover());
     let hover_group = group.hovered() || ui.rect_contains_pointer(area);
     let ctx = ui.ctx().clone();
-    let y = area.center().y;
-    let buttons = [(MINIMIZE, "Minimize"), (MAXIMIZE, if maximized(&ctx) { "Restore" } else { "Maximize" }), (CLOSE, "Close")];
-    for (i, (colour, tip)) in buttons.iter().enumerate() {
-        let cx = area.left() + 5.0 + BUTTON / 2.0 + i as f32 * (BUTTON + GAP);
-        let rect = Rect::from_center_size(pos2(cx, y), vec2(BUTTON, BUTTON));
-        let resp = ui.interact(rect.expand(3.0), ui.scope_id().with(("window-button", i)), Sense::click()).on_hover_text(*tip);
+    let tips = names(maximized(&ctx));
+    let colours = [MINIMIZE, MAXIMIZE, CLOSE];
+    for (i, rect) in light_rects(area).into_iter().enumerate() {
+        let tip = tips[i];
+        let resp = ui.interact(rect.expand(3.0), ui.scope_id().with(("window-button", i)), Sense::click()).on_hover_text(tip);
         // a button to screen readers, named as its tooltip
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *tip));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
         let p = ui.painter();
-        p.circle_filled(rect.center(), BUTTON / 2.0, *colour);
+        p.circle_filled(rect.center(), BUTTON / 2.0, colours[i]);
         p.circle_stroke(rect.center(), BUTTON / 2.0, Stroke::new(0.5, Color32::from_black_alpha(60)));
         if hover_group {
             let ink = Stroke::new(1.4, Color32::from_black_alpha(150));
@@ -108,14 +193,133 @@ pub fn window_controls(ui: &mut egui::Ui, pal: &Palette) {
             }
         }
         if resp.clicked() {
-            match i {
-                0 => minimize(&ctx),
-                1 => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized(&ctx))),
-                _ => ctx.send_viewport_cmd(ViewportCommand::Close),
-            }
+            press(&ctx, i);
         }
     }
-    let _ = pal;
+}
+
+/// The Windows-style buttons' cells for the group's allocation `area` in the window `screen`: side by side, `WIN_BUTTON`
+/// wide, down to the strip's bottom; moved out onto the window's right and top edges when the strip ends within `SNAP` of
+/// them (an app's own margin), so they sit in the corner as Windows 11's do. A strip too long for a narrow window (its last
+/// item spacing, or a window near its smallest) never pushes them past the right edge: they stay in the corner, over the
+/// strip's end.
+fn windows_cells(area: Rect, screen: Rect) -> [Rect; 3] {
+    let right = if area.right() >= screen.right() - SNAP { screen.right() } else { area.right() };
+    let top = if area.top() <= screen.top() + SNAP { screen.top() } else { area.top() };
+    let left = right - 3.0 * WIN_BUTTON;
+    [0, 1, 2].map(|i| {
+        let x = left + i as f32 * WIN_BUTTON;
+        Rect::from_min_max(pos2(x, top), pos2(x + WIN_BUTTON, area.bottom()))
+    })
+}
+
+/// Where a cell takes the pointer: all of it, but for the window's resize edges while the window can be resized
+/// (`resize_edges` takes a press there; `touch`: a fingertip's wider edge). egui also gives a press to a widget up to `radius`
+/// away (its interact radius), so the cell keeps that far from the edges: a press on an edge only ever resizes.
+fn hit_rect(cell: Rect, screen: Rect, resizable: bool, touch: bool, radius: f32) -> Rect {
+    if !resizable {
+        return cell;
+    }
+    let side = if touch { TOUCH_EDGE } else { EDGE };
+    let mut r = cell;
+    r.min.y = r.min.y.max(screen.top() + EDGE + radius);
+    r.max.x = r.max.x.min(screen.right() - side - radius);
+    r
+}
+
+/// Whether text in `c` is light, so the palette is a dark one.
+fn light(c: Color32) -> bool {
+    299 * u32::from(c.r()) + 587 * u32::from(c.g()) + 114 * u32::from(c.b()) > 128_000
+}
+
+/// A Windows-style button's background (none at rest) and glyph colour: a faint grey under the pointer (black on a light
+/// palette, white on a dark one) and a little more while pressed; close turns red with a white glyph. The glyph is the
+/// palette's text, dimmed while the window is in the background.
+fn windows_look(close: bool, pal: &Palette, hovered: bool, pressed: bool, focused: bool) -> (Option<Color32>, Color32) {
+    let dark = light(pal.text);
+    let ink = if focused || hovered { pal.text } else { pal.dim };
+    let grey = |alpha_dark: u8, alpha_light: u8| {
+        if dark {
+            Color32::from_white_alpha(alpha_dark)
+        } else {
+            Color32::from_black_alpha(alpha_light)
+        }
+    };
+    match (close, hovered, pressed) {
+        (true, _, true) => (Some(CLOSE_RED_PRESSED), Color32::WHITE),
+        (true, true, false) => (Some(CLOSE_RED), Color32::WHITE),
+        (false, _, true) => (Some(grey(31, 26)), ink),
+        (false, true, false) => (Some(grey(20, 15)), ink),
+        _ => (None, ink),
+    }
+}
+
+/// Button `i`'s glyph, `GLYPH` points across about `center` (whole pixels at `ppp` pixels a point, so the lines are sharp):
+/// a line; a square, or two overlapping squares while the window is maximized (restore); an X.
+fn glyph(i: usize, maximized: bool, center: Pos2, ppp: f32, ink: Color32) -> Vec<Shape> {
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    // half a pixel: a line one pixel wide is sharp when it runs through the middle of a row or column of pixels
+    let h = 0.5 / ppp;
+    let (l, t) = (snap(center.x - GLYPH / 2.0), snap(center.y - GLYPH / 2.0));
+    let at = |x: f32, y: f32| pos2(l + x, t + y);
+    let ink = Stroke::new(1.0, ink);
+    match i {
+        0 => vec![Shape::line_segment([at(0.0, GLYPH / 2.0 + h), at(GLYPH, GLYPH / 2.0 + h)], ink)],
+        1 if !maximized => {
+            vec![Shape::rect_stroke(Rect::from_min_size(at(0.0, 0.0), vec2(GLYPH, GLYPH)), CornerRadius::same(1), ink, StrokeKind::Inside)]
+        }
+        1 => {
+            // the front square at the bottom left, and what shows of the one behind it, up and to the right
+            let (front, back) = (GLYPH - 2.0, 2.0);
+            vec![
+                Shape::rect_stroke(Rect::from_min_size(at(0.0, back), vec2(front, front)), CornerRadius::same(1), ink, StrokeKind::Inside),
+                Shape::line(
+                    vec![at(back + h, back), at(back + h, h), at(GLYPH - h, h), at(GLYPH - h, front - h), at(front, front - h)],
+                    ink,
+                ),
+            ]
+        }
+        _ => vec![Shape::line_segment([at(0.0, 0.0), at(GLYPH, GLYPH)], ink), Shape::line_segment([at(0.0, GLYPH), at(GLYPH, 0.0)], ink)],
+    }
+}
+
+/// The Windows-style buttons: plain, the full height of the strip, in the window's top right corner.
+fn windows_buttons(ui: &mut egui::Ui, pal: &Palette) {
+    let (area, _) = ui.allocate_exact_size(vec2(width(DesktopLayout::Windows), ui.available_height().max(30.0)), Sense::hover());
+    let ctx = ui.ctx().clone();
+    let screen = ctx.viewport_rect();
+    let max = maximized(&ctx);
+    let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+    let (touch, focused) = ctx.input(|i| (i.any_touches(), i.focused));
+    let cells = windows_cells(area, screen);
+    // the buttons reach past the strip's own room, onto the window's edges: paint and take the pointer there too
+    let clip = ui.clip_rect();
+    ui.set_clip_rect(clip.union(cells[0].union(cells[2])).intersect(screen));
+    // what the buttons moved away from, between the strip's drag area and them, still moves the window
+    let gap = Rect::from_min_max(area.min, pos2(cells[0].left().min(area.right()), area.bottom()));
+    if gap.width() >= 1.0 {
+        let resp = ui.interact(gap, ui.scope_id().with("window-buttons-gap"), Sense::CLICK | Sense::DRAG);
+        drag(&ctx, &resp);
+    }
+    let tips = names(max);
+    for (i, cell) in cells.into_iter().enumerate() {
+        let tip = tips[i];
+        let hit = hit_rect(cell, screen, !(max || full), touch, ui.style().interaction.interact_radius);
+        let resp = ui.interact(hit, ui.scope_id().with(("window-button", i)), Sense::click()).on_hover_text(tip);
+        // a button to screen readers, named as its tooltip
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+        let pressed = resp.is_pointer_button_down_on() && resp.contains_pointer();
+        let (bg, ink) = windows_look(i == 2, pal, resp.hovered(), pressed, focused);
+        let p = ui.painter();
+        if let Some(bg) = bg {
+            p.rect_filled(cell, CornerRadius::ZERO, bg);
+        }
+        p.extend(glyph(i, max, cell.center(), ctx.pixels_per_point(), ink));
+        if resp.clicked() {
+            press(&ctx, i);
+        }
+    }
+    ui.set_clip_rect(clip);
 }
 
 /// Minimizes the window: the standard request to the compositor (xdg_toplevel's set_minimized).
@@ -207,5 +411,234 @@ mod tests {
         assert!(really_maximized(Some(true), None, screen));
         assert!(really_maximized(Some(true), rect(1280.0, 800.0), None));
         assert!(fills(1920.0, 1080.0, 1920.0, 1080.0) && !fills(1280.0, 800.0, 1920.0, 1080.0));
+    }
+
+    /// The window the tests draw in.
+    const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 900.0, y: 600.0 } };
+
+    /// One frame of a window `SCREEN` big with the buttons for `layout`: at `area` when given, else at the end of a strip as
+    /// Settings lays it out (a drag area, then the buttons, in a panel with 12 points of margin on the right and 6 above).
+    /// `maximized`: the compositor says so and the window fills its screen.
+    fn frame(
+        ctx: &egui::Context,
+        layout: DesktopLayout,
+        maximized: bool,
+        area: Option<Rect>,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut input = egui::RawInput { screen_rect: Some(SCREEN), events, focused: true, ..Default::default() };
+        let v = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        v.maximized = Some(maximized);
+        v.inner_rect = Some(SCREEN);
+        v.monitor_size = Some(if maximized { SCREEN.size() } else { vec2(1920.0, 1080.0) });
+        let pal = crate::theme::palette(true);
+        let mut out = ctx.run_ui(input, |ui| {
+            let margin = if area.is_some() { egui::Margin::ZERO } else { egui::Margin { left: 16, right: 12, top: 6, bottom: 0 } };
+            egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(margin)).show(ui, |ui| match area {
+                Some(area) => {
+                    let at = egui::UiBuilder::new().max_rect(area).layout(egui::Layout::left_to_right(egui::Align::Center));
+                    ui.scope_builder(at, |ui| controls_for(ui, &pal, layout));
+                }
+                None => {
+                    ui.horizontal(|ui| {
+                        drag_area(ui, ui.available_width() - width(layout));
+                        controls_for(ui, &pal, layout);
+                    });
+                }
+            });
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    /// What the window asked of the compositor while the pointer did `steps` (one frame each); not egui's own theme request
+    /// at its first frame.
+    fn commands(layout: DesktopLayout, maximized: bool, area: Option<Rect>, steps: Vec<Vec<egui::Event>>) -> Vec<ViewportCommand> {
+        let ctx = egui::Context::default();
+        let mut sent = vec![];
+        for events in steps {
+            let out = frame(&ctx, layout, maximized, area, events);
+            let asked = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default();
+            sent.extend(asked.into_iter().filter(|c| !matches!(c, ViewportCommand::SetTheme(_))));
+        }
+        sent
+    }
+
+    fn button(at: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+    }
+
+    /// A click at `at`: the pointer moved there, pressed and let go, each in a frame of its own.
+    fn click(layout: DesktopLayout, maximized: bool, area: Option<Rect>, at: Pos2) -> Vec<ViewportCommand> {
+        commands(layout, maximized, area, vec![vec![egui::Event::PointerMoved(at)], vec![button(at, true)], vec![button(at, false)]])
+    }
+
+    /// The buttons' names as a screen reader gets them, left to right.
+    fn named_buttons(layout: DesktopLayout, maximized: bool) -> Vec<String> {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let out = frame(&ctx, layout, maximized, None, vec![]);
+        let nodes = out.platform_output.accesskit_update.expect("AccessKit is on").nodes;
+        let mut buttons: Vec<_> = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Button).map(|(_, n)| n.clone()).collect();
+        buttons.sort_by(|a, b| a.bounds().map(|r| r.x0).partial_cmp(&b.bounds().map(|r| r.x0)).unwrap());
+        buttons.iter().map(|n| n.label().unwrap_or_default().to_string()).collect()
+    }
+
+    /// The macOS-style layout keeps the traffic lights as they were: 65 points for the group, 13-point lights 21 apart from 5
+    /// points in, each taking clicks 3 points around it, and the same three requests.
+    #[test]
+    fn the_traffic_lights_are_as_they_were() {
+        assert_eq!(width(DesktopLayout::MacOs), 65.0);
+        let area = Rect::from_min_max(pos2(100.0, 10.0), pos2(165.0, 40.0));
+        let lights = light_rects(area);
+        assert_eq!(
+            lights.map(|r| (r.center().x, r.center().y, r.width(), r.height())),
+            [(111.5, 25.0, 13.0, 13.0), (132.5, 25.0, 13.0, 13.0), (153.5, 25.0, 13.0, 13.0)]
+        );
+        let area = Rect::from_min_max(pos2(700.0, 100.0), pos2(765.0, 130.0));
+        let mac = DesktopLayout::MacOs;
+        let [min, max, close] = light_rects(area);
+        assert_eq!(click(mac, false, Some(area), min.center()), [ViewportCommand::Minimized(true)]);
+        assert_eq!(click(mac, false, Some(area), max.center()), [ViewportCommand::Maximized(true)]);
+        assert_eq!(click(mac, true, Some(area), max.center()), [ViewportCommand::Maximized(false)], "restore");
+        assert_eq!(click(mac, false, Some(area), close.right_center() + vec2(2.5, 0.0)), [ViewportCommand::Close], "3 points around");
+        assert_eq!(named_buttons(mac, false), ["Minimize", "Maximize", "Close"]);
+        assert_eq!(named_buttons(mac, true), ["Minimize", "Restore", "Close"]);
+    }
+
+    /// YGG-346: the Windows-style layout's buttons are 46 points wide side by side, the strip's height; a strip that ends near
+    /// the window's top right corner (an app's margin) has them moved into the corner, one further in keeps them where it put
+    /// them.
+    #[test]
+    fn the_windows_buttons_are_46_points_wide_and_sit_in_the_corner() {
+        assert_eq!(width(DesktopLayout::Windows), 138.0);
+        let rects = |cells: [Rect; 3]| cells.map(|r| (r.left(), r.top(), r.right(), r.bottom()));
+        // 12 points from the right edge and 6 from the top: into the corner, down to the strip's bottom
+        let area = Rect::from_min_max(pos2(750.0, 6.0), pos2(888.0, 36.0));
+        assert_eq!(rects(windows_cells(area, SCREEN)), [(762.0, 0.0, 808.0, 36.0), (808.0, 0.0, 854.0, 36.0), (854.0, 0.0, 900.0, 36.0)]);
+        // further in (a strip lower down, or one with more room after it): where the strip put them
+        let area = Rect::from_min_max(pos2(500.0, 100.0), pos2(638.0, 130.0));
+        assert_eq!(
+            rects(windows_cells(area, SCREEN)),
+            [(500.0, 100.0, 546.0, 130.0), (546.0, 100.0, 592.0, 130.0), (592.0, 100.0, 638.0, 130.0)]
+        );
+        let area = Rect::from_min_max(pos2(745.0, 17.0), pos2(883.0, 47.0));
+        assert_eq!(windows_cells(area, SCREEN)[2], area.with_min_x(837.0), "17 points from each edge: left as it is");
+        let past = Rect::from_min_max(pos2(766.0, 4.0), pos2(904.0, 34.0));
+        assert_eq!(
+            windows_cells(past, SCREEN)[2],
+            Rect::from_min_max(pos2(854.0, 0.0), pos2(900.0, 34.0)),
+            "4 points past the edge: on it"
+        );
+        let narrow = Rect::from_min_max(pos2(810.0, 4.0), pos2(948.0, 34.0));
+        assert_eq!(windows_cells(narrow, SCREEN).map(|r| r.left()), [762.0, 808.0, 854.0], "a strip too long: still in the corner");
+        // the window's resize edges keep a press while it can be resized: the outer 6 points (22 for a finger) of a corner
+        // button, and egui's 5 points of reach around a widget
+        let corner = Rect::from_min_max(pos2(854.0, 0.0), pos2(900.0, 36.0));
+        assert_eq!(hit_rect(corner, SCREEN, true, false, 5.0), Rect::from_min_max(pos2(854.0, 11.0), pos2(889.0, 36.0)));
+        assert_eq!(hit_rect(corner, SCREEN, true, true, 5.0), Rect::from_min_max(pos2(854.0, 11.0), pos2(873.0, 36.0)));
+        assert_eq!(hit_rect(corner, SCREEN, false, false, 5.0), corner, "maximized: all of it");
+    }
+
+    /// The Windows-style buttons in a strip laid out as the apps do: each click asks what it says, Restore while maximized; the
+    /// corner pixel closes a maximized window, and is the resize edge's while the window floats; the room the buttons moved
+    /// away from still moves the window; and screen readers get three named buttons.
+    #[test]
+    fn the_windows_buttons_take_clicks_where_they_are_drawn() {
+        let win = DesktopLayout::Windows;
+        assert_eq!(click(win, false, None, pos2(785.0, 18.0)), [ViewportCommand::Minimized(true)]);
+        assert_eq!(click(win, false, None, pos2(831.0, 18.0)), [ViewportCommand::Maximized(true)]);
+        assert_eq!(click(win, true, None, pos2(831.0, 18.0)), [ViewportCommand::Maximized(false)], "restore");
+        assert_eq!(click(win, false, None, pos2(877.0, 18.0)), [ViewportCommand::Close]);
+        assert_eq!(click(win, false, None, pos2(762.5, 35.5)), [ViewportCommand::Minimized(true)], "the cell's bottom left");
+        assert!(click(win, false, None, pos2(899.0, 1.0)).is_empty(), "the corner of a floating window is its resize edge");
+        assert!(click(win, false, None, pos2(877.0, 5.0)).is_empty(), "so is its top edge");
+        assert_eq!(click(win, false, None, pos2(877.0, 6.0)), [ViewportCommand::Close], "just below it: close");
+        assert_eq!(click(win, true, None, pos2(899.0, 1.0)), [ViewportCommand::Close], "a maximized window's corner closes it");
+        assert_eq!(click(win, true, None, pos2(820.0, 2.0)), [ViewportCommand::Maximized(false)], "above the strip's own room");
+        // the room the buttons moved out of (12 points, as at the end of Settings' strip): a press and a drag move the window
+        let area = Rect::from_min_max(pos2(750.0, 6.0), pos2(888.0, 36.0));
+        let (from, to) = (pos2(755.0, 20.0), pos2(775.0, 20.0));
+        let dragged = commands(
+            win,
+            false,
+            Some(area),
+            vec![
+                vec![egui::Event::PointerMoved(from)],
+                vec![button(from, true)],
+                vec![egui::Event::PointerMoved(to)],
+                vec![egui::Event::PointerMoved(to)],
+            ],
+        );
+        assert!(dragged.contains(&ViewportCommand::StartDrag), "{dragged:?}");
+        assert_eq!(named_buttons(win, false), ["Minimize", "Maximize", "Close"]);
+        assert_eq!(named_buttons(win, true), ["Minimize", "Restore", "Close"]);
+    }
+
+    /// The glyphs: a 10-point line, a 10-point square, or for restore an 8-point square with the corner of one behind it, and an
+    /// X; on whole pixels, the lines through the middle of a pixel.
+    #[test]
+    fn the_windows_glyphs_are_a_line_a_square_two_squares_and_an_x() {
+        let ink = Color32::WHITE;
+        let c = pos2(785.0, 18.0);
+        let segment = |s: &Shape| match s {
+            Shape::LineSegment { points, .. } => *points,
+            other => panic!("not a line: {other:?}"),
+        };
+        let rect = |s: &Shape| match s {
+            Shape::Rect(r) => r.rect,
+            other => panic!("not a square: {other:?}"),
+        };
+        let min = glyph(0, false, c, 1.0, ink);
+        assert_eq!(min.len(), 1);
+        assert_eq!(segment(&min[0]), [pos2(780.0, 18.5), pos2(790.0, 18.5)]);
+        let max = glyph(1, false, c, 1.0, ink);
+        assert_eq!(max.len(), 1);
+        assert_eq!(rect(&max[0]), Rect::from_min_max(pos2(780.0, 13.0), pos2(790.0, 23.0)));
+        let restore = glyph(1, true, c, 1.0, ink);
+        assert_eq!(restore.len(), 2, "two squares");
+        assert_eq!(rect(&restore[0]), Rect::from_min_max(pos2(780.0, 15.0), pos2(788.0, 23.0)));
+        match &restore[1] {
+            Shape::Path(p) => {
+                assert_eq!(p.points.first(), Some(&pos2(782.5, 15.0)));
+                assert!(p.points.iter().all(|q| q.x > 782.0 && q.y < 21.0), "behind: up and to the right, {:?}", p.points);
+            }
+            other => panic!("not the square behind: {other:?}"),
+        }
+        let close = glyph(2, false, c, 1.0, ink);
+        assert_eq!(
+            close.iter().map(segment).collect::<Vec<_>>(),
+            [[pos2(780.0, 13.0), pos2(790.0, 23.0)], [pos2(780.0, 23.0), pos2(790.0, 13.0)]]
+        );
+        // at 150 % the square is 15 pixels on whole pixels
+        let r = rect(&glyph(1, false, pos2(785.3, 18.3), 1.5, ink)[0]);
+        assert!(((r.left() * 1.5).fract(), (r.top() * 1.5).fract()) == (0.0, 0.0) && r.width() == 10.0, "{r:?}");
+    }
+
+    /// Hover and press: a faint grey (white on a dark palette, black on a light one), a little more while pressed; close red
+    /// with a white glyph, darker while pressed. Nothing behind a button at rest; its glyph in the palette's text colour,
+    /// dimmed while the window is in the background.
+    #[test]
+    fn the_windows_buttons_light_up_as_windows_11s_do() {
+        let (dark, light) = (crate::theme::palette(true), crate::theme::palette(false));
+        assert_eq!(windows_look(false, &dark, false, false, true), (None, dark.text));
+        assert_eq!(windows_look(false, &dark, false, false, false), (None, dark.dim), "in the background");
+        assert_eq!(windows_look(false, &dark, true, false, true), (Some(Color32::from_white_alpha(20)), dark.text));
+        assert_eq!(windows_look(false, &dark, true, true, true), (Some(Color32::from_white_alpha(31)), dark.text));
+        assert_eq!(windows_look(false, &light, true, false, true), (Some(Color32::from_black_alpha(15)), light.text));
+        assert_eq!(windows_look(false, &light, true, true, true), (Some(Color32::from_black_alpha(26)), light.text));
+        assert_eq!(windows_look(true, &light, true, false, true), (Some(Color32::from_rgb(0xc4, 0x2b, 0x1c)), Color32::WHITE));
+        assert_eq!(windows_look(true, &dark, true, true, true), (Some(CLOSE_RED_PRESSED), Color32::WHITE));
+        assert_eq!(windows_look(true, &light, false, false, true), (None, light.text), "close at rest: no red");
+    }
+
+    /// The layout read from panel.conf decides the buttons and the room they take; a change is reported once.
+    #[test]
+    fn the_layout_decides_the_buttons() {
+        let cell = AtomicBool::new(false);
+        assert!(swap_layout(&cell, DesktopLayout::Windows), "macOS-style to Windows-style: a change");
+        assert!(!swap_layout(&cell, DesktopLayout::Windows), "the same again: none");
+        assert!(swap_layout(&cell, DesktopLayout::MacOs));
+        assert_eq!(controls_width(), width(layout()));
     }
 }
