@@ -897,8 +897,8 @@ About only when switched on, have no picture.
   - **Memory** (dry runs on a sample of my PC with the real card loaded, `--real-card`): the merged service 29.6 MB resident
     (24.0 MB proportional), six threads; on their own tune 29.1, casefan 28.7, gpufan 28.8 and powerlimit 2.7 MB, 89.2 MB
     together. CPU is about 0.1 % of a core for all four.
-- **Graphics card unlock** (`/usr/lib/yggdrasil/gpuunlock`, Phase 0 of Labyrinth OS's
-  [GPU_UNLOCK.md](https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/GPU_UNLOCK.md)): a "Tensor-rate unlock"
+- **Graphics card unlock** (`/usr/lib/yggdrasil/gpuunlock`; how to use it: Labyrinth OS's
+  [GPU_UNLOCK.md, "How to use it"](https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/GPU_UNLOCK.md#how-to-use-it)): a "Tensor-rate unlock"
   row under the Graphics card row, only with Developer options on and only for a card listed exactly (device, board, VBIOS, driver series)
   in `/usr/share/yggdrasil/gpu-unlock/supported.json`; any other card gets no row at all, and `gpuunlock status --json` keeps
   the reason.

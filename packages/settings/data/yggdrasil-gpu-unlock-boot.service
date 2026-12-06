@@ -1,6 +1,6 @@
 [Unit]
 Description=Graphics card unlock: note an attempt that never reached the desktop (Settings > Power)
-Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/GPU_UNLOCK.md
+Documentation=https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/GPU_UNLOCK.md#safety-rules
 DefaultDependencies=no
 After=local-fs.target
 Before=sysinit.target shutdown.target

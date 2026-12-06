@@ -1,5 +1,6 @@
-// gpuunlock-bench: the tensor-rate check behind Settings' graphics card unlock (Labyrinth OS docs/GPU_UNLOCK.md, rule 8 and
-// section 9). Written for Yggdrasil; `gpuunlock bench` compiles it with nvcc when the CUDA toolkit is installed.
+// gpuunlock-bench: the tensor-rate check behind Settings' graphics card unlock (Labyrinth OS docs/GPU_UNLOCK.md, "Safety
+// rules", rule 8, and "How it is tested"). Written for Yggdrasil; `gpuunlock bench` compiles it with nvcc when the CUDA
+// toolkit is installed.
 //
 // It measures, on one card chosen by its PCI address:
 //   gemm   cuBLAS FP16 x FP16 -> FP32 accumulate (tensor cores), M = N = K = 1024 ... 8192, the median TFLOPS of each size;
