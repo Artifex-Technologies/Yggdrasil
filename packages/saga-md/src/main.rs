@@ -97,7 +97,10 @@ struct App {
     close_ok: bool,
     scroll_top: bool,
     title: String,
+    /// What the title strip's right side took last frame: the switch, zoom
+    /// and Save, and Open… on its own (it makes way when the strip is short)
     right_w: f32,
+    open_w: f32,
     /// Find on the page (Ctrl+F)
     find: Option<Find>,
 }
@@ -147,7 +150,8 @@ impl App {
             close_ok: false,
             scroll_top: false,
             title: String::new(),
-            right_w: 320.0,
+            right_w: 260.0,
+            open_w: 70.0,
             find: None,
         };
         if let Some(p) = start.path {
@@ -1041,6 +1045,8 @@ impl eframe::App for App {
         egui::Panel::top("bar").frame(egui::Frame::new().fill(pal.strip).inner_margin(Margin::symmetric(10, 5))).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
+                let (full, start) = (ui.available_width(), ui.cursor().left());
+                let controls = chrome::controls_width();
                 if !self.history.is_empty() && ui.button("‹ Back").on_hover_text("The page before (Alt+Left)").clicked() {
                     acts.push(Pending::Back);
                 }
@@ -1048,7 +1054,7 @@ impl eframe::App for App {
                 if !sysicon::paint(ui.painter(), icon, &["text-markdown", "text-x-markdown", "text-x-generic"]) {
                     ui.painter().rect_stroke(icon.shrink(3.0), CornerRadius::same(3), Stroke::new(1.2, pal.dim), egui::StrokeKind::Inside);
                 }
-                match &self.doc {
+                let show_open = match &self.doc {
                     Some(d) => {
                         ui.label(RichText::new(d.name()).size(14.5).strong());
                         if d.dirty() {
@@ -1058,19 +1064,24 @@ impl eframe::App for App {
                         if let Some(why) = &d.readonly {
                             ui.label(RichText::new("read only").size(12.0).color(pal.dim)).on_hover_text(format!("Cannot be saved: {why}"));
                         }
+                        let show_open = open_fits(ui.cursor().left() - start, self.right_w, self.open_w, controls, full);
+                        let right = self.right_w + if show_open { self.open_w } else { 0.0 };
                         let folder = d.path.parent().map(tidy_path).unwrap_or_default();
-                        let room = (ui.available_width() - self.right_w - chrome::controls_width() - 40.0).clamp(0.0, 360.0);
+                        let room = (ui.available_width() - right - controls - 40.0).clamp(0.0, 360.0);
                         if room > 40.0 {
                             ui.allocate_ui(vec2(room, 20.0), |ui| {
                                 ui.add(Label::new(RichText::new(folder).size(12.0).color(pal.dim)).truncate())
                             });
                         }
+                        show_open
                     }
                     None => {
                         ui.label(RichText::new(APP_NAME).size(14.5).strong());
+                        open_fits(ui.cursor().left() - start, self.right_w, self.open_w, controls, full)
                     }
-                }
-                chrome::drag_area(ui, ui.available_width() - self.right_w - chrome::controls_width());
+                };
+                let right = self.right_w + if show_open { self.open_w } else { 0.0 };
+                chrome::drag_area(ui, ui.available_width() - right - controls);
                 let from = ui.cursor().left();
                 if self.doc.is_some() {
                     egui::Frame::new().fill(pal.field).corner_radius(7).inner_margin(Margin::same(2)).show(ui, |ui| {
@@ -1086,9 +1097,11 @@ impl eframe::App for App {
                         self.zoom = 1.0;
                     }
                 }
-                if ui.button("Open…").on_hover_text("Open another file (Ctrl+O)").clicked() {
+                let before_open = ui.cursor().left();
+                if show_open && ui.button("Open…").on_hover_text("Open another file (Ctrl+O)").clicked() {
                     acts.push(Pending::Pick);
                 }
+                let open_w = ui.cursor().left() - before_open;
                 if self.dirty()
                     && ui
                         .add(egui::Button::new(RichText::new("Save").color(pal.on_accent())).fill(pal.accent))
@@ -1097,7 +1110,13 @@ impl eframe::App for App {
                 {
                     want_save = true;
                 }
-                self.right_w = (ui.cursor().left() - from).max(60.0);
+                let right_w = ui.cursor().left() - from - open_w;
+                let open_w = if show_open { open_w } else { self.open_w };
+                if (right_w - self.right_w).abs() > 0.5 || (open_w - self.open_w).abs() > 0.5 {
+                    // measured anew: lay the strip out again with the true widths
+                    (self.right_w, self.open_w) = (right_w, open_w);
+                    ui.ctx().request_repaint();
+                }
                 chrome::window_controls(ui, &pal);
             });
         });
@@ -1461,9 +1480,29 @@ fn main() -> eframe::Result {
     eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(App::new(cc, start)))))
 }
 
+/// Whether Open… still fits in the title strip next to the window buttons:
+/// `left` is what the file name and its marks took, `right` the switch, zoom
+/// and Save, `open` Open… itself (each with its spacing), `full` the strip.
+/// Windows 11's buttons are wider than the traffic lights, so in a narrow
+/// window Open… makes way rather than sit under them; Ctrl+O still opens.
+fn open_fits(left: f32, right: f32, open: f32, controls: f32, full: f32) -> bool {
+    left + 8.0 + right + open + controls <= full
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_makes_way_for_the_window_buttons_in_a_narrow_window() {
+        // the narrowest window (420 less the strip's margins), a short file
+        // name, the switch, Open…: room beside the traffic lights (65) but not
+        // beside Windows 11's buttons (138)
+        let (left, right, open, full) = (28.0 + 86.0, 128.0, 55.0, 400.0);
+        assert!(open_fits(left, right, open, 65.0, full));
+        assert!(!open_fits(left, right, open, 138.0, full));
+        assert!(open_fits(left, right, open, 138.0, 500.0), "a wider window has room for all of it");
+    }
 
     #[test]
     fn find_matches_without_regard_to_case_and_not_inside_letters_it_cannot_split() {

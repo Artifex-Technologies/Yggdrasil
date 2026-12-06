@@ -80,6 +80,10 @@ size.
 - **Beside it, on any edge.** The start menu, an app's menu and window list, the add-ons' cards, the tray's menus, quick
   settings and the notification centre open beside the taskbar at the button they came from (`taskbar::Hang`), kept on the screen; the start menu of a
   centred taskbar in the middle, as Windows 11's.
+- **Windows 11's window buttons.** In this layout Yggdrasil's own apps draw Windows 11's minimize, maximize (restore while
+  maximized) and close in the top right corner of their title strip instead of the traffic lights (`yggdrasil-ui`'s `chrome`),
+  and so does the compositor for the programs it decorates ([COMPOSITOR.md](COMPOSITOR.md)); open windows change with the choice
+  at once.
 - **In front of every window**, and it reserves its thickness: a maximized window stops at it. Over a full-screen window it steps
   aside, as the bar and the dock do.
 - **Its menu**: a right click on its empty part: Task Manager (only when it is installed), Taskbar settings (opens

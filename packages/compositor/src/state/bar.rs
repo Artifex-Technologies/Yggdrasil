@@ -114,7 +114,7 @@ impl App {
     pub fn corner_found(&mut self, w: &Window, px: &[u8], stride: usize, (width, height): (usize, usize), scale: f64, now: Instant) {
         let Some(s) = surface_of(w) else { return };
         let g = super::picture_geometry(w);
-        let found = corners::decide(px, stride, width, height, scale);
+        let found = corners::decide(px, stride, width, height, scale, self.look.controls);
         let Some(c) = self.corners.get_mut(&s) else { return };
         let moved = c.seen(found, (g.size.w, g.size.h), now);
         if let Some(at) = c.next() {

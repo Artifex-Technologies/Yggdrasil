@@ -345,8 +345,9 @@ pub fn apply_opacity(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>, p
     });
 }
 
-/// Text size, reduced motion and high contrast from Settings > Accessibility (panel.conf), and the system font from Settings > Appearance >
-/// Fonts (`fonts::refresh`): read at the first frame, then again only when a file in the settings folder is written (an
+/// Text size, reduced motion and high contrast from Settings > Accessibility (panel.conf), the window buttons for the layout
+/// (Settings > Appearance > Layout, `chrome::set_layout`), and the system font from Settings > Appearance > Fonts
+/// (`fonts::refresh`): read at the first frame, then again only when a file in the settings folder is written (an
 /// inotify watch on a thread of its own wakes the window then). Nothing wakes an idle app for it: a once-a-second look kept
 /// every app waking (YGG-17). Call it at the top of every frame of every app; it also names the window for screen readers
 /// (`name_window`: egui builds the tree anew each frame), which an app that applies its look only when it changes (Minos)
@@ -375,8 +376,11 @@ fn name_window(ctx: &egui::Context) {
 /// The arguments of the last `apply_opacity`, kept in the context so a change of contrast can apply the look again.
 const LOOK_ID: &str = "yggdrasil-look";
 
-/// Text size, reduced motion and high contrast from `c`, and the system font.
+/// Text size, reduced motion and high contrast from `c`, the window buttons for its layout, and the system font.
 fn apply_settings(ctx: &egui::Context, c: &yggdrasil_conf::PanelConf) {
+    if crate::chrome::set_layout(c.layout) {
+        ctx.request_repaint();
+    }
     if set_high_contrast(c.high_contrast) {
         if let Some((dark, accent, pct)) = ctx.data(|d| d.get_temp::<(bool, Option<[u8; 3]>, u32)>(egui::Id::unique(LOOK_ID))) {
             apply_opacity(ctx, dark, accent, pct);

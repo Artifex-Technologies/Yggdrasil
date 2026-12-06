@@ -127,7 +127,7 @@ impl App {
         }
         if let Some(r) = self.bar_rect(w) {
             if r.to_f64().contains(pos) {
-                return Some(Under::Controls(w.clone(), deco::hit(pos.x - r.loc.x as f64)));
+                return Some(Under::Controls(w.clone(), deco::hit(self.look.controls, pos.x - r.loc.x as f64)));
             }
         }
         // the rest of the compositor's bar above its picture: held to move the window, as the pill's grip
