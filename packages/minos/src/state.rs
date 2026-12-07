@@ -36,6 +36,35 @@ pub const PREVIEW_MIN: f32 = 160.0;
 const PREVIEW_MIN_BEFORE: f32 = 220.0;
 pub const PREVIEW_MAX: f32 = 520.0;
 
+/// The sidebar's width when nothing sensible is saved, and its narrowest and widest.
+pub const SIDEBAR_DEFAULT: f32 = 230.0;
+pub const SIDEBAR_MIN: f32 = 140.0;
+pub const SIDEBAR_MAX: f32 = 480.0;
+
+/// The most of the window one side pane may take when it opens (the rest is the list).
+const PANE_SHARE: f32 = 0.4;
+
+/// The width a side pane opens at: `saved` when it is a usable number between `min` and `max` and leaves the list room in a
+/// window `window` wide, else `default` (kept inside the same limits). A window of unknown width (0) only checks the limits.
+fn pane_width(saved: f32, window: f32, (min, max): (f32, f32), default: f32) -> f32 {
+    let max = if window.is_finite() && window > 0.0 { max.min(window * PANE_SHARE).max(min) } else { max };
+    if saved.is_finite() && saved >= min && saved <= max {
+        saved
+    } else {
+        default.clamp(min, max)
+    }
+}
+
+/// The sidebar's width to open at, from the saved one and the window's width.
+pub fn sidebar_width_for(saved: f32, window: f32) -> f32 {
+    pane_width(saved, window, (SIDEBAR_MIN, SIDEBAR_MAX), SIDEBAR_DEFAULT)
+}
+
+/// The preview pane's width to open at, from the saved one, the window's width and the narrowest its text allows (`min`).
+pub fn preview_width_for(saved: f32, window: f32, min: f32) -> f32 {
+    pane_width(saved, window, (min, PREVIEW_MAX), min)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -62,6 +91,8 @@ pub struct State {
     pub preview: bool,
     /// The preview pane's width as it was last dragged to; it starts at the narrowest (PREVIEW_MIN).
     pub preview_width: f32,
+    /// The sidebar's width as it was last dragged to (SIDEBAR_DEFAULT until then).
+    pub sidebar_width: f32,
     /// The command bar's Group menu: the list in groups by type, date or size.
     pub group: crate::grouping::GroupBy,
     /// The details list's columns after Name (the layout menu's Columns, a right-click on the header).
@@ -117,6 +148,7 @@ impl Default for State {
             gallery_size: 1,
             preview: true,
             preview_width: PREVIEW_MIN,
+            sidebar_width: SIDEBAR_DEFAULT,
             group: crate::grouping::GroupBy::None,
             columns: crate::columns::Columns::default(),
             sidebar_hidden: false,
@@ -258,6 +290,48 @@ mod tests {
         // Corrupt file falls back to defaults rather than panicking.
         std::fs::write(&file, "{{{").unwrap();
         assert!(State::load_from(&file).dark);
+    }
+
+    #[test]
+    fn both_pane_widths_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("lf-widths-{}", std::process::id()));
+        let file = dir.join("state.json");
+        let mut s = State::default();
+        assert_eq!(s.sidebar_width, SIDEBAR_DEFAULT, "nothing saved: the default");
+        s.sidebar_width = 310.0;
+        s.preview_width = 400.0;
+        s.save_to(&file).unwrap();
+        let l = State::load_from(&file);
+        assert_eq!((l.sidebar_width, l.preview_width), (310.0, 400.0));
+        // what the window opens them at: as saved in a window with room, else the defaults
+        assert_eq!(sidebar_width_for(l.sidebar_width, 1600.0), 310.0);
+        assert_eq!(preview_width_for(l.preview_width, 1600.0, PREVIEW_MIN), 400.0);
+        // a file from before has no sidebar width, and a number that is no width falls back
+        std::fs::write(&file, r#"{"preview_width": 300.0}"#).unwrap();
+        let old = State::load_from(&file);
+        assert_eq!((old.sidebar_width, old.preview_width), (SIDEBAR_DEFAULT, 300.0));
+        std::fs::write(&file, r#"{"sidebar_width": -5.0, "preview_width": 1e9}"#).unwrap();
+        let bad = State::load_from(&file);
+        assert_eq!(sidebar_width_for(bad.sidebar_width, 1600.0), SIDEBAR_DEFAULT);
+        assert_eq!(preview_width_for(bad.preview_width, 1600.0, 200.0), 200.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_width_too_big_for_the_window_falls_back() {
+        // 310 and 400 are fine in a wide window, too much for a 600 wide one (40 % of it is 240)
+        assert_eq!(sidebar_width_for(310.0, 600.0), SIDEBAR_DEFAULT.min(240.0));
+        assert_eq!(preview_width_for(400.0, 600.0, 200.0), 200.0);
+        assert_eq!(sidebar_width_for(200.0, 600.0), 200.0, "one that fits is kept");
+        // a window so small the default does not fit: the default is held inside the limits
+        assert_eq!(sidebar_width_for(300.0, 200.0), SIDEBAR_MIN);
+        assert_eq!(preview_width_for(400.0, 200.0, 200.0), 200.0);
+        // outside the limits, not a number, or a window of unknown width
+        assert_eq!(sidebar_width_for(SIDEBAR_MAX + 1.0, 0.0), SIDEBAR_DEFAULT);
+        assert_eq!(sidebar_width_for(SIDEBAR_MIN - 1.0, 0.0), SIDEBAR_DEFAULT);
+        assert_eq!(sidebar_width_for(f32::NAN, 1600.0), SIDEBAR_DEFAULT);
+        assert_eq!(preview_width_for(f32::INFINITY, 1600.0, 200.0), 200.0);
+        assert_eq!(sidebar_width_for(300.0, 0.0), 300.0);
     }
 
     #[test]

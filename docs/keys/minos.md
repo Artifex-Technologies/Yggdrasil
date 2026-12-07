@@ -38,7 +38,12 @@ bar, and a narrow pane puts Sort, Group, the layout and the preview pane in one 
 for the folder's longest date, type and size (and their headings), and Name takes the rest of the pane. Dragging a column's edge
 keeps that width for the session; a folder whose widest values differ starts fitted again. The preview pane opens at its
 narrowest, measured from its text (the details' labels and a date on one line, so a larger text size widens it), and keeps the
-width it is dragged to. Code: `fitted_widths` and `preview_min` in `src/main.rs`.
+width it is dragged to. The sidebar's width is kept the same way: both widths are saved with the rest of Minos's state
+(`sidebar_width` and `preview_width` in `~/.config/minos/state.json`, written once the drag ends) and come back on the next
+start. A saved width that is not a number, is outside the pane's limits (sidebar 140 to 480, preview from its narrowest to 520)
+or would take more than 40 % of the window falls back to the default (the sidebar's 230, the preview's narrowest); a file from
+before, without the value, does the same. Code: `fitted_widths` and `preview_min` in `src/main.rs`, `sidebar_width_for` and
+`preview_width_for` in `src/state.rs`.
 
 **Properties** (Alt+Enter, the wrench, or right-click > Properties): name, type, size, where it is, when it was made and changed, its permissions in
 letters and words, and its owner; with nothing selected, the folder's. A folder's size (and several items') is counted on a

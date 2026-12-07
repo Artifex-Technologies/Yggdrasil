@@ -27,7 +27,9 @@ use minos_core::preview::{self, Body, PreviewData};
 use minos_core::privacy;
 use minos_core::run;
 use minos_core::search::{display_relative, Search};
-use minos_core::state::{SavedTab, State, ViewMode, GALLERY_SIZES, PREVIEW_MAX, PREVIEW_MIN};
+use minos_core::state::{
+    preview_width_for, sidebar_width_for, SavedTab, State, ViewMode, GALLERY_SIZES, PREVIEW_MAX, PREVIEW_MIN, SIDEBAR_MAX, SIDEBAR_MIN,
+};
 use minos_core::{expand_address, fileops, History, Tab};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use theme::{palette_for, Palette};
@@ -4762,12 +4764,20 @@ impl eframe::App for App {
         }
 
         if !self.st.sidebar_hidden {
-            egui::Panel::left("sidebar")
-                .default_size(230.0)
+            // the width it was last dragged to, kept for next time once the drag ends
+            let shown = egui::Panel::left("sidebar")
+                .default_size(sidebar_width_for(self.st.sidebar_width, ctx.content_rect().width()))
+                .min_size(SIDEBAR_MIN)
+                .max_size(SIDEBAR_MAX)
                 .frame(egui::Frame::new().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(8, 6)))
                 .show(ui, |ui| {
                     self.sidebar(ui, &pal, &mut actions);
                 });
+            let width = shown.response.rect.width().round();
+            if (width - self.st.sidebar_width).abs() >= 1.0 && !ctx.input(|i| i.pointer.any_down()) {
+                self.st.sidebar_width = width;
+                self.dirty = true;
+            }
         }
 
         if self.st.preview {
@@ -4803,7 +4813,7 @@ impl eframe::App for App {
             // the width the pane was last dragged to (the narrowest at first), kept for next time once the drag ends
             let min = preview_min(ui);
             let shown = egui::Panel::right("preview")
-                .default_size(self.st.preview_width.clamp(min, PREVIEW_MAX))
+                .default_size(preview_width_for(self.st.preview_width, ctx.content_rect().width(), min))
                 .max_size(PREVIEW_MAX)
                 .min_size(min)
                 .frame(egui::Frame::new().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(14, 12)))
