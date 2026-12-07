@@ -1515,7 +1515,11 @@ fn tiling_card(ui: &mut egui::Ui, pal: &Palette, c: &mut workspaces::Conf) -> bo
                     if ask { "Ask each time is set on Workspaces" } else { "New windows tile on every workspace instead of floating" };
                 ui.label(RichText::new(what).size(12.0).color(pal.dim));
                 ui.add_space(8.0);
-                if ui::switch(ui, pal, &mut on).changed() {
+                let sw = ui::switch(ui, pal, &mut on);
+                // named after the card (the shared switch has no name of its own: a row's label names it elsewhere)
+                let state = on;
+                sw.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, state, "Tiling"));
+                if sw.changed() {
                     flipped = true;
                 }
             });
