@@ -643,6 +643,11 @@ pub fn is_trash_folder(dir: &Path) -> bool {
     trash_root().is_some_and(|r| dir == r.join("files"))
 }
 
+/// Whether `p` is the trash's `files` folder or anything inside it, at any depth (what a folder opened from the trash shows).
+pub fn in_trash_tree(p: &Path) -> bool {
+    trash_root().is_some_and(|r| p.starts_with(r.join("files")))
+}
+
 /// A folder of the trash (`files`, `info`) as a real directory: a missing one is None, one that is a link to somewhere else is
 /// an error (nothing outside the trash is ever touched).
 fn trash_subdir(root: &Path, name: &str) -> Result<Option<PathBuf>, String> {
@@ -726,8 +731,26 @@ fn record_of(info: &Path, item: &Path) -> Option<PathBuf> {
     Some(info.join(format!("{}.trashinfo", item.file_name()?.to_string_lossy())))
 }
 
-/// Delete the chosen items of the trash at `root` for good, each with its record. An item that is not directly inside
-/// `files` is refused; a failure is noted and the rest goes on; links are removed as links.
+/// Whether `item` is inside the trash's `files` folder `files` at any depth, by a path of real folders only: no `..`, and no
+/// link on the way (a trashed link to a folder is listed by its target, but nothing outside the trash is ever deleted).
+fn inside_files(files: &Path, item: &Path) -> bool {
+    let Ok(rest) = item.strip_prefix(files) else { return false };
+    if rest.as_os_str().is_empty() || rest.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return false;
+    }
+    let mut dir = item.parent();
+    while let Some(d) = dir.filter(|d| *d != files) {
+        if !std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()) {
+            return false;
+        }
+        dir = d.parent();
+    }
+    true
+}
+
+/// Delete the chosen items of the trash at `root` for good: an item of `files` with its record, or an item inside a trashed folder
+/// (it has no record of its own). An item outside the trash is refused; a failure is noted and the rest goes on; links are
+/// removed as links.
 pub fn delete_from_trash(root: &Path, items: &[PathBuf]) -> Emptied {
     let mut out = Emptied::default();
     let (files, info) = match (trash_subdir(root, "files"), trash_subdir(root, "info")) {
@@ -740,11 +763,12 @@ pub fn delete_from_trash(root: &Path, items: &[PathBuf]) -> Emptied {
     };
     for item in items {
         let name = item.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if item.parent() != Some(files.as_path()) {
+        if !inside_files(&files, item) {
             out.failed.push(format!("{name}: not in the trash"));
             continue;
         }
-        match remove_item(item, info.as_deref().and_then(|i| record_of(i, item))) {
+        let record = if item.parent() == Some(files.as_path()) { info.as_deref().and_then(|i| record_of(i, item)) } else { None };
+        match remove_item(item, record) {
             Ok(()) => out.removed += 1,
             Err(e) => out.failed.push(format!("{name}: {e}")),
         }
@@ -809,6 +833,122 @@ fn original_place(top: &Path, from: PathBuf) -> Result<PathBuf, String> {
     Ok(dest)
 }
 
+fn taken(dest: &Path) -> String {
+    format!("{} already exists, so it stays in the trash", dest.display())
+}
+
+/// Move `from` to `to` only if nothing is at `to`, in one step the kernel makes (`renameat2` with `RENAME_NOREPLACE`): a file
+/// created there a moment ago is never replaced, not even an empty folder. A name that is taken is `AlreadyExists`; another
+/// filesystem is `CrossesDevices`.
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| {
+        std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a name with a NUL in it"))
+    };
+    let (a, b) = (c(from)?, c(to)?);
+    // SAFETY: both are valid NUL-terminated strings that outlive the call.
+    let r = unsafe { libc::renameat2(libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), libc::RENAME_NOREPLACE) };
+    if r == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP) => {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "this filesystem cannot move without the risk of replacing a file"))
+        }
+        _ => Err(e),
+    }
+}
+
+/// Copy the file, link or folder `src` to `dst`, which must not exist (nothing is overwritten): files in pieces by [`copy_file`],
+/// links as links, folders with what is in them and their permissions and times. What is neither is refused.
+fn copy_new(src: &Path, dst: &Path, prog: &Progress) -> io::Result<()> {
+    let m = std::fs::symlink_metadata(src)?;
+    if !m.is_dir() {
+        if !m.is_file() && !m.file_type().is_symlink() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file, link or folder"));
+        }
+        return copy_file(src, dst, prog);
+    }
+    std::fs::create_dir(dst)?;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        copy_new(&e.path(), &dst.join(e.file_name()), prog)?;
+    }
+    std::fs::set_permissions(dst, m.permissions())?;
+    if let Ok(t) = m.modified() {
+        std::fs::File::open(dst)?.set_modified(t)?;
+    }
+    Ok(())
+}
+
+/// Whether the copy at `b` has what the original at `a` has: the same kinds, names, link targets and file sizes, all the way down.
+fn same_tree(a: &Path, b: &Path) -> io::Result<bool> {
+    let (ma, mb) = (std::fs::symlink_metadata(a)?, std::fs::symlink_metadata(b)?);
+    if ma.is_dir() != mb.is_dir() || ma.file_type().is_symlink() != mb.file_type().is_symlink() {
+        return Ok(false);
+    }
+    if ma.is_dir() {
+        let names = |p: &Path| -> io::Result<std::collections::BTreeSet<std::ffi::OsString>> {
+            std::fs::read_dir(p)?.map(|e| e.map(|e| e.file_name())).collect()
+        };
+        let n = names(a)?;
+        if n != names(b)? {
+            return Ok(false);
+        }
+        for name in n {
+            if !same_tree(&a.join(&name), &b.join(&name))? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    if ma.file_type().is_symlink() {
+        return Ok(std::fs::read_link(a)? == std::fs::read_link(b)?);
+    }
+    Ok(ma.len() == mb.len())
+}
+
+/// Put the trashed `item` at `dest` and drop its `record`. On the same filesystem it is one rename that cannot replace anything.
+/// On another it is copied (nothing overwritten), checked, and only then removed from the trash; any failure leaves the trashed
+/// item whole and removes the half-made copy.
+fn put_back(item: &Path, dest: &Path, record: &Path) -> Result<(), String> {
+    let fail = |e: io::Error| format!("{}: {e}", dest.display());
+    match rename_no_replace(item, dest) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(record);
+            return Ok(());
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(taken(dest)),
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
+        Err(e) => return Err(fail(e)),
+    }
+    // the place is on another filesystem than the trash
+    match copy_new(item, dest, &Progress::default()) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(taken(dest)),
+        Err(e) => {
+            discard_copy(dest);
+            return Err(fail(e));
+        }
+        Ok(()) => {}
+    }
+    if !same_tree(item, dest).unwrap_or(false) {
+        discard_copy(dest);
+        return Err(format!("{}: the copy did not match the original, so it stays in the trash", dest.display()));
+    }
+    remove_item(item, Some(record.to_path_buf()))
+        .map_err(|e| format!("{}: put back, but it could not be removed from the trash: {e}", dest.display()))
+}
+
+/// Remove a half-made or unverified copy that this restore made (a link as a link).
+fn discard_copy(dest: &Path) {
+    let _ = match std::fs::symlink_metadata(dest) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(dest),
+        Ok(_) => std::fs::remove_file(dest),
+        Err(_) => Ok(()),
+    };
+}
+
 /// Put the chosen items of the trash at `root` back where their records say (`Path=`; the home trash only), making missing
 /// folders on the way and removing the record after each success. An item whose place is taken is never overwritten: it is named,
 /// left in the trash, and the others go on.
@@ -830,7 +970,11 @@ pub fn restore_from_trash(root: &Path, items: &[PathBuf]) -> Restored {
         let name = item.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let result = (|| -> Result<(), String> {
             if item.parent() != Some(files.as_path()) {
-                return Err("not in the trash".into());
+                return Err(if inside_files(&files, item) {
+                    "it has no record of its own, restore the folder it is in".into()
+                } else {
+                    "not in the trash".into()
+                });
             }
             let record = record_of(&info, item).ok_or("no name")?;
             let text = match std::fs::symlink_metadata(&record) {
@@ -839,15 +983,10 @@ pub fn restore_from_trash(root: &Path, items: &[PathBuf]) -> Restored {
             };
             let from = trashinfo_path(&text).ok_or("its record names no place")?;
             let dest = original_place(&top, from)?;
-            if std::fs::symlink_metadata(&dest).is_ok() {
-                return Err(format!("{} already exists, so it stays in the trash", dest.display()));
-            }
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
             }
-            std::fs::rename(item, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-            let _ = std::fs::remove_file(record);
-            Ok(())
+            put_back(item, &dest, &record)
         })();
         match result {
             Ok(()) => out.restored += 1,
@@ -1373,5 +1512,144 @@ mod tests {
     fn the_status_line_names_what_failed() {
         let e = Emptied { removed: 1, failed: vec!["x: denied".into()] };
         assert_eq!(emptied_status(&e), "Deleted 1 item for good; 1 could not be deleted: x: denied");
+    }
+
+    #[test]
+    fn a_move_without_replacing_never_replaces_a_file_or_a_folder() {
+        let d = tmp("noreplace");
+        std::fs::write(d.join("from"), "trashed").unwrap();
+        std::fs::write(d.join("to"), "made a moment ago").unwrap();
+        let e = rename_no_replace(&d.join("from"), &d.join("to")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(d.join("to")).unwrap(), "made a moment ago");
+        assert!(d.join("from").exists());
+        // a plain rename would swap a folder for an empty one: this does not
+        std::fs::create_dir_all(d.join("dir_from")).unwrap();
+        std::fs::create_dir_all(d.join("dir_to")).unwrap();
+        assert_eq!(rename_no_replace(&d.join("dir_from"), &d.join("dir_to")).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert!(d.join("dir_from").exists());
+        rename_no_replace(&d.join("from"), &d.join("free")).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("free")).unwrap(), "trashed");
+    }
+
+    #[test]
+    fn a_restore_that_loses_the_race_keeps_the_item_in_the_trash() {
+        let (d, root) = trash_with("restore-race", &[("a.txt", "")]);
+        let dest = d.join("back/a.txt");
+        std::fs::create_dir_all(d.join("back")).unwrap();
+        // the file appears after the check a plain restore would have made: put_back is where the move happens
+        std::fs::write(&dest, "theirs").unwrap();
+        let e = put_back(&root.join("files/a.txt"), &dest, &root.join("info/a.txt.trashinfo")).unwrap_err();
+        assert!(e.contains("already exists"), "{e}");
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "theirs");
+        assert!(root.join("files/a.txt").exists() && root.join("info/a.txt.trashinfo").exists());
+    }
+
+    /// A folder on another filesystem than the temp folder (tmpfs `/dev/shm`), or None with a note when there is not one.
+    fn other_filesystem(tag: &str) -> Option<PathBuf> {
+        use std::os::unix::fs::MetadataExt;
+        let p = PathBuf::from("/dev/shm").join(format!("lf-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        if std::fs::create_dir_all(&p).is_err() {
+            eprintln!("skipped: /dev/shm is not writable, so there is no second filesystem");
+            return None;
+        }
+        if std::fs::metadata(&p).map(|m| m.dev()).ok() == std::fs::metadata(std::env::temp_dir()).map(|m| m.dev()).ok() {
+            eprintln!("skipped: /dev/shm is on the same filesystem as the temp folder");
+            let _ = std::fs::remove_dir_all(&p);
+            return None;
+        }
+        Some(p)
+    }
+
+    #[test]
+    fn restoring_to_another_filesystem_copies_checks_then_removes() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(far) = other_filesystem("xdev") else { return };
+        let (d, root) = trash_with("restore-xdev", &[("note.txt", ""), ("dir", ""), ("lnk", ""), ("taken.txt", "")]);
+        std::fs::remove_file(root.join("files/dir")).unwrap();
+        std::fs::create_dir_all(root.join("files/dir/sub")).unwrap();
+        std::fs::write(root.join("files/dir/sub/in.txt"), "inside").unwrap();
+        std::fs::set_permissions(root.join("files/dir/sub/in.txt"), std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::fs::remove_file(root.join("files/lnk")).unwrap();
+        std::os::unix::fs::symlink("target-nowhere", root.join("files/lnk")).unwrap();
+        for (n, to) in [("note.txt", "note.txt"), ("dir", "dir"), ("lnk", "lnk"), ("taken.txt", "taken.txt")] {
+            std::fs::write(
+                root.join("info").join(format!("{n}.trashinfo")),
+                format!("[Trash Info]\nPath={}\n", far.join("back").join(to).display()),
+            )
+            .unwrap();
+        }
+        std::fs::create_dir_all(far.join("back")).unwrap();
+        std::fs::write(far.join("back/taken.txt"), "theirs").unwrap();
+        let mtime = std::fs::metadata(root.join("files/note.txt")).unwrap().modified().unwrap();
+        let r = restore_from_trash(
+            &root,
+            &[root.join("files/note.txt"), root.join("files/dir"), root.join("files/lnk"), root.join("files/taken.txt")],
+        );
+        assert_eq!((r.restored, r.failed.len()), (3, 1), "{:?}", r.failed);
+        assert!(r.failed[0].contains("already exists"));
+        assert_eq!(std::fs::read_to_string(far.join("back/note.txt")).unwrap(), "note.txt");
+        assert_eq!(std::fs::metadata(far.join("back/note.txt")).unwrap().modified().unwrap(), mtime);
+        assert_eq!(std::fs::read_to_string(far.join("back/dir/sub/in.txt")).unwrap(), "inside");
+        assert_eq!(std::fs::metadata(far.join("back/dir/sub/in.txt")).unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(std::fs::read_link(far.join("back/lnk")).unwrap(), PathBuf::from("target-nowhere"));
+        for n in ["note.txt", "dir", "lnk"] {
+            assert!(std::fs::symlink_metadata(root.join("files").join(n)).is_err(), "{n} left the trash");
+            assert!(!root.join("info").join(format!("{n}.trashinfo")).exists());
+        }
+        assert_eq!(std::fs::read_to_string(far.join("back/taken.txt")).unwrap(), "theirs");
+        assert!(root.join("files/taken.txt").exists() && root.join("info/taken.txt.trashinfo").exists());
+        let _ = std::fs::remove_dir_all(far);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_failed_copy_to_another_filesystem_leaves_the_item_and_no_half_copy() {
+        let Some(far) = other_filesystem("xdev-fail") else { return };
+        let (d, root) = trash_with("restore-xdev-fail", &[("dir", "")]);
+        std::fs::remove_file(root.join("files/dir")).unwrap();
+        std::fs::create_dir_all(root.join("files/dir")).unwrap();
+        std::fs::write(root.join("files/dir/a.txt"), "a").unwrap();
+        // something that is neither a file, a link nor a folder is refused, after a.txt may already be copied
+        let fifo = std::ffi::CString::new(root.join("files/dir/pipe").to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        std::fs::write(root.join("info/dir.trashinfo"), format!("[Trash Info]\nPath={}\n", far.join("back/dir").display())).unwrap();
+        let r = restore_from_trash(&root, &[root.join("files/dir")]);
+        assert_eq!((r.restored, r.failed.len()), (0, 1), "{:?}", r.failed);
+        assert!(!far.join("back/dir").exists(), "the half-made copy is gone");
+        assert!(root.join("files/dir/a.txt").exists() && root.join("info/dir.trashinfo").exists());
+        let _ = std::fs::remove_dir_all(far);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn items_inside_a_trashed_folder_are_deleted_for_good_but_not_restored() {
+        let (d, root) = trash_with("inside", &[("dir", "/x/dir")]);
+        std::fs::remove_file(root.join("files/dir")).unwrap();
+        std::fs::create_dir_all(root.join("files/dir/sub")).unwrap();
+        std::fs::write(root.join("files/dir/a.txt"), "a").unwrap();
+        std::fs::write(root.join("files/dir/sub/b.txt"), "b").unwrap();
+        let outside = d.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), "keep").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("files/dir/out")).unwrap();
+        let r = restore_from_trash(&root, &[root.join("files/dir/a.txt")]);
+        assert_eq!((r.restored, r.failed.len()), (0, 1));
+        assert!(r.failed[0].contains("no record of its own"), "{:?}", r.failed);
+        assert!(root.join("files/dir/a.txt").exists());
+        // a link on the way is never walked through
+        let r = delete_from_trash(&root, &[root.join("files/dir/out/keep.txt")]);
+        assert_eq!((r.removed, r.failed.len()), (0, 1));
+        assert!(outside.join("keep.txt").exists());
+        let r = delete_from_trash(
+            &root,
+            &[root.join("files/dir/a.txt"), root.join("files/dir/sub"), root.join("files/dir/out"), root.join("files/dir/../dir")],
+        );
+        assert_eq!((r.removed, r.failed.len()), (3, 1), "{:?}", r.failed);
+        assert!(!root.join("files/dir/a.txt").exists() && !root.join("files/dir/sub").exists());
+        assert!(outside.join("keep.txt").exists(), "a trashed link is removed, not followed");
+        assert!(root.join("files/dir").exists() && root.join("info/dir.trashinfo").exists(), "the folder and its record stay");
     }
 }

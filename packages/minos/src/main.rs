@@ -386,9 +386,14 @@ fn delete_question(n: usize, name: Option<&str>) -> String {
     }
 }
 
-/// Whether `p` is an item directly in the trash (what Delete and Restore work on).
+/// Whether `p` is an item directly in the trash (what Restore works on: each has its own record).
 fn in_trash(p: &Path) -> bool {
     p.parent().is_some_and(fileops::is_trash_folder)
+}
+
+/// Whether `p` is in the trash at any depth, inside a trashed folder too (what Delete works on, and where Cut and Paste are not).
+fn in_trash_tree(p: &Path) -> bool {
+    fileops::in_trash_tree(p) && !fileops::is_trash_folder(p)
 }
 
 /// What the drive watcher and drive jobs report back.
@@ -973,7 +978,9 @@ fn entry_interact(
             }
         }
         ui.separator();
-        if ui.button("Cut").clicked() {
+        // nothing is cut out of the trash or pasted into it
+        let in_bin = in_trash_tree(&e.path);
+        if !in_bin && ui.button("Cut").clicked() {
             actions.push(Action::Cut(targets.clone()));
             ui.close();
         }
@@ -981,7 +988,7 @@ fn entry_interact(
             actions.push(Action::Copy(targets.clone()));
             ui.close();
         }
-        if ui.add_enabled(cx.clip_has, egui::Button::new("Paste")).clicked() {
+        if !in_bin && ui.add_enabled(cx.clip_has, egui::Button::new("Paste")).clicked() {
             actions.push(Action::Paste(cx.pi));
             ui.close();
         }
@@ -989,8 +996,8 @@ fn entry_interact(
             actions.push(Action::Rename(e.path.clone()));
             ui.close();
         }
-        if in_trash(&e.path) {
-            if ui.button("Restore").clicked() {
+        if in_bin {
+            if in_trash(&e.path) && ui.button("Restore").clicked() {
                 actions.push(Action::Restore(targets.clone()));
                 ui.close();
             }
@@ -1863,12 +1870,12 @@ fn draw_pane(
     let drag_scroll = drag_scrolls(ui.ctx());
     ui.ctx().data_mut(|d| d.remove::<Vec<(Rect, PathBuf)>>(egui::Id::unique(("minos-item-rects", cx.pi))));
     let read_only = in_pc || in_archive;
-    let in_trash = fileops::is_trash_folder(&dir);
+    let in_trash = fileops::in_trash_tree(&dir);
     let trash_full = !entries.is_empty();
     bg.context_menu(|ui| {
         if in_trash {
             // the trash: nothing is pasted or made in it; what it holds can be emptied
-            if trash_full && ui.button(st.layout.empty_trash_label()).clicked() {
+            if trash_full && fileops::is_trash_folder(&dir) && ui.button(st.layout.empty_trash_label()).clicked() {
                 actions.push(Action::EmptyTrash);
                 ui.close();
             }
@@ -3738,6 +3745,8 @@ impl App {
                     self.start_extract(ctx, jobs);
                 }
                 Action::Compress(paths, format) => self.start_compress(ctx, paths, format),
+                // nothing is cut out of the trash
+                Action::Cut(v) if v.iter().any(|p| in_trash(p) || in_trash_tree(p)) => {}
                 Action::Cut(v) if v.iter().any(|p| archive::inside(p)) => {
                     self.status = "Items inside an archive cannot be cut; copy them out instead".into();
                 }
@@ -3758,6 +3767,10 @@ impl App {
                 Action::Paste(p) => {
                     let Some((paths, cut)) = self.clipboard.clone() else { continue };
                     let dest = self.panes[p].tabs[self.panes[p].active].dir();
+                    // nothing is pasted into the trash
+                    if fileops::in_trash_tree(&dest) {
+                        continue;
+                    }
                     if places::is_virtual(&dest) {
                         self.status = "Open a drive or folder to paste into".into();
                         continue;
@@ -3828,7 +3841,9 @@ impl App {
                     self.rename = Some(RenameDlg { path, text, fresh: true });
                 }
                 // Delete and the trash button in the trash itself delete for good
-                Action::Trash(paths) if !paths.is_empty() && paths.iter().all(|p| in_trash(p)) => self.ask_delete_for_good(paths),
+                Action::Trash(paths) if !paths.is_empty() && paths.iter().all(|p| in_trash(p) || in_trash_tree(p)) => {
+                    self.ask_delete_for_good(paths)
+                }
                 Action::DeleteForGood(paths) => self.ask_delete_for_good(paths),
                 Action::Restore(paths) => {
                     if let Some(root) = fileops::trash_root() {
@@ -4614,6 +4629,8 @@ impl eframe::App for App {
         // Keyboard shortcuts, only when no text field has focus.
         if !ctx.egui_wants_keyboard_input() {
             let sel = self.selected_in_focus();
+            // Cut and Paste do nothing in the trash or a folder opened from it
+            let in_bin = fileops::in_trash_tree(&self.panes[self.focus].tabs[self.panes[self.focus].active].dir());
             let f = self.focus;
             let mut open_search = false;
             let mut paste_req: Option<Option<String>> = None;
@@ -4677,7 +4694,7 @@ impl eframe::App for App {
                 if i.key_pressed(egui::Key::F5) {
                     actions.push(Action::Reload);
                 }
-                if (cut_ev || (cmd && i.key_pressed(egui::Key::X))) && !sel.is_empty() {
+                if (cut_ev || (cmd && i.key_pressed(egui::Key::X))) && !sel.is_empty() && !in_bin {
                     actions.push(Action::Cut(sel.clone()));
                 }
                 if (copy_ev || (cmd && i.key_pressed(egui::Key::C))) && !sel.is_empty() {
@@ -4685,7 +4702,9 @@ impl eframe::App for App {
                 }
                 // Ctrl+V comes only as a paste event, and only when the system clipboard holds text: Minos's copy and cut put the
                 // files there as file:// addresses (below), so it does; with nothing there, the key itself (rarely seen) still pastes
-                if let Some(t) = paste_text {
+                if in_bin {
+                    // nothing is pasted into the trash
+                } else if let Some(t) = paste_text {
                     paste_req = Some(Some(t));
                 } else if cmd && i.key_pressed(egui::Key::V) {
                     paste_req = Some(None);
