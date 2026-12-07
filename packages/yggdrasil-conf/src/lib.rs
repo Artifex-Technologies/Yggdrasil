@@ -285,6 +285,8 @@ pub struct PanelConf {
     pub dock_icon: u32,
     /// How far the dock floats off the screen edge, in pixels (0 = right on the edge).
     pub dock_gap: u32,
+    /// The dock reserves no room and stays away until the pointer reaches its edge (the macOS-style layout's `taskbar_autohide`).
+    pub dock_autohide: bool,
     pub start_theme: StartTheme,
     /// The clock shows 24 hours (with seconds in the calendar); off shows AM/PM.
     pub clock_24h: bool,
@@ -356,6 +358,7 @@ impl Default for PanelConf {
             dock_pos: DockPos::Bottom,
             dock_icon: 44,
             dock_gap: 4,
+            dock_autohide: false,
             start_theme: StartTheme::Windows,
             clock_24h: true,
             dock_opacity: 69,
@@ -444,6 +447,7 @@ impl PanelConf {
                     }
                 }
                 "clock_24h" => c.clock_24h = !matches!(v, "no" | "false" | "off" | "0"),
+                "dock_autohide" => c.dock_autohide = matches!(v, "yes" | "true" | "on" | "1"),
                 "dock_gap" => c.dock_gap = num.unwrap_or(c.dock_gap).min(DOCK_GAP_MAX),
                 "dock_opacity" => c.dock_opacity = num.unwrap_or(c.dock_opacity).min(100),
                 "dock_color" => c.dock_color = mode(v).unwrap_or(c.dock_color),
@@ -493,7 +497,7 @@ impl PanelConf {
     pub fn to_text(&self) -> String {
         format!(
             "# How the top bar and dock look. Edited by Settings (Appearance).\n\
-             layout = {}\ntaskbar_edge = {}\ntaskbar_align = {}\ntaskbar_locked = {}\ntaskbar_autohide = {}\ndock_pos = {}\ndock_icon = {}\ndock_gap = {}\nclock_24h = {}\nstart_theme = {}\ndock_opacity = {}\ndock_color = {}\nbar_opacity = {}\nbar_color = {}\nclipboard_history = {}\nsearch_subfolders = {}\nshow_hidden = {}\ndrive_status = {}\ndeveloper = {}\nnotify_toasts = {}\nnotify_pane = {}\nnotify_dnd = {}\nnotify_dnd_until = {}\nnotify_sound = {}\nown_wallpaper = {}\ntext_scale = {}\nreduce_motion = {}\nhigh_contrast = {}\ncolor_filter = {}\nassistant_speaks = {}\nvoice_wave = {}\nsecurity_alerts = {}\nminos_first_window = {}\nminos_more_windows = {}\nminos_new_tab = {}\nminos_transparent = {}\nminos_opacity = {}\n",
+             layout = {}\ntaskbar_edge = {}\ntaskbar_align = {}\ntaskbar_locked = {}\ntaskbar_autohide = {}\ndock_pos = {}\ndock_icon = {}\ndock_gap = {}\ndock_autohide = {}\nclock_24h = {}\nstart_theme = {}\ndock_opacity = {}\ndock_color = {}\nbar_opacity = {}\nbar_color = {}\nclipboard_history = {}\nsearch_subfolders = {}\nshow_hidden = {}\ndrive_status = {}\ndeveloper = {}\nnotify_toasts = {}\nnotify_pane = {}\nnotify_dnd = {}\nnotify_dnd_until = {}\nnotify_sound = {}\nown_wallpaper = {}\ntext_scale = {}\nreduce_motion = {}\nhigh_contrast = {}\ncolor_filter = {}\nassistant_speaks = {}\nvoice_wave = {}\nsecurity_alerts = {}\nminos_first_window = {}\nminos_more_windows = {}\nminos_new_tab = {}\nminos_transparent = {}\nminos_opacity = {}\n",
             self.layout.as_str(),
             self.taskbar_edge.as_str(),
             self.taskbar_align.as_str(),
@@ -506,6 +510,7 @@ impl PanelConf {
             },
             self.dock_icon,
             self.dock_gap,
+            if self.dock_autohide { "yes" } else { "no" },
             if self.clock_24h { "yes" } else { "no" },
             if self.start_theme == StartTheme::Folders { "folders" } else { "windows" },
             self.dock_opacity,
@@ -630,6 +635,7 @@ mod tests {
             dock_pos: DockPos::Right,
             dock_icon: 60,
             dock_gap: 0,
+            dock_autohide: true,
             start_theme: StartTheme::Folders,
             clock_24h: false,
             dock_opacity: 0,
@@ -694,6 +700,7 @@ mod tests {
         assert_eq!((d.layout, d.taskbar_edge, d.taskbar_align), (DesktopLayout::MacOs, TaskbarEdge::Bottom, TaskbarAlign::Center));
         assert!(d.taskbar_locked && !d.taskbar_autohide, "locked until unlocked, shown until auto-hidden");
         assert!(PanelConf::parse("taskbar_autohide = yes").taskbar_autohide);
+        assert!(!d.dock_autohide && PanelConf::parse("dock_autohide = yes").dock_autohide);
         assert_eq!(DockPos::Left.edge(), TaskbarEdge::Left);
         let c = PanelConf::parse("layout = windows\ntaskbar_edge = top\ntaskbar_align = start\ntaskbar_locked = no\n");
         assert_eq!((c.layout, c.taskbar_edge, c.taskbar_align), (DesktopLayout::Windows, TaskbarEdge::Top, TaskbarAlign::Start));

@@ -1549,7 +1549,8 @@ impl App {
     }
 
     /// The bar or the dock appeared, went or changed size: floating windows that now reach under them are moved out (and
-    /// shortened if they must be: placement.rs's `fit`). Only when the free room changed.
+    /// shortened if they must be: placement.rs's `fit`), and the windows of a tiling workspace are laid out in the new room.
+    /// Only when the free room changed.
     pub fn keep_clear(&mut self) {
         let zones: Vec<Rectangle<i32, Logical>> = self.space.outputs().map(|o| self.free_area(o)).collect();
         if self.clear_zones == zones {
@@ -1580,6 +1581,8 @@ impl App {
             }
             self.place_at(&w, n);
         }
+        // the tiles fill the room the bar, the dock and the taskbar leave: a dock that comes, goes, hides or shows changes it
+        self.retile();
     }
 
     /// The keyboard goes back to the window used last on the workspace now showing (a panel's pop-up closed, or let go of it).
