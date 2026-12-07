@@ -342,21 +342,17 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 keyboard:4 timezone:5
             check "$page: one not chosen" has "$t" ' +check box "Heimdall" - Watches this computer for attacks actions=click'
             ;;
         summary)
-            check "$page: the box to tick, named" has "$t" ' +check box "I understand that the changes listed above .*" actions=click'
-            check "$page: Install says why it waits" \
-                has "$t" ' +button "Install" - Tick the box to confirm the changes to the disk \[disabled\] actions=click'
+            check "$page: the heading says which rows are set" has "$t" ' +label ".*the rows marked set were fixed then.*"'
+            check "$page: no box to tick" lacks "$t" ' +check box "I understand'
+            check "$page: Install does not wait" lacks "$t" ' +button "Install" .*\[disabled\]'
             ;;
         summary-beside)
             check "$page: the disk's row says beside Windows" has "$t" ' +label "Sample NVMe 1TB \(1\.0 TB, /dev/nvme0n1\), beside Windows, below"'
             check "$page: what happens to the disk, first" \
                 has "$t" ' +label "•  .* goes into the 530 GB of free space after Windows; Windows and its files are kept"'
-            check "$page: the box to tick says a new partition" \
-                has "$t" ' +check box "I understand that the changes listed above are made to the disk \(a new partition in its free space\)" actions=click'
             ;;
         summary-beside-shrink)
             check "$page: Windows shrunk, first among the changes to the disk" has "$t" " +label \"•  Windows' C: shrinks from 925 GB to 600 GB, .* goes into the 325 GB made; Windows checks its disk at its next start\""
-            check "$page: the box to tick says Windows is shrunk" \
-                has "$t" " +check box \"I understand that the changes listed above are made to the disk \\(Windows' C: shrunk, a new partition in the room made\\)\" actions=click"
             ;;
     esac
     if [ "$page" = disk ]; then
