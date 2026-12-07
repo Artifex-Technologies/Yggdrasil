@@ -744,7 +744,6 @@ struct App {
     hostname: String,
     pw: String,
     pw2: String,
-    agree: bool,
     /// The browsers offered (empty: no Browsers page), those chosen (in the list's order) and the default one.
     browsers: Vec<Browser>,
     chosen_browsers: Vec<String>,
@@ -939,6 +938,11 @@ impl App {
         };
         // the Disk page's question before the disk work starts
         self.confirm_erase = what == "disk-erase" || what == "disk-bitlocker-erase" || what == "disk-beside-shrink-ask";
+        // the Summary is only reached once the Disk page is confirmed: the disk part is running or done
+        if self.page == Page::Summary {
+            self.started = true;
+            self.ready = true;
+        }
         // the window closed while the system is copied (the disk part, during the Account page)
         if what == "close" {
             self.page = Page::Account;
@@ -1000,7 +1004,6 @@ impl App {
             known_account: Default::default(),
             pw: String::new(),
             pw2: String::new(),
-            agree: false,
             browsers: vec![],
             chosen_browsers: vec![],
             default_browser: String::new(),
@@ -1325,7 +1328,6 @@ impl App {
                     None
                 }
             }
-            Page::Summary if !self.agree && !self.started => Some("Tick the box to confirm the changes to the disk".into()),
             _ => None,
         }
     }
@@ -1735,6 +1737,7 @@ impl App {
                 format!("Everything on it is erased now, and {} is copied onto it while you answer the remaining questions. Closing the installer after this leaves the disk erased.", self.os),
             ),
         };
+        let body = format!("{body} {FIXED_AFTER_THIS}");
         let (mut go, mut cancel) = (false, false);
         let id = egui::Id::unique("erase-question");
         let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(title.clone()));
@@ -2115,6 +2118,15 @@ impl App {
         }
     }
 }
+
+/// The erase question's last sentence: the pages before the Disk page's confirmation (Language, Appearance, Keyboard, Time zone and
+/// the Disk page itself) are what the disk part of the install is made from, so Back stops there; the Summary marks their rows.
+/// The Summary's rows that the disk part was started from (what the Disk page's confirmation sent), marked "set": Back stops at
+/// the Disk page, so they cannot be changed any more.
+const SET_ROWS: [&str; 7] = ["Language", "Keyboard", "Time zone", "Disk", "Encryption", "Layout", "Font"];
+
+const FIXED_AFTER_THIS: &str =
+    "After this the language, look, keyboard, time zone and disk cannot be changed; the account and the pages after it still can.";
 
 /// What someone keeping Windows with BitLocker needs before going on (YGG-266): installing beside Windows, or changing start-up
 /// settings to start the installer (Secure Boot off, another boot order), can make Windows ask for its recovery key at its
@@ -2530,8 +2542,12 @@ impl eframe::App for App {
                         }
                     }
                     Page::Summary => {
-                        let says = if self.started { "Check the choices. The disk is prepared and the system copied while you do." } else { "Check the choices. Nothing has been changed yet." };
-                        heading(ui, &pal, "Ready to install", says);
+                        heading(
+                            ui,
+                            &pal,
+                            "Ready to install",
+                            "Check the choices. The disk is prepared and the system copied while you do; the rows marked set were fixed then and can no longer be changed.",
+                        );
                         let net_state = self.net.state();
                         let disk = self.chosen_disk();
                         let rows = [
@@ -2562,10 +2578,13 @@ impl eframe::App for App {
                         };
                         let extras_title = self.extras_title.clone();
                         let rows: Vec<(&str, String)> = rows.into_iter().chain(std::iter::once((extras_title.as_str(), extras_row))).collect();
-                        egui::Grid::new("summary").num_columns(2).spacing(vec2(24.0, 8.0)).show(ui, |ui| {
+                        egui::Grid::new("summary").num_columns(3).spacing(vec2(24.0, 8.0)).show(ui, |ui| {
                             for (k, v) in rows.into_iter().filter(|(_, v)| !v.is_empty()) {
                                 ui.label(RichText::new(k).color(pal.dim));
                                 ui.label(v);
+                                if SET_ROWS.contains(&k) {
+                                    ui.label(RichText::new("set").color(pal.dim));
+                                }
                                 ui.end_row();
                             }
                         });
@@ -2590,18 +2609,6 @@ impl eframe::App for App {
                         if !ready.is_empty() {
                             ui.add_space(6.0);
                             ui.label(RichText::new(ready).color(pal.dim));
-                        }
-                        ui.add_space(16.0);
-                        let agree = if self.started {
-                            ""
-                        } else { match self.way {
-                            Way::Manual => "I understand that the changes listed above are made to the disk (deleted and formatted partitions lose what is on them)",
-                            Way::Beside if matches!(self.beside(), Some(partitions::Beside::Shrink { .. })) => "I understand that the changes listed above are made to the disk (Windows' C: shrunk, a new partition in the room made)",
-                            Way::Beside => "I understand that the changes listed above are made to the disk (a new partition in its free space)",
-                            Way::Erase => "I understand that everything on this disk will be erased",
-                        } };
-                        if !agree.is_empty() {
-                            ui.checkbox(&mut self.agree, RichText::new(agree).color(pal.amber));
                         }
                     }
                     Page::Installing => self.installing_page(ui, &pal),
@@ -3197,6 +3204,44 @@ mod tests {
         assert!(app.prefetch.running.is_none() && app.prefetch.status == prefetch::Status::Idle);
     }
 
+    /// The Summary is only reached once the Disk page was confirmed (YGG-271), and `--demo summary` shows that state: the rows the
+    /// disk part was started from say "set", the account's and the later ones do not, no box has to be ticked (the erase question
+    /// was the confirmation), and the page no longer says that nothing has been changed.
+    #[test]
+    fn the_summary_marks_the_rows_the_disk_step_fixed() {
+        for demo in ["summary", "summary-beside", "summary-beside-shrink"] {
+            let mut app = App::new();
+            app.demo(demo);
+            assert!(app.started && app.ready, "{demo}: the disk part has begun");
+            assert!(app.missing(Page::Summary).is_none(), "{demo}: nothing to tick");
+            assert!(app.prev_page(Page::Summary).is_some_and(|p| p > Page::Disk), "{demo}: Back stays after the Disk page");
+            let said = window_says(&mut app);
+            assert!(said.iter().any(|t| t.contains("the rows marked set were fixed then")), "{demo}: {said:?}");
+            assert!(!said.iter().any(|t| t.contains("Nothing has been changed yet") || t.contains("I understand")), "{demo}: {said:?}");
+            // each row is its name, its value and, for the fixed ones, "set"
+            let after = |name: &str| {
+                said.iter().position(|t| t == name).map(|i| said[i + 2].clone()).unwrap_or_else(|| panic!("{demo}: {name} in {said:?}"))
+            };
+            for fixed in ["Language", "Keyboard", "Time zone", "Disk", "Encryption"] {
+                assert_eq!(after(fixed), "set", "{demo}: {fixed}");
+            }
+            for open in ["Account", "Computer's name"] {
+                assert_ne!(after(open), "set", "{demo}: {open}");
+            }
+        }
+    }
+
+    /// The erase question says which pages can no longer be changed once the disk part starts.
+    #[test]
+    fn the_erase_question_says_what_can_no_longer_be_changed() {
+        for demo in ["disk-erase", "disk-beside-shrink-ask"] {
+            let mut app = App::new();
+            app.demo(demo);
+            let said = question_says(&mut app);
+            assert!(said.iter().any(|t| t.ends_with(FIXED_AFTER_THIS)), "{demo}: {said:?}");
+        }
+    }
+
     #[test]
     fn the_demo_hidden_network_form_uses_made_up_values() {
         let mut app = App::new();
@@ -3591,7 +3636,6 @@ mod tests {
         let said = window_says(&mut app);
         let bullets: Vec<&String> = said.iter().filter(|t| t.starts_with("•")).collect();
         assert_eq!(bullets.first().map(|b| b.as_str()), Some(format!("•  {line}").as_str()), "{said:?}");
-        assert!(said.iter().any(|t| t.contains("(Windows' C: shrunk, a new partition in the room made)")), "{said:?}");
         // the Done page
         app.page = Page::Done;
         assert!(window_says(&mut app).iter().any(|t| t.starts_with("Windows checks its disk the next time it starts")));
@@ -3792,7 +3836,6 @@ mod tests {
             ],
             "{said:?}"
         );
-        assert!(said.iter().any(|t| t.contains("(a new partition in its free space)")), "{said:?}");
         assert!(!said.iter().any(|t| t.contains("will be erased")), "{said:?}");
     }
 

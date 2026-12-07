@@ -69,8 +69,11 @@ disk that holds Windows, a sample account, made-up networks; nothing is installe
 
    ![The installer's optional parts page](../assets/screenshots/installer-extras.png)
 
-10. **Summary**: every choice on one page; Install finishes the work, then Installing shows the progress and Done offers
-    Restart now and Save the log.
+10. **Summary**: every choice on one page. The Disk page's confirmation already started the disk part, so the rows it fixed
+    (Language, Keyboard, Time zone, Disk, Encryption, Layout, Font) say "set" and cannot be changed (Back stops at the Account
+    page; the question before the disk work says so); the others can still be changed with Back. No box has to be ticked: that
+    question was the confirmation. Install finishes the work, then Installing shows the progress and Done offers Restart now and
+    Save the log. `--demo summary` shows the page in that state; test: `the_summary_marks_the_rows_the_disk_step_fixed`.
 
     ![The installer's Summary page, installing beside Windows](../assets/screenshots/installer-summary-beside.png)
 
@@ -191,8 +194,8 @@ half of that to start with. The new system goes into the room made between C:'s 
 recovery partition, usually), laid out as for free space (one / partition, Windows' EFI partition kept). The button's
 description, the slider's description, the line on the page, the question before the disk work and the Summary's first change
 all say the same: "Windows' C: shrinks from 925 GB to 600 GB, Labyrinth OS goes into the 325 GB made; Windows checks its disk
-at its next start". The question's button is "Shrink Windows and start copying", the Summary's box to tick says "(Windows' C:
-shrunk, a new partition in the room made)", and the Done page says that Windows checks its disk the next time it starts and to
+at its next start". The question's button is "Shrink Windows and start copying", the Summary's changes to the disk list it first,
+and the Done page says that Windows checks its disk the next time it starts and to
 let it finish.
 
 How much Windows keeps: its used space and 20 GB free, or a tenth of its new size free, whichever is more (a Windows feature
@@ -430,7 +433,7 @@ A screen reader (Orca, over AT-SPI) hears every page by name and state, also wha
 draws by hand. On every page: the window "Install", the step it is on as "Step 3 of 10" (the bars under the title are only a
 picture of it), and Next (or Skip, or Install) with, while it is greyed out, the reason as its description: the line beside it
 on screen comes after the buttons, so the reason is heard on Next itself ("Choose how: erase the disk, or choose partitions",
-"Tick the box to confirm the changes to the disk", "Checking the network…"). Page by page:
+"The two passwords are not the same", "Checking the network…"). Page by page:
 
 - **Welcome** and **Keyboard**: the languages and the keyboards are lists, "Language" and "Keyboard layout", whose items are the
   lines, the one chosen selected. The keyboard's arrangement (QWERTY, QWERTZ, AZERTY, Dvorak, Colemak, other alphabets) is a
