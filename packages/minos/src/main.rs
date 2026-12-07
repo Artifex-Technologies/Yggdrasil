@@ -295,6 +295,10 @@ enum Action {
     Paste(usize),
     Rename(PathBuf),
     Trash(Vec<PathBuf>),
+    /// In the trash: Delete, its toolbar button and menu entry: asks, then deletes the items for good.
+    DeleteForGood(Vec<PathBuf>),
+    /// In the trash: puts the items back where they were.
+    Restore(Vec<PathBuf>),
     /// The trash's Empty button or menu entry: asks, then deletes everything in the trash for good.
     EmptyTrash,
     NewFolder(usize),
@@ -365,6 +369,26 @@ fn open_event_viewer() -> Result<(), String> {
         let _ = child.wait();
     });
     Ok(())
+}
+
+/// What the ask over the trash is about: emptying it (how many items it holds) or deleting chosen items for good.
+enum TrashAsk {
+    Empty(usize),
+    Items(Vec<PathBuf>),
+}
+
+/// "Delete N items for good?", naming the item when it is a single one.
+fn delete_question(n: usize, name: Option<&str>) -> String {
+    match (n, name) {
+        (1, Some(name)) => format!("Delete \"{name}\" for good?"),
+        (1, None) => "Delete 1 item for good?".to_string(),
+        _ => format!("Delete {n} items for good?"),
+    }
+}
+
+/// Whether `p` is an item directly in the trash (what Delete and Restore work on).
+fn in_trash(p: &Path) -> bool {
+    p.parent().is_some_and(fileops::is_trash_folder)
 }
 
 /// What the drive watcher and drive jobs report back.
@@ -965,7 +989,16 @@ fn entry_interact(
             actions.push(Action::Rename(e.path.clone()));
             ui.close();
         }
-        if ui.button("Move to trash").clicked() {
+        if in_trash(&e.path) {
+            if ui.button("Restore").clicked() {
+                actions.push(Action::Restore(targets.clone()));
+                ui.close();
+            }
+            if ui.button("Delete").clicked() {
+                actions.push(Action::DeleteForGood(targets.clone()));
+                ui.close();
+            }
+        } else if ui.button("Move to trash").clicked() {
             actions.push(Action::Trash(targets.clone()));
             ui.close();
         }
@@ -2457,7 +2490,7 @@ struct App {
     seen_disks: BTreeSet<String>,
     format_form: Option<FormatForm>,
     /// The ask before the trash is emptied: how many items it holds.
-    empty_trash_ask: Option<usize>,
+    trash_ask: Option<TrashAsk>,
     /// A drive job is running (what it is), so another is not started on top of it.
     dev_busy: Option<String>,
     proton_tx: Sender<Result<(), String>>,
@@ -2608,7 +2641,7 @@ impl App {
             dev_ctx,
             seen_disks: BTreeSet::new(),
             format_form: None,
-            empty_trash_ask: None,
+            trash_ask: None,
             dev_busy: None,
             proton_tx,
             proton_rx,
@@ -3162,22 +3195,34 @@ impl App {
     /// Ask before the trash is emptied (once, naming how many items go), or say there is nothing to empty.
     fn ask_empty_trash(&mut self) {
         match fileops::trash_root().map(|r| fileops::trash_count(&r)) {
-            Some(n) if n > 0 => self.empty_trash_ask = Some(n),
+            Some(n) if n > 0 => self.trash_ask = Some(TrashAsk::Empty(n)),
             _ => self.status = format!("The {} is already empty", self.st.layout.trash_name()),
         }
     }
 
-    /// The ask before the trash is emptied: Cancel is the button Enter presses.
-    fn empty_trash_dialog(&mut self, ctx: &egui::Context) {
-        let Some(n) = self.empty_trash_ask else { return };
+    /// Ask before items of the trash are deleted for good (once; a single item is named).
+    fn ask_delete_for_good(&mut self, items: Vec<PathBuf>) {
+        self.trash_ask = Some(TrashAsk::Items(items));
+    }
+
+    /// The ask before the trash is emptied or items of it deleted for good: Cancel is the button Enter presses.
+    fn trash_ask_dialog(&mut self, ctx: &egui::Context) {
+        let Some(ask) = &self.trash_ask else { return };
+        let (title, question) = match ask {
+            TrashAsk::Empty(n) => (self.st.layout.empty_trash_label(), delete_question(*n, None)),
+            TrashAsk::Items(items) => {
+                let name = items.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+                ("Delete for good", delete_question(items.len(), name.as_deref()))
+            }
+        };
         let (mut go, mut cancel) = (false, false);
-        egui::Window::new(self.st.layout.empty_trash_label())
+        egui::Window::new(title)
             .id(egui::Id::unique("minos-empty-trash"))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
-                ui.label(if n == 1 { "Delete 1 item for good?".to_string() } else { format!("Delete {n} items for good?") });
+                ui.label(question);
                 ui.label("This cannot be undone.");
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -3198,13 +3243,20 @@ impl App {
             cancel = true;
         }
         if cancel {
-            self.empty_trash_ask = None;
+            self.trash_ask = None;
         }
         if go {
-            self.empty_trash_ask = None;
-            if let Some(root) = fileops::trash_root() {
-                let what = format!("Emptying the {}", self.st.layout.trash_name());
-                self.dev_job(ctx, what, move || DevEvent::Done(fileops::emptied_status(&fileops::empty_trash(&root)), None));
+            let ask = self.trash_ask.take();
+            if let (Some(root), Some(ask)) = (fileops::trash_root(), ask) {
+                let trash = self.st.layout.trash_name();
+                match ask {
+                    TrashAsk::Empty(_) => self.dev_job(ctx, format!("Emptying the {trash}"), move || {
+                        DevEvent::Done(fileops::emptied_status(&fileops::empty_trash(&root)), None)
+                    }),
+                    TrashAsk::Items(items) => self.dev_job(ctx, format!("Deleting from the {trash}"), move || {
+                        DevEvent::Done(fileops::emptied_status(&fileops::delete_from_trash(&root, &items)), None)
+                    }),
+                }
             }
         }
     }
@@ -3774,6 +3826,17 @@ impl App {
                 Action::Rename(path) => {
                     let text = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     self.rename = Some(RenameDlg { path, text, fresh: true });
+                }
+                // Delete and the trash button in the trash itself delete for good
+                Action::Trash(paths) if !paths.is_empty() && paths.iter().all(|p| in_trash(p)) => self.ask_delete_for_good(paths),
+                Action::DeleteForGood(paths) => self.ask_delete_for_good(paths),
+                Action::Restore(paths) => {
+                    if let Some(root) = fileops::trash_root() {
+                        let what = format!("Restoring from the {}", self.st.layout.trash_name());
+                        self.dev_job(ctx, what, move || {
+                            DevEvent::Done(fileops::restored_status(&fileops::restore_from_trash(&root, &paths)), None)
+                        });
+                    }
                 }
                 Action::Trash(paths) if paths.iter().any(|p| archive::inside(p)) => {
                     self.status = "Items inside an archive cannot be deleted from here".into();
@@ -5003,7 +5066,7 @@ impl eframe::App for App {
         }
 
         self.format_dialog(&ctx);
-        self.empty_trash_dialog(&ctx);
+        self.trash_ask_dialog(&ctx);
         if let Some(d) = &mut self.props {
             if !d.show(&ctx, &pal) {
                 self.props = None;

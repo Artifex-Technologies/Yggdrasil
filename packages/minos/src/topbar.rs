@@ -153,6 +153,7 @@ fn command_icon(c: Command) -> Icon {
         Command::Rename => Icon::Rename,
         Command::Share => Icon::Share,
         Command::Delete => Icon::Trash,
+        Command::Restore => Icon::Restore,
         Command::Properties => Icon::Properties,
     }
 }
@@ -257,8 +258,12 @@ pub(crate) fn command_bar(
                 ui.add_space(4.0);
                 ui.add(egui::Separator::default().vertical().spacing(6.0));
                 for c in commandbar::LEFT {
+                    // Restore is only for the trash
+                    if c == Command::Restore && !facts.in_trash {
+                        continue;
+                    }
                     let on = commandbar::enabled(c, &facts);
-                    if icon_button(ui, pal, command_icon(c), commandbar::tooltip(c), on, false).clicked() {
+                    if icon_button(ui, pal, command_icon(c), commandbar::tooltip(c, facts.in_trash), on, false).clicked() {
                         let sel = || t.selected.iter().cloned().collect::<Vec<PathBuf>>();
                         actions.push(match c {
                             Command::Cut => Action::Cut(sel()),
@@ -266,6 +271,7 @@ pub(crate) fn command_bar(
                             Command::Paste => Action::Paste(pi),
                             Command::Rename => Action::Rename(sel().remove(0)),
                             Command::Delete => Action::Trash(sel()),
+                            Command::Restore => Action::Restore(sel()),
                             Command::Properties => Action::Properties(pi),
                             Command::NewFolder => Action::NewFolder(pi),
                             Command::NewFile => Action::NewFile(pi),

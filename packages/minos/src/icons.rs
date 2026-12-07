@@ -50,6 +50,8 @@ pub enum Icon {
     Rename,
     Share,
     Trash,
+    /// Put back: a counter-clockwise arrow (the trash's Restore).
+    Restore,
     Properties,
     Filter,
     Sort,
@@ -323,6 +325,25 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(p, &f, &[(0.2, 0.24), (0.26, 0.9), (0.74, 0.9), (0.8, 0.24)], color);
             line(p, &f, &[(0.42, 0.4), (0.42, 0.74)], color);
             line(p, &f, &[(0.58, 0.4), (0.58, 0.74)], color);
+        }
+        Icon::Restore => {
+            // a circle running counter-clockwise (↺), the arrow head at its end
+            let end = 230f32;
+            line(p, &f, &arc(0.5, 0.5, 0.3, end, end + 290.0, 24), color);
+            let a = (end + 290.0).to_radians();
+            let tip = (0.5 + 0.3 * a.cos(), 0.5 + 0.3 * a.sin());
+            let (dx, dy) = (a.sin(), -a.cos()); // the way the circle runs at its end
+            let (len, wide) = (0.16, 0.12);
+            line(
+                p,
+                &f,
+                &[
+                    (tip.0 - dx * len - dy * wide, tip.1 - dy * len + dx * wide),
+                    tip,
+                    (tip.0 - dx * len + dy * wide, tip.1 - dy * len - dx * wide),
+                ],
+                color,
+            );
         }
         Icon::Properties => {
             // a wrench

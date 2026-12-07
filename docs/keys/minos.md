@@ -15,7 +15,7 @@ dragging scrolls, as before). A drag that starts on a file still moves or copies
 
 **Finding:** just start typing a name to jump to it (the same letter again cycles); Ctrl+F searches, Ctrl+L edits the address.
 
-**Files:** Ctrl+C / X / V, Ctrl+A, F2 rename, Delete trash, Ctrl+Shift+N new folder, Alt+Enter properties, F3 preview, F5 reload, F11 full screen.
+**Files:** Ctrl+C / X / V, Ctrl+A, F2 rename, Delete trash (for good, in the trash itself), Ctrl+Shift+N new folder, Alt+Enter properties, F3 preview, F5 reload, F11 full screen.
 
 **The top of the window** (laid out like the Files app's): the tabs in the title strip (+ for a new tab); under them the
 navigation row: back, forward, up, refresh, the address bar (click it to type a path: Enter goes there, Esc cancels), the
@@ -30,7 +30,16 @@ Share is greyed: the system has no file sharing service. In the trash folder the
 entry in the right-click menu of the empty area of the list (nothing is made or pasted in the trash). It asks once ("Delete N
 items for good? This cannot be undone", Cancel chosen first), then deletes every item and its record (`Trash/files`,
 `Trash/info`) in the background; an item that cannot be deleted is named in the status line and the rest still goes. `minos
-trash: --empty-trash` opens the trash with that ask (the dock's Empty Trash runs it). Code: `empty_trash` in `src/fileops.rs`. In split view each pane has its own tabs, navigation row and command
+trash: --empty-trash` opens the trash with that ask (the dock's Empty Trash runs it). In the trash, **Delete** (the key, the
+trash button on the bar and the right-click entry) deletes the selected items for good after one ask in the same style (Cancel
+chosen first; "Delete N items for good? This cannot be undone", and one item is named), removing each item and its record;
+links are removed as links, never followed, and a `files` or `info` folder that is itself a link is refused. **Restore** (a
+button on the bar and an entry in the right-click menu, there only: elsewhere it is not shown) puts each selected item back
+where its `Trash/info/<name>.trashinfo` says (`Path=`, percent-decoded; a relative one is against the trash's own mount, as the
+freedesktop trash specification has it; the home trash only), makes missing folders on the way and removes the record after each
+success. An item whose place is taken is never overwritten: the conflict is named in the status line, the item stays in the
+trash and the others carry on; any other failure is named the same way. Code: `empty_trash`, `delete_from_trash` and
+`restore_from_trash` in `src/fileops.rs`. In split view each pane has its own tabs, navigation row and command
 bar, and a narrow pane puts Sort, Group, the layout and the preview pane in one menu. Code: `src/topbar.rs`, the rules in
 `src/commandbar.rs`, Group by in `src/grouping.rs`.
 
