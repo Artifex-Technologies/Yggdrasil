@@ -1921,10 +1921,7 @@ impl App {
             ui.add_space(12.0);
             ui.label(RichText::new("The installation stopped").color(pal.red).strong());
             ui.add(egui::Label::new(RichText::new(e).color(pal.red)).selectable(true));
-            ui.label(
-                RichText::new("Nothing else was changed after this point. You can go back, change something, and try again.")
-                    .color(pal.dim),
-            );
+            ui.add(egui::Label::new(RichText::new(failure_note(self.way, self.step.0)).color(pal.dim)).wrap());
         }
         self.notes(ui, pal);
         if self.failed.is_some() {
@@ -2112,6 +2109,23 @@ impl App {
                 _ => {}
             }
             self.log.push(r);
+        }
+    }
+}
+
+/// What the failure page says about the disk: from step 2 on the install program has begun to change it (step 1 only checks), so
+/// a stop at step 2 or later leaves a disk without a working new system, and, when the whole disk was to be erased, one that
+/// is already erased.
+fn failure_note(way: Way, step: usize) -> &'static str {
+    match (step >= 2, way) {
+        (false, _) => "Nothing on the disk was changed. You can go back, change something, and try again.",
+        (true, Way::Erase) => {
+            "The disk was already erased when this stopped: what was on it is gone, and the new system is not complete, so \
+             this computer cannot start from the disk yet. Go back to try again, or start the installer again."
+        }
+        (true, Way::Beside | Way::Manual) => {
+            "The disk had already been changed when this stopped (the changes listed on the Summary page were begun), and the new \
+             system is not complete. Go back to try again, or start the installer again."
         }
     }
 }
@@ -4170,6 +4184,30 @@ mod tests {
         assert_eq!(size_text(512_110_190_592), "512 GB");
     }
 
+    /// A stop from step 2 on says the disk was already changed (erased, when the whole disk was to be); step 1 only checks.
+    #[test]
+    fn the_failure_page_says_whether_the_disk_was_already_changed() {
+        let mut app = App::new();
+        app.page = Page::Installing;
+        app.failed = Some("could not format the partition".into());
+        for (way, step, says) in [
+            (Way::Erase, 1, "Nothing on the disk was changed"),
+            (Way::Erase, 2, "The disk was already erased when this stopped: what was on it is gone"),
+            (Way::Erase, 7, "The disk was already erased"),
+            (Way::Beside, 1, "Nothing on the disk was changed"),
+            (Way::Beside, 3, "The disk had already been changed when this stopped"),
+            (Way::Manual, 5, "The disk had already been changed when this stopped"),
+        ] {
+            app.way = way;
+            app.step = (step, 10, "A step".into());
+            let said = page_says(&mut app, App::installing_page);
+            assert!(said.iter().any(|(_, t)| t.starts_with(says)), "{way:?} step {step}: {said:?}");
+            if step >= 2 {
+                assert!(!said.iter().any(|(_, t)| t.contains("Nothing on the disk was changed")), "{said:?}");
+            }
+        }
+    }
+
     /// The install program panics where nothing catches it (YGG-264): a stand-in for it (a shell reading the plan, saying a
     /// step, writing a panic on standard error, exit 101) is run as the window runs the real one. The failure page shows the
     /// panic's message and offers "Save the log"; the saved file holds standard output, standard error and the window's own
@@ -4196,6 +4234,8 @@ mod tests {
         let at = said.iter().position(|(_, t)| t == "The installation stopped").expect("the failure is shown");
         assert_eq!(said[at + 1].1, why, "{said:?}");
         assert!(said.contains(&(Role::Button, "Save the log".into())), "{said:?}");
+        // it stopped in step 1: nothing on the disk was touched
+        assert!(said.iter().any(|(_, t)| t.starts_with("Nothing on the disk was changed")), "{said:?}");
         let text = app.install_log.lock().unwrap().text();
         for line in [
             "installer: yggdrasil-installer ",
