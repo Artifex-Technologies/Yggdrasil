@@ -681,24 +681,12 @@ pub fn empty_trash(root: &Path) -> Emptied {
         out.failed.push(e);
         None
     });
-    let record = |name: &std::ffi::OsStr| info.as_ref().map(|d| d.join(format!("{}.trashinfo", name.to_string_lossy())));
     if let Some(files) = &files {
         match std::fs::read_dir(files) {
             Ok(rd) => {
                 for e in rd.flatten() {
-                    let p = e.path();
-                    let gone = match std::fs::symlink_metadata(&p) {
-                        Ok(m) if m.is_dir() => std::fs::remove_dir_all(&p),
-                        Ok(_) => std::fs::remove_file(&p),
-                        Err(e) => Err(e),
-                    };
-                    match gone {
-                        Ok(()) => {
-                            out.removed += 1;
-                            if let Some(r) = record(&e.file_name()) {
-                                let _ = std::fs::remove_file(r);
-                            }
-                        }
+                    match remove_item(&e.path(), info.as_deref().and_then(|i| record_of(i, &e.path()))) {
+                        Ok(()) => out.removed += 1,
                         Err(err) => out.failed.push(format!("{}: {err}", e.file_name().to_string_lossy())),
                     }
                 }
@@ -721,13 +709,178 @@ pub fn empty_trash(root: &Path) -> Emptied {
     out
 }
 
+/// Remove one item of the trash for good (a link as a link, never followed), then its record.
+fn remove_item(item: &Path, record: Option<PathBuf>) -> io::Result<()> {
+    match std::fs::symlink_metadata(item)? {
+        m if m.is_dir() => std::fs::remove_dir_all(item)?,
+        _ => std::fs::remove_file(item)?,
+    }
+    if let Some(r) = record {
+        let _ = std::fs::remove_file(r);
+    }
+    Ok(())
+}
+
+/// Where the record of `item` (an entry of `Trash/files`) is: `Trash/info/<name>.trashinfo`.
+fn record_of(info: &Path, item: &Path) -> Option<PathBuf> {
+    Some(info.join(format!("{}.trashinfo", item.file_name()?.to_string_lossy())))
+}
+
+/// Delete the chosen items of the trash at `root` for good, each with its record. An item that is not directly inside
+/// `files` is refused; a failure is noted and the rest goes on; links are removed as links.
+pub fn delete_from_trash(root: &Path, items: &[PathBuf]) -> Emptied {
+    let mut out = Emptied::default();
+    let (files, info) = match (trash_subdir(root, "files"), trash_subdir(root, "info")) {
+        (Ok(Some(f)), Ok(i)) => (f, i.and_then(|i| i.is_dir().then_some(i))),
+        (Err(e), _) | (_, Err(e)) => {
+            out.failed.push(e);
+            return out;
+        }
+        _ => return out,
+    };
+    for item in items {
+        let name = item.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if item.parent() != Some(files.as_path()) {
+            out.failed.push(format!("{name}: not in the trash"));
+            continue;
+        }
+        match remove_item(item, info.as_deref().and_then(|i| record_of(i, item))) {
+            Ok(()) => out.removed += 1,
+            Err(e) => out.failed.push(format!("{name}: {e}")),
+        }
+    }
+    let _ = std::fs::remove_file(root.join("directorysizes"));
+    out
+}
+
+/// What restoring did: how many items went back, and a line for each that did not.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Restored {
+    pub restored: usize,
+    pub failed: Vec<String>,
+}
+
+/// The original place a record names: its `Path=` line, percent-decoded. None when there is no usable one.
+pub fn trashinfo_path(text: &str) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let raw = text.lines().find_map(|l| l.strip_prefix("Path="))?.trim_end().as_bytes();
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        match (raw[i], raw.get(i + 1).copied().and_then(hex), raw.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push(h * 16 + l);
+                i += 3;
+            }
+            (b, ..) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    (!out.is_empty()).then(|| PathBuf::from(std::ffi::OsString::from_vec(out)))
+}
+
+/// The top of the filesystem the trash at `root` is on: what a relative `Path=` is relative to (freedesktop trash specification).
+fn mount_top(root: &Path) -> PathBuf {
+    use std::os::unix::fs::MetadataExt;
+    let dev = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).ok();
+    let want = dev(root);
+    let mut top = root;
+    while let Some(up) = top.parent() {
+        if dev(up) != want {
+            break;
+        }
+        top = up;
+    }
+    top.to_path_buf()
+}
+
+/// The place a record's `Path=` names: absolute as it is, relative against `top` (the trash's mount). Never one with `..` in it.
+fn original_place(top: &Path, from: PathBuf) -> Result<PathBuf, String> {
+    if from.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err("its record names a place with \"..\" in it".into());
+    }
+    let dest = if from.is_absolute() { from } else { top.join(from) };
+    if dest.file_name().is_none() {
+        return Err("its record names no file".into());
+    }
+    Ok(dest)
+}
+
+/// Put the chosen items of the trash at `root` back where their records say (`Path=`; the home trash only), making missing
+/// folders on the way and removing the record after each success. An item whose place is taken is never overwritten: it is named,
+/// left in the trash, and the others go on.
+pub fn restore_from_trash(root: &Path, items: &[PathBuf]) -> Restored {
+    let mut out = Restored::default();
+    let (files, info) = match (trash_subdir(root, "files"), trash_subdir(root, "info")) {
+        (Ok(Some(f)), Ok(Some(i))) => (f, i),
+        (Err(e), _) | (_, Err(e)) => {
+            out.failed.push(e);
+            return out;
+        }
+        _ => {
+            out.failed.push("the trash has no records of where its items came from".into());
+            return out;
+        }
+    };
+    let top = mount_top(root);
+    for item in items {
+        let name = item.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let result = (|| -> Result<(), String> {
+            if item.parent() != Some(files.as_path()) {
+                return Err("not in the trash".into());
+            }
+            let record = record_of(&info, item).ok_or("no name")?;
+            let text = match std::fs::symlink_metadata(&record) {
+                Ok(m) if m.is_file() => std::fs::read_to_string(&record).map_err(|e| format!("its record cannot be read: {e}"))?,
+                _ => return Err("it has no record of where it came from".into()),
+            };
+            let from = trashinfo_path(&text).ok_or("its record names no place")?;
+            let dest = original_place(&top, from)?;
+            if std::fs::symlink_metadata(&dest).is_ok() {
+                return Err(format!("{} already exists, so it stays in the trash", dest.display()));
+            }
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            std::fs::rename(item, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+            let _ = std::fs::remove_file(record);
+            Ok(())
+        })();
+        match result {
+            Ok(()) => out.restored += 1,
+            Err(e) => out.failed.push(format!("{name}: {e}")),
+        }
+    }
+    let _ = std::fs::remove_file(root.join("directorysizes"));
+    out
+}
+
+fn items_word(n: usize) -> String {
+    if n == 1 {
+        "1 item".to_string()
+    } else {
+        format!("{n} items")
+    }
+}
+
+/// The status line after restoring.
+pub fn restored_status(r: &Restored) -> String {
+    if r.failed.is_empty() {
+        format!("Restored {}", items_word(r.restored))
+    } else {
+        format!("Restored {}; {} could not be restored: {}", items_word(r.restored), r.failed.len(), r.failed.join("; "))
+    }
+}
+
 /// The status line after emptying the trash.
 pub fn emptied_status(e: &Emptied) -> String {
-    let items = |n: usize| if n == 1 { "1 item".to_string() } else { format!("{n} items") };
     if e.failed.is_empty() {
-        format!("Deleted {} for good", items(e.removed))
+        format!("Deleted {} for good", items_word(e.removed))
     } else {
-        format!("Deleted {} for good; {} could not be deleted: {}", items(e.removed), e.failed.len(), e.failed.join("; "))
+        format!("Deleted {} for good; {} could not be deleted: {}", items_word(e.removed), e.failed.len(), e.failed.join("; "))
     }
 }
 
@@ -1084,6 +1237,136 @@ mod tests {
         assert_eq!(r.failed.len(), 1);
         assert!(elsewhere.join("keep.txt").exists());
         assert_eq!(empty_trash(&d.join("missing")), Emptied::default(), "no trash at all is nothing to do");
+    }
+
+    /// A trash with the given items, each with a record naming `Path=` (as the `trash` crate writes them).
+    fn trash_with(tag: &str, items: &[(&str, &str)]) -> (PathBuf, PathBuf) {
+        let d = tmp(tag);
+        let root = d.join("Trash");
+        std::fs::create_dir_all(root.join("files")).unwrap();
+        std::fs::create_dir_all(root.join("info")).unwrap();
+        for (name, path) in items {
+            std::fs::write(root.join("files").join(name), name).unwrap();
+            std::fs::write(
+                root.join("info").join(format!("{name}.trashinfo")),
+                format!("[Trash Info]\nPath={path}\nDeletionDate=2026-12-07T10:00:00\n"),
+            )
+            .unwrap();
+        }
+        (d, root)
+    }
+
+    #[test]
+    fn deleting_chosen_items_for_good_leaves_the_rest_and_the_outside() {
+        let (d, root) = trash_with("del-chosen", &[("a.txt", "/x/a.txt"), ("b.txt", "/x/b.txt"), ("c.txt", "/x/c.txt")]);
+        let outside = d.join("outside.txt");
+        std::fs::write(&outside, "keep").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("files/link")).unwrap();
+        let r = delete_from_trash(&root, &[root.join("files/a.txt"), root.join("files/link"), outside.clone(), root.join("files/gone")]);
+        assert_eq!(r.removed, 2);
+        assert_eq!(r.failed.len(), 2, "{:?}", r.failed);
+        assert!(r.failed[0].contains("not in the trash") && r.failed[1].starts_with("gone"));
+        assert!(!root.join("files/a.txt").exists() && !root.join("info/a.txt.trashinfo").exists());
+        assert!(root.join("files/b.txt").exists() && root.join("info/b.txt.trashinfo").exists());
+        assert!(outside.exists(), "a trashed link is removed, not followed");
+        assert_eq!(trash_count(&root), 2);
+    }
+
+    #[test]
+    fn deleting_from_a_trash_whose_files_folder_is_a_link_touches_nothing() {
+        let d = tmp("del-link");
+        let root = d.join("Trash");
+        let elsewhere = d.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("keep.txt"), "keep").unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join("files")).unwrap();
+        let r = delete_from_trash(&root, &[root.join("files/keep.txt")]);
+        assert_eq!((r.removed, r.failed.len()), (0, 1));
+        assert!(elsewhere.join("keep.txt").exists());
+        let r = restore_from_trash(&root, &[root.join("files/keep.txt")]);
+        assert_eq!((r.restored, r.failed.len()), (0, 1));
+        assert!(elsewhere.join("keep.txt").exists());
+    }
+
+    #[test]
+    fn a_record_names_its_place_percent_decoded() {
+        let t = |s: &str| trashinfo_path(s);
+        assert_eq!(
+            t("[Trash Info]\nPath=/home/u/My%20Docs/caf%C3%A9%2520.txt\nDeletionDate=x\n"),
+            Some(PathBuf::from("/home/u/My Docs/café%20.txt"))
+        );
+        assert_eq!(t("[Trash Info]\nPath=rel/a%zz%4\n"), Some(PathBuf::from("rel/a%zz%4")), "a broken escape stays as written");
+        assert_eq!(t("[Trash Info]\nDeletionDate=x\n"), None);
+        assert_eq!(t("[Trash Info]\nPath=\n"), None);
+    }
+
+    #[test]
+    fn a_relative_place_is_against_the_trash_mount_and_never_climbs() {
+        let top = Path::new("/mnt/disk");
+        assert_eq!(original_place(top, "dir/a.txt".into()), Ok(PathBuf::from("/mnt/disk/dir/a.txt")));
+        assert_eq!(original_place(top, "/home/u/a.txt".into()), Ok(PathBuf::from("/home/u/a.txt")));
+        assert!(original_place(top, "../a.txt".into()).is_err() && original_place(top, "/".into()).is_err());
+        let d = tmp("mount-top");
+        std::fs::create_dir_all(d.join("Trash")).unwrap();
+        assert!(d.starts_with(mount_top(&d.join("Trash"))));
+    }
+
+    #[test]
+    fn restoring_puts_items_back_makes_folders_and_never_overwrites() {
+        let (d, root) = trash_with("restore", &[("a.txt", ""), ("b.txt", ""), ("c.txt", ""), ("d.txt", ""), ("nolink", "")]);
+        let place = |n: &str| d.join("home").join(n);
+        let record = |n: &str, path: &Path| {
+            std::fs::write(
+                root.join("info").join(format!("{n}.trashinfo")),
+                format!("[Trash Info]\nPath={}\n", path.display().to_string().replace(' ', "%20")),
+            )
+            .unwrap()
+        };
+        record("a.txt", &place("new folder/deep/a.txt"));
+        record("b.txt", &place("b.txt"));
+        record("c.txt", &place("c.txt"));
+        std::fs::remove_file(root.join("info/d.txt.trashinfo")).unwrap();
+        std::fs::remove_file(root.join("info/nolink.trashinfo")).unwrap();
+        std::fs::create_dir_all(d.join("home")).unwrap();
+        std::fs::write(place("b.txt"), "mine").unwrap();
+        let items: Vec<PathBuf> = ["a.txt", "b.txt", "c.txt", "d.txt"].iter().map(|n| root.join("files").join(n)).collect();
+        let r = restore_from_trash(&root, &items);
+        assert_eq!(r.restored, 2, "{:?}", r.failed);
+        assert_eq!(r.failed.len(), 2);
+        assert!(r.failed[0].starts_with("b.txt") && r.failed[0].contains("already exists"), "names the conflict: {:?}", r.failed);
+        assert!(r.failed[1].starts_with("d.txt") && r.failed[1].contains("no record"));
+        assert_eq!(std::fs::read_to_string(place("new folder/deep/a.txt")).unwrap(), "a.txt");
+        assert_eq!(std::fs::read_to_string(place("c.txt")).unwrap(), "c.txt");
+        assert_eq!(std::fs::read_to_string(place("b.txt")).unwrap(), "mine", "nothing is overwritten");
+        assert!(root.join("files/b.txt").exists() && root.join("info/b.txt.trashinfo").exists(), "a skipped item stays whole");
+        assert!(!root.join("files/a.txt").exists() && !root.join("info/a.txt.trashinfo").exists(), "the record goes with a success");
+        assert_eq!(restored_status(&r), format!("Restored 2 items; 2 could not be restored: {}", r.failed.join("; ")));
+        assert_eq!(restored_status(&Restored { restored: 1, failed: vec![] }), "Restored 1 item");
+    }
+
+    #[test]
+    fn restoring_a_folder_and_a_link_moves_them_as_they_are() {
+        let (d, root) = trash_with("restore-kinds", &[("dir", ""), ("lnk", "")]);
+        std::fs::remove_file(root.join("files/dir")).unwrap();
+        std::fs::create_dir_all(root.join("files/dir")).unwrap();
+        std::fs::write(root.join("files/dir/in.txt"), "in").unwrap();
+        std::fs::remove_file(root.join("files/lnk")).unwrap();
+        let target = d.join("target.txt");
+        std::fs::write(&target, "t").unwrap();
+        std::os::unix::fs::symlink(&target, root.join("files/lnk")).unwrap();
+        for n in ["dir", "lnk"] {
+            std::fs::write(
+                root.join("info").join(format!("{n}.trashinfo")),
+                format!("[Trash Info]\nPath={}\n", d.join("back").join(n).display()),
+            )
+            .unwrap();
+        }
+        let r = restore_from_trash(&root, &[root.join("files/dir"), root.join("files/lnk")]);
+        assert_eq!((r.restored, r.failed.len()), (2, 0), "{:?}", r.failed);
+        assert_eq!(std::fs::read_to_string(d.join("back/dir/in.txt")).unwrap(), "in");
+        assert!(std::fs::symlink_metadata(d.join("back/lnk")).unwrap().file_type().is_symlink());
+        assert_eq!(trash_count(&root), 0);
     }
 
     #[test]

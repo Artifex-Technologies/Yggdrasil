@@ -12,6 +12,8 @@ pub enum Command {
     Rename,
     Share,
     Delete,
+    /// In the trash only: put the selection back where it was.
+    Restore,
     Properties,
 }
 
@@ -45,13 +47,15 @@ pub fn enabled(c: Command, f: &Facts) -> bool {
         Command::Paste => writable && f.clipboard,
         Command::Rename => writable && f.selected == 1,
         Command::Share => false,
+        // hidden outside the trash (the bar does not draw it there)
+        Command::Restore => writable && f.in_trash && f.selected > 0,
         // nothing selected: the folder itself
         Command::Properties => writable,
     }
 }
 
 /// The button's tooltip: its name and, when it has one, its keyboard shortcut.
-pub fn tooltip(c: Command) -> &'static str {
+pub fn tooltip(c: Command, in_trash: bool) -> &'static str {
     match c {
         Command::NewFolder => "New folder (Ctrl+Shift+N)",
         Command::NewFile => "New file",
@@ -60,14 +64,16 @@ pub fn tooltip(c: Command) -> &'static str {
         Command::Paste => "Paste (Ctrl+V)",
         Command::Rename => "Rename (F2)",
         Command::Share => SHARE_UNAVAILABLE,
+        Command::Delete if in_trash => "Delete for good (Delete)",
         Command::Delete => "Move to trash (Delete)",
+        Command::Restore => "Restore: put back where it was",
         Command::Properties => "Properties (Alt+Enter)",
     }
 }
 
 /// The left side of the bar, in order (New is a menu of the first two).
-pub const LEFT: [Command; 7] =
-    [Command::Cut, Command::Copy, Command::Paste, Command::Rename, Command::Share, Command::Delete, Command::Properties];
+pub const LEFT: [Command; 8] =
+    [Command::Cut, Command::Copy, Command::Paste, Command::Rename, Command::Share, Command::Delete, Command::Restore, Command::Properties];
 
 /// The quick filter: whether a name has `filter` (given in lower case) in it, in any case. An empty filter lets everything through.
 pub fn filter_matches(name: &str, filter: &str) -> bool {
@@ -104,6 +110,16 @@ mod tests {
     }
 
     #[test]
+    fn restore_is_for_selected_items_in_the_trash_only() {
+        let bin = |selected| Facts { in_trash: true, selected, ..Default::default() };
+        assert!(enabled(Command::Restore, &bin(2)) && !enabled(Command::Restore, &bin(0)));
+        assert!(!enabled(Command::Restore, &facts(2, false)), "outside the trash");
+        assert!(enabled(Command::Delete, &bin(1)));
+        assert_eq!(tooltip(Command::Delete, true), "Delete for good (Delete)");
+        assert_eq!(tooltip(Command::Delete, false), "Move to trash (Delete)");
+    }
+
+    #[test]
     fn this_pc_and_archives_allow_less() {
         let pc = Facts { selected: 1, clipboard: true, virtual_folder: true, in_archive: false, in_trash: false };
         for c in [Command::NewFolder, Command::NewFile, Command::Cut, Command::Copy, Command::Paste, Command::Rename, Command::Delete] {
@@ -119,7 +135,7 @@ mod tests {
     #[test]
     fn share_is_greyed_with_the_reason_and_every_tooltip_names_its_shortcut() {
         assert!(!enabled(Command::Share, &facts(1, true)));
-        assert_eq!(tooltip(Command::Share), SHARE_UNAVAILABLE);
+        assert_eq!(tooltip(Command::Share, false), SHARE_UNAVAILABLE);
         for (c, key) in [
             (Command::Cut, "Ctrl+X"),
             (Command::Copy, "Ctrl+C"),
@@ -129,7 +145,7 @@ mod tests {
             (Command::Properties, "Alt+Enter"),
             (Command::NewFolder, "Ctrl+Shift+N"),
         ] {
-            assert!(tooltip(c).contains(key), "{c:?}");
+            assert!(tooltip(c, false).contains(key) && tooltip(c, true).contains(key), "{c:?}");
         }
     }
 
