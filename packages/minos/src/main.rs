@@ -3852,6 +3852,11 @@ impl App {
                             let r = cloud::start_proton_mount()
                                 .and_then(|_| cloud::wait_mounted(15).then_some(()).ok_or_else(String::new))
                                 .map_err(|_| {
+                                    if let Some(m) =
+                                        cloud::slow_start_message(cloud::proton_waiting_uploads(), cloud::proton_service_active())
+                                    {
+                                        return m;
+                                    }
                                     cloud::stop_proton_mount();
                                     format!(
                                         "{}Proton Drive did not start with the saved sign-in. Please sign in again.",
