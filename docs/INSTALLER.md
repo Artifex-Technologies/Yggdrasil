@@ -417,6 +417,16 @@ stopping note shows, a close meanwhile is held back too, and the window closes o
 (`closing_during_the_disk_part_asks_and_stops_the_install_program_first`); after Install, and after a failure
 (`closing_after_install_was_clicked_says_it_cannot_be_stopped`).
 
+**A failure, and a power loss.** Step 1 only checks; the disk is first changed in step 2. The failure page says which it was:
+from step 2 on, "The disk was already erased when this stopped: what was on it is gone ..." (the whole disk was to be erased) or
+"The disk had already been changed when this stopped ..." (beside Windows, or partitions chosen by hand), then offers Back to try
+again; a stop in step 1 says "Nothing on the disk was changed". A power loss or a pulled USB stick in steps 2 to 7 leaves the same:
+a disk half written, with no working new system (partition changes already made stay made, and Windows' partition, if it was shrunk,
+stays shrunk and is checked by Windows at its next start). The firmware's boot entries stay as they were until step 9 (an install
+stopped before the Install click never writes them), so the computer starts what it started before, if that is still on the disk.
+There is no resume: start the installer again from the medium and go through the pages once more; the disk is prepared from the
+start, whatever the earlier try left on it. Test: `the_failure_page_says_whether_the_disk_was_already_changed`.
+
 Only one installer window runs at a time: the first takes an exclusive lock on `yggdrasil-installer.lock` in the session's
 runtime folder (`XDG_RUNTIME_DIR`) and writes its process id in it; the kernel lets go of the lock when that process ends,
 however it ends. A second window says "The installer is already open" (an install may be under way in it) and offers "Show
