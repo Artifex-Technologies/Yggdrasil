@@ -393,7 +393,7 @@ mod layout_tests {
         let has = |t: &[String], s: &str| t.iter().any(|x| x == s);
         let mac = page(DesktopLayout::MacOs, AppSub::Bar);
         assert!(has(&mac, "Dock") && has(&mac, "Top bar") && !has(&mac, "Taskbar"), "{mac:?}");
-        assert!(has(&mac, "Distance from edge") && !has(&mac, "Lock the taskbar"));
+        assert!(has(&mac, "Distance from edge") && has(&mac, "Auto-hide") && !has(&mac, "Lock the taskbar"));
         let win = page(DesktopLayout::Windows, AppSub::Bar);
         assert!(has(&win, "Taskbar") && !has(&win, "Dock") && !has(&win, "Top bar"), "{win:?}");
         for row in ["Position", "Alignment", "Lock the taskbar", "Auto-hide", "Background", "Start menu", "Clipboard history"] {
@@ -3235,6 +3235,18 @@ impl App {
                         let r = ui::slider_range(ui, pal, &mut gap, 0.0..=yggdrasil_conf::DOCK_GAP_MAX as f32, " px");
                         if r.drag_stopped() || (r.changed() && !r.dragged()) {
                             conf.dock_gap = gap as u32;
+                            conf_changed = true;
+                        }
+                    },
+                );
+                ui::row(
+                    ui,
+                    pal,
+                    false,
+                    "Auto-hide",
+                    Some("It keeps no room for itself, so windows fill the screen, and comes out when the pointer reaches its edge"),
+                    |ui| {
+                        if ui::switch(ui, pal, &mut conf.dock_autohide).changed() {
                             conf_changed = true;
                         }
                     },

@@ -124,8 +124,9 @@ enum Kind {
     Taskbar,
     /// Where the taskbar being dragged would go: its outline on that edge, over everything; takes no clicks.
     TaskbarDrop,
-    /// The auto-hidden taskbar's edge: a strip a pixel thick that brings it out when the pointer arrives; draws nothing.
-    TaskbarEdge,
+    /// The edge of the auto-hidden taskbar or dock: a strip a pixel thick that brings it out when the pointer arrives; draws
+    /// nothing.
+    AutohideEdge,
 }
 
 /// The panel's own D-Bus service, so a key press elsewhere (the Super key, through yggdrasil-panelctl) can reach it:
@@ -917,7 +918,7 @@ impl State {
         let zoomed = match s.kind {
             Kind::Bar { .. } | Kind::Taskbar | Kind::Toast | Kind::Osd | Kind::Confirm | Kind::Cheat | Kind::Voice => true,
             Kind::Popup => !matches!(self.popup, Some(Popup { kind: PopupKind::Zones(_) | PopupKind::Assist(_), .. })),
-            Kind::Dock | Kind::TaskbarDrop | Kind::TaskbarEdge | Kind::Wallpaper | Kind::Finder | Kind::Identify(_) => false,
+            Kind::Dock | Kind::TaskbarDrop | Kind::AutohideEdge | Kind::Wallpaper | Kind::Finder | Kind::Identify(_) => false,
         };
         if zoomed {
             paint::zoom(&self.model.conf)
@@ -1069,15 +1070,21 @@ impl State {
     /// pointer is read from the compositor's control socket (no program started), and only while a window is full screen.
     ///
     /// The Windows-style layout's auto-hidden taskbar comes out the same way, and stays while the pointer is within its reach or a
-    /// menu or card it opened is open; it is brought out by the pointer arriving on a strip along its edge (`add_taskbar_edge`),
-    /// so the pointer is looked at only while it is out. Over a full-screen window it stays away, as Windows' does.
+    /// menu or card it opened is open; it is brought out by the pointer arriving on a strip along its edge (`add_autohide_edge`),
+    /// so the pointer is looked at only while it is out. Over a full-screen window it stays away, as Windows' does. The
+    /// macOS-style layout's auto-hidden dock (`dock_autohide`) comes and goes the same way, and stays while a menu or list it
+    /// opened is open.
     fn check_dock_peek(&mut self) {
         let Some(out) = self.dock_output() else { return };
         let c = &self.model.conf;
         let (active, edge, reach) = if self.windows_layout() {
             (c.taskbar_autohide && !self.covered.contains(&out), c.taskbar_edge, taskbar::thickness(c) as f32 + 24.0)
         } else {
-            (self.covered.contains(&out), c.dock_pos.edge(), shell::dock_h(c.dock_icon) as f32 + c.dock_gap as f32 + 24.0)
+            (
+                self.covered.contains(&out) || c.dock_autohide,
+                c.dock_pos.edge(),
+                shell::dock_h(c.dock_icon) as f32 + c.dock_gap as f32 + 24.0,
+            )
         };
         if !active {
             if self.dock_peek.take().is_some() {
@@ -1090,7 +1097,8 @@ impl State {
         let Some(cursor) = zones::cursor() else { return };
         let peeking = self.dock_peek.is_some();
         let want = shell::dock_peeks(edge, (x as f32, y as f32, w as f32, h as f32), reach, (cursor.0 as f32, cursor.1 as f32), peeking)
-            || (self.windows_layout() && (self.popup.is_some() || self.bar_move.is_some()));
+            || (self.windows_layout() && (self.popup.is_some() || self.bar_move.is_some()))
+            || (!self.windows_layout() && peeking && self.popup.is_some());
         match (peeking, want) {
             (false, true) => {
                 self.dock_peek = Some((out, None));
@@ -1161,15 +1169,20 @@ impl State {
                     if !self.model.conf.taskbar_autohide || self.dock_peek.is_some_and(|(k, _)| k == key) {
                         self.add_taskbar(key);
                     } else {
-                        self.add_taskbar_edge(key);
+                        self.add_autohide_edge(key);
                     }
                 }
                 continue;
             }
             self.add_surface(key, Kind::Bar { slim });
             if Some(key) == dock_out {
-                // a layer-shell surface on the edge that reserves its own room
-                self.add_layer_dock(key);
+                if self.model.conf.dock_autohide && !self.dock_peek.is_some_and(|(k, _)| k == key) {
+                    // auto-hide: away until the pointer reaches the edge (a strip there notices it), then out until it leaves
+                    self.add_autohide_edge(key);
+                } else {
+                    // a layer-shell surface on the edge that reserves its own room
+                    self.add_layer_dock(key);
+                }
             }
         }
         if Self::keep_voice_surface() {
@@ -1293,15 +1306,19 @@ impl State {
         }
     }
 
-    /// The auto-hidden taskbar's edge: a strip a pixel thick along it that takes the pointer arriving there and brings the
-    /// taskbar out (State's pointer enter). It draws nothing and reserves nothing.
-    fn add_taskbar_edge(&mut self, output: u32) {
+    /// The auto-hidden taskbar's or dock's edge: a strip a pixel thick along it that takes the pointer arriving there and brings
+    /// it out (State's pointer enter). It draws nothing and reserves nothing.
+    fn add_autohide_edge(&mut self, output: u32) {
         let id = self.next_surf;
         self.next_surf += 1;
         let Some(out) = self.outputs.get(&output) else { return };
         let wl = self.compositor.create_surface(&self.qh, ());
-        let layer = self.layer_shell.get_layer_surface(&wl, Some(&out.wl), Layer::Top, "yggdrasil-taskbar-edge".into(), &self.qh, id);
-        let edge = self.model.conf.taskbar_edge;
+        let (edge, namespace) = if self.windows_layout() {
+            (self.model.conf.taskbar_edge, "yggdrasil-taskbar-edge")
+        } else {
+            (self.model.conf.dock_pos.edge(), "yggdrasil-dock-edge")
+        };
+        let layer = self.layer_shell.get_layer_surface(&wl, Some(&out.wl), Layer::Top, namespace.into(), &self.qh, id);
         let want = if edge.vertical() { (1, 0) } else { (0, 1) };
         layer.set_anchor(Self::edge_anchor(edge));
         layer.set_size(want.0, want.1);
@@ -1310,7 +1327,7 @@ impl State {
         wl.commit();
         self.surfs.push(Surf {
             id,
-            kind: Kind::TaskbarEdge,
+            kind: Kind::AutohideEdge,
             output,
             wl,
             layer: Some(layer),
@@ -1392,7 +1409,7 @@ impl State {
         let want = shell::dock_size(&shell::dock_items(&self.model), self.model.conf.dock_icon, self.model.conf.dock_pos);
         let wl = self.compositor.create_surface(&self.qh, ());
         // over a full-screen window it must be on the overlay layer (the compositor draws a full-screen window above the top one)
-        let level = if self.dock_peek.is_some() { Layer::Overlay } else { Layer::Top };
+        let level = if self.dock_peek.is_some() && self.covered.contains(&output) { Layer::Overlay } else { Layer::Top };
         let layer = self.layer_shell.get_layer_surface(&wl, Some(&out.wl), level, "yggdrasil-dock".into(), &self.qh, id);
         self.configure_layer_dock(&layer, want);
         wl.commit();
@@ -1426,7 +1443,7 @@ impl State {
         };
         layer.set_anchor(anchor);
         layer.set_size(want.0, want.1);
-        layer.set_exclusive_zone(if self.dock_peek.is_some() { 0 } else { zone });
+        layer.set_exclusive_zone(if self.dock_peek.is_some() || self.model.conf.dock_autohide { 0 } else { zone });
         layer.set_margin(margin.0, margin.1, margin.2, margin.3);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
     }
@@ -1567,11 +1584,12 @@ impl State {
                 0
             }
         } else {
-            let strut = if self.model.conf.dock_pos == DockPos::Bottom && Some(output) == self.dock_output() {
-                shell::dock_h(self.model.conf.dock_icon) + self.model.conf.dock_gap
-            } else {
-                0
-            };
+            let strut =
+                if self.model.conf.dock_pos == DockPos::Bottom && Some(output) == self.dock_output() && !self.model.conf.dock_autohide {
+                    shell::dock_h(self.model.conf.dock_icon) + self.model.conf.dock_gap
+                } else {
+                    0
+                };
             shell::bar_h(&self.model.conf) + strut
         };
         let h = if full_h > 0 { full_h.saturating_sub(taken) } else { 0 };
@@ -2562,6 +2580,7 @@ impl State {
                     || c.layout != old.layout
                     || c.taskbar_edge != old.taskbar_edge
                     || c.taskbar_autohide != old.taskbar_autohide
+                    || c.dock_autohide != old.dock_autohide
                 {
                     // the wallpaper surface comes or goes, the dock or the taskbar moves to another edge, or the bar and the dock
                     // make way for the taskbar (or the other way round)
@@ -4679,7 +4698,7 @@ impl State {
                 vec![]
             }
             // see-through: it only takes the pointer
-            Kind::TaskbarEdge => vec![],
+            Kind::AutohideEdge => vec![],
             Kind::Dock => shell::paint_dock(&mut pix, s, &self.model, &self.assets.fonts, &mut self.assets.icons, hover),
         };
         if let Some((sc, ssc)) = start_scroll {
@@ -5533,8 +5552,8 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
         match event {
             wl_pointer::Event::Enter { serial, surface, surface_x, surface_y } => {
                 state.pointer_surface = state.surf_index(&surface);
-                // the auto-hidden taskbar's edge: the taskbar comes out (and stays while the pointer is near: check_dock_peek)
-                if let Some(s) = state.pointer_surface.and_then(|i| state.surfs.get(i)).filter(|s| s.kind == Kind::TaskbarEdge) {
+                // the auto-hidden taskbar's or dock's edge: it comes out (and stays while the pointer is near: check_dock_peek)
+                if let Some(s) = state.pointer_surface.and_then(|i| state.surfs.get(i)).filter(|s| s.kind == Kind::AutohideEdge) {
                     state.dock_peek = Some((s.output, None));
                     state.built_for = None;
                     return;
@@ -6713,7 +6732,7 @@ impl State {
             Tick::Follow => matches!(self.popup, Some(Popup { kind: PopupKind::Zones(ref z), .. }) if z.mode == zones::Mode::Drag),
             // only while the compositor says a window is being moved: a held button alone wakes nothing (YGG-145)
             Tick::Spot => self.popup.is_none() && self.zone_spotter.held() && self.model.status.moving,
-            // the dock's peek over a full-screen window; the auto-hidden taskbar only while it is out
+            // the dock's peek over a full-screen window; the auto-hidden taskbar or dock only while it is out
             Tick::Peek => self.dock_peek.is_some() || !self.windows_layout() && !self.covered.is_empty(),
             Tick::Ask => self.model.wins.iter().any(|w| w.listed() && shell::asks(&w.app_id)),
         }

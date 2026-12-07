@@ -55,6 +55,19 @@ the app's windows, so while the app runs its menu starts with **Show windows**, 
 pinned app slid along the dock within that half second still moves to another place. `packages/panel/tests/touch.sh` checks
 it on the headless compositor.
 
+## The dock's auto-hide
+
+Settings > Appearance > Top bar and dock > Dock > **Auto-hide** (`dock_autohide` in panel.conf, no by default; the panel follows
+the file as it is written, no restart) does for the macOS-style dock what `taskbar_autohide` does for the taskbar, with the same
+code (`check_dock_peek`, `add_autohide_edge`): the dock reserves no room, so a maximized window reaches the screen's bottom edge
+(or its side, for a left or right dock) and the tiles of a tiling workspace grow with it. A strip one pixel thick along the
+edge (`yggdrasil-dock-edge`) takes the pointer arriving there and brings the dock out over the windows, which stay as they
+are; it goes 0.4 s after the pointer has left its reach (the dock's thickness, its distance from the edge and 24 px), and a menu
+or window list it opened keeps it out. While it is away nothing ticks: the strip waits for the pointer. Over a full-screen
+window it comes back the old way, by the pointer pushed against the edge. `the_dock_auto_hides_and_the_tiles_follow`
+(`packages/compositor/tests/apps.rs`) checks it on the headless compositor: the free room, the strip, the dock out and away
+again, the tile's size, and no wake-ups while it is hidden.
+
 ## The Windows-style layout: the taskbar, quick settings and the notification centre
 
 A second arrangement beside the macOS-style top bar and dock. **Choosing it**: Settings > Appearance > Layout, a card with a

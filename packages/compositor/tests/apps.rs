@@ -1676,6 +1676,88 @@ fn the_panel_ticks_only_while_something_goes_on() {
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 
+/// The stand-in tile once it has been given a size other than `old` (the compositor lays the tiles out again after a change of
+/// the free room), drawn at it.
+fn retiled(comp: &Compositor, c: &mut Client, w: &Window, old: (i32, i32)) -> WinInfo {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        c.roundtrip();
+        if c.state.wins[w.index].size != old {
+            return settle(comp, c, w, "test.viewer", BLUE);
+        }
+        assert!(Instant::now() < deadline, "the tile kept its size {old:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The macOS-style layout's dock with Auto-hide (`dock_autohide` in panel.conf): it reserves no room, so a tiled window grows to
+/// the screen's bottom edge, and only a strip along the edge is left; the pointer at the edge brings the dock out over the
+/// windows (the tile stays), and away it goes again once the pointer has left; nothing ticks while it is away. Switched off again,
+/// the dock reserves its room and the tile shrinks back above it.
+#[test]
+fn the_dock_auto_hides_and_the_tiles_follow() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(150, "the dock's auto-hide");
+    let comp = Compositor::start_with(&["--size", "1600x900"], |dir| {
+        let conf = dir.join("home/.config/yggdrasil");
+        std::fs::create_dir_all(&conf).unwrap();
+        std::fs::write(conf.join("panel.conf"), "reduce_motion = yes\n").unwrap();
+        std::fs::write(conf.join("dock"), NOTHING_PINNED).unwrap();
+        std::fs::write(conf.join("workspaces.conf"), "default = tiling\n").unwrap();
+    });
+    let bus = Bus::start(&comp.dir);
+    let mut p = App::start(&comp, &panel, Some(&bus), &[("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil")]);
+    let conf = comp.dir.join("home/.config/yggdrasil/panel.conf");
+    let dock = |c: &Compositor| layer(&c.layers(), "yggdrasil-dock").filter(|d| d.size.0 > 0).cloned();
+    wait_for(&comp, &mut p, 60, "the bar and the dock", |c| {
+        let l = c.layers();
+        ["yggdrasil-panel", "yggdrasil-dock"].iter().all(|ns| layer(&l, ns).is_some_and(|x| x.size.0 > 0))
+    });
+    let mut c = comp.connect();
+    let w = c.window("test.viewer", "Viewer");
+    c.draw(&w, (400, 300), BLUE);
+    let shown = settle(&comp, &mut c, &w, "test.viewer", BLUE);
+    assert!(shown.has("tiled"), "the workspace tiles: {shown:?}");
+    let room = free_of(&comp);
+    assert!(room.1 + room.3 < 900, "the dock reserves its room: {room:?}");
+    assert!(shown.at.1 + shown.size.1 <= room.1 + room.3, "the tile stops above the dock: {shown:?} {room:?}");
+    let top = room.1;
+
+    // auto-hide on: the room reaches the screen's bottom edge, the dock is away and a strip along the edge waits for the pointer
+    let text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, format!("{text}dock_autohide = yes\n")).unwrap();
+    wait_for(&comp, &mut p, 5, "the dock hidden", |c| {
+        dock(c).is_none() && layer(&c.layers(), "yggdrasil-dock-edge").is_some_and(|l| (l.at, l.size) == ((0, 899), (1600, 1)))
+    });
+    assert_eq!(free_of(&comp), (0, top, 1600, 900 - top), "an auto-hidden dock reserves nothing");
+    let grown = retiled(&comp, &mut c, &w, shown.size);
+    assert!(grown.size.1 > shown.size.1 && grown.at.1 + grown.size.1 > shown.at.1 + shown.size.1, "the tile grew: {shown:?} {grown:?}");
+    assert!(grown.at.1 + grown.size.1 <= 900, "and stays on the screen: {grown:?}");
+    std::thread::sleep(Duration::from_millis(500));
+    let hidden = wakeups(&p, 3000);
+    assert!(hidden <= 6, "the dock hidden: {hidden} wake-ups in 3 s");
+
+    // the pointer at the bottom edge brings the dock out over the windows; the tile stays; it goes once the pointer has left
+    comp.must("pointer 800 300");
+    comp.must("pointer 800 899");
+    wait_for(&comp, &mut p, 3, "the dock out at the edge", |c| dock(c).is_some());
+    assert_eq!(free_of(&comp), (0, top, 1600, 900 - top), "out, over the windows");
+    assert_eq!(comp.window("test.viewer").map(|i| i.size), Some(grown.size), "the tile stays as it is");
+    comp.must("pointer 800 850");
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(dock(&comp).is_some(), "it stays while the pointer is on it");
+    comp.must("pointer 800 300");
+    wait_for(&comp, &mut p, 3, "the dock away again", |c| dock(c).is_none() && layer(&c.layers(), "yggdrasil-dock-edge").is_some());
+
+    // auto-hide off: the dock keeps its room again and the tile shrinks back above it
+    std::fs::write(&conf, &text).unwrap();
+    wait_for(&comp, &mut p, 5, "the dock shown again", |c| dock(c).is_some() && layer(&c.layers(), "yggdrasil-dock-edge").is_none());
+    assert_eq!(free_of(&comp), room, "the dock reserves its room again");
+    let back = retiled(&comp, &mut c, &w, grown.size);
+    assert_eq!(back.size, shown.size, "the tile is back above the dock");
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
 /// Stand-ins for the programs yggdrasil-logout runs, the only ones on its PATH: each writes down how it was called.
 fn logout_stand_ins(comp: &Compositor) -> (PathBuf, PathBuf) {
     let bin = comp.dir.join("stand-ins");
