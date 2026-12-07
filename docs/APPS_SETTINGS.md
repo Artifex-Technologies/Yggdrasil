@@ -315,7 +315,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   right of the two cards is the **Tiling** switch (`tiling_card`), the same in both layouts: on writes `default = tiling` to
   workspaces.conf, off writes `default = standard`, and the exceptions for workspaces 1 to 4 stay as they are. While
   "Ask each time" is chosen (on the Workspaces page, which shows the same setting) the card says so and the switch is off.
-  The tiles fill the room the bar, the dock or the taskbar leave. The page
+  The tiles fill the room the bar, the dock or the taskbar leave (and follow when the dock's **Auto-hide** on the Top bar and
+  dock page, `dock_autohide`, takes it away or gives it back). The page
   under it follows the layout, never both: **Top bar and dock** (the Dock, the Top bar and their add-ons) in the macOS-style
   layout, **Taskbar** in the Windows-style one: Position (Bottom, Left, Right, Top), Alignment (Left and Centre on a bottom or
   top taskbar, Top and Centre on a side one: one `taskbar_align = start | center`), Lock the taskbar, Auto-hide, and the
