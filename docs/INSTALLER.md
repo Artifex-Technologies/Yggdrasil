@@ -508,6 +508,18 @@ yet.
   first step waits for that lock (`INFO waiting for the check of the USB stick to finish`), then stops on `bad` before any
   program runs ("write the ISO to the stick again and start over"); with `good` it says so; anything else installs as before.
   A checksum on the same medium finds damage, not a forgery.
+- `COMMAND --preflight` is the install's step 1 alone, changing nothing; the window asks it so that what step 1 would refuse is
+  said before anything is agreed. With nothing on standard input and without root it checks only that the computer started with
+  UEFI: `DONE`, or `ERROR this computer started without UEFI; ...` (exit code 2); the window asks this as it opens and says it on
+  the Welcome page, where Next waits. As root (`pkexec COMMAND --preflight`) with the plan or a two-part plan's first line on
+  standard input it runs step 1's checks: UEFI, the image to copy, the check of the medium (waiting for it to finish, `ERROR` when
+  the image is damaged), the disk (it exists, is big enough, nothing of it mounted for an erase), Windows' partition to be shrunk
+  read again, and a manual layout that fits in the room; `DONE`, or `ERROR why` (exit code 1). The Disk page's Next runs it on the
+  plan the confirmation would send ("Checking the computer…" beside Next); a refusal is said on the Disk page ("The install cannot
+  start: ...", gone when another disk is chosen or Next is clicked again) and the question before the disk work does not open; a
+  pass opens it. Step 1 of the install still runs the same checks. Tests: `preflight_finds_what_step_1_finds_and_changes_nothing`
+  (`tests/install.rs`: legacy boot, no root, a damaged medium, a mounted disk, a disk too small, a layout that does not fit, and that
+  no disk tool runs) and, in the window with a stand-in program, `the_checks_of_step_1_come_before_the_erase_question`.
 - Before the install's first download (a chosen browser the medium lacks), the new system's pacman gets the live system's
   package lists (`/var/lib/pacman/sync`, where an OS puts the lists its image was built from; mkarchiso removes them from the
   image) unless it has its own, and the live system's keyring (`/etc/pacman.d/gnupg`, folders and files with their modes,

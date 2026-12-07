@@ -783,6 +783,13 @@ struct App {
     /// The install program's check of the medium (`--check-medium`, started as the window opens when the OS asks for it): its
     /// standard input, held while the window is open; closing the window stops the check.
     medium_check: Option<std::process::ChildStdin>,
+    /// The install program's `--preflight` (YGG-272): step 1's checks, asked before anything is agreed. Without a plan as the
+    /// window opens (the computer started in legacy mode: said on the Welcome page), and with the Disk page's plan before the
+    /// question that starts the disk work (a damaged medium, a mounted disk, a layout that does not fit: said on the Disk page).
+    computer_check: Option<Receiver<Report>>,
+    computer_problem: Option<String>,
+    disk_check: Option<Receiver<Report>>,
+    disk_problem: Option<String>,
     /// Screenshots only (`--demo PAGE`): sample disks and names, and nothing can be installed.
     demo: bool,
 }
@@ -1030,6 +1037,10 @@ impl App {
                 prefetch::start_with_pkexec,
             ),
             medium_check: None,
+            computer_check: None,
+            computer_problem: None,
+            disk_check: None,
+            disk_problem: None,
             demo: false,
         };
         app.note(format!("yggdrasil-installer {} on {}", env!("CARGO_PKG_VERSION"), app.os));
@@ -1073,6 +1084,62 @@ impl App {
             std::thread::spawn(move || {
                 let _ = child.wait();
             });
+        }
+    }
+
+    /// Asks the install program (`--preflight`, no plan, no root) whether this computer can be installed onto at all, as the window
+    /// opens: a computer that started in legacy (CSM) mode is told so on the Welcome page instead of at step 1. Not for `--demo`.
+    fn start_computer_check(&mut self, ctx: &egui::Context) {
+        let Some(cmd) = self.command.clone().filter(|_| !self.demo) else { return };
+        let argv: Vec<String> = cmd.into_iter().chain(["--preflight".to_string()]).collect();
+        self.computer_check = Some(self.spawn_check(ctx, argv, String::new()));
+    }
+
+    /// The Disk page's Next: step 1's checks on the plan so far (what the Disk page's confirmation would send), as root, before
+    /// the question that starts the disk work. A refusal is said on the Disk page; none opens the question.
+    fn start_disk_check(&mut self, ctx: &egui::Context) {
+        let Some(cmd) = self.command.clone() else { return };
+        self.disk_problem = None;
+        let argv: Vec<String> = std::iter::once("pkexec".to_string()).chain(cmd).chain(["--preflight".to_string()]).collect();
+        self.disk_check = Some(self.spawn_check(ctx, argv, format!("{}\n", self.first_part())));
+    }
+
+    /// Runs the install program with `argv` and `input` for a check, its reports into the returned channel.
+    fn spawn_check(&self, ctx: &egui::Context, argv: Vec<String>, input: String) -> Receiver<Report> {
+        let (tx, rx) = channel();
+        let c = ctx.clone();
+        let log = self.install_log.clone();
+        std::thread::spawn(move || run_install(&argv, &input, None, &tx, &log, &|| c.request_repaint()));
+        rx
+    }
+
+    /// The checks' answers: the first refusal is kept, and the question opens when the Disk page's check ended without one.
+    fn poll_checks(&mut self) {
+        fn drain(rx: &Receiver<Report>) -> (Option<String>, bool) {
+            let (mut problem, mut ended) = (None, false);
+            while let Ok(r) = rx.try_recv() {
+                match r {
+                    Report::Error(e) => problem = problem.or(Some(e)),
+                    Report::Exited => ended = true,
+                    _ => {}
+                }
+            }
+            (problem, ended)
+        }
+        if let Some(rx) = &self.computer_check {
+            let (problem, ended) = drain(rx);
+            self.computer_problem = self.computer_problem.take().or(problem);
+            if ended {
+                self.computer_check = None;
+            }
+        }
+        if let Some(rx) = &self.disk_check {
+            let (problem, ended) = drain(rx);
+            self.disk_problem = self.disk_problem.take().or(problem);
+            if ended {
+                self.disk_check = None;
+                self.confirm_erase = self.disk_problem.is_none();
+            }
         }
     }
 
@@ -1202,6 +1269,7 @@ impl App {
         self.way = Way::Erase;
         self.mode_chosen = self.disks.iter().find(|d| d.path == path).is_some_and(|d| !partitions::holds_something(&d.parts));
         self.disk = Some(path.to_string());
+        self.disk_problem = None;
     }
 
     /// "Install beside Windows", "Erase the disk" or "Choose partitions" clicked.
@@ -1291,6 +1359,7 @@ impl App {
 
     fn missing(&self, page: Page) -> Option<String> {
         match page {
+            Page::Welcome if self.computer_problem.is_some() => Some("This computer cannot be installed onto".into()),
             Page::Disk => {
                 if self.disk.is_none() {
                     Some("Choose a disk".into())
@@ -1403,6 +1472,10 @@ impl App {
             "Where to install",
             "Choose the disk, then how: beside Windows when it is on the disk, erase all of it, or choose partitions yourself.",
         );
+        if let Some(problem) = &self.disk_problem {
+            ui.add(egui::Label::new(RichText::new(format!("The install cannot start: {problem}")).color(pal.red)).wrap());
+            ui.add_space(8.0);
+        }
         for d in self.disks.clone() {
             let on = self.disk.as_deref() == Some(d.path.as_str());
             // the model and size, and under them what tells it from another disk: its device, how it is
@@ -1688,13 +1761,9 @@ impl App {
         serde_json::Value::Object(c).to_string()
     }
 
-    /// The Disk page confirmed: the install program starts with the first part of the plan (what the pages up to the Disk page
-    /// chose, `"stage": "disk"`), prepares the disk, copies the system and builds the start-up image while the later pages
-    /// are answered; Install then sends the whole plan (`start_install`).
-    fn start_disk_phase(&mut self, ctx: &egui::Context) {
-        if self.demo {
-            return;
-        }
+    /// The plan's first part: what the pages up to the Disk page chose, `"stage": "disk"` (what the Disk page's confirmation sends,
+    /// and what `--preflight` checks).
+    fn first_part(&self) -> serde_json::Value {
         let mut first = self.plan();
         if let Some(obj) = first.as_object_mut() {
             for k in ["user", "hostname", "browsers", "default_browser", "extras"] {
@@ -1702,6 +1771,17 @@ impl App {
             }
             obj.insert("stage".into(), serde_json::json!("disk"));
         }
+        first
+    }
+
+    /// The Disk page confirmed: the install program starts with the first part of the plan (what the pages up to the Disk page
+    /// chose, `"stage": "disk"`), prepares the disk, copies the system and builds the start-up image while the later pages
+    /// are answered; Install then sends the whole plan (`start_install`).
+    fn start_disk_phase(&mut self, ctx: &egui::Context) {
+        if self.demo {
+            return;
+        }
+        let first = self.first_part();
         self.started = true;
         self.ready = false;
         self.rest_to = Some(self.spawn_install(ctx, format!("{first}\n"), true));
@@ -2228,11 +2308,11 @@ fn step_text(i: usize, count: usize) -> String {
 
 /// Why Next (or Install) is greyed out, if it is: what the page still misses, the look at the network as Welcome is left, or a
 /// system without an install program.
-fn next_waits_for(missing: Option<&str>, checking: bool, no_installer: bool) -> Option<String> {
+fn next_waits_for(missing: Option<&str>, checking: Option<&str>, no_installer: bool) -> Option<String> {
     if let Some(m) = missing {
         Some(m.to_string())
-    } else if checking {
-        Some("Checking the network…".into())
+    } else if let Some(what) = checking {
+        Some(what.to_string())
     } else if no_installer {
         Some("This system has no installer".into())
     } else {
@@ -2378,6 +2458,10 @@ impl eframe::App for App {
                         heading(ui, &pal, &format!("Welcome to {}", self.os), "This puts it on this computer's disk. It takes a few minutes; nothing is sent anywhere.");
                         if self.command.is_none() && !self.demo {
                             ui.label(RichText::new("This system has no installer (no integration of kind \"installer\").").color(pal.red));
+                        }
+                        if let Some(problem) = &self.computer_problem {
+                            ui.add(egui::Label::new(RichText::new(sentence(problem)).color(pal.red)).wrap());
+                            ui.add_space(8.0);
                         }
                         ui.label("Language");
                         let mut loc = self.locale.clone();
@@ -2641,9 +2725,15 @@ impl eframe::App for App {
                         let missing = self.missing(page);
                         let label = if last { "Install" } else if page == Page::Network && self.net.state().note().is_some() { "Skip" } else { "Next" };
                         let next = egui::Button::new(RichText::new(label).color(pal.on_accent())).fill(if last { pal.red } else { pal.accent }).min_size(vec2(110.0, 34.0));
-                        let checking = page == Page::Welcome && self.net.deciding();
+                        let checking = if page == Page::Welcome && self.net.deciding() {
+                            Some("Checking the network…")
+                        } else if page == Page::Disk && self.disk_check.is_some() {
+                            Some("Checking the computer…")
+                        } else {
+                            None
+                        };
                         let no_installer = self.command.is_none() && !self.demo;
-                        let r = ui.add_enabled(missing.is_none() && !checking && !no_installer, next);
+                        let r = ui.add_enabled(missing.is_none() && checking.is_none() && !no_installer, next);
                         // why it waits, to screen readers as Next's description (the line beside it comes after the buttons)
                         if let Some(why) = next_waits_for(missing.as_deref(), checking, no_installer) {
                             readers::describe(&r, &why);
@@ -2659,8 +2749,8 @@ impl eframe::App for App {
                             } else if page == Page::Network && self.return_to.is_some() {
                                 go = self.return_to.take();
                             } else if page == Page::Disk && !self.started && !self.demo {
-                                // the point of no return: asked here, and the disk work starts at once
-                                self.confirm_erase = true;
+                                // the point of no return: step 1's checks first, then the question; the disk work starts at once
+                                self.start_disk_check(&ctx);
                             } else {
                                 go = self.next_page(page);
                             }
@@ -2674,8 +2764,8 @@ impl eframe::App for App {
                         if let Some(m) = missing {
                             ui.label(RichText::new(m).color(pal.dim));
                         }
-                        if checking {
-                            ui.label(RichText::new("Checking the network…").color(pal.dim));
+                        if let Some(what) = checking {
+                            ui.label(RichText::new(what).color(pal.dim));
                             ui.spinner();
                         }
                         // the disk work under way while the later pages are answered
@@ -2719,6 +2809,7 @@ impl eframe::App for App {
     /// taskbar, or by the session) is held back while it runs.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+        self.poll_checks();
         self.guard_close(ctx);
     }
 }
@@ -2751,6 +2842,7 @@ fn main() -> eframe::Result {
             yggdrasil_ui::fonts::want_bold(&cc.egui_ctx);
             let mut app = App::new();
             app.start_medium_check();
+            app.start_computer_check(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     )
@@ -3195,6 +3287,89 @@ mod tests {
         app.demo("summary");
         app.prefetch.tick(true, &app.choices(), std::time::Instant::now() + prefetch::SETTLE * 10);
         assert!(app.prefetch.running.is_none() && app.prefetch.status == prefetch::Status::Idle);
+    }
+
+    /// A stand-in for the install program's `--preflight`: a shell that copies what it was given to `copy` and then says `says`.
+    fn stand_in(copy: &std::path::Path, says: &str) -> Vec<String> {
+        let script = format!("cat > '{}'; echo '{says}'", copy.display());
+        ["sh", "-c", &script, "stand-in"].iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Waits for the check `app` started (its reports arrive on a thread of their own).
+    fn wait_for_checks(app: &mut App) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while (app.computer_check.is_some() || app.disk_check.is_some()) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            app.poll_checks();
+        }
+        assert!(app.computer_check.is_none() && app.disk_check.is_none(), "the check ended");
+    }
+
+    /// Step 1's checks come before the question (YGG-272): a computer that started in legacy mode is told so on the Welcome page
+    /// as the window opens, and the Disk page's Next asks the install program to check the plan (a damaged medium, a mounted
+    /// disk, a layout that does not fit) before the erase question: a refusal is said on the Disk page and the question does not
+    /// open, a pass opens it.
+    #[test]
+    fn the_checks_of_step_1_come_before_the_erase_question() {
+        let dir = std::env::temp_dir().join(format!("yggdrasil-installer-preflight-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let uefi = "ERROR this computer started without UEFI; Example installs on UEFI computers only (turn off Legacy/CSM)";
+        // the Welcome page: legacy boot is said, and Next waits
+        let mut app = App::new();
+        app.command = Some(stand_in(&dir.join("computer.in"), uefi));
+        app.start_computer_check(&ctx);
+        wait_for_checks(&mut app);
+        assert!(app.computer_problem.as_deref().is_some_and(|p| p.starts_with("this computer started without UEFI")));
+        assert_eq!(app.missing(Page::Welcome).as_deref(), Some("This computer cannot be installed onto"));
+        let said = window_says(&mut app);
+        assert!(
+            said.iter().any(|t| t.starts_with("This computer started without UEFI; Example installs on UEFI computers only")),
+            "{said:?}"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("computer.in")).unwrap(), "", "no plan is sent for the computer's check");
+        // a computer with UEFI: nothing said, Next does not wait
+        let mut app = App::new();
+        app.command = Some(stand_in(&dir.join("computer.in"), "DONE"));
+        app.start_computer_check(&ctx);
+        wait_for_checks(&mut app);
+        assert!(app.computer_problem.is_none() && app.missing(Page::Welcome).is_none());
+        // the demo asks nothing
+        let mut app = App::new();
+        app.command = Some(stand_in(&dir.join("never"), uefi));
+        app.demo = true;
+        app.start_computer_check(&ctx);
+        assert!(app.computer_check.is_none());
+
+        // the Disk page: a refusal, said where the disk is chosen; the question stays closed
+        let mut app = App::new();
+        app.demo("disk-erase");
+        app.demo = false;
+        app.confirm_erase = false;
+        app.command =
+            Some(stand_in(&dir.join("disk.in"), "ERROR the system image on this USB stick is damaged: write the ISO to the stick again"));
+        app.disk_check = Some(app.spawn_check(&ctx, app.command.clone().unwrap(), format!("{}\n", app.first_part())));
+        wait_for_checks(&mut app);
+        assert!(!app.confirm_erase, "a refused check does not ask the question");
+        assert_eq!(app.disk_problem.as_deref(), Some("the system image on this USB stick is damaged: write the ISO to the stick again"));
+        let said = window_says(&mut app);
+        assert!(said.iter().any(|t| t.starts_with("The install cannot start: the system image on this USB stick is damaged")), "{said:?}");
+        // what it was given: the first part, as the Disk page's confirmation sends it
+        let sent: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("disk.in")).unwrap()).unwrap();
+        assert_eq!(sent["stage"], "disk");
+        assert!(
+            sent["disk"].as_str().is_some_and(|d| d.starts_with("/dev/")) && sent.get("user").is_none() && sent.get("hostname").is_none()
+        );
+        // another disk chosen: the refusal goes
+        app.disk_problem = Some("x".into());
+        app.choose_disk("/dev/sda");
+        assert!(app.disk_problem.is_none());
+        // a pass: the question opens
+        app.command = Some(stand_in(&dir.join("disk.in"), "DONE"));
+        app.disk_check = Some(app.spawn_check(&ctx, app.command.clone().unwrap(), format!("{}\n", app.first_part())));
+        wait_for_checks(&mut app);
+        assert!(app.confirm_erase && app.disk_problem.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -4076,12 +4251,13 @@ mod tests {
         assert_eq!(step_text(9, 10), "Step 10 of 10");
         let mut app = App::new();
         app.demo("disk");
-        let why = |app: &App| next_waits_for(app.missing(Page::Disk).as_deref(), false, false);
+        let why = |app: &App| next_waits_for(app.missing(Page::Disk).as_deref(), None, false);
         assert_eq!(why(&app).as_deref(), Some("Choose how: beside Windows, erase the disk, or choose partitions"));
         app.choose_way(Way::Erase);
         assert_eq!(why(&app), None, "the demo's disk page is complete once a way is chosen");
-        assert_eq!(next_waits_for(None, true, false).as_deref(), Some("Checking the network…"));
-        assert_eq!(next_waits_for(None, false, true).as_deref(), Some("This system has no installer"));
+        assert_eq!(next_waits_for(None, Some("Checking the network…"), false).as_deref(), Some("Checking the network…"));
+        assert_eq!(next_waits_for(None, Some("Checking the computer…"), false).as_deref(), Some("Checking the computer…"));
+        assert_eq!(next_waits_for(None, None, true).as_deref(), Some("This system has no installer"));
     }
 
     /// A page as a screen reader finds it: each node's text (its label or value) in the order of the page.

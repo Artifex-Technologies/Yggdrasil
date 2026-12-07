@@ -416,6 +416,74 @@ fn check_and_not_root_run_nothing() {
     assert!(f.calls.is_empty());
 }
 
+/// `--preflight` is step 1 alone (YGG-272): the window asks it before the question that starts the disk work, so legacy boot, a
+/// damaged medium, a mounted disk, a disk too small and a layout that does not fit are found before anything is agreed. It changes
+/// nothing: no disk tool runs and no step is announced.
+#[test]
+fn preflight_finds_what_step_1_finds_and_changes_nothing() {
+    // the computer alone, as the window asks it when it opens: no root, no plan
+    let live = Live::new();
+    let mut f = live.fake();
+    f.euid = 1000;
+    assert_eq!(live.run(&mut f, &["--preflight"], ""), 0);
+    assert_eq!(f.out, ["DONE"]);
+    std::fs::remove_dir_all(live.dir.path("firmware/efi")).unwrap();
+    let mut f = live.fake();
+    f.euid = 1000;
+    assert_eq!(live.run(&mut f, &["--preflight"], ""), 2);
+    assert_eq!(f.out.len(), 1);
+    assert!(f.out[0].starts_with("ERROR this computer started without UEFI; Example installs on UEFI computers only"), "{:?}", f.out);
+    assert!(f.calls.is_empty());
+    // with the plan: root is needed, and a legacy boot is found there too
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &["--preflight"], &plan().dumps()), 1);
+    assert!(f.out[0].starts_with("ERROR this computer started without UEFI"), "{:?}", f.out);
+    let mut f = live.fake();
+    f.euid = 1000;
+    assert_eq!(live.run(&mut f, &["--preflight"], &plan().dumps()), 1);
+    assert_eq!(f.out, ["ERROR yggdrasil-install-system needs root"]);
+
+    // a plan that passes
+    let live = Live::new();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &["--preflight"], &plan().dumps()), 0, "{:?}", f.out);
+    assert_eq!(f.out.last().unwrap(), "DONE");
+    assert!(!f.out.iter().any(|l| l.starts_with("STEP")), "{:?}", f.out);
+    assert!(devices_touched(&f).is_empty(), "{:?}", f.calls);
+    assert!(f.calls.iter().all(|(a, _)| a[0] == "lsblk" || a[0] == "findmnt"), "reads only: {:?}", f.calls);
+
+    // what it refuses
+    let live = Live::new();
+    live.dir.write("run-install/medium", "bad\n");
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &["--preflight"], &plan().dumps()), 1);
+    assert_eq!(f.out.len(), 1, "{:?}", f.out);
+    assert!(f.out[0].starts_with("ERROR the system image on this USB stick is damaged"), "{:?}", f.out);
+    let live = Live::new();
+    let mut f = live.fake();
+    f.disks[0] = Disk::windows("/dev/vdz");
+    f.disks[0].parts[0].mounted = true;
+    assert_eq!(live.run(&mut f, &["--preflight"], &plan().dumps()), 1);
+    assert_eq!(f.out, ["ERROR something on /dev/vdz is in use (mounted); close it first"]);
+    let live = Live::new();
+    let mut f = live.fake();
+    f.disks[0] = Disk::empty("/dev/vdz", fake::GB);
+    assert_eq!(live.run(&mut f, &["--preflight"], &plan().dumps()), 1);
+    assert!(f.out[0].starts_with("ERROR /dev/vdz is too small: Example needs at least"), "{:?}", f.out);
+    // a manual layout whose partition does not fit in the free space
+    let live = Live::new();
+    let mut f = live.fake();
+    f.disks[0] = Disk::windows("/dev/vdz");
+    let big = manual_plan(&[("create", r#"[{"id": "r", "start": 322122547200, "size": 900000000000000, "kind": "linux"}]"#)]);
+    assert_eq!(live.run(&mut f, &["--preflight"], &big), 1, "{:?}", f.out);
+    assert!(f.out.last().unwrap().starts_with("ERROR "), "{:?}", f.out);
+    assert!(devices_touched(&f).is_empty());
+    // the first line of a two-part plan, as the window sends it
+    let live = Live::new();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &["--preflight"], &first_part(&plan().dumps())), 0, "{:?}", f.out);
+}
+
 #[test]
 fn the_disks_it_offers() {
     let live = Live::new();
