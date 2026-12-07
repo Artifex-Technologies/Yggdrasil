@@ -12,6 +12,7 @@
 //! left_handed = 0            the main button on the right
 //! repeat_rate = 25           keys a second while one is held, 1 to 100
 //! repeat_delay = 600         milliseconds before a held key repeats, 100 to 2000
+//! numlock = on               Num Lock after sign-in: on (without it), off, or remember (the state it was left in)
 //! [example-gaming-mouse]    one mouse, by the compositor's name for it (without the -1, -2 ... of its other parts)
 //! sensitivity = -0.5         what that mouse does differently (the pointer keys above)
 //! [touchpad]                 every touchpad (and [trackpoint]: every TrackPoint); a device's own section comes first
@@ -47,6 +48,31 @@ pub const TOUCHPADS: &str = "touchpad";
 pub const TRACKPOINTS: &str = "trackpoint";
 /// A mouse's other parts the compositor lists as NAME-1, NAME-2 ...: a mouse's settings are given to these as well.
 pub const PARTS: u32 = 9;
+
+/// What Num Lock is when the session starts (Settings > Keyboard > Num Lock at sign-in).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NumLock {
+    /// on, so the number pad types digits (the default)
+    #[default]
+    On,
+    Off,
+    /// as it was left: the compositor keeps the state in a small file of the account's state folder when it changes
+    Remember,
+}
+
+impl NumLock {
+    pub fn word(self) -> &'static str {
+        match self {
+            NumLock::On => "on",
+            NumLock::Off => "off",
+            NumLock::Remember => "remember",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<NumLock> {
+        [NumLock::On, NumLock::Off, NumLock::Remember].into_iter().find(|n| n.word() == value)
+    }
+}
 
 /// Pointer acceleration: libinput's two profiles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,6 +268,8 @@ pub struct InputConf {
     pub all: Pointer,
     pub repeat_rate: Option<u32>,
     pub repeat_delay: Option<u32>,
+    /// None: on
+    pub numlock: Option<NumLock>,
     /// One mouse's own settings, by its name (`group_name`).
     pub devices: BTreeMap<String, Pointer>,
 }
@@ -321,6 +349,7 @@ impl InputConf {
             match (&device, k) {
                 (None, "repeat_rate") => c.repeat_rate = whole(v, REPEAT_RATE),
                 (None, "repeat_delay") => c.repeat_delay = whole(v, REPEAT_DELAY),
+                (None, "numlock") => c.numlock = NumLock::parse(v),
                 (None, _) => {
                     c.all.set(k, v);
                 }
@@ -345,6 +374,9 @@ impl InputConf {
         }
         if let Some(d) = self.repeat_delay {
             out.push_str(&format!("repeat_delay = {d}\n"));
+        }
+        if let Some(n) = self.numlock {
+            out.push_str(&format!("numlock = {}\n", n.word()));
         }
         for (name, p) in self.devices.iter().filter(|(n, p)| device_name_ok(n) && !p.is_empty()) {
             out.push_str(&format!("\n[{name}]\n"));
@@ -417,12 +449,14 @@ mod tests {
     #[test]
     fn the_file_is_read_and_written_back_the_same() {
         let text = "sensitivity = -0.25\naccel_profile = flat\nscroll_factor = 1.5\nnatural_scroll = 1\nleft_handed = no\n\
-                    repeat_rate = 30\nrepeat_delay = 400\n\n[example-gaming-mouse]\nsensitivity = -0.5\naccel_profile = adaptive\n";
+                    repeat_rate = 30\nrepeat_delay = 400\nnumlock = remember\n\n[example-gaming-mouse]\nsensitivity = -0.5\naccel_profile = adaptive\n";
         let c = InputConf::parse(text);
         assert_eq!(c.all.sensitivity, Some(-0.25));
         assert_eq!(c.all.accel, Some(Accel::Flat));
         assert_eq!((c.all.natural_scroll, c.all.left_handed), (Some(true), Some(false)));
         assert_eq!((c.repeat_rate, c.repeat_delay), (Some(30), Some(400)));
+        assert_eq!(c.numlock, Some(NumLock::Remember));
+        assert_eq!(InputConf::parse("numlock = maybe\n").numlock, None, "a word not understood leaves the default");
         let m = &c.devices["example-gaming-mouse"];
         assert_eq!((m.sensitivity, m.accel, m.scroll_factor), (Some(-0.5), Some(Accel::Adaptive), None));
         assert_eq!(m.over(&c.all).scroll_factor, Some(1.5), "what a mouse does not set comes from every mouse's");

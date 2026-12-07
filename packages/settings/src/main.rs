@@ -181,7 +181,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 28] = [
         "Peripherals",
         Icon::Keyboard,
         "Devices",
-        "mouse keyboard pointer speed acceleration scrolling left-handed buttons repeat layout lights rgb razer logitech corsair \
+        "mouse keyboard pointer speed acceleration scrolling left-handed buttons repeat numlock num lock layout lights rgb razer logitech corsair \
          dpi polling rate battery shortcuts keys hotkeys typing spelling spell check languages dictionary words find my mouse \
          color picker",
     ),

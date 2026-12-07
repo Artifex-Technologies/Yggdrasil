@@ -2,7 +2,7 @@
 //!
 //! - **Mouse**: pointer speed, acceleration (adaptive or flat), scroll speed, natural scrolling and the main button's side, for
 //!   every mouse and, where the compositor lists its mice, per mouse; Find my mouse.
-//! - **Keyboard**: how soon and how fast a held key repeats, the layout (the system's, for every account: `localectl`), and
+//! - **Keyboard**: how soon and how fast a held key repeats, Num Lock at sign-in (on, off or as it was left), the layout (the system's, for every account: `localectl`), and
 //!   "Keyboard and mouse lights off while dimmed" (idle.conf's `lights_off`, moved here from Power).
 //! - **Lights, DPI and polling rate**, only when there is something to show: Razer devices through OpenRazer's daemon
 //!   (razer.rs), each with its lighting zones (brightness, effect, colour) and, for a mouse, its DPI, polling rate and battery;
@@ -25,6 +25,10 @@ use yggdrasil_wm::input::{self, Accel, InputConf, Pointer};
 
 use crate::razer::{self, Change};
 use crate::{sys, ui};
+
+/// The choices for Num Lock at sign-in, in the order they are shown, and their words.
+const NUMLOCKS: [input::NumLock; 3] = [input::NumLock::On, input::NumLock::Off, input::NumLock::Remember];
+const NUMLOCK_WORDS: [&str; 3] = ["On", "Off", "Remember"];
 
 /// Programs that set up devices of other makers: (program, title, what it is). A row opens each one installed.
 /// Other makers' own tools, offered when installed, for what this page does not do yet (receivers, macros, button mapping).
@@ -580,6 +584,14 @@ impl State {
                 let r = ui::slider_range(ui, pal, &mut rate, 5.0..=60.0, " a second");
                 if released(&r) {
                     conf.repeat_rate = Some(rate.round() as u32);
+                    commit = true;
+                }
+            });
+            let now = conf.numlock.unwrap_or_default();
+            ui::row(ui, pal, false, "Num Lock at sign-in", Some("What the number pad does when the desktop starts"), |ui| {
+                let at = NUMLOCKS.iter().position(|n| *n == now).unwrap_or(0);
+                if let Some(i) = ui::segmented(ui, pal, &NUMLOCK_WORDS, at) {
+                    conf.numlock = Some(NUMLOCKS[i]);
                     commit = true;
                 }
             });
@@ -1344,6 +1356,16 @@ mod tests {
         assert_eq!(o.iter().map(|o| (o.id.as_str(), o.never)).collect::<Vec<_>>(), [("razer", false), ("ckb-next", true)]);
         assert_eq!(o[1].components, ["ckb-next"]);
         assert!(parse_offers("not json").is_empty() && parse_offers(r#"[{"name": "no id"}]"#).is_empty());
+    }
+
+    #[test]
+    fn num_lock_at_sign_in_is_on_unless_chosen_and_the_choice_is_kept_in_input_conf() {
+        assert_eq!(InputConf::default().numlock.unwrap_or_default(), input::NumLock::On);
+        for (word, n) in NUMLOCK_WORDS.iter().zip(NUMLOCKS) {
+            assert_eq!(word.to_lowercase(), n.word(), "the button and the file say the same");
+            let c = InputConf { numlock: Some(n), ..Default::default() };
+            assert_eq!(InputConf::parse(&c.text()).numlock, Some(n));
+        }
     }
 
     #[test]

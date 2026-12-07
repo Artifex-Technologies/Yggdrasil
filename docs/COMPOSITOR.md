@@ -159,7 +159,7 @@ timeout through yggdrasil-wm) and moves it onto a remaining screen when its scre
 picture like a hardware cursor plane, so only `screenshot ... pointer`, grim -c and copies that ask for it show it
 (`tests/pointer.rs`, with snapshots, Yggdrasil's own arrow among them). GPU buffers for the copies (dmabuf) come with the
 hardware backend. The same day it took Settings > Peripherals' mouse and keyboard settings (`input.conf`, read with yggdrasil-wm's parser at
-start and on reload, which Settings asks for through yggdrasil-wm once it has saved the file): key repeat for every program, and headless the virtual
+start and on reload, which Settings asks for through yggdrasil-wm once it has saved the file): key repeat for every program, Num Lock when the session starts (`numlock`: on, off or remember, with the keyboards' lights following the three locks; the lights go through libinput's LED call, so a keyboard that has none stays dark), and headless the virtual
 mouse's speed, scrolling and left-handed buttons (`src/input.rs`, `tests/input.rs`). And no floating
 window opens bigger than its screen: one bigger than the free room is made as big as it less the outer gap and centred
 (`placement.rs`'s `open`), remembered places are put back no bigger than the screen is now, and a dialog of

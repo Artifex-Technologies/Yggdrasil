@@ -592,7 +592,10 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   - **Mouse:** pointer speed, mouse acceleration (adaptive, or flat as most games want), scroll speed, natural scrolling and
     which side the main button is on, for every mouse, and under "Each mouse" for one mouse alone (its switch gives it settings
     of its own, starting from everyone's). Find my mouse moved here from Keyboard.
-  - **Keyboard:** repeat delay and rate with a box to try them, the layout and its variant (the system's, for every account and
+  - **Keyboard:** repeat delay and rate with a box to try them, **Num Lock at sign-in** (On, the default; Off; Remember, the
+    state it was left in; `numlock` in `~/.config/yggdrasil/input.conf`, taken when the desktop starts: the compositor sets the
+    lock and every keyboard's light, also one plugged in later, and Remember keeps the state in the file `numlock` of the
+    account's state folder each time the key changes it), the layout and its variant (the system's, for every account and
     the sign-in screen: `localectl set-x11-keymap`, which asks for the password, then the running session at once), and
     "Keyboard and mouse lights off while dimmed", moved here from Power (the same `lights_off` in
     `~/.config/yggdrasil/idle.conf`). Below them Shortcuts, Spelling and languages, and the Color Picker, as before.
@@ -671,7 +674,7 @@ About only when switched on, have no picture.
 | **Sound**: the output with its volume, and a row to Microphone. | ![Settings > Sound](../assets/screenshots/settings-sound.png) |
 | **Peripherals > Mouse**: every mouse, or one by one (`peripherals.json`). | ![Settings > Peripherals > Mouse](../assets/screenshots/settings-peripherals-mouse.png) |
 | **Peripherals > Mouse, a Razer mouse**: OpenRazer's battery, DPI and polling rate. | ![Settings > Peripherals > Mouse, a Razer mouse](../assets/screenshots/settings-peripherals-razer.png) |
-| **Peripherals > Keyboard**: key repeat, the layout, the lights while dimmed. | ![Settings > Peripherals > Keyboard](../assets/screenshots/settings-peripherals-keyboard.png) |
+| **Peripherals > Keyboard**: key repeat, Num Lock at sign-in, the layout, the lights while dimmed. | ![Settings > Peripherals > Keyboard](../assets/screenshots/settings-peripherals-keyboard.png) |
 | **Peripherals > Lighting**: the lights follow the desktop's colour, one choice for every device. | ![Settings > Peripherals > Lighting](../assets/screenshots/settings-peripherals-lighting.png) |
 | **Peripherals > Lighting, a colour of my own**: each device by itself, with the picker, the code field and the colours in use (the red line is the fixture's: nothing is sent). | ![Settings > Peripherals > Lighting, a colour of my own](../assets/screenshots/settings-peripherals-lighting-colour.png) |
 | **Peripherals > Lighting, an effect of the keyboard's own**: Reactive with its speed, and which device shows something else. | ![Settings > Peripherals > Lighting, Reactive](../assets/screenshots/settings-peripherals-lighting-effect.png) |

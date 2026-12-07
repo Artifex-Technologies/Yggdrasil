@@ -68,6 +68,9 @@
 //!                                hears it as relative motion; a pointer lock holds the pointer where it is)
 //!   scroll DY [DX]               turn its wheel (input.conf's scroll factor and natural scrolling applied)
 //!   input                        the mouse and keyboard settings in force (input.rs: Settings > Peripherals' input.conf)
+//!   leds                         the locks' lights as they were last told to the keyboards: num=on|off caps=on|off scroll=on|off
+//!                                (Num Lock is on at the start unless input.conf's `numlock` says off, or remember and the
+//!                                account's state folder keeps it off; the key `numlock` toggles it)
 //!   touch-down ID X Y, touch-move ID X Y, touch-up ID
 //!                                a finger (ID 0 to 15) on a touchscreen, at X,Y of the touchscreen's screen (touch.rs)
 //!   touch-cancel                 the touchscreen cancels its fingers, as libinput's touch cancel does
@@ -295,7 +298,7 @@ pub struct Headless {
 const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, add-output WxH[@S] [NAME], remove-output NAME, \
                      refuse-mode NAME WxH[@HZ], unplug NAME, replug NAME, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
                      lock, switcher, hint, frames, key COMBO..., key-down COMBO, key-up COMBO, type TEXT, pointer X Y, click [BUTTON], \
-                     press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], input, touch-down ID X Y, \
+                     press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], input, leds, touch-down ID X Y, \
                      touch-move ID X Y, touch-up ID, touch-cancel, clock [stop|run|+MS], watch, quit; for the tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, \
@@ -303,7 +306,7 @@ const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, 
                      transform [NAME N], mounted, exit";
 
 /// This backend's own commands (`own_command`; the touch ones are `touch_command`'s).
-const OWN: [&str; 20] = [
+const OWN: [&str; 21] = [
     "resize",
     "add-output",
     "remove-output",
@@ -322,6 +325,7 @@ const OWN: [&str; 20] = [
     "pointer-move",
     "scroll",
     "input",
+    "leds",
     "clock",
     "frames",
 ];
@@ -1068,6 +1072,10 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
                 crate::input::describe(crate::input::HEADLESS_MOUSE, &m),
             ])
         }
+        ["leds"] => {
+            let on = |l: Option<bool>| if l == Some(true) { "on" } else { "off" };
+            Ok(vec![format!("num={} caps={} scroll={}", on(app.leds.num), on(app.leds.caps), on(app.leds.scroll))])
+        }
         ["clock"] => Ok(vec![format!("{} {}", if app.clock.running() { "running" } else { "stopped" }, app.clock.now().as_millis())]),
         ["clock", "stop"] => {
             app.clock.stop();
@@ -1118,6 +1126,7 @@ fn key_code(name: &str) -> Option<u32> {
         "pageup" => 104,
         "pagedown" => 109,
         "print" => 99,
+        "numlock" => 69,
         "equal" => 13,
         "minus" => 12,
         "slash" => 53,

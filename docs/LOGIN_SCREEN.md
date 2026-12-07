@@ -13,12 +13,22 @@ screen (Split by default). It talks to **greetd**, which runs PAM and starts the
   account drop-down, below); **Tab** and
   **Shift+Tab** move between the password field and the power buttons; Escape takes a question back, then clears.
 - After a wrong password nothing is revealed beyond "Wrong password"; from the fourth in a row the screen makes you wait (2 s doubling to 60 s).
-- Settings: `/etc/yggdrasil/greeter.conf` (`design`, `session`, `wallpaper`). `session` names a file in `/usr/share/wayland-sessions`
+- Settings: `/etc/yggdrasil/greeter.conf` (`design`, `session`, `wallpaper`, `numlock`). `session` names a file in `/usr/share/wayland-sessions`
   (e.g. `yggdrasil-compositor`); F2 on the login screen picks another when more are installed (by touch, the session
   drop-down: "Session and account by touch", below). The greeter starts its `Exec` and gives greetd the session's environment (`XDG_SESSION_TYPE=wayland`,
   `XDG_CURRENT_DESKTOP` and `XDG_SESSION_DESKTOP` from `DesktopNames`), as SDDM does.
 - Accounts listed: user ids 1000 and up with a real shell.
 - A second question from PAM (a changed-password prompt, a second factor) is refused with a message; use a terminal for those.
+
+## Num Lock at the login screen
+
+The login screen takes Num Lock as on, so the number pad types digits in a password; `numlock = off` in greeter.conf leaves it as
+cage has it (off). The greeter is a client of cage, which owns the keyboard and its lights, so it sets Num Lock in its own copy
+of the key state (`locked_with_numlock`: the Num Lock key in cage turns it round, to off and on again); the keyboard's light is
+cage's and is not touched. The account's choice in Settings > Keyboard ("Num Lock at sign-in") is for the desktop session: the
+login screen runs as `greeter` and does not read it. The disk-unlock prompt before the system starts is a step of its own (the
+initramfs), which neither this screen nor the session sets: its Num Lock is whatever the firmware left. Test:
+`the_number_pad_types_digits_with_num_lock_set_and_the_key_turns_it_round` in greeter.rs.
 
 ## Power buttons and the default picture (YGG-34)
 

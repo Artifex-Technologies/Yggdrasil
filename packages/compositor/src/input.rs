@@ -4,6 +4,10 @@
 //!
 //! - **Key repeat** (`repeat_rate`, `repeat_delay`): what programs are told (wl_keyboard.repeat_info, at once to every keyboard)
 //!   and the repeat of the compositor's own held shortcuts (volume, brightness, the magnifier).
+//! - **Num Lock at sign-in** (`numlock`: on, the default, off, or remember): the compositor sets the lock when it starts. Remember
+//!   reads the state it was left in from the file `numlock` in the account's state folder (`on` or `off`; on when there is none
+//!   yet), and writes it there each time Num Lock changes. The keyboards' lights follow the state (`leds`): every keyboard, as
+//!   it is plugged in and whenever Num Lock, Caps Lock or Scroll Lock change.
 //! - **The mouse** (`sensitivity`, `accel_profile`, `scroll_factor`, `natural_scroll`, `left_handed`), for every mouse and per
 //!   mouse (`[name]` sections, by the compositor's name for the device; its own settings over every mouse's). Headless there is
 //!   one virtual mouse, `yggdrasil-headless-mouse`, moved and clicked from the control socket (`pointer-move`, `scroll`, `click`):
@@ -176,6 +180,43 @@ pub fn mouse_of(p: &Pointer) -> Mouse {
         natural: p.natural_scroll.unwrap_or(false),
         left_handed: p.left_handed.unwrap_or(false),
     }
+}
+
+/// The file where Remember keeps Num Lock.
+pub fn numlock_file() -> std::path::PathBuf {
+    yggdrasil_conf::dirs::state().join("numlock")
+}
+
+/// Whether Num Lock is on when the session starts: the setting, and for Remember the state `file` keeps (on without one).
+pub fn numlock_at_start(conf: &InputConf, file: &std::path::Path) -> bool {
+    match conf.numlock.unwrap_or_default() {
+        input::NumLock::On => true,
+        input::NumLock::Off => false,
+        input::NumLock::Remember => std::fs::read_to_string(file).map(|t| t.trim() != "off").unwrap_or(true),
+    }
+}
+
+/// Keeps Num Lock's state in `file` for Remember (a failure is reported, the state is not worth stopping for).
+pub fn remember_numlock(file: &std::path::Path, on: bool) {
+    let write = || -> std::io::Result<()> {
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(file, if on { "on\n" } else { "off\n" })
+    };
+    if let Err(e) = write() {
+        eprintln!("yggdrasil-compositor: Num Lock's state could not be kept in {}: {e}", file.display());
+    }
+}
+
+/// The lights a keyboard gets for a state of the locks (libinput's mask: all three are sent, so the others are put right too).
+pub fn lights(leds: smithay::input::keyboard::LedState) -> smithay::reexports::input::Led {
+    use smithay::reexports::input::Led;
+    let mut l = Led::empty();
+    l.set(Led::NUMLOCK, leds.num == Some(true));
+    l.set(Led::CAPSLOCK, leds.caps == Some(true));
+    l.set(Led::SCROLLLOCK, leds.scroll == Some(true));
+    l
 }
 
 /// Keys a second and milliseconds before a held key repeats.

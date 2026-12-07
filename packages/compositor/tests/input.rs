@@ -95,6 +95,69 @@ fn input_conf_is_taken_at_start_and_when_settings_applies_it() {
     c.until("the default key repeat", |s| s.repeats.last() == Some(&(25, 600)));
 }
 
+const NUM_LOCK: u32 = 16;
+
+fn numlock_file(comp: &Compositor) -> std::path::PathBuf {
+    numlock_file_in(&comp.dir)
+}
+
+#[test]
+fn num_lock_is_on_at_the_start_and_the_key_turns_it_off_and_on() {
+    let _l = limit(60, "num lock on");
+    let comp = Compositor::start(&["--size", "800x600"]);
+    assert_eq!(comp.must("leds"), ["num=on caps=off scroll=off"], "on without a setting");
+    let mut c = comp.connect();
+    let (_k, _p) = c.input();
+    let w = c.window("test.w", "W");
+    c.draw(&w, (400, 300), BLUE);
+    c.until("programs told Num Lock is on", |s| s.locked_mods & NUM_LOCK != 0);
+    comp.must("key numlock");
+    assert_eq!(comp.must("leds"), ["num=off caps=off scroll=off"], "the light follows the key");
+    c.until("programs told it is off", |s| s.locked_mods & NUM_LOCK == 0);
+    comp.must("key numlock");
+    assert_eq!(comp.must("leds"), ["num=on caps=off scroll=off"]);
+    assert!(!numlock_file(&comp).exists(), "only Remember keeps the state");
+}
+
+#[test]
+fn num_lock_off_in_settings_starts_off() {
+    let _l = limit(60, "num lock off");
+    let comp = Compositor::start_with(&["--size", "800x600"], |dir| {
+        InputConf::parse("numlock = off\n").save_to(&dir.join("home/.config/yggdrasil/input.conf")).unwrap();
+    });
+    assert_eq!(comp.must("leds"), ["num=off caps=off scroll=off"]);
+    comp.must("key numlock");
+    assert_eq!(comp.must("leds"), ["num=on caps=off scroll=off"]);
+}
+
+#[test]
+fn remember_keeps_num_lock_across_a_restart() {
+    let _l = limit(60, "num lock remember");
+    let conf = |dir: &std::path::Path| {
+        InputConf::parse("numlock = remember\n").save_to(&dir.join("home/.config/yggdrasil/input.conf")).unwrap();
+    };
+    // the first start: nothing kept yet, so on; turned off, it is kept
+    let first = Compositor::start_with(&["--size", "800x600"], conf);
+    assert_eq!(first.must("leds"), ["num=on caps=off scroll=off"]);
+    first.must("key numlock");
+    let kept = std::fs::read_to_string(numlock_file(&first)).expect("the state is kept");
+    assert_eq!(kept.trim(), "off");
+    // the next start, in a session whose state folder holds that file
+    let second = Compositor::start_with(&["--size", "800x600"], |dir| {
+        conf(dir);
+        let file = numlock_file_in(dir);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, kept).unwrap();
+    });
+    assert_eq!(second.must("leds"), ["num=off caps=off scroll=off"], "left off, it starts off");
+    second.must("key numlock");
+    assert_eq!(std::fs::read_to_string(numlock_file(&second)).unwrap().trim(), "on");
+}
+
+fn numlock_file_in(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("home/.local/state/yggdrasil/numlock")
+}
+
 #[test]
 fn a_game_gets_relative_motion_and_can_lock_or_confine_the_pointer() {
     let _l = limit(60, "pointer locks");
