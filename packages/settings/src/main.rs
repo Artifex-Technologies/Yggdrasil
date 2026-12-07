@@ -481,6 +481,50 @@ mod layout_tests {
         }
         assert_eq!(PanelConf::parse(&text), conf);
     }
+
+    /// The Tiling switch beside the layout choice, in both layouts: a click on it turns the default of workspaces.conf to
+    /// tiling and back to standard, the exceptions stay, and "Ask each time" shows as off and says where it is chosen.
+    #[test]
+    fn the_tiling_switch_writes_the_default_of_workspaces_conf() {
+        use workspaces::{Conf, Default as Dflt, Profile};
+        let pal = yggdrasil_ui::theme::palette(true);
+        let ctx = egui::Context::default();
+        for layout in [DesktopLayout::MacOs, DesktopLayout::Windows] {
+            let first = page(layout, AppSub::Main);
+            assert!(first.iter().any(|t| t == "Tiling"), "{layout:?}: {first:?}");
+        }
+        let flip = |c: &mut Conf| {
+            let shown = texts(&ctx, vec![], |ui| {
+                tiling_card(ui, &pal, c);
+            });
+            let title = shown.iter().find(|(t, _)| t == "Tiling").unwrap().1;
+            let lowest = shown.iter().map(|(_, r)| r.bottom()).fold(0.0f32, f32::max);
+            let at = egui::pos2(title.left() + 22.0, lowest + 20.0);
+            let mut flipped = false;
+            for events in ui::headless::click(at) {
+                texts(&ctx, events, |ui| flipped |= tiling_card(ui, &pal, c));
+            }
+            flipped
+        };
+        let mut c = Conf { default: Dflt::Fixed(Profile::Standard), per: [Some(Profile::Standard), None, None, Some(Profile::Tiling)] };
+        assert!(flip(&mut c));
+        assert_eq!(c.default, Dflt::Fixed(Profile::Tiling));
+        assert_eq!(c.per, [Some(Profile::Standard), None, None, Some(Profile::Tiling)], "the exceptions stay");
+        let text = workspaces::text(&c);
+        assert!(text.lines().any(|l| l == "default = tiling"), "{text}");
+        assert_eq!(workspaces::parse(&text), c);
+        assert!(flip(&mut c));
+        assert_eq!(c.default, Dflt::Fixed(Profile::Standard));
+        assert!(workspaces::text(&c).lines().any(|l| l == "default = standard"));
+        // Ask each time: the card says where it is chosen, and turning the switch on makes it tiling
+        let mut c = Conf { default: Dflt::Ask, per: [None; 4] };
+        let shown = texts(&ctx, vec![], |ui| {
+            tiling_card(ui, &pal, &mut c);
+        });
+        assert!(shown.iter().any(|(t, _)| t.contains("Ask each time is set")), "{shown:?}");
+        assert!(flip(&mut c));
+        assert_eq!(c.default, Dflt::Fixed(Profile::Tiling));
+    }
 }
 
 #[cfg(test)]
@@ -1448,6 +1492,38 @@ fn app_sub_from(sub: &str) -> AppSub {
         "boot" => AppSub::Boot,
         _ => AppSub::Main,
     }
+}
+
+/// The Tiling switch beside the layout choice (both layouts): on makes tiling the default of every workspace, off makes it
+/// standard; the exceptions for workspaces 1 to 4 stay as they are, and "Ask each time" is chosen on the Workspaces page, which
+/// the card says while it is set. True when the switch was flipped (`c` is then to be written).
+fn tiling_card(ui: &mut egui::Ui, pal: &Palette, c: &mut workspaces::Conf) -> bool {
+    let mut on = c.default == workspaces::Default::Fixed(workspaces::Profile::Tiling);
+    let ask = c.default == workspaces::Default::Ask;
+    let mut flipped = false;
+    egui::Frame::new()
+        .fill(pal.field)
+        .corner_radius(egui::CornerRadius::same(10))
+        .stroke(egui::Stroke::new(1.0, pal.border))
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(170.0);
+                ui.set_min_height(120.0);
+                ui.label(RichText::new("Tiling").size(14.0).color(pal.text));
+                let what =
+                    if ask { "Ask each time is set on Workspaces" } else { "New windows tile on every workspace instead of floating" };
+                ui.label(RichText::new(what).size(12.0).color(pal.dim));
+                ui.add_space(8.0);
+                if ui::switch(ui, pal, &mut on).changed() {
+                    flipped = true;
+                }
+            });
+        });
+    if flipped {
+        c.default = workspaces::Default::Fixed(if on { workspaces::Profile::Tiling } else { workspaces::Profile::Standard });
+    }
+    flipped
 }
 
 /// The title of Appearance's page for the bar, the dock and the start menu: the macOS-style layout's top bar and dock, or the
@@ -3059,10 +3135,18 @@ impl App {
             // the arrangement: the top bar and the dock, or the taskbar (the panel follows panel.conf at once)
             ui::group(ui, pal, Some("Layout"), |ui| {
                 ui.add_space(8.0);
-                if let Some(l) = yggdrasil_ui::widgets::layout_choice(ui, pal, conf.layout) {
-                    conf.layout = l;
-                    conf_changed = true;
-                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    if let Some(l) = yggdrasil_ui::widgets::layout_choice(ui, pal, conf.layout) {
+                        conf.layout = l;
+                        conf_changed = true;
+                    }
+                    let mut ws = self.ws_conf.clone();
+                    if tiling_card(ui, pal, &mut ws) {
+                        self.ws_conf = ws.clone();
+                        self.change(ctx, move || workspaces::save(&ws));
+                    }
+                });
                 ui.add_space(8.0);
             });
         }
