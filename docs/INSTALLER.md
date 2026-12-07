@@ -69,8 +69,11 @@ disk that holds Windows, a sample account, made-up networks; nothing is installe
 
    ![The installer's optional parts page](../assets/screenshots/installer-extras.png)
 
-10. **Summary**: every choice on one page; Install finishes the work, then Installing shows the progress and Done offers
-    Restart now and Save the log.
+10. **Summary**: every choice on one page. The Disk page's confirmation already started the disk part, so the rows it fixed
+    (Language, Keyboard, Time zone, Disk, Encryption, Layout, Font) say "set" and cannot be changed (Back stops at the Account
+    page; the question before the disk work says so); the others can still be changed with Back. No box has to be ticked: that
+    question was the confirmation. Install finishes the work, then Installing shows the progress and Done offers Restart now and
+    Save the log. `--demo summary` shows the page in that state; test: `the_summary_marks_the_rows_the_disk_step_fixed`.
 
     ![The installer's Summary page, installing beside Windows](../assets/screenshots/installer-summary-beside.png)
 
@@ -191,8 +194,8 @@ half of that to start with. The new system goes into the room made between C:'s 
 recovery partition, usually), laid out as for free space (one / partition, Windows' EFI partition kept). The button's
 description, the slider's description, the line on the page, the question before the disk work and the Summary's first change
 all say the same: "Windows' C: shrinks from 925 GB to 600 GB, Labyrinth OS goes into the 325 GB made; Windows checks its disk
-at its next start". The question's button is "Shrink Windows and start copying", the Summary's box to tick says "(Windows' C:
-shrunk, a new partition in the room made)", and the Done page says that Windows checks its disk the next time it starts and to
+at its next start". The question's button is "Shrink Windows and start copying", the Summary's changes to the disk list it first,
+and the Done page says that Windows checks its disk the next time it starts and to
 let it finish.
 
 How much Windows keeps: its used space and 20 GB free, or a tenth of its new size free, whichever is more (a Windows feature
@@ -414,6 +417,16 @@ stopping note shows, a close meanwhile is held back too, and the window closes o
 (`closing_during_the_disk_part_asks_and_stops_the_install_program_first`); after Install, and after a failure
 (`closing_after_install_was_clicked_says_it_cannot_be_stopped`).
 
+**A failure, and a power loss.** Step 1 only checks; the disk is first changed in step 2. The failure page says which it was:
+from step 2 on, "The disk was already erased when this stopped: what was on it is gone ..." (the whole disk was to be erased) or
+"The disk had already been changed when this stopped ..." (beside Windows, or partitions chosen by hand), then offers Back to try
+again; a stop in step 1 says "Nothing on the disk was changed". A power loss or a pulled USB stick in steps 2 to 7 leaves the same:
+a disk half written, with no working new system (partition changes already made stay made, and Windows' partition, if it was shrunk,
+stays shrunk and is checked by Windows at its next start). The firmware's boot entries stay as they were until step 9 (an install
+stopped before the Install click never writes them), so the computer starts what it started before, if that is still on the disk.
+There is no resume: start the installer again from the medium and go through the pages once more; the disk is prepared from the
+start, whatever the earlier try left on it. Test: `the_failure_page_says_whether_the_disk_was_already_changed`.
+
 Only one installer window runs at a time: the first takes an exclusive lock on `yggdrasil-installer.lock` in the session's
 runtime folder (`XDG_RUNTIME_DIR`) and writes its process id in it; the kernel lets go of the lock when that process ends,
 however it ends. A second window says "The installer is already open" (an install may be under way in it) and offers "Show
@@ -430,7 +443,7 @@ A screen reader (Orca, over AT-SPI) hears every page by name and state, also wha
 draws by hand. On every page: the window "Install", the step it is on as "Step 3 of 10" (the bars under the title are only a
 picture of it), and Next (or Skip, or Install) with, while it is greyed out, the reason as its description: the line beside it
 on screen comes after the buttons, so the reason is heard on Next itself ("Choose how: erase the disk, or choose partitions",
-"Tick the box to confirm the changes to the disk", "Checking the network…"). Page by page:
+"The two passwords are not the same", "Checking the network…"). Page by page:
 
 - **Welcome** and **Keyboard**: the languages and the keyboards are lists, "Language" and "Keyboard layout", whose items are the
   lines, the one chosen selected. The keyboard's arrangement (QWERTY, QWERTZ, AZERTY, Dvorak, Colemak, other alphabets) is a
