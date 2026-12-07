@@ -293,6 +293,8 @@ enum Action {
     Paste(usize),
     Rename(PathBuf),
     Trash(Vec<PathBuf>),
+    /// The trash's Empty button or menu entry: asks, then deletes everything in the trash for good.
+    EmptyTrash,
     NewFolder(usize),
     ToggleTag(PathBuf, String),
     SetColor(PathBuf, Option<[u8; 3]>),
@@ -1353,7 +1355,7 @@ fn name_text(e: &Entry, st: &State, pal: &Palette) -> RichText {
     t
 }
 
-fn tab_title(dir: &Path) -> String {
+fn tab_title(dir: &Path, layout: yggdrasil_conf::DesktopLayout) -> String {
     if places::is_this_pc(dir) {
         return places::pc_name();
     }
@@ -1361,26 +1363,26 @@ fn tab_title(dir: &Path) -> String {
         return name;
     }
     // The dock's Trash opens this folder.
-    if dir.ends_with("Trash/files") {
-        return "Trash".into();
+    if fileops::is_trash_folder(dir) {
+        return layout.trash_name().into();
     }
     dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.to_string_lossy().into_owned())
 }
 
-fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, actions: &mut Vec<Action>) {
+fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, layout: yggdrasil_conf::DesktopLayout, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
         for i in 0..pane.tabs.len() {
             let t = &pane.tabs[i];
             let dir = t.dir();
-            let title = tab_title(&dir);
+            let title = tab_title(&dir, layout);
             let galley = ui.painter().layout_no_wrap(title, FontId::proportional(13.5), pal.text);
             let pin_w = if t.tab.pinned { 14.0 } else { 0.0 };
             let w = (10.0 + 18.0 + 6.0 + pin_w + galley.size().x + 8.0 + 20.0 + 6.0).min(230.0);
             let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click_and_drag());
             let active = i == pane.active;
             // a tab to screen readers, named after its folder, selected while shown
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, true, tab_title(&dir)));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, true, tab_title(&dir, layout)));
             resp.ctx.accesskit_node_builder(resp.id, |node| node.set_selected(active));
             // tabs can be dragged: along the strip to a new place, or out of the window into a window of their own
             resp.dnd_set_drag_payload(DragTab(pi, i));
@@ -1487,7 +1489,11 @@ fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, actions: 
         let outside = at.is_none_or(|p| !window.shrink(2.0).contains(p));
         if let (Some(at), Some(t)) = (at, pane.tabs.get(d.1)) {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("minos-tab-drag")));
-            let text = if outside && pane.tabs.len() > 1 { format!("{}  (new window)", tab_title(&t.dir())) } else { tab_title(&t.dir()) };
+            let text = if outside && pane.tabs.len() > 1 {
+                format!("{}  (new window)", tab_title(&t.dir(), layout))
+            } else {
+                tab_title(&t.dir(), layout)
+            };
             let galley = painter.layout_no_wrap(text, FontId::proportional(13.5), pal.text);
             let r = Rect::from_min_size(at + vec2(12.0, 8.0), galley.size() + vec2(16.0, 8.0));
             painter.rect_filled(r, CornerRadius::same(6), pal.tab_active);
@@ -1771,7 +1777,7 @@ fn draw_pane(
     // with one pane the tabs are in the title strip and the navigation row runs across the window (App::ui); in split view
     // each pane has its own
     if st.split {
-        tab_strip(ui, pane, pi, &pal, actions);
+        tab_strip(ui, pane, pi, &pal, st.layout, actions);
         ui.add_space(2.0);
         topbar::nav_bar(ui, pane, pi, &pal, st, pi == 0, actions);
         ui.add_space(4.0);
@@ -1822,7 +1828,21 @@ fn draw_pane(
     let drag_scroll = drag_scrolls(ui.ctx());
     ui.ctx().data_mut(|d| d.remove::<Vec<(Rect, PathBuf)>>(egui::Id::unique(("minos-item-rects", cx.pi))));
     let read_only = in_pc || in_archive;
+    let in_trash = fileops::is_trash_folder(&dir);
+    let trash_full = !entries.is_empty();
     bg.context_menu(|ui| {
+        if in_trash {
+            // the trash: nothing is pasted or made in it; what it holds can be emptied
+            if trash_full && ui.button(st.layout.empty_trash_label()).clicked() {
+                actions.push(Action::EmptyTrash);
+                ui.close();
+            }
+            if ui.button("Refresh (F5)").clicked() {
+                actions.push(Action::Reload);
+                ui.close();
+            }
+            return;
+        }
         if ui.add_enabled(clip_has && !read_only, egui::Button::new("Paste")).clicked() {
             actions.push(Action::Paste(cx.pi));
             ui.close();
@@ -2434,6 +2454,8 @@ struct App {
     /// Removable drives already seen (opened once when they first appear, never again after an eject).
     seen_disks: BTreeSet<String>,
     format_form: Option<FormatForm>,
+    /// The ask before the trash is emptied: how many items it holds.
+    empty_trash_ask: Option<usize>,
     /// A drive job is running (what it is), so another is not started on top of it.
     dev_busy: Option<String>,
     proton_tx: Sender<Result<(), String>>,
@@ -2465,6 +2487,7 @@ impl App {
         {
             let c = yggdrasil_conf::PanelConf::load();
             st.opacity = if c.minos_transparent { c.minos_opacity } else { 100 };
+            st.layout = c.layout;
         }
         st.follow_accent = true;
         let defaults: Vec<PathBuf> = places::favorites().into_iter().map(|p| p.path).collect();
@@ -2583,6 +2606,7 @@ impl App {
             dev_ctx,
             seen_disks: BTreeSet::new(),
             format_form: None,
+            empty_trash_ask: None,
             dev_busy: None,
             proton_tx,
             proton_rx,
@@ -3133,6 +3157,56 @@ impl App {
         });
     }
 
+    /// Ask before the trash is emptied (once, naming how many items go), or say there is nothing to empty.
+    fn ask_empty_trash(&mut self) {
+        match fileops::trash_root().map(|r| fileops::trash_count(&r)) {
+            Some(n) if n > 0 => self.empty_trash_ask = Some(n),
+            _ => self.status = format!("The {} is already empty", self.st.layout.trash_name()),
+        }
+    }
+
+    /// The ask before the trash is emptied: Cancel is the button Enter presses.
+    fn empty_trash_dialog(&mut self, ctx: &egui::Context) {
+        let Some(n) = self.empty_trash_ask else { return };
+        let (mut go, mut cancel) = (false, false);
+        egui::Window::new(self.st.layout.empty_trash_label())
+            .id(egui::Id::unique("minos-empty-trash"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label(if n == 1 { "Delete 1 item for good?".to_string() } else { format!("Delete {n} items for good?") });
+                ui.label("This cannot be undone.");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let no = ui.button("Cancel");
+                    // Enter chooses Cancel unless the other button was moved to
+                    if ctx.memory(|m| m.focused().is_none()) {
+                        no.request_focus();
+                    }
+                    if no.clicked() {
+                        cancel = true;
+                    }
+                    if ui.button("Delete for good").clicked() {
+                        go = true;
+                    }
+                });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if cancel {
+            self.empty_trash_ask = None;
+        }
+        if go {
+            self.empty_trash_ask = None;
+            if let Some(root) = fileops::trash_root() {
+                let what = format!("Emptying the {}", self.st.layout.trash_name());
+                self.dev_job(ctx, what, move || DevEvent::Done(fileops::emptied_status(&fileops::empty_trash(&root)), None));
+            }
+        }
+    }
+
     /// The Format dialog: file system, name, and a confirmation that everything on the drive is erased.
     fn format_dialog(&mut self, ctx: &egui::Context) {
         let Some(f) = &mut self.format_form else { return };
@@ -3263,7 +3337,7 @@ impl App {
                 }
                 Action::NewFile(p) => {
                     let dir = self.panes[p].tabs[self.panes[p].active].dir();
-                    if places::is_virtual(&dir) || archive::split(&dir).is_some() {
+                    if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::is_trash_folder(&dir) {
                         self.status = "Open a normal folder first (archives are read-only here)".into();
                         continue;
                     }
@@ -3500,7 +3574,7 @@ impl App {
                 Action::Properties(p) => {
                     let t = &self.panes[p].tabs[self.panes[p].active];
                     let dir = t.dir();
-                    if places::is_virtual(&dir) || archive::split(&dir).is_some() {
+                    if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::is_trash_folder(&dir) {
                         continue;
                     }
                     let paths = if t.selected.is_empty() { vec![dir] } else { t.selected.iter().cloned().collect() };
@@ -3712,9 +3786,10 @@ impl App {
                     self.status = if errs.is_empty() { format!("Moved {} item(s) to trash", paths.len()) } else { errs.join("; ") };
                     self.reload_all();
                 }
+                Action::EmptyTrash => self.ask_empty_trash(),
                 Action::NewFolder(p) => {
                     let dir = self.panes[p].tabs[self.panes[p].active].dir();
-                    if places::is_virtual(&dir) || archive::split(&dir).is_some() {
+                    if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::is_trash_folder(&dir) {
                         self.status = "Open a normal folder first (archives are read-only here)".into();
                         continue;
                     }
@@ -4641,7 +4716,7 @@ impl eframe::App for App {
                 ui.add_space(6.0);
                 // the tabs, as the Files app has them in its title bar (in split view each pane keeps its own above it)
                 if !split {
-                    tab_strip(ui, &self.panes[0], 0, &pal, &mut actions);
+                    tab_strip(ui, &self.panes[0], 0, &pal, self.st.layout, &mut actions);
                     ui.add_space(6.0);
                 }
                 // The strip is the title bar: empty space moves the window, buttons at the end.
@@ -4918,6 +4993,7 @@ impl eframe::App for App {
         }
 
         self.format_dialog(&ctx);
+        self.empty_trash_dialog(&ctx);
         if let Some(d) = &mut self.props {
             if !d.show(&ctx, &pal) {
                 self.props = None;
@@ -5075,8 +5151,7 @@ fn pane_view(pane: &Pane, hidden: bool, counts: bool) -> statusbar::View<'_> {
 
 fn start_path(arg: &str) -> PathBuf {
     if arg.starts_with("trash:") {
-        let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".local/share")));
-        return base.map(|b| b.join("Trash/files")).unwrap_or_default();
+        return fileops::trash_root().map(|r| r.join("files")).unwrap_or_default();
     }
     PathBuf::from(arg.strip_prefix("file://").unwrap_or(arg))
 }
@@ -5281,6 +5356,10 @@ fn main() -> eframe::Result {
                         app.panes[0].active = app.panes[0].tabs.len() - 1;
                     }
                 }
+            }
+            // `minos trash: --empty-trash` (the dock's Empty Trash): the trash opens with the ask to empty it
+            if argv.iter().any(|a| a == "--empty-trash") {
+                app.ask_empty_trash();
             }
             since_start("app built");
             Ok(Box::new(app))

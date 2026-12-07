@@ -130,6 +130,19 @@ fn new_button(ui: &mut egui::Ui, pal: &Palette, enabled: bool) -> egui::Response
     resp.on_hover_text("New folder or file")
 }
 
+/// The trash's Empty button, where New is everywhere else: the trash icon and its name.
+fn empty_button(ui: &mut egui::Ui, pal: &Palette, label: &str) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(label.into(), FontId::proportional(13.5), pal.text);
+    let (rect, resp) = ui.allocate_exact_size(vec2(8.0 + 16.0 + 6.0 + galley.size().x + 8.0, 30.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), pal.hover);
+    }
+    icons::paint(ui.painter(), Rect::from_min_size(rect.min + vec2(8.0, 7.0), vec2(16.0, 16.0)), Icon::Trash, pal.text);
+    ui.painter().galley(pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0), galley, pal.text);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp
+}
+
 fn command_icon(c: Command) -> Icon {
     match c {
         Command::NewFolder => Icon::NewFolder,
@@ -210,6 +223,7 @@ pub(crate) fn command_bar(
         clipboard: clip_has,
         virtual_folder: places::is_virtual(&dir),
         in_archive: archive::split(&dir).is_some(),
+        in_trash: fileops::is_trash_folder(&dir),
     };
     let mut filter_button: Option<egui::Response> = None;
     egui::Frame::new()
@@ -222,17 +236,24 @@ pub(crate) fn command_bar(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let compact = ui.available_width() < 600.0;
-                let new = new_button(ui, pal, commandbar::enabled(Command::NewFolder, &facts));
-                egui::Popup::menu(&new).show(|ui| {
-                    if ui.button("Folder    Ctrl+Shift+N").clicked() {
-                        actions.push(Action::NewFolder(pi));
-                        ui.close();
+                if facts.in_trash {
+                    // the trash makes nothing new: its Empty button stands where New is, and only while it holds something
+                    if !t.entries.is_empty() && empty_button(ui, pal, st.layout.empty_trash_label()).clicked() {
+                        actions.push(Action::EmptyTrash);
                     }
-                    if ui.button("File").clicked() {
-                        actions.push(Action::NewFile(pi));
-                        ui.close();
-                    }
-                });
+                } else {
+                    let new = new_button(ui, pal, commandbar::enabled(Command::NewFolder, &facts));
+                    egui::Popup::menu(&new).show(|ui| {
+                        if ui.button("Folder    Ctrl+Shift+N").clicked() {
+                            actions.push(Action::NewFolder(pi));
+                            ui.close();
+                        }
+                        if ui.button("File").clicked() {
+                            actions.push(Action::NewFile(pi));
+                            ui.close();
+                        }
+                    });
+                }
                 ui.add_space(4.0);
                 ui.add(egui::Separator::default().vertical().spacing(6.0));
                 for c in commandbar::LEFT {

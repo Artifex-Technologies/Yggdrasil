@@ -885,6 +885,21 @@ fn dock_menu_items(running: bool, pinned: bool, taskbar: bool) -> Vec<tray::Menu
     menu
 }
 
+/// The trash's menu in the dock: open it and, while it holds something, empty it (hidden while it is empty). `label` is the
+/// layout's words for emptying it.
+fn trash_menu_items(full: bool, label: &str) -> Vec<tray::MenuItem> {
+    let mk =
+        |id: i32, label: &str| tray::MenuItem { id, label: label.into(), enabled: true, separator: false, checked: None, children: vec![] };
+    let mut menu = vec![mk(1, "Open")];
+    if full {
+        menu.push(mk(6, label));
+    }
+    menu
+}
+
+/// What the trash's "Empty" runs: Minos on the trash with the ask to delete everything for good (it works with no Minos open).
+const EMPTY_TRASH_COMMAND: [&str; 5] = ["setsid", "-f", "minos", "trash:", "--empty-trash"];
+
 /// What "App settings" runs: Settings on the app's own page (Settings > Apps; an id it does not know shows the list).
 fn app_settings_command(app_id: &str) -> Vec<String> {
     ["setsid", "-f", "yggdrasil-settings"].iter().map(|s| s.to_string()).chain([format!("apps:{app_id}")]).collect()
@@ -3329,16 +3344,17 @@ impl State {
 
     /// Right click (or a finger held) on a dock app: its menu above the dock.
     fn open_dock_menu(&mut self, app_id: &str, x: f32, output: u32) {
-        if app_id == shell::TRASH_ID {
-            return;
-        }
         if self.popup.is_some() {
             self.close_popup();
         }
         let items = shell::dock_items(&self.model);
         let running = items.iter().find(|i| i.app_id == app_id).map(|i| !i.wins.is_empty()).unwrap_or(false);
         let pinned = self.model.pinned.iter().any(|p| p == app_id);
-        let menu = dock_menu_items(running, pinned, self.windows_layout());
+        let menu = if app_id == shell::TRASH_ID {
+            trash_menu_items(self.model.trash_full, self.model.conf.layout.empty_trash_label())
+        } else {
+            dock_menu_items(running, pinned, self.windows_layout())
+        };
         self.click_output = Some(output);
         self.toggle_popup(PopupKind::Tray(trayui::TrayPop {
             anchor_x: x,
@@ -3414,6 +3430,15 @@ impl State {
 
     /// An entry of a dock app's menu was chosen; `anchor` is where the menu hung.
     fn dock_menu_choose(&mut self, app_id: &str, choice: i32, anchor: f32) {
+        if app_id == shell::TRASH_ID {
+            match choice {
+                1 => self.click_dock(app_id),
+                6 => run(&EMPTY_TRASH_COMMAND),
+                _ => {}
+            }
+            self.dirty = true;
+            return;
+        }
         match choice {
             5 => {
                 if let Some(out) = self.click_output.or_else(|| self.dock_output()) {
@@ -5827,8 +5852,8 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                             if let Some(hit) = state.surfs[i].hits.get(h).cloned() {
                                 // a pinned dock app may be dragged to another place: its click waits for the release
                                 if let Action::Dock(id) = &hit.action {
-                                    // a finger held on it is the right click: its menu opens after HOLD (the trash has none)
-                                    if state.finger_down() && id != shell::TRASH_ID {
+                                    // a finger held on it is the right click: its menu opens after HOLD
+                                    if state.finger_down() {
                                         let out = state.surfs[i].output;
                                         state.dock_hold =
                                             state.dock_item_at(i, Some(h)).map(|(id, along)| (id, Instant::now(), along, out));
@@ -7037,6 +7062,14 @@ fn gone_compositor(err: &str) -> bool {
 
 #[cfg(test)]
 mod layout_tests {
+    #[test]
+    fn the_trash_menu_offers_empty_only_while_it_holds_something() {
+        let labels = |full| super::trash_menu_items(full, "Empty Trash").into_iter().map(|i| (i.id, i.label)).collect::<Vec<_>>();
+        assert_eq!(labels(false), vec![(1, "Open".to_string())], "hidden, not greyed, while it is empty");
+        assert_eq!(labels(true), vec![(1, "Open".to_string()), (6, "Empty Trash".to_string())]);
+        assert_eq!(super::EMPTY_TRASH_COMMAND.last(), Some(&"--empty-trash"));
+    }
+
     #[test]
     fn a_dock_apps_menu_opens_its_page_in_settings() {
         let labels = |m: Vec<super::tray::MenuItem>| m.iter().filter(|i| !i.separator).map(|i| (i.id, i.label.clone())).collect::<Vec<_>>();

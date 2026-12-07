@@ -76,6 +76,9 @@ pub struct State {
     /// How opaque the window is, in percent (from Settings, not saved here); 100 is solid.
     #[serde(skip)]
     pub opacity: u32,
+    /// The desktop's layout (Settings > Appearance), which words the trash by (not saved here).
+    #[serde(skip)]
+    pub layout: yggdrasil_conf::DesktopLayout,
 }
 
 impl State {
@@ -120,6 +123,7 @@ impl Default for State {
             follow_accent: true,
             system_accent: None,
             opacity: 100,
+            layout: yggdrasil_conf::DesktopLayout::MacOs,
         }
     }
 }

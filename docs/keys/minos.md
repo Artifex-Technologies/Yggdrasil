@@ -25,7 +25,12 @@ typed are shown, until you leave the folder; Esc clears it), Sort (name, date mo
 modified or size, as Windows groups them: Today, Yesterday, Earlier this week ...; or none), the layout (details or gallery) and
 the preview pane on the right. A button that does not apply is greyed (Paste with nothing to paste, Rename unless exactly one
 item is selected, everything that changes files in This PC or inside an archive); every button's tooltip names its shortcut.
-Share is greyed: the system has no file sharing service. In split view each pane has its own tabs, navigation row and command
+Share is greyed: the system has no file sharing service. In the trash folder the New button is not there: **Empty Trash**
+(**Empty Recycle Bin** in the Windows-style layout) stands in its place while the trash holds something, and so does the same
+entry in the right-click menu of the empty area of the list (nothing is made or pasted in the trash). It asks once ("Delete N
+items for good? This cannot be undone", Cancel chosen first), then deletes every item and its record (`Trash/files`,
+`Trash/info`) in the background; an item that cannot be deleted is named in the status line and the rest still goes. `minos
+trash: --empty-trash` opens the trash with that ask (the dock's Empty Trash runs it). Code: `empty_trash` in `src/fileops.rs`. In split view each pane has its own tabs, navigation row and command
 bar, and a narrow pane puts Sort, Group, the layout and the preview pane in one menu. Code: `src/topbar.rs`, the rules in
 `src/commandbar.rs`, Group by in `src/grouping.rs`.
 
