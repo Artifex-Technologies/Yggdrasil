@@ -632,6 +632,105 @@ pub fn trash(path: &Path) -> Result<(), String> {
     trash::delete(path).map_err(|e| e.to_string())
 }
 
+/// The freedesktop trash of this user: `Trash` in the data directory (`$XDG_DATA_HOME`, else `~/.local/share`).
+pub fn trash_root() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".local/share")))?;
+    Some(base.join("Trash"))
+}
+
+/// Whether `dir` is the folder that holds the trashed files (the one the dock's Trash opens).
+pub fn is_trash_folder(dir: &Path) -> bool {
+    trash_root().is_some_and(|r| dir == r.join("files"))
+}
+
+/// A folder of the trash (`files`, `info`) as a real directory: a missing one is None, one that is a link to somewhere else is
+/// an error (nothing outside the trash is ever touched).
+fn trash_subdir(root: &Path, name: &str) -> Result<Option<PathBuf>, String> {
+    let p = root.join(name);
+    match std::fs::symlink_metadata(&p) {
+        Ok(m) if m.is_dir() => Ok(Some(p)),
+        Ok(_) => Err(format!("{} is not a plain folder, so it is left alone", p.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
+}
+
+/// How many items are in the trash at `root` (what is in its `files` folder).
+pub fn trash_count(root: &Path) -> usize {
+    trash_subdir(root, "files").ok().flatten().and_then(|d| std::fs::read_dir(d).ok()).map(|r| r.count()).unwrap_or(0)
+}
+
+/// What emptying the trash did: how many items went, and a line for each that did not.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Emptied {
+    pub removed: usize,
+    pub failed: Vec<String>,
+}
+
+/// Delete everything in the trash at `root` for good: each item in `files` and its record in `info` (freedesktop trash
+/// specification), records left without an item, and the size cache. A failure is noted and the rest goes on. Only the inside of
+/// `files` and `info` is touched, and a link is removed as a link, never followed; a `files` or `info` that is itself a link
+/// leaves that part untouched.
+pub fn empty_trash(root: &Path) -> Emptied {
+    let mut out = Emptied::default();
+    let files = trash_subdir(root, "files").unwrap_or_else(|e| {
+        out.failed.push(e);
+        None
+    });
+    let info = trash_subdir(root, "info").unwrap_or_else(|e| {
+        out.failed.push(e);
+        None
+    });
+    let record = |name: &std::ffi::OsStr| info.as_ref().map(|d| d.join(format!("{}.trashinfo", name.to_string_lossy())));
+    if let Some(files) = &files {
+        match std::fs::read_dir(files) {
+            Ok(rd) => {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    let gone = match std::fs::symlink_metadata(&p) {
+                        Ok(m) if m.is_dir() => std::fs::remove_dir_all(&p),
+                        Ok(_) => std::fs::remove_file(&p),
+                        Err(e) => Err(e),
+                    };
+                    match gone {
+                        Ok(()) => {
+                            out.removed += 1;
+                            if let Some(r) = record(&e.file_name()) {
+                                let _ = std::fs::remove_file(r);
+                            }
+                        }
+                        Err(err) => out.failed.push(format!("{}: {err}", e.file_name().to_string_lossy())),
+                    }
+                }
+            }
+            Err(e) => out.failed.push(format!("{}: {e}", files.display())),
+        }
+    }
+    // a record whose item is gone (an earlier failure left it, or the item was removed by hand)
+    if let (Some(info), Some(files)) = (&info, &files) {
+        for e in std::fs::read_dir(info).into_iter().flatten().flatten() {
+            let p = e.path();
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let Some(item) = name.strip_suffix(".trashinfo") else { continue };
+            if std::fs::symlink_metadata(files.join(item)).is_err() {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+    let _ = std::fs::remove_file(root.join("directorysizes"));
+    out
+}
+
+/// The status line after emptying the trash.
+pub fn emptied_status(e: &Emptied) -> String {
+    let items = |n: usize| if n == 1 { "1 item".to_string() } else { format!("{n} items") };
+    if e.failed.is_empty() {
+        format!("Deleted {} for good", items(e.removed))
+    } else {
+        format!("Deleted {} for good; {} could not be deleted: {}", items(e.removed), e.failed.len(), e.failed.join("; "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -941,5 +1040,55 @@ mod tests {
         prog.cancel.store(true, Ordering::Relaxed);
         assert!(copy_to_with(&d.join("src/big.bin"), &d.join("dest"), &prog).is_err());
         assert_eq!(rows(&prog), vec![("big.bin".into(), FileState::Stopped)]);
+    }
+
+    #[test]
+    fn emptying_the_trash_removes_items_and_records_only_inside_it() {
+        let d = tmp("empty-trash");
+        let root = d.join("Trash");
+        std::fs::create_dir_all(root.join("files/folder")).unwrap();
+        std::fs::create_dir_all(root.join("info")).unwrap();
+        std::fs::write(root.join("files/a.txt"), "a").unwrap();
+        std::fs::write(root.join("files/folder/b.txt"), "b").unwrap();
+        std::fs::write(root.join("info/a.txt.trashinfo"), "[Trash Info]").unwrap();
+        std::fs::write(root.join("info/folder.trashinfo"), "[Trash Info]").unwrap();
+        std::fs::write(root.join("info/old.trashinfo"), "[Trash Info]").unwrap();
+        std::fs::write(root.join("directorysizes"), "").unwrap();
+        // outside the trash: a file a trashed link points at, and a neighbour
+        let outside = d.join("outside.txt");
+        std::fs::write(&outside, "keep").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("files/link")).unwrap();
+        std::fs::write(d.join("neighbour.txt"), "keep").unwrap();
+        assert_eq!(trash_count(&root), 3);
+        let r = empty_trash(&root);
+        assert_eq!(r, Emptied { removed: 3, failed: vec![] });
+        assert_eq!(trash_count(&root), 0);
+        assert_eq!(std::fs::read_dir(root.join("info")).unwrap().count(), 0, "records go, orphans too");
+        assert!(!root.join("directorysizes").exists());
+        assert!(outside.exists() && d.join("neighbour.txt").exists(), "a trashed link is removed, not followed");
+        assert_eq!(emptied_status(&r), "Deleted 3 items for good");
+    }
+
+    #[test]
+    fn a_trash_folder_that_is_a_link_out_is_left_alone() {
+        let d = tmp("empty-trash-link");
+        let root = d.join("Trash");
+        let elsewhere = d.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("keep.txt"), "keep").unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join("files")).unwrap();
+        assert_eq!(trash_count(&root), 0);
+        let r = empty_trash(&root);
+        assert_eq!(r.removed, 0);
+        assert_eq!(r.failed.len(), 1);
+        assert!(elsewhere.join("keep.txt").exists());
+        assert_eq!(empty_trash(&d.join("missing")), Emptied::default(), "no trash at all is nothing to do");
+    }
+
+    #[test]
+    fn the_status_line_names_what_failed() {
+        let e = Emptied { removed: 1, failed: vec!["x: denied".into()] };
+        assert_eq!(emptied_status(&e), "Deleted 1 item for good; 1 could not be deleted: x: denied");
     }
 }

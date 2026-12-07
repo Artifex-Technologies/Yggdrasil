@@ -26,6 +26,8 @@ pub struct Facts {
     pub virtual_folder: bool,
     /// The folder is inside an archive (read-only here).
     pub in_archive: bool,
+    /// The folder is the trash: nothing is made in it (the New button gives way to the trash's Empty button).
+    pub in_trash: bool,
 }
 
 /// Why Share is greyed: no program on the system shares files (the share picker that exists asks which screen to share).
@@ -36,7 +38,7 @@ pub fn enabled(c: Command, f: &Facts) -> bool {
     let files = !f.virtual_folder;
     let writable = files && !f.in_archive;
     match c {
-        Command::NewFolder | Command::NewFile => writable,
+        Command::NewFolder | Command::NewFile => writable && !f.in_trash,
         // cut, rename and delete change the folder; copying out of an archive extracts, so Copy works there too
         Command::Cut | Command::Delete => writable && f.selected > 0,
         Command::Copy => files && f.selected > 0,
@@ -95,12 +97,19 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_made_in_the_trash() {
+        let bin = Facts { in_trash: true, ..Default::default() };
+        assert!(!enabled(Command::NewFolder, &bin) && !enabled(Command::NewFile, &bin));
+        assert!(enabled(Command::Properties, &bin));
+    }
+
+    #[test]
     fn this_pc_and_archives_allow_less() {
-        let pc = Facts { selected: 1, clipboard: true, virtual_folder: true, in_archive: false };
+        let pc = Facts { selected: 1, clipboard: true, virtual_folder: true, in_archive: false, in_trash: false };
         for c in [Command::NewFolder, Command::NewFile, Command::Cut, Command::Copy, Command::Paste, Command::Rename, Command::Delete] {
             assert!(!enabled(c, &pc), "{c:?} in This PC");
         }
-        let arc = Facts { selected: 1, clipboard: true, virtual_folder: false, in_archive: true };
+        let arc = Facts { selected: 1, clipboard: true, virtual_folder: false, in_archive: true, in_trash: false };
         assert!(enabled(Command::Copy, &arc), "copying out of an archive extracts");
         for c in [Command::Cut, Command::Paste, Command::Rename, Command::Delete, Command::NewFolder, Command::Properties] {
             assert!(!enabled(c, &arc), "{c:?} in an archive");

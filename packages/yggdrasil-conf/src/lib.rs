@@ -97,6 +97,22 @@ impl DesktopLayout {
             _ => return None,
         })
     }
+
+    /// What the layout calls the place deleted files wait in: a Mac's Trash, Windows' Recycle Bin.
+    pub fn trash_name(self) -> &'static str {
+        match self {
+            DesktopLayout::MacOs => "Trash",
+            DesktopLayout::Windows => "Recycle Bin",
+        }
+    }
+
+    /// The command that empties it, in the layout's words.
+    pub fn empty_trash_label(self) -> &'static str {
+        match self {
+            DesktopLayout::MacOs => "Empty Trash",
+            DesktopLayout::Windows => "Empty Recycle Bin",
+        }
+    }
 }
 
 /// The screen edge the Windows-style taskbar sits on (dragged there, or chosen in Settings).
@@ -686,6 +702,12 @@ mod tests {
         assert_eq!(PanelConf::parse("color_filter = tritanopia").color_filter, ColorFilter::Tritanopia);
         assert_eq!(PanelConf::parse("color_filter = ../x").color_filter, ColorFilter::None, "only the filters there are");
         assert!(ColorFilter::ALL.iter().all(|f| ColorFilter::parse(f.as_str()) == Some(*f)));
+    }
+
+    #[test]
+    fn each_layout_names_its_trash_in_its_own_words() {
+        assert_eq!((DesktopLayout::MacOs.trash_name(), DesktopLayout::MacOs.empty_trash_label()), ("Trash", "Empty Trash"));
+        assert_eq!((DesktopLayout::Windows.trash_name(), DesktopLayout::Windows.empty_trash_label()), ("Recycle Bin", "Empty Recycle Bin"));
     }
 
     #[test]

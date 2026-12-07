@@ -47,10 +47,18 @@ wake about 200 times a minute (about 100 with the screen-reader support off).
   turn-off, each minute of a fade, the end of a hand switch, at most an hour ahead) on a wall-clock timer, or until the other
   program writes its files or the time zone changes (inotify); without a schedule it does not wake at all.
 
+## The trash in the dock
+
+The Trash sits at the right end of the dock. A click opens it in Minos; a right click (or a long press) shows its menu:
+**Open**, and **Empty Trash** while the trash holds something (it is not there while the trash is empty). Empty Trash starts
+Minos on the trash with its ask ("Delete N items for good? This cannot be undone"), so it works with no Minos open and deletes
+nothing before that ask is answered. The words follow the layout (**Empty Recycle Bin** in the Windows-style layout, which has
+no trash icon on its taskbar; Minos still words its button and tab that way).
+
 ## The dock with a finger
 
 A tap is a left click (the app opens, comes forward or is minimized) and a long press (half a second) is the right click: the
-app's menu (new window, close, App settings, keep in dock). A finger cannot rest on an icon the way the pointer does to list
+app's menu (new window, close, App settings, keep in dock; the Trash's: Open, Empty Trash). A finger cannot rest on an icon the way the pointer does to list
 the app's windows, so while the app runs its menu starts with **Show windows**, which opens that list (with the mouse too). A
 pinned app slid along the dock within that half second still moves to another place. `packages/panel/tests/touch.sh` checks
 it on the headless compositor.
