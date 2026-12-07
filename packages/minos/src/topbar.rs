@@ -225,6 +225,7 @@ pub(crate) fn command_bar(
         virtual_folder: places::is_virtual(&dir),
         in_archive: archive::split(&dir).is_some(),
         in_trash: fileops::is_trash_folder(&dir),
+        inside_trash: fileops::in_trash_tree(&dir),
     };
     let mut filter_button: Option<egui::Response> = None;
     egui::Frame::new()
@@ -242,7 +243,7 @@ pub(crate) fn command_bar(
                     if !t.entries.is_empty() && empty_button(ui, pal, st.layout.empty_trash_label()).clicked() {
                         actions.push(Action::EmptyTrash);
                     }
-                } else {
+                } else if !facts.inside_trash {
                     let new = new_button(ui, pal, commandbar::enabled(Command::NewFolder, &facts));
                     egui::Popup::menu(&new).show(|ui| {
                         if ui.button("Folder    Ctrl+Shift+N").clicked() {
@@ -258,12 +259,12 @@ pub(crate) fn command_bar(
                 ui.add_space(4.0);
                 ui.add(egui::Separator::default().vertical().spacing(6.0));
                 for c in commandbar::LEFT {
-                    // Restore is only for the trash
-                    if c == Command::Restore && !facts.in_trash {
+                    // Restore is only for the trash folder itself; Cut and Paste are not in the trash at all
+                    if (c == Command::Restore && !facts.in_trash) || (matches!(c, Command::Cut | Command::Paste) && facts.inside_trash) {
                         continue;
                     }
                     let on = commandbar::enabled(c, &facts);
-                    if icon_button(ui, pal, command_icon(c), commandbar::tooltip(c, facts.in_trash), on, false).clicked() {
+                    if icon_button(ui, pal, command_icon(c), commandbar::tooltip(c, facts.inside_trash), on, false).clicked() {
                         let sel = || t.selected.iter().cloned().collect::<Vec<PathBuf>>();
                         actions.push(match c {
                             Command::Cut => Action::Cut(sel()),

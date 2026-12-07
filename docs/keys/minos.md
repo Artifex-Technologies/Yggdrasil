@@ -37,9 +37,16 @@ links are removed as links, never followed, and a `files` or `info` folder that 
 button on the bar and an entry in the right-click menu, there only: elsewhere it is not shown) puts each selected item back
 where its `Trash/info/<name>.trashinfo` says (`Path=`, percent-decoded; a relative one is against the trash's own mount, as the
 freedesktop trash specification has it; the home trash only), makes missing folders on the way and removes the record after each
-success. An item whose place is taken is never overwritten: the conflict is named in the status line, the item stays in the
-trash and the others carry on; any other failure is named the same way. Code: `empty_trash`, `delete_from_trash` and
-`restore_from_trash` in `src/fileops.rs`. In split view each pane has its own tabs, navigation row and command
+success. The move is one step the kernel makes only if the place is free (`renameat2` with `RENAME_NOREPLACE`), so a file
+created there a moment earlier is never replaced; the conflict is named in the status line, the item stays in the trash and the
+others carry on; any other failure is named the same way. When the place is on another filesystem than the trash, the item is
+copied there (files, folders with what is in them, links kept as links, permissions and times kept), checked against the
+original, and only then removed from the trash with its record; if the copy fails or does not match, the half-made copy is
+removed and the trashed item stays whole. A folder opened from the trash shows what was inside it: there **Delete** also deletes
+for good after the same ask (never through the normal trash; a link on the way is not followed), Restore is not offered (those
+items have no record of their own: restore the folder), and in the trash and in such a folder Cut and Paste are not shown, in
+the bar, the right-click menu or by Ctrl+X and Ctrl+V. Code: `empty_trash`, `delete_from_trash` and `restore_from_trash` in
+`src/fileops.rs`. In split view each pane has its own tabs, navigation row and command
 bar, and a narrow pane puts Sort, Group, the layout and the preview pane in one menu. Code: `src/topbar.rs`, the rules in
 `src/commandbar.rs`, Group by in `src/grouping.rs`.
 

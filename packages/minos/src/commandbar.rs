@@ -30,6 +30,8 @@ pub struct Facts {
     pub in_archive: bool,
     /// The folder is the trash: nothing is made in it (the New button gives way to the trash's Empty button).
     pub in_trash: bool,
+    /// The folder is the trash or a folder opened from it: Cut and Paste are not there, and Delete is for good.
+    pub inside_trash: bool,
 }
 
 /// Why Share is greyed: no program on the system shares files (the share picker that exists asks which screen to share).
@@ -42,12 +44,13 @@ pub fn enabled(c: Command, f: &Facts) -> bool {
     match c {
         Command::NewFolder | Command::NewFile => writable && !f.in_trash,
         // cut, rename and delete change the folder; copying out of an archive extracts, so Copy works there too
-        Command::Cut | Command::Delete => writable && f.selected > 0,
+        Command::Cut => writable && !f.inside_trash && f.selected > 0,
+        Command::Delete => writable && f.selected > 0,
         Command::Copy => files && f.selected > 0,
-        Command::Paste => writable && f.clipboard,
+        Command::Paste => writable && !f.inside_trash && f.clipboard,
         Command::Rename => writable && f.selected == 1,
         Command::Share => false,
-        // hidden outside the trash (the bar does not draw it there)
+        // only in the trash folder itself, where each item has its record (the bar draws it nowhere else)
         Command::Restore => writable && f.in_trash && f.selected > 0,
         // nothing selected: the folder itself
         Command::Properties => writable,
@@ -55,7 +58,7 @@ pub fn enabled(c: Command, f: &Facts) -> bool {
 }
 
 /// The button's tooltip: its name and, when it has one, its keyboard shortcut.
-pub fn tooltip(c: Command, in_trash: bool) -> &'static str {
+pub fn tooltip(c: Command, inside_trash: bool) -> &'static str {
     match c {
         Command::NewFolder => "New folder (Ctrl+Shift+N)",
         Command::NewFile => "New file",
@@ -64,7 +67,7 @@ pub fn tooltip(c: Command, in_trash: bool) -> &'static str {
         Command::Paste => "Paste (Ctrl+V)",
         Command::Rename => "Rename (F2)",
         Command::Share => SHARE_UNAVAILABLE,
-        Command::Delete if in_trash => "Delete for good (Delete)",
+        Command::Delete if inside_trash => "Delete for good (Delete)",
         Command::Delete => "Move to trash (Delete)",
         Command::Restore => "Restore: put back where it was",
         Command::Properties => "Properties (Alt+Enter)",
@@ -104,14 +107,14 @@ mod tests {
 
     #[test]
     fn nothing_is_made_in_the_trash() {
-        let bin = Facts { in_trash: true, ..Default::default() };
+        let bin = Facts { in_trash: true, inside_trash: true, ..Default::default() };
         assert!(!enabled(Command::NewFolder, &bin) && !enabled(Command::NewFile, &bin));
         assert!(enabled(Command::Properties, &bin));
     }
 
     #[test]
     fn restore_is_for_selected_items_in_the_trash_only() {
-        let bin = |selected| Facts { in_trash: true, selected, ..Default::default() };
+        let bin = |selected| Facts { in_trash: true, inside_trash: true, selected, ..Default::default() };
         assert!(enabled(Command::Restore, &bin(2)) && !enabled(Command::Restore, &bin(0)));
         assert!(!enabled(Command::Restore, &facts(2, false)), "outside the trash");
         assert!(enabled(Command::Delete, &bin(1)));
@@ -120,12 +123,23 @@ mod tests {
     }
 
     #[test]
+    fn cut_and_paste_are_not_in_the_trash_and_restore_is_only_in_its_top_folder() {
+        let top = Facts { in_trash: true, inside_trash: true, selected: 2, clipboard: true, ..Default::default() };
+        let deeper = Facts { in_trash: false, ..top };
+        for f in [top, deeper] {
+            assert!(!enabled(Command::Cut, &f) && !enabled(Command::Paste, &f));
+            assert!(enabled(Command::Copy, &f) && enabled(Command::Delete, &f));
+        }
+        assert!(enabled(Command::Restore, &top) && !enabled(Command::Restore, &deeper), "a folder's contents have no records");
+    }
+
+    #[test]
     fn this_pc_and_archives_allow_less() {
-        let pc = Facts { selected: 1, clipboard: true, virtual_folder: true, in_archive: false, in_trash: false };
+        let pc = Facts { selected: 1, clipboard: true, virtual_folder: true, in_archive: false, in_trash: false, inside_trash: false };
         for c in [Command::NewFolder, Command::NewFile, Command::Cut, Command::Copy, Command::Paste, Command::Rename, Command::Delete] {
             assert!(!enabled(c, &pc), "{c:?} in This PC");
         }
-        let arc = Facts { selected: 1, clipboard: true, virtual_folder: false, in_archive: true, in_trash: false };
+        let arc = Facts { selected: 1, clipboard: true, virtual_folder: false, in_archive: true, in_trash: false, inside_trash: false };
         assert!(enabled(Command::Copy, &arc), "copying out of an archive extracts");
         for c in [Command::Cut, Command::Paste, Command::Rename, Command::Delete, Command::NewFolder, Command::Properties] {
             assert!(!enabled(c, &arc), "{c:?} in an archive");
