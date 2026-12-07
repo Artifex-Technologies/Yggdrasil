@@ -593,7 +593,7 @@ pub fn avail_from_meta(meta: Option<&str>, size: u64, on_disk: Option<u64>) -> A
     }
 }
 
-fn cache_root() -> Option<PathBuf> {
+pub fn cache_root() -> Option<PathBuf> {
     if let Ok(d) = std::env::var("RCLONE_CACHE_DIR") {
         if !d.is_empty() {
             return Some(PathBuf::from(d));
@@ -884,6 +884,9 @@ pub fn connect_proton(user: &str, password: &str, mailbox: &str, twofa: &str) ->
     let mounted = start_proton_mount().and_then(|_| wait_mounted(20).then_some(()).ok_or_else(String::new));
     forget_twofa();
     mounted.map_err(|_| {
+        if let Some(m) = slow_start_message(proton_waiting_uploads(), proton_service_active()) {
+            return m;
+        }
         // a refused sign-in must not be retried by the service: repeated failed sign-ins can lock a Proton account for a while
         stop_proton_mount();
         "Proton did not accept that sign-in (check the password and the two-factor code, which lasts about 30 seconds)".to_string()
@@ -923,6 +926,30 @@ pub fn proton_username() -> String {
         .unwrap_or_default()
 }
 
+/// Why a mount that did not appear in time is not a lapsed sign-in: rclone is still looking up the uploads it kept from the last run.
+/// `waiting` is how many its cache holds, `active` whether the service is still starting or running.
+pub fn slow_start_message(waiting: usize, active: bool) -> Option<String> {
+    (active && waiting > crate::held::PARK_ABOVE).then(|| {
+        format!(
+            "Proton Drive is still checking {waiting} uploads that were waiting; the folder appears when that is done. Nothing was lost."
+        )
+    })
+}
+
+/// The cache's upload records of the Proton Drive mount: how many uploads wait there.
+pub fn proton_waiting_uploads() -> usize {
+    cache_root().map(|c| crate::held::waiting_count(&c.join("vfsMeta").join("proton"))).unwrap_or(0)
+}
+
+/// Whether the mount service is starting or running.
+pub fn proton_service_active() -> bool {
+    Command::new("systemctl")
+        .args(["--user", "is-active", "proton-drive"])
+        .output()
+        .map(|o| matches!(String::from_utf8_lossy(&o.stdout).trim(), "active" | "activating"))
+        .unwrap_or(false)
+}
+
 /// Waits for the Proton Drive folder to be a mount (the service can start and then fail at its login): whether it became one.
 pub fn wait_mounted(seconds: u64) -> bool {
     let Some(home) = dirs::home_dir() else { return false };
@@ -954,6 +981,13 @@ pub fn start_proton_mount() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_slow_start_names_the_waiting_uploads_not_the_sign_in() {
+        assert!(slow_start_message(1150, true).unwrap().contains("1150 uploads"));
+        assert_eq!(slow_start_message(1150, false), None, "a service that stopped is a failed start");
+        assert_eq!(slow_start_message(3, true), None, "a few uploads never delay a start");
+    }
+
     #[test]
     fn a_remote_is_found_by_its_section_only() {
         let conf = "[GoogleDrive]\ntype = drive\n\n[proton]\ntype = protondrive\nusername = someone\n";

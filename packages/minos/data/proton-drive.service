@@ -14,7 +14,11 @@ StartLimitBurst=3
 Type=notify
 ExecStartPre=-/usr/bin/rm -f %t/rclone-proton.sock
 ExecStartPre=/usr/bin/mkdir -p %h/ProtonDrive
+# uploads Proton keeps refusing would be looked up one by one before rclone says it is ready, longer than systemd waits: a crowd of them
+# is set aside here and written back through the mount once it is up (minos-cloud, held.rs)
+ExecStartPre=-/usr/bin/minos-cloud park-uploads
 ExecStart=/usr/bin/rclone mount proton: %h/ProtonDrive --vfs-cache-mode full --vfs-cache-max-size 20G --dir-cache-time 5m --rc --rc-addr unix://%t/rclone-proton.sock --rc-no-auth
+ExecStartPost=-/usr/bin/minos-cloud resume-uploads
 ExecStop=/usr/bin/fusermount3 -u %h/ProtonDrive
 ExecStopPost=-/usr/bin/rm -f %t/rclone-proton.sock
 Restart=on-failure

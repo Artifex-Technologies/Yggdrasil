@@ -48,6 +48,15 @@ drives opens the Settings page. A green dot is a mounted drive, a red one an err
 Settings without a restart; whether a drive is mounted is read from the mount table every few seconds on a thread. Code:
 `src/cloudside.rs`.
 
+**Proton Drive's start with uploads waiting.** rclone's full cache keeps every unfinished upload and looks each one up on the
+remote before the mount is announced as ready; with hundreds of files Proton keeps refusing ("a draft exists") that outlasted
+systemd's start limit and the mount never came up. `proton-drive.service` therefore runs `minos-cloud park-uploads` before
+rclone: more than 50 waiting uploads are moved to `~/.cache/minos-parked-uploads` (data file moved, cache record dropped), so the
+mount is up within seconds. `minos-cloud resume-uploads` (ExecStartPost) then writes them back through the mount, 20 every 5
+seconds, removing each parked file only after its copy was written; a stop leaves the rest parked for the next start. A mount
+that is still checking a crowd of uploads says so in Minos instead of "sign in again". Code: `src/held.rs`, tested with a made-up
+cache (`cargo test held`).
+
 **Menu > Settings...** (Minos's own settings, in a window over Minos): where it
 opens, Browsing (search inside subfolders, show hidden items, and Proton Drive's file marks once Proton Drive was added), the
 see-through window and how solid it is, and a button to Settings > Cloud Storage. Each change is saved at once into the
