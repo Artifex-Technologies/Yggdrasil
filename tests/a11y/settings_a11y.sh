@@ -195,6 +195,7 @@ walk --press "Appearance" 2>> "$W/walk.log"
 walk_until "$W/tree6" ' +radio button "macOS-style" \[checked\] actions=click'
 check "the layouts, radio buttons named after them, macOS-style checked" grep -qxE ' +radio button "macOS-style" \[checked\] actions=click' "$W/tree6"
 check "and Windows-style" grep -qxE ' +radio button "Windows-style" actions=click' "$W/tree6"
+check "the Tiling switch beside them, named, off" grep -qxE ' +toggle button "Tiling" actions=click' "$W/tree6"
 check "the page of the layout in use: Top bar and dock" grep -qxE ' +button "Top bar and dock"( - .*)? actions=click' "$W/tree6"
 check "no control without a name on Appearance" unnamed "$W/tree6"
 walk --press "Windows-style" 2>> "$W/walk.log"
