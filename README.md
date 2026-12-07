@@ -1,6 +1,7 @@
 # Yggdrasil
 
 [![checks](https://github.com/Artifex-Technologies/Yggdrasil/actions/workflows/checks.yml/badge.svg)](https://github.com/Artifex-Technologies/Yggdrasil/actions/workflows/checks.yml)
+[![License](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
 
 **Yggdrasil** is a desktop environment written in Rust. It is the desktop of [Labyrinth OS](https://github.com/Artifex-Technologies/Labyrinth_OS)
 and is built to be reused by other systems (LykanOS uses it too), so nothing here may depend on one
@@ -56,7 +57,7 @@ by hand is in `target/release/`. `packages/pkgbuilds/<name>/PKGBUILD` builds a p
 Some pages appear only when the operating system provides what they need (for example Settings > Security > Distress password needs
 Labyrinth's `labyrinth-distress`, and the security monitor's pages need a `security` integration such as Heimdall's).
 
-Licence: Mozilla Public License 2.0 ([LICENSE](LICENSE)). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for what is built on, under its own licences.
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for what is built on, under its own licences.
 
 ## Artifex Ecosystem
 
