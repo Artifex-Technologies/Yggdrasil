@@ -671,10 +671,19 @@ impl<'a> Ctx<'a> {
 
     // ------------------------------------------------------------ the steps
 
-    fn preflight(&mut self, p: &Py) -> R<()> {
+    /// Why this computer cannot be installed onto at all: it started in legacy (BIOS/CSM) mode. Needs no root.
+    pub(crate) fn uefi_problem(&self) -> Option<String> {
+        (!py::isdir(&self.host.efi))
+            .then(|| format!("this computer started without UEFI; {} installs on UEFI computers only (turn off Legacy/CSM)", self.os.name))
+    }
+
+    /// Step 1's checks, which change nothing: UEFI, the image, the medium's check, the disk (it exists, big enough, nothing of it
+    /// mounted, a manual layout that fits, Windows' partition readable). `install` runs them as its first step, and
+    /// `--preflight` before the window asks its question about the disk.
+    pub(crate) fn preflight(&mut self, p: &Py) -> R<()> {
         let name = self.os.name.clone();
-        if !py::isdir(&self.host.efi) {
-            return stop(format!("this computer started without UEFI; {name} installs on UEFI computers only (turn off Legacy/CSM)"));
+        if let Some(problem) = self.uefi_problem() {
+            return stop(problem);
         }
         if !py::isfile(&self.os.sfs) {
             match ram_copy(&self.os.sfs, &self.host.copytoram).filter(|r| py::isfile(r)) {

@@ -25,6 +25,10 @@
 //!  "shrink": {"part": "/dev/nvme0n1p3", "size": 644245094400}
 //!
 //! yggdrasil-install-system --check < plan.json      only check the plan, change nothing
+//! yggdrasil-install-system --preflight              step 1's checks and nothing else (root, with the plan or a two-part plan's first
+//!                                                    line on standard input: the medium, the disk, a manual layout; with nothing on
+//!                                                    standard input and no root: whether the computer started with UEFI): `DONE`, or
+//!                                                    `ERROR why`; changes nothing
 //! yggdrasil-install-system --disks                  the disks it could install onto (JSON), with their partitions and free space
 //! yggdrasil-install-system --probe DISK             one of them read as root (JSON, as --disks writes a disk): a FAT's free
 //!                                                    space, and whether each NTFS partition can be shrunk and how far
@@ -256,6 +260,13 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
         Ok(()) => code,
         Err(e) => traceback(ctx.sys, e),
     };
+    // `--preflight` with nothing on standard input: the checks that need no root and no plan (legacy boot)
+    if first == Some("--preflight") && bytes.iter().all(u8::is_ascii_whitespace) {
+        return match ctx.uefi_problem() {
+            Some(problem) => say(&mut ctx, "ERROR", &problem, 2),
+            None => say(&mut ctx, "DONE", "", 0),
+        };
+    }
     let Ok(plan) = read_plan(&bytes) else {
         return say(&mut ctx, "ERROR", "the plan is not JSON", 2);
     };
@@ -272,6 +283,14 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
     }
     if ctx.sys.euid() != 0 {
         return say(&mut ctx, "ERROR", &format!("{PROG} needs root"), 1);
+    }
+    // the install's step 1 alone, changing nothing: the window asks it before the question that starts the disk work
+    if first == Some("--preflight") {
+        return match ctx.preflight(&plan) {
+            Ok(()) => say(&mut ctx, "DONE", "", 0),
+            Err(Fail::Stop(m)) => say(&mut ctx, "ERROR", &m, 1),
+            Err(Fail::Crash(m)) => say(&mut ctx, "ERROR", &format!("unexpected: {m}"), 1),
+        };
     }
     let two_part = plan.at("stage").as_str() == Some("disk");
     let first = plan.clone();
