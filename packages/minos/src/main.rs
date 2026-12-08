@@ -365,9 +365,10 @@ fn open_event_viewer() -> Result<(), String> {
     Ok(())
 }
 
-/// What the ask over the trash is about: emptying it (how many items it holds) or deleting chosen items for good.
+/// What the ask over the trash is about: emptying it (the items it held when asking, the only ones that go) or deleting chosen
+/// items for good.
 enum TrashAsk {
-    Empty(usize),
+    Empty(Vec<PathBuf>),
     Items(Vec<PathBuf>),
 }
 
@@ -3193,10 +3194,11 @@ impl App {
         });
     }
 
-    /// Ask before the trash is emptied (once, naming how many items go), or say there is nothing to empty.
+    /// Ask before the trash is emptied (once, naming how many items go: those it holds now, nothing trashed after the ask), or
+    /// say there is nothing to empty.
     fn ask_empty_trash(&mut self) {
-        match fileops::trash_root().map(|r| fileops::trash_count(&r)) {
-            Some(n) if n > 0 => self.trash_ask = Some(TrashAsk::Empty(n)),
+        match fileops::trash_root().map(|r| fileops::trash_items(&r)) {
+            Some(items) if !items.is_empty() => self.trash_ask = Some(TrashAsk::Empty(items)),
             _ => self.status = format!("The {} is already empty", self.st.layout.trash_name()),
         }
     }
@@ -3210,7 +3212,7 @@ impl App {
     fn trash_ask_dialog(&mut self, ctx: &egui::Context) {
         let Some(ask) = &self.trash_ask else { return };
         let (title, question) = match ask {
-            TrashAsk::Empty(n) => (self.st.layout.empty_trash_label(), delete_question(*n, None)),
+            TrashAsk::Empty(items) => (self.st.layout.empty_trash_label(), delete_question(items.len(), None)),
             TrashAsk::Items(items) => {
                 let name = items.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
                 ("Delete for good", delete_question(items.len(), name.as_deref()))
@@ -3251,8 +3253,8 @@ impl App {
             if let (Some(root), Some(ask)) = (fileops::trash_root(), ask) {
                 let trash = self.st.layout.trash_name();
                 match ask {
-                    TrashAsk::Empty(_) => self.dev_job(ctx, format!("Emptying the {trash}"), move || {
-                        DevEvent::Done(fileops::emptied_status(&fileops::empty_trash(&root)), None)
+                    TrashAsk::Empty(items) => self.dev_job(ctx, format!("Emptying the {trash}"), move || {
+                        DevEvent::Done(fileops::emptied_status(&fileops::empty_trash(&root, &items)), None)
                     }),
                     TrashAsk::Items(items) => self.dev_job(ctx, format!("Deleting from the {trash}"), move || {
                         DevEvent::Done(fileops::emptied_status(&fileops::delete_from_trash(&root, &items)), None)
