@@ -133,22 +133,34 @@ listing (`7z l -slt`, read first; the bar says "reading the archive" meanwhile).
 the worker thread measures the hidden folder the tool unpacks into (`.minos-extracting-*` inside the destination) about every
 500 ms, less often when the tree is so big that measuring takes long (measuring never takes more than a fifth of the time), so the window
 never walks it. When the listing cannot be read the total is unknown: the bar then only slides, and the line shows the bytes
-so far and the time elapsed. The work goes through Heimdall's file guard for ZIP, tar and the single-file compressions, else
-7-Zip, always into that hidden folder and then moved into place (a name that is taken gets "name (2)"). Cancel kills the tool
-and everything it started (it runs as a process group of its own), removes the hidden folder, and removes the new folder when
-Extract to a new folder made it and it is still empty; files that were in the destination are never touched. When it ends the
-status line says "Extracted NAME" (or "Extracted to FOLDER"), "Stopped extracting NAME", or the reason it failed (a refusal by
-Heimdall keeps its reason: "Heimdall refused it: ..."), and the failed archive is listed in the panel with that reason. Code:
+so far and the time elapsed. A compressed tar (`.tar.gz`, `.tgz`, `.tar.xz`, `.tar.zst`, `.tar.bz2`, and a single compressed
+file) always has an unknown total: 7-Zip lists it as the one `.tar` inside, with a size gzip keeps modulo 4 GiB. The work goes through Heimdall's file guard for ZIP, tar and the single-file compressions, else
+7-Zip, always into that hidden folder and then moved into place (a name that is taken gets "name (2)"; each move is made with
+`renameat2(RENAME_NOREPLACE)`, so nothing that appears there meanwhile, not even a link that points nowhere, is replaced; a
+move that fails partway names what was already moved). Cancel kills the tool and everything it started (it runs as a process
+group of its own), removes the hidden folder, and removes the new folder when Extract to a new folder made it and it is still
+empty; so does any failure or refusal. Files that were in the destination are never touched. Quitting Minos cancels a running
+extraction or copy and waits up to 3 s for it to stop; the tool is also started with `PR_SET_PDEATHSIG`, so a Minos that is
+killed leaves no tool unpacking on, and the hidden folders a killed Minos left (`.minos-extracting-PID-N` of a process that is
+gone; never a link) are removed the next time something is extracted into that folder. When it ends the status line says
+"Extracted NAME" (or "Extracted to FOLDER"), "Stopped extracting NAME", "Not unpacked: NAME" for a refusal (its reason is in
+the pop-up below; the panel's line says only "Not unpacked"), or the reason it failed, which is listed in the panel too. A
+failure of the guard that is no verdict on the archive (its exit 2: the archive cannot be read, its folder cannot be made; a
+write failure such as a full disk) is such a plain failure, without a pop-up. Code:
 `extract_job` in `src/archive.rs`, the transfer in `src/transfers.rs` (`Job::extraction`), the status in `poll_transfer` in
 `src/main.rs`. Tests: `cargo test archive` and `cargo test transfers` in packages/minos (a made-up archive of eight files, a stand-in for the file
 guard that unpacks slowly, a stand-in's refusal, an unknown total, Cancel).
 
 **When Heimdall's file guard refuses an archive** (YGG-367), a pop-up in the middle of the window names the archive and the
 reason in plain words, from the fields of the guard's `extract --json` document (`kind`, `limit`, `value`, `max`, `allowable`):
-"This archive would unpack to 7.2 GB, more than the 512 MB limit" (or "... N times its own size, more than M times allowed",
-"This archive holds N files, more than M allowed"). Only a refusal of `kind` "bomb" with a `limit` and `allowable` true has
-**Allow** and **Don't allow**: Allow runs that one extraction again with `--allow-large` (the guard still checks every file, and
-refuses again, with only OK, when the caps stop it); it is never remembered, so the next archive, or this one another time, asks
+"This archive is over the 512 MiB limit" (the guard's `value` is where it stopped counting, never shown as a size; when
+Minos's own listing gives the total, and it is no compressed tar, "This archive unpacks to 7.2 GiB, over the 512 MiB limit"),
+"One file in this archive is over the 256 MiB limit" (`file-size`), "This archive unpacks to more than 100 times its own
+size", "This archive holds more than the 10000 files allowed". Sizes are 1024-based and labelled MiB and GiB. Only a refusal of
+`kind` "bomb" with a `limit` and `allowable` true has **Allow** and **Don't allow**: Allow runs that one extraction again with
+`--allow-large` (the guard still checks every file, and refuses again, with only OK, when the caps stop it); before that run
+Minos compares the listing's total with the free space on the destination and says so instead of starting when it does not
+fit; it is never remembered, so the next archive, or this one another time, asks
 again. A name that escapes, a trick, a file the checks refused or a damaged archive (`escape`, `trick`, `scan`, `other`) show only
 the reason and **OK**. Esc is Don't allow or OK. Don't allow leaves nothing: the guard removes what it wrote and Minos its hidden
 folder, and the status line says "Not unpacked: NAME". Several refusals ask one after the other. Code: `Refusal` and `guard_extract` in
