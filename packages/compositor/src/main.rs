@@ -32,6 +32,7 @@ mod headless;
 mod icons;
 mod input;
 mod keymap;
+mod ladder;
 mod laptop;
 mod look;
 mod outputmgmt;
