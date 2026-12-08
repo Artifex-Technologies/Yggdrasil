@@ -46,7 +46,8 @@
 //! `ERROR text` (the install stopped; nothing after this), `READY` (a two-part plan's first part is done), `TIMING {...}` (the
 //! timing record it also writes into the new system, src/timing.rs), `DONE ms` (finished: the computer can restart into the
 //! new system; `--check` says `DONE` alone). Exit codes: 0 done, 2 a plan that is refused (nothing was done), 1 the install
-//! stopped (or it was not run as root).
+//! stopped (or it was not run as root). One install at a time: it holds a lock for its whole run (src/lock.rs), and a second
+//! refuses. When the window is gone, its lines go to the journal instead (sys.rs, `say_line`) and the install goes on.
 //!
 //! The steps, what belongs to the operating system (its installer integration file and /etc/os-release) and the contract
 //! with the window are described in docs/INSTALLER.md.
@@ -58,6 +59,7 @@ pub mod conf;
 pub mod disks;
 pub mod esp;
 pub mod install;
+pub mod lock;
 pub mod medium;
 pub mod ntfs;
 pub mod plan;
@@ -286,12 +288,25 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
     }
     // the install's step 1 alone, changing nothing: the window asks it before the question that starts the disk work
     if first == Some("--preflight") {
+        // an install still running (its window killed, YGG-299): said before anything is agreed
+        if let Some(pid) = lock::holder(&ctx.host.install_lock) {
+            return say(&mut ctx, "ERROR", &lock::already_running(pid), 1);
+        }
         return match ctx.preflight(&plan) {
             Ok(()) => say(&mut ctx, "DONE", "", 0),
             Err(Fail::Stop(m)) => say(&mut ctx, "ERROR", &m, 1),
             Err(Fail::Crash(m)) => say(&mut ctx, "ERROR", &format!("unexpected: {m}"), 1),
         };
     }
+    // one install at a time, held until this program ends (YGG-299): a second refuses before anything runs
+    let _lock = match lock::take(&ctx.host.install_lock) {
+        Ok(lock::Taken::Ours(held)) => held,
+        Ok(lock::Taken::Theirs(pid)) => return say(&mut ctx, "ERROR", &lock::already_running(pid), 1),
+        Err(e) => {
+            let path = ctx.host.install_lock.clone();
+            return say(&mut ctx, "ERROR", &format!("the install's lock {path} could not be taken: {e}"), 1);
+        }
+    };
     let two_part = plan.at("stage").as_str() == Some("disk");
     let first = plan.clone();
     // the rest of a two-part plan: read as it comes, and when it came on the program's clock
@@ -327,11 +342,11 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
             panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()
         ),
     };
-    if let Err(e) = ctx.say("ERROR", &message) {
-        return traceback(ctx.sys, e);
+    // the new system is unmounted whether or not the line could be said (YGG-298: the window may have gone)
+    let said = ctx.say("ERROR", &message);
+    let unmounted = ctx.unmount_all();
+    match said.and(unmounted.map(|_| ())) {
+        Ok(()) => 1,
+        Err(e) => traceback(ctx.sys, e),
     }
-    if let Err(e) = ctx.unmount_all() {
-        return traceback(ctx.sys, e);
-    }
-    1
 }

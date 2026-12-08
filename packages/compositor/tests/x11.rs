@@ -390,9 +390,13 @@ fn an_x11_windows_picture_is_copied_for_the_docks_preview() {
         assert!(start.elapsed() < Duration::from_secs(10), "the X11 window opens: {:?}", comp.must("windows"));
         std::thread::sleep(Duration::from_millis(50));
     }
+    // listed once XWayland has made its surface, which may still be waiting for its first picture: drawn red a moment later
     let on_screen = comp.window("X11copy").unwrap();
-    let shot = comp.screenshot("HEADLESS-1");
-    assert!(shot.count((on_screen.at.0 + 20, on_screen.at.1 + 20, 100, 100), (255, 0, 0)) > 9000, "red on the screen: {on_screen:?}");
+    let start = Instant::now();
+    while comp.screenshot("HEADLESS-1").count((on_screen.at.0 + 20, on_screen.at.1 + 20, 100, 100), (255, 0, 0)) <= 9000 {
+        assert!(start.elapsed() < Duration::from_secs(10), "red on the screen: {on_screen:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     // the dock's way: the window list, then a copy of the window alone
     let mut p = comp.connect();

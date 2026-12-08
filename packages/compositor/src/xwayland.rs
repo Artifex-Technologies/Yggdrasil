@@ -880,17 +880,43 @@ impl XwmHandler for App {
             self.loop_handle.remove(t);
         }
         let was = self.x11_display.take();
-        let handle = self.loop_handle.clone();
-        let again = watch(self, &handle, was).or_else(|_| watch(self, &handle, None));
-        match again {
-            Ok(n) if Some(n) == was => {
-                eprintln!("yggdrasil-compositor: XWayland went away; it starts again with the next X11 program (DISPLAY=:{n})")
+        rebind(self, was, std::time::Instant::now() + REBIND_WAIT);
+    }
+}
+
+/// How long the display XWayland had is waited for once it went away. Its connection to the window manager can close a
+/// moment before the dying XWayland lets go of the display's listening sockets (its other files close one after another as it
+/// ends): binding them again at once then failed with "address in use", and X11 programs were moved to another display, one
+/// the programs already told DISPLAY do not know (seen in 1 of 4 runs of tests/x11.rs under load, 2026-12-08).
+const REBIND_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const REBIND_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Watch the display `was` again for the next X11 program, tried again every REBIND_EVERY until `until`; then any free one.
+fn rebind(app: &mut App, was: Option<u32>, until: std::time::Instant) {
+    use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+    let handle = app.loop_handle.clone();
+    let again = match watch(app, &handle, was) {
+        Err(_) if was.is_some() && std::time::Instant::now() < until => {
+            let retry = handle.insert_source(Timer::from_duration(REBIND_EVERY), move |_, _, app| {
+                rebind(app, was, until);
+                TimeoutAction::Drop
+            });
+            if retry.is_ok() {
+                return;
             }
-            Ok(n) => {
-                eprintln!("yggdrasil-compositor: XWayland went away; X11 programs now use DISPLAY=:{n} (the old display was not free)")
-            }
-            Err(e) => eprintln!("yggdrasil-compositor: XWayland went away and X11 programs cannot start again ({e})"),
+            watch(app, &handle, None)
         }
+        Err(_) => watch(app, &handle, None),
+        ok => ok,
+    };
+    match again {
+        Ok(n) if Some(n) == was => {
+            eprintln!("yggdrasil-compositor: XWayland went away; it starts again with the next X11 program (DISPLAY=:{n})")
+        }
+        Ok(n) => {
+            eprintln!("yggdrasil-compositor: XWayland went away; X11 programs now use DISPLAY=:{n} (the old display was not free)")
+        }
+        Err(e) => eprintln!("yggdrasil-compositor: XWayland went away and X11 programs cannot start again ({e})"),
     }
 }
 
