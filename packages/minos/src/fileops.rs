@@ -662,10 +662,16 @@ fn trash_subdir(root: &Path, name: &str) -> Result<Option<PathBuf>, String> {
     }
 }
 
-/// How many items are in the trash at `root` (what is in its `files` folder).
-pub fn trash_count(root: &Path) -> usize {
-    trash_subdir(root, "files").ok().flatten().and_then(|d| std::fs::read_dir(d).ok()).map(|r| r.count()).unwrap_or(0)
+/// The items in the trash at `root` (the entries of its `files` folder), as they are when the user is asked: emptying deletes
+/// these and nothing that was trashed after the question.
+pub fn trash_items(root: &Path) -> Vec<PathBuf> {
+    let Some(files) = trash_subdir(root, "files").ok().flatten() else { return Vec::new() };
+    std::fs::read_dir(files).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default()
 }
+
+/// How old a record without an item must be before emptying removes it: the `trash` crate writes the record first and moves the
+/// item after it, so a younger one may belong to an item being trashed right now.
+const ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// What emptying the trash did: how many items went, and a line for each that did not.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -674,11 +680,13 @@ pub struct Emptied {
     pub failed: Vec<String>,
 }
 
-/// Delete everything in the trash at `root` for good: each item in `files` and its record in `info` (freedesktop trash
-/// specification), records left without an item, and the size cache. A failure is noted and the rest goes on. Only the inside of
-/// `files` and `info` is touched, and a link is removed as a link, never followed; a `files` or `info` that is itself a link
-/// leaves that part untouched.
-pub fn empty_trash(root: &Path) -> Emptied {
+/// Empty the trash at `root` for good: delete `items` (what [`trash_items`] listed when the user was asked; an item trashed after
+/// that stays) with their records in `info` (freedesktop trash specification), records left without an item for at least
+/// [`ORPHAN_AGE`], and the size cache. An item that is already gone is skipped; a failure is noted and the rest goes on. Only
+/// entries directly in `files` and `info` are touched, and a link is removed as a link, never followed; a `files` or `info` that
+/// is itself a link leaves that part untouched.
+pub fn empty_trash(root: &Path, items: &[PathBuf]) -> Emptied {
+    use std::os::unix::ffi::OsStrExt;
     let mut out = Emptied::default();
     let files = trash_subdir(root, "files").unwrap_or_else(|e| {
         out.failed.push(e);
@@ -689,25 +697,35 @@ pub fn empty_trash(root: &Path) -> Emptied {
         None
     });
     if let Some(files) = &files {
-        match std::fs::read_dir(files) {
-            Ok(rd) => {
-                for e in rd.flatten() {
-                    match remove_item(&e.path(), info.as_deref().and_then(|i| record_of(i, &e.path()))) {
-                        Ok(()) => out.removed += 1,
-                        Err(err) => out.failed.push(format!("{}: {err}", e.file_name().to_string_lossy())),
-                    }
-                }
+        for item in items {
+            let name = item.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if item.parent() != Some(files.as_path()) || item.file_name().is_none() {
+                out.failed.push(format!("{name}: not in the trash"));
+                continue;
             }
-            Err(e) => out.failed.push(format!("{}: {e}", files.display())),
+            match remove_item(item, info.as_deref().and_then(|i| record_of(i, item))) {
+                Ok(()) => out.removed += 1,
+                // restored or deleted since the question
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => out.failed.push(format!("{name}: {e}")),
+            }
         }
     }
-    // a record whose item is gone (an earlier failure left it, or the item was removed by hand)
+    // a record whose item is gone (an earlier failure left it, or the item was removed by hand), once it is old enough not to
+    // belong to an item that is being trashed right now
     if let (Some(info), Some(files)) = (&info, &files) {
+        let now = std::time::SystemTime::now();
         for e in std::fs::read_dir(info).into_iter().flatten().flatten() {
+            let name = e.file_name();
+            let Some(item) = name.as_bytes().strip_suffix(b".trashinfo") else { continue };
+            if item.is_empty() || std::fs::symlink_metadata(files.join(std::ffi::OsStr::from_bytes(item))).is_ok() {
+                continue;
+            }
             let p = e.path();
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let Some(item) = name.strip_suffix(".trashinfo") else { continue };
-            if std::fs::symlink_metadata(files.join(item)).is_err() {
+            let old = std::fs::symlink_metadata(&p)
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age >= ORPHAN_AGE));
+            if old {
                 let _ = std::fs::remove_file(&p);
             }
         }
@@ -798,8 +816,11 @@ fn owner_name(uid: u32) -> String {
 }
 
 /// Where the record of `item` (an entry of `Trash/files`) is: `Trash/info/<name>.trashinfo`.
+/// The name is kept byte for byte, so a name that is not UTF-8 finds its own record.
 fn record_of(info: &Path, item: &Path) -> Option<PathBuf> {
-    Some(info.join(format!("{}.trashinfo", item.file_name()?.to_string_lossy())))
+    let mut name = item.file_name()?.to_os_string();
+    name.push(".trashinfo");
+    Some(info.join(name))
 }
 
 /// Whether `item` is inside the trash's `files` folder `files` at any depth, by a path of real folders only: no `..`, and no
@@ -981,8 +1002,9 @@ fn same_tree(a: &Path, b: &Path) -> io::Result<bool> {
 }
 
 /// Put the trashed `item` at `dest` and drop its `record`. On the same filesystem it is one rename that cannot replace anything.
-/// On another it is copied (nothing overwritten), checked, and only then removed from the trash; any failure leaves the trashed
-/// item whole and removes the half-made copy.
+/// On another it is copied into a folder of its own next to `dest`, checked, written to the disk, moved to `dest` only if that
+/// is still free, and only then removed from the trash; any failure leaves the trashed item whole, removes only that copy, and
+/// never touches what is at `dest`.
 fn put_back(item: &Path, dest: &Path, record: &Path) -> Result<(), String> {
     let fail = |e: io::Error| format!("{}: {e}", dest.display());
     match rename_no_replace(item, dest) {
@@ -994,30 +1016,83 @@ fn put_back(item: &Path, dest: &Path, record: &Path) -> Result<(), String> {
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
         Err(e) => return Err(fail(e)),
     }
-    // the place is on another filesystem than the trash
-    match copy_new(item, dest, &Progress::default()) {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(taken(dest)),
-        Err(e) => {
-            discard_copy(dest);
-            return Err(fail(e));
-        }
-        Ok(()) => {}
+    // the place is on another filesystem than the trash (the kernel says so before it looks at the place): a taken place is
+    // named before anything is copied; place_copy checks again in the step that moves the copy there
+    if std::fs::symlink_metadata(dest).is_ok() {
+        return Err(taken(dest));
     }
-    if !same_tree(item, dest).unwrap_or(false) {
-        discard_copy(dest);
-        return Err(format!("{}: the copy did not match the original, so it stays in the trash", dest.display()));
-    }
+    place_copy(item, dest)?;
     remove_item(item, Some(record.to_path_buf()))
         .map_err(|e| format!("{}: put back, but it could not be removed from the trash: {e}", dest.display()))
 }
 
-/// Remove a half-made or unverified copy that this restore made (a link as a link).
-fn discard_copy(dest: &Path) {
-    let _ = match std::fs::symlink_metadata(dest) {
-        Ok(m) if m.is_dir() => std::fs::remove_dir_all(dest),
-        Ok(_) => std::fs::remove_file(dest),
-        Err(_) => Ok(()),
-    };
+/// Copy `item` to `dest` on another filesystem without ever touching what is at `dest`: the copy is made in a new private
+/// folder next to `dest` (a hidden `.minos-restore-…`), compared with the original, synced to the disk file by file, then moved
+/// to `dest` in one step that fails if the place is taken ([`rename_no_replace`]), and the parent folder is synced. On any
+/// failure the private folder and the half-made copy in it are removed (read-only folders too, as [`remove_tree`] does) and a
+/// copy that cannot be removed is named.
+fn place_copy(item: &Path, dest: &Path) -> Result<(), String> {
+    let fail = |e: io::Error| format!("{}: {e}", dest.display());
+    let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else { return Err(format!("{}: no name", dest.display())) };
+    let stage = new_stage(parent).map_err(fail)?;
+    let staged = stage.join(name);
+    let placed = (|| -> Result<(), String> {
+        copy_new(item, &staged, &Progress::default()).map_err(fail)?;
+        if !same_tree(item, &staged).unwrap_or(false) {
+            return Err(format!("{}: the copy did not match the original, so it stays in the trash", dest.display()));
+        }
+        sync_tree(&staged).map_err(fail)?;
+        match rename_no_replace(&staged, dest) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(taken(dest)),
+            Err(e) => Err(fail(e)),
+        }
+    })();
+    let cleaned = remove_tree(&stage);
+    if let Err(e) = placed {
+        return Err(match cleaned {
+            Ok(()) => e,
+            Err(c) => format!("{e}; the half-made copy in {} could not be removed: {c}", stage.display()),
+        });
+    }
+    // the copy is in place; the rename (and the removal of the private folder) must be on the disk before the original goes
+    std::fs::File::open(parent)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| format!("{}: put back, but it could not be written to the disk, so it also stays in the trash: {e}", dest.display()))
+}
+
+/// A new, empty folder only this user can use, made inside `parent` with a name nothing else has (made with `mkdir`, which
+/// fails rather than reuse a folder that is already there).
+fn new_stage(parent: &Path) -> io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let mut last = None;
+    for _ in 0..100 {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let p = parent.join(format!(".minos-restore-{}-{nanos:x}-{n}", std::process::id()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&p) {
+            Ok(()) => return Ok(p),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::other("no free name for the copy")))
+}
+
+/// Write every file and folder of the copy at `p` to the disk (`fsync`); links are kept in their folder's entry, which the
+/// folder's own sync covers.
+fn sync_tree(p: &Path) -> io::Result<()> {
+    let m = std::fs::symlink_metadata(p)?;
+    if m.file_type().is_symlink() {
+        return Ok(());
+    }
+    if m.is_dir() {
+        for e in std::fs::read_dir(p)? {
+            sync_tree(&e?.path())?;
+        }
+    }
+    std::fs::File::open(p)?.sync_all()
 }
 
 /// Put the chosen items of the trash at `root` back where their records say (`Path=`; the home trash only), making missing
@@ -1416,16 +1491,17 @@ mod tests {
         std::fs::write(root.join("info/a.txt.trashinfo"), "[Trash Info]").unwrap();
         std::fs::write(root.join("info/folder.trashinfo"), "[Trash Info]").unwrap();
         std::fs::write(root.join("info/old.trashinfo"), "[Trash Info]").unwrap();
+        age(&root.join("info/old.trashinfo"));
         std::fs::write(root.join("directorysizes"), "").unwrap();
         // outside the trash: a file a trashed link points at, and a neighbour
         let outside = d.join("outside.txt");
         std::fs::write(&outside, "keep").unwrap();
         std::os::unix::fs::symlink(&outside, root.join("files/link")).unwrap();
         std::fs::write(d.join("neighbour.txt"), "keep").unwrap();
-        assert_eq!(trash_count(&root), 3);
-        let r = empty_trash(&root);
+        assert_eq!(trash_items(&root).len(), 3);
+        let r = empty_trash(&root, &trash_items(&root));
         assert_eq!(r, Emptied { removed: 3, failed: vec![] });
-        assert_eq!(trash_count(&root), 0);
+        assert_eq!(trash_items(&root).len(), 0);
         assert_eq!(std::fs::read_dir(root.join("info")).unwrap().count(), 0, "records go, orphans too");
         assert!(!root.join("directorysizes").exists());
         assert!(outside.exists() && d.join("neighbour.txt").exists(), "a trashed link is removed, not followed");
@@ -1441,12 +1517,12 @@ mod tests {
         std::fs::write(elsewhere.join("keep.txt"), "keep").unwrap();
         std::fs::create_dir_all(&root).unwrap();
         std::os::unix::fs::symlink(&elsewhere, root.join("files")).unwrap();
-        assert_eq!(trash_count(&root), 0);
-        let r = empty_trash(&root);
+        assert_eq!(trash_items(&root).len(), 0);
+        let r = empty_trash(&root, &trash_items(&root));
         assert_eq!(r.removed, 0);
         assert_eq!(r.failed.len(), 1);
         assert!(elsewhere.join("keep.txt").exists());
-        assert_eq!(empty_trash(&d.join("missing")), Emptied::default(), "no trash at all is nothing to do");
+        assert_eq!(empty_trash(&d.join("missing"), &[]), Emptied::default(), "no trash at all is nothing to do");
     }
 
     /// A trash with the given items, each with a record naming `Path=` (as the `trash` crate writes them).
@@ -1479,7 +1555,7 @@ mod tests {
         assert!(!root.join("files/a.txt").exists() && !root.join("info/a.txt.trashinfo").exists());
         assert!(root.join("files/b.txt").exists() && root.join("info/b.txt.trashinfo").exists());
         assert!(outside.exists(), "a trashed link is removed, not followed");
-        assert_eq!(trash_count(&root), 2);
+        assert_eq!(trash_items(&root).len(), 2);
     }
 
     #[test]
@@ -1576,7 +1652,7 @@ mod tests {
         assert_eq!((r.restored, r.failed.len()), (2, 0), "{:?}", r.failed);
         assert_eq!(std::fs::read_to_string(d.join("back/dir/in.txt")).unwrap(), "in");
         assert!(std::fs::symlink_metadata(d.join("back/lnk")).unwrap().file_type().is_symlink());
-        assert_eq!(trash_count(&root), 0);
+        assert_eq!(trash_items(&root).len(), 0);
     }
 
     #[test]
@@ -1690,8 +1766,150 @@ mod tests {
         let r = restore_from_trash(&root, &[root.join("files/dir")]);
         assert_eq!((r.restored, r.failed.len()), (0, 1), "{:?}", r.failed);
         assert!(!far.join("back/dir").exists(), "the half-made copy is gone");
+        assert_eq!(std::fs::read_dir(far.join("back")).unwrap().count(), 0, "and so is the private folder it was made in");
         assert!(root.join("files/dir/a.txt").exists() && root.join("info/dir.trashinfo").exists());
         let _ = std::fs::remove_dir_all(far);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Give the file at `p` a modified time two minutes ago (older than [`ORPHAN_AGE`]).
+    fn age(p: &Path) {
+        let t = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+        std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+    }
+
+    fn mkfifo(p: &Path) {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    }
+
+    /// No private copy folder of a restore is left in `dir`.
+    fn no_stage_in(dir: &Path) -> bool {
+        std::fs::read_dir(dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".minos-restore"))
+    }
+
+    #[test]
+    fn a_failed_restore_to_another_filesystem_never_touches_what_is_at_the_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(far) = other_filesystem("xdev-keep") else { return };
+        let (d, root) = trash_with("restore-xdev-keep", &[("secret.txt", ""), ("pipe", "")]);
+        let back = far.join("back");
+        std::fs::create_dir_all(back.join("pipe")).unwrap();
+        std::fs::write(back.join("secret.txt"), "mine").unwrap();
+        std::fs::write(back.join("pipe/inside.txt"), "mine too").unwrap();
+        // a trashed file that cannot be read (as root it can, and then the place being taken stops it)
+        std::fs::set_permissions(root.join("files/secret.txt"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        // a trashed fifo whose place is a folder with a file in it
+        std::fs::remove_file(root.join("files/pipe")).unwrap();
+        mkfifo(&root.join("files/pipe"));
+        for n in ["secret.txt", "pipe"] {
+            std::fs::write(root.join("info").join(format!("{n}.trashinfo")), format!("[Trash Info]\nPath={}\n", back.join(n).display()))
+                .unwrap();
+        }
+        let keeps = || {
+            assert_eq!(std::fs::read_to_string(back.join("secret.txt")).unwrap(), "mine");
+            assert_eq!(std::fs::read_to_string(back.join("pipe/inside.txt")).unwrap(), "mine too");
+            assert!(no_stage_in(&back));
+            for n in ["secret.txt", "pipe"] {
+                assert!(std::fs::symlink_metadata(root.join("files").join(n)).is_ok());
+                assert!(root.join("info").join(format!("{n}.trashinfo")).exists());
+            }
+        };
+        let r = restore_from_trash(&root, &[root.join("files/secret.txt"), root.join("files/pipe")]);
+        assert_eq!((r.restored, r.failed.len()), (0, 2), "{:?}", r.failed);
+        keeps();
+        // the copy step on its own (the place taken after the first look): the copy fails, or the move does, and only the copy goes
+        for n in ["secret.txt", "pipe"] {
+            assert!(place_copy(&root.join("files").join(n), &back.join(n)).is_err());
+            keeps();
+        }
+        std::fs::set_permissions(root.join("files/secret.txt"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        let _ = std::fs::remove_dir_all(far);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_copy_with_a_read_only_folder_that_cannot_be_placed_is_removed_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(far) = other_filesystem("xdev-ro") else { return };
+        let d = tmp("restore-xdev-ro");
+        let item = d.join("proj");
+        std::fs::create_dir_all(item.join("ro")).unwrap();
+        std::fs::write(item.join("ro/f.txt"), "f").unwrap();
+        std::fs::set_permissions(item.join("ro"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        // the place is taken when the copy is moved there: the whole copy, read-only folder and all, has to go
+        std::fs::write(far.join("proj"), "theirs").unwrap();
+        let e = place_copy(&item, &far.join("proj")).unwrap_err();
+        assert!(e.contains("already exists") && !e.contains("could not be removed"), "{e}");
+        assert_eq!(std::fs::read_to_string(far.join("proj")).unwrap(), "theirs");
+        assert!(no_stage_in(&far), "no half copy is left");
+        assert!(item.join("ro/f.txt").exists());
+        std::fs::set_permissions(item.join("ro"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(far);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn emptying_deletes_only_what_was_asked_about_and_keeps_young_records() {
+        let (d, root) = trash_with("empty-snapshot", &[("a.txt", "/x/a.txt"), ("b.txt", "/x/b.txt")]);
+        let asked = trash_items(&root);
+        assert_eq!(asked.len(), 2);
+        // trashed after the question
+        std::fs::write(root.join("files/late.txt"), "late").unwrap();
+        std::fs::write(root.join("info/late.txt.trashinfo"), "[Trash Info]\nPath=/x/late.txt\n").unwrap();
+        // the record of an item being trashed right now (the trash crate writes it before it moves the item)
+        std::fs::write(root.join("info/coming.txt.trashinfo"), "[Trash Info]\nPath=/x/coming.txt\n").unwrap();
+        // an old record left without its item
+        std::fs::write(root.join("info/stale.txt.trashinfo"), "[Trash Info]\nPath=/x/stale.txt\n").unwrap();
+        age(&root.join("info/stale.txt.trashinfo"));
+        // one of the asked items was restored meanwhile: it is skipped, not a failure
+        std::fs::remove_file(root.join("files/b.txt")).unwrap();
+        let r = empty_trash(&root, &asked);
+        assert_eq!(r, Emptied { removed: 1, failed: vec![] });
+        assert!(!root.join("files/a.txt").exists() && !root.join("info/a.txt.trashinfo").exists());
+        assert!(root.join("files/late.txt").exists() && root.join("info/late.txt.trashinfo").exists(), "trashed after the ask");
+        assert!(root.join("info/coming.txt.trashinfo").exists(), "a young record may belong to an item on its way");
+        assert!(!root.join("info/stale.txt.trashinfo").exists(), "an old orphan record goes");
+        // an item outside the trash is never deleted through this
+        let outside = d.join("outside.txt");
+        std::fs::write(&outside, "keep").unwrap();
+        let r = empty_trash(&root, std::slice::from_ref(&outside));
+        assert_eq!((r.removed, r.failed.len()), (0, 1));
+        assert!(outside.exists());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_finds_its_own_record() {
+        use std::os::unix::ffi::OsStrExt;
+        let (d, root) = trash_with("non-utf8", &[]);
+        let raw = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+        let record = |n: &std::ffi::OsStr| {
+            let mut r = n.to_os_string();
+            r.push(".trashinfo");
+            root.join("info").join(r)
+        };
+        let place = d.join("home");
+        std::fs::create_dir_all(&place).unwrap();
+        // restore finds the record by the name's bytes
+        std::fs::write(root.join("files").join(raw), "x").unwrap();
+        std::fs::write(record(raw), format!("[Trash Info]\nPath={}/caf%E9.txt\n", place.display())).unwrap();
+        let r = restore_from_trash(&root, &[root.join("files").join(raw)]);
+        assert_eq!((r.restored, r.failed.len()), (1, 0), "{:?}", r.failed);
+        assert!(place.join(raw).exists() && !record(raw).exists());
+        // emptying keeps an old record whose item is still there (not asked about), and removes the item's record with it
+        let other = std::ffi::OsStr::from_bytes(b"na\xefve");
+        std::fs::write(root.join("files").join(raw), "x").unwrap();
+        std::fs::write(record(raw), "[Trash Info]\nPath=/x\n").unwrap();
+        std::fs::write(root.join("files").join(other), "x").unwrap();
+        std::fs::write(record(other), "[Trash Info]\nPath=/x\n").unwrap();
+        age(&record(other));
+        let r = empty_trash(&root, &[root.join("files").join(raw)]);
+        assert_eq!(r, Emptied { removed: 1, failed: vec![] });
+        assert!(!record(raw).exists(), "the item's record went with it");
+        assert!(record(other).exists(), "a record whose item is there is no orphan");
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -1743,7 +1961,7 @@ mod tests {
         mode(&item.join("sub/locked"), 0o000);
         mode(&item.join("sub"), 0o555);
         mode(&item, 0o555);
-        let r = empty_trash(&root);
+        let r = empty_trash(&root, &trash_items(&root));
         assert_eq!((r.removed, r.failed.clone()), (1, vec![]));
         assert!(std::fs::read_dir(root.join("files")).unwrap().next().is_none());
         assert!(!root.join("info/proj.trashinfo").exists());
@@ -1772,7 +1990,7 @@ mod tests {
         std::fs::create_dir_all(root.join("info")).unwrap();
         std::os::unix::fs::symlink(&outside, root.join("files/lnk")).unwrap();
         std::os::unix::fs::symlink(&outside, root.join("files/box/inner")).unwrap();
-        let r = empty_trash(&root);
+        let r = empty_trash(&root, &trash_items(&root));
         assert_eq!((r.removed, r.failed.clone()), (2, vec![]));
         assert!(outside.join("keep").exists());
         assert_eq!(std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o555, "not changed through the link");
