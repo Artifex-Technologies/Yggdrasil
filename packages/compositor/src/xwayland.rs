@@ -145,6 +145,23 @@ fn is_helper(x: &X11Surface) -> bool {
     matches!(x.window_type(), Some(T::Menu | T::DropdownMenu | T::PopupMenu | T::Tooltip | T::Notification | T::Splash))
 }
 
+/// A helper window, drawn but kept out of the way (YGG-156): no dock, window list or switcher entry, no decorations, and it does
+/// not take the keyboard from a window that has it when it is shown (a click on it still gives it the keyboard). Wine marks its
+/// tool windows (WS_EX_TOOLWINDOW) and windows that must not be activated (WS_EX_NOACTIVATE) skip-taskbar and skip-pager, and
+/// makes 1x1 windows for its own use; a window whose input hint is False and that does not take part in WM_TAKE_FOCUS wants
+/// no keyboard at all (ICCCM's "no input"). A full screen window is never one (a game may say skip-taskbar).
+pub fn is_quiet(size: (i32, i32), skip_taskbar: bool, skip_pager: bool, fullscreen: bool, no_input: bool) -> bool {
+    !fullscreen && ((size.0 <= 1 && size.1 <= 1) || (skip_taskbar && skip_pager) || no_input)
+}
+
+/// Marks a window found quiet when it was shown: decided once, so it is never listed after it was not, or the other way round.
+struct Quiet;
+
+/// Was this window a helper window (`is_quiet`) when it was shown?
+pub fn is_quiet_window(w: &Window) -> bool {
+    w.user_data().get::<Quiet>().is_some()
+}
+
 /// The same X11 window? (compared by id: an X11Surface stops comparing equal to itself once its window is destroyed)
 fn same(a: &X11Surface, b: &X11Surface) -> bool {
     a.xwm_id() == b.xwm_id() && a.window_id() == b.window_id()
@@ -483,13 +500,14 @@ impl XWaylandShellHandler for App {
         self.wake();
         let Some(w) = self.x11_window(&window) else { return };
         // window controls for an X11 window that does not draw its own (Steam and most games say they draw their own, or none)
-        let decorate = self.decorates_all() || !window.is_decorated();
+        let decorate = (self.decorates_all() || !window.is_decorated()) && !is_quiet_window(&w);
         // one that asked to start minimized goes out of sight before it is listed, so it never has the keyboard
         if w.user_data().get::<StartsMinimized>().is_some() {
             self.minimize_surface(&surface);
         }
+        let quiet_behind = is_quiet_window(&w) && self.focused_window().is_some();
         self.adopt(&w, &surface, decorate);
-        if !self.is_minimized(&w) {
+        if !self.is_minimized(&w) && !quiet_behind {
             self.mark_active(&w);
         }
     }
@@ -545,6 +563,10 @@ impl XwmHandler for App {
         let w = Window::new_x11_window(window.clone());
         if start_minimized {
             w.user_data().insert_if_missing(|| StartsMinimized);
+        }
+        let no_input = window.input_model() == smithay::xwayland::xwm::WmInputModel::None;
+        if is_quiet((geo.size.w, geo.size.h), window.is_skip_taskbar(), window.is_skip_pager(), window.is_fullscreen(), no_input) {
+            w.user_data().insert_if_missing(|| Quiet);
         }
         // The X window goes where any would, its client-side shadow (_GTK_FRAME_EXTENTS) inside; the compositor keeps the window
         // less that shadow, as a Wayland window's geometry. Or back where the program's last window closed (places.rs).
@@ -725,6 +747,27 @@ impl XwmHandler for App {
     fn unfullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
         if let Some(w) = self.x11_window(&window) {
             self.restore_window(&w);
+        }
+    }
+
+    /// A program asks for one of its windows to be the active one (`_NET_ACTIVE_WINDOW`: Wine 10 and later bring a window to
+    /// the foreground so). Granted when it comes from the window that has the keyboard: the request names it as the one active
+    /// now, or the window is itself, or of the same program (_NET_WM_PID). Anything else may not take the keyboard from what
+    /// the person uses: the window is marked as wanting attention instead.
+    fn active_window_request(&mut self, _xwm: XwmId, window: X11Surface, _timestamp: u32, currently_active: Option<X11Surface>) {
+        let Some(s) = window.wl_surface() else { return };
+        let focused = match self.keyboard.current_focus() {
+            Some(KbFocus::X11(x)) => Some(x),
+            _ => None,
+        };
+        let granted = focused.as_ref().is_some_and(|f| {
+            same(f, &window) || currently_active.as_ref().is_some_and(|c| same(c, f)) || (f.pid().is_some() && f.pid() == window.pid())
+        });
+        debug(|| format!("activation asked for {}: {}", window.window_id(), if granted { "granted" } else { "refused" }));
+        if granted {
+            self.activate_surface(&s);
+        } else {
+            let _ = window.set_demands_attention(true);
         }
     }
 
@@ -1016,6 +1059,18 @@ mod tests {
         assert_eq!(fit_in(zone, r(132, 132, 1373, 1080)), r(0, 40, 1280, 680), "Steam's window, shrunk and moved on");
         assert_eq!(fit_in(zone, r(100, 100, 400, 300)), r(100, 100, 400, 300), "a window that fits is left alone");
         assert_eq!(fit_in(zone, r(1100, 600, 400, 300)), r(880, 420, 400, 300), "moved back on at the edge");
+    }
+
+    #[test]
+    fn helper_windows_are_told_apart_from_windows() {
+        // (size, skip-taskbar, skip-pager, full screen, no input)
+        assert!(!is_quiet((640, 480), false, false, false, false), "a window");
+        assert!(!is_quiet((300, 120), true, false, false, false), "a Wine message box: skip-taskbar only");
+        assert!(is_quiet((200, 300), true, true, false, false), "a tool window: skip-taskbar and skip-pager");
+        assert!(is_quiet((1, 1), false, false, false, false), "a 1x1 helper");
+        assert!(is_quiet((300, 200), false, false, false, true), "a window that takes no keyboard");
+        assert!(!is_quiet((1920, 1080), true, true, true, false), "a full screen game that says skip-taskbar");
+        assert!(!is_quiet((1, 1), true, true, true, true), "full screen is never a helper");
     }
 
     #[test]

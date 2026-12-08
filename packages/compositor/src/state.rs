@@ -1785,8 +1785,9 @@ impl App {
         self.opened_at.push(surface.clone());
         self.foreign_added(window);
         self.retile();
-        // one that opened minimized (an X11 window that asked to) leaves the keyboard where it is
-        if self.is_minimized(window) {
+        // one that opened minimized (an X11 window that asked to) leaves the keyboard where it is, and so does a helper window
+        // that takes no keyboard (Wine's tool and no-activate windows, 1x1 helpers: xwayland.rs, is_quiet) while a window has it
+        if self.is_minimized(window) || (crate::xwayland::is_quiet_window(window) && self.focused_window().is_some()) {
             return;
         }
         // the others are told they are no longer active (a full screen game under it would think it still has the keyboard)
@@ -1849,7 +1850,8 @@ impl App {
         // the active look goes to the window now in front, and so does the keyboard, unless a panel's pop-up has it (the
         // calendar open while a program ends): what is typed belongs to what is open. The window in front is then the one used
         // last, so the keyboard goes to it when the pop-up goes (keyboard_check, focus_back)
-        let next = self.space.elements().rev().find(|w| surface_of(w).is_some()).cloned();
+        // (a helper window that takes no keyboard is passed over: xwayland.rs, is_quiet)
+        let next = self.space.elements().rev().find(|w| surface_of(w).is_some() && !crate::xwayland::is_quiet_window(w)).cloned();
         if let Some(w) = &next {
             self.mark_active(w);
         }
@@ -1926,6 +1928,11 @@ impl App {
         self.keyboard.current_focus().and_then(|f| f.surface())
     }
 
+    /// The window that has the keyboard, if a window has it.
+    pub fn focused_window(&self) -> Option<Window> {
+        self.focused_surface().and_then(|s| self.window_for(&s))
+    }
+
     /// Show `window` as the active one and all others as not (Wayland windows hear it with their next configure).
     pub fn mark_active(&mut self, window: &Window) {
         for w in self.space.elements() {
@@ -1950,10 +1957,13 @@ impl App {
         // brought back for good (it was only on show with the minimized ones)
         self.peek.retain(|s| s != surface);
         let Some(window) = self.shown_window(surface) else { return };
-        self.space.raise_element(&window, true);
+        // its dialogs come with it, and one that must be answered first gets the keyboard (stacking.rs)
+        self.raise_with_dialogs(&window);
+        let window = self.keyboard_owner(&window);
+        let Some(surface) = surface_of(&window) else { return };
         self.mark_active(&window);
         self.give_keyboard(Some(surface.clone()), SERIAL_COUNTER.next_serial());
-        self.touch_focus(surface);
+        self.touch_focus(&surface);
     }
 
     /// A minimized window back on the desktop where it was (not yet raised or given the keyboard).
@@ -2644,7 +2654,9 @@ impl App {
     /// The switcher's cards, most recently used first: every window, those of a group (`groups`) together on one card at the
     /// place of the one of them used last.
     fn switcher_entries(&self) -> Vec<Vec<WlSurface>> {
-        let existing: Vec<WlSurface> = self.all_windows().iter().filter_map(|(w, _)| surface_of(w)).collect();
+        // (not the helper windows that are not listed either: xwayland.rs, is_quiet)
+        let existing: Vec<WlSurface> =
+            self.all_windows().iter().filter(|(w, _)| !crate::xwayland::is_quiet_window(w)).filter_map(|(w, _)| surface_of(w)).collect();
         let mut list: Vec<WlSurface> = self.focus_order.iter().filter(|s| existing.contains(s)).cloned().collect();
         for s in existing {
             if !list.contains(&s) {
@@ -3567,7 +3579,9 @@ impl App {
             },
             None => return,
         };
-        self.space.raise_element(&window, true);
+        // its dialogs come with it, and one that must be answered first gets the keyboard (stacking.rs)
+        self.raise_with_dialogs(&window);
+        let window = self.keyboard_owner(&window);
         let surface = surface_of(&window);
         self.mark_active(&window);
         if let Some(s) = &surface {

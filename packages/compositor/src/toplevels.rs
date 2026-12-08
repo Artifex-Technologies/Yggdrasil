@@ -88,6 +88,10 @@ fn send(handle: &ZwlrForeignToplevelHandleV1, old: &Told, new: &Told) {
 
 impl App {
     fn new_handle(&mut self, mgr: &ZwlrForeignToplevelManagerV1, window: &Window, minimized: bool) {
+        // a helper window (Wine's tool and no-activate windows, 1x1 helpers) gets no dock entry: xwayland.rs, is_quiet
+        if crate::xwayland::is_quiet_window(window) {
+            return;
+        }
         let (Some(client), Some(surface)) = (mgr.client(), state::surface_of(window)) else { return };
         let dh = self.display_handle.clone();
         let Ok(handle) = client.create_resource::<ZwlrForeignToplevelHandleV1, WlSurface, App>(&dh, mgr.version(), surface.clone()) else {
@@ -104,7 +108,7 @@ impl App {
         for m in self.toplevels.managers.clone() {
             self.new_handle(&m, window, false);
         }
-        if let Some(surface) = state::surface_of(window) {
+        if let Some(surface) = state::surface_of(window).filter(|_| !crate::xwayland::is_quiet_window(window)) {
             if !self.toplevels.listed.iter().any(|(s, _)| *s == surface) {
                 let (title, app_id) = state::title_app(window);
                 let handle = self.toplevel_list.new_toplevel::<App>(title, app_id);

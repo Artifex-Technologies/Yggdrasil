@@ -1533,3 +1533,280 @@ fn an_x11_window_loses_the_input_focus_while_the_switcher_is_open() {
     assert!(ins.contains(&one), "FocusIn on the chosen window: {ins:?}");
     comp.wait(10, "the first window has the keyboard", |c| c.focus().contains("test.x1"));
 }
+
+/// An X11 window made as Wine makes them, on its own connection: `class` (WM_CLASS), a background of `rgb`, at (0,0) `size`;
+/// with `states` (_NET_WM_STATE) and `kind` (_NET_WM_WINDOW_TYPE: a name such as b"_NET_WM_WINDOW_TYPE_DIALOG") asked before it
+/// is shown, transient for `parent` when given, and _NET_WM_PID `pid` when given. Mapped.
+struct Opened {
+    conn: x11rb::rust_connection::RustConnection,
+    win: u32,
+}
+
+struct Ask<'a> {
+    class: &'a [u8],
+    rgb: u32,
+    size: (u16, u16),
+    states: &'a [&'a [u8]],
+    kind: Option<&'a [u8]>,
+    parent: Option<u32>,
+    pid: Option<u32>,
+}
+
+fn open_x11(display: &str, a: Ask) -> Opened {
+    let (conn, screen) = x11rb::connect(Some(display)).expect("connect to XWayland");
+    let root = conn.setup().roots[screen].root;
+    let atom = |n: &[u8]| conn.intern_atom(false, n).unwrap().reply().unwrap().atom;
+    let win = conn.generate_id().unwrap();
+    let aux = CreateWindowAux::new().background_pixel(a.rgb);
+    conn.create_window(0, win, root, 0, 0, a.size.0, a.size.1, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, a.class).unwrap();
+    let states: Vec<u32> = a.states.iter().map(|s| atom(s)).collect();
+    conn.change_property32(PropMode::REPLACE, win, atom(b"_NET_WM_STATE"), AtomEnum::ATOM, &states).unwrap();
+    if let Some(k) = a.kind {
+        conn.change_property32(PropMode::REPLACE, win, atom(b"_NET_WM_WINDOW_TYPE"), AtomEnum::ATOM, &[atom(k)]).unwrap();
+    }
+    if let Some(p) = a.parent {
+        conn.change_property32(PropMode::REPLACE, win, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[p]).unwrap();
+    }
+    if let Some(pid) = a.pid {
+        conn.change_property32(PropMode::REPLACE, win, atom(b"_NET_WM_PID"), AtomEnum::CARDINAL, &[pid]).unwrap();
+    }
+    conn.map_window(win).unwrap();
+    conn.flush().unwrap();
+    Opened { conn, win }
+}
+
+/// Is the middle of this window drawn in `rgb` on the screen (it is in front there)?
+fn in_front(comp: &Compositor, app_id: &str, rgb: (u8, u8, u8)) -> bool {
+    let Some(w) = comp.window(app_id) else { return false };
+    let (x, y, ww, hh) = w.rect();
+    comp.screenshot("HEADLESS-1").count((x + ww / 2 - 10, y + hh / 2 - 10, 20, 20), rgb) == 400
+}
+
+/// A Wine or Proton message box over its full screen game (YGG-156): a dialog transient for the game. It shows in front of the
+/// game and has the keyboard, and stays so when the game is clicked or brought forward from the dock: before, a click on the
+/// game put the game over it, and the game, which Wine disables while the box is up, looked frozen. A modal dialog of a window
+/// that is not full screen comes forward with the keyboard too; one that is not modal comes forward but leaves the keyboard
+/// to its window.
+#[test]
+fn a_dialog_stays_in_front_of_its_full_screen_window_and_takes_the_keyboard() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(90, "a dialog in front of its full screen window");
+    let (comp, display) = with_xwayland_on(&["--size", "800x600"], |_| {});
+    const RED: (u8, u8, u8) = (255, 0, 0);
+    const GREEN: (u8, u8, u8) = (0, 255, 0);
+    let game = open_x11(
+        &display,
+        Ask {
+            class: b"game.exe\0game.exe\0",
+            rgb: 0xff0000,
+            size: (800, 600),
+            states: &[b"_NET_WM_STATE_FULLSCREEN"],
+            kind: None,
+            parent: None,
+            pid: None,
+        },
+    );
+    comp.wait(10, "the game full screen", |c| c.window("game.exe").is_some_and(|w| w.has("fullscreen")));
+    comp.wait(10, "the game drawn", |c| in_front(c, "game.exe", RED));
+    let box_ = open_x11(
+        &display,
+        Ask {
+            class: b"msgbox\0Msgbox\0",
+            rgb: 0x00ff00,
+            size: (240, 120),
+            states: &[b"_NET_WM_STATE_SKIP_TASKBAR"],
+            kind: Some(b"_NET_WM_WINDOW_TYPE_DIALOG"),
+            parent: Some(game.win),
+            pid: None,
+        },
+    );
+    comp.wait(10, "the message box in front", |c| in_front(c, "Msgbox", GREEN));
+    comp.wait(10, "the message box has the keyboard", |c| c.focus().contains("Msgbox"));
+
+    // a click on the game, away from the box: the box stays in front, with the keyboard
+    let (bx, by, bw, bh) = comp.window("Msgbox").unwrap().rect();
+    let away = if bx > 100 { (bx / 2, by + bh / 2) } else { (bx + bw + (800 - bx - bw) / 2, by + bh / 2) };
+    comp.must(&format!("pointer {} {}", away.0, away.1));
+    comp.must("click left");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(in_front(&comp, "Msgbox", GREEN), "the box in front after a click on the game: {:?}", comp.windows());
+    assert!(comp.focus().contains("Msgbox"), "the box keeps the keyboard: {}", comp.focus());
+    // the game brought forward as the dock does
+    comp.must(&format!("activate {}", client_of(&comp, "game.exe")));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(in_front(&comp, "Msgbox", GREEN), "the box in front after the game was activated: {:?}", comp.windows());
+    assert!(comp.focus().contains("Msgbox"), "the box has the keyboard: {}", comp.focus());
+    // answered: the keyboard goes back to the game
+    drop(box_);
+    comp.wait(10, "the box gone", |c| c.window("Msgbox").is_none());
+    comp.wait(10, "the game has the keyboard again", |c| c.focus().contains("game.exe"));
+    drop(game);
+    comp.wait(10, "the game gone", |c| c.window("game.exe").is_none());
+
+    // a window that is not full screen, with a modal dialog and one that is not modal
+    let main = open_x11(
+        &display,
+        Ask { class: b"main\0Main\0", rgb: 0xff0000, size: (500, 400), states: &[], kind: None, parent: None, pid: None },
+    );
+    comp.wait(10, "the main window", |c| c.focus().contains("Main"));
+    let tool = open_x11(
+        &display,
+        Ask {
+            class: b"find\0Find\0",
+            rgb: 0x0000ff,
+            size: (150, 100),
+            states: &[],
+            kind: Some(b"_NET_WM_WINDOW_TYPE_DIALOG"),
+            parent: Some(main.win),
+            pid: None,
+        },
+    );
+    comp.wait(10, "the Find dialog has the keyboard", |c| c.focus().contains("Find"));
+    let (mx, my, _, _) = comp.window("Main").unwrap().rect();
+    let (fx, fy, fw, fh) = comp.window("Find").unwrap().rect();
+    // a spot of the main window the dialog does not cover
+    let spot = [(mx + 5, my + 5), (mx + 495, my + 395), (mx + 5, my + 395), (mx + 495, my + 5)]
+        .into_iter()
+        .find(|&(x, y)| !(x >= fx && x < fx + fw && y >= fy && y < fy + fh))
+        .unwrap();
+    comp.must(&format!("pointer {} {}", spot.0, spot.1));
+    comp.must("click left");
+    comp.wait(10, "the main window has the keyboard (the dialog is not modal)", |c| c.focus().contains("Main"));
+    assert!(in_front(&comp, "Find", (0, 0, 255)), "the Find dialog still in front of its window: {:?}", comp.windows());
+    let modal = open_x11(
+        &display,
+        Ask {
+            class: b"ask\0Ask\0",
+            rgb: 0x00ff00,
+            size: (150, 100),
+            states: &[b"_NET_WM_STATE_MODAL"],
+            kind: Some(b"_NET_WM_WINDOW_TYPE_DIALOG"),
+            parent: Some(main.win),
+            pid: None,
+        },
+    );
+    comp.wait(10, "the modal dialog has the keyboard", |c| c.focus().contains("Ask"));
+    comp.must(&format!("pointer {} {}", spot.0, spot.1));
+    comp.must("click left");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(comp.focus().contains("Ask"), "the modal dialog keeps the keyboard: {}", comp.focus());
+    assert!(in_front(&comp, "Ask", GREEN), "the modal dialog in front: {:?}", comp.windows());
+    drop((tool, modal, main));
+}
+
+/// Wine's helper windows (YGG-156): a tool window or one that must not be activated (Wine marks both skip-taskbar and
+/// skip-pager) and a 1x1 window are drawn, but take no keyboard when they are shown and are not in the window list (the
+/// dock's) or the switcher. A click on one still gives it the keyboard.
+#[test]
+fn helper_windows_take_no_keyboard_and_are_not_listed() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "helper windows");
+    let (comp, display) = with_xwayland_on(&["--size", "800x600"], |_| {});
+    let mut p = comp.connect();
+    let _list = p.toplevel_list();
+    let main = open_x11(
+        &display,
+        Ask { class: b"main\0Main\0", rgb: 0xff0000, size: (300, 200), states: &[], kind: None, parent: None, pid: None },
+    );
+    comp.wait(10, "the main window has the keyboard", |c| c.focus().contains("Main"));
+    let tool = open_x11(
+        &display,
+        Ask {
+            class: b"palette\0Palette\0",
+            rgb: 0x0000ff,
+            size: (120, 200),
+            states: &[b"_NET_WM_STATE_SKIP_TASKBAR", b"_NET_WM_STATE_SKIP_PAGER"],
+            kind: Some(b"_NET_WM_WINDOW_TYPE_UTILITY"),
+            parent: None,
+            pid: None,
+        },
+    );
+    let tiny =
+        open_x11(&display, Ask { class: b"tiny\0Tiny\0", rgb: 0x00ff00, size: (1, 1), states: &[], kind: None, parent: None, pid: None });
+    comp.wait(10, "both shown", |c| c.window("Palette").is_some() && c.window("Tiny").is_some());
+    comp.wait(10, "the palette drawn", |c| in_front(c, "Palette", (0, 0, 255)));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(comp.focus().contains("Main"), "the keyboard stays with the main window: {}", comp.focus());
+    p.roundtrip();
+    assert!(p.listed("Main").is_some(), "the main window is listed");
+    assert!(p.listed("Palette").is_none() && p.listed("Tiny").is_none(), "the helpers are not listed");
+    comp.must("key-down alt");
+    comp.must("key Tab");
+    let cards = comp.must("switcher");
+    comp.must("key-up alt");
+    assert!(!cards.iter().any(|l| l.contains("Palette") || l.contains("Tiny")), "not in the switcher: {cards:?}");
+    // clicked where the main window (in front again: the switcher chose it) does not cover it, the palette has the keyboard
+    let (x, y, w, h) = comp.window("Palette").unwrap().rect();
+    let (_, my, _, mh) = comp.window("Main").unwrap().rect();
+    assert!(y + h > my + mh + 4, "a part of the palette below the main window: {:?}", comp.windows());
+    comp.must(&format!("pointer {} {}", x + w / 2, (my + mh + y + h) / 2));
+    comp.must("click left");
+    comp.wait(10, "the clicked palette has the keyboard", |c| c.focus().contains("Palette"));
+    drop((main, tool, tiny));
+}
+
+/// `_NET_ACTIVE_WINDOW` (YGG-156): Wine 10 and later bring a window to the foreground by asking the window manager. A request
+/// from the program that has the keyboard (it names its active window, or the window is of the same program) is granted; one
+/// from elsewhere does not take the keyboard, and the window is marked as wanting attention instead.
+#[test]
+fn an_activation_request_from_the_program_with_the_keyboard_is_granted() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    use x11rb::protocol::xproto::ClientMessageEvent;
+    let _l = limit(60, "activation requests");
+    let (comp, display) = with_xwayland_on(&["--size", "800x600"], |_| {});
+    let a = open_x11(
+        &display,
+        Ask { class: b"one\0One\0", rgb: 0xff0000, size: (300, 200), states: &[], kind: None, parent: None, pid: Some(4001) },
+    );
+    comp.wait(10, "One has the keyboard", |c| c.focus().contains("One"));
+    let b = open_x11(
+        &display,
+        Ask { class: b"two\0Two\0", rgb: 0x00ff00, size: (300, 200), states: &[], kind: None, parent: None, pid: Some(4001) },
+    );
+    comp.wait(10, "Two has the keyboard", |c| c.focus().contains("Two"));
+    let other = open_x11(
+        &display,
+        Ask { class: b"other\0Other\0", rgb: 0x0000ff, size: (300, 200), states: &[], kind: None, parent: None, pid: Some(4002) },
+    );
+    comp.wait(10, "Other has the keyboard", |c| c.focus().contains("Other"));
+    let root = a.conn.setup().roots[0].root;
+    let atom = |n: &[u8]| a.conn.intern_atom(false, n).unwrap().reply().unwrap().atom;
+    let (active, net_state, attention) = (atom(b"_NET_ACTIVE_WINDOW"), atom(b"_NET_WM_STATE"), atom(b"_NET_WM_STATE_DEMANDS_ATTENTION"));
+    // source 1 (an application), the time, the window the program has active now
+    let ask = |win: u32, current: u32| {
+        let ev = ClientMessageEvent::new(32, win, active, [1, 0, current, 0, 0]);
+        a.conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ev).unwrap();
+        a.conn.flush().unwrap();
+    };
+    // Other has the keyboard: One (another program) asks, and does not get it; it wants attention
+    ask(a.win, b.win);
+    let start = Instant::now();
+    loop {
+        let s = a.conn.get_property(false, a.win, net_state, AtomEnum::ATOM, 0, 32).unwrap().reply().unwrap();
+        if s.value32().is_some_and(|mut v| v.any(|x| x == attention)) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "One marked as wanting attention");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(comp.focus().contains("Other"), "the keyboard stays with Other: {}", comp.focus());
+    // Two given the keyboard (the dock); then One, of the same program, asks naming Two as its active window: granted
+    comp.must(&format!("activate {}", client_of(&comp, "Two")));
+    comp.wait(10, "Two has the keyboard", |c| c.focus().contains("Two"));
+    ask(a.win, b.win);
+    comp.wait(10, "One has the keyboard, as asked", |c| c.focus().contains("One"));
+    // the same program, naming no window: granted by its _NET_WM_PID
+    ask(b.win, 0);
+    comp.wait(10, "Two has the keyboard, as asked", |c| c.focus().contains("Two"));
+    drop((a, b, other));
+}
