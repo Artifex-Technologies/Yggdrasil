@@ -6,17 +6,42 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
-/// `name`, or `name (2)`, `name (3)` ... if something already exists in `dir`.
-pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
-    let first = dir.join(name);
-    if !first.exists() {
-        return first;
-    }
+/// `name`, then `name (2)`, `name (3)` ... in `dir`, without end.
+fn candidates<'a>(dir: &'a Path, name: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
         _ => (name, ""),
     };
-    (2..).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|p| !p.exists()).expect("unbounded range")
+    std::iter::once(dir.join(name)).chain((2u64..).map(move |n| dir.join(format!("{stem} ({n}){ext}"))))
+}
+
+/// Whether nothing is at `p`: not a file, a folder, nor a link (a link that points nowhere is there too; `exists` would
+/// follow it and call the name free).
+fn free(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_err()
+}
+
+/// `name`, or `name (2)`, `name (3)` ... if something already exists in `dir`.
+pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    candidates(dir, name).find(|p| free(p)).expect("unbounded range")
+}
+
+/// Moves `from` into `dir` as `name`, or `name (2)`, `name (3)` ... when that is taken, and says where it went. Each name is
+/// tried with `rename_no_replace`, so what appears there between the look and the move is never replaced; the next name is
+/// tried instead. Only on a filesystem that cannot do that is the name looked at first and then moved.
+pub fn move_to_free_name(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
+    for to in candidates(dir, name) {
+        if !free(&to) {
+            continue;
+        }
+        match rename_no_replace(from, &to) {
+            Ok(()) => return Ok(to),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => return std::fs::rename(from, &to).map(|()| to),
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("unbounded range")
 }
 
 fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
@@ -728,7 +753,7 @@ fn remove_item(item: &Path, record: Option<PathBuf>) -> io::Result<()> {
 /// Remove `path` for good: a file or link as itself (a link is never followed), a folder with everything in it. A folder without
 /// the write bit (or without read or search permission) that the user owns gets it back first, as Windows does for read-only items;
 /// a folder owned by someone else is left as it is and named in the error.
-fn remove_tree(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
     if !std::fs::symlink_metadata(path)?.is_dir() {
         return std::fs::remove_file(path);
     }
@@ -1122,6 +1147,30 @@ mod tests {
         std::fs::write(d.join("a (2).txt"), "x").unwrap();
         assert_eq!(unique_path(&d, "a.txt"), d.join("a (3).txt"));
         assert_eq!(unique_path(&d, "b"), d.join("b"));
+        // a link that points nowhere still takes its name
+        std::os::unix::fs::symlink(d.join("nowhere"), d.join("c")).unwrap();
+        assert_eq!(unique_path(&d, "c"), d.join("c (2)"));
+    }
+
+    #[test]
+    fn moving_to_a_free_name_never_replaces_anything() {
+        let d = tmp("move-free");
+        std::fs::create_dir_all(d.join("to")).unwrap();
+        std::fs::write(d.join("to/a.txt"), "mine").unwrap();
+        // a dangling link where the name is: kept, not replaced
+        std::os::unix::fs::symlink(d.join("nowhere"), d.join("to/a (2).txt")).unwrap();
+        std::fs::write(d.join("a.txt"), "new").unwrap();
+        let went = move_to_free_name(&d.join("a.txt"), &d.join("to"), "a.txt").unwrap();
+        assert_eq!(went, d.join("to/a (3).txt"));
+        assert_eq!(std::fs::read_to_string(d.join("to/a.txt")).unwrap(), "mine");
+        assert!(std::fs::symlink_metadata(d.join("to/a (2).txt")).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&went).unwrap(), "new");
+        // a folder moves the same way
+        std::fs::create_dir_all(d.join("sub/x")).unwrap();
+        std::fs::create_dir_all(d.join("to/sub")).unwrap();
+        assert_eq!(move_to_free_name(&d.join("sub"), &d.join("to"), "sub").unwrap(), d.join("to/sub (2)"));
+        assert!(d.join("to/sub (2)/x").is_dir());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
