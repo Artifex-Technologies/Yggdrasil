@@ -8,7 +8,7 @@
 //! - `FontFamily::Proportional` is the regular face, `FontFamily::Monospace` the monospace one, and `bold()` a bold family that
 //!   always exists: the regular face until an app asks for the real bold one with `want_bold` (no app does yet; loading a bold
 //!   face it never draws would cost every app about 1.4 MB);
-//! - an app with families of its own (Saga MD's page, Settings' previews) adds them with `set_extra`, kept through every reload;
+//! - an app with families of its own (Notes' Markdown page, Settings' previews) adds them with `set_extra`, kept through every reload;
 //! - Chinese, Japanese, Korean and Arabic letters, which neither the system font nor egui's have, come from Noto's fonts for
 //!   them when those are installed (`Fallback`): looked up through fontconfig the first time such a letter is drawn, and
 //!   mapped from their files, not read, so an app that never draws one never touches them, and one that does pages in only

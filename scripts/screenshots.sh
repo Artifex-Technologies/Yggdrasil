@@ -166,7 +166,6 @@ shots() {
     shot events-setup-light             desktop app yggdrasil-events --demo setup
     shot marketplace                    desktop app agora
     shot calculator                     desktop app yggdrasil-calculator
-    shot saga-md                        desktop app saga-md "/home/example/Documents/Trip plan.md"
     shot notes                          desktop app yggdrasil-notes /home/example/Documents/Recipes.md
     shot notes-light                    desktop app yggdrasil-notes /home/example/Documents/Recipes.md
     shot notes-undo                     desktop app yggdrasil-notes /home/example/Documents/Recipes.md
@@ -223,7 +222,7 @@ outside() {
     fi
     if [ $build = 1 ]; then
         local p
-        for p in compositor panel settings minos taskmanager events market calculator saga-md notes installer lock agent-usage; do
+        for p in compositor panel settings minos taskmanager events market calculator notes installer lock agent-usage; do
             (cd "$repo/packages/$p" && cargo build --locked)
         done
         # the lock screen's test build (a stand-in password check) goes to a folder of its own, never mixed with the real one

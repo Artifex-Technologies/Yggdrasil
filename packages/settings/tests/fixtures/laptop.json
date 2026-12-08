@@ -31,7 +31,7 @@
     "powerprofilesctl list": "  performance:\n    CpuDriver:\tintel_pstate\n    PlatformDriver:\tplatform_profile\n    Degraded:   no\n\n* balanced:\n    CpuDriver:\tintel_pstate\n    PlatformDriver:\tplatform_profile\n\n  power-saver:\n    CpuDriver:\tintel_pstate\n    PlatformDriver:\tplatform_profile\n",
     "busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanSuspend": "s \"yes\"\n",
     "busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanHibernate": "s \"yes\"\n",
-    "xdg-mime query default text/markdown": "saga-md.desktop\n",
+    "xdg-mime query default text/markdown": "yggdrasil-notes.desktop\n",
     "xdg-mime query default application/pdf": "vivaldi-stable.desktop\n",
     "xdg-mime query default x-scheme-handler/http": "vivaldi-stable.desktop\n",
     "xdg-mime query default audio/mpeg": "vlc.desktop\n",

@@ -26,7 +26,7 @@ session yet. Without names: Settings' fan-curve editor and display arrangement (
 handles of Minos's details list (egui_extras'), and the hand-drawn controls of the other egui apps (Agora, the Task Manager and
 the rest were not gone through).
 
-**The egui apps** (Settings, Minos, Agora, the installer, the Task Manager, Saga MD, the password box, Calculator and the
+**The egui apps** (Settings, Minos, Agora, the installer, the Task Manager, Notes, the password box, Calculator and the
 rest) speak to screen readers. Every egui app is on eframe/egui 0.38, whose `accesskit_unix` 0.24 watches at-spi2-core's
 `IsEnabled` (below), as the panel and the lock screen do. With it each window is named after its
 title and the window buttons (Minimize, Maximize or Restore, Close) are buttons by name (`yggdrasil-ui`); in Settings the

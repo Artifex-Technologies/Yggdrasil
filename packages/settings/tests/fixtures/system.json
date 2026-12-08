@@ -36,7 +36,7 @@
     "busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanSuspend": "s \"yes\"\n",
     "busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanHibernate": "s \"yes\"\n",
     "/usr/lib/yggdrasil/casefan get": "{\"ports\": {\"1\": {\"name\": \"Processor pump\", \"role\": \"pump\", \"fixed\": 100}, \"2\": {\"name\": \"Front intake\", \"role\": \"fan\", \"cpu\": [[40, 30], [60, 45], [75, 70], [88, 100]], \"gpu\": [[40, 30], [60, 45], [70, 70], [80, 100]]}, \"3\": {\"name\": \"Bottom intake\", \"role\": \"fan\", \"follow\": \"2\", \"cpu\": [[40, 30], [60, 45], [75, 70], [88, 100]], \"gpu\": [[40, 30], [60, 45], [70, 70], [80, 100]]}, \"4\": {\"name\": \"Rear exhaust\", \"role\": \"fan\", \"cpu\": [[50, 25], [65, 35], [75, 55], [85, 80], [90, 100]], \"gpu\": [[45, 25], [55, 35], [65, 55], [72, 80], [78, 100]]}}, \"connected\": {\"1\": {\"label\": \"fan1 4pin\", \"rpm\": 2810, \"pct\": 100}, \"2\": {\"label\": \"fan2 4pin\", \"rpm\": 980, \"pct\": 38}, \"3\": {\"label\": \"fan3 4pin\", \"rpm\": 975, \"pct\": 38}, \"4\": {\"label\": \"fan4 4pin\", \"rpm\": 860, \"pct\": 30}}, \"cpu\": 52, \"gpu\": 44, \"running\": true, \"hot\": {\"cpu\": 92, \"gpu\": 83}}",
-    "xdg-mime query default text/markdown": "saga-md.desktop\n",
+    "xdg-mime query default text/markdown": "yggdrasil-notes.desktop\n",
     "xdg-mime query default application/pdf": "vivaldi-stable.desktop\n",
     "xdg-mime query default x-scheme-handler/http": "vivaldi-stable.desktop\n",
     "xdg-mime query default audio/mpeg": "vlc.desktop\n",
