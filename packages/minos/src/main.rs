@@ -11,6 +11,7 @@ mod settings_win;
 mod statusbar;
 mod topbar;
 mod transfers;
+mod trashask;
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, UiBuilder};
 use egui_extras::{Column, TableBuilder};
@@ -5382,6 +5383,10 @@ fn window_arg(argv: &[String]) -> Option<PathBuf> {
 fn main() -> eframe::Result {
     STARTED.get_or_init(Instant::now);
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // the dock's Empty Trash: only the small ask, no Minos window
+    if argv.iter().any(|a| a == "--empty-trash") {
+        return trashask::run(yggdrasil_conf::PanelConf::load().layout);
+    }
     let pick = Picker::from_args(&argv);
     let title = pick.as_ref().map(|p| p.2.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Minos".into());
     let picking = pick.is_some();
@@ -5448,10 +5453,6 @@ fn main() -> eframe::Result {
                         app.panes[0].active = app.panes[0].tabs.len() - 1;
                     }
                 }
-            }
-            // `minos trash: --empty-trash` (the dock's Empty Trash): the trash opens with the ask to empty it
-            if argv.iter().any(|a| a == "--empty-trash") {
-                app.ask_empty_trash();
             }
             since_start("app built");
             Ok(Box::new(app))

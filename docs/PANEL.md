@@ -50,9 +50,10 @@ wake about 200 times a minute (about 100 with the screen-reader support off).
 ## The trash in the dock
 
 The Trash sits at the right end of the dock. A click opens it in Minos; a right click (or a long press) shows its menu:
-**Open**, and **Empty Trash** while the trash holds something (it is not there while the trash is empty). Empty Trash starts
-Minos on the trash with its ask ("Delete N items for good? This cannot be undone"), so it works with no Minos open and deletes
-nothing before that ask is answered. The words follow the layout (**Empty Recycle Bin** in the Windows-style layout, which has
+**Open**, and **Empty Trash** while the trash holds something (it is not there while the trash is empty). Empty Trash shows
+only a small pop-up with the question ("Delete N items for good? This cannot be undone") and two buttons, **OK** and
+**Cancel** (Cancel is chosen first: Enter and Esc cancel). It opens no Minos window: OK empties the trash and the icon turns
+empty, Cancel deletes nothing. It works with no Minos open. The words follow the layout (**Empty Recycle Bin** in the Windows-style layout, which has
 no trash icon on its taskbar; Minos still words its button and tab that way).
 
 ## The dock with a finger
