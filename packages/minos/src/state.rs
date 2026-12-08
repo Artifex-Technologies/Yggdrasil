@@ -65,6 +65,46 @@ pub fn preview_width_for(saved: f32, window: f32, min: f32) -> f32 {
     pane_width(saved, window, (min, PREVIEW_MAX), min)
 }
 
+/// A saved pane width read leniently: anything but a number (null, text, a list) is `default`, so one odd value never costs the
+/// rest of state.json (a non-finite width is written as null by serde_json). The limits are checked where the pane opens.
+fn width_or<'de, D: serde::Deserializer<'de>>(d: D, default: f32) -> Result<f32, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_f64().map(|w| w as f32).filter(|w| w.is_finite()).unwrap_or(default))
+}
+
+fn lenient_preview_width<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    width_or(d, PREVIEW_MIN)
+}
+
+fn lenient_sidebar_width<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    width_or(d, SIDEBAR_DEFAULT)
+}
+
+/// Follows one side pane's width from frame to frame, so that only a width the user dragged the pane's edge to is saved: a pane
+/// that opens narrower because the window is narrow (the fallback of `sidebar_width_for` / `preview_width_for`) changes its
+/// width with no button held and keeps the remembered width as it was.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PaneDrag {
+    last: Option<f32>,
+    dragging: bool,
+}
+
+impl PaneDrag {
+    /// This frame's width and whether a mouse button is held: the width to save once a drag of the edge has ended, else None.
+    pub fn frame(&mut self, width: f32, pointer_down: bool) -> Option<f32> {
+        let changed = self.last.is_some_and(|l| (l - width).abs() >= 1.0);
+        self.last = Some(width);
+        if pointer_down {
+            self.dragging |= changed;
+            None
+        } else if std::mem::take(&mut self.dragging) {
+            Some(width)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -90,8 +130,10 @@ pub struct State {
     /// The right-hand preview pane.
     pub preview: bool,
     /// The preview pane's width as it was last dragged to; it starts at the narrowest (PREVIEW_MIN).
+    #[serde(deserialize_with = "lenient_preview_width")]
     pub preview_width: f32,
     /// The sidebar's width as it was last dragged to (SIDEBAR_DEFAULT until then).
+    #[serde(deserialize_with = "lenient_sidebar_width")]
     pub sidebar_width: f32,
     /// The command bar's Group menu: the list in groups by type, date or size.
     pub group: crate::grouping::GroupBy,
@@ -315,6 +357,43 @@ mod tests {
         assert_eq!(sidebar_width_for(bad.sidebar_width, 1600.0), SIDEBAR_DEFAULT);
         assert_eq!(preview_width_for(bad.preview_width, 1600.0, 200.0), 200.0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_odd_width_value_does_not_cost_the_rest_of_the_state() {
+        let dir = std::env::temp_dir().join(format!("lf-lenient-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("state.json");
+        for (sidebar, preview) in [("null", "null"), ("\"wide\"", "[1]"), ("{}", "true")] {
+            std::fs::write(&file, format!(r#"{{"dark": false, "sidebar_width": {sidebar}, "preview_width": {preview}}}"#)).unwrap();
+            let l = State::load_from(&file);
+            assert!(!l.dark, "the rest of the file is read ({sidebar}, {preview})");
+            assert_eq!((l.sidebar_width, l.preview_width), (SIDEBAR_DEFAULT, PREVIEW_MIN));
+        }
+        // a width that is no number is written as null, and read back as the default
+        let s = State { sidebar_width: f32::NAN, dark: false, ..State::default() };
+        s.save_to(&file).unwrap();
+        let l = State::load_from(&file);
+        assert!(!l.dark);
+        assert_eq!(l.sidebar_width, SIDEBAR_DEFAULT);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_dragged_width_is_saved() {
+        let mut d = PaneDrag::default();
+        assert_eq!(d.frame(310.0, false), None, "the first frame");
+        // the window got narrow: the pane opens at its fallback with no button held, and the remembered width stays
+        assert_eq!(d.frame(230.0, false), None);
+        assert_eq!(d.frame(230.0, false), None);
+        // a click somewhere that moves no edge saves nothing
+        assert_eq!(d.frame(230.0, true), None);
+        assert_eq!(d.frame(230.0, false), None);
+        // a drag of the edge: saved once, when the button is let go
+        assert_eq!(d.frame(240.0, true), None);
+        assert_eq!(d.frame(260.0, true), None);
+        assert_eq!(d.frame(260.0, false), Some(260.0));
+        assert_eq!(d.frame(260.0, false), None, "only once");
     }
 
     #[test]

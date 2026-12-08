@@ -863,6 +863,8 @@ pub fn save_proton_signin(user: &str, password: &str, mailbox: &str, twofa: &str
     if let Some(m) = &mailbox {
         set.push(("mailbox_password", m));
     }
+    // an upload Proton refuses with "a draft exists" (one cut off earlier) replaces that draft instead of waiting forever
+    set.push(REPLACE_DRAFT);
     // The two-factor code is good for one sign-in only (about 30 seconds): it is handed over for this sign-in and removed again once
     // the drive is mounted (rclone keeps a session instead). Signing in again also drops the old session, so the new code is used.
     let mut drop: Vec<&str> = Vec::new();
@@ -875,6 +877,50 @@ pub fn save_proton_signin(user: &str, password: &str, mailbox: &str, twofa: &str
         drop.extend(SESSION_KEYS);
     }
     write_private(&path, &edit_remote(&conf, "proton", &set, &drop)).map_err(|e| format!("cannot save the sign-in in rclone's config: {e}"))
+}
+
+/// rclone's `protondrive` setting that lets an upload replace the draft an earlier, cut-off upload of the same file left on Proton.
+/// Without it Proton refuses the upload ("a draft exists"), and the file waits in the cache, is parked and resumed at every start.
+const REPLACE_DRAFT: (&str, &str) = ("replace_existing_draft", "true");
+
+/// Whether the section of `remote` in rclone's config text sets `key` (to anything).
+pub fn conf_remote_has_key(conf: &str, remote: &str, key: &str) -> bool {
+    let header = format!("[{remote}]");
+    let mut inside = false;
+    for l in conf.lines() {
+        let t = l.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            inside = t == header;
+        } else if inside && !t.starts_with('#') && !t.starts_with(';') {
+            if let Some(i) = t.find(['=', ':']) {
+                if t[..i].trim() == key {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Adds `replace_existing_draft = true` to the `proton` remote in the rclone config at `path` when the remote is there and does
+/// not set it yet (a sign-in made before Minos wrote it, or by hand). A value already there, a missing file or remote and an
+/// encrypted config are left alone. Returns whether the file was changed. Nothing is printed: the file holds secrets.
+pub fn ensure_replace_draft_at(path: &Path) -> Result<bool, String> {
+    let conf = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("cannot read rclone's config: {e}")),
+    };
+    if conf_encrypted(&conf) || !conf_has_remote(&conf, "proton") || conf_remote_has_key(&conf, "proton", REPLACE_DRAFT.0) {
+        return Ok(false);
+    }
+    write_private(path, &edit_remote(&conf, "proton", &[REPLACE_DRAFT], &[])).map_err(|e| format!("cannot update rclone's config: {e}"))?;
+    Ok(true)
+}
+
+/// `ensure_replace_draft_at` on the config rclone uses (the mount's unit runs it before rclone starts: `minos-cloud proton-defaults`).
+pub fn ensure_proton_replace_draft() -> Result<bool, String> {
+    ensure_replace_draft_at(&rclone_config_path()?)
 }
 
 /// Sign in to Proton Drive (rclone's `protondrive` backend, remote `proton`) and start the mount at
@@ -931,14 +977,21 @@ pub fn proton_username() -> String {
 pub fn slow_start_message(waiting: usize, active: bool) -> Option<String> {
     (active && waiting > crate::held::PARK_ABOVE).then(|| {
         format!(
-            "Proton Drive is still checking {waiting} uploads that were waiting; the folder appears when that is done. Nothing was lost."
+            "Proton Drive is still working through {waiting} uploads that were waiting; the folder appears when that is done. Nothing was lost."
         )
     })
 }
 
-/// The cache's upload records of the Proton Drive mount: how many uploads wait there.
+/// How many uploads of the Proton Drive mount wait: the cache's upload records, and the files parked at start that are still being
+/// written back through the mount (held.rs).
 pub fn proton_waiting_uploads() -> usize {
-    cache_root().map(|c| crate::held::waiting_count(&c.join("vfsMeta").join("proton"))).unwrap_or(0)
+    let Some(cache) = cache_root() else { return 0 };
+    waiting_uploads(&cache.join("vfsMeta").join("proton"), crate::held::parked_dir().as_deref())
+}
+
+/// The uploads waiting in the cache records under `meta_dir` plus the parked files under `parked`.
+pub fn waiting_uploads(meta_dir: &Path, parked: Option<&Path>) -> usize {
+    crate::held::waiting_count(meta_dir) + parked.map_or(0, crate::held::parked_count)
 }
 
 /// Whether the mount service is starting or running.
@@ -986,6 +1039,25 @@ mod tests {
         assert!(slow_start_message(1150, true).unwrap().contains("1150 uploads"));
         assert_eq!(slow_start_message(1150, false), None, "a service that stopped is a failed start");
         assert_eq!(slow_start_message(3, true), None, "a few uploads never delay a start");
+    }
+
+    #[test]
+    fn parked_files_count_as_waiting_uploads() {
+        let root = std::env::temp_dir().join(format!("minos-waiting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (meta, parked) = (root.join("vfsMeta"), root.join("parked"));
+        std::fs::create_dir_all(meta.join("Docs")).unwrap();
+        std::fs::create_dir_all(parked.join("Docs/Old")).unwrap();
+        std::fs::write(meta.join("Docs/a.txt"), r#"{"Dirty":true}"#).unwrap();
+        std::fs::write(meta.join("Docs/b.txt"), r#"{"Dirty":false}"#).unwrap();
+        for i in 0..60 {
+            std::fs::write(parked.join(format!("Docs/Old/p{i}")), "x").unwrap();
+        }
+        assert_eq!(waiting_uploads(&meta, Some(&parked)), 61);
+        assert_eq!(waiting_uploads(&meta, None), 1);
+        assert_eq!(waiting_uploads(&meta, Some(&root.join("missing"))), 1);
+        assert!(slow_start_message(waiting_uploads(&meta, Some(&parked)), true).is_some(), "written back, but still waiting");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1181,6 +1253,43 @@ mod tests {
         assert!(conf_encrypted("# Encrypted rclone configuration File\n\nRCLONE_ENCRYPT_V0:\nabc\n"));
         assert!(!conf_encrypted(CONF));
         assert!(conf_has_remote(CONF, "proton") && !conf_has_remote(CONF, "prot"));
+    }
+
+    #[test]
+    fn an_older_proton_remote_gets_replace_existing_draft_and_nothing_else_changes() {
+        let dir = std::env::temp_dir().join(format!("minos-draft-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rclone.conf");
+        let old = "# kept\n[backup]\ntype = sftp\nreplace_existing_draft = false\n\n[proton]\ntype = protondrive\nusername = me@example.invalid\npassword = T0xE\n\n[zz]\ntype = local\n";
+        std::fs::write(&path, old).unwrap();
+        assert!(ensure_replace_draft_at(&path).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            old.replace("password = T0xE\n", "password = T0xE\nreplace_existing_draft = true\n")
+        );
+        // a second start changes nothing
+        assert!(!ensure_replace_draft_at(&path).unwrap());
+        // a value already set (even to false, by hand) is the owner's choice
+        let own = "[proton]\ntype = protondrive\nreplace_existing_draft: false\n";
+        std::fs::write(&path, own).unwrap();
+        assert!(!ensure_replace_draft_at(&path).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), own);
+        // no proton remote, an encrypted config, no file: left alone
+        for text in ["[backup]\ntype = sftp\n", "# Encrypted rclone configuration File\n\nRCLONE_ENCRYPT_V0:\nabc\n"] {
+            std::fs::write(&path, text).unwrap();
+            assert!(!ensure_replace_draft_at(&path).unwrap());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        assert!(!ensure_replace_draft_at(&dir.join("none.conf")).unwrap());
+        assert!(!dir.join("none.conf").exists());
+        // a key of the same name in a comment or in another remote does not count
+        assert!(!conf_remote_has_key(
+            "[proton]\n# replace_existing_draft = true\n[b]\nreplace_existing_draft = true\n",
+            "proton",
+            "replace_existing_draft"
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

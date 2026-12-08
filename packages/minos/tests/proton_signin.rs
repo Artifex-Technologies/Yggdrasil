@@ -127,7 +127,7 @@ fn a_first_sign_in_keeps_every_secret_off_the_command_line() {
     assert_eq!(
         conf,
         format!(
-            "{other}\n[proton]\ntype = protondrive\nusername = me@example.invalid\npassword = {}\nmailbox_password = {}\n2fa = {TWOFA}\n\n",
+            "{other}\n[proton]\ntype = protondrive\nusername = me@example.invalid\npassword = {}\nmailbox_password = {}\nreplace_existing_draft = true\n2fa = {TWOFA}\n\n",
             scrambled(PASSWORD),
             scrambled(MAILBOX)
         )
@@ -156,7 +156,7 @@ fn a_renewed_sign_in_drops_the_old_session_and_keeps_the_rest() {
     assert_eq!(
         fs::read_to_string(&w.conf).unwrap(),
         format!(
-            "[a]\ntype = local\n\n[proton]\ntype = protondrive\nusername = me@example.invalid\npassword = {}\n\n[z]\ntype = local\n",
+            "[a]\ntype = local\n\n[proton]\ntype = protondrive\nusername = me@example.invalid\npassword = {}\nreplace_existing_draft = true\n\n[z]\ntype = local\n",
             scrambled(PASSWORD)
         )
     );

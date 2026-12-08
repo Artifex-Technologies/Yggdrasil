@@ -1686,6 +1686,13 @@ fn widest_digits(ui: &egui::Ui, s: &str, font: &FontId) -> String {
     s.chars().map(|c| if c.is_ascii_digit() { digit } else { c }).collect()
 }
 
+/// A side pane's width this frame, through its `PaneDrag` kept in egui's memory under `key`: the width to save once a drag of
+/// its edge has ended, else None.
+fn pane_dragged(ctx: &egui::Context, key: &str, width: f32) -> Option<f32> {
+    let down = ctx.input(|i| i.pointer.any_down());
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<minos_core::state::PaneDrag>(egui::Id::unique(key)).frame(width, down))
+}
+
 /// The preview pane's narrowest: room for the details' usual labels and a date on one line in the font in use (a larger text
 /// size widens it), never under PREVIEW_MIN.
 fn preview_min(ui: &egui::Ui) -> f32 {
@@ -4845,10 +4852,13 @@ impl eframe::App for App {
                 .show(ui, |ui| {
                     self.sidebar(ui, &pal, &mut actions);
                 });
+            // only a width the edge was dragged to: a narrow window's fallback leaves the remembered width alone
             let width = shown.response.rect.width().round();
-            if (width - self.st.sidebar_width).abs() >= 1.0 && !ctx.input(|i| i.pointer.any_down()) {
-                self.st.sidebar_width = width;
-                self.dirty = true;
+            if let Some(width) = pane_dragged(&ctx, "minos-sidebar-drag", width) {
+                if (width - self.st.sidebar_width).abs() >= 1.0 {
+                    self.st.sidebar_width = width;
+                    self.dirty = true;
+                }
             }
         }
 
@@ -4894,10 +4904,12 @@ impl eframe::App for App {
                 });
             // at the narrowest it is kept as "the narrowest" (PREVIEW_MIN), so it follows a later change of font or text size
             let width = shown.response.rect.width().round();
-            let keep = if width <= min.round() + 1.0 { PREVIEW_MIN } else { width };
-            if (keep - self.st.preview_width).abs() >= 1.0 && !ctx.input(|i| i.pointer.any_down()) {
-                self.st.preview_width = keep;
-                self.dirty = true;
+            if let Some(width) = pane_dragged(&ctx, "minos-preview-drag", width) {
+                let keep = if width <= min.round() + 1.0 { PREVIEW_MIN } else { width };
+                if (keep - self.st.preview_width).abs() >= 1.0 {
+                    self.st.preview_width = keep;
+                    self.dirty = true;
+                }
             }
         }
 

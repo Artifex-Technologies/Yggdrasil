@@ -95,17 +95,49 @@ fn parked_files(parked: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// How many files are parked under `parked` (none when the folder is missing).
+pub fn parked_count(parked: &Path) -> usize {
+    parked_files(parked).len()
+}
+
+/// Where a parked file goes when the file at `to` changed after it was parked: next to it, as
+/// "name (conflict from 2026-12-08 13.21).ext" (the parked file's own time, UTC), or with " (2)", " (3)" ... when that is taken.
+fn conflict_path(to: &Path, parked_at: std::time::SystemTime) -> PathBuf {
+    let dir = to.parent().unwrap_or(Path::new(""));
+    let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name.as_str(), ""),
+    };
+    // a colon is refused by some file systems and by Windows, where the drive may be synced too
+    let when = crate::fmt::datetime(parked_at).replace(':', ".");
+    let first = dir.join(format!("{stem} (conflict from {when}){ext}"));
+    if !first.exists() {
+        return first;
+    }
+    (2..).map(|n| dir.join(format!("{stem} (conflict from {when}) ({n}){ext}"))).find(|p| !p.exists()).expect("unbounded range")
+}
+
 /// Copies up to `count` parked files into the mount at `mount`, removing each parked file once its copy was written.
 /// Returns how many were copied; stops at the first failure (the mount went away), leaving the rest parked.
+///
+/// A file in the mount that is newer than the parked one (edited there while the parked copy waited, here or on another
+/// computer) is never overwritten: the parked copy goes next to it as a conflict copy (`conflict_path`). A file that was deleted
+/// from the drive after it was parked cannot be told apart from one that never reached it, so it comes back.
 pub fn resume_some(parked: &Path, mount: &Path, count: usize) -> io::Result<usize> {
     let mut n = 0;
     for rel in parked_files(parked).into_iter().take(count) {
-        let to = mount.join(&rel);
+        let from = parked.join(&rel);
+        let mut to = mount.join(&rel);
         if let Some(dir) = to.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::copy(parked.join(&rel), &to)?;
-        std::fs::remove_file(parked.join(&rel))?;
+        let parked_at = std::fs::metadata(&from)?.modified()?;
+        if std::fs::metadata(&to).and_then(|m| m.modified()).is_ok_and(|t| t > parked_at) {
+            to = conflict_path(&to, parked_at);
+        }
+        std::fs::copy(&from, &to)?;
+        std::fs::remove_file(&from)?;
         n += 1;
     }
     prune_empty(parked);
@@ -198,6 +230,50 @@ mod tests {
             assert_eq!(std::fs::read_to_string(mount.join(format!("Docs/f{i}.txt"))).unwrap(), format!("file {i}"));
         }
         assert!(!parked.join("Docs").exists(), "emptied folders are removed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_newer_file_in_the_mount_is_kept_and_the_parked_one_becomes_a_conflict_copy() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let root = tmp("conflict");
+        let (data, meta) = cache(&root, 3);
+        let (parked, mount) = (root.join("parked"), root.join("mount"));
+        park(&data, &meta, &parked, 0).unwrap();
+        let parked_at = UNIX_EPOCH + Duration::from_secs(1_791_638_519); // 2026-10-10 13:21 UTC
+        for i in 0..3 {
+            std::fs::File::options().write(true).open(parked.join(format!("Docs/f{i}.txt"))).unwrap().set_modified(parked_at).unwrap();
+        }
+        std::fs::create_dir_all(mount.join("Docs")).unwrap();
+        // f0 was edited in the mount after it was parked; f1 is an older copy on the drive; f2 is not on the drive
+        let edited = mount.join("Docs/f0.txt");
+        std::fs::write(&edited, "edited later").unwrap();
+        std::fs::File::options().write(true).open(&edited).unwrap().set_modified(parked_at + Duration::from_secs(60)).unwrap();
+        std::fs::write(mount.join("Docs/f1.txt"), "older").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(mount.join("Docs/f1.txt"))
+            .unwrap()
+            .set_modified(parked_at - Duration::from_secs(60))
+            .unwrap();
+        // a conflict copy of the same time is already there: the next one gets a number
+        std::fs::write(mount.join("Docs/f0 (conflict from 2026-10-10 13.21).txt"), "earlier conflict").unwrap();
+
+        assert_eq!(resume_some(&parked, &mount, 10).unwrap(), 3);
+        assert_eq!(std::fs::read_to_string(&edited).unwrap(), "edited later", "the newer edit stays");
+        assert_eq!(std::fs::read_to_string(mount.join("Docs/f0 (conflict from 2026-10-10 13.21) (2).txt")).unwrap(), "file 0");
+        assert_eq!(std::fs::read_to_string(mount.join("Docs/f1.txt")).unwrap(), "file 1", "an older copy is replaced");
+        assert_eq!(std::fs::read_to_string(mount.join("Docs/f2.txt")).unwrap(), "file 2");
+        assert_eq!(parked_count(&parked), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_name_without_an_extension_gets_the_mark_at_its_end() {
+        let root = tmp("noext");
+        let at = std::time::UNIX_EPOCH;
+        assert_eq!(conflict_path(&root.join("Makefile"), at), root.join("Makefile (conflict from 1970-01-01 00.00)"));
+        assert_eq!(conflict_path(&root.join(".bashrc"), at), root.join(".bashrc (conflict from 1970-01-01 00.00)"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

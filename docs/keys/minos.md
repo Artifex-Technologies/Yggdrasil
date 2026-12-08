@@ -64,11 +64,13 @@ for the folder's longest date, type and size (and their headings), and Name take
 keeps that width for the session; a folder whose widest values differ starts fitted again. The preview pane opens at its
 narrowest, measured from its text (the details' labels and a date on one line, so a larger text size widens it), and keeps the
 width it is dragged to. The sidebar's width is kept the same way: both widths are saved with the rest of Minos's state
-(`sidebar_width` and `preview_width` in `~/.config/minos/state.json`, written once the drag ends) and come back on the next
-start. A saved width that is not a number, is outside the pane's limits (sidebar 140 to 480, preview from its narrowest to 520)
-or would take more than 40 % of the window falls back to the default (the sidebar's 230, the preview's narrowest); a file from
-before, without the value, does the same. Code: `fitted_widths` and `preview_min` in `src/main.rs`, `sidebar_width_for` and
-`preview_width_for` in `src/state.rs`.
+(`sidebar_width` and `preview_width` in `~/.config/minos/state.json`, written once a drag of the pane's edge ends) and come
+back on the next start. Only a dragged width is saved: a pane that opens narrower in a narrow window leaves the remembered width
+as it was. A saved width that is not a number (null, text), is outside the pane's limits (sidebar 140 to 480, preview from its
+narrowest to 520) or would take more than 40 % of the window falls back to the default (the sidebar's 230, the preview's
+narrowest), and the rest of the file is read as usual; a file from before, without the value, does the same. Code:
+`fitted_widths`, `preview_min` and `pane_dragged` in `src/main.rs`, `sidebar_width_for`, `preview_width_for` and `PaneDrag` in
+`src/state.rs`.
 
 **Properties** (Alt+Enter, the wrench, or right-click > Properties): name, type, size, where it is, when it was made and changed, its permissions in
 letters and words, and its owner; with nothing selected, the folder's. A folder's size (and several items') is counted on a
@@ -88,9 +90,19 @@ remote before the mount is announced as ready; with hundreds of files Proton kee
 systemd's start limit and the mount never came up. `proton-drive.service` therefore runs `minos-cloud park-uploads` before
 rclone: more than 50 waiting uploads are moved to `~/.cache/minos-parked-uploads` (data file moved, cache record dropped), so the
 mount is up within seconds. `minos-cloud resume-uploads` (ExecStartPost) then writes them back through the mount, 20 every 5
-seconds, removing each parked file only after its copy was written; a stop leaves the rest parked for the next start. A mount
-that is still checking a crowd of uploads says so in Minos instead of "sign in again". Code: `src/held.rs`, tested with a made-up
-cache (`cargo test held`).
+seconds, removing each parked file only after its copy was written; a stop leaves the rest parked for the next start. A file
+in the mount that is newer than its parked copy (edited while the copy waited) is kept, and the parked copy goes next to it as
+"name (conflict from 2026-12-08 13.21).ext" (the parked copy's time, UTC). A file deleted from the drive after it was parked
+cannot be told apart from one that never got there, so it comes back. A mount that is still working through a crowd of uploads,
+waiting in the cache or parked, says so in Minos instead of "sign in again". Code: `src/held.rs`, tested with a made-up cache
+(`cargo test held`).
+
+**Drafts Proton refuses.** An upload that was cut off leaves a draft on Proton, and the next upload of that file is refused ("a
+draft exists") unless rclone's `protondrive` remote sets `replace_existing_draft = true`; without it the file waited in the
+cache, was parked and resumed at every start. Minos's sign-in writes it into the `proton` remote, and the mount's unit runs
+`minos-cloud proton-defaults` before rclone, which adds it to a `proton` remote made earlier that lacks it (a value already
+there, an encrypted config or no remote are left alone; nothing from the file is printed). Code: `ensure_replace_draft_at` in
+`src/cloud.rs`, tested with a made-up config.
 
 **Menu > Settings...** (Minos's own settings, in a window over Minos): where it
 opens, Browsing (search inside subfolders, show hidden items, and Proton Drive's file marks once Proton Drive was added), the

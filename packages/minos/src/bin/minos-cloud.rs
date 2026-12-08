@@ -6,6 +6,8 @@
 //!   minos-cloud unlink NAME
 //!   minos-cloud park-uploads [N]               set aside the uploads waiting in Proton Drive's cache when there are more than N (default 50)
 //!   minos-cloud resume-uploads                 write the parked files back through the mount (the unit runs both)
+//!   minos-cloud proton-defaults                add replace_existing_draft = true to rclone's `proton` remote when it is missing
+//!                                              (the unit runs it before rclone; the config's contents are never printed)
 //!
 //! Read-only: verification never changes either side. Needs `rclone` on PATH.
 
@@ -59,6 +61,20 @@ fn upload_command(args: &[&str]) -> Option<ExitCode> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["proton-defaults"] {
+        return match cloud::ensure_proton_replace_draft() {
+            Ok(changed) => {
+                if changed {
+                    println!("rclone's proton remote now replaces a stale upload draft (replace_existing_draft = true)");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(1)
+            }
+        };
+    }
     if let Some(code) = upload_command(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
         return code;
     }
@@ -140,7 +156,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: minos-cloud link NAME LOCAL REMOTE | links | verify [NAME] | unlink NAME | park-uploads [N] | resume-uploads"
+                "usage: minos-cloud link NAME LOCAL REMOTE | links | verify [NAME] | unlink NAME | park-uploads [N] | resume-uploads | proton-defaults"
             );
             ExitCode::from(2)
         }

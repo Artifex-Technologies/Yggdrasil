@@ -788,6 +788,11 @@ struct App {
     computer_check: Option<Receiver<Report>>,
     computer_problem: Option<String>,
     disk_check: Option<Receiver<Report>>,
+    /// The disk the running disk check was started for: its answer opens the question only while that disk is still the chosen
+    /// one and the Disk page is still shown.
+    disk_check_for: Option<String>,
+    /// The latest `INFO` line of the running disk check (what it is checking), shown beside Next while it runs.
+    disk_check_info: Option<String>,
     disk_problem: Option<String>,
     /// Screenshots only (`--demo PAGE`): sample disks and names, and nothing can be installed.
     demo: bool,
@@ -1043,6 +1048,8 @@ impl App {
             computer_check: None,
             computer_problem: None,
             disk_check: None,
+            disk_check_for: None,
+            disk_check_info: None,
             disk_problem: None,
             demo: false,
         };
@@ -1102,9 +1109,24 @@ impl App {
     /// the question that starts the disk work. A refusal is said on the Disk page; none opens the question.
     fn start_disk_check(&mut self, ctx: &egui::Context) {
         let Some(cmd) = self.command.clone() else { return };
-        self.disk_problem = None;
         let argv: Vec<String> = std::iter::once("pkexec".to_string()).chain(cmd).chain(["--preflight".to_string()]).collect();
+        self.run_disk_check(ctx, argv);
+    }
+
+    /// Runs `argv` as the disk check of the plan so far, for the disk chosen now.
+    fn run_disk_check(&mut self, ctx: &egui::Context, argv: Vec<String>) {
+        self.disk_problem = None;
+        self.disk_check_info = None;
+        self.disk_check_for = self.disk.clone();
         self.disk_check = Some(self.spawn_check(ctx, argv, format!("{}\n", self.first_part())));
+    }
+
+    /// Forgets a running disk check (another disk or way was chosen meanwhile): its late answer is never read. The check itself
+    /// only reads, so it may finish on its own.
+    fn drop_disk_check(&mut self) {
+        self.disk_check = None;
+        self.disk_check_for = None;
+        self.disk_check_info = None;
     }
 
     /// Runs the install program with `argv` and `input` for a check, its reports into the returned channel.
@@ -1118,30 +1140,36 @@ impl App {
 
     /// The checks' answers: the first refusal is kept, and the question opens when the Disk page's check ended without one.
     fn poll_checks(&mut self) {
-        fn drain(rx: &Receiver<Report>) -> (Option<String>, bool) {
-            let (mut problem, mut ended) = (None, false);
+        fn drain(rx: &Receiver<Report>) -> (Option<String>, Option<String>, bool) {
+            let (mut problem, mut info, mut ended) = (None, None, false);
             while let Ok(r) = rx.try_recv() {
                 match r {
                     Report::Error(e) => problem = problem.or(Some(e)),
+                    Report::Info(i) if !i.trim().is_empty() => info = Some(i.trim().to_string()),
                     Report::Exited => ended = true,
                     _ => {}
                 }
             }
-            (problem, ended)
+            (problem, info, ended)
         }
         if let Some(rx) = &self.computer_check {
-            let (problem, ended) = drain(rx);
+            let (problem, _, ended) = drain(rx);
             self.computer_problem = self.computer_problem.take().or(problem);
             if ended {
                 self.computer_check = None;
             }
         }
         if let Some(rx) = &self.disk_check {
-            let (problem, ended) = drain(rx);
+            let (problem, info, ended) = drain(rx);
             self.disk_problem = self.disk_problem.take().or(problem);
+            if info.is_some() {
+                self.disk_check_info = info;
+            }
             if ended {
-                self.disk_check = None;
-                self.confirm_erase = self.disk_problem.is_none();
+                // the answer is about the disk it was asked for: it opens the question only on the Disk page, for that disk
+                let current = self.page == Page::Disk && self.disk_check_for.is_some() && self.disk_check_for == self.disk;
+                self.drop_disk_check();
+                self.confirm_erase = current && self.disk_problem.is_none();
             }
         }
     }
@@ -1273,10 +1301,14 @@ impl App {
         self.mode_chosen = self.disks.iter().find(|d| d.path == path).is_some_and(|d| !partitions::holds_something(&d.parts));
         self.disk = Some(path.to_string());
         self.disk_problem = None;
+        self.drop_disk_check();
     }
 
-    /// "Install beside Windows", "Erase the disk" or "Choose partitions" clicked.
+    /// "Install beside Windows", "Erase the disk" or "Choose partitions" clicked. A check of the plan as it was is dropped.
     fn choose_way(&mut self, way: Way) {
+        if way != self.way {
+            self.drop_disk_check();
+        }
         self.way = way;
         self.mode_chosen = true;
     }
@@ -2205,17 +2237,25 @@ const SET_ROWS: [&str; 7] = ["Language", "Keyboard", "Time zone", "Disk", "Encry
 const FIXED_AFTER_THIS: &str =
     "After this the language, look, keyboard, time zone and disk cannot be changed; the account and the pages after it still can.";
 
-/// What the failure page says about the disk: from step 2 on the install program has begun to change it (step 1 only checks), so
-/// a stop at step 2 or later leaves a disk without a working new system, and, when the whole disk was to be erased, one that
-/// is already erased.
+/// What the failure page says about the disk: step 1 only checks; step 2 is where the install program begins to change it, so a
+/// stop in step 2 may have come before or after the first change, and a stop after it leaves a disk without a working new
+/// system and, when the whole disk was to be erased, one that is already erased.
 fn failure_note(way: Way, step: usize) -> &'static str {
-    match (step >= 2, way) {
-        (false, _) => "Nothing on the disk was changed. You can go back, change something, and try again.",
-        (true, Way::Erase) => {
+    match (step, way) {
+        (0 | 1, _) => "Nothing on the disk was changed. You can go back, change something, and try again.",
+        (2, Way::Erase) => {
+            "The disk may already have been erased when this stopped: what was on it may be gone, and the new system is not \
+             complete, so this computer may not start from the disk. Go back to try again, or start the installer again."
+        }
+        (2, Way::Beside | Way::Manual) => {
+            "The disk may already have been changed when this stopped (the changes listed on the Summary page may have begun), \
+             and the new system is not complete. Go back to try again, or start the installer again."
+        }
+        (_, Way::Erase) => {
             "The disk was already erased when this stopped: what was on it is gone, and the new system is not complete, so \
              this computer cannot start from the disk yet. Go back to try again, or start the installer again."
         }
-        (true, Way::Beside | Way::Manual) => {
+        (_, Way::Beside | Way::Manual) => {
             "The disk had already been changed when this stopped (the changes listed on the Summary page were begun), and the new \
              system is not complete. Go back to try again, or start the installer again."
         }
@@ -2330,6 +2370,14 @@ fn heading(ui: &mut egui::Ui, pal: &Palette, title: &str, sub: &str) {
 /// The step indicator to screen readers: page `i` (from 0) of the `count` shown.
 fn step_text(i: usize, count: usize) -> String {
     format!("Step {} of {count}", i + 1)
+}
+
+/// The line beside Next while the Disk page's check runs: what it is checking now (its latest INFO line), when it said.
+fn disk_checking_line(info: Option<&str>) -> String {
+    match info {
+        Some(i) => format!("Checking the computer: {i}"),
+        None => "Checking the computer…".to_string(),
+    }
 }
 
 /// Why Next (or Install) is greyed out, if it is: what the page still misses, the look at the network as Welcome is left, or a
@@ -2747,16 +2795,16 @@ impl eframe::App for App {
                         let label = if last { "Install" } else if page == Page::Network && self.net.state().note().is_some() { "Skip" } else { "Next" };
                         let next = egui::Button::new(RichText::new(label).color(pal.on_accent())).fill(if last { pal.red } else { pal.accent }).min_size(vec2(110.0, 34.0));
                         let checking = if page == Page::Welcome && self.net.deciding() {
-                            Some("Checking the network…")
+                            Some("Checking the network…".to_string())
                         } else if page == Page::Disk && self.disk_check.is_some() {
-                            Some("Checking the computer…")
+                            Some(disk_checking_line(self.disk_check_info.as_deref()))
                         } else {
                             None
                         };
                         let no_installer = self.command.is_none() && !self.demo;
                         let r = ui.add_enabled(missing.is_none() && checking.is_none() && !no_installer, next);
                         // why it waits, to screen readers as Next's description (the line beside it comes after the buttons)
-                        if let Some(why) = next_waits_for(missing.as_deref(), checking, no_installer) {
+                        if let Some(why) = next_waits_for(missing.as_deref(), checking.as_deref(), no_installer) {
                             readers::describe(&r, &why);
                         }
                         if let Some(m) = missing.clone() {
@@ -2777,7 +2825,9 @@ impl eframe::App for App {
                             }
                         }
                         if let Some(back) = self.prev_page(page) {
-                            if ui.add(egui::Button::new("Back").min_size(vec2(90.0, 34.0))).clicked() {
+                            // not while the disk check runs: its answer belongs to the Disk page
+                            let back_ok = !(page == Page::Disk && self.disk_check.is_some());
+                            if ui.add_enabled(back_ok, egui::Button::new("Back").min_size(vec2(90.0, 34.0))).clicked() {
                                 go = Some(back);
                             }
                         }
@@ -3369,7 +3419,7 @@ mod tests {
         app.confirm_erase = false;
         app.command =
             Some(stand_in(&dir.join("disk.in"), "ERROR the system image on this USB stick is damaged: write the ISO to the stick again"));
-        app.disk_check = Some(app.spawn_check(&ctx, app.command.clone().unwrap(), format!("{}\n", app.first_part())));
+        app.run_disk_check(&ctx, app.command.clone().unwrap());
         wait_for_checks(&mut app);
         assert!(!app.confirm_erase, "a refused check does not ask the question");
         assert_eq!(app.disk_problem.as_deref(), Some("the system image on this USB stick is damaged: write the ISO to the stick again"));
@@ -3387,9 +3437,80 @@ mod tests {
         assert!(app.disk_problem.is_none());
         // a pass: the question opens
         app.command = Some(stand_in(&dir.join("disk.in"), "DONE"));
-        app.disk_check = Some(app.spawn_check(&ctx, app.command.clone().unwrap(), format!("{}\n", app.first_part())));
+        app.run_disk_check(&ctx, app.command.clone().unwrap());
         wait_for_checks(&mut app);
         assert!(app.confirm_erase && app.disk_problem.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A disk check whose disk or way was changed while it ran is dropped (its late answer opens nothing), an answer that comes
+    /// once the Disk page was left opens nothing, Back waits while the check runs, and the check's latest INFO line is shown
+    /// beside Next.
+    #[test]
+    fn a_disk_check_answers_only_for_the_disk_and_page_it_was_asked_for() {
+        let dir = std::env::temp_dir().join(format!("yggdrasil-installer-late-check-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let slow = |says: &str| -> Vec<String> {
+            let script = format!("cat >/dev/null; echo 'INFO reading the disk'; echo 'INFO checking the image'; sleep 0.3; echo '{says}'");
+            ["sh", "-c", &script, "stand-in"].iter().map(|s| s.to_string()).collect()
+        };
+        let fresh = || {
+            let mut app = App::new();
+            app.demo("disk-erase");
+            app.demo = false;
+            app.confirm_erase = false;
+            app
+        };
+
+        // the INFO lines: the latest is shown beside Next, and Back waits
+        let mut app = fresh();
+        app.run_disk_check(&ctx, slow("DONE"));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.disk_check_info.as_deref() != Some("checking the image") && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            app.poll_checks();
+        }
+        assert_eq!(app.disk_check_info.as_deref(), Some("checking the image"));
+        let said = window_says(&mut app);
+        assert!(said.iter().any(|t| t == "Checking the computer: checking the image"), "{said:?}");
+        assert!(!page_enabled(&mut app, "Back"), "Back waits while the check runs");
+        wait_for_checks(&mut app);
+        assert!(app.confirm_erase, "a pass for the disk still chosen opens the question");
+        assert!(app.disk_check_info.is_none());
+        assert_eq!(disk_checking_line(None), "Checking the computer…");
+
+        // another disk chosen while it runs: the check is dropped, and nothing opens
+        let mut app = fresh();
+        app.run_disk_check(&ctx, slow("DONE"));
+        app.choose_disk("/dev/sda");
+        assert!(app.disk_check.is_none() && app.disk_check_for.is_none());
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        app.poll_checks();
+        assert!(!app.confirm_erase && app.disk_problem.is_none());
+
+        // another way chosen while it runs: dropped too; the same way again keeps it
+        let mut app = fresh();
+        app.run_disk_check(&ctx, slow("DONE"));
+        app.choose_way(app.way);
+        assert!(app.disk_check.is_some());
+        app.choose_way(if app.way == Way::Manual { Way::Erase } else { Way::Manual });
+        assert!(app.disk_check.is_none());
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        app.poll_checks();
+        assert!(!app.confirm_erase);
+
+        // the page was left meanwhile (or the disk changed without choose_disk): the answer opens nothing
+        let mut app = fresh();
+        app.run_disk_check(&ctx, slow("DONE"));
+        app.page = Page::Account;
+        wait_for_checks(&mut app);
+        assert!(!app.confirm_erase, "not on the Disk page");
+        let mut app = fresh();
+        app.run_disk_check(&ctx, slow("DONE"));
+        app.disk = Some("/dev/other".into());
+        wait_for_checks(&mut app);
+        assert!(!app.confirm_erase, "not the disk that was checked");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3634,6 +3755,15 @@ mod tests {
         let mut frame = eframe::Frame::_new_kittest();
         let nodes = tree_after(3, |ui| eframe::App::ui(app, ui, &mut frame));
         nodes.iter().filter_map(|(_, n)| n.value().or(n.label()).map(str::to_string)).collect()
+    }
+
+    /// Whether the window's button `name` can be clicked, as a screen reader finds it after a few frames.
+    fn page_enabled(app: &mut App, name: &str) -> bool {
+        use crate::readers::tests::tree_after;
+        let mut frame = eframe::Frame::_new_kittest();
+        let nodes = tree_after(3, |ui| eframe::App::ui(app, ui, &mut frame));
+        let button = nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::Button && n.label() == Some(name));
+        button.is_some_and(|(_, n)| !n.is_disabled())
     }
 
     /// Whether the Disk page offers "Install beside Windows" for the chosen disk.
@@ -4411,9 +4541,11 @@ mod tests {
         app.failed = Some("could not format the partition".into());
         for (way, step, says) in [
             (Way::Erase, 1, "Nothing on the disk was changed"),
-            (Way::Erase, 2, "The disk was already erased when this stopped: what was on it is gone"),
+            (Way::Erase, 2, "The disk may already have been erased when this stopped"),
+            (Way::Erase, 3, "The disk was already erased when this stopped: what was on it is gone"),
             (Way::Erase, 7, "The disk was already erased"),
             (Way::Beside, 1, "Nothing on the disk was changed"),
+            (Way::Manual, 2, "The disk may already have been changed when this stopped"),
             (Way::Beside, 3, "The disk had already been changed when this stopped"),
             (Way::Manual, 5, "The disk had already been changed when this stopped"),
         ] {
