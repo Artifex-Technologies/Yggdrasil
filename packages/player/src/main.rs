@@ -19,11 +19,14 @@ use eframe::egui::{
     TextureOptions,
 };
 use yggdrasil_ui::chrome;
+use yggdrasil_ui::marquee;
 use yggdrasil_ui::theme::{self, Palette};
 
 /// The bars fade out after this long without the mouse moving (while a video plays).
 const IDLE: Duration = Duration::from_millis(2500);
 const TOP_H: f32 = 40.0;
+/// Room the top bar keeps between the title and the window buttons, to drag the window by.
+const TITLE_DRAG_ROOM: f32 = 24.0;
 const BOTTOM_H: f32 = 74.0;
 const STEP_MS: i64 = 10_000;
 const VIDEO_TYPES: [&str; 14] = ["mkv", "mp4", "m4v", "avi", "mov", "webm", "wmv", "flv", "mpg", "mpeg", "ts", "m2ts", "ogv", "3gp"];
@@ -601,8 +604,12 @@ impl eframe::App for App {
                 if icon_button(&mut c, &pal, Icon::Open, 28.0, "Open a video (O)").clicked() {
                     actions.push(Box::new(|a, _| a.start_pick()));
                 }
-                let name = self.now.as_ref().map(|n| n.title.clone()).unwrap_or_default();
-                c.label(RichText::new(name).color(Color32::from_gray(230)));
+                // the title: clipped left of the window buttons (room kept to drag the window), scrolling when it does not fit
+                if let Some(n) = &self.now {
+                    let room = c.available_width() - chrome::controls_width() - TITLE_DRAG_ROOM;
+                    let font = egui::TextStyle::Body.resolve(c.style());
+                    marquee::marquee(&mut c, &n.title, font, Color32::from_gray(230), room);
+                }
                 let w = c.available_width() - chrome::controls_width();
                 chrome::drag_area(&mut c, w);
                 chrome::window_controls(&mut c, &pal);

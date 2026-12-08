@@ -128,7 +128,9 @@ fails otherwise.
 3. **No keyboard path to the dock, bar, tray and toast buttons:** they are mouse-only, the Allow / Deny prompts of "Ask before
    connecting" included.
 4. **Text size, reduce motion and high contrast** (Settings > Accessibility) apply to the egui apps (Settings, Minos, the
-   password box, Calculator, the keyring tool), and to the panel and the lock screen (above). The
+   password box, Calculator, the keyring tool), and to the panel and the lock screen (above). With reduce motion, text that
+   scrolls when it does not fit (the video player's title, `yggdrasil_ui::marquee`) stays still and ends in "…", the whole
+   text in its tooltip; screen readers always get the whole text. The
    panel grows at most 1.75 times (the egui apps 2.5); the dock's icons keep their own size; the snap assist and the zones
    sheet (drawn on the windows' own places) and the spotlight do not grow. A text size changed while a menu is
    open closes it. The login screen follows the text size and high contrast once an account turns on "Use these at the login
