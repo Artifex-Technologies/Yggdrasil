@@ -196,6 +196,9 @@ struct Screen {
     refused: Option<Mode>,
     /// a frame was queued and its page flip has not happened yet
     queued: bool,
+    /// when that frame was queued, and when a flip that stayed was last told about (`flip_overdue`)
+    queued_at: Option<Instant>,
+    stuck_told: Option<Instant>,
     /// something changed since it was last drawn
     dirty: bool,
     /// a frame with no change was drawn: the next one waits until then (a program that commits without changing anything
@@ -292,6 +295,8 @@ pub struct Udev {
     /// a draw is already asked for (the wake-ups of one pass are folded into it), and the timer for screens that wait
     idle_pending: bool,
     timer_pending: bool,
+    /// the watchdog for page flips that do not come (`watch_flips`) runs
+    flip_watch: bool,
     /// the timer for screens whose frame waits for their full screen game's next one (`vrr_flip`): when it fires, and its source
     vrr_timer: Option<(Instant, RegistrationToken)>,
     /// the pointer's last picture and its buffer (uploaded again only when the picture changes)
@@ -346,6 +351,7 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
         input_seen: None,
         idle_pending: false,
         timer_pending: false,
+        flip_watch: false,
         vrr_timer: None,
         pointer: None,
         start: Instant::now(),
@@ -475,6 +481,8 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
                         // the frame on its way was lost with the switch; the terminal drew over the screen: all of it again
                         // (and a screen that is off is switched off again: the terminal may have lit it)
                         s.queued = false;
+                        s.queued_at = None;
+                        s.stuck_told = None;
                         s.dirty = true;
                         s.off = false;
                         s.gamma = None;
@@ -979,7 +987,7 @@ fn device_added(udev: &Rc<RefCell<Udev>>, handle: &LoopHandle<'static, App>, nod
     let token = handle
         .insert_source(notifier, move |event, _, app| match event {
             DrmEvent::VBlank(crtc) => frame_shown(&u, app, node, crtc),
-            DrmEvent::Error(e) => eprintln!("yggdrasil-compositor: {e}"),
+            DrmEvent::Error(e) => eprintln!("yggdrasil-compositor: the display device {node} reported an error: {e}"),
         })
         .map_err(|e| e.to_string())?;
     let kind = match &gpu {
@@ -1395,6 +1403,8 @@ fn scan(
                         mode,
                         refused,
                         queued: false,
+                        queued_at: None,
+                        stuck_told: None,
                         dirty: true,
                         not_before: Instant::now(),
                         gamma: None,
@@ -1575,6 +1585,8 @@ fn reset_screens(dev: &mut Device) {
             Out::Pixman(o) => o.reset_buffers(),
         }
         s.queued = false;
+        s.queued_at = None;
+        s.stuck_told = None;
         s.dirty = true;
         s.off = false;
     }
@@ -1829,6 +1841,7 @@ fn draw_all(udev: &Rc<RefCell<Udev>>, app: &mut App) {
         after_frame(udev, app);
     }
     vrr_timer(udev, app, waits);
+    watch_flips(udev, app);
     if let Some(at) = later {
         let mut b = udev.borrow_mut();
         if !b.timer_pending {
@@ -1861,6 +1874,69 @@ fn vrr_timer(udev: &Rc<RefCell<Udev>>, app: &App, at: Option<Instant>) {
         TimeoutAction::Drop
     });
     b.vrr_timer = armed.ok().map(|token| (at, token));
+}
+
+/// A queued frame's page flip should come within a refresh or two. When it has not after this, the GPU or its driver is stuck
+/// (the 2026-12-07 freeze: a failed atomic commit and a flip timeout the kernel logged and this compositor did not).
+const FLIP_STUCK_AFTER: Duration = Duration::from_secs(2);
+/// A flip that stays is told again this often, not more.
+const FLIP_STUCK_AGAIN: Duration = Duration::from_secs(10);
+/// How often the watchdog looks while a flip is on its way.
+const FLIP_WATCH_EVERY: Duration = Duration::from_secs(1);
+
+/// How long a flip queued at `queued` has been overdue at `now`, when that is to be told: it has waited FLIP_STUCK_AFTER, and
+/// it was not told within FLIP_STUCK_AGAIN (`told`: when it was last). None: nothing to say yet, or not again yet.
+fn flip_overdue(queued: Instant, told: Option<Instant>, now: Instant) -> Option<Duration> {
+    let waited = now.saturating_duration_since(queued);
+    if waited < FLIP_STUCK_AFTER {
+        return None;
+    }
+    match told {
+        Some(t) if now.saturating_duration_since(t) < FLIP_STUCK_AGAIN => None,
+        _ => Some(waited),
+    }
+}
+
+/// The watchdog for page flips: while a frame is queued on some screen a timer looks once a second, and says in the journal
+/// which screen has had no page flip for how long. It only tells: nothing is reset or set again from here. It stops when no
+/// frame is on its way, and does not run while another terminal has the screens (no flip comes then).
+fn watch_flips(udev: &Rc<RefCell<Udev>>, app: &App) {
+    {
+        let mut b = udev.borrow_mut();
+        if b.flip_watch || !b.devices.values().any(|d| d.screens.values().any(|s| s.queued)) {
+            return;
+        }
+        b.flip_watch = true;
+    }
+    let u = udev.clone();
+    let armed = app.loop_handle.insert_source(Timer::from_duration(FLIP_WATCH_EVERY), move |_, _, _| {
+        let mut b = u.borrow_mut();
+        let now = Instant::now();
+        if b.session.is_active() {
+            for dev in b.devices.values_mut() {
+                for s in dev.screens.values_mut().filter(|s| s.queued) {
+                    let Some(at) = s.queued_at else { continue };
+                    if let Some(waited) = flip_overdue(at, s.stuck_told, now) {
+                        s.stuck_told = Some(now);
+                        eprintln!(
+                            "yggdrasil-compositor: {}: no page flip for {:.1} s after a frame was queued; the screen may be frozen (the GPU or its driver is not answering)",
+                            s.output.name(),
+                            waited.as_secs_f64()
+                        );
+                    }
+                }
+            }
+        }
+        if b.devices.values().any(|d| d.screens.values().any(|s| s.queued)) {
+            TimeoutAction::ToDuration(FLIP_WATCH_EVERY)
+        } else {
+            b.flip_watch = false;
+            TimeoutAction::Drop
+        }
+    });
+    if armed.is_err() {
+        udev.borrow_mut().flip_watch = false;
+    }
 }
 
 /// What follows a frame: the programs are told their frame was shown (they draw the next), the window list and the menus are
@@ -2246,6 +2322,7 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
     match result {
         Ok(true) => {
             screen.queued = true;
+            screen.queued_at = Some(Instant::now());
             let o = screen.output.clone();
             b.copy_changed.insert(o.name());
             if !app.capture.sessions.is_empty() {
@@ -2260,7 +2337,10 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
         Err(e) if e.contains("Permission denied") => screen.dirty = true,
         Err(e) => {
             if b.session.is_active() {
-                eprintln!("yggdrasil-compositor: {}: {e}", screen.output.name());
+                eprintln!(
+                    "yggdrasil-compositor: {}: the next frame could not be drawn or handed to the GPU (the screen keeps its last picture, the next frame is tried again): {e}",
+                    screen.output.name()
+                );
             }
             screen.not_before = Instant::now() + refresh_of(&screen.mode);
         }
@@ -2391,10 +2471,19 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
         };
         if let Err(e) = done {
             if !e.contains(&DrmError::DeviceInactive.to_string()) {
-                eprintln!("yggdrasil-compositor: {}: {e}", screen.output.name());
+                eprintln!("yggdrasil-compositor: {}: the page flip finished with an error: {e}", screen.output.name());
             }
         }
+        if let (Some(at), Some(_)) = (screen.queued_at, screen.stuck_told) {
+            eprintln!(
+                "yggdrasil-compositor: {}: the page flip came after {:.1} s; frames are shown again",
+                screen.output.name(),
+                at.elapsed().as_secs_f64()
+            );
+        }
         screen.queued = false;
+        screen.queued_at = None;
+        screen.stuck_told = None;
         screen.dirty
     };
     if again {
@@ -2803,6 +2892,20 @@ mod tests {
         // a mode the connector does not have (another size; a rate more than half a hertz off)
         assert!(matches!(mode_to_set(Some(m(3840, 1600, 60_000)), now, None, &offered), Some((_, Err(_)))));
         assert!(matches!(mode_to_set(Some(m(3440, 1440, 165_000)), now, None, &offered), Some((_, Err(_)))));
+    }
+
+    #[test]
+    fn a_flip_is_told_after_two_seconds_and_then_every_ten() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert_eq!(super::flip_overdue(t0, None, at(0)), None);
+        assert_eq!(super::flip_overdue(t0, None, t0 + Duration::from_millis(1999)), None);
+        assert_eq!(super::flip_overdue(t0, None, at(2)), Some(Duration::from_secs(2)));
+        // told at 2 s: quiet until 12 s
+        assert_eq!(super::flip_overdue(t0, Some(at(2)), at(11)), None);
+        assert_eq!(super::flip_overdue(t0, Some(at(2)), at(12)), Some(Duration::from_secs(12)));
+        // a clock that went back is not a stuck flip
+        assert_eq!(super::flip_overdue(at(5), None, at(1)), None);
     }
 
     #[test]
