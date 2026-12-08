@@ -27,6 +27,49 @@ pub fn switch(ui: &mut egui::Ui, pal: &Palette, on: &mut bool) -> egui::Response
     resp
 }
 
+/// A glyph `icon_button` draws as lines, so it needs no font that has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glyph {
+    /// › (a closed part)
+    ChevronRight,
+    /// ⌄ (an open part)
+    ChevronDown,
+    ArrowUp,
+    ArrowDown,
+    /// ×
+    Close,
+}
+
+/// A small square button with a glyph (`Glyph`), as in a find box: no frame until hovered, the accent ring while it has the
+/// keyboard, dimmed when the `Ui` is disabled (`Ui::add_enabled_ui`). To screen readers a button named `name`; `hover` is its
+/// tooltip (name the shortcut there). Enter or Space press it when it has the keyboard, as any egui button.
+pub fn icon_button(ui: &mut egui::Ui, pal: &Palette, glyph: Glyph, name: &str, hover: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    let p = ui.painter();
+    if enabled && (resp.hovered() || resp.is_pointer_button_down_on()) {
+        p.rect_filled(rect, CornerRadius::same(4), pal.hover);
+    }
+    if resp.has_focus() {
+        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.5, pal.accent), StrokeKind::Inside);
+    }
+    let ink = Stroke::new(1.5, if enabled { pal.text } else { pal.dim.gamma_multiply(0.6) });
+    let c = rect.center();
+    let r = 4.5;
+    let lines: &[[egui::Vec2; 2]] = match glyph {
+        Glyph::ChevronRight => &[[vec2(-2.0, -r), vec2(2.5, 0.0)], [vec2(2.5, 0.0), vec2(-2.0, r)]],
+        Glyph::ChevronDown => &[[vec2(-r, -2.0), vec2(0.0, 2.5)], [vec2(0.0, 2.5), vec2(r, -2.0)]],
+        Glyph::ArrowUp => &[[vec2(0.0, r), vec2(0.0, -r)], [vec2(-r, -0.5), vec2(0.0, -r)], [vec2(0.0, -r), vec2(r, -0.5)]],
+        Glyph::ArrowDown => &[[vec2(0.0, -r), vec2(0.0, r)], [vec2(-r, 0.5), vec2(0.0, r)], [vec2(0.0, r), vec2(r, 0.5)]],
+        Glyph::Close => &[[vec2(-r, -r), vec2(r, r)], [vec2(-r, r), vec2(r, -r)]],
+    };
+    for [a, b] in lines {
+        p.line_segment([pos2(c.x + a.x, c.y + a.y), pos2(c.x + b.x, c.y + b.y)], ink);
+    }
+    resp.on_hover_text(hover)
+}
+
 /// The desktop's two layouts as Settings > Appearance and the installer offer them: each with its name and what it has.
 pub const LAYOUTS: [(DesktopLayout, &str, &str); 2] =
     [(DesktopLayout::MacOs, "macOS-style", "Top bar and dock"), (DesktopLayout::Windows, "Windows-style", "Taskbar")];
@@ -129,6 +172,41 @@ mod tests {
             assert_eq!(n.toggled(), Some(want), "on or off");
             assert!(n.supports_action(egui::accesskit::Action::Click), "a reader can flip it");
         }
+    }
+
+    /// An icon button is a button named for screen readers, disabled in a disabled `Ui`, and Enter presses it when it has the
+    /// keyboard.
+    #[test]
+    fn an_icon_button_is_a_named_button_the_keyboard_presses() {
+        let ctx = egui::Context::default();
+        let pal = crate::theme::palette(true);
+        let nodes = tree(&ctx, |ui| {
+            icon_button(ui, &pal, Glyph::ArrowDown, "Next match", "Next match (Enter)");
+            ui.add_enabled_ui(false, |ui| icon_button(ui, &pal, Glyph::ArrowUp, "Previous match", "Previous match (Shift+Enter)"));
+        });
+        let buttons: Vec<_> = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Button).map(|(_, n)| n).collect();
+        let named: Vec<_> = buttons.iter().map(|n| (n.label(), n.is_disabled())).collect();
+        assert!(named.contains(&(Some("Next match"), false)), "{named:?}");
+        assert!(named.contains(&(Some("Previous match"), true)), "{named:?}");
+        let mut pressed = 0;
+        for events in [
+            vec![],
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                let r = icon_button(ui, &pal, Glyph::Close, "Close", "Close (Escape)");
+                r.request_focus();
+                pressed += r.clicked() as usize;
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(pressed, 1);
     }
 
     /// The layout choice: a radio button for each layout, named after it, the one in use checked; a click on the other one
