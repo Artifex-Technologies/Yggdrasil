@@ -12,6 +12,8 @@
 //! - the control socket left a request unanswered longer than a stall threshold (the input made through it waits the same);
 //! - a frame was late: a small surface that draws itself again at every frame callback (as a video does) waited longer than the
 //!   threshold for one;
+//!   (for both, the time the machine itself stood still meanwhile is not counted: a thread of the test that only sleeps notes
+//!   it, `watch_machine`)
 //! - the dock's window list took too long to open on an icon rested on, or the panel or the compositor ended.
 //!
 //! Not part of the normal run (about two minutes): CI's compositor-churn job runs it; by hand, from packages/compositor, with
@@ -179,20 +181,48 @@ struct Waits {
     lists_moving: u64,
     /// window lists opened on a minimized resident (its last picture taken while it was out of sight)
     lists_minimized: u64,
+    /// X11 windows asked to close by a hurried click on their close button
+    x11_closes: u64,
+    /// the long waits (over LONG): when each began, how long, in which round, and whether a control request (else a frame)
+    long: Vec<(Instant, Duration, usize, bool)>,
 }
 
+/// Waits kept to be weighed against the machine's own pauses (`Pauses`) at the end.
+const LONG: Duration = Duration::from_millis(100);
+
 impl Waits {
-    fn ctl(&mut self, d: Duration) {
+    fn ctl(&mut self, start: Instant, d: Duration) {
         self.ctl_n += 1;
         if d > self.ctl.0 {
             self.ctl = (d, self.round);
         }
+        if d > LONG {
+            self.long.push((start, d, self.round, true));
+        }
     }
-    fn frame(&mut self, d: Duration) {
+    fn frame(&mut self, start: Instant, d: Duration) {
         self.frames += 1;
         if d > self.frame.0 {
             self.frame = (d, self.round);
         }
+        if d > LONG {
+            self.long.push((start, d, self.round, false));
+        }
+    }
+    /// The longest control request and frame gap the compositor itself is to answer for: each long wait less the time the
+    /// machine itself stood still meanwhile (`pauses`), with its round.
+    fn own(&self, pauses: &[(Instant, Instant)]) -> ((Duration, usize), (Duration, usize)) {
+        let mut own = ((Duration::ZERO, 0), (Duration::ZERO, 0));
+        for &(start, d, round, ctl) in &self.long {
+            let end = start + d;
+            let paused: Duration = pauses.iter().map(|&(a, b)| b.min(end).saturating_duration_since(a.max(start))).sum();
+            let o = d.saturating_sub(paused);
+            let worst = if ctl { &mut own.0 } else { &mut own.1 };
+            if o > worst.0 {
+                *worst = (o, round);
+            }
+        }
+        own
     }
     /// A rest on a dock icon: Some(Some(time)) the list showed, Some(None) it did not, None the dock kept moving.
     fn list(&mut self, d: Option<Option<Duration>>) {
@@ -361,12 +391,21 @@ fn x11_window(x: &RustConnection, root: u32, class: &str, size: (u16, u16), over
     let wm_class = format!("{class}\0{class}\0");
     x.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, wm_class.as_bytes()).unwrap();
     x.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, b"churn").unwrap();
+    // It can be asked to close (WM_DELETE_WINDOW), as every toolkit's window can; the test does not answer. The hurried clicks
+    // in the middle of the screen land on a window's close button now and then (the Windows-style layout's are 46 px wide), and
+    // a window that cannot be asked is ended with its whole connection (XKillClient): this test's own, with every window of
+    // the round on it ("Broken pipe" at the next flush, 2026-12-08).
+    let protocols = x.intern_atom(false, b"WM_PROTOCOLS").unwrap();
+    let delete = x.intern_atom(false, b"WM_DELETE_WINDOW").unwrap();
+    let (protocols, delete) = (protocols.reply().unwrap().atom, delete.reply().unwrap().atom);
+    x.change_property32(PropMode::REPLACE, win, protocols, AtomEnum::ATOM, &[delete]).unwrap();
     win
 }
 
 /// One round of X11 windows: overlapping, most living under 100 ms (Steam's), some up to 500 ms, override-redirect menus and
-/// tooltips, windows hidden and shown again, and programs that end with their window showing.
-fn x11_round(x: &RustConnection, root: u32, display: &str, rng: &mut Rng) {
+/// tooltips, windows hidden and shown again, and programs that end with their window showing. How many times the compositor
+/// asked one of them to close (a hurried click on its close button: WM_DELETE_WINDOW, see x11_window).
+fn x11_round(x: &RustConnection, root: u32, display: &str, rng: &mut Rng) -> u64 {
     let classes: Vec<&str> = [X11_RESIDENT].iter().chain(CHURN_ONLY.iter()).copied().collect();
     let mut live: Vec<(u32, Instant)> = vec![];
     for _ in 0..X11_PER_ROUND {
@@ -430,6 +469,11 @@ fn x11_round(x: &RustConnection, root: u32, display: &str, rng: &mut Rng) {
     }
     // every request done (the X server answers in order)
     x.get_input_focus().unwrap().reply().unwrap();
+    let mut asked = 0;
+    while let Some(e) = x.poll_for_event().unwrap() {
+        asked += matches!(e, x11rb::protocol::Event::ClientMessage(_)) as u64;
+    }
+    asked
 }
 
 // ------------------------------------------------------------------ the dock and Alt+Tab
@@ -588,7 +632,7 @@ fn heartbeat(mut c: Client, hb: LayerSurf, stop: &AtomicBool, waits: &Mutex<Wait
         }
         let now = Instant::now();
         if let (Some(l), false) = (last, stop.load(Ordering::SeqCst)) {
-            waits.lock().unwrap().frame(now - l);
+            waits.lock().unwrap().frame(l, now - l);
         }
         last = Some(now);
     }
@@ -601,8 +645,26 @@ fn prober(comp: &Compositor, stop: &AtomicBool, waits: &Mutex<Waits>) {
         let r = comp.ctl("frames");
         let d = t.elapsed();
         assert!(r.is_ok(), "the control socket did not answer: {r:?} after {d:?}");
-        waits.lock().unwrap().ctl(d);
+        waits.lock().unwrap().ctl(t, d);
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// When the machine itself stood still: a thread of the test that only sleeps 5 ms at a time notes each sleep that took over
+/// PAUSE (from when it should have woken to when it did). A virtual machine of a CI runner held by its host, or a host too busy
+/// to run anything, stalls the compositor and the test alike; a wait that came of that is not the compositor's (a control
+/// request waited 893 ms in CI on 2026-12-08, every other run under 200 ms).
+const PAUSE: Duration = Duration::from_millis(50);
+
+fn watch_machine(stop: &AtomicBool, pauses: &Mutex<Vec<(Instant, Instant)>>) {
+    let nap = Duration::from_millis(5);
+    while !stop.load(Ordering::SeqCst) {
+        let t = Instant::now();
+        std::thread::sleep(nap);
+        let woke = Instant::now();
+        if woke - t > nap + PAUSE {
+            pauses.lock().unwrap().push((t + nap, woke));
+        }
     }
 }
 
@@ -702,6 +764,7 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
 
     let stop = AtomicBool::new(false);
     let waits = Mutex::new(Waits::default());
+    let pauses = Mutex::new(vec![]);
     let mut wc = comp.connect();
     let mut rng = Rng::new(87);
     let warmup = 3;
@@ -713,6 +776,7 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
         let _stop = Raise(&stop);
         s.spawn(|| heartbeat(hb, beat, &stop, &waits));
         s.spawn(|| prober(&comp, &stop, &waits));
+        s.spawn(|| watch_machine(&stop, &pauses));
         for round in 1..=warmup + rounds {
             let started = Instant::now();
             let done = AtomicBool::new(false);
@@ -731,7 +795,8 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
                 };
                 wayland_round(&mut wc, &comp.wayland, &mut wr);
                 if let Some(h) = xs {
-                    h.join().expect("the X11 windows");
+                    let asked = h.join().expect("the X11 windows");
+                    waits.lock().unwrap().x11_closes += asked;
                 }
                 done.store(true, Ordering::SeqCst);
                 hurried.join().expect("the dock and Alt+Tab");
@@ -790,8 +855,23 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
         pend.files as i64 - pbase.files as i64,
         pend.maps as i64 - pbase.maps as i64
     );
-    println!("churn: longest wait for a control request {:?} in round {} ({} requests; allowed {STALL:?})", w.ctl.0, w.ctl.1, w.ctl_n);
-    println!("churn: longest gap between frames {:?} in round {} ({} frames; allowed {FRAME_GAP:?})", w.frame.0, w.frame.1, w.frames);
+    let pauses = pauses.into_inner().unwrap();
+    let (own_ctl, own_frame) = w.own(&pauses);
+    println!(
+        "churn: the machine itself stood still {} times, {:?} in all, the longest {:?}",
+        pauses.len(),
+        pauses.iter().map(|(a, b)| *b - *a).sum::<Duration>(),
+        pauses.iter().map(|(a, b)| *b - *a).max().unwrap_or_default()
+    );
+    println!(
+        "churn: longest wait for a control request {:?} in round {} ({} requests); the compositor's own {:?} in round {} (allowed {STALL:?})",
+        w.ctl.0, w.ctl.1, w.ctl_n, own_ctl.0, own_ctl.1
+    );
+    println!(
+        "churn: longest gap between frames {:?} in round {} ({} frames); the compositor's own {:?} in round {} (allowed {FRAME_GAP:?})",
+        w.frame.0, w.frame.1, w.frames, own_frame.0, own_frame.1
+    );
+    println!("churn: X11 windows asked to close by a click on their close button: {}", w.x11_closes);
     println!(
         "churn: the dock's window list showed {:?} to {:?} after resting on an icon, {} times ({} of them on a minimized \
          resident, brought back after); {} times not (allowed none, and {LIST_WAIT:?}); {} rests given up while the dock kept moving",
@@ -809,7 +889,7 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
     assert!(pend.rss <= pbase.rss + PANEL_RSS_MARGIN_KB, "the panel grew by {} kB over {rounds} rounds", pend.rss - pbase.rss);
     assert!(pend.files <= pbase.files + FILES_MARGIN, "the panel holds {} more files open", pend.files - pbase.files);
     assert!(pend.maps <= pbase.maps + MAPS_MARGIN, "the panel holds {} more mappings", pend.maps - pbase.maps);
-    assert!(w.ctl.0 <= STALL, "a control request waited {:?} (round {})", w.ctl.0, w.ctl.1);
-    assert!(w.frame.0 <= FRAME_GAP, "a frame came {:?} after the one before (round {})", w.frame.0, w.frame.1);
+    assert!(own_ctl.0 <= STALL, "a control request waited {:?} more than the machine stood still (round {})", own_ctl.0, own_ctl.1);
+    assert!(own_frame.0 <= FRAME_GAP, "a frame came {:?} late, more than the machine stood still (round {})", own_frame.0, own_frame.1);
     assert!(w.lists_missed == 0 && w.list.0 <= LIST_WAIT, "the dock's window list took {:?} (round {})", w.list.0, w.list.1);
 }

@@ -4,7 +4,20 @@
 //! and the system's reboot. Each notes how it was called; nothing of the real session, network or system is touched.
 
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command};
+use std::sync::Mutex;
+
+/// Held while a stand-in is written and while a program is started. A program started by another test (they run on threads
+/// of this one process) inherits, between its fork and its exec, every file this process has open: a stand-in still open for
+/// writing then is "busy" (ETXTBSY) for that moment, and the session's call of it fails as if it were not installed (the gate
+/// asked 0 times on 2026-12-08). Writing and starting never overlap with this held.
+static FORK: Mutex<()> = Mutex::new(());
+
+/// Start `c` with FORK held (it is let go once the program runs: `spawn` returns after the exec).
+fn start(c: &mut Command) -> Child {
+    let _g = FORK.lock().unwrap_or_else(|e| e.into_inner());
+    c.spawn().expect("the program starts")
+}
 
 struct World {
     dir: PathBuf,
@@ -81,6 +94,7 @@ impl World {
     fn tool(&self, dir: &str, name: &str, text: &str) {
         use std::os::unix::fs::PermissionsExt;
         let p = self.dir.join(dir).join(name);
+        let _g = FORK.lock().unwrap_or_else(|e| e.into_inner());
         std::fs::write(&p, text).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -99,7 +113,7 @@ impl World {
             .env("XDG_RUNTIME_DIR", self.dir.join("run"))
             .env("YGGDRASIL_SAFE_KEPT", self.dir.join("kept"))
             .env("YGGDRASIL_SYSTEMCTL", self.dir.join("bin/fake-power"));
-        c.status().expect("the session runs").code().unwrap_or(-1)
+        start(&mut c).wait().expect("the session runs").code().unwrap_or(-1)
     }
 
     fn log(&self, name: &str) -> Vec<String> {
@@ -224,8 +238,8 @@ fn the_menu_switches_the_network_and_sets_settings_aside_only_on_a_yes() {
     let w = World::new("menu", true);
     std::fs::create_dir_all(w.dir.join("home/.config/yggdrasil")).unwrap();
     std::fs::write(w.dir.join("home/.config/yggdrasil/monitors.lua"), "broken").unwrap();
-    let mut c = Command::new(ME)
-        .arg("menu")
+    let mut c = Command::new(ME);
+    c.arg("menu")
         .env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", w.dir.join("bin").display()))
         .env("HOME", w.dir.join("home"))
@@ -235,9 +249,8 @@ fn the_menu_switches_the_network_and_sets_settings_aside_only_on_a_yes() {
         .env("YGGDRASIL_SAFE_SETTINGS", w.dir.join("home/.config"))
         .env("XDG_CONFIG_HOME", w.dir.join("run/empty"))
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stdout(std::process::Stdio::piped());
+    let mut c = start(&mut c);
     // the network off and on again; settings: first not confirmed, then confirmed; something that is no choice; close
     c.stdin.take().unwrap().write_all(b"2\n2\n4\nno\n4\nyes\n9\nq\n").unwrap();
     let out = c.wait_with_output().unwrap();
@@ -262,8 +275,8 @@ fn what_the_menu_starts_in_the_desktop_does_not_end_with_the_menus_window() {
     use std::io::Write;
     let w = World::new("menu-desktop", true);
     w.tool("bin", "yggdrasil-logout", "#!/bin/sh\n");
-    let mut c = Command::new(ME)
-        .arg("menu")
+    let mut c = Command::new(ME);
+    c.arg("menu")
         .env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", w.dir.join("bin").display()))
         .env("HOME", w.dir.join("home"))
@@ -274,9 +287,8 @@ fn what_the_menu_starts_in_the_desktop_does_not_end_with_the_menus_window() {
         .env("YGGDRASIL_SAFE_KEPT", w.dir.join("kept"))
         .env("YGGDRASIL_SYSTEMCTL", w.dir.join("bin/fake-power"))
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+        .stdout(std::process::Stdio::null());
+    let mut c = start(&mut c);
     c.stdin.take().unwrap().write_all(b"3\n5\n").unwrap();
     assert!(c.wait().unwrap().success());
     let run = w.log("systemd-run");

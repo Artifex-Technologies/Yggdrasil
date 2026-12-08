@@ -78,6 +78,8 @@ pub struct Host {
     /// where archiso mounts the install medium itself (/run/archiso/bootmnt: its own /boot beside the image's folder); not
     /// mounted when archiso copied the image into memory (`copytoram`)
     pub boot_medium: String,
+    /// the lock an install holds for its whole run (lock.rs), so a second one refuses
+    pub install_lock: String,
 }
 
 impl Host {
@@ -102,6 +104,7 @@ impl Host {
             meminfo: "/proc/meminfo".into(),
             medium_check: "/run/yggdrasil-install".into(),
             boot_medium: "/run/archiso/bootmnt".into(),
+            install_lock: crate::lock::FILE.into(),
         }
     }
 }
@@ -1000,9 +1003,37 @@ impl<'a> Ctx<'a> {
             Ok(None)
         })?;
         if code != 0 {
-            return stop(format!("copying the system failed: {}", tail_chars(pycompat::strip(&err), 400)));
+            let details = tail_chars(pycompat::strip(&err), 400);
+            return stop(match self.stick_may_be_damaged() {
+                Some(why) => format!("copying the system failed: {why} unsquashfs said: {details}"),
+                None => format!("copying the system failed: {details}"),
+            });
         }
         Ok(())
+    }
+
+    /// When the copy failed and the image was read from the USB stick without its check having found it whole (YGG-281): the
+    /// stick may be damaged, in plain words, and what to do. None when the check found it whole or the image was in memory
+    /// (archiso's copytoram: the stick was not read).
+    fn stick_may_be_damaged(&self) -> Option<String> {
+        if self.os.sfs.starts_with(&format!("{}/", self.host.copytoram)) {
+            return None;
+        }
+        let verdict = std::fs::read_to_string(py::join(&self.host.medium_check, crate::medium::VERDICT)).unwrap_or_default();
+        let unchecked = match verdict.trim() {
+            "good" => return None,
+            v if v.starts_with("skipped") && v.contains("memory") => {
+                " It could not be checked before the install: that needs as much free memory as the image and 2 GB more, which \
+                 this computer does not have."
+            }
+            _ => "",
+        };
+        let name = &self.os.name;
+        Some(format!(
+            "the USB stick may be damaged, or the {name} image on it written incompletely.{unchecked} Write the {name} ISO to the \
+             stick again (another stick if this one is old), check the ISO file against its published checksum before writing \
+             it (sha256sum or sha512sum), and start the install again."
+        ))
     }
 
     fn bind_mounts(&mut self) -> R<()> {

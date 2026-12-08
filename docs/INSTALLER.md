@@ -406,7 +406,12 @@ half-written: an erased disk holds no working system until the next install, and
 a new system on them that does not start. "Keep installing" comes first for Tab (Escape and a click beside the question keep
 installing too); "Stop and close" closes the install program's standard input, the way the program is told to stop (the
 contract below): it then stops before its next step (or at
-`READY`), says why and unmounts, and the window shows "Stopping the install" until the program has ended, then closes. Once
+`READY`), says why and unmounts, and the window shows "Stopping the install" until the program has ended, then closes. When
+the program has not ended 30 seconds later (still finishing a long step, or hung), the note says so, says what is left on the
+disk (nothing changed yet in step 1; from step 2 the disk half-written as above, and perhaps still in use by the program) and
+offers "Close anyway": the window closes and leaves the program running without it, and the note says to restart the computer
+before installing again (a new window says while it still runs, below). Test, with a stand-in that ignores its standard input
+closing: `a_stop_that_hangs_can_be_closed_anyway_after_a_while`. Once
 Install sent the rest of the plan, nothing can tell the program to stop, and stopping it while it writes the boot menu could
 leave the computer unable to start: the question then says it cannot be stopped now, offers only "Keep installing", and the
 window stays. After a failure, while the program is still unmounting, the window closes as soon as it has ended. `--demo close`
@@ -438,6 +443,17 @@ lock; the screenshots' sample windows (`--demo`) take none, and `--demo already-
 two tries in one process and with two processes, the holder then killed as a crash would end it, and the lock free at once
 (`a_second_installer_finds_the_first_one_s_lock`, `the_lock_goes_with_the_process_that_held_it`), and the second window's
 buttons (`a_second_installer_window_offers_the_first_one`).
+
+That lock goes with the window, while the install program it started may still be working on the disk after the window was
+killed. So the install program holds a lock of its own (YGG-299): an exclusive lock on `/run/yggdrasil-install-system.lock`
+(root's, readable by all, its process id in it) for its whole run, let go by the kernel when it ends. A second install refuses
+before anything runs ("another install is already running (process N), perhaps from an installer window that was closed: wait
+until it has finished, then start the installer again ..."), and so does `--preflight`, so the Disk page says it before the
+question. A new installer window looks at the lock as it opens and, while an install runs, shows "An install is still running"
+instead of the installer: the install program goes on without its window and ends by itself; Look again says when it has
+ended; Close (`--demo still-installing` shows it). Tests: `a_second_install_refuses_while_the_first_runs` (two processes, the
+holder then killed), `one_install_at_a_time_and_the_window_sees_it` (src/lock.rs) and the window's
+`an_install_still_running_is_said_instead_of_starting`.
 
 ### Screen readers
 
@@ -510,11 +526,17 @@ yet.
   live medium), and only when the packages fit with 256 MB to spare. The live system's own package database is never
   written (the private one links its installed list read only), and nothing is installed. It says `PREFETCH done total` as
   each package is in, `DONE`, `STOPPED`, or `WARN`/`ERROR` with why (exit code 3: not done, the install downloads as usual).
+  The window keeps what it writes on standard output and standard error in the installer's log (`prefetch: ...`, `prefetch
+  stderr: ...`); a run that ends badly without a `WARN` or `ERROR` line (pkexec refused, a crash) gets its reason from how it
+  ended and its standard error, on the Summary's line (`a_failure_keeps_standard_error_in_the_log_and_says_why`).
   The install copies what is there (plain package and signature files only, never a link or a half download) into the new
   system's `/var/cache/pacman/pkg` before its own pacman runs, which takes them (checking each signature, as always) instead
   of downloading them again.
 - `COMMAND --check-medium` (as root, when the integration says `check_medium = yes`; the window starts it as it opens and
-  closes its standard input when it closes, which stops it) reads the image the install would copy and checks it against the
+  closes its standard input when it closes, which stops it; what it writes on standard output and standard error goes into
+  the installer's log as `check-medium: ...` and `check-medium stderr: ...`, and when it fails the Summary says why in a quiet
+  line, "The USB stick could not be checked (...); the install goes on without the check":
+  `a_failed_check_of_the_medium_keeps_standard_error_and_says_why`) reads the image the install would copy and checks it against the
   checksum beside it (mkarchiso's `airootfs.sha512`, sha512sum's line). It reads only when the free memory (`MemAvailable`)
   holds the image and 2 GiB more, so the copy later reads the image from memory and the stick is read once; at nice 19 and in
   the idle I/O class (which only works under the BFQ scheduler: an OS sets that for its USB, SD card and optical drives on the
@@ -522,7 +544,12 @@ yet.
   `good`, `bad`, `skipped (why)` or `stopped`, and it holds `/run/yggdrasil-install/medium.lock` while it reads. The install's
   first step waits for that lock (`INFO waiting for the check of the USB stick to finish`), then stops on `bad` before any
   program runs ("write the ISO to the stick again and start over"); with `good` it says so; anything else installs as before.
-  A checksum on the same medium finds damage, not a forgery.
+  A checksum on the same medium finds damage, not a forgery. When the copy (`unsquashfs`) fails and the image came from the
+  stick without the check having found it whole (skipped, not run, or no check), the failure says first, in plain words, that
+  the USB stick may be damaged or the image written incompletely (and, when the check was skipped for lack of memory, why it
+  could not be checked), to write the ISO to the stick again, another stick if this one is old, after checking the ISO file
+  against its published checksum, and then unsquashfs's own words; with a medium checked whole, or an image archiso copied
+  into memory, it says unsquashfs's words alone (YGG-281, `a_failed_copy_from_an_unchecked_stick_says_it_may_be_damaged`).
 - `COMMAND --preflight` is the install's step 1 alone, changing nothing; the window asks it so that what step 1 would refuse is
   said before anything is agreed. With nothing on standard input and without root it checks only that the computer started with
   UEFI: `DONE`, or `ERROR this computer started without UEFI; ...` (exit code 2); the window asks this as it opens and says it on
@@ -791,6 +818,17 @@ own as soon as the window sends it, so `waiting_ms` is the time from `READY` unt
 `install_to_done_ms` runs from the Install click to the record (when Install was clicked before `READY`, the rest of steps 1
 to 7 is in it). With a whole plan the program starts at the Install click and both totals are the same. The unmount after
 the record (about a second) is only in `DONE`'s milliseconds.
+
+**When the window is gone.** Standard output is the window's pipe. When the window is killed during the install, a line the
+program writes there fails (EPIPE; Rust ignores SIGPIPE, so the program is not killed by it). That is not an error of the
+install (YGG-298): the first failure is noted, and that line and every later one go to the journal instead (`journalctl -t
+yggdrasil-install-system`), so the install finishes, or stops at its next step (the window's standard input closed with it)
+and unmounts the new system as for any other stop. The program unmounts after a stop even when the `ERROR` line could not be
+said, and a followed program (`unsquashfs`) whose lines can no longer be handled is stopped rather than left writing into the
+new system. Tests: `a_closed_standard_output_is_not_fatal` and `a_followed_program_is_not_left_running_when_its_lines_fail`
+(src/sys.rs), `a_window_killed_during_the_disk_part_still_leaves_the_disk_unmounted` (the made-up computer, every line failing
+from the middle of step 4: the new system unmounted, its encryption closed, nothing copied) and
+`a_closed_standard_output_is_not_an_error` (the program itself, its standard output closed).
 
 **The log.** Right after the timing record, the program writes `/var/log/installer.log` into the new system (0644, root's):
 every line it said, one each, up to and with the `TIMING` line, without the copy's progress (`INFO copied N%`), the last 5000
