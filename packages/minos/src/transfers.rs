@@ -42,12 +42,16 @@ pub struct ExtractSpec {
     pub dest: PathBuf,
     pub inner: String,
     pub here: bool,
+    /// Run Heimdall's file guard with `--allow-large`: set only when the person allowed this one archive after a refusal.
+    pub allow_large: bool,
 }
 
 /// How an extraction ended, for the status line.
 pub struct Extracted {
     pub spec: ExtractSpec,
     pub result: Result<(), String>,
+    /// Heimdall's file guard refused the archive: why, for the pop-up.
+    pub refusal: Option<archive::Refusal>,
 }
 
 /// A transfer that has just ended, for the window to act on (moved items' tags follow them, the folders are read again).
@@ -154,7 +158,7 @@ impl Job {
             });
         }
         std::thread::spawn(move || {
-            let r = archive::extract_with_progress(&spec.archive, &spec.inner, &spec.dest, &p);
+            let r = archive::extract_with_progress(&spec.archive, &spec.inner, &spec.dest, &p, spec.allow_large);
             let _ = tx.send(TEvent::Extracted(r));
             c.request_repaint();
         });
@@ -383,7 +387,8 @@ impl Transfers {
                     ended = Some(*id);
                     let extracted = extracted.zip(job.extract.clone()).map(|(result, spec)| {
                         job.finish_extract(&result);
-                        Extracted { spec, result }
+                        let refusal = job.prog.refused.lock().ok().and_then(|mut r| r.take());
+                        Extracted { spec, result, refusal }
                     });
                     out = Some(Finished { stats, done, mv: job.mv, stopped, dest: job.dest.clone(), extracted });
                 }
@@ -1053,7 +1058,7 @@ mod tests {
     }
 
     fn spec(d: &Path, name: &str) -> ExtractSpec {
-        ExtractSpec { archive: d.join(name), dest: d.join("out"), inner: String::new(), here: false }
+        ExtractSpec { archive: d.join(name), dest: d.join("out"), inner: String::new(), here: false, allow_large: false }
     }
 
     /// The numbers the bar and the panel show for a running extraction: the share when the total is known, an indeterminate
@@ -1174,6 +1179,44 @@ mod tests {
         assert!(!d.join("fresh").exists(), "the folder it made is gone");
         assert_eq!(std::fs::read_to_string(d.join("mine.txt")).unwrap(), "mine");
         assert_eq!(t.q.iter().next().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state, FileState::Stopped);
+        // refused as a bomb: the refusal comes with the result, the pop-up's state offers Allow, and Allow runs the same
+        // archive again with --allow-large (then it unpacks); Don't allow would leave nothing
+        let bomb = d.join("bombguard");
+        std::fs::write(
+            &bomb,
+            "#!/bin/sh\ncase \"$*\" in *--allow-large*) mkdir \"$6\" && echo big > \"$6/big.bin\"; echo '{\"refused\":null}';; *) echo '{\"files\":[],\"skipped\":[],\"refused\":\"it unpacks to more than 512 MiB in all\",\"kind\":\"bomb\",\"limit\":\"size\",\"value\":7730941133,\"max\":536870912,\"allowable\":true}'; exit 1;; esac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bomb, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..200 {
+            match std::process::Command::new(&bomb).arg("settle").output() {
+                Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(Duration::from_millis(10)),
+                _ => break,
+            }
+        }
+        std::env::set_var("MINOS_FILEGUARD", &bomb);
+        t.q.dismiss_finished();
+        let mut big = spec(&d, "x.zip");
+        big.dest = d.join("bigout");
+        t.push_extract(&ctx, big);
+        let out = run_all(&mut t, &ctx);
+        let x = out[0].extracted.as_ref().unwrap();
+        assert!(x.result.is_err() && !out[0].stopped);
+        let refusal = x.refusal.clone().expect("the guard's refusal");
+        assert_eq!(std::fs::read_dir(d.join("bigout")).unwrap().count(), 0, "nothing left behind");
+        let mut asks = crate::refused::Refusals::default();
+        asks.push(x.spec.clone(), refusal);
+        let (name, why, allow) = asks.current().unwrap();
+        assert_eq!((name.as_str(), allow), ("x.zip", true));
+        assert_eq!(why, "This archive would unpack to 7.2 GB, more than the 512 MB limit");
+        let Some(crate::refused::Answer::Allow(again)) = asks.answer(true) else { panic!("Allow") };
+        assert!(again.allow_large);
+        t.q.dismiss_finished();
+        t.push_extract(&ctx, again);
+        let out = run_all(&mut t, &ctx);
+        let x = out[0].extracted.as_ref().unwrap();
+        assert!(x.result.is_ok() && x.refusal.is_none(), "{:?}", x.result);
+        assert_eq!(std::fs::read_to_string(d.join("bigout/big.bin")).unwrap(), "big\n");
         std::env::remove_var("MINOS_FILEGUARD");
         let _ = std::fs::remove_dir_all(&d);
     }

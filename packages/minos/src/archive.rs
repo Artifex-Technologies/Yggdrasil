@@ -426,14 +426,78 @@ fn run_counting(mut c: Command, what: &str, watched: &Path, prog: &Progress) -> 
     Ok(Ran { ok: status.success(), out: out.join().unwrap_or_default(), err: err.join().unwrap_or_default() })
 }
 
+/// Why Heimdall's file guard refused an archive, from the fields of its `--json` document (HEI-99), for a window to explain
+/// and, for a limit that another run may pass, to offer Allow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// `bomb`, `escape`, `trick`, `scan` or `other`.
+    pub kind: String,
+    /// For a bomb that is a limit: `size`, `ratio` or `entries`.
+    pub limit: Option<String>,
+    /// What was reached (bytes, times the packed size, or files) and what the limit allowed.
+    pub value: u64,
+    pub max: u64,
+    /// Another run with `--allow-large` would pass this limit.
+    pub allowable: bool,
+    /// The guard's own words.
+    pub why: String,
+}
+
+impl Refusal {
+    /// The refusal in the guard's document, when it holds one.
+    fn from_json(v: &serde_json::Value) -> Option<Self> {
+        let why = v.get("refused")?.as_str()?.to_string();
+        let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+        Some(Self {
+            kind: text("kind").unwrap_or_else(|| "other".into()),
+            limit: text("limit"),
+            value: v.get("value").and_then(|x| x.as_u64()).unwrap_or(0),
+            max: v.get("max").and_then(|x| x.as_u64()).unwrap_or(0),
+            allowable: v.get("allowable").and_then(|x| x.as_bool()).unwrap_or(false),
+            why,
+        })
+    }
+
+    /// Allow is offered only for a bomb that is a size, ratio or entries limit another run may pass.
+    pub fn can_allow(&self) -> bool {
+        self.kind == "bomb" && self.allowable && matches!(self.limit.as_deref(), Some("size" | "ratio" | "entries"))
+    }
+
+    /// The reason in plain words.
+    pub fn plain(&self) -> String {
+        let size = |b: u64| crate::listing::human_size(b).replace(".0 ", " ");
+        let why = self.why.trim_end_matches('.');
+        match (self.kind.as_str(), self.limit.as_deref()) {
+            ("bomb", Some("size")) => format!("This archive would unpack to {}, more than the {} limit", size(self.value), size(self.max)),
+            ("bomb", Some("ratio")) => {
+                format!("This archive would unpack to {} times its own size, more than the {} times allowed", self.value, self.max)
+            }
+            ("bomb", Some("entries")) => format!("This archive holds {} files, more than the {} allowed", self.value, self.max),
+            ("bomb", _) => format!("This archive looks like a decompression bomb: {why}"),
+            ("escape", _) => format!("This archive has a name that would unpack outside its folder: {why}"),
+            ("trick", _) => format!("This archive is built to confuse unpacking tools: {why}"),
+            ("scan", _) => format!("A file inside this archive was refused by Heimdall's checks: {why}"),
+            _ => format!("Heimdall would not unpack this archive: {why}"),
+        }
+    }
+}
+
 /// Unpacks `archive` through the file guard into `fresh`, a folder it makes (it must not exist). A refusal (a bomb, a name
-/// climbing out, a file a check refused) leaves nothing and comes back as the error.
-fn guard_extract(guard: &Path, archive: &Path, fresh: &Path, prog: &Progress) -> Result<(), String> {
+/// climbing out, a file a check refused) leaves nothing and comes back as the error, and as `prog.refused` for a window to
+/// explain. `allow_large` runs it with `--allow-large`, for this run only.
+fn guard_extract(guard: &Path, archive: &Path, fresh: &Path, prog: &Progress, allow_large: bool) -> Result<(), String> {
     let mut c = Command::new(guard);
-    c.arg("extract").arg("--json").arg("--").arg(archive).arg(fresh);
+    c.arg("extract").arg("--json");
+    if allow_large {
+        c.arg("--allow-large");
+    }
+    c.arg("--").arg(archive).arg(fresh);
     let ran = run_counting(c, "Heimdall's file guard", fresh, prog)?;
     let said: serde_json::Value = serde_json::from_str(&ran.out).unwrap_or_default();
     if let Some(why) = said.get("refused").and_then(|r| r.as_str()) {
+        if let (Some(r), Ok(mut slot)) = (Refusal::from_json(&said), prog.refused.lock()) {
+            *slot = Some(r);
+        }
         return Err(format!("Heimdall refused it: {why}"));
     }
     if ran.ok {
@@ -498,7 +562,7 @@ fn expected(archive: &Path, inner: &str) -> (u64, u64) {
 /// place, a name that is taken getting "name (2)". `prog.cancel` stops it: the tool and what it started are killed, that
 /// folder is removed (and `dest` too when this call made it and nothing is in it), nothing else is touched, and the error
 /// is [`STOPPED`]. The hidden folder goes in any case.
-fn extract_job(guard: Option<&Path>, archive: &Path, inner: &str, dest: &Path, prog: &Progress) -> Result<(), String> {
+fn extract_job(guard: Option<&Path>, archive: &Path, inner: &str, dest: &Path, prog: &Progress, allow_large: bool) -> Result<(), String> {
     if !inner.is_empty() && !safe_inner(inner) {
         return Err(format!("refusing unsafe name inside archive: {inner}"));
     }
@@ -511,7 +575,7 @@ fn extract_job(guard: Option<&Path>, archive: &Path, inner: &str, dest: &Path, p
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let stage = staging(dest);
     let unpacked = match guard.filter(|_| guarded_format(archive)) {
-        Some(g) => guard_extract(g, archive, &stage, prog),
+        Some(g) => guard_extract(g, archive, &stage, prog, allow_large),
         None => sevenzip_extract(archive, inner, &stage, prog),
     };
     let r = unpacked.and_then(|()| match inner.trim_end_matches(['/', '\\']) {
@@ -545,14 +609,17 @@ fn extract_job(guard: Option<&Path>, archive: &Path, inner: &str, dest: &Path, p
 }
 
 /// `extract_job` through Heimdall's file guard when it is installed (see `fileguard`).
-pub fn extract_with_progress(archive: &Path, inner: &str, dest: &Path, prog: &Progress) -> Result<(), String> {
-    extract_job(fileguard().as_deref(), archive, inner, dest, prog)
+///
+/// `allow_large` (after the person saw the refusal and allowed it, for this one archive) runs the guard with `--allow-large`.
+/// A refusal is also left in `prog.refused`.
+pub fn extract_with_progress(archive: &Path, inner: &str, dest: &Path, prog: &Progress, allow_large: bool) -> Result<(), String> {
+    extract_job(fileguard().as_deref(), archive, inner, dest, prog, allow_large)
 }
 
 /// Extract one entry (a file or folder) into `dest`, keeping its folder structure below it (through the file guard as
 /// `extract_with_progress`: the whole archive is checked, the entry kept).
 pub fn extract_entry(archive: &Path, inner: &str, dest: &Path) -> Result<(), String> {
-    extract_with_progress(archive, inner, dest, &Progress::default())
+    extract_with_progress(archive, inner, dest, &Progress::default(), false)
 }
 
 /// Extract one FILE flat (no folders) into `dest`, for opening it. Returns where it landed.
@@ -787,7 +854,7 @@ mod tests {
         let dest = t.join("Downloads");
         std::fs::create_dir_all(&dest).unwrap();
         std::fs::write(dest.join("a.txt"), "mine").unwrap();
-        extract_job(Some(&guard), &t.join("mod.zip"), "", &dest, &Progress::default()).unwrap();
+        extract_job(Some(&guard), &t.join("mod.zip"), "", &dest, &Progress::default(), false).unwrap();
         let calls = std::fs::read_to_string(t.join("calls")).unwrap();
         assert!(calls.starts_with("extract --json -- ") && calls.contains("mod.zip"), "{calls}");
         // a name taken already is kept; what came out gets a free name; the staging folder is gone
@@ -800,17 +867,60 @@ mod tests {
         assert_eq!(names, ["a (2).txt", "a.txt", "sub"]);
         // one entry: only it, under its own path
         let one = t.join("one");
-        extract_job(Some(&guard), &t.join("mod.tar.gz"), "sub/b.txt", &one, &Progress::default()).unwrap();
+        extract_job(Some(&guard), &t.join("mod.tar.gz"), "sub/b.txt", &one, &Progress::default(), false).unwrap();
         assert!(one.join("sub/b.txt").is_file() && !one.join("a.txt").exists());
         // refused: the reason comes back and nothing is left
         let bombed = t.join("bombed");
-        let e = extract_job(Some(&guard), &t.join("bomb.zip"), "", &bombed, &Progress::default()).unwrap_err();
+        let e = extract_job(Some(&guard), &t.join("bomb.zip"), "", &bombed, &Progress::default(), false).unwrap_err();
         assert!(e.contains("Heimdall refused it: too large when unpacked"), "{e}");
         assert_eq!(std::fs::read_dir(&bombed).unwrap().count(), 0);
         // 7z is not the guard's: 7-Zip still unpacks it (the guard is not called)
         let before = std::fs::read_to_string(t.join("calls")).unwrap().lines().count();
-        let _ = extract_job(Some(&guard), &t.join("other.7z"), "", &t.join("x"), &Progress::default());
+        let _ = extract_job(Some(&guard), &t.join("other.7z"), "", &t.join("x"), &Progress::default(), false);
         assert_eq!(std::fs::read_to_string(t.join("calls")).unwrap().lines().count(), before);
+    }
+
+    /// A stand-in that refuses with the guard's JSON (HEI-99): "bomb.zip" is a size bomb that `--allow-large` passes (then it
+    /// unpacks one file), "slip.zip" is an escape; each call is written down beside it.
+    fn refusing_guard(dir: &Path) -> PathBuf {
+        script(
+            dir,
+            "refusing",
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nfor last; do :; done\ncase \"$*\" in\n*slip.zip*) echo '{{\"files\":[],\"skipped\":[],\"refused\":\"a name leaves the folder (zip slip)\",\"kind\":\"escape\"}}'; exit 1;;\n*--allow-large*bomb.zip*) mkdir \"$last\" && echo big > \"$last/big.bin\"; echo '{{\"files\":[],\"skipped\":[],\"refused\":null}}'; exit 0;;\n*bomb.zip*) echo '{{\"files\":[],\"skipped\":[],\"refused\":\"it unpacks to more than 512 MiB in all\",\"kind\":\"bomb\",\"limit\":\"size\",\"value\":7730941133,\"max\":536870912,\"allowable\":true}}'; exit 1;;\nesac\nexit 2\n",
+                dir.join("calls").display()
+            ),
+        )
+    }
+
+    #[test]
+    fn a_refused_bomb_is_explained_leaves_nothing_and_allow_runs_it_again_with_the_flag() {
+        let s = Scratch::new("refused");
+        let t = s.0.as_path();
+        let guard = refusing_guard(t);
+        let dest = t.join("out");
+        let prog = Progress::default();
+        // refused: the reason comes back structured, nothing is left (no staging folder, the folder it made stays empty)
+        let e = extract_job(Some(&guard), &t.join("bomb.zip"), "", &dest, &prog, false).unwrap_err();
+        assert!(e.starts_with("Heimdall refused it: it unpacks to more than 512 MiB"), "{e}");
+        let r = prog.refused.lock().unwrap().take().expect("the refusal");
+        assert!(r.can_allow());
+        assert_eq!((r.kind.as_str(), r.limit.as_deref(), r.value, r.max), ("bomb", Some("size"), 7_730_941_133, 536_870_912));
+        assert_eq!(r.plain(), "This archive would unpack to 7.2 GB, more than the 512 MB limit");
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0, "nothing left behind");
+        assert!(!std::fs::read_to_string(t.join("calls")).unwrap().contains("--allow-large"));
+        // allowed: the same extraction again, with the flag
+        extract_job(Some(&guard), &t.join("bomb.zip"), "", &dest, &Progress::default(), true).unwrap();
+        let calls = std::fs::read_to_string(t.join("calls")).unwrap();
+        assert!(calls.lines().last().unwrap().starts_with("extract --json --allow-large -- "), "{calls}");
+        assert!(dest.join("big.bin").is_file());
+        // an escape: reason only, no Allow
+        let prog = Progress::default();
+        let e = extract_job(Some(&guard), &t.join("slip.zip"), "", &t.join("out2"), &prog, false).unwrap_err();
+        assert!(e.contains("zip slip"), "{e}");
+        let r = prog.refused.lock().unwrap().take().unwrap();
+        assert!(!r.can_allow() && r.kind == "escape");
+        assert_eq!(std::fs::read_dir(t.join("out2")).unwrap().count(), 0);
     }
 
     /// A fresh folder under the temp dir, removed when dropped.
@@ -838,7 +948,7 @@ mod tests {
         prog: &Arc<Progress>,
     ) -> (Vec<(u64, u64)>, Result<(), String>) {
         let (a, i, d, p) = (archive.to_path_buf(), inner.to_string(), dest.to_path_buf(), prog.clone());
-        let h = std::thread::spawn(move || extract_job(guard.as_deref(), &a, &i, &d, &p));
+        let h = std::thread::spawn(move || extract_job(guard.as_deref(), &a, &i, &d, &p, false));
         let mut seen = vec![];
         while !h.is_finished() {
             seen.push((prog.done_bytes.load(Relaxed), prog.total_bytes.load(Relaxed)));
@@ -893,7 +1003,7 @@ mod tests {
         assert_eq!(expected(&zip, "pac"), (0, 0), "a name that only starts like a folder is not under it");
         // 7-Zip itself unpacks it and the counters end at the total
         let prog = Progress::default();
-        extract_job(None, &zip, "", &s.0.join("seven"), &prog).unwrap();
+        extract_job(None, &zip, "", &s.0.join("seven"), &prog, false).unwrap();
         assert_eq!((prog.done_bytes.load(Relaxed), prog.total_bytes.load(Relaxed)), (1_600_000, 1_600_000));
         assert_eq!(std::fs::metadata(s.0.join("seven/pack/f8.bin")).unwrap().len(), 200_000);
     }
@@ -920,7 +1030,7 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         std::fs::write(dest.join("mine.txt"), "mine").unwrap();
         let prog = Progress::default();
-        let e = extract_job(Some(&guard), &s.0.join("bomb.zip"), "", &dest, &prog).unwrap_err();
+        let e = extract_job(Some(&guard), &s.0.join("bomb.zip"), "", &dest, &prog, false).unwrap_err();
         assert!(e.contains("Heimdall refused it: too large when unpacked"), "{e}");
         assert_ne!(e, STOPPED);
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 1, "only the user's own file");
@@ -942,7 +1052,7 @@ mod tests {
             let (a, d, g) = (zip.clone(), dest.clone(), guard.clone());
             let prog = Arc::new(Progress::default());
             let p = prog.clone();
-            let h = std::thread::spawn(move || extract_job(Some(&g), &a, "", &d, &p));
+            let h = std::thread::spawn(move || extract_job(Some(&g), &a, "", &d, &p, false));
             let t = Instant::now();
             while prog.done_bytes.load(Relaxed) == 0 {
                 assert!(t.elapsed() < Duration::from_secs(20), "it never started");
@@ -1115,7 +1225,7 @@ mod tests {
             let one = extract_file_flat(&arc, "src/sub dir/b.txt", &d.join(format!("flat-{name}"))).unwrap();
             assert_eq!(std::fs::read_to_string(one).unwrap(), "bravo");
             // 7-Zip itself, whether or not the file guard is installed here (its own test is above)
-            extract_job(None, &arc, "", &d.join(format!("all-{name}")), &Progress::default()).unwrap();
+            extract_job(None, &arc, "", &d.join(format!("all-{name}")), &Progress::default(), false).unwrap();
             assert_eq!(std::fs::read_to_string(d.join(format!("all-{name}/src/a.txt"))).unwrap(), "alpha");
         }
         // a file whose name looks like an option must not be treated as one

@@ -59,6 +59,8 @@ pub struct Progress {
     pub current: Mutex<String>,
     /// Every file the worker has reached and what became of it (the transfer panel's list).
     pub log: Mutex<FileLog>,
+    /// An extraction that Heimdall's file guard refused: why (for a window to explain; set by `archive`).
+    pub refused: Mutex<Option<crate::archive::Refusal>>,
 }
 
 /// What became of one file (or folder) of a transfer.
