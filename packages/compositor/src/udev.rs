@@ -416,6 +416,14 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
     let u = udev.clone();
     app.mode_check = Some(Box::new(move |name, mode| test_mode(&u, name, mode)));
 
+    // the locks' lights follow Num Lock, Caps Lock and Scroll Lock on every keyboard (a new one is told in `input_added`)
+    let u = udev.clone();
+    app.led_sink = Some(Box::new(move |leds| {
+        for (d, _) in u.borrow().inputs.iter() {
+            tell_lights(&mut d.clone(), leds);
+        }
+    }));
+
     // a wake-up (a commit, input, a setting): draw the screens that changed, once per pass of the loop
     let u = udev.clone();
     handle.insert_source(ping_source, move |_, _, app| {
@@ -1620,6 +1628,8 @@ fn input_added(udev: &Rc<RefCell<Udev>>, app: &mut App, device: smithay::reexpor
         let has = |s| device.switch_has_switch(s) == Ok(true);
         b.switches.device_added(has(Switch::Lid), has(Switch::TabletMode));
     }
+    // a keyboard just plugged in shows the locks as they are
+    tell_lights(&mut device.clone(), app.leds);
     let info = b.inputs.last().map(|(_, i)| i.clone());
     app.input_devices = b.inputs.iter().map(|(_, i)| i.clone()).collect();
     if let Some(i) = info {
@@ -1628,6 +1638,13 @@ fn input_added(udev: &Rc<RefCell<Udev>>, app: &mut App, device: smithay::reexpor
         if i.kind == InputKind::Touch && app.seat.get_touch().is_none() {
             app.seat.add_touch();
         }
+    }
+}
+
+/// A keyboard's lights for the locks (a device that is no keyboard is left alone).
+fn tell_lights(d: &mut smithay::reexports::input::Device, leds: smithay::input::keyboard::LedState) {
+    if d.has_capability(DeviceCapability::Keyboard) {
+        d.led_update(crate::input::lights(leds));
     }
 }
 

@@ -252,6 +252,8 @@ pub type DmabufImport = Box<dyn FnMut(&smithay::backend::allocator::dmabuf::Dmab
 pub type CursorHook = Box<dyn FnMut(&CursorImageStatus)>;
 /// Whether a screen (by name) can have a mode now: Err with the reason when its GPU refuses it.
 pub type ModeCheck = Box<dyn FnMut(&str, smithay::output::Mode) -> Result<(), String>>;
+/// Puts the keyboards' lights (Num Lock, Caps Lock, Scroll Lock) as the locks are.
+pub type LedSink = Box<dyn FnMut(smithay::input::keyboard::LedState)>;
 
 /// How many times the full screen windows on a screen committed, and when the last time was (`App::game_commits`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -461,6 +463,9 @@ pub struct App {
     pub cursor_theme: Option<(String, u32)>,
     /// Settings > Peripherals' mouse and keyboard settings (input.rs) and their file's stamp as last seen (configs.rs).
     pub input: yggdrasil_wm::input::InputConf,
+    /// The locks' lights as they were last told to the keyboards, and what tells them (the hardware backend; None headless).
+    pub leds: smithay::input::keyboard::LedState,
+    pub led_sink: Option<LedSink>,
     /// the hardware backend's input devices (udev.rs), for `devices` and `input`; empty on the other backends
     pub input_devices: Vec<crate::input::DeviceInfo>,
     input_stamp: crate::configs::Stamp,
@@ -1081,6 +1086,11 @@ impl App {
                 (seat.add_keyboard(Default::default(), delay, rate).expect("keyboard"), None)
             }
         };
+        // Num Lock as Settings > Peripherals > Keyboard says for the start of the session (input.rs)
+        let mut mods = keyboard.modifier_state();
+        mods.num_lock = crate::input::numlock_at_start(&input_conf, &crate::input::numlock_file());
+        keyboard.set_modifier_state(mods);
+        let leds = keyboard.led_state();
         let pointer = seat.add_pointer();
         let loop_handle = handle.clone();
         App {
@@ -1210,6 +1220,8 @@ impl App {
             drag_by: None,
             input_stamp: crate::configs::stamp(yggdrasil_wm::input::InputConf::path()),
             input: input_conf,
+            leds,
+            led_sink: None,
             input_devices: vec![],
             toplevel_list: smithay::wayland::foreign_toplevel_list::ForeignToplevelListState::new::<Self>(dh),
             capture: Default::default(),
@@ -4072,6 +4084,17 @@ impl SeatHandler for App {
         let client = focus.and_then(|f| f.surface()).and_then(|s| self.display_handle.get_client(s.id()).ok());
         smithay::wayland::selection::data_device::set_data_device_focus(&self.display_handle, seat, client.clone());
         smithay::wayland::selection::primary_selection::set_primary_focus(&self.display_handle, seat, client);
+    }
+    /// The locks changed (a key): the keyboards' lights follow, and Remember keeps Num Lock's state.
+    fn led_state_changed(&mut self, _: &Seat<Self>, led_state: smithay::input::keyboard::LedState) {
+        let num_changed = led_state.num != self.leds.num;
+        self.leds = led_state;
+        if let Some(sink) = self.led_sink.as_mut() {
+            sink(led_state);
+        }
+        if let (true, Some(on), Some(yggdrasil_wm::input::NumLock::Remember)) = (num_changed, led_state.num, self.input.numlock) {
+            crate::input::remember_numlock(&crate::input::numlock_file(), on);
+        }
     }
     fn cursor_image(&mut self, _: &Seat<Self>, image: CursorImageStatus) {
         if self.pointer_drag.is_some() {

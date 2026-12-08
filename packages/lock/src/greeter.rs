@@ -1,7 +1,7 @@
 //! yggdrasil-greeter: the login screen. greetd starts it inside a small compositor (cage, or Yggdrasil's own later) and it draws
 //! the same designs as the lock screen; what is typed goes to greetd (greetd.rs), which runs PAM and starts the session.
 //!
-//! Settings: /etc/yggdrasil/greeter.conf (`design = split`, `session = yggdrasil-compositor`, `wallpaper = /path/to/picture`). The session is the
+//! Settings: /etc/yggdrasil/greeter.conf (`numlock = on|off`, Num Lock on the login screen, on without it; `design = split`, `session = yggdrasil-compositor`, `wallpaper = /path/to/picture`). The session is the
 //! name of a file in /usr/share/wayland-sessions (as other login screens list them), or a command; without one, the first session there.
 //! Down and Up switch user while nothing is typed; Enter signs in; Escape clears what was typed. Tab and Shift+Tab move the
 //! keyboard between the password field and the power buttons (power.rs: Suspend when the machine can, Restart, Shut down,
@@ -135,6 +135,8 @@ struct App {
     size: (u32, u32),
     configured: bool,
     xkb: Option<xkb::State>,
+    /// Num Lock on at the login screen (greeter.conf's `numlock`, on unless it says off), so the number pad types digits
+    numlock: bool,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
     touch: Option<WlTouch>,
@@ -371,12 +373,15 @@ impl Dispatch<WlKeyboard, ()> for App {
                 if let Ok(Some(km)) =
                     unsafe { xkb::Keymap::new_from_fd(&ctx, fd, size as usize, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS) }
                 {
-                    app.xkb = Some(xkb::State::new(&km));
+                    let mut state = xkb::State::new(&km);
+                    state.update_mask(0, 0, locked_with_numlock(&km, 0, app.numlock), 0, 0, 0);
+                    app.xkb = Some(state);
                 }
             }
             wl_keyboard::Event::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
                 if let Some(x) = &mut app.xkb {
-                    x.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
+                    let locked = locked_with_numlock(&x.get_keymap(), mods_locked, app.numlock);
+                    x.update_mask(mods_depressed, mods_latched, locked, 0, 0, group);
                 }
             }
             wl_keyboard::Event::Key { key, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } => app.key(key),
@@ -789,6 +794,16 @@ impl App {
     }
 }
 
+/// The locked modifiers with Num Lock as the login screen wants it. The compositor (cage) owns the keyboard and tells only its own
+/// state, which has Num Lock off; the greeter's copy of the state turns it round when `on`, so a press of the Num Lock key (which
+/// the compositor tells) still turns it off, and on again.
+fn locked_with_numlock(keymap: &xkb::Keymap, locked: u32, on: bool) -> u32 {
+    match keymap.mod_get_index(xkb::MOD_NAME_NUM) {
+        xkb::MOD_INVALID => locked,
+        index => locked ^ ((on as u32) << index),
+    }
+}
+
 /// `key = value` lines of /etc/yggdrasil/greeter.conf (`GREETER_CONF` overrides the path, for tests).
 fn conf(key: &str) -> Option<String> {
     let path = std::env::var("GREETER_CONF").unwrap_or_else(|_| "/etc/yggdrasil/greeter.conf".into());
@@ -1053,6 +1068,7 @@ fn main() {
         size: (1280, 720),
         configured: false,
         xkb: None,
+        numlock: conf("numlock").is_none_or(|v| v != "off"),
         keyboard: None,
         pointer: None,
         touch: None,
@@ -1219,6 +1235,25 @@ mod session_tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_number_pad_types_digits_with_num_lock_set_and_the_key_turns_it_round() {
+        let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let km = xkb::Keymap::new_from_names(&ctx, "", "", "us", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS).expect("the keymap");
+        let typed = |locked: u32| {
+            let mut state = xkb::State::new(&km);
+            state.update_mask(0, 0, locked, 0, 0, 0);
+            // the pad's 1 (evdev KEY_KP1, 79)
+            state.key_get_utf8(xkb::Keycode::new(79 + 8))
+        };
+        assert_eq!(typed(0), "", "cage's own state has Num Lock off: the pad's 1 is End");
+        assert_eq!(typed(locked_with_numlock(&km, 0, true)), "1", "set for the login screen: a digit");
+        // the Num Lock key in cage sets its Num Lock: the greeter's turns it round to off
+        let cage_on = locked_with_numlock(&km, 0, false) | (1 << km.mod_get_index(xkb::MOD_NAME_NUM));
+        assert_eq!(typed(locked_with_numlock(&km, cage_on, true)), "");
+        assert_eq!(typed(locked_with_numlock(&km, 0, false)), "", "off in greeter.conf: left as cage says");
+        assert_eq!(typed(cage_on), "1");
+    }
 
     #[test]
     fn a_session_file_gives_command_and_environment() {

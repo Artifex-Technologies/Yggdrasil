@@ -506,6 +506,8 @@ pub struct State {
     pub axis: Vec<(u32, f64)>,
     /// the keyboard's repeat (rate, delay) each time it was told, in order: the last one is in force
     pub repeats: Vec<(i32, i32)>,
+    /// the keyboard's locked modifiers (xkb's mask: Num Lock is Mod2, 16) as last told
+    pub locked_mods: u32,
     /// ext-session-lock
     pub locked: bool,
     pub lock_finished: bool,
@@ -1137,7 +1139,10 @@ impl Dispatch<WlKeyboard, ()> for State {
                     st.keys.push((f.clone(), key));
                 }
             }
-            wl_keyboard::Event::Modifiers { mods_depressed, .. } => st.kb_log.push(KbEvent::Mods(mods_depressed)),
+            wl_keyboard::Event::Modifiers { mods_depressed, mods_locked, .. } => {
+                st.locked_mods = mods_locked;
+                st.kb_log.push(KbEvent::Mods(mods_depressed))
+            }
             _ => {}
         }
     }
