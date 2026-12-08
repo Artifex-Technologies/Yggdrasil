@@ -309,9 +309,20 @@ The tenth test checks which commits are the full screen window's frames, the onl
 refresh on the hardware backend (packages/compositor/README.md, "Games on the hardware backend"); `tests/x11.rs` checks the
 same for a full screen X11 window, the kind a Proton game opens.
 
-Known limitations: a menu has no grab (a click outside it does not close it, and it does not take the keyboard); there is no
-"always on top" or layer of its own for dialogs (a dialog is a window like any other, in front because it opened last); the
-window a workspace shows with the keyboard is the one used last there, which is also the one in front unless a tool raised
+Dialogs (YGG-156): a window's dialogs stay in front of it. Raising a window (a click, Alt + Tab, the dock, `activate`) raises
+with it every window whose parent chain reaches it: an X11 window's WM_TRANSIENT_FOR, a Wayland window's xdg parent. The
+keyboard goes to the frontmost dialog that must be answered first: a modal one (`_NET_WM_STATE_MODAL`), or any dialog of a full
+screen window. A Wine or Proton message box over its full screen game was put behind the game by a click on it, and the game,
+which Wine disables while the box is up, looked frozen. Wine's helper windows (a tool window or one that must not be activated,
+which Wine marks skip-taskbar and skip-pager; a 1x1 window; one whose input hint says it takes no keyboard) are drawn, but take
+no keyboard when shown while a window has it, get no window controls and are in neither the dock's window list nor the
+switcher; a click on one still gives it the keyboard. `_NET_ACTIVE_WINDOW` (Wine 10 and later bring a window forward so) is
+granted to the program that has the keyboard (the request names its active window, or comes from the same `_NET_WM_PID`);
+from any other the window is marked as wanting attention instead. Proof: the last three tests of `tests/x11.rs`.
+
+Known limitations: a menu has no grab (a click outside it does not close it, and it does not take the keyboard); a dialog of a
+window that is not full screen takes the keyboard from it only when it says it is modal (Wine's own "disabled" mark on the
+parent, `_WINE_HWND_STYLE`, is not read); the window a workspace shows with the keyboard is the one used last there, which is also the one in front unless a tool raised
 another without it. Not tried headless: real games through Proton and XWayland (X11's own stacking is kept with
 `raise_window` when a window is raised, and a full screen X11 window is drawn opaque).
 
