@@ -897,7 +897,7 @@ fn trash_menu_items(full: bool, label: &str) -> Vec<tray::MenuItem> {
     menu
 }
 
-/// What the trash's "Empty" runs: Minos on the trash with the ask to delete everything for good (it works with no Minos open).
+/// What the trash's "Empty" runs: Minos in its pop-up-only mode, the ask to delete everything for good and no file window.
 const EMPTY_TRASH_COMMAND: [&str; 5] = ["setsid", "-f", "minos", "trash:", "--empty-trash"];
 
 /// What "App settings" runs: Settings on the app's own page (Settings > Apps; an id it does not know shows the list).

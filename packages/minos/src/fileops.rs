@@ -716,14 +716,83 @@ pub fn empty_trash(root: &Path) -> Emptied {
 
 /// Remove one item of the trash for good (a link as a link, never followed), then its record.
 fn remove_item(item: &Path, record: Option<PathBuf>) -> io::Result<()> {
-    match std::fs::symlink_metadata(item)? {
-        m if m.is_dir() => std::fs::remove_dir_all(item)?,
-        _ => std::fs::remove_file(item)?,
-    }
+    remove_tree(item)?;
     if let Some(r) = record {
         let _ = std::fs::remove_file(r);
     }
     Ok(())
+}
+
+/// Remove `path` for good: a file or link as itself (a link is never followed), a folder with everything in it. A folder without
+/// the write bit (or without read or search permission) that the user owns gets it back first, as Windows does for read-only items;
+/// a folder owned by someone else is left as it is and named in the error.
+fn remove_tree(path: &Path) -> io::Result<()> {
+    if !std::fs::symlink_metadata(path)?.is_dir() {
+        return std::fs::remove_file(path);
+    }
+    let dir = open_dir_nofollow(path)?;
+    let meta = dir.metadata()?;
+    // every step below goes through the opened folder itself, so a swap of the path for a link changes nothing
+    let me = PathBuf::from(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&dir)));
+    empty_dir(&me, &meta)?;
+    std::fs::remove_dir(path)
+}
+
+/// The folder `path` itself, not what a link there points to, opened without needing any permission on it (O_PATH).
+fn open_dir_nofollow(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY).open(path)
+}
+
+/// Remove everything inside the folder `me` (its opened handle, with its `meta`). On "permission denied" the owner's own rights
+/// on this folder are added once and the step is tried again.
+fn empty_dir(me: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let fixed = std::cell::Cell::new(false);
+    let fix = || -> io::Result<()> {
+        fixed.set(true);
+        let uid = unsafe { libc::geteuid() };
+        if std::os::unix::fs::MetadataExt::uid(meta) != uid {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("owned by {}, not by you, so it cannot be changed", owner_name(std::os::unix::fs::MetadataExt::uid(meta))),
+            ));
+        }
+        std::fs::set_permissions(me, std::fs::Permissions::from_mode(meta.permissions().mode() & 0o7777 | 0o700))
+    };
+    let rd = match std::fs::read_dir(me) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            fix()?;
+            std::fs::read_dir(me)?
+        }
+        r => r?,
+    };
+    let names: Vec<_> = rd.flatten().map(|e| e.file_name()).collect();
+    let mut first: Option<io::Error> = None;
+    for name in names {
+        let child = me.join(&name);
+        let mut r = remove_tree(&child);
+        if matches!(&r, Err(e) if e.kind() == io::ErrorKind::PermissionDenied) && !fixed.get() {
+            r = fix().and_then(|()| remove_tree(&child));
+        }
+        if let Err(e) = r {
+            first.get_or_insert_with(|| io::Error::new(e.kind(), format!("{}: {e}", name.to_string_lossy())));
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
+
+/// The account name of `uid`, or the number when the system does not know it.
+fn owner_name(uid: u32) -> String {
+    let mut buf = vec![0u8; 4096];
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut res: *mut libc::passwd = std::ptr::null_mut();
+    let rc = unsafe { libc::getpwuid_r(uid, &mut pw, buf.as_mut_ptr().cast(), buf.len(), &mut res) };
+    if rc == 0 && !res.is_null() {
+        unsafe { std::ffi::CStr::from_ptr(pw.pw_name) }.to_string_lossy().into_owned()
+    } else {
+        format!("user {uid}")
+    }
 }
 
 /// Where the record of `item` (an entry of `Trash/files`) is: `Trash/info/<name>.trashinfo`.
@@ -1651,5 +1720,80 @@ mod tests {
         assert!(!root.join("files/dir/a.txt").exists() && !root.join("files/dir/sub").exists());
         assert!(outside.join("keep.txt").exists(), "a trashed link is removed, not followed");
         assert!(root.join("files/dir").exists() && root.join("info/dir.trashinfo").exists(), "the folder and its record stay");
+    }
+
+    #[test]
+    fn a_read_only_tree_in_the_trash_is_emptied() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("ro-tree");
+        let root = d.join("Trash");
+        let item = root.join("files/proj");
+        std::fs::create_dir_all(item.join("sub/locked")).unwrap();
+        std::fs::create_dir_all(root.join("info")).unwrap();
+        std::fs::write(root.join("info/proj.trashinfo"), "[Trash Info]\nPath=/x\n").unwrap();
+        std::fs::write(item.join("a.txt"), "x").unwrap();
+        std::fs::write(item.join("sub/b.txt"), "x").unwrap();
+        std::fs::write(item.join("sub/locked/c.txt"), "x").unwrap();
+        let mode = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        for f in ["a.txt", "sub/b.txt", "sub/locked/c.txt"] {
+            mode(&item.join(f), 0o444);
+        }
+        mode(&item.join("sub/locked"), 0o000);
+        mode(&item.join("sub"), 0o555);
+        mode(&item, 0o555);
+        let r = empty_trash(&root);
+        assert_eq!((r.removed, r.failed.clone()), (1, vec![]));
+        assert!(std::fs::read_dir(root.join("files")).unwrap().next().is_none());
+        assert!(!root.join("info/proj.trashinfo").exists());
+        // and the same through the chosen-items path
+        let item = root.join("files/again");
+        std::fs::create_dir_all(item.join("in")).unwrap();
+        std::fs::write(item.join("in/f"), "x").unwrap();
+        mode(&item.join("in/f"), 0o444);
+        mode(&item.join("in"), 0o555);
+        mode(&item, 0o555);
+        let r = delete_from_trash(&root, std::slice::from_ref(&item));
+        assert_eq!((r.removed, r.failed.clone()), (1, vec![]));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_link_to_a_read_only_folder_is_removed_as_a_link_and_the_folder_is_not_touched() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("ro-link");
+        let outside = d.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep"), "x").unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let root = d.join("Trash");
+        std::fs::create_dir_all(root.join("files/box")).unwrap();
+        std::fs::create_dir_all(root.join("info")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("files/lnk")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("files/box/inner")).unwrap();
+        let r = empty_trash(&root);
+        assert_eq!((r.removed, r.failed.clone()), (2, vec![]));
+        assert!(outside.join("keep").exists());
+        assert_eq!(std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o555, "not changed through the link");
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn an_item_that_cannot_be_deleted_is_named_and_the_rest_goes_on() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("ro-fail");
+        let root = d.join("Trash");
+        std::fs::create_dir_all(root.join("files/a")).unwrap();
+        std::fs::create_dir_all(root.join("info")).unwrap();
+        std::fs::write(root.join("files/b"), "x").unwrap();
+        std::fs::write(root.join("files/a/f"), "x").unwrap();
+        std::fs::set_permissions(root.join("files/a"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let r = delete_from_trash(&root, &[root.join("files/gone"), root.join("files/b"), root.join("files/a")]);
+        assert_eq!(r.removed, 2);
+        assert_eq!(r.failed.len(), 1, "{:?}", r.failed);
+        assert!(r.failed[0].starts_with("gone: "));
+        // a folder owned by someone else is named by its owner (the message of what cannot be changed)
+        assert!(!owner_name(0).is_empty());
+        let _ = std::fs::remove_dir_all(d);
     }
 }

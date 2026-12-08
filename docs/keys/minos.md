@@ -30,10 +30,11 @@ Share is greyed: the system has no file sharing service. In the trash folder the
 entry in the right-click menu of the empty area of the list (nothing is made or pasted in the trash). It asks once ("Delete N
 items for good? This cannot be undone", Cancel chosen first), then deletes every item and its record (`Trash/files`,
 `Trash/info`) in the background; an item that cannot be deleted is named in the status line and the rest still goes. `minos
-trash: --empty-trash` opens the trash with that ask (the dock's Empty Trash runs it). In the trash, **Delete** (the key, the
+trash: --empty-trash` (the dock's Empty Trash) shows only a small pop-up with that question and **OK** / **Cancel** (Cancel
+chosen first), loads no file window, and on OK empties the trash with the same code. In the trash, **Delete** (the key, the
 trash button on the bar and the right-click entry) deletes the selected items for good after one ask in the same style (Cancel
 chosen first; "Delete N items for good? This cannot be undone", and one item is named), removing each item and its record;
-links are removed as links, never followed, and a `files` or `info` folder that is itself a link is refused. **Restore** (a
+links are removed as links, never followed, and a `files` or `info` folder that is itself a link is refused. A read-only item (a folder without the write bit, or without read or search permission, that you own) is deleted too: the permission is given back to that folder first, only inside `Trash/files` and never through a link; a folder owned by someone else is named with its owner and left. **Restore** (a
 button on the bar and an entry in the right-click menu, there only: elsewhere it is not shown) puts each selected item back
 where its `Trash/info/<name>.trashinfo` says (`Path=`, percent-decoded; a relative one is against the trash's own mount, as the
 freedesktop trash specification has it; the home trash only), makes missing folders on the way and removes the record after each
