@@ -7,6 +7,7 @@ use yggdrasil_ui::dnd;
 
 mod cloudside;
 mod icons;
+mod refused;
 mod settings_win;
 mod statusbar;
 mod topbar;
@@ -2441,6 +2442,8 @@ struct App {
     rename_unseen: u8,
     /// Copies and moves, one at a time, the rest waiting their turn (transfers.rs: the panel and the bottom bar's part).
     transfers: transfers::Transfers,
+    /// Archives Heimdall's file guard refused, each asking in a pop-up (refused.rs).
+    refusals: refused::Refusals,
     /// The bottom bar (statusbar.rs).
     bar: statusbar::StatusBar,
     /// In split view, the right pane's counts (the bar above has the left pane's, YGG-173).
@@ -2607,6 +2610,7 @@ impl App {
             rename: None,
             rename_unseen: 0,
             transfers: Default::default(),
+            refusals: Default::default(),
             bar: Default::default(),
             bar_right: Default::default(),
             scrubs: Vec::new(),
@@ -2952,6 +2956,16 @@ impl App {
             if archive::fileguard().is_some() { "Extracting (Heimdall checks each file)...".into() } else { "Extracting...".into() };
     }
 
+    /// The pop-up for an archive Heimdall refused: Allow runs that one extraction again with `--allow-large`; Don't allow and OK
+    /// leave it (nothing was unpacked).
+    fn poll_refusals(&mut self, ctx: &egui::Context) {
+        match self.refusals.show(ctx) {
+            Some(refused::Answer::Allow(spec)) => self.start_extract(ctx, vec![spec]),
+            Some(refused::Answer::Dismissed(name)) => self.status = format!("Not unpacked: {name}"),
+            None => {}
+        }
+    }
+
     /// The Remove hidden info windows: Stop while one runs, then what was removed (with Show), nothing found, or Failed.
     fn poll_strips(&mut self, ctx: &egui::Context) {
         let red = palette_for(self.st.dark, self.st.accent()).red;
@@ -3062,8 +3076,11 @@ impl App {
     /// moved items' tags follow them and the folders are read again.
     fn poll_transfer(&mut self, ctx: &egui::Context) {
         if let Some(transfers::Finished { stats, done, mv, stopped, dest, extracted }) = self.transfers.poll(ctx) {
-            if let Some(transfers::Extracted { spec, result }) = extracted {
+            if let Some(transfers::Extracted { spec, result, refusal }) = extracted {
                 let name = spec.archive.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                if let (Err(_), Some(r)) = (&result, refusal) {
+                    self.refusals.push(spec.clone(), r);
+                }
                 self.status = match result {
                     Ok(()) if spec.here => format!("Extracted {name}"),
                     Ok(()) => format!("Extracted to {}", spec.dest.display()),
@@ -3689,6 +3706,7 @@ impl App {
                             dest: a.parent().map(Path::to_path_buf).unwrap_or_default(),
                             inner: String::new(),
                             here: true,
+                            allow_large: false,
                         })
                         .collect();
                     self.start_extract(ctx, jobs);
@@ -3707,7 +3725,7 @@ impl App {
                         let single_top = inner.is_empty()
                             && archive::list_cached(&arc).map(|l| archive::top_level_names(&l).len() == 1).unwrap_or(false);
                         let dest = if single_top { parent.clone() } else { fileops::unique_path(&parent, &stem) };
-                        jobs.push(transfers::ExtractSpec { archive: arc, dest, inner, here: false });
+                        jobs.push(transfers::ExtractSpec { archive: arc, dest, inner, here: false, allow_large: false });
                     }
                     self.start_extract(ctx, jobs);
                 }
@@ -5115,6 +5133,7 @@ impl eframe::App for App {
         }
 
         self.poll_transfer(&ctx);
+        self.poll_refusals(&ctx);
         self.poll_scrubs(&ctx);
         self.poll_strips(&ctx);
         self.poll_compress();

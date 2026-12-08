@@ -130,3 +130,16 @@ Heimdall keeps its reason: "Heimdall refused it: ..."), and the failed archive i
 `extract_job` in `src/archive.rs`, the transfer in `src/transfers.rs` (`Job::extraction`), the status in `poll_transfer` in
 `src/main.rs`. Tests: `cargo test archive` and `cargo test transfers` in packages/minos (a made-up archive of eight files, a stand-in for the file
 guard that unpacks slowly, a stand-in's refusal, an unknown total, Cancel).
+
+**When Heimdall's file guard refuses an archive** (YGG-367), a pop-up in the middle of the window names the archive and the
+reason in plain words, from the fields of the guard's `extract --json` document (`kind`, `limit`, `value`, `max`, `allowable`):
+"This archive would unpack to 7.2 GB, more than the 512 MB limit" (or "... N times its own size, more than M times allowed",
+"This archive holds N files, more than M allowed"). Only a refusal of `kind` "bomb" with a `limit` and `allowable` true has
+**Allow** and **Don't allow**: Allow runs that one extraction again with `--allow-large` (the guard still checks every file, and
+refuses again, with only OK, when the caps stop it); it is never remembered, so the next archive, or this one another time, asks
+again. A name that escapes, a trick, a file the checks refused or a damaged archive (`escape`, `trick`, `scan`, `other`) show only
+the reason and **OK**. Esc is Don't allow or OK. Don't allow leaves nothing: the guard removes what it wrote and Minos its hidden
+folder, and the status line says "Not unpacked: NAME". Several refusals ask one after the other. Code: `Refusal` and `guard_extract` in
+`src/archive.rs` (the refusal also goes into `Progress::refused`), `ExtractSpec::allow_large` and `Extracted::refusal` in
+`src/transfers.rs`, the pop-up in `src/refused.rs`, `poll_refusals` in `src/main.rs`. Tests: `cargo test refus` in packages/minos
+(`MINOS_FILEGUARD` stands in for the guard: a bomb refusal, Allow with `--allow-large`, Don't allow, an escape without Allow).
