@@ -165,6 +165,11 @@ struct Disk {
     parts: Vec<partitions::Part>,
 }
 
+/// How long the "Stopping the install" note waits for the install program to end before it offers to close anyway (YGG-302):
+/// the program stops at the end of its current step, and the longest, the copy, takes a few minutes on a slow stick; a program
+/// that has not ended long after that hangs.
+const STOP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Closing the window while the install program runs (YGG-268).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum CloseAsk {
@@ -298,6 +303,60 @@ fn run_install(
     }
     let _ = tx.send(Report::Exited);
     repaint();
+}
+
+/// A helper run of the install program (`--check-medium`, `--prefetch`, YGG-294): every line it writes on standard output and
+/// standard error goes into the install's log under `name` (`NAME: line`, `NAME stderr: line`), and `line` gets each line of
+/// its standard output as it comes. Waits for it to end; then why it failed: its `ERROR` line, else (when it did not end well)
+/// how it ended and what it wrote on standard error (`stopped_why`); None when it ended well.
+fn follow_helper(
+    mut child: std::process::Child,
+    name: &str,
+    log: &Arc<Mutex<install_log::Log>>,
+    mut line: impl FnMut(&str),
+) -> Option<String> {
+    let (err_tx, err_rx) = channel();
+    if let Some(err) = child.stderr.take() {
+        let (log, name) = (log.clone(), name.to_string());
+        std::thread::spawn(move || {
+            let mut last = std::collections::VecDeque::new();
+            install_log::each_line(err, |l| {
+                if let Ok(mut lg) = log.lock() {
+                    lg.push(format!("{name} stderr: {l}"));
+                }
+                if last.len() == 200 {
+                    last.pop_front();
+                }
+                last.push_back(l);
+            });
+            let _ = err_tx.send(Vec::from(last));
+        });
+    }
+    let mut error = None;
+    if let Some(out) = child.stdout.take() {
+        install_log::each_line(out, |l| {
+            if let Ok(mut lg) = log.lock() {
+                lg.push(format!("{name}: {l}"));
+            }
+            if let Some(e) = l.strip_prefix("ERROR ") {
+                error = error.take().or(Some(e.trim().to_string()));
+            }
+            line(&l);
+        });
+    }
+    let status = child.wait();
+    let stderr = err_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default();
+    if let Ok(mut lg) = log.lock() {
+        lg.push(match &status {
+            Ok(s) => format!("installer: {name} ended ({s})"),
+            Err(e) => format!("installer: {name} could not be waited for: {e}"),
+        });
+    }
+    match (error, &status) {
+        (Some(e), _) => Some(e),
+        (None, Ok(s)) if s.success() => None,
+        (None, _) => Some(stopped_why(&status, &stderr)),
+    }
 }
 
 /// Why the install program stopped when it did not say: a panic's message (and where), pkexec's refusal (126, 127), or its last
@@ -762,6 +821,12 @@ struct App {
     running: bool,
     /// Closing the window while it runs: the question on screen, or the stop under way (YGG-268).
     close_ask: Option<CloseAsk>,
+    /// Since when the "Stopping the install" note is shown, and how long it waits for the install program before it offers
+    /// to close anyway (YGG-302: a program that hangs would otherwise keep the window forever); once that was chosen, the
+    /// window closes with the program still running.
+    stopping_since: Option<std::time::Instant>,
+    stop_patience: std::time::Duration,
+    close_anyway: bool,
     /// Steps 1 to 7 are done (READY).
     ready: bool,
     /// The Disk page's "Erase and start copying" question is on screen.
@@ -782,6 +847,8 @@ struct App {
     /// The install program's check of the medium (`--check-medium`, started as the window opens when the OS asks for it): its
     /// standard input, held while the window is open; closing the window stops the check.
     medium_check: Option<std::process::ChildStdin>,
+    /// Why that check failed, when it did (YGG-294): said quietly on the Summary (the install goes on without the check).
+    medium_problem: Arc<Mutex<Option<String>>>,
     /// The install program's `--preflight` (YGG-272): step 1's checks, asked before anything is agreed. Without a plan as the
     /// window opens (the computer started in legacy mode: said on the Welcome page), and with the Disk page's plan before the
     /// question that starts the disk work (a damaged medium, a mounted disk, a layout that does not fit: said on the Disk page).
@@ -855,7 +922,7 @@ impl App {
     fn demo(&mut self, what: &str) {
         self.demo = true;
         self.net = network::Net::new(network::DEMO);
-        self.prefetch = prefetch::Prefetch::new(None, prefetch::start_with_pkexec);
+        self.prefetch = prefetch::Prefetch::new(None, prefetch::start_with_pkexec, self.install_log.clone());
         self.net.snap = Some(network::demo_snapshot());
         if what == "network-hidden" {
             // the hidden network's form, filled in, with this computer's real address chosen (made-up names and addresses)
@@ -969,6 +1036,7 @@ impl App {
         let command = yggdrasil_conf::integrations::first("installer").and_then(|i| i.command("command"));
         let os = os_name();
         let settings = os_settings();
+        let install_log: Arc<Mutex<install_log::Log>> = Default::default();
         let mut app = App {
             page: Page::Welcome,
             layout: yggdrasil_conf::DesktopLayout::MacOs,
@@ -1028,12 +1096,15 @@ impl App {
             rest_to: None,
             running: false,
             close_ask: None,
+            stopping_since: None,
+            stop_patience: STOP_PATIENCE,
+            close_anyway: false,
             ready: false,
             confirm_erase: false,
             step: (0, 0, String::new()),
             log: vec![],
             failed: None,
-            install_log: Default::default(),
+            install_log: install_log.clone(),
             save_log: None,
             net: network::Net::new(network::SYSTEM),
             return_to: None,
@@ -1043,8 +1114,10 @@ impl App {
                     .filter(|i| i.get("prefetch") == Some("yes"))
                     .and_then(|i| i.command("command")),
                 prefetch::start_with_pkexec,
+                install_log,
             ),
             medium_check: None,
+            medium_problem: Default::default(),
             computer_check: None,
             computer_problem: None,
             disk_check: None,
@@ -1082,19 +1155,35 @@ impl App {
         let Some(cmd) = medium_check_command(yggdrasil_conf::integrations::first("installer").as_ref()) else {
             return;
         };
-        let child = Command::new("pkexec")
-            .args(&cmd)
-            .arg("--check-medium")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        if let Ok(mut child) = child {
-            self.medium_check = child.stdin.take();
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
+        let argv: Vec<String> = std::iter::once("pkexec".to_string()).chain(cmd).chain(["--check-medium".to_string()]).collect();
+        self.run_medium_check(&argv);
+    }
+
+    /// Runs `argv` as the check of the medium: its standard input held (closed when the window closes), what it writes on
+    /// standard output and standard error into the log (YGG-294), and why it failed, if it did, for the Summary.
+    fn run_medium_check(&mut self, argv: &[String]) {
+        let child = Command::new(&argv[0]).args(&argv[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                let why = format!("it could not be started: {e}");
+                self.note(format!("the check of the medium: {why}"));
+                *self.medium_problem.lock().unwrap_or_else(|p| p.into_inner()) = Some(why);
+                return;
+            }
+        };
+        self.note(format!("started {}", argv.join(" ")));
+        self.medium_check = child.stdin.take();
+        let (log, problem) = (self.install_log.clone(), self.medium_problem.clone());
+        std::thread::spawn(move || {
+            let why = follow_helper(child, "check-medium", &log, |_| {});
+            if let Some(why) = why {
+                if let Ok(mut l) = log.lock() {
+                    l.push(format!("installer: the check of the medium failed: {why}"));
+                }
+                *problem.lock().unwrap_or_else(|p| p.into_inner()) = Some(why);
+            }
+        });
     }
 
     /// Asks the install program (`--preflight`, no plan, no root) whether this computer can be installed onto at all, as the window
@@ -1818,7 +1907,7 @@ impl App {
         let first = self.first_part();
         self.started = true;
         self.ready = false;
-        self.rest_to = Some(self.spawn_install(ctx, format!("{first}\n"), true));
+        self.rest_to = Some(self.spawn_install(ctx, format!("{first}\n")));
     }
 
     /// The Disk page's point of no return: which disk (its device, connection and what is on it), what is erased now, that the
@@ -1895,32 +1984,29 @@ impl App {
         }
     }
 
-    fn start_install(&mut self, ctx: &egui::Context) {
+    fn start_install(&mut self) {
         if self.demo {
             return;
         }
         // the install takes over: getting ready stops (what it fetched is used)
-        self.prefetch = prefetch::Prefetch::new(None, prefetch::start_with_pkexec);
+        self.prefetch = prefetch::Prefetch::new(None, prefetch::start_with_pkexec, self.install_log.clone());
         let plan = self.plan().to_string();
         self.page = Page::Installing;
-        match self.rest_to.take() {
-            // the disk is being prepared: the rest of the plan, and its standard input closes
-            Some(to) => {
-                let sent =
-                    to.lock().ok().and_then(|mut s| s.take()).is_some_and(|mut s| s.write_all(format!("{plan}\n").as_bytes()).is_ok());
-                if !sent && self.failed.is_none() {
-                    self.failed = Some("the installer stopped before the rest of the choices could be sent".into());
-                }
-            }
-            None => {
-                self.spawn_install(ctx, plan, false);
-            }
+        // the Summary comes only after the Disk page started the disk part (start_disk_phase): the rest of the plan goes to
+        // that program, and its standard input closes
+        let sent = self
+            .rest_to
+            .take()
+            .and_then(|to| to.lock().ok().and_then(|mut s| s.take()))
+            .is_some_and(|mut s| s.write_all(format!("{plan}\n").as_bytes()).is_ok());
+        if !sent && self.failed.is_none() {
+            self.failed = Some("the installer stopped before the rest of the choices could be sent".into());
         }
     }
 
-    /// Runs the install program with `input` on its standard input, its reports into `reports`; with `keep_open` its
-    /// standard input stays open (returned) for the rest of a two-part plan.
-    fn spawn_install(&mut self, ctx: &egui::Context, input: String, keep_open: bool) -> Arc<Mutex<Option<std::process::ChildStdin>>> {
+    /// Runs the install program with `input` (a two-part plan's first part) on its standard input, its reports into
+    /// `reports`; its standard input stays open (returned) for the rest of the plan.
+    fn spawn_install(&mut self, ctx: &egui::Context, input: String) -> Arc<Mutex<Option<std::process::ChildStdin>>> {
         let held = Arc::new(Mutex::new(None));
         let Some(cmd) = self.command.clone() else { return held };
         let (tx, rx) = channel();
@@ -1931,8 +2017,24 @@ impl App {
         let log = self.install_log.clone();
         // pkexec asks for the administrator password where there is one (the live medium lets it through)
         let argv: Vec<String> = std::iter::once("pkexec".to_string()).chain(cmd).collect();
-        std::thread::spawn(move || run_install(&argv, &input, keep_open.then_some(&keep), &tx, &log, &|| c.request_repaint()));
+        std::thread::spawn(move || run_install(&argv, &input, Some(&keep), &tx, &log, &|| c.request_repaint()));
         held
+    }
+
+    /// Back on the failure page. A failure comes only once the Disk page's confirmation started the disk part, so it starts
+    /// over there (the disk may be half prepared, and is read again).
+    fn back_after_failure(&mut self) {
+        self.failed = None;
+        self.log.clear();
+        // the log itself is kept for the next try; what the last save said is not
+        self.save_log = None;
+        self.step = (0, 0, String::new());
+        self.reports = None;
+        self.page = Page::Disk;
+        self.started = false;
+        self.ready = false;
+        self.rest_to = None;
+        self.load_disks();
     }
 
     /// A line of the window's own in the log.
@@ -2078,6 +2180,9 @@ impl App {
     /// about (`close_question`); once a stop asked for has ended the program, the window closes. With nothing running it
     /// closes at once.
     fn guard_close(&mut self, ctx: &egui::Context) {
+        if self.close_anyway {
+            return;
+        }
         if self.close_ask == Some(CloseAsk::Stopping) && !self.running {
             self.close_ask = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2126,6 +2231,17 @@ impl App {
     /// question for a screen reader.
     fn close_question(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(ask) = self.close_ask else { return };
+        // how long the stopping note has waited for the program: after `stop_patience` it offers a way out (YGG-302)
+        let waited = if ask == CloseAsk::Stopping {
+            Some(self.stopping_since.get_or_insert_with(std::time::Instant::now).elapsed())
+        } else {
+            self.stopping_since = None;
+            None
+        };
+        let waited_too_long = waited.is_some_and(|w| w >= self.stop_patience);
+        if let Some(w) = waited.filter(|_| !waited_too_long) {
+            ctx.request_repaint_after(self.stop_patience.saturating_sub(w));
+        }
         let disk = self
             .chosen_disk()
             .map(|d| format!("{} ({})", if d.model.is_empty() { "the disk" } else { &d.model }, size_text(d.size)))
@@ -2150,6 +2266,22 @@ impl App {
                 "The install cannot be stopped now",
                 format!("{doing} Once Install is clicked the install program can no longer be told to stop, and stopping it while it writes the boot menu could leave the computer unable to start. The installer stays open until it is done."),
             ),
+            CloseAsk::Stopping if waited_too_long => {
+                let left = if *n >= 2 {
+                    format!("the disk is left half-written ({half}), and it may still be in use by the program")
+                } else {
+                    "nothing on the disk was changed yet".to_string()
+                };
+                (
+                    "Stopping the install",
+                    format!(
+                        "The install program has not ended after {} seconds: it may still be finishing its step (copying the \
+                         system can take a few minutes), or it may be stuck. Close anyway closes this window and leaves the program \
+                         running without it; {left}. Restart the computer before you install again: that stops it.",
+                        self.stop_patience.as_secs()
+                    ),
+                )
+            }
             CloseAsk::Stopping => (
                 "Stopping the install",
                 if self.failed.is_some() {
@@ -2159,7 +2291,7 @@ impl App {
                 },
             ),
         };
-        let (mut keep, mut stop) = (false, false);
+        let (mut keep, mut stop, mut anyway) = (false, false, false);
         let id = egui::Id::unique("close-question");
         let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(title));
         let shown = modal.show(ctx, |ui| {
@@ -2169,6 +2301,12 @@ impl App {
             ui.add(egui::Label::new(RichText::new(&body).color(if ask == CloseAsk::Ask { pal.amber } else { pal.text })).wrap());
             ui.add_space(14.0);
             match ask {
+                CloseAsk::Stopping if waited_too_long => {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        anyway = ui.add(egui::Button::new("Close anyway").min_size(vec2(140.0, 34.0))).clicked();
+                        ui.spinner();
+                    });
+                }
                 CloseAsk::Stopping => {
                     ui.spinner();
                 }
@@ -2196,9 +2334,13 @@ impl App {
                 }
             }
         });
-        // Escape or a click beside it keeps installing; nothing closes the stopping note
+        // Escape or a click beside it keeps installing; only Close anyway closes the stopping note
         let dismissed = ask != CloseAsk::Stopping && shown.should_close();
-        if stop {
+        if anyway {
+            self.note("the install program had not ended: the window was closed anyway, the program left running".into());
+            self.close_anyway = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if stop {
             self.stop_install();
         } else if keep || dismissed {
             self.close_ask = None;
@@ -2286,6 +2428,11 @@ fn note_panel(ui: &mut egui::Ui, pal: &Palette, text: &str) {
 }
 
 /// The command for the check of the medium: the installer integration's program, when it says `check_medium = yes`.
+/// The Summary's quiet line when the check of the medium failed (YGG-294).
+fn medium_problem_line(why: &str) -> String {
+    format!("The USB stick could not be checked ({why}); the install goes on without the check.")
+}
+
 fn medium_check_command(installer: Option<&yggdrasil_conf::integrations::Integration>) -> Option<Vec<String>> {
     installer.filter(|i| i.get("check_medium") == Some("yes")).and_then(|i| i.command("command"))
 }
@@ -2750,6 +2897,11 @@ impl eframe::App for App {
                                 go = Some(self.open_network(Page::Summary));
                             }
                         }
+                        // the check of the medium, when it failed (the install goes on without it)
+                        if let Some(why) = self.medium_problem.lock().ok().and_then(|p| p.clone()) {
+                            ui.add_space(6.0);
+                            ui.add(egui::Label::new(RichText::new(medium_problem_line(&why)).color(pal.dim)).wrap());
+                        }
                         // getting the downloads ready (quietly; nothing waits on it)
                         let ready = self.prefetch.status.line();
                         if !ready.is_empty() {
@@ -2773,20 +2925,7 @@ impl eframe::App for App {
                     }
                     Page::Installing => {
                         if self.failed.is_some() && ui.add(egui::Button::new("Back").min_size(vec2(90.0, 34.0))).clicked() {
-                            self.failed = None;
-                            self.log.clear();
-                            // the log itself is kept for the next try; what the last save said is not
-                            self.save_log = None;
-                            self.step = (0, 0, String::new());
-                            self.reports = None;
-                            // a stop after the Disk page's confirmation starts over there (the disk may be half prepared)
-                            self.page = if self.started { Page::Disk } else { Page::Summary };
-                            if self.started {
-                                self.started = false;
-                                self.ready = false;
-                                self.rest_to = None;
-                                self.load_disks();
-                            }
+                            self.back_after_failure();
                         }
                     }
                     page => {
@@ -2865,7 +3004,7 @@ impl eframe::App for App {
             self.page = p;
         }
         if install {
-            self.start_install(&ctx);
+            self.start_install();
         }
         if self.confirm_erase {
             self.erase_question(&ctx, &pal);
@@ -2888,14 +3027,23 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     let demo = std::env::args().skip_while(|a| a != "--demo").nth(1);
     if demo.as_deref() == Some("already-running") {
-        return already_running(None, |_| false);
+        return small_window(AlreadyRunning { pid: None, raise: |_| false, not_found: false });
+    }
+    if demo.as_deref() == Some("still-installing") {
+        return small_window(StillInstalling { pid: Some(4242), look: || Some(Some(4242)), ended: false });
     }
     // one installer at a time (YGG-268; not for the screenshots' sample windows); without a runtime folder, no lock
     let _lock = match std::env::var_os("XDG_RUNTIME_DIR").filter(|_| demo.is_none()).map(|d| instance::take(std::path::Path::new(&d))) {
-        Some(Ok(instance::Taken::Theirs(pid))) => return already_running(pid, instance::raise),
+        Some(Ok(instance::Taken::Theirs(pid))) => return small_window(AlreadyRunning { pid, raise: instance::raise, not_found: false }),
         Some(Ok(instance::Taken::Ours(held))) => Some(held),
         _ => None,
     };
+    // an install program still running from a window that was killed (YGG-299): said instead of starting another
+    if demo.is_none() {
+        if let Some(pid) = install_running() {
+            return small_window(StillInstalling { pid, look: install_running, ended: false });
+        }
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 620.0])
@@ -2979,9 +3127,73 @@ impl eframe::App for AlreadyRunning {
     }
 }
 
-fn already_running(pid: Option<u32>, raise: fn(u32) -> bool) -> eframe::Result {
+/// Whether an install program runs (its lock, held for its whole run): Some(its process id, when it wrote one).
+fn install_running() -> Option<Option<u32>> {
+    install_system::lock::holder(install_system::lock::FILE)
+}
+
+/// An install program still runs while no installer window is open (YGG-299): the window that started it was killed, and the
+/// program goes on until it has finished or stopped and unmounted the disk. A second install on the same disk meanwhile would
+/// write over it, so this window says so instead of starting; Look again (`look`) says when it has ended.
+struct StillInstalling {
+    pid: Option<u32>,
+    look: fn() -> Option<Option<u32>>,
+    /// Look again found it ended.
+    ended: bool,
+}
+
+impl StillInstalling {
+    fn show(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        ui.label(RichText::new("An install is still running").size(20.0).strong());
+        ui.add_space(8.0);
+        let which = self.pid.map(|p| format!(" (process {p})")).unwrap_or_default();
+        let text = if self.ended {
+            "It has ended now: close this window and open the installer again.".to_string()
+        } else {
+            format!(
+                "The install program started by an earlier installer window is still working on the disk{which}. It goes on \
+                 without its window and ends by itself, once it has finished or stopped and unmounted the disk. Wait until it \
+                 has ended, then open the installer again. Restarting the computer stops it, and leaves the disk half-written."
+            )
+        };
+        ui.add(egui::Label::new(RichText::new(text).color(pal.text)).wrap());
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            if !self.ended {
+                let again = ui.add(
+                    egui::Button::new(RichText::new("Look again").color(pal.on_accent())).fill(pal.accent).min_size(vec2(110.0, 34.0)),
+                );
+                if again.clicked() {
+                    match (self.look)() {
+                        Some(pid) => self.pid = pid,
+                        None => self.ended = true,
+                    }
+                }
+            }
+            if ui.add(egui::Button::new("Close").min_size(vec2(90.0, 34.0))).clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+    }
+}
+
+impl eframe::App for StillInstalling {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        theme::apply_accessibility(ui.ctx());
+        let dark = theme::system_dark();
+        let accent = theme::system_accent();
+        theme::apply(ui.ctx(), dark, accent);
+        let pal = theme::palette_for(dark, accent);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin::same(24)))
+            .show(ui, |ui| self.show(ui, &pal));
+    }
+}
+
+/// A small window of its own instead of the installer (another installer open, an install still running).
+fn small_window(app: impl eframe::App + 'static) -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([520.0, 220.0]).with_title("Install").with_app_id("yggdrasil-installer"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([520.0, 260.0]).with_title("Install").with_app_id("yggdrasil-installer"),
         ..Default::default()
     };
     eframe::run_native(
@@ -2989,7 +3201,7 @@ fn already_running(pid: Option<u32>, raise: fn(u32) -> bool) -> eframe::Result {
         options,
         Box::new(move |cc| {
             yggdrasil_ui::fonts::want_bold(&cc.egui_ctx);
-            Ok(Box::new(AlreadyRunning { pid, raise, not_found: false }))
+            Ok(Box::new(app))
         }),
     )
 }
@@ -4829,5 +5041,192 @@ mod tests {
         }
         let (_, commands) = frame(&ctx, &mut w, vec![key(egui::Key::Enter)]);
         assert!(commands.contains(&egui::ViewportCommand::Close), "Close");
+    }
+
+    /// YGG-294: the check of the medium failing (a stand-in that writes on standard error and exits 1, run as the window runs
+    /// the real one): what it wrote is in the install's log, and the Summary says why the stick was not checked.
+    #[test]
+    fn a_failed_check_of_the_medium_keeps_standard_error_and_says_why() {
+        let mut app = App::new();
+        app.demo("summary");
+        let argv: Vec<String> =
+            ["sh", "-c", "echo 'INFO reading'; echo 'cannot read /run/archiso/bootmnt: Input/output error' >&2; exit 1"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+        app.run_medium_check(&argv);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.medium_problem.lock().unwrap().is_none() {
+            assert!(std::time::Instant::now() < until, "the check ended");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let why = "the installer stopped (exit status: 1): cannot read /run/archiso/bootmnt: Input/output error";
+        assert_eq!(app.medium_problem.lock().unwrap().as_deref(), Some(why));
+        let text = app.install_log.lock().unwrap().text();
+        for line in [
+            "installer: started sh -c ",
+            "check-medium: INFO reading\n",
+            "check-medium stderr: cannot read /run/archiso/bootmnt: Input/output error\n",
+            &format!("installer: the check of the medium failed: {why}\n"),
+        ] {
+            assert!(text.contains(line), "{line:?} in {text}");
+        }
+        let says = window_says(&mut app);
+        assert!(says.contains(&medium_problem_line(why)), "{says:?}");
+        assert!(medium_problem_line(why).starts_with("The USB stick could not be checked (the installer stopped"));
+        // its own ERROR line is the reason when it says one
+        let mut app = App::new();
+        app.run_medium_check(&["sh".into(), "-c".into(), "echo 'ERROR checking the medium needs root'; exit 1".into()]);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.medium_problem.lock().unwrap().is_none() {
+            assert!(std::time::Instant::now() < until, "the check ended");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(app.medium_problem.lock().unwrap().as_deref(), Some("checking the medium needs root"));
+        // one that ends well says nothing
+        let mut app = App::new();
+        app.run_medium_check(&["sh".into(), "-c".into(), "echo 'MEDIUM good'".into()]);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.install_log.lock().unwrap().text().contains("installer: check-medium ended") {
+            assert!(std::time::Instant::now() < until, "the check ended");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(*app.medium_problem.lock().unwrap(), None);
+    }
+
+    /// YGG-302: the stopping note when the install program does not end. A stand-in that says two steps and then ignores its
+    /// standard input closing is told to stop: the note shows with no way out at first; after the wait (shortened here) it says
+    /// what is left on the disk and offers Close anyway, which a keyboard reaches; that closes the window with the program
+    /// still running, and a close is no longer held back.
+    #[test]
+    fn a_stop_that_hangs_can_be_closed_anyway_after_a_while() {
+        let dir = std::env::temp_dir().join(format!("yggdrasil-installer-hang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let release = dir.join("release");
+        let script = format!(
+            "read first; echo 'STEP 1 10 0 Checking the computer'; echo 'STEP 5 10 9 Copying the system'; \
+             while [ ! -e '{}' ]; do sleep 0.05; done",
+            release.display()
+        );
+        let argv: Vec<String> = ["sh", "-c", &script].iter().map(|s| s.to_string()).collect();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new();
+        app.demo("account");
+        app.stop_patience = std::time::Duration::from_millis(300);
+        let held = Arc::new(Mutex::new(None));
+        let (tx, rx) = channel();
+        app.reports = Some(rx);
+        app.running = true;
+        app.started = true;
+        app.rest_to = Some(held.clone());
+        let log = app.install_log.clone();
+        let program = std::thread::spawn(move || run_install(&argv, "{\"stage\": \"disk\"}\n", Some(&held), &tx, &log, &|| {}));
+        frames_until(&ctx, &mut app, |a| a.step.0 == 5);
+        close_frame(&ctx, &mut app, true, vec![]);
+        assert_eq!(app.close_ask, Some(CloseAsk::Ask));
+        app.stop_install();
+        let (says, _, _) = close_frame(&ctx, &mut app, false, vec![]);
+        assert!(says.iter().any(|t| t == "Stopping the install"), "{says:?}");
+        assert!(!says.contains(&"Close anyway".to_string()), "not at once: {says:?}");
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let (says, _, _) = close_frame(&ctx, &mut app, false, vec![]);
+        assert!(says.contains(&"Close anyway".to_string()), "{says:?}");
+        let body = says.iter().find(|t| t.contains("has not ended after")).expect("why it offers to close");
+        assert!(body.contains("the disk is left half-written (it was erased"), "{body}");
+        assert!(body.contains("Restart the computer before you install again"), "{body}");
+        assert!(app.running, "the program still runs");
+        close_frame(&ctx, &mut app, false, vec![key(egui::Key::Tab)]);
+        let (_, focus, _) = close_frame(&ctx, &mut app, false, vec![]);
+        assert_eq!(focus.as_deref(), Some("Close anyway"));
+        let (_, _, commands) = close_frame(&ctx, &mut app, false, vec![key(egui::Key::Enter)]);
+        assert!(commands.contains(&egui::ViewportCommand::Close), "{commands:?}");
+        let (_, _, commands) = close_frame(&ctx, &mut app, true, vec![]);
+        assert!(!commands.contains(&egui::ViewportCommand::CancelClose), "the close goes through");
+        assert!(app
+            .install_log
+            .lock()
+            .unwrap()
+            .text()
+            .contains("installer: the install program had not ended: the window was closed anyway"));
+        std::fs::write(&release, "").unwrap();
+        program.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        // in step 1 nothing on the disk was changed yet
+        let mut app = App::new();
+        app.demo("account");
+        app.stop_patience = std::time::Duration::ZERO;
+        app.running = true;
+        app.step = (1, 10, "Checking the computer".into());
+        app.close_ask = Some(CloseAsk::Stopping);
+        let (says, _, _) = close_frame(&ctx, &mut app, false, vec![]);
+        assert!(says.iter().any(|t| t.contains("nothing on the disk was changed yet")), "{says:?}");
+    }
+
+    /// YGG-299: an install program still running without a window (its window was killed): a new installer says so instead of
+    /// starting, with its process id; Look again finds it still there, or ended; Close closes.
+    #[test]
+    fn an_install_still_running_is_said_instead_of_starting() {
+        let pal = theme::palette(true);
+        let frame = |ctx: &egui::Context, w: &mut StillInstalling, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| w.show(ui, &pal));
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.expect("AccessKit is on");
+            let says: Vec<String> = tree.nodes.iter().filter_map(|(_, n)| n.value().or(n.label()).map(str::to_string)).collect();
+            (says, out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default())
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut w = StillInstalling { pid: Some(4242), look: || Some(Some(4243)), ended: false };
+        let (says, _) = frame(&ctx, &mut w, vec![]);
+        assert!(says.contains(&"An install is still running".to_string()), "{says:?}");
+        assert!(says.iter().any(|t| t.contains("still working on the disk (process 4242)") && t.contains("Wait until it has ended")));
+        frame(&ctx, &mut w, vec![key(egui::Key::Tab)]);
+        frame(&ctx, &mut w, vec![key(egui::Key::Enter)]);
+        let (says, _) = frame(&ctx, &mut w, vec![]);
+        assert!(says.iter().any(|t| t.contains("(process 4243)")), "looked again: {says:?}");
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut w = StillInstalling { pid: None, look: || None, ended: false };
+        frame(&ctx, &mut w, vec![key(egui::Key::Tab)]);
+        frame(&ctx, &mut w, vec![key(egui::Key::Enter)]);
+        let (says, _) = frame(&ctx, &mut w, vec![]);
+        assert!(says.iter().any(|t| t.starts_with("It has ended now")), "{says:?}");
+        assert!(!says.contains(&"Look again".to_string()));
+        frame(&ctx, &mut w, vec![key(egui::Key::Tab)]);
+        let (_, commands) = frame(&ctx, &mut w, vec![key(egui::Key::Enter)]);
+        assert!(commands.contains(&egui::ViewportCommand::Close), "Close");
+        // the lock as the install program holds it, read as the window reads it
+        let path = std::env::temp_dir().join(format!("yggdrasil-installer-install-lock-{}", std::process::id()));
+        let path = path.to_string_lossy().into_owned();
+        let _ = std::fs::remove_file(&path);
+        let held = install_system::lock::take(&path).unwrap();
+        assert_eq!(install_system::lock::holder(&path), Some(Some(std::process::id())));
+        drop(held);
+        assert_eq!(install_system::lock::holder(&path), None);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// YGG-349: Install sends the rest of the plan to the program the Disk page started; with none to send it to (it already
+    /// ended), the failure page says so and nothing new is started. Back after a failure always returns to the Disk page.
+    #[test]
+    fn install_only_finishes_the_disk_part_and_back_returns_to_the_disk_page() {
+        let mut app = App::new();
+        app.demo("summary");
+        app.demo = false;
+        app.command = Some(vec!["/nonexistent/install-program".into()]);
+        app.rest_to = Some(Arc::new(Mutex::new(None)));
+        app.start_install();
+        assert_eq!(app.page, Page::Installing);
+        assert_eq!(app.failed.as_deref(), Some("the installer stopped before the rest of the choices could be sent"));
+        assert!(app.reports.is_none() && !app.running, "no install program started");
+        let says = window_says(&mut app);
+        assert!(says.contains(&"Back".to_string()), "{says:?}");
+        // Back: to the Disk page, the disk part to be started again from its confirmation
+        app.back_after_failure();
+        assert_eq!(app.page, Page::Disk);
+        assert!(!app.started && !app.ready && app.rest_to.is_none() && app.failed.is_none());
+        assert_eq!(app.prev_page(Page::Account), Some(Page::Disk), "the way back to the Disk page is open again");
     }
 }
