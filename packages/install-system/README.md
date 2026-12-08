@@ -40,7 +40,8 @@ docs/INSTALLER.md describes the plan, the steps and the contract with the window
 | `src/secure_boot.rs` | Secure Boot's state from the firmware's variables (efivarfs), said at the end of step 1; only reported |
 | `src/esp.rs` | the EFI partition's room: the free space on a kept one's FAT (counted in its FAT, as root), checked against what the install writes there; the window checks the same |
 | `src/ntfs.rs` | Windows' NTFS partition: what it can give (ntfsresize --info, with 20 GB or a tenth kept free), whether Windows left it in use (its hibernation file and journal read as libntfs-3g reads them), `--probe`, and the shrink (tests: the module's own, `tests/install.rs`, and `tests/ntfs_images.rs` with the real ntfsprogs on image files) |
-| `src/sys.rs` | running programs, the clock; the tests put a made-up computer in its place |
+| `src/lock.rs` | one install at a time: the lock it holds for its whole run, and the window's look at it (tests: the module's own and `tests/install.rs`) |
+| `src/sys.rs` | running programs, the clock, its output (to the journal once the window is gone); the tests put a made-up computer in its place |
 
 ## What a plan is refused for
 

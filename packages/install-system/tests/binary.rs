@@ -85,6 +85,28 @@ fn the_disks_from_lsblk() {
     assert!(calls.lines().all(|l| l.contains("/bin/lsblk ") || l.contains("/bin/findmnt ")), "{calls}");
 }
 
+/// YGG-298: the program run with the reader of its standard output gone (the window killed): a line it cannot write is not
+/// an unexpected error. The refusal still ends as a refusal (exit code 2, no traceback); its lines go to the journal instead.
+#[test]
+fn a_closed_standard_output_is_not_an_error() {
+    let dir = fake::Dir::new();
+    let path = stand_ins(&dir, "");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_yggdrasil-install-system"))
+        .env_clear()
+        .env("PATH", &path)
+        .env("LANG", "C.UTF-8")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(b"{\"mode\": \"shrink\"}").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(2), ""));
+}
+
 /// Writes an executable script with `install -m 755`, a program of its own, so that no thread of this test process ever holds
 /// it open for writing: another test's program started meanwhile would inherit that handle until its exec, and running the
 /// script then fails with "Text file busy" (ETXTBSY).
