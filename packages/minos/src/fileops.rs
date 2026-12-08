@@ -703,10 +703,12 @@ pub fn empty_trash(root: &Path, items: &[PathBuf]) -> Emptied {
                 out.failed.push(format!("{name}: not in the trash"));
                 continue;
             }
+            // restored or deleted since the question
+            if matches!(std::fs::symlink_metadata(item), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+                continue;
+            }
             match remove_item(item, info.as_deref().and_then(|i| record_of(i, item))) {
                 Ok(()) => out.removed += 1,
-                // restored or deleted since the question
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => out.failed.push(format!("{name}: {e}")),
             }
         }
