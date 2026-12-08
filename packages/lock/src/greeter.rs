@@ -1,7 +1,7 @@
 //! yggdrasil-greeter: the login screen. greetd starts it inside a small compositor (cage, or Yggdrasil's own later) and it draws
 //! the same designs as the lock screen; what is typed goes to greetd (greetd.rs), which runs PAM and starts the session.
 //!
-//! Settings: /etc/yggdrasil/greeter.conf (`numlock = on|off`, Num Lock on the login screen, on without it; `design = split`, `session = yggdrasil-compositor`, `wallpaper = /path/to/picture`). The session is the
+//! Settings: /etc/yggdrasil/greeter.conf (`numlock = on|off`, Num Lock on the login screen, on without it, off also as no, false or 0; `design = split`, `session = yggdrasil-compositor`, `wallpaper = /path/to/picture`). The session is the
 //! name of a file in /usr/share/wayland-sessions (as other login screens list them), or a command; without one, the first session there.
 //! Down and Up switch user while nothing is typed; Enter signs in; Escape clears what was typed. Tab and Shift+Tab move the
 //! keyboard between the password field and the power buttons (power.rs: Suspend when the machine can, Restart, Shut down,
@@ -135,8 +135,9 @@ struct App {
     size: (u32, u32),
     configured: bool,
     xkb: Option<xkb::State>,
-    /// Num Lock on at the login screen (greeter.conf's `numlock`, on unless it says off), so the number pad types digits
-    numlock: bool,
+    /// Num Lock at the login screen: on as greeter.conf's `numlock` says (on unless it says off), so the number pad types
+    /// digits, until the compositor's agrees or the Num Lock key is pressed
+    numlock: NumLock,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
     touch: Option<WlTouch>,
@@ -374,13 +375,15 @@ impl Dispatch<WlKeyboard, ()> for App {
                     unsafe { xkb::Keymap::new_from_fd(&ctx, fd, size as usize, xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS) }
                 {
                     let mut state = xkb::State::new(&km);
-                    state.update_mask(0, 0, locked_with_numlock(&km, 0, app.numlock), 0, 0, 0);
+                    state.update_mask(0, 0, locked_with_numlock(&km, 0, &app.numlock), 0, 0, 0);
                     app.xkb = Some(state);
                 }
             }
             wl_keyboard::Event::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
                 if let Some(x) = &mut app.xkb {
-                    let locked = locked_with_numlock(&x.get_keymap(), mods_locked, app.numlock);
+                    let km = x.get_keymap();
+                    app.numlock.host_says(num_bit(&km).is_some_and(|bit| mods_locked & bit != 0));
+                    let locked = locked_with_numlock(&km, mods_locked, &app.numlock);
                     x.update_mask(mods_depressed, mods_latched, locked, 0, 0, group);
                 }
             }
@@ -427,6 +430,11 @@ impl App {
         let Some(x) = &self.xkb else { return };
         let kc = xkb::Keycode::new(code + 8);
         let p = match x.key_get_one_sym(kc).raw() {
+            0xff7f => {
+                // Num_Lock: the compositor turns its own round and tells it in the modifiers that follow
+                self.numlock.pressed();
+                return;
+            }
             0xff09 => Press::Focus(1),  // Tab
             0xfe20 => Press::Focus(-1), // Shift+Tab (ISO_Left_Tab)
             0xff54 => Press::User(1),   // Down
@@ -794,14 +802,61 @@ impl App {
     }
 }
 
-/// The locked modifiers with Num Lock as the login screen wants it. The compositor (cage) owns the keyboard and tells only its own
-/// state, which has Num Lock off; the greeter's copy of the state turns it round when `on`, so a press of the Num Lock key (which
-/// the compositor tells) still turns it off, and on again.
-fn locked_with_numlock(keymap: &xkb::Keymap, locked: u32, on: bool) -> u32 {
-    match keymap.mod_get_index(xkb::MOD_NAME_NUM) {
-        xkb::MOD_INVALID => locked,
-        index => locked ^ ((on as u32) << index),
+/// Num Lock at the login screen. The compositor owns the keyboard and tells its own Num Lock: cage's is off, Yggdrasil's own
+/// compositor's may already be on. The greeter's copy of the state has it on as greeter.conf asks (`forced`) until the
+/// compositor's agrees, from when on the compositor's is followed. The Num Lock key turns the state the screen had round: kept
+/// so (forced) while the compositor's says otherwise (cage, which turned its own from off to on), followed once it agrees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NumLock {
+    forced: Option<bool>,
+    host: bool,
+}
+
+impl NumLock {
+    /// On at the start when `on` (greeter.conf), else as the compositor says.
+    fn new(on: bool) -> NumLock {
+        NumLock { forced: on.then_some(true), host: false }
     }
+
+    /// The compositor told its Num Lock.
+    fn host_says(&mut self, on: bool) {
+        self.host = on;
+        if self.forced == Some(on) {
+            self.forced = None;
+        }
+    }
+
+    /// The Num Lock key was pressed (before the compositor tells its new state).
+    fn pressed(&mut self) {
+        self.forced = Some(!self.on());
+    }
+
+    /// Whether the greeter's state has Num Lock on.
+    fn on(&self) -> bool {
+        self.forced.unwrap_or(self.host)
+    }
+}
+
+/// Num Lock's bit in the keymap's modifiers, when it has one.
+fn num_bit(keymap: &xkb::Keymap) -> Option<u32> {
+    match keymap.mod_get_index(xkb::MOD_NAME_NUM) {
+        xkb::MOD_INVALID => None,
+        index => Some(1 << index),
+    }
+}
+
+/// The locked modifiers with Num Lock set or cleared as the login screen has it (`NumLock`).
+fn locked_with_numlock(keymap: &xkb::Keymap, locked: u32, num: &NumLock) -> u32 {
+    match num_bit(keymap) {
+        None => locked,
+        Some(bit) if num.on() => locked | bit,
+        Some(bit) => locked & !bit,
+    }
+}
+
+/// Whether a greeter.conf value says off (as panel.conf's switches: off, no, false or 0, in any case).
+fn says_off(v: &str) -> bool {
+    ["off", "no", "false", "0"].iter().any(|w| v.eq_ignore_ascii_case(w))
 }
 
 /// `key = value` lines of /etc/yggdrasil/greeter.conf (`GREETER_CONF` overrides the path, for tests).
@@ -1068,7 +1123,7 @@ fn main() {
         size: (1280, 720),
         configured: false,
         xkb: None,
-        numlock: conf("numlock").is_none_or(|v| v != "off"),
+        numlock: NumLock::new(conf("numlock").is_none_or(|v| !says_off(&v))),
         keyboard: None,
         pointer: None,
         touch: None,
@@ -1240,19 +1295,56 @@ mod session_tests {
     fn the_number_pad_types_digits_with_num_lock_set_and_the_key_turns_it_round() {
         let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let km = xkb::Keymap::new_from_names(&ctx, "", "", "us", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS).expect("the keymap");
-        let typed = |locked: u32| {
+        let bit = num_bit(&km).expect("us has Num Lock");
+        // what the pad's 1 (evdev KEY_KP1, 79) types with the greeter's state for the compositor's locked modifiers
+        let typed = |host: u32, num: &NumLock| {
             let mut state = xkb::State::new(&km);
-            state.update_mask(0, 0, locked, 0, 0, 0);
-            // the pad's 1 (evdev KEY_KP1, 79)
+            state.update_mask(0, 0, locked_with_numlock(&km, host, num), 0, 0, 0);
             state.key_get_utf8(xkb::Keycode::new(79 + 8))
         };
-        assert_eq!(typed(0), "", "cage's own state has Num Lock off: the pad's 1 is End");
-        assert_eq!(typed(locked_with_numlock(&km, 0, true)), "1", "set for the login screen: a digit");
-        // the Num Lock key in cage sets its Num Lock: the greeter's turns it round to off
-        let cage_on = locked_with_numlock(&km, 0, false) | (1 << km.mod_get_index(xkb::MOD_NAME_NUM));
-        assert_eq!(typed(locked_with_numlock(&km, cage_on, true)), "");
-        assert_eq!(typed(locked_with_numlock(&km, 0, false)), "", "off in greeter.conf: left as cage says");
-        assert_eq!(typed(cage_on), "1");
+        // the key: pressed, then the compositor tells its new state
+        let press = |num: &mut NumLock, host_after: u32| {
+            num.pressed();
+            num.host_says(host_after & bit != 0);
+        };
+
+        // cage: its own Num Lock off; the greeter's on, and the key turns it off and on again
+        let mut num = NumLock::new(true);
+        num.host_says(false);
+        assert_eq!(typed(0, &num), "1", "set for the login screen: a digit");
+        press(&mut num, bit);
+        assert_eq!(typed(bit, &num), "", "cage turned its own on; the screen's goes off");
+        press(&mut num, 0);
+        assert_eq!(typed(0, &num), "1", "and on again");
+
+        // Yggdrasil's compositor, Num Lock already on: on (not turned round to off), and the key follows it
+        let mut num = NumLock::new(true);
+        num.host_says(true);
+        assert_eq!(typed(bit, &num), "1", "on as both say");
+        press(&mut num, 0);
+        assert_eq!(typed(0, &num), "", "off with the compositor's");
+        press(&mut num, bit);
+        assert_eq!(typed(bit, &num), "1");
+        // its Num Lock changed some other way: followed
+        num.host_says(false);
+        assert_eq!(typed(0, &num), "");
+
+        // off in greeter.conf: as the compositor says, whatever it is
+        let mut num = NumLock::new(false);
+        num.host_says(false);
+        assert_eq!(typed(0, &num), "");
+        num.host_says(true);
+        assert_eq!(typed(bit, &num), "1");
+    }
+
+    #[test]
+    fn greeter_conf_says_off_as_panel_conf_does() {
+        for v in ["off", "Off", "NO", "false", "False", "0"] {
+            assert!(says_off(v), "{v}");
+        }
+        for v in ["on", "yes", "true", "1", "", "offish"] {
+            assert!(!says_off(v), "{v}");
+        }
     }
 
     #[test]
