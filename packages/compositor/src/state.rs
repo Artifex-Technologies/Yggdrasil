@@ -466,6 +466,9 @@ pub struct App {
     /// The locks' lights as they were last told to the keyboards, and what tells them (the hardware backend; None headless).
     pub leds: smithay::input::keyboard::LedState,
     pub led_sink: Option<LedSink>,
+    /// The keymap or the locked modifiers are being set anew (`keeping_locks`): the locks' passing state is neither shown on
+    /// the lights nor kept by Remember.
+    pub leds_held: bool,
     /// the hardware backend's input devices (udev.rs), for `devices` and `input`; empty on the other backends
     pub input_devices: Vec<crate::input::DeviceInfo>,
     input_stamp: crate::configs::Stamp,
@@ -560,6 +563,17 @@ pub struct ClientState {
     pub security_context: Option<smithay::wayland::security_context::SecurityContext>,
 }
 
+/// The modifiers `after` with Num Lock and Caps Lock as they were `before` (`App::keeping_locks`); None when they already are.
+pub fn locks_kept(
+    after: smithay::input::keyboard::ModifiersState,
+    before: &smithay::input::keyboard::ModifiersState,
+) -> Option<smithay::input::keyboard::ModifiersState> {
+    if after.num_lock == before.num_lock && after.caps_lock == before.caps_lock {
+        return None;
+    }
+    Some(smithay::input::keyboard::ModifiersState { num_lock: before.num_lock, caps_lock: before.caps_lock, ..after })
+}
+
 /// Whether a client may see the privileged globals (screen capture, window lists, output and colour control, layers, the
 /// lock): every client except those that came in through a sandbox's security-context socket (YGG-158). A client whose data
 /// is not ours (none today) counts as ours.
@@ -593,8 +607,12 @@ impl smithay::wayland::virtual_keyboard::VirtualKeyboardHandler for App {
             }
             InputEvent::Special(Special::Modifiers { device, mods_depressed, mods_latched, mods_locked, group }) => {
                 self.virtual_keymap(&device);
+                // its locked modifiers apply, but Num Lock and Caps Lock stay the seat's: an on-screen keyboard (wtype, wvkbd)
+                // sends none locked, which would otherwise turn them off (and Remember keep Num Lock off)
                 let keyboard = self.keyboard.clone();
-                keyboard.with_xkb_state(self, |mut c| c.set_modifier_mask(mods_depressed, mods_latched, mods_locked, group));
+                self.keeping_locks(|app| {
+                    keyboard.with_xkb_state(app, |mut c| c.set_modifier_mask(mods_depressed, mods_latched, mods_locked, group))
+                });
             }
             // the keymap in use changed: the new one is taken now
             InputEvent::Special(Special::KeymapChanged { device }) if self.vkeys.active == Some(device.source()) => {
@@ -621,7 +639,7 @@ impl App {
         if self.vkeys.configured.is_none() {
             self.vkeys.configured = Some(keyboard.keymap_file());
         }
-        match keyboard.set_keymap_from_keymap_file(self, map) {
+        match self.keeping_locks(|app| keyboard.set_keymap_from_keymap_file(app, map)) {
             Ok(()) => self.vkeys.active = Some(device.source()),
             Err(e) => eprintln!("yggdrasil-compositor: a virtual keyboard's keymap could not be used: {e:?}"),
         }
@@ -632,7 +650,7 @@ impl App {
         self.vkeys.active = None;
         if let Some(map) = self.vkeys.configured.take() {
             let keyboard = self.keyboard.clone();
-            if let Err(e) = keyboard.set_keymap_from_keymap_file(self, map) {
+            if let Err(e) = self.keeping_locks(|app| keyboard.set_keymap_from_keymap_file(app, map)) {
                 eprintln!("yggdrasil-compositor: the keymap could not be put back: {e:?}");
             }
         }
@@ -641,6 +659,30 @@ impl App {
     /// The configured keymap was set anew (a layout chosen, a reload): it is the one a virtual keyboard gives way to.
     pub fn keymap_configured(&mut self) {
         self.vkeys = VirtualKeys::default();
+    }
+
+    /// Runs `change`, a new keymap or new locked modifiers for the seat, keeping Num Lock and Caps Lock as they were: Smithay
+    /// starts a new keymap with every lock off, and a virtual keyboard's modifiers seldom have them. Meanwhile the lights and
+    /// Remember (`led_state_changed`) wait, so neither sees the locks' passing state; afterwards they are told what changed.
+    pub fn keeping_locks<T>(&mut self, change: impl FnOnce(&mut App) -> T) -> T {
+        let keyboard = self.keyboard.clone();
+        let before = keyboard.modifier_state();
+        let leds_before = self.leds;
+        self.leds_held = true;
+        let out = change(self);
+        if let Some(mods) = locks_kept(keyboard.modifier_state(), &before) {
+            if keyboard.set_modifier_state(mods) != 0 {
+                keyboard.advertise_modifier_state(self);
+            }
+        }
+        self.leds_held = false;
+        self.leds = leds_before;
+        let leds = keyboard.led_state();
+        if leds != leds_before {
+            let seat = self.seat.clone();
+            smithay::input::SeatHandler::led_state_changed(self, &seat, leds);
+        }
+        out
     }
 }
 
@@ -1222,6 +1264,7 @@ impl App {
             input: input_conf,
             leds,
             led_sink: None,
+            leds_held: false,
             input_devices: vec![],
             toplevel_list: smithay::wayland::foreign_toplevel_list::ForeignToplevelListState::new::<Self>(dh),
             capture: Default::default(),
@@ -2461,7 +2504,7 @@ impl App {
             let l = crate::keymap::system();
             let kb = self.keyboard.clone();
             self.keymap_configured();
-            match kb.set_xkb_config(self, l.xkb()) {
+            match self.keeping_locks(|app| kb.set_xkb_config(app, l.xkb())) {
                 Ok(()) => self.kb_layout = Some((l.layout, l.variant)),
                 Err(e) => eprintln!("yggdrasil-compositor: the system's keyboard layout {l:?} could not be loaded ({e:?})"),
             }
@@ -4085,8 +4128,12 @@ impl SeatHandler for App {
         smithay::wayland::selection::data_device::set_data_device_focus(&self.display_handle, seat, client.clone());
         smithay::wayland::selection::primary_selection::set_primary_focus(&self.display_handle, seat, client);
     }
-    /// The locks changed (a key): the keyboards' lights follow, and Remember keeps Num Lock's state.
+    /// The locks changed (a key, or a new keymap once `keeping_locks` has put them back): the keyboards' lights follow, and
+    /// Remember keeps Num Lock's state.
     fn led_state_changed(&mut self, _: &Seat<Self>, led_state: smithay::input::keyboard::LedState) {
+        if self.leds_held {
+            return;
+        }
         let num_changed = led_state.num != self.leds.num;
         self.leds = led_state;
         if let Some(sink) = self.led_sink.as_mut() {
@@ -4612,4 +4659,24 @@ impl App {
 fn accent() -> (u8, u8, u8) {
     let a = yggdrasil_conf::appearance::load().accent.unwrap_or_else(yggdrasil_conf::integrations::default_accent);
     (a[0], a[1], a[2])
+}
+
+#[cfg(test)]
+mod tests {
+    use smithay::input::keyboard::ModifiersState;
+
+    #[test]
+    fn a_new_keymap_keeps_num_lock_and_caps_lock_and_the_rest_as_it_has_them() {
+        let before = ModifiersState { num_lock: true, caps_lock: true, ..Default::default() };
+        // a fresh keymap: every lock off, Shift held as the keys pressed say
+        let after = ModifiersState { shift: true, ..Default::default() };
+        let kept = super::locks_kept(after, &before).expect("the locks are put back");
+        assert!(kept.num_lock && kept.caps_lock && kept.shift && !kept.ctrl);
+        // nothing to put back
+        assert_eq!(super::locks_kept(before, &before), None);
+        let off = ModifiersState::default();
+        assert_eq!(super::locks_kept(ModifiersState { ctrl: true, ..off }, &off), None);
+        // a lock that was off stays off, though the change turned it on
+        assert_eq!(super::locks_kept(ModifiersState { caps_lock: true, ..off }, &off).map(|m| m.caps_lock), Some(false));
+    }
 }

@@ -70,6 +70,11 @@ fn an_on_screen_keyboard_types_into_the_focused_window_with_its_own_keymap() {
     win.until("the virtual key reached the window", |s| s.keys.iter().any(|(_, k)| *k == KEY_A));
     assert_eq!(win.state.keys.last().map(|(f, _)| Some(f.clone())), Some(win.state.kb_focus.clone()), "the focused window");
     assert!(win.state.keymap_text.contains("onscreen"), "the window was given the on-screen keyboard's keymap first");
+    assert_eq!(comp.must("leds"), ["num=on caps=off scroll=off"], "its keymap did not turn Num Lock off");
+    // its modifiers, with nothing locked (as wtype sends them): Num Lock stays the seat's
+    vk.modifiers(0, 0, 0, 0);
+    osk.roundtrip();
+    assert_eq!(comp.must("leds"), ["num=on caps=off scroll=off"], "its modifiers did not turn Num Lock off");
 
     // a real key: the configured keymap again
     let keymaps = win.state.keymaps;
@@ -78,6 +83,7 @@ fn an_on_screen_keyboard_types_into_the_focused_window_with_its_own_keymap() {
     std::thread::sleep(Duration::from_millis(50));
     win.roundtrip();
     assert!(!win.state.keymap_text.contains("onscreen"));
+    assert_eq!(comp.must("leds"), ["num=on caps=off scroll=off"], "nor did the configured keymap's return");
 }
 
 /// A file for the keymap, removed when the test's folder goes.
