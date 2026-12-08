@@ -347,9 +347,18 @@ pub fn guarded_format(p: &Path) -> bool {
     [".zip", ".tar", ".tgz", ".txz", ".tzst", ".tbz2", ".gz", ".xz", ".zst", ".bz2"].iter().any(|e| n.ends_with(e))
 }
 
-/// What the tool printed and whether it ended well.
+/// A tar or a single file compressed as one stream (gzip, xz, zstd, bzip2, lzma, compress). 7-Zip lists such an archive as
+/// the one file inside the stream (`x.tar`), and its size from the stream's trailer, which gzip keeps modulo 4 GiB: neither
+/// the file count nor the total of the listing says what unpacking will give, so both are unknown.
+pub fn stream_compressed(p: &Path) -> bool {
+    let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    [".gz", ".tgz", ".xz", ".txz", ".zst", ".tzst", ".bz2", ".tbz2", ".lzma", ".z"].iter().any(|e| n.ends_with(e))
+}
+
+/// What the tool printed, whether it ended well, and its exit code (None when a signal ended it).
 struct Ran {
     ok: bool,
+    code: Option<i32>,
     out: String,
     err: String,
 }
@@ -393,6 +402,7 @@ fn run_counting(mut c: Command, what: &str, watched: &Path, prog: &Progress) -> 
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    die_with_parent(&mut c);
     let mut child = c.spawn().map_err(|e| format!("cannot run {what}: {e}"))?;
     // both pipes are read beside the wait, so a full pipe never stalls it
     let read = |mut r: Box<dyn Read + Send>| {
@@ -423,7 +433,31 @@ fn run_counting(mut c: Command, what: &str, watched: &Path, prog: &Progress) -> 
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    Ok(Ran { ok: status.success(), out: out.join().unwrap_or_default(), err: err.join().unwrap_or_default() })
+    Ok(Ran { ok: status.success(), code: status.code(), out: out.join().unwrap_or_default(), err: err.join().unwrap_or_default() })
+}
+
+/// The program `c` starts is killed when the thread that starts it ends: when Minos is killed or quits mid-extraction, the
+/// tool does not go on unpacking alone in its own process group (it would never be asked to stop). It refuses to start
+/// when Minos is already gone.
+fn die_with_parent(c: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        let parent = std::process::id() as libc::pid_t;
+        // SAFETY: prctl and getppid only, in the child between fork and exec (async-signal-safe)
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(c, move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = c;
 }
 
 /// Why Heimdall's file guard refused an archive, from the fields of its `--json` document (HEI-99), for a window to explain
@@ -432,20 +466,39 @@ fn run_counting(mut c: Command, what: &str, watched: &Path, prog: &Progress) -> 
 pub struct Refusal {
     /// `bomb`, `escape`, `trick`, `scan` or `other`.
     pub kind: String,
-    /// For a bomb that is a limit: `size`, `ratio` or `entries`.
+    /// For a bomb that is a limit: `size` (the archive in all), `file-size` (one file in it), `ratio` or `entries`.
     pub limit: Option<String>,
-    /// What was reached (bytes, times the packed size, or files) and what the limit allowed.
+    /// What had been counted when the limit was crossed (bytes, times the packed size, or files; not the final size: the
+    /// guard stops there) and what the limit allowed.
     pub value: u64,
     pub max: u64,
-    /// Another run with `--allow-large` would pass this limit.
+    /// Another run with `--allow-large` might pass this limit.
     pub allowable: bool,
     /// The guard's own words.
     pub why: String,
+    /// What the whole archive unpacks to by Minos's own reading of its listing, when that can be trusted (not for a
+    /// compressed tar, see `stream_compressed`), for the size to show.
+    pub listed: Option<u64>,
+}
+
+/// A size in 1024-based units, labelled so: "512 MiB", "7.2 GiB", "900 KiB", "12 bytes".
+pub fn binary_size(b: u64) -> String {
+    const UNITS: [&str; 5] = ["bytes", "KiB", "MiB", "GiB", "TiB"];
+    let (mut v, mut u) = (b as f64, 0);
+    while v >= 1024.0 && u < UNITS.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        return format!("{b} bytes");
+    }
+    let n = format!("{v:.1}");
+    format!("{} {}", n.strip_suffix(".0").unwrap_or(&n), UNITS[u])
 }
 
 impl Refusal {
     /// The refusal in the guard's document, when it holds one.
-    fn from_json(v: &serde_json::Value) -> Option<Self> {
+    fn from_json(v: &serde_json::Value, listed: Option<u64>) -> Option<Self> {
         let why = v.get("refused")?.as_str()?.to_string();
         let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
         Some(Self {
@@ -455,24 +508,28 @@ impl Refusal {
             max: v.get("max").and_then(|x| x.as_u64()).unwrap_or(0),
             allowable: v.get("allowable").and_then(|x| x.as_bool()).unwrap_or(false),
             why,
+            listed,
         })
     }
 
     /// Allow is offered only for a bomb that is a size, ratio or entries limit another run may pass.
     pub fn can_allow(&self) -> bool {
-        self.kind == "bomb" && self.allowable && matches!(self.limit.as_deref(), Some("size" | "ratio" | "entries"))
+        self.kind == "bomb" && self.allowable && matches!(self.limit.as_deref(), Some("size" | "file-size" | "ratio" | "entries"))
     }
 
-    /// The reason in plain words.
+    /// The reason in plain words. The guard's `value` is where it stopped counting, not what the archive unpacks to, so it is
+    /// never shown as a size; Minos's own total from the listing is, when it has one and it is over the limit.
     pub fn plain(&self) -> String {
-        let size = |b: u64| crate::listing::human_size(b).replace(".0 ", " ");
         let why = self.why.trim_end_matches('.');
+        let max = binary_size(self.max);
         match (self.kind.as_str(), self.limit.as_deref()) {
-            ("bomb", Some("size")) => format!("This archive would unpack to {}, more than the {} limit", size(self.value), size(self.max)),
-            ("bomb", Some("ratio")) => {
-                format!("This archive would unpack to {} times its own size, more than the {} times allowed", self.value, self.max)
-            }
-            ("bomb", Some("entries")) => format!("This archive holds {} files, more than the {} allowed", self.value, self.max),
+            ("bomb", Some("size")) => match self.listed.filter(|&t| t > self.max) {
+                Some(t) => format!("This archive unpacks to {}, over the {max} limit", binary_size(t)),
+                None => format!("This archive is over the {max} limit"),
+            },
+            ("bomb", Some("file-size")) => format!("One file in this archive is over the {max} limit"),
+            ("bomb", Some("ratio")) => format!("This archive unpacks to more than {} times its own size", self.max),
+            ("bomb", Some("entries")) => format!("This archive holds more than the {} files allowed", self.max),
             ("bomb", _) => format!("This archive looks like a decompression bomb: {why}"),
             ("escape", _) => format!("This archive has a name that would unpack outside its folder: {why}"),
             ("trick", _) => format!("This archive is built to confuse unpacking tools: {why}"),
@@ -482,10 +539,23 @@ impl Refusal {
     }
 }
 
+/// The guard's reasons that are no verdict on the archive but a failure to do the work (Heimdall's `Why::Write`: the disk
+/// is full, the sandbox could not start); its kind is then "other" like a damaged archive's.
+const GUARD_FAILURES: &[&str] = &["the files could not be written", "the sandboxed check could not start"];
+
 /// Unpacks `archive` through the file guard into `fresh`, a folder it makes (it must not exist). A refusal (a bomb, a name
 /// climbing out, a file a check refused) leaves nothing and comes back as the error, and as `prog.refused` for a window to
-/// explain. `allow_large` runs it with `--allow-large`, for this run only.
-fn guard_extract(guard: &Path, archive: &Path, fresh: &Path, prog: &Progress, allow_large: bool) -> Result<(), String> {
+/// explain; `listed` is the archive's total by its listing, for that window. A failure that is no refusal (exit 2: the
+/// archive cannot be read, the folder cannot be made; a write failure) is only the error, without the hidden folder's
+/// name. `allow_large` runs it with `--allow-large`, for this run only.
+fn guard_extract(
+    guard: &Path,
+    archive: &Path,
+    fresh: &Path,
+    prog: &Progress,
+    allow_large: bool,
+    listed: Option<u64>,
+) -> Result<(), String> {
     let mut c = Command::new(guard);
     c.arg("extract").arg("--json");
     if allow_large {
@@ -495,10 +565,20 @@ fn guard_extract(guard: &Path, archive: &Path, fresh: &Path, prog: &Progress, al
     let ran = run_counting(c, "Heimdall's file guard", fresh, prog)?;
     let said: serde_json::Value = serde_json::from_str(&ran.out).unwrap_or_default();
     if let Some(why) = said.get("refused").and_then(|r| r.as_str()) {
-        if let (Some(r), Ok(mut slot)) = (Refusal::from_json(&said), prog.refused.lock()) {
-            *slot = Some(r);
+        let kind = said.get("kind").and_then(|k| k.as_str()).unwrap_or("other");
+        let failed = kind == "other" && GUARD_FAILURES.iter().any(|f| why.starts_with(f));
+        if ran.code == Some(1) && !failed {
+            if let (Some(r), Ok(mut slot)) = (Refusal::from_json(&said, listed), prog.refused.lock()) {
+                *slot = Some(r);
+            }
+            return Err(format!("Heimdall refused it: {why}"));
         }
-        return Err(format!("Heimdall refused it: {why}"));
+        let hidden = fresh.to_string_lossy();
+        return Err(if why.contains(hidden.as_ref()) {
+            "Heimdall's file guard could not make its working folder there".into()
+        } else {
+            format!("Heimdall's file guard could not unpack it: {why}")
+        });
     }
     if ran.ok {
         return Ok(());
@@ -526,20 +606,68 @@ fn sevenzip_extract(archive: &Path, inner: &str, fresh: &Path, prog: &Progress) 
     }
 }
 
+const STAGING: &str = ".minos-extracting-";
+
 /// A folder inside `dest` for the file guard to unpack into (hidden, and not there yet).
 fn staging(dest: &Path) -> PathBuf {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    dest.join(format!(".minos-extracting-{}-{n}", std::process::id()))
+    dest.join(format!("{STAGING}{}-{n}", std::process::id()))
 }
 
-/// Moves `from` to `to`'s folder under `to`'s name, or "name (2)" when that is taken.
-fn move_free(from: &Path, to: &Path) -> Result<(), String> {
+/// The process id in a staging folder's name, when the name is exactly `.minos-extracting-PID-N` (digits only).
+fn staging_pid(name: &str) -> Option<u32> {
+    let (pid, n) = name.strip_prefix(STAGING)?.split_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(pid) && digits(n)).then(|| pid.parse().ok()).flatten()
+}
+
+/// Removes the staging folders in `dir` that a Minos which is no longer running left (it was killed mid-extraction): only
+/// real folders (never a link) named exactly like `staging` names them, whose process is not this one and is gone.
+pub fn clear_stale_staging(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let Some(pid) = staging_pid(&e.file_name().to_string_lossy()) else { continue };
+        if pid == std::process::id() || Path::new("/proc").join(pid.to_string()).exists() {
+            continue;
+        }
+        if e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink()) {
+            let _ = crate::fileops::remove_tree(&e.path());
+        }
+    }
+}
+
+/// Moves `from` to `to`'s folder under `to`'s name, or "name (2)" when that is taken (never over anything, see
+/// `fileops::move_to_free_name`); the name it got.
+fn move_free(from: &Path, to: &Path) -> Result<String, String> {
     let dir = to.parent().ok_or("no folder")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or("no name")?;
-    let target = crate::fileops::unique_path(dir, &name);
-    std::fs::rename(from, &target).map_err(|e| format!("{}: {e}", target.display()))
+    let went = crate::fileops::move_to_free_name(from, dir, &name).map_err(|e| format!("{}: {e}", to.display()))?;
+    Ok(went.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name))
+}
+
+/// The free space on the filesystem of `dir` for this user, when it can be read.
+fn free_space(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a valid NUL-terminated path and a zeroed struct statvfs fills in
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0).then(|| (st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+}
+
+/// Refuses an allowed (large) extraction that does not fit: `need` from the listing (0 when unknown, then it goes ahead
+/// and the guard stops at a full disk as before), `free` on the destination.
+fn fits(need: u64, free: Option<u64>, dest: &Path) -> Result<(), String> {
+    match free {
+        Some(free) if need > free => Err(format!(
+            "Not enough free space: it unpacks to {}, and {} has {} free",
+            binary_size(need),
+            dest.display(),
+            binary_size(free)
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// What an extraction that is stopped by Cancel returns as its error.
@@ -559,38 +687,60 @@ fn expected(archive: &Path, inner: &str) -> (u64, u64) {
 /// Extracts everything (`inner` empty) or one entry of the archive into `dest` (made if needed) and tells `prog` how it goes: the totals from the archive's listing first (`scanning` while
 /// that is read; left at 0 when it cannot be), then the bytes and files unpacked so far. The work is unpacked into a
 /// hidden folder inside `dest` (through Heimdall's file guard for the formats it unpacks, else 7-Zip) and then moved into
-/// place, a name that is taken getting "name (2)". `prog.cancel` stops it: the tool and what it started are killed, that
-/// folder is removed (and `dest` too when this call made it and nothing is in it), nothing else is touched, and the error
-/// is [`STOPPED`]. The hidden folder goes in any case.
+/// place, a name that is taken getting "name (2)" (never over anything; a move that fails partway names what was already
+/// moved). `prog.cancel` stops it: the tool and what it started are killed, that folder is removed, nothing else is touched,
+/// and the error is [`STOPPED`]. The hidden folder goes in any case, and on any failure so does `dest` when this call made
+/// it and nothing is in it. Hidden folders a killed Minos left in `dest` are cleared first; an allowed (large) run whose
+/// listed total does not fit on `dest`'s filesystem is refused before it starts.
 fn extract_job(guard: Option<&Path>, archive: &Path, inner: &str, dest: &Path, prog: &Progress, allow_large: bool) -> Result<(), String> {
     if !inner.is_empty() && !safe_inner(inner) {
         return Err(format!("refusing unsafe name inside archive: {inner}"));
     }
     prog.scanning.store(true, Relaxed);
-    let (bytes, files) = expected(archive, inner);
+    // a compressed tar's listing is one .tar with a size that may have wrapped: unknown, and the bar only moves
+    let (bytes, files) = if stream_compressed(archive) { (0, 0) } else { expected(archive, inner) };
     prog.total_bytes.store(bytes, Relaxed);
     prog.total_files.store(files, Relaxed);
     prog.scanning.store(false, Relaxed);
     let made = !dest.exists();
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    // what a Minos killed mid-extraction left here
+    clear_stale_staging(dest);
     let stage = staging(dest);
-    let unpacked = match guard.filter(|_| guarded_format(archive)) {
-        Some(g) => guard_extract(g, archive, &stage, prog, allow_large),
-        None => sevenzip_extract(archive, inner, &stage, prog),
+    // the archive's own total when it is all of it (one entry's is not what the guard is refused for)
+    let listed = (inner.is_empty() && bytes > 0).then_some(bytes);
+    // an allowed run may unpack far more than the ordinary limits: refused at once when the listing says it cannot fit (the
+    // whole archive's total, as the guard unpacks all of it even for one entry)
+    let room = match allow_large {
+        true if stream_compressed(archive) => Ok(()),
+        true => fits(if inner.is_empty() { bytes } else { expected(archive, "").0 }, free_space(dest), dest),
+        false => Ok(()),
     };
+    let unpacked = room.and_then(|()| match guard.filter(|_| guarded_format(archive)) {
+        Some(g) => guard_extract(g, archive, &stage, prog, allow_large, listed),
+        None => sevenzip_extract(archive, inner, &stage, prog),
+    });
     let r = unpacked.and_then(|()| match inner.trim_end_matches(['/', '\\']) {
         "" => {
             let mut names: Vec<_> =
                 std::fs::read_dir(&stage).map_err(|e| e.to_string())?.filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
             names.sort();
-            names.iter().try_for_each(|n| move_free(&stage.join(n), &dest.join(n)))
+            let mut moved: Vec<String> = vec![];
+            for n in &names {
+                match move_free(&stage.join(n), &dest.join(n)) {
+                    Ok(went) => moved.push(went),
+                    Err(e) if moved.is_empty() => return Err(e),
+                    Err(e) => return Err(format!("{e} (already in {}: {})", dest.display(), moved.join(", "))),
+                }
+            }
+            Ok(())
         }
         rel => {
             let from = stage.join(rel);
-            if !from.exists() {
+            if std::fs::symlink_metadata(&from).is_err() {
                 return Err(format!("{inner} is not in the archive"));
             }
-            move_free(&from, &dest.join(rel))
+            move_free(&from, &dest.join(rel)).map(|_| ())
         }
     });
     let _ = std::fs::remove_dir_all(&stage);
@@ -599,8 +749,8 @@ fn extract_job(guard: Option<&Path>, archive: &Path, inner: &str, dest: &Path, p
             prog.done_bytes.store(prog.total_bytes.load(Relaxed), Relaxed);
             prog.done_files.store(prog.total_files.load(Relaxed), Relaxed);
         }
-        Err(e) if e == STOPPED && made => {
-            // a folder this call made, and still empty: gone again
+        Err(_) if made => {
+            // a folder this call made: gone again when nothing came of it (remove_dir only removes an empty folder)
             let _ = std::fs::remove_dir(dest);
         }
         Err(_) => {}
@@ -640,8 +790,8 @@ pub const OPEN_LIMIT: u64 = 256 << 20;
 fn open_too_large(size: u64, inner: &str) -> Result<(), String> {
     if size > OPEN_LIMIT {
         return Err(format!(
-            "{inner} unpacks to {} MB: too large to open from inside the archive (Extract checks it and unpacks it)",
-            size >> 20
+            "{inner} unpacks to {}: too large to open from inside the archive (Extract checks it and unpacks it)",
+            binary_size(size)
         ));
     }
     Ok(())
@@ -828,7 +978,7 @@ mod tests {
         clear_stale_open_dirs(&d.join("opened"));
         assert_eq!(std::fs::read_dir(d.join("opened")).unwrap().count(), 1);
         let e = open_inner(&big, "huge.bin", &d.join("out")).unwrap_err();
-        assert!(e.contains("1024 MB") && e.contains("too large"), "{e}");
+        assert!(e.contains("1 GiB") && e.contains("too large"), "{e}");
         assert!(!d.join("out/huge.bin").exists(), "nothing unpacked");
         let small = d.join("small.zip");
         std::fs::write(&small, zip_claiming("note.txt", b"hello", 5)).unwrap();
@@ -873,7 +1023,7 @@ mod tests {
         let bombed = t.join("bombed");
         let e = extract_job(Some(&guard), &t.join("bomb.zip"), "", &bombed, &Progress::default(), false).unwrap_err();
         assert!(e.contains("Heimdall refused it: too large when unpacked"), "{e}");
-        assert_eq!(std::fs::read_dir(&bombed).unwrap().count(), 0);
+        assert!(!bombed.exists(), "the folder it made is gone again");
         // 7z is not the guard's: 7-Zip still unpacks it (the guard is not called)
         let before = std::fs::read_to_string(t.join("calls")).unwrap().lines().count();
         let _ = extract_job(Some(&guard), &t.join("other.7z"), "", &t.join("x"), &Progress::default(), false);
@@ -906,8 +1056,8 @@ mod tests {
         let r = prog.refused.lock().unwrap().take().expect("the refusal");
         assert!(r.can_allow());
         assert_eq!((r.kind.as_str(), r.limit.as_deref(), r.value, r.max), ("bomb", Some("size"), 7_730_941_133, 536_870_912));
-        assert_eq!(r.plain(), "This archive would unpack to 7.2 GB, more than the 512 MB limit");
-        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0, "nothing left behind");
+        assert_eq!(r.plain(), "This archive is over the 512 MiB limit", "no listing here, and the guard's value is no size");
+        assert!(!dest.exists(), "nothing left behind, not even the folder it made");
         assert!(!std::fs::read_to_string(t.join("calls")).unwrap().contains("--allow-large"));
         // allowed: the same extraction again, with the flag
         extract_job(Some(&guard), &t.join("bomb.zip"), "", &dest, &Progress::default(), true).unwrap();
@@ -920,7 +1070,171 @@ mod tests {
         assert!(e.contains("zip slip"), "{e}");
         let r = prog.refused.lock().unwrap().take().unwrap();
         assert!(!r.can_allow() && r.kind == "escape");
-        assert_eq!(std::fs::read_dir(t.join("out2")).unwrap().count(), 0);
+        assert!(!t.join("out2").exists());
+    }
+
+    /// A stand-in that fails without a verdict on the archive: "unreadable.zip" as the guard's exit 2 (its text names the
+    /// folder it was given), "full.zip" as a write failure (exit 1, kind "other").
+    fn failing_guard(dir: &Path) -> PathBuf {
+        script(
+            dir,
+            "failing",
+            "#!/bin/sh\nfor last; do :; done\ncase \"$*\" in\n*unreadable.zip*) echo \"{\\\"files\\\":[],\\\"skipped\\\":[],\\\"refused\\\":\\\"$last could not be made: Permission denied\\\",\\\"kind\\\":\\\"other\\\"}\"; exit 2;;\n*full.zip*) echo '{\"files\":[],\"skipped\":[],\"refused\":\"the files could not be written: No space left on device (os error 28)\",\"kind\":\"other\"}'; exit 1;;\n*damaged.zip*) echo '{\"files\":[],\"skipped\":[],\"refused\":\"it is damaged or cut short\",\"kind\":\"other\"}'; exit 1;;\nesac\nexit 3\n",
+        )
+    }
+
+    #[test]
+    fn a_failure_that_is_no_refusal_gets_no_pop_up_and_hides_the_staging_folder() {
+        let s = Scratch::new("guard-fails");
+        let t = s.0.as_path();
+        let guard = failing_guard(t);
+        let prog = Progress::default();
+        let e = extract_job(Some(&guard), &t.join("unreadable.zip"), "", &t.join("a"), &prog, false).unwrap_err();
+        assert_eq!(e, "Heimdall's file guard could not make its working folder there");
+        assert!(prog.refused.lock().unwrap().is_none(), "exit 2 is no refusal");
+        let e = extract_job(Some(&guard), &t.join("full.zip"), "", &t.join("b"), &prog, false).unwrap_err();
+        assert!(e.starts_with("Heimdall's file guard could not unpack it: the files could not be written"), "{e}");
+        assert!(!e.contains(STAGING));
+        assert!(prog.refused.lock().unwrap().is_none(), "a write failure is no refusal");
+        // a damaged archive is Heimdall's verdict: the pop-up explains it
+        let e = extract_job(Some(&guard), &t.join("damaged.zip"), "", &t.join("c"), &prog, false).unwrap_err();
+        assert!(e.starts_with("Heimdall refused it: it is damaged"), "{e}");
+        assert_eq!(prog.refused.lock().unwrap().take().map(|r| r.kind), Some("other".into()));
+        // no folder made for any of them is left
+        assert!(!t.join("a").exists() && !t.join("b").exists() && !t.join("c").exists());
+    }
+
+    #[test]
+    fn a_move_that_fails_partway_names_what_was_already_moved() {
+        let s = Scratch::new("partway");
+        let t = s.0.as_path();
+        // "a.txt" moves; the long name is taken, and with " (2)" it is too long for the filesystem
+        let long = "z".repeat(253);
+        let guard = script(
+            t,
+            "longguard",
+            &format!("#!/bin/sh\nmkdir \"$5\" && echo a > \"$5/a.txt\" && echo z > \"$5/{long}\"\necho '{{\"refused\":null}}'\n"),
+        );
+        let dest = t.join("Downloads");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join(&long), "mine").unwrap();
+        let e = extract_job(Some(&guard), &t.join("x.zip"), "", &dest, &Progress::default(), false).unwrap_err();
+        assert!(e.ends_with(&format!("(already in {}: a.txt)", dest.display())), "{e}");
+        assert_eq!(std::fs::read_to_string(dest.join(&long)).unwrap(), "mine");
+        assert!(dest.join("a.txt").is_file());
+    }
+
+    #[test]
+    fn the_refusal_names_the_limit_without_calling_the_guards_count_a_size() {
+        let r = |limit: &str, value, max, listed| Refusal {
+            kind: "bomb".into(),
+            limit: Some(limit.into()),
+            value,
+            max,
+            allowable: true,
+            why: "w".into(),
+            listed,
+        };
+        assert_eq!(r("size", 537_001_984, 512 << 20, None).plain(), "This archive is over the 512 MiB limit");
+        assert_eq!(
+            r("size", 537_001_984, 512 << 20, Some(7_730_941_133)).plain(),
+            "This archive unpacks to 7.2 GiB, over the 512 MiB limit"
+        );
+        // a listing that says less than the limit (a header that lies) is not shown
+        assert_eq!(r("size", 537_001_984, 512 << 20, Some(1 << 20)).plain(), "This archive is over the 512 MiB limit");
+        assert_eq!(r("file-size", 300 << 20, 256 << 20, None).plain(), "One file in this archive is over the 256 MiB limit");
+        assert!(r("file-size", 300 << 20, 256 << 20, None).can_allow());
+        assert_eq!(r("ratio", 101, 100, None).plain(), "This archive unpacks to more than 100 times its own size");
+        assert_eq!(r("entries", 10_001, 10_000, None).plain(), "This archive holds more than the 10000 files allowed");
+        assert_eq!(
+            [binary_size(12), binary_size(900 << 10), binary_size(512 << 20), binary_size(1 << 30), binary_size(1536 << 20)],
+            ["12 bytes", "900 KiB", "512 MiB", "1 GiB", "1.5 GiB"]
+        );
+    }
+
+    #[test]
+    fn an_allowed_run_that_does_not_fit_is_refused_before_it_starts() {
+        let d = Path::new("/x");
+        assert!(fits(10 << 30, Some(5 << 30), d).unwrap_err().contains("it unpacks to 10 GiB, and /x has 5 GiB free"));
+        assert!(fits(5 << 30, Some(5 << 30), d).is_ok());
+        assert!(fits(0, Some(0), d).is_ok(), "an unknown total goes ahead");
+        assert!(fits(1, None, d).is_ok(), "so does an unreadable filesystem");
+        let s = Scratch::new("free-space");
+        assert!(free_space(&s.0).is_some_and(|f| f > 0));
+    }
+
+    #[test]
+    fn stale_staging_folders_of_a_gone_minos_are_removed_and_nothing_else() {
+        let s = Scratch::new("stale-staging");
+        let t = s.0.as_path();
+        assert_eq!(staging_pid(".minos-extracting-123-4"), Some(123));
+        for bad in
+            [".minos-extracting-123", ".minos-extracting-12a-4", ".minos-extracting--4", ".minos-extracting-1-2-3", "minos-extracting-1-2"]
+        {
+            assert_eq!(staging_pid(bad), None, "{bad}");
+        }
+        let gone = t.join(".minos-extracting-4000000000-0");
+        std::fs::create_dir_all(gone.join("deep")).unwrap();
+        std::fs::write(gone.join("deep/f"), "x").unwrap();
+        let ours = t.join(format!(".minos-extracting-{}-99", std::process::id()));
+        std::fs::create_dir_all(&ours).unwrap();
+        // a running process (this one's parent) keeps its folder
+        let alive = t.join(format!(".minos-extracting-{}-0", std::os::unix::process::parent_id()));
+        std::fs::create_dir_all(&alive).unwrap();
+        // a link named like one is never followed or removed, nor is a file
+        let target = t.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("keep"), "x").unwrap();
+        std::os::unix::fs::symlink(&target, t.join(".minos-extracting-4000000001-0")).unwrap();
+        std::fs::write(t.join(".minos-extracting-4000000002-0"), "x").unwrap();
+        std::fs::create_dir_all(t.join(".minos-extracting-4000000003-x")).unwrap();
+        clear_stale_staging(t);
+        assert!(!gone.exists());
+        assert!(ours.is_dir() && alive.is_dir() && target.join("keep").is_file());
+        assert!(std::fs::symlink_metadata(t.join(".minos-extracting-4000000001-0")).is_ok());
+        assert!(t.join(".minos-extracting-4000000002-0").is_file() && t.join(".minos-extracting-4000000003-x").is_dir());
+    }
+
+    #[test]
+    fn the_tool_dies_with_the_thread_that_started_it() {
+        let mut child = std::thread::spawn(|| {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            die_with_parent(&mut c);
+            c.spawn().unwrap()
+        })
+        .join()
+        .unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                break s;
+            }
+            assert!(Instant::now() < end, "the tool outlived the thread that started it");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGKILL));
+    }
+
+    #[test]
+    fn a_compressed_tar_has_an_unknown_total() {
+        for n in ["a.tar.gz", "a.tgz", "a.tar.xz", "a.tar.zst", "a.tar.bz2", "notes.txt.gz", "A.TAR.GZ"] {
+            assert!(stream_compressed(Path::new(n)), "{n}");
+        }
+        for n in ["a.zip", "a.tar", "a.7z", "gz"] {
+            assert!(!stream_compressed(Path::new(n)), "{n}");
+        }
+        // a real listing under a compressed tar's name: the totals stay unknown (7-Zip would say 1 file, a size that may wrap)
+        let s = Scratch::new("progress-tgz");
+        let Some(zip) = made_up(&s.0) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let tgz = s.0.join("pack.tar.gz");
+        std::fs::copy(&zip, &tgz).unwrap();
+        assert_eq!(expected(&tgz, ""), (1_600_000, 8), "7-Zip reads it by what it holds");
+        let (prog, dest) = (Arc::new(Progress::default()), s.0.join("out"));
+        let (seen, r) = watched(Some(slow_guard(&s.0)), &tgz, "", &dest, &prog);
+        r.unwrap();
+        assert_eq!((prog.total_bytes.load(Relaxed), prog.total_files.load(Relaxed)), (0, 0));
+        assert!(seen.iter().all(|s| s.1 == 0));
     }
 
     /// A fresh folder under the temp dir, removed when dropped.
@@ -1034,7 +1348,7 @@ mod tests {
         assert!(e.contains("Heimdall refused it: too large when unpacked"), "{e}");
         assert_ne!(e, STOPPED);
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 1, "only the user's own file");
-        assert!(dest.exists(), "a refusal keeps the folder as before");
+        assert!(dest.exists(), "a refusal keeps a folder that was there before");
     }
 
     #[test]

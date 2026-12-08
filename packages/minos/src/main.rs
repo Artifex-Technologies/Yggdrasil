@@ -3078,6 +3078,7 @@ impl App {
         if let Some(transfers::Finished { stats, done, mv, stopped, dest, extracted }) = self.transfers.poll(ctx) {
             if let Some(transfers::Extracted { spec, result, refusal }) = extracted {
                 let name = spec.archive.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let refused = result.is_err() && refusal.is_some();
                 if let (Err(_), Some(r)) = (&result, refusal) {
                     self.refusals.push(spec.clone(), r);
                 }
@@ -3085,6 +3086,8 @@ impl App {
                     Ok(()) if spec.here => format!("Extracted {name}"),
                     Ok(()) => format!("Extracted to {}", spec.dest.display()),
                     Err(_) if stopped => format!("Stopped extracting {name}"),
+                    // the pop-up says why
+                    Err(_) if refused => format!("Not unpacked: {name}"),
                     Err(e) => format!("{}: {e}", spec.archive.display()),
                 };
                 self.dirty = true;
@@ -5171,6 +5174,8 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.sync_state();
         self.save();
+        // an extraction or copy still running is stopped, so it leaves no tool unpacking on and no hidden folder behind
+        self.transfers.stop_for_exit(Duration::from_secs(3));
     }
 }
 

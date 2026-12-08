@@ -1,4 +1,5 @@
 //! The pop-up for an archive that Heimdall's file guard refused to unpack: it names the archive and the reason in plain words.
+//! It is the one place the reason is shown: the transfers list says only "Not unpacked" for it.
 //! A bomb that is a size, ratio or entries limit the guard says another run may pass has Allow and Don't allow; Allow runs
 //! that one extraction again with `--allow-large` and is never remembered (the next archive asks again, and so does this one
 //! next time). Every other refusal (a name that escapes, a trick, a file the checks refused, a damaged archive) shows only the
@@ -99,6 +100,7 @@ mod tests {
             max: 512 << 20,
             allowable,
             why: "it unpacks to more than 512 MiB in all".into(),
+            listed: None,
         }
     }
 
@@ -112,7 +114,7 @@ mod tests {
         a.push(spec("big.zip"), refusal("bomb", Some("size"), true));
         let (name, why, allow) = a.current().unwrap();
         assert_eq!(name, "big.zip");
-        assert_eq!(why, "This archive would unpack to 7.2 GB, more than the 512 MB limit");
+        assert_eq!(why, "This archive is over the 512 MiB limit");
         assert!(allow);
     }
 
@@ -134,6 +136,8 @@ mod tests {
         for (r, offered) in [
             (refusal("bomb", Some("ratio"), true), true),
             (refusal("bomb", Some("entries"), true), true),
+            (refusal("bomb", Some("file-size"), true), true),
+            (refusal("bomb", Some("file-size"), false), false),
             (refusal("bomb", Some("size"), false), false),
             (refusal("bomb", None, true), false),
             (refusal("escape", None, true), false),
@@ -153,10 +157,10 @@ mod tests {
     fn the_reasons_are_in_plain_words() {
         let mut r = refusal("bomb", Some("ratio"), true);
         (r.value, r.max) = (900, 100);
-        assert_eq!(r.plain(), "This archive would unpack to 900 times its own size, more than the 100 times allowed");
+        assert_eq!(r.plain(), "This archive unpacks to more than 100 times its own size");
         let mut r = refusal("bomb", Some("entries"), true);
         (r.value, r.max) = (2_000_000, 1_000_000);
-        assert_eq!(r.plain(), "This archive holds 2000000 files, more than the 1000000 allowed");
+        assert_eq!(r.plain(), "This archive holds more than the 1000000 files allowed");
         let mut r = refusal("escape", None, false);
         r.why = "a name leaves the folder (zip slip).".into();
         assert!(r.plain().starts_with("This archive has a name that would unpack outside its folder"), "{}", r.plain());

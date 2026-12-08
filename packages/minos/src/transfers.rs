@@ -166,8 +166,11 @@ impl Job {
         self.started = Some(Instant::now());
     }
 
-    /// The extraction's line in the list ends well, stopped, or failed with the reason.
-    fn finish_extract(&mut self, result: &Result<(), String>) {
+    /// The text of an extraction's line that Heimdall refused: the reason is in the pop-up, the one place it is shown.
+    pub const NOT_UNPACKED: &'static str = "Not unpacked";
+
+    /// The extraction's line in the list ends well, stopped, or failed with the reason (`refused`: only "Not unpacked").
+    fn finish_extract(&mut self, result: &Result<(), String>, refused: bool) {
         let Ok(mut log) = self.prog.log.lock() else { return };
         let Some(mut e) = log.recent.pop_back() else { return };
         match result {
@@ -181,7 +184,7 @@ impl Job {
                 log.recent.push_back(e);
             }
             Err(m) => {
-                e.state = FileState::Failed(m.clone());
+                e.state = FileState::Failed(if refused { Self::NOT_UNPACKED.into() } else { m.clone() });
                 log.failures += 1;
                 log.failed.push(e);
             }
@@ -352,6 +355,38 @@ impl Transfers {
         ahead
     }
 
+    /// Quitting: the running transfer is cancelled and given up to `wait` to stop (an extraction kills its tool and removes
+    /// its hidden folder; a copy removes its half-written file). A question it waits on is answered Stop. Whether it stopped
+    /// in time; the waiting ones never start.
+    pub fn stop_for_exit(&mut self, wait: Duration) -> bool {
+        let Some(Slot { id, job, .. }) = self.q.running_mut() else { return true };
+        let id = *id;
+        job.cancel();
+        let stopped = match &job.rx {
+            None => true,
+            Some(rx) => {
+                let end = Instant::now() + wait;
+                loop {
+                    match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                        Ok(TEvent::Conflict(_, _, reply)) => {
+                            let _ = reply.send(None);
+                        }
+                        Ok(TEvent::Done { .. } | TEvent::Extracted(_)) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            break true
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break false,
+                    }
+                }
+            }
+        };
+        if stopped {
+            job.stopped = true;
+            job.rx = None;
+            self.q.finish(id);
+        }
+        stopped
+    }
+
     /// Takes what the running transfer reports, shows the "already exists" dialog while it waits for an answer, and starts
     /// the next one when it ends. The one that ended, if one did.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<Finished> {
@@ -386,8 +421,8 @@ impl Transfers {
                     job.speed = 0.0;
                     ended = Some(*id);
                     let extracted = extracted.zip(job.extract.clone()).map(|(result, spec)| {
-                        job.finish_extract(&result);
                         let refusal = job.prog.refused.lock().ok().and_then(|mut r| r.take());
+                        job.finish_extract(&result, refusal.is_some());
                         Extracted { spec, result, refusal }
                     });
                     out = Some(Finished { stats, done, mv: job.mv, stopped, dest: job.dest.clone(), extracted });
@@ -1095,13 +1130,16 @@ mod tests {
 
     #[test]
     fn an_extractions_line_ends_done_stopped_or_failed_with_its_reason() {
-        for (result, want) in [
-            (Ok(()), FileState::Done),
-            (Err(archive::STOPPED.to_string()), FileState::Stopped),
+        for (result, refused, want) in [
+            (Ok(()), false, FileState::Done),
+            (Err(archive::STOPPED.to_string()), false, FileState::Stopped),
             (
-                Err("Heimdall refused it: too large when unpacked".to_string()),
-                FileState::Failed("Heimdall refused it: too large when unpacked".into()),
+                Err("Heimdall's file guard could not unpack it: x".to_string()),
+                false,
+                FileState::Failed("Heimdall's file guard could not unpack it: x".into()),
             ),
+            // a refusal's reason is in the pop-up only
+            (Err("Heimdall refused it: too large when unpacked".to_string()), true, FileState::Failed("Not unpacked".into())),
         ] {
             let mut j = Job::extraction(spec(Path::new("/x"), "a.zip"));
             j.prog.log.lock().unwrap().recent.push_back(FileEntry {
@@ -1113,7 +1151,7 @@ mod tests {
                 done: 4,
                 state: FileState::Copying,
             });
-            j.finish_extract(&result);
+            j.finish_extract(&result, refused);
             let log = j.prog.log.lock().unwrap();
             let e = log.row(0).unwrap();
             assert_eq!(e.state, want);
@@ -1179,6 +1217,21 @@ mod tests {
         assert!(!d.join("fresh").exists(), "the folder it made is gone");
         assert_eq!(std::fs::read_to_string(d.join("mine.txt")).unwrap(), "mine");
         assert_eq!(t.q.iter().next().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state, FileState::Stopped);
+        t.q.dismiss_finished();
+        // quitting mid-extraction: it is stopped before Minos ends, and no hidden folder or tool is left behind
+        let mut s = spec(&d, "x.zip");
+        s.dest = d.join("quit");
+        t.push_extract(&ctx, s);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !t.q.running().is_some_and(|s| s.job.prog.done_bytes.load(Relaxed) > 0) {
+            assert!(t.poll(&ctx).is_none());
+            assert!(Instant::now() < deadline, "it never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(t.stop_for_exit(Duration::from_secs(10)), "it stopped in time");
+        assert!(!d.join("quit").exists(), "the folder it made and its hidden folder are gone");
+        assert!(Transfers::default().stop_for_exit(Duration::ZERO), "nothing running: nothing to wait for");
+        t.q.dismiss_finished();
         // refused as a bomb: the refusal comes with the result, the pop-up's state offers Allow, and Allow runs the same
         // archive again with --allow-large (then it unpacks); Don't allow would leave nothing
         let bomb = d.join("bombguard");
@@ -1203,12 +1256,14 @@ mod tests {
         let x = out[0].extracted.as_ref().unwrap();
         assert!(x.result.is_err() && !out[0].stopped);
         let refusal = x.refusal.clone().expect("the guard's refusal");
-        assert_eq!(std::fs::read_dir(d.join("bigout")).unwrap().count(), 0, "nothing left behind");
+        assert!(!d.join("bigout").exists(), "nothing left behind, not even the folder");
+        let row = t.q.iter().last().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state.clone();
+        assert_eq!(row, FileState::Failed("Not unpacked".into()), "the list says only that; the pop-up says why");
         let mut asks = crate::refused::Refusals::default();
         asks.push(x.spec.clone(), refusal);
         let (name, why, allow) = asks.current().unwrap();
         assert_eq!((name.as_str(), allow), ("x.zip", true));
-        assert_eq!(why, "This archive would unpack to 7.2 GB, more than the 512 MB limit");
+        assert_eq!(why, "This archive is over the 512 MiB limit");
         let Some(crate::refused::Answer::Allow(again)) = asks.answer(true) else { panic!("Allow") };
         assert!(again.allow_large);
         t.q.dismiss_finished();
