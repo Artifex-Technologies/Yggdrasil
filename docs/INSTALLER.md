@@ -418,9 +418,11 @@ stopping note shows, a close meanwhile is held back too, and the window closes o
 (`closing_after_install_was_clicked_says_it_cannot_be_stopped`).
 
 **A failure, and a power loss.** Step 1 only checks; the disk is first changed in step 2. The failure page says which it was:
-from step 2 on, "The disk was already erased when this stopped: what was on it is gone ..." (the whole disk was to be erased) or
-"The disk had already been changed when this stopped ..." (beside Windows, or partitions chosen by hand), then offers Back to try
-again; a stop in step 1 says "Nothing on the disk was changed". A power loss or a pulled USB stick in steps 2 to 7 leaves the same:
+a stop in step 2 may have come before or after the first change, so it says "The disk may already have been erased when this
+stopped ..." (the whole disk was to be erased) or "The disk may already have been changed ..." (beside Windows, or partitions
+chosen by hand); from step 3 on, "The disk was already erased when this stopped: what was on it is gone ..." or "The disk had
+already been changed when this stopped ..."; each offers Back to try again; a stop in step 1 says "Nothing on the disk was
+changed". A power loss or a pulled USB stick in steps 2 to 7 leaves the same:
 a disk half written, with no working new system (partition changes already made stay made, and Windows' partition, if it was shrunk,
 stays shrunk and is checked by Windows at its next start). The firmware's boot entries stay as they were until step 9 (an install
 stopped before the Install click never writes them), so the computer starts what it started before, if that is still on the disk.
@@ -528,11 +530,14 @@ yet.
   standard input it runs step 1's checks: UEFI, the image to copy, the check of the medium (waiting for it to finish, `ERROR` when
   the image is damaged), the disk (it exists, is big enough, nothing of it mounted for an erase), Windows' partition to be shrunk
   read again, and a manual layout that fits in the room; `DONE`, or `ERROR why` (exit code 1). The Disk page's Next runs it on the
-  plan the confirmation would send ("Checking the computer…" beside Next); a refusal is said on the Disk page ("The install cannot
-  start: ...", gone when another disk is chosen or Next is clicked again) and the question before the disk work does not open; a
-  pass opens it. Step 1 of the install still runs the same checks. Tests: `preflight_finds_what_step_1_finds_and_changes_nothing`
+  plan the confirmation would send ("Checking the computer…" beside Next, or "Checking the computer: " and the check's latest
+  `INFO` line once it wrote one; Back waits meanwhile); a refusal is said on the Disk page ("The install cannot start: ...", gone
+  when another disk is chosen or Next is clicked again) and the question before the disk work does not open; a pass opens it,
+  only while the Disk page is shown and the disk it checked is still the chosen one. Choosing another disk or way while it runs
+  drops the check: its late answer opens nothing. Step 1 of the install still runs the same checks. Tests: `preflight_finds_what_step_1_finds_and_changes_nothing`
   (`tests/install.rs`: legacy boot, no root, a damaged medium, a mounted disk, a disk too small, a layout that does not fit, and that
-  no disk tool runs) and, in the window with a stand-in program, `the_checks_of_step_1_come_before_the_erase_question`.
+  no disk tool runs) and, in the window with a stand-in program, `the_checks_of_step_1_come_before_the_erase_question` and
+  `a_disk_check_answers_only_for_the_disk_and_page_it_was_asked_for`.
 - Before the install's first download (a chosen browser the medium lacks), the new system's pacman gets the live system's
   package lists (`/var/lib/pacman/sync`, where an OS puts the lists its image was built from; mkarchiso removes them from the
   image) unless it has its own, and the live system's keyring (`/etc/pacman.d/gnupg`, folders and files with their modes,
