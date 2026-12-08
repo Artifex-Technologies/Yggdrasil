@@ -6,10 +6,13 @@
 //! has gone, started again with the new ones (what it already fetched stays). Going offline stops it; coming back online
 //! starts it again. Nothing waits on it: a failure only means the install downloads as it always did.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use crate::install_log::Log;
 
 /// How long the choices stay put before a new run starts (ticking boxes one after another starts one run, not five).
 pub const SETTLE: Duration = Duration::from_secs(2);
@@ -46,30 +49,40 @@ pub struct Running {
     pub lines: Receiver<String>,
 }
 
-/// Starts `command --prefetch` with these choices.
-pub type Starter = fn(&[String], &str) -> Result<Running, String>;
+/// Starts `command --prefetch` with these choices; what it writes goes into the install's log.
+pub type Starter = fn(&[String], &str, &Arc<Mutex<Log>>) -> Result<Running, String>;
 
 /// The install program through pkexec, as the install itself is run.
-pub fn start_with_pkexec(command: &[String], choices: &str) -> Result<Running, String> {
-    let mut child = Command::new("pkexec")
-        .args(command)
-        .arg("--prefetch")
+pub fn start_with_pkexec(command: &[String], choices: &str, log: &Arc<Mutex<Log>>) -> Result<Running, String> {
+    let argv: Vec<String> =
+        std::iter::once("pkexec".to_string()).chain(command.iter().cloned()).chain(["--prefetch".to_string()]).collect();
+    start(&argv, choices, log)
+}
+
+/// Runs `argv` as `--prefetch` with these choices on its first line. Its standard output and standard error go into the log
+/// (YGG-294); its lines come to `Running::lines`, and when it ends badly without having said why (a `WARN` or `ERROR` line:
+/// pkexec refused, it crashed), an `ERROR` line with the reason from how it ended and its standard error comes last.
+pub fn start(argv: &[String], choices: &str, log: &Arc<Mutex<Log>>) -> Result<Running, String> {
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
     let mut stdin = child.stdin.take().ok_or("no standard input")?;
     stdin.write_all(format!("{choices}\n").as_bytes()).map_err(|e| e.to_string())?;
-    let out = child.stdout.take().ok_or("no standard output")?;
     let (tx, rx) = channel();
+    let log = log.clone();
     std::thread::spawn(move || {
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                break;
-            }
+        let mut said_why = false;
+        let failed = crate::follow_helper(child, "prefetch", &log, |line| {
+            said_why |= line.starts_with("WARN ") || line.starts_with("ERROR ");
+            let _ = tx.send(line.to_string());
+        });
+        if let Some(why) = failed.filter(|_| !said_why) {
+            let _ = tx.send(format!("ERROR {why}"));
         }
-        let _ = child.wait();
     });
     Ok(Running { choices: choices.to_string(), stdin: Some(Box::new(stdin)), lines: rx })
 }
@@ -78,6 +91,8 @@ pub struct Prefetch {
     /// The install program (None: no getting ready).
     command: Option<Vec<String>>,
     start: Starter,
+    /// The install's log, where what each run writes goes.
+    log: Arc<Mutex<Log>>,
     pub running: Option<Running>,
     pub status: Status,
     /// The choices a run was last started for (since the computer came online).
@@ -87,8 +102,8 @@ pub struct Prefetch {
 }
 
 impl Prefetch {
-    pub fn new(command: Option<Vec<String>>, start: Starter) -> Prefetch {
-        Prefetch { command, start, running: None, status: Status::Idle, tried: None, wanted: None }
+    pub fn new(command: Option<Vec<String>>, start: Starter, log: Arc<Mutex<Log>>) -> Prefetch {
+        Prefetch { command, start, log, running: None, status: Status::Idle, tried: None, wanted: None }
     }
 
     /// Stops the run (closes its standard input); it says STOPPED and goes.
@@ -153,7 +168,7 @@ impl Prefetch {
         let settled = self.wanted.as_ref().is_some_and(|w| now.duration_since(w.1) >= SETTLE);
         if settled && self.tried.as_deref() != Some(choices) {
             self.tried = Some(choices.to_string());
-            match (self.start)(&command, choices) {
+            match (self.start)(&command, choices, &self.log) {
                 Ok(r) => {
                     self.status = Status::Fetching(0, 0);
                     self.running = Some(r);
@@ -168,7 +183,6 @@ impl Prefetch {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
 
     /// What the made-up install program was started with, in order.
     static STARTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -190,7 +204,7 @@ mod tests {
     }
 
     /// A made-up install program: 2 packages, one every 20 ms, STOPPED when its standard input is closed. Nothing is run.
-    fn fake(_: &[String], choices: &str) -> Result<Running, String> {
+    fn fake(_: &[String], choices: &str, _: &Arc<Mutex<Log>>) -> Result<Running, String> {
         STARTED.lock().unwrap().push(choices.to_string());
         let closed = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
@@ -226,7 +240,7 @@ mod tests {
     fn it_runs_once_online_restarts_on_new_choices_and_never_twice_at_once() {
         STARTED.lock().unwrap().clear();
         let cmd = Some(vec!["/usr/bin/example-install".to_string()]);
-        let mut p = Prefetch::new(cmd, fake);
+        let mut p = Prefetch::new(cmd, fake, Default::default());
         let mut now = Instant::now();
         let a = r#"{"browsers":["firefox"]}"#;
         let b = r#"{"browsers":["librewolf"]}"#;
@@ -266,8 +280,42 @@ mod tests {
         assert_eq!(Status::Done(0).line(), "Getting ready: nothing to download");
         assert!(Status::NotDone("no room".into()).line().ends_with("the install downloads as usual"));
         // an OS that does not ask for it: nothing ever starts
-        let mut p = Prefetch::new(None, |_, _| panic!("never started"));
+        let mut p = Prefetch::new(None, |_, _, _| panic!("never started"), Default::default());
         p.tick(true, "{}", Instant::now() + SETTLE * 10);
         assert_eq!(p.status, Status::Idle);
+    }
+
+    /// YGG-294: a run that fails without saying why on its standard output (a stand-in that reads the choices, writes on
+    /// standard error and exits 1, run as the window runs the real one): its standard error is in the install's log, and the
+    /// summary's line gives the reason. A run that said why (WARN, exit code 3) is not given a second reason.
+    #[test]
+    fn a_failure_keeps_standard_error_in_the_log_and_says_why() {
+        fn stand_in(_: &[String], choices: &str, log: &Arc<Mutex<Log>>) -> Result<Running, String> {
+            let script = "read choices; echo 'PREFETCH 0 3'; echo 'error: failed to synchronize all databases' >&2; exit 1";
+            start(&["sh".into(), "-c".into(), script.into()], choices, log)
+        }
+        let log: Arc<Mutex<Log>> = Default::default();
+        let mut p = Prefetch::new(Some(vec!["/usr/bin/example-install".into()]), stand_in, log.clone());
+        let mut now = Instant::now();
+        until(&mut p, true, "{}", &mut now, |p| p.running.is_none() && matches!(p.status, Status::NotDone(_)));
+        assert_eq!(
+            p.status.line(),
+            "Getting ready stopped (the installer stopped (exit status: 1): error: failed to synchronize all databases); the install downloads as usual"
+        );
+        let text = log.lock().unwrap().text();
+        for line in [
+            "prefetch: PREFETCH 0 3\n",
+            "prefetch stderr: error: failed to synchronize all databases\n",
+            "installer: prefetch ended (exit status: 1)\n",
+        ] {
+            assert!(text.contains(line), "{line:?} in {text}");
+        }
+        // a run that said why
+        let log: Arc<Mutex<Log>> = Default::default();
+        let r =
+            start(&["sh".into(), "-c".into(), "read c; echo 'WARN not enough room'; echo detail >&2; exit 3".into()], "{}", &log).unwrap();
+        let lines: Vec<String> = r.lines.iter().collect();
+        assert_eq!(lines, ["WARN not enough room"]);
+        assert!(log.lock().unwrap().text().contains("prefetch stderr: detail\n"));
     }
 }

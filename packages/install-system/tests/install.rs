@@ -2366,3 +2366,80 @@ fn the_probe_reads_windows_partition_and_changes_nothing() {
         assert!(!f.calls.iter().any(|(a, _)| a[0].starts_with("ntfs")));
     }
 }
+
+/// YGG-298: the window killed during the disk part. Its end of standard input closes, and so does its end of standard
+/// output: every line the program writes from then on fails as a write to a closed pipe does. The install still stops before
+/// its next step and cleans up: the new system unmounted and its encryption closed, nothing copied.
+#[test]
+fn a_window_killed_during_the_disk_part_still_leaves_the_disk_unmounted() {
+    use std::io::Write;
+    let live = Live::new();
+    let mut f = live.fake();
+    let full = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
+    let (ours, mut window) = std::os::unix::net::UnixStream::pair().unwrap();
+    window.write_all(format!("{}\n", first_part(&full)).as_bytes()).unwrap();
+    f.hang_up = Some(("mkfs.btrfs".into(), window));
+    f.output_closes_with_hang_up = true;
+    let code = live.run_from(&mut f, Box::new(ours));
+    assert!(f.output_closed, "the output was closed mid-step");
+    assert_eq!(code, 1, "{:?} {:?}", f.out, f.err);
+    assert!(f.program_calls("unsquashfs").is_empty(), "nothing copied, no unsquashfs started");
+    let tail: Vec<&Vec<String>> = f.calls.iter().rev().take(2).map(|(a, _)| a).collect();
+    assert_eq!(tail[1], &["umount", "-R", &live.target()], "unmounted last");
+    assert_eq!(tail[0], &["cryptsetup", "close", "example-root"]);
+}
+
+/// YGG-299: one install at a time, with two processes. Another install (this test program again, running only the holder
+/// below) holds the install's lock: a second install refuses with a plain message before any program runs, and so does the
+/// window's check before the disk work (--preflight). Once the holder is killed, as a crash would end it, the lock is free at
+/// once and the install runs.
+#[test]
+fn a_second_install_refuses_while_the_first_runs() {
+    use std::io::BufRead;
+    let live = Live::new();
+    let mut holder = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "an_install_lock_holder_for_the_test_beside_it", "--nocapture", "--test-threads=1"])
+        .env("YGGDRASIL_INSTALL_LOCK_HOLDER", &live.host.install_lock)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = std::io::BufReader::new(holder.stdout.take().unwrap());
+    let mut line = String::new();
+    while line.trim() != "lock held" {
+        line.clear();
+        assert!(said.read_line(&mut line).unwrap() > 0, "the holder ended without taking the lock");
+    }
+    let refusal = install_system::lock::already_running(Some(holder.id()));
+    for args in [&[][..], &["--preflight"][..]] {
+        let mut f = live.fake();
+        assert_eq!(live.run(&mut f, args, &plan().dumps()), 1, "{args:?}");
+        assert_eq!(f.out, [format!("ERROR {refusal}")], "{args:?}");
+        assert!(f.calls.is_empty(), "{args:?}: nothing ran: {:?}", f.calls);
+    }
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    let mut f = live.fake();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    // (a process this test binary starts meanwhile may hold a copy of the lock until its exec: a moment)
+    while install_system::lock::holder(&live.host.install_lock).is_some() {
+        assert!(std::time::Instant::now() < until, "the lock went with its holder");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert!(install_system::lock::holder(&live.host.install_lock).is_none(), "let go when the install ended");
+}
+
+/// The other process of the test above: takes the install's lock, says so, and holds it until killed. Run alone it does
+/// nothing.
+#[test]
+fn an_install_lock_holder_for_the_test_beside_it() {
+    use std::io::{Read, Write};
+    let Some(path) = std::env::var_os("YGGDRASIL_INSTALL_LOCK_HOLDER") else { return };
+    let install_system::lock::Taken::Ours(_held) = install_system::lock::take(&path.to_string_lossy()).unwrap() else {
+        panic!("the lock was taken already")
+    };
+    println!("\nlock held");
+    std::io::stdout().flush().unwrap();
+    let _ = std::io::stdin().read_to_end(&mut vec![]);
+}
