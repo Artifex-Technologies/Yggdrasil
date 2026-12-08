@@ -34,7 +34,8 @@ marked "Look-alike name": [MARKETPLACE.md](MARKETPLACE.md).
 ## Notes
 
 Plain text in tabs, laid out like Windows 11's Notepad. Every tab is kept on disk as it is typed, so closing never asks to save
-and the tabs come back after a restart or a crash: [packages/notes](../packages/notes/README.md).
+and the tabs come back after a restart or a crash. Markdown files open formatted (headings, lists, tables, pictures, code), and
+Ctrl + E switches a tab to its source and back: [packages/notes](../packages/notes/README.md).
 
 ![Notes](../assets/screenshots/notes.png)
 
@@ -61,13 +62,6 @@ levels, filters, an entry's details, live tail and export: [packages/events](../
 ![The Event Viewer: the System log (made-up entries)](../assets/screenshots/events.png)
 
 ![The Event Viewer: Security, an entry's details open](../assets/screenshots/events-security.png)
-
-## Saga MD
-
-The Markdown reader: a Markdown or text file formatted, or its source to read and edit; Ctrl + E switches:
-[packages/saga-md](../packages/saga-md/README.md).
-
-![Saga MD](../assets/screenshots/saga-md.png)
 
 ## Lock screen and login screen
 

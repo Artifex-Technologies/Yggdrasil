@@ -432,7 +432,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     files on disk (`Choice::file`, where each package puts its regular face): a font whose file is there but which is not
     listed makes it run `fc-cache -f` once (your own cache, no password; fontconfig takes the newer of the two caches) and
     read the fonts again (`fontlib::heal`). Until that is done such a font says "Looking for it…", not "Not installed".
-  - **Who follows, and when:** Yggdrasil's egui apps (Settings, Minos, Agora, Calculator, Task Manager, Saga MD, Notes, Clipboard,
+  - **Who follows, and when:** Yggdrasil's egui apps (Settings, Minos, Agora, Calculator, Task Manager, Notes, Clipboard,
     the password box, Keyring, Player, Authenticator, Sudoku, 2048, the installer) within a second
     (`yggdrasil-ui/src/fonts.rs`: they load the fc-matched regular and monospace files over egui's own fonts, which stay behind
     them for emoji and symbols, and look at the two files' metadata once a second); the top bar and dock at once (Settings notes

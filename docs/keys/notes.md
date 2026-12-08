@@ -9,11 +9,14 @@
 | Ctrl + Shift + Tab, Ctrl + Page Up | Tab before |
 | Ctrl + S | Save (an untitled tab asks where) |
 | Ctrl + Shift + S | Save as |
-| Ctrl + O | Open files |
+| Ctrl + O | Open files (or drop them on the window) |
 | Ctrl + F | Find |
 | Ctrl + H | Find and replace |
 | Enter, F3 / Shift + Enter, Shift + F3 | Next match / match before |
 | Esc | Close Find (in the text: leave the text, so Tab moves to the controls) |
+| Ctrl + E | A Markdown tab formatted, or its source (any tab can be switched) |
+| Alt + ← | Back to the tab a link on a formatted page was followed from |
+| F5 | Read the tab's file again if another program changed it |
 | Alt + Z | Word wrap on or off |
 | Ctrl + + / Ctrl + − / Ctrl + 0 | Bigger, smaller, back to 100 % (Ctrl + wheel works too) |
 | Ctrl + Shift + W | Close the window (never asks: the tabs stay) |

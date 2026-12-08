@@ -1,14 +1,19 @@
-# Notes: plain text in tabs, every tab kept on disk as it is typed (packages/notes).
+# Notes: plain text and Markdown in tabs, every tab kept on disk as it is typed (packages/notes).
 pkgname=yggdrasil-notes
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="Notes: plain text in tabs, every tab kept on disk as it is typed"
+pkgdesc="Notes: plain text and Markdown in tabs, every tab kept on disk as it is typed; Markdown files shown formatted"
 arch=('x86_64')
 url="https://github.com/Artifex-Technologies/Yggdrasil"
 license=('MPL-2.0')
 depends=('gcc-libs' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libglvnd' 'fontconfig')
-optdepends=('xdg-desktop-portal: the Open and Save As dialogs (in Yggdrasil it is Minos)')
+optdepends=('xdg-desktop-portal: the Open and Save As dialogs (in Yggdrasil it is Minos)'
+            'xdg-utils: open web links and other files from a Markdown page in their own programs')
 makedepends=('cargo')
+# Notes took over the Markdown reader (saga-md, and its first name yggdrasil-reader): pacman swaps it for this
+replaces=('saga-md' 'yggdrasil-reader')
+conflicts=('saga-md' 'yggdrasil-reader')
+provides=('saga-md' 'yggdrasil-reader')
 options=('!lto')
 
 _src="$startdir/../../notes"
