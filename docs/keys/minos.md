@@ -28,10 +28,14 @@ item is selected, everything that changes files in This PC or inside an archive)
 Share is greyed: the system has no file sharing service. In the trash folder the New button is not there: **Empty Trash**
 (**Empty Recycle Bin** in the Windows-style layout) stands in its place while the trash holds something, and so does the same
 entry in the right-click menu of the empty area of the list (nothing is made or pasted in the trash). It asks once ("Delete N
-items for good? This cannot be undone", Cancel chosen first), then deletes every item and its record (`Trash/files`,
-`Trash/info`) in the background; an item that cannot be deleted is named in the status line and the rest still goes. `minos
+items for good? This cannot be undone", Cancel chosen first), then deletes the items that were in the trash when it asked
+(the N in the question; something trashed while it asks stays) and their records (`Trash/files`, `Trash/info`) in the
+background; an item that cannot be deleted is named in the status line and the rest still goes. A record left without its item
+is removed too, once it is older than a minute (the record of an item being trashed at that moment is written before the item
+arrives, so a younger one is left alone); names that are not UTF-8 find their record byte for byte. `minos
 trash: --empty-trash` (the dock's Empty Trash) shows only a small pop-up with that question and **OK** / **Cancel** (Cancel
-chosen first), loads no file window, and on OK empties the trash with the same code. In the trash, **Delete** (the key, the
+chosen first), loads no file window, and on OK deletes the counted items with the same code; when something could not be
+deleted, the pop-up stays open, names each item with the reason, and **OK** closes it. In the trash, **Delete** (the key, the
 trash button on the bar and the right-click entry) deletes the selected items for good after one ask in the same style (Cancel
 chosen first; "Delete N items for good? This cannot be undone", and one item is named), removing each item and its record;
 links are removed as links, never followed, and a `files` or `info` folder that is itself a link is refused. A read-only item (a folder without the write bit, or without read or search permission, that you own) is deleted too: the permission is given back to that folder first, only inside `Trash/files` and never through a link; a folder owned by someone else is named with its owner and left. **Restore** (a
@@ -41,13 +45,17 @@ freedesktop trash specification has it; the home trash only), makes missing fold
 success. The move is one step the kernel makes only if the place is free (`renameat2` with `RENAME_NOREPLACE`), so a file
 created there a moment earlier is never replaced; the conflict is named in the status line, the item stays in the trash and the
 others carry on; any other failure is named the same way. When the place is on another filesystem than the trash, the item is
-copied there (files, folders with what is in them, links kept as links, permissions and times kept), checked against the
-original, and only then removed from the trash with its record; if the copy fails or does not match, the half-made copy is
-removed and the trashed item stays whole. A folder opened from the trash shows what was inside it: there **Delete** also deletes
+copied into a private hidden folder next to the place (`.minos-restore-…`; files, folders with what is in them, links kept as
+links, permissions and times kept), checked against the original, written to the disk (every file and folder synced), moved to
+the place in one step that fails if the place is taken, the folder above synced, and only then removed from the trash with its
+record; if any step fails, only that private copy is removed (read-only folders in it too, and a copy that cannot be removed is
+named), the trashed item stays whole, and whatever is at the place is never touched. A folder opened from the trash shows what was inside it: there **Delete** also deletes
 for good after the same ask (never through the normal trash; a link on the way is not followed), Restore is not offered (those
 items have no record of their own: restore the folder), and in the trash and in such a folder Cut and Paste are not shown, in
 the bar, the right-click menu or by Ctrl+X and Ctrl+V. Code: `empty_trash`, `delete_from_trash` and `restore_from_trash` in
-`src/fileops.rs`. In split view each pane has its own tabs, navigation row and command
+`src/fileops.rs`. **Known limitations:** only the home trash (`~/.local/share/Trash`) is shown, emptied and restored from;
+the trashes on other drives (`.Trash/<uid>` and `.Trash-<uid>` at a drive's top) are not. A restore to another filesystem
+that cannot move a file without the risk of replacing one (no `RENAME_NOREPLACE`) fails and leaves the item in the trash. In split view each pane has its own tabs, navigation row and command
 bar, and a narrow pane puts Sort, Group, the layout and the preview pane in one menu. Code: `src/topbar.rs`, the rules in
 `src/commandbar.rs`, Group by in `src/grouping.rs`.
 
