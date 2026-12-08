@@ -99,6 +99,35 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or_else(|| -status.signal().unwrap_or(1))
 }
 
+/// A line on standard output (`out`), flushed. Standard output is the installer window's pipe; when the window is gone (killed
+/// during the disk part) a write fails with EPIPE (Rust ignores SIGPIPE, so the program is not killed by it). That must not stop
+/// the install half way without its cleanup (YGG-298): the first failure is noted, `gone` is set, and from then on every line
+/// goes to `fallback` (the journal) instead, so the install finishes or stops as it would have, unmounting the new system.
+pub fn say_line(out: &mut dyn Write, line: &str, gone: &std::sync::atomic::AtomicBool, fallback: &mut dyn FnMut(&str)) {
+    use std::sync::atomic::Ordering;
+    if !gone.load(Ordering::SeqCst) {
+        match writeln!(out, "{line}").and_then(|_| out.flush()) {
+            Ok(()) => return,
+            Err(e) => {
+                gone.store(true, Ordering::SeqCst);
+                fallback(&format!(
+                    "WARN standard output could not be written ({e}): the installer window has gone; the install goes on, its lines here"
+                ));
+            }
+        }
+    }
+    fallback(line);
+}
+
+/// A line in the journal (syslog, which journald reads), under the program's name: where the install's lines go once the
+/// window is gone. Nothing happens where there is no journal.
+fn journal(line: &str) {
+    static OPENED: std::sync::Once = std::sync::Once::new();
+    OPENED.call_once(|| unsafe { libc::openlog(c"yggdrasil-install-system".as_ptr(), libc::LOG_PID, libc::LOG_USER) });
+    let Ok(text) = std::ffi::CString::new(line.replace('\0', " ")) else { return };
+    unsafe { libc::syslog(libc::LOG_NOTICE, c"%s".as_ptr(), text.as_ptr()) };
+}
+
 /// One program, its output captured: `stdin` its text, or (None) this program's own standard input when `share`, else
 /// /dev/null.
 fn run_one(argv: &[String], stdin: Option<&str>, share: bool) -> R<Output> {
@@ -167,34 +196,44 @@ impl System for Real {
         let mut out = BufReader::new(child.stdout.take().unwrap());
         // lines as a text file in universal-newline mode gives them: ending at \n, \r\n or a lone \r
         let mut buf = vec![];
-        loop {
-            let mut byte = [0u8; 1];
-            let n = out.read(&mut byte).map_err(|e| oserror(&e, &argv[0]))?;
-            let end = n == 0;
-            if !end {
-                match byte[0] {
-                    b'\n' => {}
-                    b'\r' => {
-                        if out.fill_buf().map(|b| b.first() == Some(&b'\n')).unwrap_or(false) {
-                            out.consume(1);
+        let mut follow = || -> R<()> {
+            loop {
+                let mut byte = [0u8; 1];
+                let n = out.read(&mut byte).map_err(|e| oserror(&e, &argv[0]))?;
+                let end = n == 0;
+                if !end {
+                    match byte[0] {
+                        b'\n' => {}
+                        b'\r' => {
+                            if out.fill_buf().map(|b| b.first() == Some(&b'\n')).unwrap_or(false) {
+                                out.consume(1);
+                            }
+                        }
+                        b => {
+                            buf.push(b);
+                            continue;
                         }
                     }
-                    b => {
-                        buf.push(b);
-                        continue;
+                    buf.push(b'\n');
+                }
+                if !buf.is_empty() {
+                    if let Some(said) = line(&decode(&buf)?)? {
+                        self.out(&said)?;
                     }
+                    buf.clear();
                 }
-                buf.push(b'\n');
-            }
-            if !buf.is_empty() {
-                if let Some(said) = line(&decode(&buf)?)? {
-                    self.out(&said)?;
+                if end {
+                    return Ok(());
                 }
-                buf.clear();
             }
-            if end {
-                break;
-            }
+        };
+        if let Err(e) = follow() {
+            // stopped part way: the program is not left running (an unsquashfs still writing into the new system would keep
+            // it from being unmounted, YGG-298)
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = errors.join();
+            return Err(e);
         }
         let err = universal(&decode(&errors.join().unwrap_or_default())?);
         let status = child.wait().map_err(|e| oserror(&e, &argv[0]))?;
@@ -290,13 +329,9 @@ impl System for Real {
     }
 
     fn out(&mut self, line: &str) -> R<()> {
-        let mut o = std::io::stdout().lock();
-        writeln!(o, "{line}").and_then(|_| o.flush()).map_err(|e| {
-            Fail::Crash(match e.raw_os_error() {
-                Some(code) => format!("[Errno {code}] {}", crate::py::strerror(code)),
-                None => e.to_string(),
-            })
-        })
+        static GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        say_line(&mut std::io::stdout().lock(), line, &GONE, &mut journal);
+        Ok(())
     }
 
     fn err(&mut self, line: &str) {
@@ -329,6 +364,52 @@ mod tests {
         assert_eq!(done[1].outputs.iter().map(|o| o.code).collect::<Vec<_>>(), [0, 1], "stopped at the failure");
         assert_eq!(done[2].outputs[0], Output { code: 0, stdout: String::new(), stderr: String::new() }, "stdin is /dev/null");
         assert!(done[0].ms >= 400);
+    }
+
+    /// YGG-298: the window's end of standard output closed. A write that fails is not an error of the install: the first
+    /// failure is noted, and that line and every later one go to the fallback (the journal), never to the closed pipe again.
+    #[test]
+    fn a_closed_standard_output_is_not_fatal() {
+        struct Closed(usize);
+        impl Write for Closed {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                self.0 += 1;
+                Err(std::io::Error::from_raw_os_error(libc::EPIPE))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let gone = std::sync::atomic::AtomicBool::new(false);
+        let mut fallback = vec![];
+        let mut open = vec![];
+        say_line(&mut open, "STEP 1 10 0 Checking the computer", &gone, &mut |l| fallback.push(l.to_string()));
+        assert_eq!(open, b"STEP 1 10 0 Checking the computer\n");
+        assert!(fallback.is_empty());
+        let mut closed = Closed(0);
+        for line in ["INFO copied 40%", "ERROR stopped", "INFO unmounted"] {
+            say_line(&mut closed, line, &gone, &mut |l| fallback.push(l.to_string()));
+        }
+        assert_eq!(closed.0, 1, "the closed pipe is tried once");
+        assert!(fallback[0].starts_with("WARN standard output could not be written (Broken pipe"), "{fallback:?}");
+        assert_eq!(fallback[1..], ["INFO copied 40%", "ERROR stopped", "INFO unmounted"]);
+    }
+
+    /// YGG-298: a followed program (unsquashfs) whose lines can no longer be handled is stopped, not left running: a stand-in
+    /// that says a line and then would run for a minute is gone, and waited for, when stream returns.
+    #[test]
+    fn a_followed_program_is_not_left_running_when_its_lines_fail() {
+        let dir = std::env::temp_dir().join(format!("install-system-stream-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("pid");
+        let script = format!("echo $$ > '{}'; echo 10; exec sleep 60", pid_file.display());
+        let from = std::time::Instant::now();
+        let r = Real.stream(&argv(&["sh", "-c", &script]), &mut |_| Err(Fail::Crash("[Errno 32] Broken pipe".into())));
+        assert!(matches!(r, Err(Fail::Crash(_))));
+        assert!(from.elapsed() < std::time::Duration::from_secs(10), "{:?}", from.elapsed());
+        let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_string();
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "the program is gone");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Harmless programs only: the first bytes of a long output and the program stopped, or all of a short one with its exit

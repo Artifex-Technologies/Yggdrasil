@@ -163,6 +163,7 @@ fn host(dir: &Path) -> Host {
         meminfo: at("meminfo"),
         medium_check: at("medium"),
         boot_medium: at("bootmnt"),
+        install_lock: at("install.lock"),
     }
 }
 

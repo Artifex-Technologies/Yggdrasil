@@ -133,3 +133,31 @@ fn the_install_waits_for_a_check_under_way() {
     assert!(f.out.last().unwrap().starts_with("ERROR the system image on this USB stick is damaged"));
     assert_eq!(only_the_stops_cleanup(&live, &f), Ok(()));
 }
+
+/// YGG-281: the copy (unsquashfs) failing on a medium that was not found whole says in plain words that the USB stick may be
+/// damaged, what to do, and unsquashfs's own words after it; when the check was skipped for lack of memory it says why the
+/// stick was not checked. A medium checked whole keeps the plain failure.
+#[test]
+fn a_failed_copy_from_an_unchecked_stick_says_it_may_be_damaged() {
+    for (verdict, damaged, memory) in
+        [(Some("skipped (not enough free memory to keep the image)\n"), true, true), (None, true, false), (Some("good\n"), false, false)]
+    {
+        let live = Live::new();
+        if let Some(v) = verdict {
+            live.dir.write("run-install/medium", v);
+        }
+        let mut f = live.fake();
+        f.fail.push(vec!["unsquashfs".into()]);
+        assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1, "{:?}", f.out);
+        let error = f.out.last().unwrap();
+        assert!(error.starts_with("ERROR copying the system failed: "), "{error}");
+        assert!(error.ends_with("unsquashfs: failed (made up)"), "the details last: {error}");
+        assert_eq!(error.contains("the USB stick may be damaged"), damaged, "{verdict:?}: {error}");
+        assert_eq!(error.contains("too little") || error.contains("free memory"), memory, "{verdict:?}: {error}");
+        if damaged {
+            assert!(error.contains("Write the Example ISO to the stick again"), "{error}");
+            assert!(error.contains("checksum"), "how to check it: {error}");
+        }
+        assert!(f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"]), "unmounted");
+    }
+}

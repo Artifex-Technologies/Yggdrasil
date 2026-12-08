@@ -248,6 +248,10 @@ pub struct Fake {
     pub on_ready: Option<std::sync::mpsc::Sender<()>>,
     /// the window's end of standard input, closed when this program runs (a test's stand-in for the window closing then)
     pub hang_up: Option<(String, std::os::unix::net::UnixStream)>,
+    /// with the hang-up, the window's end of standard output closes too (it was killed): from then on every line fails as a
+    /// write to a closed pipe does (YGG-298)
+    pub output_closes_with_hang_up: bool,
+    pub output_closed: bool,
     /// what systemd-detect-virt --vm says ("none": not a virtual machine)
     pub virt: String,
     /// the groups of jobs run at the same time (System::together), as they were asked
@@ -346,6 +350,8 @@ impl Fake {
             clock: Arc::new(AtomicU64::new(1_000_000)),
             on_ready: None,
             hang_up: None,
+            output_closes_with_hang_up: false,
+            output_closed: false,
             virt: "none".into(),
             together: vec![],
             watch: vec![],
@@ -728,6 +734,7 @@ impl System for Fake {
         let own = if argv[0] == "chroot" { &argv[4..] } else { argv };
         if self.hang_up.as_ref().is_some_and(|(prog, _)| own.first() == Some(prog)) {
             self.hang_up = None;
+            self.output_closed = self.output_closes_with_hang_up;
             // the program's own reader of standard input sees the end at once (a socket closed by its other end); a moment
             // for it to say so, as the program goes on meanwhile
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -845,7 +852,8 @@ impl System for Fake {
         self.calls.push((argv.to_vec(), None));
         let failing = self.fail_at == Some(self.calls.len() - 1);
         self.failed.push(failing);
-        if failing {
+        if failing || self.fail.iter().any(|f| argv.starts_with(f)) {
+            *self.failed.last_mut().unwrap() = true;
             return Ok((1, "unsquashfs: failed (made up)\n".into()));
         }
         self.make_medium();
@@ -917,6 +925,9 @@ impl System for Fake {
     }
 
     fn out(&mut self, line: &str) -> R<()> {
+        if self.output_closed {
+            return Err(install_system::py::Fail::Crash("[Errno 32] Broken pipe".into()));
+        }
         self.out.push(line.to_string());
         if line == "READY" {
             self.at_ready = Some((self.calls.len(), self.nvram.clone()));
@@ -1005,6 +1016,7 @@ impl Live {
             meminfo: dir.path("meminfo"),
             medium_check: dir.path("run-install"),
             boot_medium: dir.path("bootmnt"),
+            install_lock: dir.path("install.lock"),
         };
         let env = Env { sfs: Some(dir.path("medium/airootfs.sfs")), target: Some(dir.path("target")) };
         Live { dir, host, env }
