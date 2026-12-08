@@ -199,6 +199,9 @@ struct Screen {
     /// when that frame was queued, and when a flip that stayed was last told about (`flip_overdue`)
     queued_at: Option<Instant>,
     stuck_told: Option<Instant>,
+    /// frames that could not be drawn or handed to the GPU, and page flips that finished with an error, told sparingly
+    frame_errors: Repeats,
+    flip_errors: Repeats,
     /// something changed since it was last drawn
     dirty: bool,
     /// a frame with no change was drawn: the next one waits until then (a program that commits without changing anything
@@ -273,6 +276,48 @@ struct Device {
     /// the CRTCs whose gamma table this session tinted (Night Light) and has not set straight since: straightened before the
     /// session lets the GPU go (`untint`), a CRTC whose screen was unplugged too
     tinted: HashSet<crtc::Handle>,
+    /// the errors the device reports itself (`DrmEvent::Error`), told sparingly
+    errors: Repeats,
+}
+
+/// A failure that may come again every frame is told the first time and then at most once every REPEAT_TOLD_EVERY, with how
+/// many came since; once things work again (`clear`), the next failure is told at once.
+#[derive(Default)]
+struct Repeats {
+    told: Option<Instant>,
+    since: u32,
+}
+
+/// How often a failure that keeps coming is told again.
+const REPEAT_TOLD_EVERY: Duration = Duration::from_secs(10);
+
+impl Repeats {
+    /// A failure at `now`: Some(how many came, untold, since the last one told) when this one is to be told.
+    fn failed(&mut self, now: Instant) -> Option<u32> {
+        match self.told {
+            Some(t) if now.saturating_duration_since(t) < REPEAT_TOLD_EVERY => {
+                self.since += 1;
+                None
+            }
+            _ => {
+                self.told = Some(now);
+                Some(std::mem::take(&mut self.since))
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        *self = Repeats::default();
+    }
+}
+
+/// The words after a failure told by `Repeats`: how many more came since the last one told.
+fn more_since(n: u32) -> String {
+    match n {
+        0 => String::new(),
+        1 => " (1 more since the last told)".into(),
+        n => format!(" ({n} more since the last told)"),
+    }
 }
 
 /// How long a screen just plugged in waits before its first modeset: a monitor that is hunting between its inputs (or a cable
@@ -499,6 +544,8 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
             for n in nodes {
                 device_changed(&u, app, n);
             }
+            // the flip watchdog stopped with the switch: it looks again if a frame is on its way already
+            watch_flips(&u, app);
             app.wake();
         }
     })?;
@@ -987,7 +1034,11 @@ fn device_added(udev: &Rc<RefCell<Udev>>, handle: &LoopHandle<'static, App>, nod
     let token = handle
         .insert_source(notifier, move |event, _, app| match event {
             DrmEvent::VBlank(crtc) => frame_shown(&u, app, node, crtc),
-            DrmEvent::Error(e) => eprintln!("yggdrasil-compositor: the display device {node} reported an error: {e}"),
+            DrmEvent::Error(e) => {
+                if let Some(more) = u.borrow_mut().devices.get_mut(&node).and_then(|d| d.errors.failed(Instant::now())) {
+                    eprintln!("yggdrasil-compositor: the display device {node} reported an error: {e}{}", more_since(more));
+                }
+            }
         })
         .map_err(|e| e.to_string())?;
     let kind = match &gpu {
@@ -1006,6 +1057,7 @@ fn device_added(udev: &Rc<RefCell<Udev>>, handle: &LoopHandle<'static, App>, nod
         settling: vec![],
         rescan_pending: false,
         tinted: HashSet::new(),
+        errors: Repeats::default(),
     };
     b.devices.insert(node, device);
     drop(b);
@@ -1405,6 +1457,8 @@ fn scan(
                         queued: false,
                         queued_at: None,
                         stuck_told: None,
+                        frame_errors: Repeats::default(),
+                        flip_errors: Repeats::default(),
                         dirty: true,
                         not_before: Instant::now(),
                         gamma: None,
@@ -1899,7 +1953,7 @@ fn flip_overdue(queued: Instant, told: Option<Instant>, now: Instant) -> Option<
 
 /// The watchdog for page flips: while a frame is queued on some screen a timer looks once a second, and says in the journal
 /// which screen has had no page flip for how long. It only tells: nothing is reset or set again from here. It stops when no
-/// frame is on its way, and does not run while another terminal has the screens (no flip comes then).
+/// frame is on its way, and while another terminal has the screens (no flip comes then; ActivateSession arms it again).
 fn watch_flips(udev: &Rc<RefCell<Udev>>, app: &App) {
     {
         let mut b = udev.borrow_mut();
@@ -1912,18 +1966,21 @@ fn watch_flips(udev: &Rc<RefCell<Udev>>, app: &App) {
     let armed = app.loop_handle.insert_source(Timer::from_duration(FLIP_WATCH_EVERY), move |_, _, _| {
         let mut b = u.borrow_mut();
         let now = Instant::now();
-        if b.session.is_active() {
-            for dev in b.devices.values_mut() {
-                for s in dev.screens.values_mut().filter(|s| s.queued) {
-                    let Some(at) = s.queued_at else { continue };
-                    if let Some(waited) = flip_overdue(at, s.stuck_told, now) {
-                        s.stuck_told = Some(now);
-                        eprintln!(
-                            "yggdrasil-compositor: {}: no page flip for {:.1} s after a frame was queued; the screen may be frozen (the GPU or its driver is not answering)",
-                            s.output.name(),
-                            waited.as_secs_f64()
-                        );
-                    }
+        // another terminal has the screens: no flip comes, and the timer stops (ActivateSession arms it again)
+        if !b.session.is_active() {
+            b.flip_watch = false;
+            return TimeoutAction::Drop;
+        }
+        for dev in b.devices.values_mut() {
+            for s in dev.screens.values_mut().filter(|s| s.queued) {
+                let Some(at) = s.queued_at else { continue };
+                if let Some(waited) = flip_overdue(at, s.stuck_told, now) {
+                    s.stuck_told = Some(now);
+                    eprintln!(
+                        "yggdrasil-compositor: {}: no page flip for {:.1} s after a frame was queued; the screen may be frozen (the GPU or its driver is not answering)",
+                        s.output.name(),
+                        waited.as_secs_f64()
+                    );
                 }
             }
         }
@@ -2323,6 +2380,7 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
         Ok(true) => {
             screen.queued = true;
             screen.queued_at = Some(Instant::now());
+            screen.frame_errors.clear();
             let o = screen.output.clone();
             b.copy_changed.insert(o.name());
             if !app.capture.sessions.is_empty() {
@@ -2337,10 +2395,13 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
         Err(e) if e.contains("Permission denied") => screen.dirty = true,
         Err(e) => {
             if b.session.is_active() {
-                eprintln!(
-                    "yggdrasil-compositor: {}: the next frame could not be drawn or handed to the GPU (the screen keeps its last picture, the next frame is tried again): {e}",
-                    screen.output.name()
-                );
+                if let Some(more) = screen.frame_errors.failed(Instant::now()) {
+                    eprintln!(
+                        "yggdrasil-compositor: {}: the next frame could not be drawn or handed to the GPU (the screen keeps its last picture, the next frame is tried again): {e}{}",
+                        screen.output.name(),
+                        more_since(more)
+                    );
+                }
             }
             screen.not_before = Instant::now() + refresh_of(&screen.mode);
         }
@@ -2464,14 +2525,26 @@ fn refresh_of(m: &Mode) -> Duration {
 fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Handle) {
     let again = {
         let mut b = udev.borrow_mut();
-        let Some(screen) = b.devices.get_mut(&node).and_then(|d| d.screens.get_mut(&crtc)) else { return };
+        let Some(dev) = b.devices.get_mut(&node) else { return };
+        let Some(screen) = dev.screens.get_mut(&crtc) else { return };
         let done = match &mut screen.drm {
             Out::Gles(o) => o.frame_submitted().map(|_| ()).map_err(|e| e.to_string()),
             Out::Pixman(o) => o.frame_submitted().map(|_| ()).map_err(|e| e.to_string()),
         };
-        if let Err(e) = done {
-            if !e.contains(&DrmError::DeviceInactive.to_string()) {
-                eprintln!("yggdrasil-compositor: {}: the page flip finished with an error: {e}", screen.output.name());
+        match done {
+            Err(e) if !e.contains(&DrmError::DeviceInactive.to_string()) => {
+                if let Some(more) = screen.flip_errors.failed(Instant::now()) {
+                    eprintln!(
+                        "yggdrasil-compositor: {}: the page flip finished with an error: {e}{}",
+                        screen.output.name(),
+                        more_since(more)
+                    );
+                }
+            }
+            Err(_) => {}
+            Ok(()) => {
+                screen.flip_errors.clear();
+                dev.errors.clear();
             }
         }
         if let (Some(at), Some(_)) = (screen.queued_at, screen.stuck_told) {
@@ -2906,6 +2979,23 @@ mod tests {
         assert_eq!(super::flip_overdue(t0, Some(at(2)), at(12)), Some(Duration::from_secs(12)));
         // a clock that went back is not a stuck flip
         assert_eq!(super::flip_overdue(at(5), None, at(1)), None);
+    }
+
+    #[test]
+    fn a_failure_that_repeats_is_told_first_then_every_ten_seconds_with_how_many_came_since() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut r = super::Repeats::default();
+        assert_eq!(r.failed(at(0)), Some(0), "the first is told");
+        // a failing frame every 16 ms for ten seconds: quiet
+        assert!((1..625).all(|i| r.failed(at(i * 16)).is_none()));
+        assert_eq!(r.failed(at(10_000)), Some(624), "ten seconds on: told, with how many came since");
+        assert_eq!(r.failed(at(10_016)), None);
+        // a frame went through: the next failure is told at once, and the untold one is not counted on
+        r.clear();
+        assert_eq!(r.failed(at(10_032)), Some(0));
+        assert_eq!(super::more_since(0), "");
+        assert_eq!(super::more_since(624), " (624 more since the last told)");
     }
 
     #[test]

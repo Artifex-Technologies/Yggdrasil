@@ -154,6 +154,31 @@ fn remember_keeps_num_lock_across_a_restart() {
     assert_eq!(std::fs::read_to_string(numlock_file(&second)).unwrap().trim(), "on");
 }
 
+#[test]
+fn a_new_keyboard_layout_keeps_num_lock_and_remember_does_not_keep_it_off() {
+    let _l = limit(60, "num lock across a layout");
+    let comp = Compositor::start_with(&["--size", "800x600"], |dir| {
+        InputConf::parse("numlock = remember\n").save_to(&dir.join("home/.config/yggdrasil/input.conf")).unwrap();
+    });
+    let mut c = comp.connect();
+    let (_k, _p) = c.input();
+    let w = c.window("test.w", "W");
+    c.draw(&w, (400, 300), BLUE);
+    c.until("programs told Num Lock is on", |s| s.locked_mods & NUM_LOCK != 0);
+    // a new keymap starts with every lock off; the compositor puts Num Lock back
+    comp.must("keyboard de");
+    assert_eq!(comp.must("leds"), ["num=on caps=off scroll=off"], "the light stays on");
+    let keymaps = c.state.keymaps;
+    c.until("the new keymap reached the window", |s| s.keymaps > keymaps);
+    c.until("programs still told Num Lock is on", |s| s.locked_mods & NUM_LOCK != 0);
+    assert!(!numlock_file(&comp).exists(), "the passing off was not kept");
+    // turned off by hand, a new layout keeps it off
+    comp.must("key numlock");
+    comp.must("keyboard us");
+    assert_eq!(comp.must("leds"), ["num=off caps=off scroll=off"]);
+    assert_eq!(std::fs::read_to_string(numlock_file(&comp)).unwrap().trim(), "off");
+}
+
 fn numlock_file_in(dir: &std::path::Path) -> std::path::PathBuf {
     dir.join("home/.local/state/yggdrasil/numlock")
 }

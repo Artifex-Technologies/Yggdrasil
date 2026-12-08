@@ -283,7 +283,7 @@ pub fn command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, Stri
             let config = smithay::input::keyboard::XkbConfig { layout, variant, ..Default::default() };
             let kb = app.keyboard.clone();
             app.keymap_configured();
-            match kb.set_xkb_config(app, config) {
+            match app.keeping_locks(|app| kb.set_xkb_config(app, config)) {
                 Ok(()) => {
                     app.kb_layout = Some((layout.to_string(), variant.to_string()));
                     Ok(vec![])
