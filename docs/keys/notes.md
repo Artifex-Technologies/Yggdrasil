@@ -10,9 +10,11 @@
 | Ctrl + S | Save (an untitled tab asks where) |
 | Ctrl + Shift + S | Save as |
 | Ctrl + O | Open files (or drop them on the window) |
-| Ctrl + F | Find |
-| Ctrl + H | Find and replace |
-| Enter, F3 / Shift + Enter, Shift + F3 | Next match / match before |
+| Ctrl + F | Find (the box at the top right of the text) |
+| Ctrl + H | Find and replace (the box with its Replace row open) |
+| Enter, F3 / Shift + Enter, Shift + F3 | Next match / match before (round the end) |
+| Enter in the Replace field | Replace the current match |
+| Ctrl + Alt + Enter | Replace All |
 | Esc | Close Find (in the text: leave the text, so Tab moves to the controls) |
 | Ctrl + E | A Markdown tab formatted, or its source (any tab can be switched) |
 | Alt + ← | Back to the tab a link on a formatted page was followed from |
