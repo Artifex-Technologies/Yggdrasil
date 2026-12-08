@@ -9,6 +9,12 @@
 //! changing size all went through `map_element` and lifted windows over the one with the keyboard: a window behind a full
 //! screen game could end up drawn over it and take its clicks while the keyboard stayed with the game.
 //!
+//! A window's dialogs stay in front of it (YGG-156): raising a window raises with it every window whose parent chain reaches it
+//! (an X11 window's WM_TRANSIENT_FOR, a Wayland window's xdg parent), and the keyboard goes to the frontmost dialog that must
+//! be answered first: a modal one (_NET_WM_STATE_MODAL), or any dialog of a full screen window. A Wine or Proton message box
+//! (transient for the game, which Wine disables meanwhile) was left behind its full screen game by a click on the game, and the
+//! game looked frozen.
+//!
 //! A full screen window in front on its own screen hides that screen's top bar and dock (the Top layer goes behind the windows,
 //! for drawing and for the pointer alike); screens are looked at one by one, so a game on one screen leaves the bar of the other.
 
@@ -211,5 +217,59 @@ impl App {
         for e in in_front {
             self.space.raise_element(&e, false);
         }
+    }
+
+    /// Bring `window` to the front with its dialogs (each window whose parent chain reaches it), these in front of it in the
+    /// order they had. The X server is told the same order (X11 programs read it).
+    pub fn raise_with_dialogs(&mut self, window: &Window) {
+        self.space.raise_element(window, true);
+        self.x11_raise(window);
+        let dialogs: Vec<Window> = self.space.elements().filter(|w| *w != window && self.is_dialog_of(w, window)).cloned().collect();
+        for d in dialogs {
+            self.space.raise_element(&d, false);
+            self.x11_raise(&d);
+        }
+    }
+
+    /// The window that gets the keyboard when `window` is raised: its frontmost dialog that must be answered first (a modal one,
+    /// or any of a full screen window's, but not a tool window that takes no keyboard: `quiet`), else `window` itself.
+    pub fn keyboard_owner(&self, window: &Window) -> Window {
+        let full = win_has(window, xdg_toplevel::State::Fullscreen);
+        self.space
+            .elements()
+            .rev()
+            .filter(|w| *w != window && self.is_dialog_of(w, window))
+            .find(|w| w.x11_surface().is_some_and(|x| !crate::xwayland::is_quiet_window(w) && (x.is_modal() || full)))
+            .cloned()
+            .unwrap_or_else(|| window.clone())
+    }
+
+    /// Is `w` a dialog of `of`: does its chain of parents reach it? (Bounded by the number of windows: a chain that loops, as a
+    /// program could make one, ends.)
+    pub fn is_dialog_of(&self, w: &Window, of: &Window) -> bool {
+        let mut cur = w.clone();
+        for _ in 0..self.space.elements().count() {
+            let Some(p) = self.parent_window(&cur) else { return false };
+            if p == *of {
+                return true;
+            }
+            cur = p;
+        }
+        false
+    }
+
+    /// The shown window a window belongs to: an X11 window's WM_TRANSIENT_FOR (one of the same XWayland), a Wayland window's
+    /// xdg parent.
+    fn parent_window(&self, w: &Window) -> Option<Window> {
+        if let Some(x) = w.x11_surface() {
+            let id = x.is_transient_for()?;
+            return self
+                .space
+                .elements()
+                .find(|e| e.x11_surface().is_some_and(|p| p.window_id() == id && p.xwm_id() == x.xwm_id()))
+                .cloned();
+        }
+        let parent = w.toplevel()?.parent()?;
+        self.space.elements().find(|e| super::is_window_of(e, &parent)).cloned()
     }
 }
