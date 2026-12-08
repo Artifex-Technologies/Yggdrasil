@@ -2048,7 +2048,8 @@ fn the_windows_layout_has_one_taskbar_that_moves_to_any_edge() {
         assert!(Instant::now() < deadline, "locked: {}", std::fs::read_to_string(&conf).unwrap_or_default());
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(layer(&comp.layers(), "yggdrasil-popup").is_none(), "the menu closed");
+    // the panel saves the setting before its menu's surface goes (with its next frame)
+    wait_for(&comp, &mut p, 5, "the menu closed", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
     comp.must("pointer 300 24");
     comp.must("press left");
     for (x, y) in [(300, 60), (300, 400), (300, 880)] {

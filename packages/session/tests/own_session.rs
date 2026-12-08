@@ -3,7 +3,19 @@
 //! systemd-cat, dbus-update-activation-environment, the sign-in animation and the system's reboot. Each notes how it was called; nothing of the real session or system is touched.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
+use std::sync::Mutex;
+
+/// Held while a stand-in is written and while a program is started. A program started by another test (they run on threads
+/// of this one process) inherits, between its fork and its exec, every file this process has open: a stand-in still open for
+/// writing then is "busy" (ETXTBSY) for that moment, and the session's call of it fails as if it were not installed.
+static FORK: Mutex<()> = Mutex::new(());
+
+/// Start `c` with FORK held (it is let go once the program runs: `spawn` returns after the exec).
+fn start(c: &mut Command) -> Child {
+    let _g = FORK.lock().unwrap_or_else(|e| e.into_inner());
+    c.spawn().expect("the program starts")
+}
 
 struct World {
     dir: PathBuf,
@@ -54,9 +66,11 @@ impl World {
     }
 
     fn tool(&self, name: &str, text: &str) {
+        use std::os::unix::fs::PermissionsExt;
         let p = self.dir.join("bin").join(name);
+        let _g = FORK.lock().unwrap_or_else(|e| e.into_inner());
         std::fs::write(&p, text).unwrap();
-        Command::new("chmod").arg("+x").arg(&p).status().unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn plan(&self, code: i32, after: Option<&str>) {
@@ -80,7 +94,7 @@ impl World {
         for (k, v) in extra {
             c.env(k, v);
         }
-        c.status().expect("the session runs").code().unwrap_or(-1)
+        start(&mut c).wait().expect("the session runs").code().unwrap_or(-1)
     }
 
     fn log(&self, name: &str) -> Vec<String> {
@@ -164,16 +178,17 @@ fn check_lists_what_the_session_would_do_and_starts_nothing() {
     // what an installer runs before it trusts a build with a login: nothing is started, not the compositor, not a unit
     let w = World::new("check");
     let b = |n: &str| w.dir.join("bin").join(n);
-    let o = Command::new(env!("CARGO_BIN_EXE_yggdrasil-compositor-session"))
-        .arg("--check")
+    let mut c = Command::new(env!("CARGO_BIN_EXE_yggdrasil-compositor-session"));
+    c.arg("--check")
         .env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", w.dir.join("bin").display()))
         .env("HOME", w.dir.join("home"))
         .env("XDG_RUNTIME_DIR", w.dir.join("run"))
         .env("YGGDRASIL_COMPOSITOR", b("fake-compositor"))
         .env("YGGDRASIL_OWN_PANEL", w.dir.join("no-own-panel"))
-        .output()
-        .unwrap();
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let o = start(&mut c).wait_with_output().unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(out.contains("XDG_CURRENT_DESKTOP=Yggdrasil-Compositor:Yggdrasil"), "{out}");
