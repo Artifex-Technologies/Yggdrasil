@@ -78,7 +78,9 @@ Installs the operating system from its live medium; every page with a picture: [
 
 ## Other built-in apps
 
-- **Video player** (`yggdrasil-player`): VLC (libVLC) in Yggdrasil's window; it looks nothing up online. Keys:
+- **Video player** (`yggdrasil-player`): VLC (libVLC) in Yggdrasil's window; it looks nothing up online. A title too long for
+  the top bar scrolls slowly (it stops under the pointer; with reduce motion it ends in "…" and its tooltip has the whole
+  title). Keys:
   [keys/player.md](keys/player.md).
 - **Clipboard** (`yggdrasil-clipboard`, Win + V): clipboard history and snippets: [keys/clipboard.md](keys/clipboard.md).
 - **Colour picker** (`yggdrasil-colorpicker`, Win + Shift + C): pick a colour anywhere on the screen and copy it:

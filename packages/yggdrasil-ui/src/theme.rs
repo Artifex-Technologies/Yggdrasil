@@ -45,6 +45,15 @@ pub fn set_high_contrast(on: bool) -> bool {
     HIGH_CONTRAST.swap(on, Ordering::Relaxed) != on
 }
 
+/// Reduced motion as last read from Settings > Accessibility (`apply_accessibility`): what moves on its own (the scrolling
+/// title, `marquee`) stays still.
+static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+
+/// Whether this program keeps still what would move on its own.
+pub fn reduce_motion() -> bool {
+    REDUCE_MOTION.load(Ordering::Relaxed)
+}
+
 /// The default palette (Minos's own purple).
 pub fn palette(dark: bool) -> Palette {
     palette_for(dark, None)
@@ -390,6 +399,9 @@ fn apply_settings(ctx: &egui::Context, c: &yggdrasil_conf::PanelConf) {
     let zoom = f32::from(c.text_scale.clamp(yggdrasil_conf::TEXT_SCALE_MIN, yggdrasil_conf::TEXT_SCALE_MAX)) / 100.0;
     if (ctx.zoom_factor() - zoom).abs() > 0.001 {
         ctx.set_zoom_factor(zoom);
+    }
+    if REDUCE_MOTION.swap(c.reduce_motion, Ordering::Relaxed) != c.reduce_motion {
+        ctx.request_repaint();
     }
     let anim = if c.reduce_motion { 0.0 } else { 1.0 / 12.0 };
     ctx.all_styles_mut(|s| s.animation_time = anim);
