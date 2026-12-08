@@ -2,7 +2,8 @@
 //! their turn (and can be cancelled before they start). Expanded, a panel above the bottom bar on the right: a title, one
 //! progress bar for everything, "477 of 1515 transfers completed", and the files the worker has reached, each with a mark and
 //! what became of it (failures first). Collapsed, only a slim bar and a line in the bottom bar's right end. The question about
-//! a file that already exists stays a dialog in the middle of the window.
+//! a file that already exists stays a dialog in the middle of the window. Extracting an archive is a transfer too: the same
+//! list, bar, speed and Cancel, with the bytes counted from what has come out against what the archive's listing says.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense};
+use minos_core::archive;
 use minos_core::fileops::{self, FileEntry, FileState, Progress};
 use minos_core::listing;
 use minos_core::queue::{Phase, Queue, Slot};
@@ -24,7 +26,28 @@ pub type Done = Vec<(PathBuf, PathBuf)>;
 
 enum TEvent {
     Conflict(PathBuf, PathBuf, Sender<Option<fileops::Decision>>),
-    Done { stats: fileops::Stats, done: Done, stopped: bool },
+    Done {
+        stats: fileops::Stats,
+        done: Done,
+        stopped: bool,
+    },
+    /// An extraction ended: well, or with why not (`archive::STOPPED` when Cancel stopped it).
+    Extracted(Result<(), String>),
+}
+
+/// One archive to extract: everything (`inner` empty) or one entry, into `dest`; `here` for Extract Here's wording.
+#[derive(Clone)]
+pub struct ExtractSpec {
+    pub archive: PathBuf,
+    pub dest: PathBuf,
+    pub inner: String,
+    pub here: bool,
+}
+
+/// How an extraction ended, for the status line.
+pub struct Extracted {
+    pub spec: ExtractSpec,
+    pub result: Result<(), String>,
 }
 
 /// A transfer that has just ended, for the window to act on (moved items' tags follow them, the folders are read again).
@@ -34,6 +57,8 @@ pub struct Finished {
     pub mv: bool,
     pub stopped: bool,
     pub dest: PathBuf,
+    /// Set when it was an extraction (the other fields are then empty).
+    pub extracted: Option<Extracted>,
 }
 
 /// One copy or move: waiting, running on its own thread, or ended.
@@ -58,6 +83,8 @@ pub struct Job {
     all: bool,
     /// It ended early: Cancel, or Stop in the question.
     stopped: bool,
+    /// An extraction instead of a copy or move.
+    extract: Option<ExtractSpec>,
 }
 
 impl Job {
@@ -84,11 +111,84 @@ impl Job {
             sticky: None,
             all: false,
             stopped: false,
+            extract: None,
+        }
+    }
+
+    fn extraction(spec: ExtractSpec) -> Self {
+        let name = spec.archive.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut job = Self::new(vec![], spec.dest.clone(), false);
+        job.what = format!("Extracting {name}");
+        job.extract = Some(spec);
+        job
+    }
+
+    /// "Extracting", "Moving" or "Copying".
+    fn verb(&self) -> &'static str {
+        match (&self.extract, self.mv) {
+            (Some(_), _) => "Extracting",
+            (None, true) => "Moving",
+            (None, false) => "Copying",
+        }
+    }
+
+    /// The extraction's total is not known (the archive's listing could not be read): the bar only moves, and the time says
+    /// it is alive.
+    fn unknown_total(&self) -> bool {
+        self.extract.is_some() && !self.prog.scanning.load(Relaxed) && self.prog.total_bytes.load(Relaxed) == 0
+    }
+
+    /// An extraction starts on a thread of its own; its line in the list is the archive, with the bytes unpacked so far.
+    fn start_extract(&mut self, ctx: &egui::Context, spec: ExtractSpec) {
+        let (tx, rx) = channel();
+        let (c, p) = (ctx.clone(), self.prog.clone());
+        if let Ok(mut log) = p.log.lock() {
+            log.recent.push_back(FileEntry {
+                name: spec.archive.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
+                src: spec.archive.clone(),
+                dst: spec.dest.clone(),
+                is_dir: false,
+                size: 0,
+                done: 0,
+                state: FileState::Copying,
+            });
+        }
+        std::thread::spawn(move || {
+            let r = archive::extract_with_progress(&spec.archive, &spec.inner, &spec.dest, &p);
+            let _ = tx.send(TEvent::Extracted(r));
+            c.request_repaint();
+        });
+        self.rx = Some(rx);
+        self.started = Some(Instant::now());
+    }
+
+    /// The extraction's line in the list ends well, stopped, or failed with the reason.
+    fn finish_extract(&mut self, result: &Result<(), String>) {
+        let Ok(mut log) = self.prog.log.lock() else { return };
+        let Some(mut e) = log.recent.pop_back() else { return };
+        match result {
+            Ok(()) => {
+                e.done = e.size;
+                e.state = FileState::Done;
+                log.recent.push_back(e);
+            }
+            Err(m) if m == archive::STOPPED => {
+                e.state = FileState::Stopped;
+                log.recent.push_back(e);
+            }
+            Err(m) => {
+                e.state = FileState::Failed(m.clone());
+                log.failures += 1;
+                log.failed.push(e);
+            }
         }
     }
 
     /// The worker and the counting thread start.
     fn start(&mut self, ctx: &egui::Context) {
+        if let Some(spec) = self.extract.clone() {
+            return self.start_extract(ctx, spec);
+        }
         let (tx, rx) = channel();
         let c = ctx.clone();
         let paths = std::mem::take(&mut self.paths);
@@ -151,6 +251,13 @@ impl Job {
         let (t0, b0) = self.samples[0];
         self.speed = if now - t0 > 0.4 { done.saturating_sub(b0) as f64 / (now - t0) } else { 0.0 };
         self.fspeed = self.prog.done_files.load(Relaxed) as f64 / now.max(0.5);
+        if self.extract.is_some() {
+            if let Ok(mut log) = self.prog.log.lock() {
+                if let Some(e) = log.recent.back_mut().filter(|e| e.state == FileState::Copying) {
+                    (e.done, e.size) = (done, self.prog.total_bytes.load(Relaxed));
+                }
+            }
+        }
     }
 }
 
@@ -165,9 +272,12 @@ struct Totals {
     scanning: bool,
     failures: u64,
     queued: usize,
-    /// The running one: a move, its speed, and its own bytes left.
-    running: Option<(bool, f64, u64)>,
+    /// The running one: "Copying", "Moving" or "Extracting", its speed, and its own bytes left.
+    running: Option<(&'static str, f64, u64)>,
     stopped: bool,
+    /// The running one is an extraction, and how long it has run when its total is not known (the bar then only moves).
+    extracting: bool,
+    unknown: Option<u64>,
 }
 
 impl Totals {
@@ -229,6 +339,15 @@ impl Transfers {
         self.q.is_empty()
     }
 
+    /// An archive to extract (see `ExtractSpec`), in the same list; it starts at once when nothing else runs, else it waits its
+    /// turn. How many are before it.
+    pub fn push_extract(&mut self, ctx: &egui::Context, spec: ExtractSpec) -> usize {
+        let ahead = self.q.iter().filter(|s| s.phase != Phase::Finished).count();
+        self.q.push(Job::extraction(spec));
+        ctx.request_repaint();
+        ahead
+    }
+
     /// Takes what the running transfer reports, shows the "already exists" dialog while it waits for an answer, and starts
     /// the next one when it ends. The one that ended, if one did.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<Finished> {
@@ -236,6 +355,7 @@ impl Transfers {
         let mut ended = None;
         if let Some(Slot { id, job, .. }) = self.q.running_mut() {
             let mut finished: Option<(fileops::Stats, Done, bool)> = None;
+            let mut extracted: Option<Result<(), String>> = None;
             if let Some(rx) = &job.rx {
                 while let Ok(ev) = rx.try_recv() {
                     match ev {
@@ -246,6 +366,11 @@ impl Transfers {
                             None => job.ask = Some((a, b, reply)),
                         },
                         TEvent::Done { stats, done, stopped } => finished = Some((stats, done, stopped)),
+                        TEvent::Extracted(r) => {
+                            let stopped = r.as_ref().is_err_and(|m| m == archive::STOPPED);
+                            finished = Some((fileops::Stats::default(), vec![], stopped));
+                            extracted = Some(r);
+                        }
                     }
                 }
             }
@@ -256,7 +381,11 @@ impl Transfers {
                     job.ask = None;
                     job.speed = 0.0;
                     ended = Some(*id);
-                    out = Some(Finished { stats, done, mv: job.mv, stopped, dest: job.dest.clone() });
+                    let extracted = extracted.zip(job.extract.clone()).map(|(result, spec)| {
+                        job.finish_extract(&result);
+                        Extracted { spec, result }
+                    });
+                    out = Some(Finished { stats, done, mv: job.mv, stopped, dest: job.dest.clone(), extracted });
                 }
                 None => {
                     ask_dialog(ctx, job);
@@ -273,7 +402,9 @@ impl Transfers {
             slot.job.start(ctx);
         }
         if self.q.busy() {
-            ctx.request_repaint_after(Duration::from_millis(250));
+            // an indeterminate bar moves, so it is drawn more often
+            let moving = self.q.running().is_some_and(|s| s.job.unknown_total());
+            ctx.request_repaint_after(Duration::from_millis(if moving { 60 } else { 250 }));
         }
         out
     }
@@ -303,7 +434,11 @@ impl Transfers {
             if s.phase == Phase::Running {
                 t.bytes_done += bd;
                 t.scanning = p.scanning.load(Relaxed);
-                t.running = Some((s.job.mv, s.job.speed, bt.saturating_sub(bd)));
+                t.running = Some((s.job.verb(), s.job.speed, bt.saturating_sub(bd)));
+                t.extracting = s.job.extract.is_some();
+                if s.job.unknown_total() {
+                    t.unknown = Some(s.job.started.map_or(0, |at| at.elapsed().as_secs()));
+                }
             } else {
                 t.bytes_done += bt;
             }
@@ -347,13 +482,15 @@ impl Transfers {
             toggle |= r.on_hover_text("Show which files failed and why").clicked();
         }
         let line = match t.running {
-            Some((mv, ..)) if t.bytes_total == 0 && t.scanning => {
-                format!("{} · counting files…", if mv { "Moving" } else { "Copying" })
+            Some((verb, ..)) if t.bytes_total == 0 && t.scanning => {
+                format!("{verb} · {}", if t.extracting { "reading the archive…" } else { "counting files…" })
             }
-            Some((mv, ..)) => {
+            Some((verb, ..)) if t.unknown.is_some() => {
+                format!("{verb} · {} so far · {} elapsed", listing::human_size(t.bytes_done), duration(t.unknown.unwrap_or(0)))
+            }
+            Some((verb, ..)) => {
                 let mut s = format!(
-                    "{} {} of {}{} · {} of {}",
-                    if mv { "Moving" } else { "Copying" },
+                    "{verb} {} of {}{} · {} of {}",
                     t.files_done,
                     t.files_total,
                     if t.scanning { "+" } else { "" },
@@ -372,7 +509,8 @@ impl Transfers {
         let r = ui.add(egui::Label::new(RichText::new(line).color(pal.text)).sense(Sense::click()).truncate());
         toggle |= r.clicked();
         let (rect, r) = ui.allocate_exact_size(vec2(120.0, 14.0), Sense::click());
-        slim_bar(ui.painter(), Rect::from_center_size(rect.center(), vec2(120.0, 4.0)), t.frac(), bar_colour(pal, &t), pal);
+        let slim = Rect::from_center_size(rect.center(), vec2(120.0, 4.0));
+        total_bar(ui, slim, &t, pal);
         toggle |= r.clicked();
         if toggle {
             self.expanded = !self.expanded;
@@ -436,13 +574,21 @@ impl Transfers {
                             });
                             if let Some(s) = self.q.running() {
                                 ui.add_space(6.0);
-                                let mut line = format!(
-                                    "{} of {}{}  ·  {}/s",
-                                    listing::human_size(t.bytes_done),
-                                    listing::human_size(t.bytes_total),
-                                    if t.scanning { " so far" } else { "" },
-                                    listing::human_size(s.job.speed as u64)
-                                );
+                                let mut line = match t.unknown {
+                                    Some(secs) => format!(
+                                        "{} so far  ·  {} elapsed  ·  {}/s",
+                                        listing::human_size(t.bytes_done),
+                                        duration(secs),
+                                        listing::human_size(s.job.speed as u64)
+                                    ),
+                                    None => format!(
+                                        "{} of {}{}  ·  {}/s",
+                                        listing::human_size(t.bytes_done),
+                                        listing::human_size(t.bytes_total),
+                                        if t.scanning { " so far" } else { "" },
+                                        listing::human_size(s.job.speed as u64)
+                                    ),
+                                };
                                 if s.job.fspeed > 0.0 {
                                     line += &format!("  ·  {:.1} files/s", s.job.fspeed);
                                 }
@@ -454,7 +600,7 @@ impl Transfers {
                             }
                             ui.add_space(10.0);
                             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width() - 6.0, 6.0), Sense::hover());
-                            slim_bar(ui.painter(), rect, t.frac(), bar_colour(pal, &t), pal);
+                            total_bar(ui, rect, &t, pal);
                         });
                         let (line, _) = ui.allocate_exact_size(vec2(PANEL_W, 1.0), Sense::hover());
                         ui.painter().rect_filled(line, 0.0, pal.border);
@@ -678,7 +824,11 @@ fn file_row(ui: &mut egui::Ui, pal: &Palette, e: &FileEntry) -> Option<PathBuf> 
     let w = rect.right() - 14.0 - x;
     text_line(&p, pos2(x, rect.top() + 6.0), w, &e.name, 13.0, pal.text);
     if e.state == FileState::Copying {
-        let s = format!("{} of {}", listing::human_size(e.done), listing::human_size(e.size));
+        let s = if e.size == 0 {
+            format!("{} so far", listing::human_size(e.done))
+        } else {
+            format!("{} of {}", listing::human_size(e.done), listing::human_size(e.size))
+        };
         text_line(&p, pos2(x, rect.top() + 25.0), w, &s, 11.0, reason_col);
     } else {
         text_line(&p, pos2(x, rect.top() + 25.0), w, e.state.reason(), 11.0, reason_col);
@@ -729,6 +879,20 @@ fn bar_colour(pal: &Palette, t: &Totals) -> Color32 {
     } else {
         pal.green
     }
+}
+
+/// The bar for everything: filled to the share done, or, while an extraction's total is not known, a piece sliding along.
+fn total_bar(ui: &egui::Ui, rect: Rect, t: &Totals, pal: &Palette) {
+    if t.unknown.is_none() {
+        return slim_bar(ui.painter(), rect, t.frac(), bar_colour(pal, t), pal);
+    }
+    let r = CornerRadius::same((rect.height() / 2.0) as u8);
+    let p = ui.painter();
+    p.rect_filled(rect, r, pal.border);
+    let (piece, at) = (rect.width() * 0.3, (ui.input(|i| i.time) * 0.6).fract() as f32);
+    let left = rect.left() + (rect.width() + piece) * at - piece;
+    let seg = Rect::from_min_max(pos2(left.max(rect.left()), rect.top()), pos2((left + piece).min(rect.right()), rect.bottom()));
+    p.rect_filled(seg, r, pal.accent);
 }
 
 pub fn slim_bar(p: &egui::Painter, rect: Rect, frac: f32, color: Color32, pal: &Palette) {
@@ -882,9 +1046,135 @@ mod tests {
         assert_eq!(duration(12), "12 s");
         assert_eq!(duration(150), "3 min");
         assert_eq!(duration(3 * 3600 + 12 * 60), "3 h 12 min");
-        let t = Totals { running: Some((false, 1_000_000.0, 180_000_000)), ..Default::default() };
+        let t = Totals { running: Some(("Copying", 1_000_000.0, 180_000_000)), ..Default::default() };
         assert_eq!(t.left().as_deref(), Some("about 4 min left"));
         let counting = Totals { scanning: true, ..t };
         assert_eq!(counting.left(), None, "no time left while still counting");
+    }
+
+    fn spec(d: &Path, name: &str) -> ExtractSpec {
+        ExtractSpec { archive: d.join(name), dest: d.join("out"), inner: String::new(), here: false }
+    }
+
+    /// The numbers the bar and the panel show for a running extraction: the share when the total is known, an indeterminate
+    /// bar with the elapsed time when it is not, nothing yet while the archive is read.
+    #[test]
+    fn an_extractions_progress_state() {
+        let ctx = egui::Context::default();
+        let mut t = Transfers::default();
+        t.push_extract(&ctx, spec(Path::new("/x"), "big.zip"));
+        t.q.start_next();
+        let p = t.q.running().unwrap().job.prog.clone();
+        assert_eq!(t.q.running().unwrap().job.what, "Extracting big.zip");
+        // total known
+        p.total_bytes.store(1000, Relaxed);
+        p.done_bytes.store(250, Relaxed);
+        let k = t.totals();
+        assert_eq!((k.running.map(|r| r.0), k.extracting, k.unknown), (Some("Extracting"), true, None));
+        assert!((k.frac() - 0.25).abs() < 1e-6);
+        // the archive is still being read: not unknown yet
+        p.total_bytes.store(0, Relaxed);
+        p.scanning.store(true, Relaxed);
+        assert!(t.totals().scanning && t.totals().unknown.is_none());
+        // unknown: indeterminate, with the time
+        p.scanning.store(false, Relaxed);
+        t.q.running_mut().unwrap().job.started = Some(Instant::now() - Duration::from_secs(7));
+        assert_eq!(t.totals().unknown, Some(7));
+        // a copy never reports an unknown total
+        let mut c = Transfers::default();
+        c.push(&ctx, vec![PathBuf::from("/nonexistent-a")], PathBuf::from("/nonexistent-b"), false);
+        c.q.start_next();
+        assert_eq!(c.totals().unknown, None);
+        assert_eq!(c.totals().running.map(|r| r.0), Some("Copying"));
+    }
+
+    #[test]
+    fn an_extractions_line_ends_done_stopped_or_failed_with_its_reason() {
+        for (result, want) in [
+            (Ok(()), FileState::Done),
+            (Err(archive::STOPPED.to_string()), FileState::Stopped),
+            (
+                Err("Heimdall refused it: too large when unpacked".to_string()),
+                FileState::Failed("Heimdall refused it: too large when unpacked".into()),
+            ),
+        ] {
+            let mut j = Job::extraction(spec(Path::new("/x"), "a.zip"));
+            j.prog.log.lock().unwrap().recent.push_back(FileEntry {
+                name: "a.zip".into(),
+                src: "/x/a.zip".into(),
+                dst: "/x/out".into(),
+                is_dir: false,
+                size: 10,
+                done: 4,
+                state: FileState::Copying,
+            });
+            j.finish_extract(&result);
+            let log = j.prog.log.lock().unwrap();
+            let e = log.row(0).unwrap();
+            assert_eq!(e.state, want);
+            assert_eq!(log.failures, u64::from(result.as_ref().is_err_and(|m| m != archive::STOPPED)));
+            assert_eq!(e.done == e.size, result.is_ok());
+        }
+    }
+
+    /// Through the whole queue with a stand-in for Heimdall's file guard (MINOS_FILEGUARD): it finishes with the bytes counted
+    /// up to the end, its line done and the folder in place; a second one is stopped by Cancel and leaves nothing of itself,
+    /// the user's own file untouched.
+    #[test]
+    fn extracting_runs_in_the_queue_and_cancel_removes_only_the_fresh_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("extract");
+        let guard = d.join("guard");
+        std::fs::write(
+            &guard,
+            "#!/bin/sh\nmkdir \"$5\" || exit 1\ni=1\nwhile [ $i -le ${GUARD_FILES:-3} ]; do head -c 1000 /dev/zero > \"$5/f$i.bin\"; i=$((i+1)); sleep ${GUARD_PAUSE:-0}; done\necho '{\"refused\":null}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..200 {
+            match std::process::Command::new(&guard).arg("settle").output() {
+                Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(Duration::from_millis(10)),
+                _ => break,
+            }
+        }
+        std::env::set_var("MINOS_FILEGUARD", &guard);
+        std::fs::write(d.join("x.zip"), b"not listed").unwrap();
+        let ctx = egui::Context::default();
+        let mut t = Transfers::default();
+        // done
+        t.push_extract(&ctx, spec(&d, "x.zip"));
+        let out = run_all(&mut t, &ctx);
+        assert_eq!(out.len(), 1);
+        let x = out[0].extracted.as_ref().expect("an extraction");
+        assert!(x.result.is_ok(), "{:?}", x.result);
+        assert!(!out[0].stopped);
+        assert_eq!(std::fs::metadata(d.join("out/f3.bin")).unwrap().len(), 1000);
+        assert_eq!(t.q.iter().next().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state, FileState::Done);
+        t.q.dismiss_finished();
+        // stopped: slow, into a folder it makes; the user's file next to it stays
+        std::env::set_var("GUARD_FILES", "200");
+        std::env::set_var("GUARD_PAUSE", "0.2");
+        std::fs::write(d.join("mine.txt"), "mine").unwrap();
+        let mut s = spec(&d, "x.zip");
+        s.dest = d.join("fresh");
+        t.push_extract(&ctx, s);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(t.poll(&ctx).is_none());
+            if t.q.running().is_some_and(|s| s.job.prog.done_bytes.load(Relaxed) > 0) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "it never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        t.q.running_mut().unwrap().job.cancel();
+        let out = run_all(&mut t, &ctx);
+        assert!(out[0].stopped);
+        assert_eq!(out[0].extracted.as_ref().unwrap().result, Err(archive::STOPPED.to_string()));
+        assert!(!d.join("fresh").exists(), "the folder it made is gone");
+        assert_eq!(std::fs::read_to_string(d.join("mine.txt")).unwrap(), "mine");
+        assert_eq!(t.q.iter().next().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state, FileState::Stopped);
+        std::env::remove_var("MINOS_FILEGUARD");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -18,9 +18,11 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::fileops::Progress;
 use crate::listing::Entry;
 
 /// Extensions treated as archives. Office files (docx, xlsx) are zip inside but are documents to
@@ -345,31 +347,119 @@ pub fn guarded_format(p: &Path) -> bool {
     [".zip", ".tar", ".tgz", ".txz", ".tzst", ".tbz2", ".gz", ".xz", ".zst", ".bz2"].iter().any(|e| n.ends_with(e))
 }
 
+/// What the tool printed and whether it ended well.
+struct Ran {
+    ok: bool,
+    out: String,
+    err: String,
+}
+
+/// Stops the program and everything it started (it runs as the leader of its own process group).
+fn kill_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    // SAFETY: kill(2) with the negated id of the group the child leads; it touches no memory.
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+    }
+    #[cfg(not(unix))]
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// The bytes and files under `dir` (links are not followed). Run by the worker, never by the window.
+fn tree_size(dir: &Path) -> (u64, u64) {
+    let (mut bytes, mut files) = (0u64, 0u64);
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let Ok(m) = e.metadata() else { continue };
+            if m.is_dir() {
+                todo.push(e.path());
+            } else {
+                bytes += m.len();
+                files += 1;
+            }
+        }
+    }
+    (bytes, files)
+}
+
+/// Runs `c` (`what` names it in errors) and, while it works, writes how much has come out into `watched` to `prog` about
+/// twice a second (a big tree is measured less often: never more than a quarter of the time is spent measuring). Cancel
+/// kills it and everything it started; the error is then [`STOPPED`].
+fn run_counting(mut c: Command, what: &str, watched: &Path, prog: &Progress) -> Result<Ran, String> {
+    use std::io::Read;
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    let mut child = c.spawn().map_err(|e| format!("cannot run {what}: {e}"))?;
+    // both pipes are read beside the wait, so a full pipe never stalls it
+    let read = |mut r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = r.read_to_end(&mut b);
+            String::from_utf8_lossy(&b).into_owned()
+        })
+    };
+    let (out, err) = (read(Box::new(child.stdout.take().expect("piped"))), read(Box::new(child.stderr.take().expect("piped"))));
+    let mut next = Instant::now() + Duration::from_millis(500);
+    let status = loop {
+        if prog.cancel.load(Relaxed) {
+            kill_group(&mut child);
+            return Err(STOPPED.into());
+        }
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {}
+            Err(e) => return Err(format!("cannot run {what}: {e}")),
+        }
+        if Instant::now() >= next {
+            let took = Instant::now();
+            let (bytes, files) = tree_size(watched);
+            prog.done_bytes.store(bytes, Relaxed);
+            prog.done_files.store(files, Relaxed);
+            next = Instant::now() + Duration::from_millis(500).max(took.elapsed() * 4);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    Ok(Ran { ok: status.success(), out: out.join().unwrap_or_default(), err: err.join().unwrap_or_default() })
+}
+
 /// Unpacks `archive` through the file guard into `fresh`, a folder it makes (it must not exist). A refusal (a bomb, a name
 /// climbing out, a file a check refused) leaves nothing and comes back as the error.
-fn guard_extract(guard: &Path, archive: &Path, fresh: &Path) -> Result<(), String> {
-    let out = Command::new(guard)
-        .arg("extract")
-        .arg("--json")
-        .arg("--")
-        .arg(archive)
-        .arg(fresh)
-        .output()
-        .map_err(|e| format!("cannot run Heimdall's file guard: {e}"))?;
-    let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+fn guard_extract(guard: &Path, archive: &Path, fresh: &Path, prog: &Progress) -> Result<(), String> {
+    let mut c = Command::new(guard);
+    c.arg("extract").arg("--json").arg("--").arg(archive).arg(fresh);
+    let ran = run_counting(c, "Heimdall's file guard", fresh, prog)?;
+    let said: serde_json::Value = serde_json::from_str(&ran.out).unwrap_or_default();
     if let Some(why) = said.get("refused").and_then(|r| r.as_str()) {
         return Err(format!("Heimdall refused it: {why}"));
     }
-    if out.status.success() {
+    if ran.ok {
         return Ok(());
     }
-    let err = String::from_utf8_lossy(&out.stderr);
-    Err(err
+    Err(ran
+        .err
         .lines()
         .rev()
         .find(|l| !l.trim().is_empty())
         .map(|l| l.trim().to_string())
         .unwrap_or_else(|| "Heimdall's file guard failed".into()))
+}
+
+/// Unpacks `archive` (all of it, or `inner`) with 7-Zip into `fresh`.
+fn sevenzip_extract(archive: &Path, inner: &str, fresh: &Path, prog: &Progress) -> Result<(), String> {
+    let mut args = vec![os("x"), os("-y"), os("-aou"), out_dir(fresh), os("--"), archive.into()];
+    if !inner.is_empty() {
+        args.push(inner.into());
+    }
+    let ran = run_counting(command(args, None)?, "7-Zip", fresh, prog)?;
+    if ran.ok {
+        Ok(())
+    } else {
+        Err(failure(&ran.out, &ran.err))
+    }
 }
 
 /// A folder inside `dest` for the file guard to unpack into (hidden, and not there yet).
@@ -388,20 +478,50 @@ fn move_free(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::rename(from, &target).map_err(|e| format!("{}: {e}", target.display()))
 }
 
-/// Unpacks through the file guard into a staging folder in `dest`, then moves `pick` (every top-level entry when `None`,
-/// else that one entry, under its own path) into `dest`. The staging folder goes in any case.
-fn guarded_into(guard: &Path, archive: &Path, dest: &Path, pick: Option<&str>) -> Result<(), String> {
+/// What an extraction that is stopped by Cancel returns as its error.
+pub const STOPPED: &str = "Stopped";
+
+/// What `inner` ("" is everything) of the archive will unpack to: bytes and files, from the archive's own listing; 0 when
+/// the listing cannot be read (the size is then unknown).
+fn expected(archive: &Path, inner: &str) -> (u64, u64) {
+    let Ok(list) = list_cached(archive) else { return (0, 0) };
+    let inner = inner.trim_end_matches(['/', '\\']);
+    let under = format!("{inner}/");
+    list.iter()
+        .filter(|e| !e.is_dir && (inner.is_empty() || e.path == inner || e.path.starts_with(&under)))
+        .fold((0, 0), |(b, f), e| (b + e.size, f + 1))
+}
+
+/// Extracts everything (`inner` empty) or one entry of the archive into `dest` (made if needed) and tells `prog` how it goes: the totals from the archive's listing first (`scanning` while
+/// that is read; left at 0 when it cannot be), then the bytes and files unpacked so far. The work is unpacked into a
+/// hidden folder inside `dest` (through Heimdall's file guard for the formats it unpacks, else 7-Zip) and then moved into
+/// place, a name that is taken getting "name (2)". `prog.cancel` stops it: the tool and what it started are killed, that
+/// folder is removed (and `dest` too when this call made it and nothing is in it), nothing else is touched, and the error
+/// is [`STOPPED`]. The hidden folder goes in any case.
+fn extract_job(guard: Option<&Path>, archive: &Path, inner: &str, dest: &Path, prog: &Progress) -> Result<(), String> {
+    if !inner.is_empty() && !safe_inner(inner) {
+        return Err(format!("refusing unsafe name inside archive: {inner}"));
+    }
+    prog.scanning.store(true, Relaxed);
+    let (bytes, files) = expected(archive, inner);
+    prog.total_bytes.store(bytes, Relaxed);
+    prog.total_files.store(files, Relaxed);
+    prog.scanning.store(false, Relaxed);
+    let made = !dest.exists();
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let stage = staging(dest);
-    let r = guard_extract(guard, archive, &stage).and_then(|()| match pick {
-        None => {
+    let unpacked = match guard.filter(|_| guarded_format(archive)) {
+        Some(g) => guard_extract(g, archive, &stage, prog),
+        None => sevenzip_extract(archive, inner, &stage, prog),
+    };
+    let r = unpacked.and_then(|()| match inner.trim_end_matches(['/', '\\']) {
+        "" => {
             let mut names: Vec<_> =
                 std::fs::read_dir(&stage).map_err(|e| e.to_string())?.filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
             names.sort();
             names.iter().try_for_each(|n| move_free(&stage.join(n), &dest.join(n)))
         }
-        Some(inner) => {
-            let rel = inner.trim_end_matches(['/', '\\']);
+        rel => {
             let from = stage.join(rel);
             if !from.exists() {
                 return Err(format!("{inner} is not in the archive"));
@@ -410,38 +530,29 @@ fn guarded_into(guard: &Path, archive: &Path, dest: &Path, pick: Option<&str>) -
         }
     });
     let _ = std::fs::remove_dir_all(&stage);
+    match &r {
+        Ok(()) => {
+            prog.done_bytes.store(prog.total_bytes.load(Relaxed), Relaxed);
+            prog.done_files.store(prog.total_files.load(Relaxed), Relaxed);
+        }
+        Err(e) if e == STOPPED && made => {
+            // a folder this call made, and still empty: gone again
+            let _ = std::fs::remove_dir(dest);
+        }
+        Err(_) => {}
+    }
     r
 }
 
-/// Extract everything into `dest` (created if needed). Existing files are kept: what comes out gets a free name. Through
-/// Heimdall's file guard when it is installed and unpacks the format; otherwise 7-Zip.
-pub fn extract_all(archive: &Path, dest: &Path) -> Result<(), String> {
-    extract_all_with(fileguard().as_deref(), archive, dest)
-}
-
-fn extract_all_with(guard: Option<&Path>, archive: &Path, dest: &Path) -> Result<(), String> {
-    if let Some(g) = guard.filter(|_| guarded_format(archive)) {
-        return guarded_into(g, archive, dest, None);
-    }
-    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-    run(vec![os("x"), os("-y"), os("-aou"), out_dir(dest), os("--"), archive.into()], None).map(|_| ())
+/// `extract_job` through Heimdall's file guard when it is installed (see `fileguard`).
+pub fn extract_with_progress(archive: &Path, inner: &str, dest: &Path, prog: &Progress) -> Result<(), String> {
+    extract_job(fileguard().as_deref(), archive, inner, dest, prog)
 }
 
 /// Extract one entry (a file or folder) into `dest`, keeping its folder structure below it (through the file guard as
-/// `extract_all`: the whole archive is checked, the entry kept).
+/// `extract_with_progress`: the whole archive is checked, the entry kept).
 pub fn extract_entry(archive: &Path, inner: &str, dest: &Path) -> Result<(), String> {
-    extract_entry_with(fileguard().as_deref(), archive, inner, dest)
-}
-
-fn extract_entry_with(guard: Option<&Path>, archive: &Path, inner: &str, dest: &Path) -> Result<(), String> {
-    if !safe_inner(inner) {
-        return Err(format!("refusing unsafe name inside archive: {inner}"));
-    }
-    if let Some(g) = guard.filter(|_| guarded_format(archive)) {
-        return guarded_into(g, archive, dest, Some(inner));
-    }
-    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-    run(vec![os("x"), os("-y"), os("-aou"), out_dir(dest), os("--"), archive.into(), inner.into()], None).map(|_| ())
+    extract_with_progress(archive, inner, dest, &Progress::default())
 }
 
 /// Extract one FILE flat (no folders) into `dest`, for opening it. Returns where it landed.
@@ -530,6 +641,7 @@ pub fn create(dest_archive: &Path, sources: &[PathBuf], format: Format, on: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     const ZIP: &str = include_str!("../tests/fixtures/7z_list_zip.txt");
     const SEVENZ: &str = include_str!("../tests/fixtures/7z_list_7z.txt");
@@ -538,18 +650,10 @@ mod tests {
         v.iter().map(|e| (e.name.clone(), e.is_dir)).collect()
     }
 
-    /// A stand-in for `heimdall-fileguard extract --json -- ARCHIVE OUTDIR`: an archive named "bomb.zip" is refused, any
-    /// other unpacks to `a.txt` and `sub/b.txt`; each call is written down beside it.
-    fn stand_in(dir: &Path) -> PathBuf {
-        let p = dir.join("fileguard");
-        std::fs::write(
-            &p,
-            format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$4\" in *bomb.zip) echo '{{\"files\":[],\"skipped\":[],\"refused\":\"too large when unpacked\"}}'; exit 1;; esac\nmkdir \"$5\" && mkdir \"$5/sub\" && echo a > \"$5/a.txt\" && echo b > \"$5/sub/b.txt\"\necho '{{\"files\":[],\"skipped\":[],\"refused\":null}}'\n",
-                dir.join("calls").display()
-            ),
-        )
-        .unwrap();
+    /// An executable script `name` in `dir` with this body.
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, body).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         // another test's 7-Zip, started while the script was open for writing, holds that handle until its exec, and
@@ -562,6 +666,31 @@ mod tests {
         }
         let _ = std::fs::remove_file(dir.join("calls"));
         p
+    }
+
+    /// A stand-in for `heimdall-fileguard extract --json -- ARCHIVE OUTDIR`: an archive named "bomb.zip" is refused, any
+    /// other unpacks to `a.txt` and `sub/b.txt`; each call is written down beside it.
+    fn stand_in(dir: &Path) -> PathBuf {
+        script(
+            dir,
+            "fileguard",
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$4\" in *bomb.zip) echo '{{\"files\":[],\"skipped\":[],\"refused\":\"too large when unpacked\"}}'; exit 1;; esac\nmkdir \"$5\" && mkdir \"$5/sub\" && echo a > \"$5/a.txt\" && echo b > \"$5/sub/b.txt\"\necho '{{\"files\":[],\"skipped\":[],\"refused\":null}}'\n",
+                dir.join("calls").display()
+            ),
+        )
+    }
+
+    /// A stand-in that unpacks eight files of 200000 bytes, one every 0.4 seconds, and writes its process id beside it.
+    fn slow_guard(dir: &Path) -> PathBuf {
+        script(
+            dir,
+            "slowguard",
+            &format!(
+                "#!/bin/sh\necho $$ > '{}'\nmkdir \"$5\" || exit 1\ni=1\nwhile [ $i -le 8 ]; do head -c 200000 /dev/zero > \"$5/f$i.bin\"; i=$((i+1)); sleep 0.4; done\necho '{{\"files\":[],\"skipped\":[],\"refused\":null}}'\n",
+                dir.join("pid").display()
+            ),
+        )
     }
 
     /// A ZIP with one stored file whose headers say it unpacks to `claimed` bytes (the bytes are only `data`).
@@ -658,7 +787,7 @@ mod tests {
         let dest = t.join("Downloads");
         std::fs::create_dir_all(&dest).unwrap();
         std::fs::write(dest.join("a.txt"), "mine").unwrap();
-        extract_all_with(Some(&guard), &t.join("mod.zip"), &dest).unwrap();
+        extract_job(Some(&guard), &t.join("mod.zip"), "", &dest, &Progress::default()).unwrap();
         let calls = std::fs::read_to_string(t.join("calls")).unwrap();
         assert!(calls.starts_with("extract --json -- ") && calls.contains("mod.zip"), "{calls}");
         // a name taken already is kept; what came out gets a free name; the staging folder is gone
@@ -671,17 +800,162 @@ mod tests {
         assert_eq!(names, ["a (2).txt", "a.txt", "sub"]);
         // one entry: only it, under its own path
         let one = t.join("one");
-        extract_entry_with(Some(&guard), &t.join("mod.tar.gz"), "sub/b.txt", &one).unwrap();
+        extract_job(Some(&guard), &t.join("mod.tar.gz"), "sub/b.txt", &one, &Progress::default()).unwrap();
         assert!(one.join("sub/b.txt").is_file() && !one.join("a.txt").exists());
         // refused: the reason comes back and nothing is left
         let bombed = t.join("bombed");
-        let e = extract_all_with(Some(&guard), &t.join("bomb.zip"), &bombed).unwrap_err();
+        let e = extract_job(Some(&guard), &t.join("bomb.zip"), "", &bombed, &Progress::default()).unwrap_err();
         assert!(e.contains("Heimdall refused it: too large when unpacked"), "{e}");
         assert_eq!(std::fs::read_dir(&bombed).unwrap().count(), 0);
         // 7z is not the guard's: 7-Zip still unpacks it (the guard is not called)
         let before = std::fs::read_to_string(t.join("calls")).unwrap().lines().count();
-        let _ = extract_all_with(Some(&guard), &t.join("other.7z"), &t.join("x"));
+        let _ = extract_job(Some(&guard), &t.join("other.7z"), "", &t.join("x"), &Progress::default());
         assert_eq!(std::fs::read_to_string(t.join("calls")).unwrap().lines().count(), before);
+    }
+
+    /// A fresh folder under the temp dir, removed when dropped.
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new(what: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("minos-{what}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            Scratch(d)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Runs the extraction on a thread and reads what `prog` says every 20 ms until it ends: the readings and the result.
+    fn watched(
+        guard: Option<PathBuf>,
+        archive: &Path,
+        inner: &str,
+        dest: &Path,
+        prog: &Arc<Progress>,
+    ) -> (Vec<(u64, u64)>, Result<(), String>) {
+        let (a, i, d, p) = (archive.to_path_buf(), inner.to_string(), dest.to_path_buf(), prog.clone());
+        let h = std::thread::spawn(move || extract_job(guard.as_deref(), &a, &i, &d, &p));
+        let mut seen = vec![];
+        while !h.is_finished() {
+            seen.push((prog.done_bytes.load(Relaxed), prog.total_bytes.load(Relaxed)));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (seen, h.join().unwrap())
+    }
+
+    /// A made-up archive of eight files of 200000 bytes in a folder, made by 7-Zip; None when 7-Zip is not installed.
+    fn made_up(d: &Path) -> Option<PathBuf> {
+        find_7z()?;
+        std::fs::create_dir_all(d.join("src/pack")).unwrap();
+        for i in 1..=8 {
+            std::fs::write(d.join(format!("src/pack/f{i}.bin")), vec![0u8; 200_000]).unwrap();
+        }
+        let zip = d.join("pack.zip");
+        create(&zip, &[d.join("src/pack")], Format::Zip, &mut |_| {}).unwrap();
+        Some(zip)
+    }
+
+    #[test]
+    fn the_progress_rises_to_the_total_from_the_archives_own_listing() {
+        let s = Scratch::new("progress-rises");
+        let Some(zip) = made_up(&s.0) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let guard = slow_guard(&s.0);
+        let (prog, dest) = (Arc::new(Progress::default()), s.0.join("out"));
+        let (seen, r) = watched(Some(guard), &zip, "", &dest, &prog);
+        r.unwrap();
+        assert_eq!((prog.total_bytes.load(Relaxed), prog.total_files.load(Relaxed)), (1_600_000, 8), "the listing's sizes");
+        assert!(!prog.scanning.load(Relaxed));
+        let done: Vec<u64> = seen.iter().map(|s| s.0).filter(|&b| b > 0 || seen.len() > 1).collect();
+        assert!(done.windows(2).all(|w| w[0] <= w[1]), "it only goes up: {done:?}");
+        assert!(done.iter().any(|&b| b > 0 && b < 1_600_000), "readings on the way: {done:?}");
+        assert!(done.iter().all(|&b| b <= 1_600_000));
+        assert_eq!((prog.done_bytes.load(Relaxed), prog.done_files.load(Relaxed)), (1_600_000, 8), "100 percent when it ended");
+        assert_eq!(std::fs::read_dir(dest.join("pack")).map(|d| d.count()).unwrap_or(0), 0, "the stand-in unpacked flat");
+        assert!(
+            dest.join("f8.bin").is_file()
+                && !std::fs::read_dir(&dest)
+                    .unwrap()
+                    .any(|e| { e.unwrap().file_name().to_string_lossy().starts_with(".minos-extracting") })
+        );
+    }
+
+    #[test]
+    fn one_entrys_total_counts_only_what_is_under_it() {
+        let s = Scratch::new("progress-entry");
+        let Some(zip) = made_up(&s.0) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        assert_eq!(expected(&zip, ""), (1_600_000, 8));
+        assert_eq!(expected(&zip, "pack"), (1_600_000, 8));
+        assert_eq!(expected(&zip, "pack/f3.bin"), (200_000, 1));
+        assert_eq!(expected(&zip, "pac"), (0, 0), "a name that only starts like a folder is not under it");
+        // 7-Zip itself unpacks it and the counters end at the total
+        let prog = Progress::default();
+        extract_job(None, &zip, "", &s.0.join("seven"), &prog).unwrap();
+        assert_eq!((prog.done_bytes.load(Relaxed), prog.total_bytes.load(Relaxed)), (1_600_000, 1_600_000));
+        assert_eq!(std::fs::metadata(s.0.join("seven/pack/f8.bin")).unwrap().len(), 200_000);
+    }
+
+    #[test]
+    fn an_archive_that_cannot_be_listed_has_an_unknown_total_and_still_counts_what_came_out() {
+        let s = Scratch::new("progress-unknown");
+        let zip = s.0.join("odd.zip");
+        std::fs::write(&zip, b"not an archive").unwrap();
+        let (prog, dest) = (Arc::new(Progress::default()), s.0.join("out"));
+        let (seen, r) = watched(Some(slow_guard(&s.0)), &zip, "", &dest, &prog);
+        r.unwrap();
+        assert_eq!(prog.total_bytes.load(Relaxed), 0, "unknown");
+        assert!(seen.iter().all(|s| s.1 == 0));
+        assert!(seen.iter().any(|s| s.0 > 0), "the bytes that came out are still counted: {seen:?}");
+        assert_eq!(prog.done_bytes.load(Relaxed), 0, "and with no total there is nothing to complete");
+    }
+
+    #[test]
+    fn a_failure_keeps_its_reason_and_leaves_only_what_was_there() {
+        let s = Scratch::new("progress-failed");
+        let guard = stand_in(&s.0);
+        let dest = s.0.join("Downloads");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("mine.txt"), "mine").unwrap();
+        let prog = Progress::default();
+        let e = extract_job(Some(&guard), &s.0.join("bomb.zip"), "", &dest, &prog).unwrap_err();
+        assert!(e.contains("Heimdall refused it: too large when unpacked"), "{e}");
+        assert_ne!(e, STOPPED);
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 1, "only the user's own file");
+        assert!(dest.exists(), "a refusal keeps the folder as before");
+    }
+
+    #[test]
+    fn cancel_kills_the_tool_and_removes_only_the_fresh_folder() {
+        let s = Scratch::new("progress-cancel");
+        let Some(zip) = made_up(&s.0) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let guard = slow_guard(&s.0);
+        // into a folder the user already has: their file stays, the half-made staging folder goes
+        let there = s.0.join("Downloads");
+        std::fs::create_dir_all(&there).unwrap();
+        std::fs::write(there.join("keep.txt"), "mine").unwrap();
+        // and into a new folder: gone again
+        let new = s.0.join("pack");
+        for dest in [&there, &new] {
+            let (a, d, g) = (zip.clone(), dest.clone(), guard.clone());
+            let prog = Arc::new(Progress::default());
+            let p = prog.clone();
+            let h = std::thread::spawn(move || extract_job(Some(&g), &a, "", &d, &p));
+            let t = Instant::now();
+            while prog.done_bytes.load(Relaxed) == 0 {
+                assert!(t.elapsed() < Duration::from_secs(20), "it never started");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            prog.cancel.store(true, Relaxed);
+            assert_eq!(h.join().unwrap(), Err(STOPPED.to_string()));
+            let pid = std::fs::read_to_string(s.0.join("pid")).unwrap();
+            assert!(!Path::new("/proc").join(pid.trim()).exists(), "the tool is gone");
+        }
+        assert_eq!(std::fs::read_to_string(there.join("keep.txt")).unwrap(), "mine");
+        assert_eq!(std::fs::read_dir(&there).unwrap().count(), 1, "nothing of the half-made extraction is left");
+        assert!(!new.exists(), "the folder it made is removed");
     }
 
     #[test]
@@ -841,7 +1115,7 @@ mod tests {
             let one = extract_file_flat(&arc, "src/sub dir/b.txt", &d.join(format!("flat-{name}"))).unwrap();
             assert_eq!(std::fs::read_to_string(one).unwrap(), "bravo");
             // 7-Zip itself, whether or not the file guard is installed here (its own test is above)
-            extract_all_with(None, &arc, &d.join(format!("all-{name}"))).unwrap();
+            extract_job(None, &arc, "", &d.join(format!("all-{name}")), &Progress::default()).unwrap();
             assert_eq!(std::fs::read_to_string(d.join(format!("all-{name}/src/a.txt"))).unwrap(), "alpha");
         }
         // a file whose name looks like an option must not be treated as one

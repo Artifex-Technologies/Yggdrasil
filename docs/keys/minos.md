@@ -113,3 +113,20 @@ runs the entry is greyed. The entry is there when heimdall-strip is installed an
 info in Minos" is on (the default; `remove_hidden_info` in `~/.config/heimdall/privacy.json`). Minos runs `heimdall-strip --json
 IN OUT` (argv, never a shell) and reads its one JSON line. Code: `src/privacy.rs` and `start_strip` / `poll_strips` in
 `src/main.rs`.
+
+**Extracting an archive** (right-click > Extract here / Extract to a new folder): each archive is a transfer in the same list
+the copies use (the bottom bar's line and bar, the panel above it): its name, the bytes unpacked of the total, the speed, the
+time left and a Cancel button; it waits its turn behind other transfers. The total is the unpacked size in the archive's own
+listing (`7z l -slt`, read first; the bar says "reading the archive" meanwhile). The bytes done are what has come out so far:
+the worker thread measures the hidden folder the tool unpacks into (`.minos-extracting-*` inside the destination) about every
+500 ms, less often when the tree is so big that measuring takes long (measuring never takes more than a fifth of the time), so the window
+never walks it. When the listing cannot be read the total is unknown: the bar then only slides, and the line shows the bytes
+so far and the time elapsed. The work goes through Heimdall's file guard for ZIP, tar and the single-file compressions, else
+7-Zip, always into that hidden folder and then moved into place (a name that is taken gets "name (2)"). Cancel kills the tool
+and everything it started (it runs as a process group of its own), removes the hidden folder, and removes the new folder when
+Extract to a new folder made it and it is still empty; files that were in the destination are never touched. When it ends the
+status line says "Extracted NAME" (or "Extracted to FOLDER"), "Stopped extracting NAME", or the reason it failed (a refusal by
+Heimdall keeps its reason: "Heimdall refused it: ..."), and the failed archive is listed in the panel with that reason. Code:
+`extract_job` in `src/archive.rs`, the transfer in `src/transfers.rs` (`Job::extraction`), the status in `poll_transfer` in
+`src/main.rs`. Tests: `cargo test archive` and `cargo test transfers` in packages/minos (a made-up archive of eight files, a stand-in for the file
+guard that unpacks slowly, a stand-in's refusal, an unknown total, Cancel).
