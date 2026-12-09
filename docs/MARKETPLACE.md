@@ -43,6 +43,47 @@ integration's `devices`, the installer's own list); see packages/device-offers/R
 link that lists everything of that publisher's in the catalogs, and a search for the name finds them. Without one the page names
 the catalog the app is in, as before; a catalog someone added cannot name a publisher (it could claim another maker's name).
 
+`addon_of` (the operating system's catalog only) makes an entry an add-on of another one: `"addon_of": "krita"` names the
+parent's `id`. In everything else it is an ordinary entry, with its own `source`, `editions`, `reviewed` and, when it has
+something to start, `launch`. The parent has to be an entry of the same catalog that this edition lists and that is not an
+add-on itself; an add-on whose parent is not there is never listed. How add-ons are shown: "Add-ons" below.
+
+## Add-ons
+An add-on is an optional package of an app: more brushes for a painting program, a set of tools for an assistant. It is
+found on its app's page, not in the lists.
+
+- **Hidden until the app is installed.** An add-on is in no list while its parent is not installed: not on Discover or its
+  featured cards, in the tabs, in Categories (it is not counted either), on a sub-category's or a publisher's page, in the
+  search results, or under "Recommended with". With the parent installed it is listed like any app. One rule decides
+  (`catalog::shown`), and every list is made from `catalog::listed`. I decided this because an add-on's package depends on
+  its parent's: installed by itself it would bring the parent in without the parent's own set-up steps.
+- **What "installed" means for the parent**: its own package. For an entry from the repositories or the AUR those are its
+  packages. For a component it is the package built from the component's own recipe (`pkgbuild` in the components file),
+  when it has one, not every package the component brings; a component without one counts when all of its packages are
+  there.
+- **On the app's page**: an **Add-ons** section before "Recommended with", one row per add-on of this edition, each with
+  its own button. The section is not drawn while the app is not installed or has no add-ons.
+- **On the add-on's page**: "Add-on for NAME" beside the publisher, a link to the app. Opened while the app is not
+  installed (`AGORA_PAGE=detail:<id>`), the page says "Needs NAME", also a link, where Get would be, and nothing can be
+  installed from it.
+- **Buttons**: an installed add-on has **Open** only when its entry names something to start (`launch`); otherwise the
+  word "Installed". **Remove** is on its page. An update for an installed add-on is offered like any other, on the
+  Updates page too.
+- **Removing the app**: with add-ons installed, Remove asks first and names them. A yes removes them and the app in one
+  job, the add-ons first. From the repositories that is one `pacman -Rs` call that names the add-ons' packages and then
+  the app's, so all of it happens or none. A component is two steps: `pacman -Rs` for the add-ons' packages, then the
+  component command's `remove ID`. A step that fails ends the job and the next one does not start. Each root step is a
+  call the root helper already accepted (`pkg-root` with `pacman -Rs` and plain names): there is no new privileged
+  command. For entries that are not reviewed the same commands run in the terminal, joined with `&&`. An add-on that is
+  half installed is removed too (the packages of it that are there), and one marked `preinstalled` is left alone.
+- **Added repositories cannot use the key**: their entry stays an ordinary, unreviewed one, so it can neither hide itself
+  nor appear on another app's page, and an entry of theirs with a parent's `id` does not become the parent.
+
+Tested in `packages/market/src/catalog.rs` on `packages/market/test-catalog.json` (hidden without its parent, listed with
+it, hidden in another edition, never shown without a parent in this edition, search, the counts, a component's own
+package, what the button offers, the removal order, an added repository) and in `src/install.rs` (a job's steps run in
+order and stop at the first failure; the removal's first step passes `pkg-root`'s own check).
+
 ## Known limitations
 Plugins from the Omarchy registry are not installed (the ones wanted were rewritten in Rust, above). No ratings, no pin to the start menu from an app's page, and searches are not remembered. (Pin to dock is on an installed app's page when it has a menu
 entry; `yggdrasil_conf::dock`, which the panel re-reads within a second.)
@@ -70,7 +111,7 @@ Installs, removals and updates of **reviewed** apps now run inside the Marketpla
 - **Bar:** downloading and installing are two stretches of one bar (each half, when there was a download; pacman's per-file download bars and its `(n/m)` install counts are read), it never goes backwards, it starts moving the moment the job begins, moves on gently while a build gives no numbers, and is eased toward each new value so it glides.
 
 ## Editions: Labyrinth and LykanOS
-The Marketplace is shared by Labyrinth OS and LykanOS (the Artifex ecosystem; [LykanOS](https://github.com/Artifex-Technologies/LykanOS)). The integration's `edition`, else `/etc/os-release` `ID=`, picks the edition (`AGORA_EDITION=lykanos` tries the other one). An app in the catalog can carry `"editions": ["lykanos"]` and is then listed only there; no `editions` means both. LykanOS's `ID=` is `lykanos`; Labyrinth's catalog still marks its LykanOS-only entries with the old name `chymaera`, so they have to be renamed there to show on LykanOS. LykanOS-only today: Ghidra and reverse engineering, Wireshark. Penetration-testing tools such as Argus go in the same way (add the entry with `"editions": ["lykanos"]` once it has a package or a source). Labyrinth's own listing and descriptions say nothing about penetration testing: Sarina is described as a helper and companion. Repositories users add cannot set `editions`. Not changed: the Labyrinth image still contains the reverse-engineering component and its preset (`components.json`, `labyrinth-rea`); say if LykanOS-only components should leave the Labyrinth image too.
+The Marketplace is shared by Labyrinth OS and LykanOS (the Artifex ecosystem; [LykanOS](https://github.com/Artifex-Technologies/LykanOS)). The integration's `edition`, else `/etc/os-release` `ID=`, picks the edition (`AGORA_EDITION=lykanos` tries the other one). An app in the catalog can carry `"editions": ["lykanos"]` and is then listed only there; no `editions` means both. LykanOS's `ID=` is `lykanos`, and that is the name both catalogs use for it. An add-on (above) takes `editions` like any entry, so an app can have add-ons that only one edition lists. LykanOS-only today: Ghidra and reverse engineering, Wireshark. Tools only LykanOS lists, such as Argus, go in the same way (add the entry with `"editions": ["lykanos"]` once it has a package or a source). Labyrinth's own listing describes Sarina as a helper and companion. Repositories users add cannot set `editions`. Not changed: the Labyrinth image still contains the reverse-engineering component and its preset (`components.json`, `labyrinth-rea`); say if LykanOS-only components should leave the Labyrinth image too.
 
 ## Updates
 The Updates page does not trust pacman's local database, which is only as fresh as the last `pacman -Sy`. It looks for itself, in the background and again every half hour while the window is open: the repositories through a private copy of the sync databases (like `checkupdates`, refreshed under `fakeroot` with a copy of pacman.conf that does not check signatures, because without root the keyring cannot be read; the list is only names and versions, the update itself still checks everything), and the AUR with `yay -Qua`. **The system's own builds** (the `local_builds` list in its catalog and the folders in the integration's `own_builds`, on Labyrinth `/usr/share/labyrinth/pkgbuilds`: Sarina, Heimdall, Limbo, the WhiteSur themes ...) are left out, because the AUR has unrelated packages with the same names (a different `heimdall-git`, a different WhiteSur version). "Update all" is one run of `yay -Syu --noconfirm --sudo /usr/lib/agora/sudo --ignore <those>`: yay's root steps go through

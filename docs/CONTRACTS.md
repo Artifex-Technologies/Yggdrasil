@@ -29,6 +29,22 @@ the system image lacks (mkarchiso empties its /boot) are copied from the same pa
 update. Used by: Labyrinth OS's installer integration (`memtest86+-efi`, so GRUB's memory tester entry is there from the first
 start).
 
+### The operating system's catalog file (`catalog` in a `packages` integration file)
+
+The JSON file Agora lists apps from: `apps` (each with `id`, `name`, `category`, `subcategory`, a `source` of type `pacman`,
+`aur`, `flatpak` or `component`, and optional keys), `featured`, `tile_colors`, `local_builds`, `aur_updates_ok`
+([MARKETPLACE.md](MARKETPLACE.md), "Writing a catalog file"). Unknown keys are ignored, so an older Agora accepts a newer
+file. Keys read only from this file, never from a repository a user added: `reviewed`, `publisher`, `editions`,
+`preinstalled`, `repo`, `appstream`, `flathub`, `logo`, `icon_url`, `recommends`, `addon_of`, and `component` sources.
+
+`addon_of` names the `id` of another entry of the same file: the entry is then that app's add-on, listed nowhere until the
+parent's own package is installed, and then on the parent's page ([MARKETPLACE.md](MARKETPLACE.md), "Add-ons"). The parent
+must be listed by the same edition and must not be an add-on itself, or the add-on is never listed. For a `component`
+parent the own package is the `pkgbuild` of that component in the integration's `components` file. An Agora from before
+this key ignores it and lists the add-on as an app of its own, with Get: a catalog with add-ons belongs with an Agora that
+has the key.
+Used by: Labyrinth OS (`/usr/share/labyrinth/agora/catalog.json`), LykanOS (`/usr/share/lykanos/agora/catalog.json`).
+
 ### The assistant's update verdict (`update_verdict` in an `assistant` integration file)
 
 A file whose first line is `approved` or `held`, then one `name old -> new` line per update tried; Settings > General >
