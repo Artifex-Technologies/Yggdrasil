@@ -188,8 +188,10 @@ pub fn parse_catalog(text: &str, from: &str, trusted: bool) -> Result<Catalog, S
         if id.is_empty() || name.is_empty() {
             continue;
         }
-        // package and app names go to a shell: refuse anything but plain names
-        let plain = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+@".contains(c));
+        // package and app names go to a shell: refuse anything but plain names. And to pacman, yay and flatpak, which read a
+        // name that starts with "-" as an option: "--noconfirm" among an entry's packages would answer the very prompts the
+        // terminal is there to show (no package, Flatpak or component is named like that)
+        let plain = |x: &str| !x.is_empty() && !x.starts_with('-') && x.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+@".contains(c));
         let ok = match &source {
             Source::Pacman(p) | Source::Aur(p) => !p.is_empty() && p.iter().all(|x| plain(x)),
             Source::Flatpak(x) | Source::Component(x) => plain(x),
@@ -960,6 +962,18 @@ mod tests {
         assert_eq!(c.apps.len(), 1);
         assert_eq!(c.apps[0].id, "c");
         assert!(!c.apps[0].reviewed, "an added repository cannot mark itself reviewed");
+        // a name that pacman, yay or flatpak would read as an option is no name: "--noconfirm" among the packages would
+        // answer the prompts an entry that is not reviewed is run in a terminal for
+        let t = r#"{"name":"x","apps":[
+          {"id":"a","name":"A","category":"Work","source":{"type":"pacman","packages":["fine","--noconfirm"]}},
+          {"id":"b","name":"B","category":"Work","source":{"type":"aur","packages":["-dd","fine"]}},
+          {"id":"c","name":"C","category":"Work","source":{"type":"flatpak","app":"--system"}},
+          {"id":"d","name":"D","category":"Work","source":{"type":"component","id":"-x"}},
+          {"id":"e","name":"E","category":"Work","source":{"type":"pacman","packages":["fine-name","lib32-fine","a-b"]}}]}"#;
+        for trusted in [false, true] {
+            let c = parse_catalog(t, "x", trusted).unwrap();
+            assert_eq!(c.apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["e"], "a dash inside a name is fine");
+        }
     }
 
     #[test]

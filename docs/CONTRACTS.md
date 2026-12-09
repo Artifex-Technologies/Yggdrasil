@@ -34,7 +34,8 @@ start).
 The JSON file Agora lists apps from: `apps` (each with `id`, `name`, `category`, `subcategory`, a `source` of type `pacman`,
 `aur`, `flatpak` or `component`, and optional keys), `featured`, `tile_colors`, `local_builds`, `aur_updates_ok`
 ([MARKETPLACE.md](MARKETPLACE.md), "Writing a catalog file"). Unknown keys are ignored, so an older Agora accepts a newer
-file. Keys read only from this file, never from a repository a user added: `reviewed`, `publisher`, `editions`,
+file. A source's package names, Flatpak app and component id are letters, digits and `-_.+@` and do not start with `-`;
+an entry with any other name is not listed. Keys read only from this file, never from a repository a user added: `reviewed`, `publisher`, `editions`,
 `preinstalled`, `repo`, `appstream`, `flathub`, `logo`, `icon_url`, `recommends`, `addon_of`, and `component` sources.
 
 `addon_of` names the `id` of another entry of the same file: the entry is then that app's add-on, listed nowhere until the
