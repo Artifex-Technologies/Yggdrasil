@@ -378,10 +378,22 @@ pub fn resize_edges(ctx: &egui::Context) {
     }
 }
 
-/// A hairline around the window, so its edge stays visible against a dark background now that the
-/// system frame (and its shadow) is gone.
+/// Whether Yggdrasil's own compositor runs the session: it draws every window's border (rounded, in the accent colour) and
+/// clips the window's picture to its rounded corners, so an app draws no edge of its own there.
+fn own_compositor() -> bool {
+    static OWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OWN.get_or_init(|| names_yggdrasil(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()))
+}
+
+fn names_yggdrasil(desktop: &str) -> bool {
+    desktop.split(':').any(|d| d.eq_ignore_ascii_case("yggdrasil") || d.eq_ignore_ascii_case("yggdrasil-compositor"))
+}
+
+/// A hairline around the window, so its edge stays visible against a dark background where nothing else draws one (a
+/// window in another compositor, the login screen's cage). Under Yggdrasil's own compositor it draws nothing: its square
+/// line there doubled the compositor's rounded border, ran across the close button and was cut off at the rounded corners.
 pub fn outline(ctx: &egui::Context, pal: &Palette) {
-    if maximized(ctx) || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+    if own_compositor() || maximized(ctx) || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
         return;
     }
     let rect = ctx.viewport_rect().shrink(0.5);
@@ -399,6 +411,15 @@ mod tests {
 
     /// YGG-75: a compositor's "maximized" for a floating window is not taken; a window that fills its screen beside a bar
     /// is; without sizes the compositor's word stands.
+    #[test]
+    fn the_own_compositor_draws_the_border_so_the_app_draws_none() {
+        assert!(names_yggdrasil("Yggdrasil"));
+        assert!(names_yggdrasil("Yggdrasil-Compositor:Yggdrasil"));
+        assert!(!names_yggdrasil(""));
+        assert!(!names_yggdrasil("sway"));
+        assert!(!names_yggdrasil("KDE:Yggdrasilish"));
+    }
+
     #[test]
     fn maximized_means_the_window_fills_its_screen() {
         let screen = Some(vec2(3440.0, 1440.0));
