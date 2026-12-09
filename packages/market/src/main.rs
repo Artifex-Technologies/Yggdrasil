@@ -313,6 +313,8 @@ impl App {
                     // a stalled job cancelled to run again (YGG-194)
                     if self.retry.remove(&id) {
                         if let Some((name, op, steps, undo)) = self.last_cmd.get(&id).cloned() {
+                            // from the step it stopped at: the ones before it ended well (an app's add-ons are gone)
+                            let steps = self.job_snapshot(&id).map(|j| j.rest(&steps).to_vec()).unwrap_or(steps);
                             self.start_job(ctx, &id, &name, op, steps, undo);
                         }
                     }
@@ -456,7 +458,8 @@ impl App {
         });
         let (label, kind) = if let Some(l) = running_label {
             (l, "busy")
-        } else if self.busy.contains(&e.id) {
+        } else if self.busy.contains(&e.id) || catalog::parent_of(&self.apps, e).is_some_and(|p| self.leaving(&self.apps[p].id)) {
+            // in a terminal; or an add-on whose parent is being removed: nothing is done to it meanwhile (`must_wait`)
             ("...".to_string(), "busy")
         } else {
             match catalog::offer(&self.apps, &self.installed, e) {
@@ -516,11 +519,29 @@ impl App {
         self.job_snapshot(id).map(|j| j.status.active()).unwrap_or(false)
     }
 
+    /// Whether an entry is being removed, or may be: a removal that waits or runs here, or a job in a terminal (which
+    /// does not say what it is).
+    fn leaving(&self, id: &str) -> bool {
+        self.busy.contains(id) || self.job_snapshot(id).is_some_and(|j| j.status.active() && j.op == install::Op::Remove)
+    }
+
+    /// Whether a job on this entry has to wait for its family (`catalog::must_wait`): an add-on while its parent is being
+    /// removed, an app's removal while one of its add-ons is at work, here or in a terminal.
+    fn must_wait(&self, idx: usize, removing: bool) -> bool {
+        catalog::must_wait(
+            &self.apps,
+            idx,
+            removing,
+            |p| self.leaving(&self.apps[p].id),
+            |a| self.is_running(&self.apps[a].id) || self.busy.contains(&self.apps[a].id),
+        )
+    }
+
     /// Install, reinstall or remove an entry. Reviewed apps run here with progress (the password asked for in the desktop's own box);
     /// anything else opens a terminal, where the prompts can be read first.
     fn run_job(&mut self, ctx: &egui::Context, idx: usize, op: install::Op) {
         let e = self.apps[idx].clone();
-        if self.is_running(&e.id) {
+        if self.is_running(&e.id) || self.must_wait(idx, op == install::Op::Remove) {
             return;
         }
         // an add-on is never installed without its parent, whatever asked for it
@@ -584,6 +605,9 @@ impl App {
 
     /// REMOVE on an app's page: at once, or after a yes when installed add-ons go with it (`remove_dialog` names them).
     fn ask_remove(&mut self, ctx: &egui::Context, idx: usize) {
+        if self.must_wait(idx, true) {
+            return;
+        }
         if catalog::installed_addons(&self.apps, &self.installed, idx).is_empty() {
             self.run_job(ctx, idx, install::Op::Remove);
         } else {
@@ -668,7 +692,7 @@ impl App {
                 let text = match &status {
                     install::Status::Done => format!("{name} {}", op.done()),
                     install::Status::Failed(why) => format!("{name}: {why}"),
-                    install::Status::Cancelled => format!("{name}: cancelled, nothing was kept"),
+                    install::Status::Cancelled => format!("{name}: cancelled, {}", op.cancelled()),
                     install::Status::Running | install::Status::Queued => String::new(),
                 };
                 // only a finished install goes in the history: not a cancelled or failed one, and not a removal or an update
@@ -1458,7 +1482,13 @@ impl App {
         // reinstall: only for reviewed apps, where it can run here with progress (and never an add-on whose parent is gone:
         // its package would bring the parent back half set up)
         let with_parent = catalog::shown(&self.apps, &self.installed, &e);
-        if installed && idle && e.reviewed && with_parent && install::command(&e, install::Op::Reinstall).is_some() {
+        if installed
+            && idle
+            && e.reviewed
+            && with_parent
+            && !self.must_wait(idx, false)
+            && install::command(&e, install::Op::Reinstall).is_some()
+        {
             ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(rect.left_top() + vec2(x, 92.0), vec2(108.0, 30.0))), |ui| {
                 let (r, resp) = ui.allocate_exact_size(vec2(108.0, 30.0), Sense::click());
                 ui.painter().rect_filled(r, CornerRadius::same(255), if resp.hovered() { self.pal.hover } else { self.pal.field });
@@ -1469,7 +1499,9 @@ impl App {
             });
             x += 118.0;
         }
-        if can_remove && idle {
+        // not while the family is at work in a way a removal would cross (`must_wait`)
+        let can_remove = can_remove && idle && !self.must_wait(idx, true);
+        if can_remove {
             // the same pill as OPEN, beside it, with red text
             ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(rect.left_top() + vec2(x, 92.0), vec2(92.0, 30.0))), |ui| {
                 let (r, resp) = ui.allocate_exact_size(vec2(92.0, 30.0), Sense::click());
@@ -1480,7 +1512,7 @@ impl App {
                 }
             });
         }
-        if can_remove && idle {
+        if can_remove {
             x += 102.0;
         }
         // pin to (or take off) the dock: an installed app with a menu entry
@@ -1658,7 +1690,7 @@ impl App {
                 }
             });
         }
-        if let Some(script) = catalog::install_script(&e) {
+        if let Some(script) = catalog::shown_install_script(&self.apps, &self.installed, &e) {
             ui.add_space(6.0);
             ui.label(
                 RichText::new(if e.reviewed {

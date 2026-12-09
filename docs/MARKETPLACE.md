@@ -65,7 +65,7 @@ found on its app's page, not in the lists.
   its own button. The section is not drawn while the app is not installed or has no add-ons.
 - **On the add-on's page**: "Add-on for NAME" beside the publisher, a link to the app. Opened while the app is not
   installed (`AGORA_PAGE=detail:<id>`), the page says "Needs NAME", also a link, where Get would be, and nothing can be
-  installed from it.
+  installed from it; the "Installing runs: ..." line under Information is left out too.
 - **Buttons**: an installed add-on has **Open** only when its entry names something to start (`launch`); otherwise the
   word "Installed". **Remove** is on its page. An update for an installed add-on is offered like any other, on the
   Updates page too.
@@ -76,13 +76,20 @@ found on its app's page, not in the lists.
   call the root helper already accepted (`pkg-root` with `pacman -Rs` and plain names): there is no new privileged
   command. For entries that are not reviewed the same commands run in the terminal, joined with `&&`. An add-on that is
   half installed is removed too (the packages of it that are there), and one marked `preinstalled` is left alone.
+- **A removal that stops part-way**: a cancel between the two steps starts no second step, and the card says "what was
+  already removed stays removed" (a cancelled install is taken back; a removal is not). Retry on a stalled job runs it
+  again from the step it stopped at, so add-ons that are gone are not removed a second time.
+- **Jobs of one family do not cross**: while an app is being removed, nothing is done to its add-ons (their button shows
+  "..."), because an add-on installed then would bring the app's package back by dependency; and Remove is not on an
+  app's page while one of its add-ons is being installed, updated or removed.
 - **Added repositories cannot use the key**: their entry stays an ordinary, unreviewed one, so it can neither hide itself
   nor appear on another app's page, and an entry of theirs with a parent's `id` does not become the parent.
 
 Tested in `packages/market/src/catalog.rs` on `packages/market/test-catalog.json` (hidden without its parent, listed with
 it, hidden in another edition, never shown without a parent in this edition, search, the counts, a component's own
-package, what the button offers, the removal order, an added repository) and in `src/install.rs` (a job's steps run in
-order and stop at the first failure; the removal's first step passes `pkg-root`'s own check).
+package, what the button offers, the removal order, which jobs wait for their family, an added repository) and in
+`src/install.rs` (a job's steps run in order and stop at the first failure; a cancel starts no further step; a job run
+again starts at the step it stopped at; the removal's first step passes `pkg-root`'s own check).
 
 ## Known limitations
 Plugins from the Omarchy registry are not installed (the ones wanted were rewritten in Rust, above). No ratings, no pin to the start menu from an app's page, and searches are not remembered. (Pin to dock is on an installed app's page when it has a menu

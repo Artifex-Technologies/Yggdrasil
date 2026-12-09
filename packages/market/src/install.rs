@@ -43,6 +43,14 @@ impl Op {
             Op::UpdateAll => "completed",
         }
     }
+    /// What a cancelled job leaves, in words. A cancelled install is taken back; a removal is not: what was removed
+    /// before the cancel (the add-ons of an app, removed before it) stays removed.
+    pub fn cancelled(self) -> &'static str {
+        match self {
+            Op::Remove => "what was already removed stays removed",
+            _ => "what it had downloaded or installed was removed",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -738,15 +746,9 @@ pub fn run(
         }
         let mut code = Some(0);
         for (n, (prog, args)) in steps.iter().enumerate() {
-            {
-                let mut g = j.lock().unwrap();
-                // cancelled between two steps: the next one never starts
-                if g.cancel_requested {
-                    break;
-                }
-                if n > 0 {
-                    g.next_step();
-                }
+            // cancelled between two steps: the next one never starts
+            if j.lock().unwrap().cancel_requested {
+                break;
             }
             let mut c = Command::new(prog);
             if let Some(s) = socket {
@@ -792,9 +794,14 @@ pub fn run(
                 let _ = r.join();
             }
             // the step's programs are gone: a cancel from here on signals nothing (the number may be another program's by then)
-            j.lock().unwrap().pid = None;
+            let mut g = j.lock().unwrap();
+            g.pid = None;
             if code != Some(0) {
                 break;
+            }
+            // it ended well: the job is on the next one from here, whatever happens before that one starts (`Job::rest`)
+            if n + 1 < steps.len() {
+                g.next_step();
             }
         }
         *own::CURRENT.lock().unwrap() = None;
@@ -826,7 +833,7 @@ pub fn run(
                     g.frac = Some(1.0);
                     g.phase = "Done".into();
                 }
-                Status::Cancelled => g.phase = "Cancelled; what it had downloaded or installed was removed".into(),
+                Status::Cancelled => g.phase = format!("Cancelled; {}", g.op.cancelled()),
                 _ => {}
             }
         }
@@ -889,6 +896,13 @@ impl Job {
         (self.step > 0 || self.frac.is_some()).then(|| (self.step.min(steps - 1) as f32 + self.frac.unwrap_or(0.0)) / steps as f32)
     }
 
+    /// What is left of `steps` (the ones this job was started with) when it is run again: the step it stopped at and
+    /// those after it. The steps before it ended well and are not run twice: the add-ons that were removed are not there
+    /// to remove again, and pacman would end the job at "target not found".
+    pub fn rest<'a>(&self, steps: &'a [Step]) -> &'a [Step] {
+        &steps[self.step.min(steps.len().saturating_sub(1))..]
+    }
+
     /// The next step begins: what was read of the one before (its downloads, its counts) is not the new one's.
     fn next_step(&mut self) {
         self.step += 1;
@@ -915,8 +929,17 @@ impl Job {
 pub const KEEP_JOBS: usize = 20;
 
 /// Where each job's output is kept: ~/.local/state/yggdrasil/agora/jobs.
+#[cfg(not(test))]
 pub fn jobs_dir() -> PathBuf {
     yggdrasil_conf::dirs::state().join("agora/jobs")
+}
+
+/// In the tests: a folder of their own, so the jobs they run leave nothing in the account's state folder (where they
+/// would show under Activity, and push real jobs' outputs out of the KEEP_JOBS kept). One folder for every run, so it
+/// never holds more than KEEP_JOBS files.
+#[cfg(test)]
+pub fn jobs_dir() -> PathBuf {
+    std::env::temp_dir().join("agora-test-jobs")
 }
 
 fn unix_now() -> i64 {
@@ -1341,6 +1364,109 @@ mod tests {
         assert_eq!(wait(&kept).status, Status::Done);
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "add-on\nparent\n");
         let _ = std::fs::remove_file(&log);
+    }
+
+    /// YGG-402: a job that stopped is run again (Retry) from the step it stopped at. The steps before it ended well: an
+    /// app's add-ons that were removed are not removed a second time, which pacman would end with "target not found".
+    #[test]
+    fn a_job_run_again_starts_at_the_step_it_stopped_at() {
+        let log = std::env::temp_dir().join(format!("agora-again-{}", std::process::id()));
+        let _ = std::fs::remove_file(&log);
+        let step =
+            |text: &str, code: u8| -> Step { ("sh".into(), vec!["-c".into(), format!("echo {text} >> '{}'; exit {code}", log.display())]) };
+        // the add-ons went, then the app's own removal failed
+        let steps = vec![step("add-on", 0), step("parent", 3)];
+        let job = queued("again", "Again", Op::Remove);
+        run(job.clone(), steps.clone(), Undo::default(), || {}, |_| {});
+        let j = wait(&job);
+        assert!(matches!(j.status, Status::Failed(ref w) if w.contains("code 3")), "{:?}", j.status);
+        assert_eq!(j.step, 1, "it stopped at the second step");
+        assert_eq!(j.rest(&steps), &steps[1..]);
+        let again = queued("again", "Again", Op::Remove);
+        run(again.clone(), j.rest(&steps).to_vec(), Undo::default(), || {}, |_| {});
+        assert_eq!(wait(&again).steps, 1);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "add-on\nparent\nparent\n", "the add-on's step ran once");
+        let _ = std::fs::remove_file(&log);
+        // the first step is the one that failed: all of it again
+        let steps = vec![step("add-on", 3), step("parent", 0)];
+        let job = queued("again", "Again", Op::Remove);
+        run(job.clone(), steps.clone(), Undo::default(), || {}, |_| {});
+        let j = wait(&job);
+        assert_eq!(j.step, 0);
+        assert_eq!(j.rest(&steps), &steps[..]);
+        let _ = std::fs::remove_file(&log);
+        // one step, as every job but such a removal has: that step; and nothing of nothing
+        let one = vec![step("only", 0)];
+        let mut j = self::job();
+        assert_eq!(j.rest(&one), &one[..]);
+        assert!(j.rest(&[]).is_empty());
+        // a step count that does not fit the steps given never reaches past them
+        j.step = 7;
+        assert_eq!(j.rest(&steps), &steps[1..]);
+    }
+
+    /// YGG-402: a cancel stops the step that runs and starts no further one, and a cancelled removal does not say that
+    /// anything was put back: what the steps before it removed stays removed.
+    #[test]
+    fn a_cancel_stops_the_running_step_and_starts_no_other() {
+        let marker = std::env::temp_dir().join(format!("agora-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let first: Step = ("sh".into(), vec!["-c".into(), "echo started; exec sleep 30".into()]);
+        let second: Step = ("sh".into(), vec!["-c".into(), format!("echo second > '{}'", marker.display())]);
+        let job = queued("stop", "Stop", Op::Remove);
+        run(job.clone(), vec![first, second], Undo::default(), || {}, |_| {});
+        for _ in 0..100 {
+            if job.lock().unwrap().log.iter().any(|l| l == "started") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        request_cancel(&job);
+        let j = wait(&job);
+        assert_eq!(j.status, Status::Cancelled);
+        assert_eq!(j.step, 0);
+        assert!(!marker.exists(), "the second step never started");
+        assert_eq!(j.phase, "Cancelled; what was already removed stays removed");
+        assert_eq!(Op::Install.cancelled(), "what it had downloaded or installed was removed", "an install is taken back");
+        // cancelled while the first step was ending (it takes no signal and ends well): the second never starts, and the
+        // job stands at the second, so run again it does not repeat the first
+        let first: Step = ("sh".into(), vec!["-c".into(), "trap '' TERM; echo first; sleep 0.3".into()]);
+        let second: Step = ("sh".into(), vec!["-c".into(), format!("echo second > '{}'", marker.display())]);
+        let steps = vec![first, second];
+        let job = queued("stop", "Stop", Op::Remove);
+        let seen = job.clone();
+        let cancel_once_heard = move || {
+            let heard = seen.lock().unwrap().log.iter().any(|l| l == "first");
+            if heard {
+                request_cancel(&seen);
+            }
+        };
+        run(job.clone(), steps.clone(), Undo::default(), cancel_once_heard, |_| {});
+        let j = wait(&job);
+        assert_eq!(j.status, Status::Cancelled);
+        assert!(!marker.exists(), "cancelled between the two: the second never started");
+        assert_eq!(j.step, 1, "the first ended well");
+        assert_eq!(j.rest(&steps), &steps[1..]);
+    }
+
+    /// The jobs the tests run keep their output in a folder of the tests' own, not in the account's state folder (where
+    /// Agora's Activity page would list them and real jobs' outputs would be pushed out).
+    #[test]
+    fn a_test_jobs_output_stays_out_of_the_accounts_state_folder() {
+        assert!(jobs_dir().starts_with(std::env::temp_dir()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let job = queued("kept-apart", "Kept apart", Op::Install);
+        run(
+            job,
+            vec![("sh".into(), vec!["-c".into(), "echo done".into()])],
+            Undo::default(),
+            || {},
+            move |s| {
+                let _ = tx.send(s);
+            },
+        );
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(Status::Done));
+        assert!(jobs_dir().is_dir(), "written where the tests say");
     }
 
     /// The bar of a job with several steps: each step an equal share, and one step is the step's own progress as before.

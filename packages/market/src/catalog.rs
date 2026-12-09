@@ -798,6 +798,19 @@ pub fn installed_addons(apps: &[Entry], installed: &Installed, parent: usize) ->
     addons_of(apps, parent).into_iter().filter(|&i| !apps[i].preinstalled && installed.part(&apps[i]).is_some()).collect()
 }
 
+/// Whether a job on `apps[idx]` has to wait for the rest of its family, because the two would cross. Nothing is done to
+/// an add-on while its parent is on its way out (`leaving`): installed then, its package would bring the parent's back by
+/// dependency once it was gone, without the parent's set-up. And an app is not removed while one of its add-ons is at
+/// work (`busy`): an add-on that lands after the removal was put together is not among the ones removed first, and pacman
+/// refuses the app.
+pub fn must_wait(apps: &[Entry], idx: usize, removing: bool, leaving: impl Fn(usize) -> bool, busy: impl Fn(usize) -> bool) -> bool {
+    let Some(e) = apps.get(idx) else { return false };
+    match parent_of(apps, e) {
+        Some(parent) => leaving(parent),
+        None => removing && addons_of(apps, idx).into_iter().any(busy),
+    }
+}
+
 /// The entries with an update waiting, by index. Not made from `listed`: an installed add-on's update is offered even
 /// when its parent is gone.
 pub fn with_updates(apps: &[Entry], installed: &Installed) -> Vec<usize> {
@@ -862,6 +875,16 @@ pub fn offer(apps: &[Entry], installed: &Installed, e: &Entry) -> Offer {
     } else {
         Offer::Get
     }
+}
+
+/// The install command an entry's page shows under Information ("Installing runs: ..."): `install_script`, but none
+/// for an add-on whose parent is not installed. Its page offers no Get then, and does not hand out the command that would
+/// install it by its package alone either.
+pub fn shown_install_script(apps: &[Entry], installed: &Installed, e: &Entry) -> Option<String> {
+    if offer(apps, installed, e) == Offer::NeedsParent {
+        return None;
+    }
+    install_script(e)
 }
 
 #[cfg(test)]
@@ -1248,6 +1271,12 @@ mod tests {
         assert_eq!(ids(&apps, &with_updates(&apps, &orphaned)), ["krita-brushes"], "but its update is");
         orphaned.updates.clear();
         assert_eq!(offer(&apps, &orphaned, e("krita-brushes")), Offer::Installed);
+        // the page of an add-on that cannot be had does not show the command that would install it either
+        assert_eq!(shown_install_script(&apps, &have(&[]), e("krita-brushes")), None);
+        assert_eq!(shown_install_script(&apps, &have(&["krita-storyboard-data"]), e("krita-storyboard")), None);
+        assert_eq!(shown_install_script(&apps, &parent_only, e("krita-brushes")).unwrap(), "sudo pacman -S --needed krita-brushes");
+        assert_eq!(shown_install_script(&apps, &all, e("krita-brushes")).unwrap(), "sudo pacman -S --needed krita-brushes");
+        assert_eq!(shown_install_script(&apps, &have(&[]), e("krita")).unwrap(), "sudo pacman -S --needed krita", "an app: as before");
         // a plugin is viewed, whatever else
         let plugin = parse_omarchy(r#"{"sources":[{"repo":"https://github.com/a/b","plugins":{"io.a.x":{}}}]}"#, "Omarchy").unwrap();
         assert_eq!(offer(&plugin.apps, &all, &plugin.apps[0]), Offer::View);
@@ -1323,5 +1352,39 @@ mod tests {
         assert_eq!(ids(&apps, &installed_addons(&apps, &on, krita)), ["krita-storyboard"]);
         // and another app's add-ons are not this one's
         assert!(installed_addons(&apps, &have(&["ghidra", "krita-brushes"]), at(&apps, "ghidra")).is_empty());
+    }
+
+    /// Jobs of one family that would cross wait: an add-on asked for while its parent is being removed would bring the
+    /// parent's package back by dependency (the half set-up parent add-ons are hidden to avoid), and an app removed while
+    /// an add-on of it is still being installed is refused by pacman.
+    #[test]
+    fn an_add_on_waits_while_its_parent_leaves_and_an_app_while_its_add_ons_work() {
+        let apps = sample("plain");
+        let (krita, brushes, story, gimp) =
+            (at(&apps, "krita"), at(&apps, "krita-brushes"), at(&apps, "krita-storyboard"), at(&apps, "gimp"));
+        let no = |_: usize| false;
+        for i in 0..apps.len() {
+            assert!(!must_wait(&apps, i, false, no, no) && !must_wait(&apps, i, true, no, no), "nothing at work: nothing waits");
+        }
+        // the parent on its way out: nothing is done to its add-ons meanwhile; nobody else waits
+        let leaving = |i: usize| i == krita;
+        assert!(must_wait(&apps, brushes, false, leaving, no), "not installed: its package would bring Krita back");
+        assert!(must_wait(&apps, story, false, leaving, no));
+        assert!(must_wait(&apps, brushes, true, leaving, no), "nor removed: the parent's job is doing that");
+        assert!(!must_wait(&apps, gimp, false, leaving, no));
+        assert!(
+            !must_wait(&apps, krita, false, leaving, no) && !must_wait(&apps, krita, true, leaving, no),
+            "its own job is not its family"
+        );
+        // a parent that is only at work (an update) holds nothing: the add-on asks whether it leaves
+        assert!(!must_wait(&apps, brushes, false, no, |i| i == krita));
+        // an add-on at work: its parent is not removed meanwhile, but may be updated; other apps and add-ons are free
+        let busy = |i: usize| i == brushes;
+        assert!(must_wait(&apps, krita, true, no, busy));
+        assert!(!must_wait(&apps, krita, false, no, busy));
+        assert!(!must_wait(&apps, gimp, true, no, busy));
+        assert!(!must_wait(&apps, story, false, no, busy) && !must_wait(&apps, story, true, no, busy));
+        // an entry that is not there waits for nothing
+        assert!(!must_wait(&apps, apps.len(), true, leaving, busy));
     }
 }
