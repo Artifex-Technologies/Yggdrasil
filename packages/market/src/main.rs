@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use catalog::{Catalog, Entry, Installed, Repo, Source};
+use catalog::{Catalog, Entry, Installed, Offer, Repo, Source};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, UiBuilder,
 };
@@ -87,7 +87,7 @@ struct App {
     /// The operating system's catalog as it was when the list of apps was last built (`catalog::os_catalog_mark`).
     catalog_mark: u64,
     show_log: HashSet<String>,
-    /// What each entry's last job ran (its name, what it did, the program and arguments, what a cancel removes), for Retry;
+    /// What each entry's last job ran (its name, what it did, its commands, what a cancel removes), for Retry;
     /// the entries whose stalled job is being cancelled to run again (YGG-194); a kept output being read (its first line and
     /// its text).
     last_cmd: HashMap<String, LastCmd>,
@@ -101,6 +101,8 @@ struct App {
     add_kind: usize,
     add_confirm: bool,
     pending_add: Option<Repo>,
+    /// The app whose REMOVE waits for a yes, because add-ons of it are installed and go with it: its index and id.
+    confirm_remove: Option<(usize, String)>,
     status: String,
     // more about the app being looked at
     details: HashMap<String, Option<details::Details>>,
@@ -174,6 +176,7 @@ impl App {
             add_kind: 0,
             add_confirm: false,
             pending_add: None,
+            confirm_remove: None,
             status: String::new(),
             details: HashMap::new(),
             details_loading: HashSet::new(),
@@ -309,8 +312,10 @@ impl App {
                     self.busy.remove(&id);
                     // a stalled job cancelled to run again (YGG-194)
                     if self.retry.remove(&id) {
-                        if let Some((name, op, prog, args, undo)) = self.last_cmd.get(&id).cloned() {
-                            self.start_job(ctx, &id, &name, op, prog, args, undo);
+                        if let Some((name, op, steps, undo)) = self.last_cmd.get(&id).cloned() {
+                            // from the step it stopped at: the ones before it ended well (an app's add-ons are gone)
+                            let steps = self.job_snapshot(&id).map(|j| j.rest(&steps).to_vec()).unwrap_or(steps);
+                            self.start_job(ctx, &id, &name, op, steps, undo);
                         }
                     }
                     // the next waiting package operation's turn
@@ -448,23 +453,39 @@ impl App {
             if j.status == install::Status::Queued {
                 "Waiting".to_string()
             } else {
-                j.frac.map(|f| format!("{}%", (f * 100.0) as u32)).unwrap_or_else(|| "...".into())
+                j.whole().map(|f| format!("{}%", (f * 100.0) as u32)).unwrap_or_else(|| "...".into())
             }
         });
         let (label, kind) = if let Some(l) = running_label {
             (l, "busy")
-        } else if self.busy.contains(&e.id) {
+        } else if self.busy.contains(&e.id) || catalog::parent_of(&self.apps, e).is_some_and(|p| self.leaving(&self.apps[p].id)) {
+            // in a terminal; or an add-on whose parent is being removed: nothing is done to it meanwhile (`must_wait`)
             ("...".to_string(), "busy")
-        } else if matches!(e.source, Source::Plugin { .. }) {
-            ("VIEW".to_string(), "view")
-        } else if self.installed.update_for(e) {
-            ("UPDATE".to_string(), "get")
-        } else if self.installed.has(e) {
-            ("OPEN".to_string(), "open")
         } else {
-            ("GET".to_string(), "get")
+            match catalog::offer(&self.apps, &self.installed, e) {
+                Offer::View => ("VIEW".to_string(), "view"),
+                Offer::Update => ("UPDATE".to_string(), "get"),
+                Offer::Open => ("OPEN".to_string(), "open"),
+                Offer::Get => ("GET".to_string(), "get"),
+                // not buttons: an installed add-on with nothing to start says so, and one whose parent is missing offers
+                // nothing here (its page names the parent)
+                Offer::Installed => ("Installed".to_string(), "word"),
+                Offer::NeedsParent => (String::new(), "word"),
+            }
         };
         let size = if big { vec2(92.0, 30.0) } else { vec2(70.0, 26.0) };
+        if kind == "word" {
+            // it takes no click: one on it is a click on the row it is in
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                &label,
+                FontId::proportional(if big { 14.0 } else { 12.5 }),
+                self.pal.dim,
+            );
+            return None;
+        }
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let fill = match (kind, resp.hovered()) {
             ("get", true) => self.pal.accent.gamma_multiply(0.85),
@@ -498,15 +519,40 @@ impl App {
         self.job_snapshot(id).map(|j| j.status.active()).unwrap_or(false)
     }
 
+    /// Whether an entry is being removed, or may be: a removal that waits or runs here, or a job in a terminal (which
+    /// does not say what it is).
+    fn leaving(&self, id: &str) -> bool {
+        self.busy.contains(id) || self.job_snapshot(id).is_some_and(|j| j.status.active() && j.op == install::Op::Remove)
+    }
+
+    /// Whether a job on this entry has to wait for its family (`catalog::must_wait`): an add-on while its parent is being
+    /// removed, an app's removal while one of its add-ons is at work, here or in a terminal.
+    fn must_wait(&self, idx: usize, removing: bool) -> bool {
+        catalog::must_wait(
+            &self.apps,
+            idx,
+            removing,
+            |p| self.leaving(&self.apps[p].id),
+            |a| self.is_running(&self.apps[a].id) || self.busy.contains(&self.apps[a].id),
+        )
+    }
+
     /// Install, reinstall or remove an entry. Reviewed apps run here with progress (the password asked for in the desktop's own box);
     /// anything else opens a terminal, where the prompts can be read first.
     fn run_job(&mut self, ctx: &egui::Context, idx: usize, op: install::Op) {
         let e = self.apps[idx].clone();
-        if self.is_running(&e.id) {
+        if self.is_running(&e.id) || self.must_wait(idx, op == install::Op::Remove) {
+            return;
+        }
+        // an add-on is never installed without its parent, whatever asked for it
+        if op != install::Op::Remove && catalog::offer(&self.apps, &self.installed, &e) == Offer::NeedsParent {
+            return;
+        }
+        if op == install::Op::Remove && self.remove_with_addons(ctx, idx) {
             return;
         }
         if e.reviewed {
-            if let Some((prog, args)) = install::command(&e, op) {
+            if let Some(step) = install::command(&e, op) {
                 // what to remove again if it is cancelled: an AUR build's folders, a Flatpak that was not there before
                 let mut undo = install::Undo::default();
                 if op == install::Op::Install || op == install::Op::Reinstall {
@@ -523,7 +569,7 @@ impl App {
                         }
                     }
                 }
-                self.start_job(ctx, &e.id, &e.name, op, prog, args, undo);
+                self.start_job(ctx, &e.id, &e.name, op, vec![step], undo);
                 return;
             }
         }
@@ -532,6 +578,46 @@ impl App {
             self.busy.insert(e.id.clone());
             run_in_terminal(script, e.id.clone(), self.tx.clone(), ctx.clone());
         }
+    }
+
+    /// Removes an app that has installed add-ons: the add-ons first, then the app, as one job (`catalog::removal`). Here
+    /// with progress when the app and those add-ons are all reviewed, else in a terminal. False when it has none: it is
+    /// removed as any app is.
+    fn remove_with_addons(&mut self, ctx: &egui::Context, idx: usize) -> bool {
+        let addons = catalog::installed_addons(&self.apps, &self.installed, idx);
+        if addons.is_empty() {
+            return false;
+        }
+        let e = self.apps[idx].clone();
+        let theirs: Vec<&Entry> = addons.iter().map(|&i| &self.apps[i]).collect();
+        let order = catalog::removal(&e, &theirs, &self.installed);
+        let reviewed = e.reviewed && theirs.iter().all(|a| a.reviewed);
+        let title = format!("{} and its add-ons", e.name);
+        let steps = if reviewed { install::remove_steps(&order) } else { None };
+        if let Some(steps) = steps {
+            self.start_job(ctx, &e.id, &title, install::Op::Remove, steps, install::Undo::default());
+        } else if let Some(script) = catalog::remove_script_all(&order) {
+            self.busy.insert(e.id.clone());
+            run_in_terminal(script, e.id.clone(), self.tx.clone(), ctx.clone());
+        }
+        true
+    }
+
+    /// REMOVE on an app's page: at once, or after a yes when installed add-ons go with it (`remove_dialog` names them).
+    fn ask_remove(&mut self, ctx: &egui::Context, idx: usize) {
+        if self.must_wait(idx, true) {
+            return;
+        }
+        if catalog::installed_addons(&self.apps, &self.installed, idx).is_empty() {
+            self.run_job(ctx, idx, install::Op::Remove);
+        } else {
+            self.confirm_remove = Some((idx, self.apps[idx].id.clone()));
+        }
+    }
+
+    /// The entries the lists show (`catalog::shown`): every list of apps is made from this.
+    fn listed(&self) -> Vec<usize> {
+        catalog::listed(&self.apps, &self.installed)
     }
 
     fn run_update_all(&mut self, ctx: &egui::Context) {
@@ -561,27 +647,18 @@ impl App {
             logo: String::new(),
             icon_url: String::new(),
             recommends: vec![],
+            addon_of: String::new(),
         };
-        if let Some((prog, args)) = install::command(&dummy, install::Op::UpdateAll) {
-            self.start_job(ctx, "*update*", "All updates", install::Op::UpdateAll, prog, args, install::Undo::default());
+        if let Some(step) = install::command(&dummy, install::Op::UpdateAll) {
+            self.start_job(ctx, "*update*", "All updates", install::Op::UpdateAll, vec![step], install::Undo::default());
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn start_job(
-        &mut self,
-        ctx: &egui::Context,
-        id: &str,
-        name: &str,
-        op: install::Op,
-        prog: String,
-        args: Vec<String>,
-        undo: install::Undo,
-    ) {
-        self.last_cmd.insert(id.to_string(), (name.to_string(), op, prog.clone(), args.clone(), undo.clone()));
+    fn start_job(&mut self, ctx: &egui::Context, id: &str, name: &str, op: install::Op, steps: Vec<install::Step>, undo: install::Undo) {
+        self.last_cmd.insert(id.to_string(), (name.to_string(), op, steps.clone(), undo.clone()));
         // one package operation at a time: a new one waits its turn (the package database has one lock)
         let job = install::queued(id, name, op);
-        let pending = install::Pending { job: job.clone(), prog, args, undo };
+        let pending = install::Pending { job: job.clone(), steps, undo };
         if self.queue.must_wait(&self.jobs) {
             self.queue.push(pending);
         } else {
@@ -607,8 +684,7 @@ impl App {
         let (tx, ctx_a, ctx_b) = (self.tx.clone(), ctx.clone(), ctx.clone());
         install::run(
             p.job,
-            p.prog,
-            p.args,
+            p.steps,
             p.undo,
             move || ctx_a.request_repaint(),
             move |status| {
@@ -616,7 +692,7 @@ impl App {
                 let text = match &status {
                     install::Status::Done => format!("{name} {}", op.done()),
                     install::Status::Failed(why) => format!("{name}: {why}"),
-                    install::Status::Cancelled => format!("{name}: cancelled, nothing was kept"),
+                    install::Status::Cancelled => format!("{name}: cancelled, {}", op.cancelled()),
                     install::Status::Running | install::Status::Queued => String::new(),
                 };
                 // only a finished install goes in the history: not a cancelled or failed one, and not a removal or an update
@@ -737,12 +813,12 @@ impl App {
         let since = j.moved.elapsed().as_secs_f32();
         let target = match &j.status {
             install::Status::Done => 1.0,
-            install::Status::Failed(_) | install::Status::Cancelled => j.frac.unwrap_or(0.0),
+            install::Status::Failed(_) | install::Status::Cancelled => j.whole().unwrap_or(0.0),
             install::Status::Queued => 0.0,
             install::Status::Running => {
                 // before anything is known the bar still starts moving, smoothly, from the moment it is begun
-                let start = if j.frac.is_none() { 0.05 * (1.0 - (-j.started.elapsed().as_secs_f32() / 1.2).exp()) } else { 0.0 };
-                (j.frac.unwrap_or(0.0).max(start) + 0.10 * (1.0 - (-since / 5.0).exp())).min(0.97)
+                let start = if j.whole().is_none() { 0.05 * (1.0 - (-j.started.elapsed().as_secs_f32() / 1.2).exp()) } else { 0.0 };
+                (j.whole().unwrap_or(0.0).max(start) + 0.10 * (1.0 - (-since / 5.0).exp())).min(0.97)
             }
         };
         ctx.animate_value_with_time(egui::Id::unique(("bar", &j.id)), target, 0.5)
@@ -778,7 +854,8 @@ impl App {
         let items = self.installs.clone();
         let w = ui.available_width();
         for it in &items {
-            let idx = self.apps.iter().position(|a| a.id == it.id);
+            // an add-on whose parent is gone is as an app no catalog lists any more: its name and date, nothing to press
+            let idx = self.apps.iter().position(|a| a.id == it.id).filter(|&i| catalog::shown(&self.apps, &self.installed, &self.apps[i]));
             let (rect, resp) = ui.allocate_exact_size(vec2(w, 64.0), Sense::click());
             if resp.hovered() {
                 ui.painter().rect_filled(rect, CornerRadius::same(10), self.pal.hover);
@@ -1057,7 +1134,9 @@ impl App {
         if self.online.is_none() {
             self.consent_banner(ui);
         }
-        let featured: Vec<(String, String, String)> = self.catalogs.first().map(|c| c.featured.clone()).unwrap_or_default();
+        let listed = self.listed();
+        let mut featured: Vec<(String, String, String)> = self.catalogs.first().map(|c| c.featured.clone()).unwrap_or_default();
+        featured.retain(|(id, _, _)| self.apps.iter().position(|a| &a.id == id).is_some_and(|i| listed.contains(&i)));
         let w = ui.available_width();
         if let Some((id, tag, kick)) = featured.first() {
             self.card(ui, id, tag, kick, vec2(w, 230.0), true);
@@ -1080,8 +1159,12 @@ impl App {
             }
         }
         for tab in TABS {
-            let list: Vec<usize> =
-                (0..self.apps.len()).filter(|&i| self.apps[i].category == tab && self.apps[i].from == catalog::os_name()).take(6).collect();
+            let list: Vec<usize> = listed
+                .iter()
+                .copied()
+                .filter(|&i| self.apps[i].category == tab && self.apps[i].from == catalog::os_name())
+                .take(6)
+                .collect();
             if list.is_empty() {
                 continue;
             }
@@ -1092,13 +1175,13 @@ impl App {
 
     fn page_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, tab: &'static str) {
         self.heading(ui, tab);
-        let subs = catalog::subcategories(&self.apps, tab);
+        let listed = self.listed();
+        let subs = catalog::subcategories(&self.apps, &listed, tab);
         if subs.is_empty() {
             ui.label(RichText::new("Nothing here yet.").color(self.pal.dim));
         }
         for sub in subs {
-            let list: Vec<usize> =
-                (0..self.apps.len()).filter(|&i| self.apps[i].category == tab && self.apps[i].subcategory == sub).take(8).collect();
+            let list: Vec<usize> = catalog::in_subcategory(&self.apps, &listed, tab, &sub).into_iter().take(8).collect();
             self.section(ui, &sub, Some(Page::Sub(tab.to_string(), sub.clone())));
             self.grid(ui, ctx, &list);
         }
@@ -1106,25 +1189,26 @@ impl App {
 
     fn page_categories(&mut self, ui: &mut egui::Ui) {
         self.heading(ui, "Categories");
+        let listed = self.listed();
         let mut cats: Vec<String> = vec![];
-        for a in &self.apps {
+        for a in listed.iter().map(|&i| &self.apps[i]) {
             if a.category != "Plugins" && !cats.contains(&a.category) {
                 cats.push(a.category.clone());
             }
         }
         let order = ["Create", "Work", "Play", "Develop", "Internet", "Security", "Utilities", "Plugins"];
         cats.sort_by_key(|c| order.iter().position(|o| o == c).unwrap_or(99));
-        if self.apps.iter().any(|a| a.category == "Plugins") {
+        if listed.iter().any(|&i| self.apps[i].category == "Plugins") {
             cats.push("Plugins".into());
         }
         for cat in cats {
             self.section(ui, &cat, None);
             let w = ui.available_width();
-            let subs = catalog::subcategories(&self.apps, &cat);
+            let subs = catalog::subcategories(&self.apps, &listed, &cat);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
                 for sub in subs {
-                    let n = self.apps.iter().filter(|a| a.category == cat && a.subcategory == sub).count();
+                    let n = catalog::in_subcategory(&self.apps, &listed, &cat, &sub).len();
                     let (rect, resp) = ui.allocate_exact_size(vec2(((w - 30.0) / 4.0).floor().max(150.0), 56.0), Sense::click());
                     let fill = if resp.hovered() { self.pal.hover } else { self.pal.field };
                     ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
@@ -1198,7 +1282,7 @@ impl App {
             self.progress_card(ui, &j);
         }
         ui.add_space(8.0);
-        let mine: Vec<usize> = (0..self.apps.len()).filter(|&i| self.installed.update_for(&self.apps[i])).collect();
+        let mine = catalog::with_updates(&self.apps, &self.installed);
         if !mine.is_empty() {
             self.section(ui, "Apps with updates", None);
             self.grid(ui, ctx, &mine);
@@ -1292,26 +1376,55 @@ impl App {
             self.pal.dim,
         );
         let publisher = catalog::publisher_of(&e).to_string();
+        // an add-on says whose it is, as a link to that app's page
+        let parent = catalog::parent_of(&self.apps, &e).map(|p| (p, self.apps[p].name.clone()));
         let link =
             Rect::from_min_size(pos2(said.right(), said.top() - 2.0), vec2((rect.right() - said.right()).max(60.0), said.height() + 4.0));
-        let mut to_publisher = false;
+        let (mut to_publisher, mut to_parent) = (false, false);
         ui.scope_builder(UiBuilder::new().max_rect(link).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
             let r = ui
                 .add(egui::Label::new(RichText::new(&publisher).size(12.5).color(self.pal.accent)).sense(Sense::click()))
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!("Everything from {publisher}"));
             to_publisher = r.clicked();
+            if let Some((_, name)) = &parent {
+                ui.label(RichText::new("  \u{b7}  Add-on for ").size(12.5).color(self.pal.dim));
+                to_parent = ui
+                    .add(egui::Label::new(RichText::new(name).size(12.5).color(self.pal.accent)).sense(Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked();
+            }
         });
         if to_publisher {
             let old = std::mem::replace(&mut self.page, Page::Publisher(publisher));
             self.history.push(old);
         }
-        let mut asked = None;
-        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(rect.left_top() + vec2(130.0, 92.0), vec2(110.0, 30.0))), |ui| {
-            asked = self.pill(ui, &e, true);
-        });
-        if let Some(a) = asked {
-            self.do_pill(ctx, idx, a);
+        // an add-on whose parent is not installed cannot be had: where Get would be, its page says what it needs
+        let needs = catalog::offer(&self.apps, &self.installed, &e) == Offer::NeedsParent;
+        if let Some((_, name)) = parent.as_ref().filter(|_| needs) {
+            let at = Rect::from_min_size(rect.left_top() + vec2(130.0, 92.0), vec2((rect.width() - 290.0).max(110.0), 30.0));
+            ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
+                to_parent |= ui
+                    .add(egui::Label::new(RichText::new(format!("Needs {name}")).size(14.0).color(self.pal.accent)).sense(Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("An add-on for {name}: install {name} first"))
+                    .clicked();
+            });
+        } else if !needs {
+            let mut asked = None;
+            ui.scope_builder(
+                UiBuilder::new().max_rect(Rect::from_min_size(rect.left_top() + vec2(130.0, 92.0), vec2(110.0, 30.0))),
+                |ui| {
+                    asked = self.pill(ui, &e, true);
+                },
+            );
+            if let Some(a) = asked {
+                self.do_pill(ctx, idx, a);
+            }
+        }
+        if let Some((p, _)) = parent.filter(|_| to_parent) {
+            self.go(Page::Detail(p));
         }
         // the open source code, one click away
         if !e.repo.is_empty() {
@@ -1366,8 +1479,16 @@ impl App {
         let can_remove = installed && !e.preinstalled && catalog::remove_script(&e).is_some();
         let idle = !self.is_running(&e.id) && !self.busy.contains(&e.id);
         let mut x = 232.0;
-        // reinstall: only for reviewed apps, where it can run here with progress
-        if installed && idle && e.reviewed && install::command(&e, install::Op::Reinstall).is_some() {
+        // reinstall: only for reviewed apps, where it can run here with progress (and never an add-on whose parent is gone:
+        // its package would bring the parent back half set up)
+        let with_parent = catalog::shown(&self.apps, &self.installed, &e);
+        if installed
+            && idle
+            && e.reviewed
+            && with_parent
+            && !self.must_wait(idx, false)
+            && install::command(&e, install::Op::Reinstall).is_some()
+        {
             ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(rect.left_top() + vec2(x, 92.0), vec2(108.0, 30.0))), |ui| {
                 let (r, resp) = ui.allocate_exact_size(vec2(108.0, 30.0), Sense::click());
                 ui.painter().rect_filled(r, CornerRadius::same(255), if resp.hovered() { self.pal.hover } else { self.pal.field });
@@ -1378,18 +1499,20 @@ impl App {
             });
             x += 118.0;
         }
-        if can_remove && idle {
+        // not while the family is at work in a way a removal would cross (`must_wait`)
+        let can_remove = can_remove && idle && !self.must_wait(idx, true);
+        if can_remove {
             // the same pill as OPEN, beside it, with red text
             ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(rect.left_top() + vec2(x, 92.0), vec2(92.0, 30.0))), |ui| {
                 let (r, resp) = ui.allocate_exact_size(vec2(92.0, 30.0), Sense::click());
                 ui.painter().rect_filled(r, CornerRadius::same(255), if resp.hovered() { self.pal.hover } else { self.pal.field });
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, "REMOVE", FontId::proportional(14.0), self.pal.red);
                 if resp.clicked() {
-                    self.run_job(ctx, idx, install::Op::Remove);
+                    self.ask_remove(ctx, idx);
                 }
             });
         }
-        if can_remove && idle {
+        if can_remove {
             x += 102.0;
         }
         // pin to (or take off) the dock: an installed app with a menu entry
@@ -1495,8 +1618,25 @@ impl App {
                 ui.label(&e.description);
             }
         }
+        // its add-ons, each with its own Get: only while this app is installed (the one rule, `catalog::shown`)
+        let addons: Vec<usize> = catalog::addons_of(&self.apps, idx)
+            .into_iter()
+            .filter(|&i| catalog::shown(&self.apps, &self.installed, &self.apps[i]))
+            .collect();
+        if !addons.is_empty() {
+            self.section(ui, "Add-ons", None);
+            let w = ui.available_width().min(560.0);
+            for i in addons {
+                self.row(ui, ctx, i, w);
+            }
+        }
         // what goes well with it (Steam: controller support), each with its own Get
-        let recommended: Vec<usize> = e.recommends.iter().filter_map(|r| self.apps.iter().position(|a| &a.id == r)).collect();
+        let recommended: Vec<usize> = e
+            .recommends
+            .iter()
+            .filter_map(|r| self.apps.iter().position(|a| &a.id == r))
+            .filter(|&i| catalog::shown(&self.apps, &self.installed, &self.apps[i]))
+            .collect();
         if !recommended.is_empty() {
             self.section(ui, &format!("Recommended with {}", e.name), None);
             let w = ui.available_width().min(560.0);
@@ -1550,7 +1690,7 @@ impl App {
                 }
             });
         }
-        if let Some(script) = catalog::install_script(&e) {
+        if let Some(script) = catalog::shown_install_script(&self.apps, &self.installed, &e) {
             ui.add_space(6.0);
             ui.label(
                 RichText::new(if e.reviewed {
@@ -1727,39 +1867,40 @@ impl App {
         });
     }
 
-    fn search_results(&self) -> Vec<usize> {
-        let q = self.search.to_lowercase();
-        let terms: Vec<&str> = q.split_whitespace().collect();
-        let mut hits: Vec<(i32, usize)> = vec![];
-        for (i, a) in self.apps.iter().enumerate() {
-            // the maker's name finds its apps too ("proton ag")
-            let hay = format!(
-                "{} {} {} {} {} {} {}",
-                a.name,
-                a.subtitle,
-                a.description,
-                a.category,
-                a.subcategory,
-                a.tags.join(" "),
-                a.publisher
-            )
-            .to_lowercase();
-            if terms.iter().all(|t| hay.contains(t)) {
-                let name = a.name.to_lowercase();
-                let score = if name == q {
-                    0
-                } else if name.starts_with(&q) {
-                    1
-                } else if name.contains(&q) {
-                    2
-                } else {
-                    3
-                };
-                hits.push((score, i));
-            }
+    /// The question before an app is removed with its installed add-ons: it names them, and a yes removes them first, then
+    /// the app, in one job.
+    fn remove_dialog(&mut self, ctx: &egui::Context) {
+        let Some((idx, id)) = self.confirm_remove.clone() else { return };
+        // the list of apps was read again meanwhile, or the add-ons went another way: nothing to ask
+        let addons = if self.apps.get(idx).is_some_and(|a| a.id == id) {
+            catalog::installed_addons(&self.apps, &self.installed, idx)
+        } else {
+            vec![]
+        };
+        if addons.is_empty() {
+            self.confirm_remove = None;
+            return;
         }
-        hits.sort();
-        hits.into_iter().map(|h| h.1).collect()
+        let name = self.apps[idx].name.clone();
+        let theirs: Vec<String> = addons.iter().map(|&i| self.apps[i].name.clone()).collect();
+        egui::Window::new(format!("Remove {name}?"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.set_max_width(440.0);
+                ui.label(remove_words(&name, &theirs));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new("Remove").color(self.pal.red)).clicked() {
+                        self.confirm_remove = None;
+                        self.run_job(ctx, idx, install::Op::Remove);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_remove = None;
+                    }
+                });
+            });
     }
 }
 
@@ -2009,8 +2150,7 @@ impl eframe::App for App {
                         Page::Tab(t) => self.page_tab(ui, &ctx, t),
                         Page::Categories => self.page_categories(ui),
                         Page::Sub(cat, sub) => {
-                            let list: Vec<usize> =
-                                (0..self.apps.len()).filter(|&i| self.apps[i].category == cat && self.apps[i].subcategory == sub).collect();
+                            let list = catalog::in_subcategory(&self.apps, &self.listed(), &cat, &sub);
                             self.page_list(ui, &ctx, &sub, list);
                         }
                         Page::Updates => self.page_updates(ui, &ctx),
@@ -2018,12 +2158,12 @@ impl eframe::App for App {
                         Page::History => self.page_history(ui, &ctx),
                         Page::Detail(i) => self.page_detail(ui, &ctx, i),
                         Page::Publisher(name) => {
-                            let list = catalog::by_publisher(&self.apps, &name);
+                            let list = catalog::by_publisher(&self.apps, &self.listed(), &name);
                             self.page_list(ui, &ctx, &format!("From {name}"), list);
                         }
                         Page::Sources => self.page_sources(ui, &ctx),
                         Page::Search => {
-                            let list = self.search_results();
+                            let list = catalog::search(&self.apps, &self.listed(), &self.search);
                             let title = format!("Results for \u{201c}{}\u{201d}", self.search.trim());
                             self.page_list(ui, &ctx, &title, list);
                         }
@@ -2031,6 +2171,7 @@ impl eframe::App for App {
                 });
             });
         self.confirm_dialog(&ctx);
+        self.remove_dialog(&ctx);
         chrome::outline(&ctx, &pal);
         if !self.busy.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
@@ -2041,8 +2182,8 @@ impl eframe::App for App {
     }
 }
 
-/// An entry's last job: its name, what it did, the program and arguments, what a cancel removes.
-type LastCmd = (String, install::Op, String, Vec<String>, install::Undo);
+/// An entry's last job: its name, what it did, the commands it ran, what a cancel removes.
+type LastCmd = (String, install::Op, Vec<install::Step>, install::Undo);
 
 /// What a stalled step's card says: how long it has printed nothing, and what can be done.
 fn stalled_text(quiet: std::time::Duration, op: install::Op) -> String {
@@ -2053,6 +2194,17 @@ fn stalled_text(quiet: std::time::Duration, op: install::Op) -> String {
         "Retry runs it again, Cancel stops it"
     };
     format!("Stalled: nothing new for {min} minutes; {what}")
+}
+
+/// What the question before removing an app with installed add-ons says: their names, and the order.
+fn remove_words(name: &str, addons: &[String]) -> String {
+    let list = match addons {
+        [] => return format!("{name} will be removed."),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    };
+    let (n, they) = if addons.len() == 1 { ("an add-on", "It is") } else { ("add-ons", "They are") };
+    format!("{name} has {n} installed: {list}. {they} removed first, then {name}.")
 }
 
 /// "just now", "5 minutes ago", "3 hours ago", "2 days ago" for a time in seconds since 1970.
@@ -2100,8 +2252,12 @@ fn main() -> eframe::Result {
     )
 }
 
-/// The desktop id an app is started by (its catalog `launch`, else its id), when a menu entry of that name is installed.
+/// The desktop id an app is started by (its catalog `launch`, else its id), when a menu entry of that name is installed. An
+/// add-on is started only by what it names: without `launch` it has nothing to pin.
 fn desktop_id(e: &Entry) -> Option<String> {
+    if e.launch.is_empty() && !e.addon_of.is_empty() {
+        return None;
+    }
     let id = if e.launch.is_empty() { e.id.clone() } else { e.launch.clone() };
     let id = id.trim_end_matches(".desktop").to_string();
     let data = std::env::var("XDG_DATA_DIRS").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
@@ -2129,6 +2285,21 @@ mod tests {
         assert_eq!(super::ago(now - 60), "1 minute ago");
         assert_eq!(super::ago(now - 3 * 3600), "3 hours ago");
         assert_eq!(super::ago(now - 2 * 86_400), "2 days ago");
+    }
+
+    /// YGG-402: the question before an app goes with its add-ons names each of them and says the order.
+    #[test]
+    fn removing_an_app_with_add_ons_names_them() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            super::remove_words("Sarina", &v(&["Tarot"])),
+            "Sarina has an add-on installed: Tarot. It is removed first, then Sarina."
+        );
+        assert_eq!(
+            super::remove_words("Sarina", &v(&["Tarot", "Ciphers", "Hardware bench"])),
+            "Sarina has add-ons installed: Tarot, Ciphers and Hardware bench. They are removed first, then Sarina."
+        );
+        assert_eq!(super::remove_words("Krita", &[]), "Krita will be removed.");
     }
 
     #[test]

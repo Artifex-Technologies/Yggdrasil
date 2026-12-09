@@ -36,10 +36,11 @@ pub fn publisher_of(e: &Entry) -> &str {
     }
 }
 
-/// The apps of one publisher (by `publisher_of`, however the name is typed), in the catalog's order.
-pub fn by_publisher(apps: &[Entry], publisher: &str) -> Vec<usize> {
+/// The apps of one publisher (by `publisher_of`, however the name is typed) among the listed ones (`listed`), in the
+/// catalog's order.
+pub fn by_publisher(apps: &[Entry], list: &[usize], publisher: &str) -> Vec<usize> {
     let want = publisher.trim().to_lowercase();
-    (0..apps.len()).filter(|&i| publisher_of(&apps[i]).trim().to_lowercase() == want).collect()
+    list.iter().copied().filter(|&i| publisher_of(&apps[i]).trim().to_lowercase() == want).collect()
 }
 
 /// A mark of the operating system's catalog as it is on disk now (0 without one): it changes when an update replaces the file,
@@ -80,9 +81,13 @@ pub fn edition() -> String {
     os().and_then(|i| i.get("edition")).map(str::to_string).or_else(|| os_release("ID")).unwrap_or_default().to_lowercase()
 }
 
-/// The apps of `catalog` that this edition lists.
+/// The apps of `catalog` that this edition lists. An add-on goes with its parent: one whose `addon_of` names no entry of
+/// this edition (or names another add-on, or itself) is not listed either, so nothing outside this catalog can stand in as
+/// its parent.
 pub fn for_edition(mut c: Catalog, edition: &str) -> Catalog {
     c.apps.retain(|a| a.editions.is_empty() || a.editions.iter().any(|e| e == edition));
+    let parents: HashSet<String> = c.apps.iter().filter(|a| a.addon_of.is_empty()).map(|a| a.id.clone()).collect();
+    c.apps.retain(|a| a.addon_of.is_empty() || parents.contains(&a.addon_of));
     c
 }
 
@@ -140,6 +145,10 @@ pub struct Entry {
     /// Other entries (by id) worth having with this one, shown on its page as "Recommended with ..." (Steam: controller support);
     /// only from the operating system's catalog.
     pub recommends: Vec<String>,
+    /// The entry (by id) this one is an add-on of; empty: not an add-on. An add-on is listed only while its parent's own
+    /// package is installed (`shown`), and then on the parent's page under "Add-ons"; only from the operating system's
+    /// catalog.
+    pub addon_of: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -179,8 +188,10 @@ pub fn parse_catalog(text: &str, from: &str, trusted: bool) -> Result<Catalog, S
         if id.is_empty() || name.is_empty() {
             continue;
         }
-        // package and app names go to a shell: refuse anything but plain names
-        let plain = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+@".contains(c));
+        // package and app names go to a shell: refuse anything but plain names. And to pacman, yay and flatpak, which read a
+        // name that starts with "-" as an option: "--noconfirm" among an entry's packages would answer the very prompts the
+        // terminal is there to show (no package, Flatpak or component is named like that)
+        let plain = |x: &str| !x.is_empty() && !x.starts_with('-') && x.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+@".contains(c));
         let ok = match &source {
             Source::Pacman(p) | Source::Aur(p) => !p.is_empty() && p.iter().all(|x| plain(x)),
             Source::Flatpak(x) | Source::Component(x) => plain(x),
@@ -209,6 +220,7 @@ pub fn parse_catalog(text: &str, from: &str, trusted: bool) -> Result<Catalog, S
             logo: if trusted { s(a, "logo") } else { String::new() },
             icon_url: Some(s(a, "icon_url")).filter(|u| trusted && crate::vendor::fetchable(u)).unwrap_or_default(),
             recommends: if trusted { strings(&a["recommends"]) } else { vec![] },
+            addon_of: if trusted { s(a, "addon_of") } else { String::new() },
             id,
             name,
             source,
@@ -292,6 +304,7 @@ pub fn parse_omarchy(text: &str, from: &str) -> Result<Catalog, String> {
                 logo: String::new(),
                 icon_url: String::new(),
                 recommends: vec![],
+                addon_of: String::new(),
             });
         }
     }
@@ -395,6 +408,8 @@ pub struct Installed {
     pub flatpak: HashSet<String>,
     /// component id -> its package names
     pub components: Vec<(String, Vec<String>)>,
+    /// component id -> the package built from its own recipe (`pkgbuild`), for the components that have one
+    pub own: Vec<(String, String)>,
     /// package names with an update waiting
     pub updates: Vec<String>,
 }
@@ -409,8 +424,9 @@ pub fn read_installed() -> Installed {
         run("flatpak", &["list", "--app", "--columns=application"]).split_whitespace().map(str::to_string).collect();
     let comps = os().and_then(|i| i.path("components")).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     let components = component_packages(&comps, &pacman);
+    let own = component_own(&comps, &pacman);
     // updates are looked for separately (they need the network): see check_updates
-    Installed { pacman, flatpak, components, updates: vec![] }
+    Installed { pacman, flatpak, components, own, updates: vec![] }
 }
 
 /// Each component of the operating system's components.json with the package names it has on this computer: everything it
@@ -427,16 +443,28 @@ fn component_packages(text: &str, pacman: &HashSet<String>) -> Vec<(String, Vec<
             if let Some(b) = x.get("pkgbuild").and_then(|b| b.as_str()) {
                 p.push(b.to_string());
             }
-            let p = p
-                .into_iter()
-                .map(|name| {
-                    if pacman.contains(&name) {
-                        return name;
-                    }
-                    strings(&x["installed_as"][name.as_str()]).into_iter().find(|t| pacman.contains(t)).unwrap_or(name)
-                })
-                .collect();
-            (s(x, "id"), p)
+            (s(x, "id"), p.into_iter().map(|name| as_installed(x, name, pacman)).collect())
+        })
+        .collect()
+}
+
+/// A component's package under the name it has on this computer: its own, else an installed twin from `installed_as`.
+fn as_installed(component: &Value, name: String, pacman: &HashSet<String>) -> String {
+    if pacman.contains(&name) {
+        return name;
+    }
+    strings(&component["installed_as"][name.as_str()]).into_iter().find(|t| pacman.contains(t)).unwrap_or(name)
+}
+
+/// Each component that is built from a recipe of its own (`pkgbuild`), with that package's name on this computer: the
+/// component's own program, beside whatever else it brings (Labyrinth's `sarina` component: sarina-git).
+fn component_own(text: &str, pacman: &HashSet<String>) -> Vec<(String, String)> {
+    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let Some(list) = v.get("components").and_then(|c| c.as_array()) else { return vec![] };
+    list.iter()
+        .filter_map(|x| {
+            let own = x.get("pkgbuild").and_then(|b| b.as_str()).filter(|b| !b.is_empty())?;
+            Some((s(x, "id"), as_installed(x, own.to_string(), pacman)))
         })
         .collect()
 }
@@ -453,6 +481,31 @@ impl Installed {
                 .map(|c| !c.1.is_empty() && c.1.iter().all(|p| self.pacman.contains(p)))
                 .unwrap_or(false),
             Source::Plugin { .. } => false,
+        }
+    }
+
+    /// Whether an entry's own package is installed: what an add-on asks of its parent. For a component built from a recipe
+    /// of its own that is that one package (`own`), not everything the component brings, so a parent that lost one of its
+    /// extra packages still has its add-ons; for anything else it is `has`.
+    pub fn has_own(&self, e: &Entry) -> bool {
+        if let Source::Component(id) = &e.source {
+            if let Some((_, package)) = self.own.iter().find(|c| &c.0 == id) {
+                return self.pacman.contains(package);
+            }
+        }
+        self.has(e)
+    }
+
+    /// What of an entry is on this computer, as a removal names it: the packages of it that are installed (one is enough: a
+    /// half-installed add-on still stands in the way of removing its parent), its Flatpak, or its component.
+    pub fn part(&self, e: &Entry) -> Option<Source> {
+        match &e.source {
+            Source::Pacman(p) | Source::Aur(p) => {
+                let have: Vec<String> = p.iter().filter(|x| self.pacman.contains(*x)).cloned().collect();
+                (!have.is_empty()).then_some(Source::Pacman(have))
+            }
+            Source::Flatpak(_) | Source::Component(_) => self.has(e).then(|| e.source.clone()),
+            Source::Plugin { .. } => None,
         }
     }
 
@@ -480,12 +533,28 @@ pub fn install_script(e: &Entry) -> Option<String> {
 }
 
 pub fn remove_script(e: &Entry) -> Option<String> {
-    Some(match &e.source {
+    remove_script_of(&e.source, component_command())
+}
+
+/// The removal of one source; `component` is the operating system's component command, if it has one.
+fn remove_script_of(source: &Source, component: Option<Vec<String>>) -> Option<String> {
+    Some(match source {
         Source::Pacman(p) | Source::Aur(p) => format!("sudo pacman -Rs {}", p.join(" ")),
         Source::Flatpak(a) => format!("flatpak uninstall {a}"),
-        Source::Component(c) => format!("{} remove {c}", component_command()?.join(" ")),
+        Source::Component(c) => format!("{} remove {c}", component.filter(|c| !c.is_empty())?.join(" ")),
         Source::Plugin { .. } => return None,
     })
+}
+
+/// The command (a shell script) that removes several things in the order given (`removal`: an app's installed add-ons,
+/// then the app), stopping at the first that fails; None when one of them cannot be removed here.
+pub fn remove_script_all(order: &[Source]) -> Option<String> {
+    remove_script_all_with(order, component_command())
+}
+
+fn remove_script_all_with(order: &[Source], component: Option<Vec<String>>) -> Option<String> {
+    let steps: Option<Vec<String>> = order.iter().map(|s| remove_script_of(s, component.clone())).collect();
+    steps.filter(|s| !s.is_empty()).map(|s| s.join(" && "))
 }
 
 /// One package that can be updated (the shared checker's, packages/updates).
@@ -649,11 +718,175 @@ pub fn check_updates() -> Found {
     Found::split(out, &aur_ignore(&foreign_packages(), &aur_allowed(), &skip))
 }
 
-/// Distinct sub-categories of a category, sorted.
-pub fn subcategories(apps: &[Entry], category: &str) -> Vec<String> {
-    let set: BTreeSet<String> =
-        apps.iter().filter(|a| a.category == category && !a.subcategory.is_empty()).map(|a| a.subcategory.clone()).collect();
+/// Distinct sub-categories of a category among the listed entries (`listed`), sorted.
+pub fn subcategories(apps: &[Entry], list: &[usize], category: &str) -> Vec<String> {
+    let set: BTreeSet<String> = list
+        .iter()
+        .map(|&i| &apps[i])
+        .filter(|a| a.category == category && !a.subcategory.is_empty())
+        .map(|a| a.subcategory.clone())
+        .collect();
     set.into_iter().collect()
+}
+
+/// The listed entries (`listed`) of one sub-category, in the catalogs' order.
+pub fn in_subcategory(apps: &[Entry], list: &[usize], category: &str, subcategory: &str) -> Vec<usize> {
+    list.iter().copied().filter(|&i| apps[i].category == category && apps[i].subcategory == subcategory).collect()
+}
+
+/// What a search for `query` finds among the listed entries (`listed`): every word must be in an entry's name, subtitle,
+/// description, category, sub-category, tags or publisher (the maker's name finds its apps too: "proton ag"); a name that
+/// is the query comes first, then names that start with it, names that contain it, the rest.
+pub fn search(apps: &[Entry], list: &[usize], query: &str) -> Vec<usize> {
+    let q = query.to_lowercase();
+    let terms: Vec<&str> = q.split_whitespace().collect();
+    let mut hits: Vec<(i32, usize)> = vec![];
+    for &i in list {
+        let a = &apps[i];
+        let hay =
+            format!("{} {} {} {} {} {} {}", a.name, a.subtitle, a.description, a.category, a.subcategory, a.tags.join(" "), a.publisher)
+                .to_lowercase();
+        if terms.iter().all(|t| hay.contains(t)) {
+            let name = a.name.to_lowercase();
+            let score = if name == q {
+                0
+            } else if name.starts_with(&q) {
+                1
+            } else if name.contains(&q) {
+                2
+            } else {
+                3
+            };
+            hits.push((score, i));
+        }
+    }
+    hits.sort();
+    hits.into_iter().map(|h| h.1).collect()
+}
+
+// ------------------------------------------------------------------ add-ons
+
+/// The entry `e` is an add-on of, by index into `apps`: the first entry with the id its `addon_of` names that is not an
+/// add-on itself. The operating system's catalog comes first in `apps` and keeps only add-ons whose parent it lists
+/// (`for_edition`), so this is always an entry of that catalog.
+pub fn parent_of(apps: &[Entry], e: &Entry) -> Option<usize> {
+    if e.addon_of.is_empty() {
+        return None;
+    }
+    apps.iter().position(|a| a.id == e.addon_of && a.addon_of.is_empty())
+}
+
+/// The one rule for what the lists show (Discover and its featured cards, the tabs, Categories and its counts, a
+/// sub-category, a publisher's apps, search results): everything but an add-on whose parent's own package is not
+/// installed (`Installed::has_own`). An add-on installed by its package alone would bring its parent in half set up, so
+/// until the parent is there the add-on is not offered anywhere.
+pub fn shown(apps: &[Entry], installed: &Installed, e: &Entry) -> bool {
+    e.addon_of.is_empty() || parent_of(apps, e).is_some_and(|p| installed.has_own(&apps[p]))
+}
+
+/// The entries the lists show (`shown`), by index, in the catalogs' order: every list is made from this one.
+pub fn listed(apps: &[Entry], installed: &Installed) -> Vec<usize> {
+    (0..apps.len()).filter(|&i| shown(apps, installed, &apps[i])).collect()
+}
+
+/// The add-ons of `apps[parent]` in this edition's catalog, installed or not, in the catalog's order.
+pub fn addons_of(apps: &[Entry], parent: usize) -> Vec<usize> {
+    (0..apps.len()).filter(|&i| parent_of(apps, &apps[i]) == Some(parent)).collect()
+}
+
+/// The add-ons of `apps[parent]` that removing it takes along: those on this computer (`Installed::part`), but never one
+/// that is part of the base system.
+pub fn installed_addons(apps: &[Entry], installed: &Installed, parent: usize) -> Vec<usize> {
+    addons_of(apps, parent).into_iter().filter(|&i| !apps[i].preinstalled && installed.part(&apps[i]).is_some()).collect()
+}
+
+/// Whether a job on `apps[idx]` has to wait for the rest of its family, because the two would cross. Nothing is done to
+/// an add-on while its parent is on its way out (`leaving`): installed then, its package would bring the parent's back by
+/// dependency once it was gone, without the parent's set-up. And an app is not removed while one of its add-ons is at
+/// work (`busy`): an add-on that lands after the removal was put together is not among the ones removed first, and pacman
+/// refuses the app.
+pub fn must_wait(apps: &[Entry], idx: usize, removing: bool, leaving: impl Fn(usize) -> bool, busy: impl Fn(usize) -> bool) -> bool {
+    let Some(e) = apps.get(idx) else { return false };
+    match parent_of(apps, e) {
+        Some(parent) => leaving(parent),
+        None => removing && addons_of(apps, idx).into_iter().any(busy),
+    }
+}
+
+/// The entries with an update waiting, by index. Not made from `listed`: an installed add-on's update is offered even
+/// when its parent is gone.
+pub fn with_updates(apps: &[Entry], installed: &Installed) -> Vec<usize> {
+    (0..apps.len()).filter(|&i| installed.update_for(&apps[i])).collect()
+}
+
+/// What removing an entry with its installed add-ons removes, in order: the add-ons first (what is installed of each),
+/// then the entry. An add-on's package depends on its parent's, so the parent cannot go while one is there. Package
+/// removals next to each other are one pacman call (add-ons and a parent from the repositories go in one transaction: all
+/// of it or nothing).
+pub fn removal(parent: &Entry, addons: &[&Entry], installed: &Installed) -> Vec<Source> {
+    let mut order: Vec<Source> = vec![];
+    let parent_source = match &parent.source {
+        Source::Aur(p) => Source::Pacman(p.clone()),
+        other => other.clone(),
+    };
+    for source in addons.iter().filter_map(|a| installed.part(a)).chain([parent_source]) {
+        match (order.last_mut(), source) {
+            (Some(Source::Pacman(have)), Source::Pacman(more)) => {
+                for name in more {
+                    if !have.contains(&name) {
+                        have.push(name);
+                    }
+                }
+            }
+            (_, source) => order.push(source),
+        }
+    }
+    order
+}
+
+/// What an entry's button offers, in the lists and on its page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Offer {
+    /// An Omarchy plugin: its repository is opened.
+    View,
+    Update,
+    Open,
+    /// An installed add-on with nothing of its own to start (no `launch`): a word, not a button.
+    Installed,
+    Get,
+    /// An add-on whose parent is not installed: nothing to press, its page names the parent instead.
+    NeedsParent,
+}
+
+/// What `e`'s button offers. An installed app opens (by its `launch`, else its id); an installed add-on only when it names
+/// something to start. An add-on that is not installed can be had only while its parent is.
+pub fn offer(apps: &[Entry], installed: &Installed, e: &Entry) -> Offer {
+    if matches!(e.source, Source::Plugin { .. }) {
+        return Offer::View;
+    }
+    let have = installed.has(e);
+    if !have && !shown(apps, installed, e) {
+        return Offer::NeedsParent;
+    }
+    if installed.update_for(e) {
+        Offer::Update
+    } else if have && !e.addon_of.is_empty() && e.launch.is_empty() {
+        Offer::Installed
+    } else if have {
+        Offer::Open
+    } else {
+        Offer::Get
+    }
+}
+
+/// The install command an entry's page shows under Information ("Installing runs: ..."): `install_script`, but none
+/// for an add-on whose parent is not installed. Its page offers no Get then, and does not hand out the command that would
+/// install it by its package alone either.
+pub fn shown_install_script(apps: &[Entry], installed: &Installed, e: &Entry) -> Option<String> {
+    if offer(apps, installed, e) == Offer::NeedsParent {
+        return None;
+    }
+    install_script(e)
 }
 
 #[cfg(test)]
@@ -693,6 +926,7 @@ mod tests {
             pacman: have.clone(),
             flatpak: HashSet::new(),
             components: component_packages(text, &have),
+            own: component_own(text, &have),
             updates: vec!["proton-pass".into()],
         };
         assert!(i.has(&e) && i.update_for(&e));
@@ -706,6 +940,7 @@ mod tests {
             pacman: HashSet::new(),
             flatpak: HashSet::new(),
             components: vec![("limbo".into(), vec!["limbo-git".into()]), ("mail".into(), vec!["proton-mail-bin".into()])],
+            own: vec![],
             updates: vec![],
         };
         assert!(!i.update_for(&e));
@@ -727,6 +962,18 @@ mod tests {
         assert_eq!(c.apps.len(), 1);
         assert_eq!(c.apps[0].id, "c");
         assert!(!c.apps[0].reviewed, "an added repository cannot mark itself reviewed");
+        // a name that pacman, yay or flatpak would read as an option is no name: "--noconfirm" among the packages would
+        // answer the prompts an entry that is not reviewed is run in a terminal for
+        let t = r#"{"name":"x","apps":[
+          {"id":"a","name":"A","category":"Work","source":{"type":"pacman","packages":["fine","--noconfirm"]}},
+          {"id":"b","name":"B","category":"Work","source":{"type":"aur","packages":["-dd","fine"]}},
+          {"id":"c","name":"C","category":"Work","source":{"type":"flatpak","app":"--system"}},
+          {"id":"d","name":"D","category":"Work","source":{"type":"component","id":"-x"}},
+          {"id":"e","name":"E","category":"Work","source":{"type":"pacman","packages":["fine-name","lib32-fine","a-b"]}}]}"#;
+        for trusted in [false, true] {
+            let c = parse_catalog(t, "x", trusted).unwrap();
+            assert_eq!(c.apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["e"], "a dash inside a name is fine");
+        }
     }
 
     #[test]
@@ -776,12 +1023,13 @@ mod tests {
             {"id":"paint","name":"Paint","category":"Create","subcategory":"Graphics","source":{"type":"pacman","packages":["paint"]},"publisher":"KDE"},
             {"id":"own","name":"Own","category":"Work","subcategory":"Office","source":{"type":"pacman","packages":["own"]}}]}"#;
         let apps = parse_catalog(text, "OS", true).unwrap().apps;
+        let all = listed(&apps, &Installed::default());
         assert_eq!(publisher_of(&apps[0]), "Proton AG");
         assert_eq!(publisher_of(&apps[3]), "OS", "none named: whose catalog it is, as before");
-        assert_eq!(by_publisher(&apps, "Proton AG"), vec![0, 1]);
-        assert_eq!(by_publisher(&apps, "proton ag"), vec![0, 1], "however it is typed");
-        assert_eq!(by_publisher(&apps, "OS"), vec![3]);
-        assert!(by_publisher(&apps, "Nobody").is_empty());
+        assert_eq!(by_publisher(&apps, &all, "Proton AG"), vec![0, 1]);
+        assert_eq!(by_publisher(&apps, &all, "proton ag"), vec![0, 1], "however it is typed");
+        assert_eq!(by_publisher(&apps, &all, "OS"), vec![3]);
+        assert!(by_publisher(&apps, &all, "Nobody").is_empty());
         // a catalog someone added cannot say its apps are another maker's: it is named itself
         let added = parse_catalog(text, "Some repo", false).unwrap().apps;
         assert_eq!(publisher_of(&added[0]), "Some repo");
@@ -837,5 +1085,320 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "a-thing\nb-thing\n");
         assert!(lines(&d.join("none")).is_empty());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    // ---- add-ons (YGG-402)
+
+    /// What is installed, by package name.
+    fn have(names: &[&str]) -> Installed {
+        Installed { pacman: names.iter().map(|s| s.to_string()).collect(), ..Default::default() }
+    }
+
+    fn ids<'a>(apps: &'a [Entry], list: &[usize]) -> Vec<&'a str> {
+        list.iter().map(|&i| apps[i].id.as_str()).collect()
+    }
+
+    /// The sample catalog as one edition lists it.
+    fn sample(edition: &str) -> Vec<Entry> {
+        for_edition(parse_catalog(SAMPLE, "Sample", true).unwrap(), edition).apps
+    }
+
+    fn at(apps: &[Entry], id: &str) -> usize {
+        apps.iter().position(|a| a.id == id).unwrap_or_else(|| panic!("no {id}"))
+    }
+
+    #[test]
+    fn an_add_on_is_hidden_without_its_parent_and_listed_with_it() {
+        let apps = sample("plain");
+        assert_eq!(apps[at(&apps, "krita-brushes")].addon_of, "krita");
+        assert!(apps[at(&apps, "krita")].addon_of.is_empty());
+        let none = have(&[]);
+        assert_eq!(ids(&apps, &listed(&apps, &none)), ["krita", "pdfcraft", "gimp"], "no add-on without its parent");
+        assert!(!shown(&apps, &none, &apps[at(&apps, "krita-brushes")]));
+        // the add-on's own package installed does not list it: only its parent's does
+        let alone = have(&["krita-brushes"]);
+        assert_eq!(ids(&apps, &listed(&apps, &alone)), ["krita", "pdfcraft", "gimp"]);
+        let with = have(&["krita"]);
+        assert_eq!(ids(&apps, &listed(&apps, &with)), ["krita", "pdfcraft", "gimp", "krita-brushes", "krita-storyboard"]);
+        // another app installed lists nobody else's add-ons
+        assert_eq!(ids(&apps, &listed(&apps, &have(&["pdfcraft-bin"]))), ["krita", "pdfcraft", "gimp"]);
+    }
+
+    /// Every list is made from `listed`: the counts on Categories, a sub-category's page, a publisher's apps.
+    #[test]
+    fn the_lists_and_counts_leave_a_hidden_add_on_out() {
+        let apps = sample("plain");
+        let (none, with) = (have(&[]), have(&["krita"]));
+        let (hidden, there) = (listed(&apps, &none), listed(&apps, &with));
+        assert_eq!(subcategories(&apps, &hidden, "Create"), ["Graphics & Design"], "Film has only an add-on in it");
+        assert_eq!(subcategories(&apps, &there, "Create"), ["Film", "Graphics & Design"]);
+        assert_eq!(ids(&apps, &in_subcategory(&apps, &hidden, "Create", "Graphics & Design")), ["krita", "gimp"]);
+        assert_eq!(ids(&apps, &in_subcategory(&apps, &there, "Create", "Graphics & Design")), ["krita", "gimp", "krita-brushes"]);
+        assert!(in_subcategory(&apps, &hidden, "Create", "Film").is_empty());
+        assert_eq!(by_publisher(&apps, &hidden, "Sample").len(), 3);
+        assert_eq!(by_publisher(&apps, &there, "sample").len(), 5);
+    }
+
+    #[test]
+    fn an_add_on_for_another_edition_is_hidden_there() {
+        let plain = sample("plain");
+        assert!(plain.iter().all(|a| a.id != "krita-lab-filters"));
+        let lab = sample("lab");
+        let with = have(&["krita"]);
+        assert!(ids(&lab, &listed(&lab, &with)).contains(&"krita-lab-filters"));
+        assert!(!ids(&lab, &listed(&lab, &have(&[]))).contains(&"krita-lab-filters"), "and there only with its parent");
+        assert_eq!(ids(&lab, &addons_of(&lab, at(&lab, "krita"))), ["krita-brushes", "krita-storyboard", "krita-lab-filters"]);
+        assert_eq!(ids(&plain, &addons_of(&plain, at(&plain, "krita"))), ["krita-brushes", "krita-storyboard"]);
+    }
+
+    /// An add-on whose parent this edition does not list is never shown, whatever is installed: it is not listed by the
+    /// edition, and the rule itself hides one that has no parent among the apps. Nor can an add-on be a parent.
+    #[test]
+    fn an_add_on_whose_parent_is_not_in_this_edition_is_never_shown() {
+        let everything = have(&["krita", "ghidra", "ghidra-scripts", "a", "b", "c", "d"]);
+        let plain = sample("plain");
+        assert!(plain.iter().all(|a| a.id != "ghidra-scripts"), "ghidra is the lab edition's");
+        let lab = sample("lab");
+        assert!(ids(&lab, &listed(&lab, &everything)).contains(&"ghidra-scripts"));
+        // the rule alone, on a list nobody filtered
+        let raw: Vec<Entry> = parse_catalog(SAMPLE, "Sample", true).unwrap().apps.into_iter().filter(|a| a.id != "ghidra").collect();
+        let orphan = &raw[at(&raw, "ghidra-scripts")];
+        assert_eq!(parent_of(&raw, orphan), None);
+        assert!(!shown(&raw, &everything, orphan));
+        assert_eq!(offer(&raw, &have(&[]), orphan), Offer::NeedsParent, "and it is never offered");
+        // an add-on of an add-on, of itself, of nothing that exists; and a second entry taking a parent's id
+        let t = r#"{"name":"x","apps":[
+          {"id":"a","name":"A","category":"Work","source":{"type":"pacman","packages":["a"]}},
+          {"id":"b","name":"B","category":"Work","source":{"type":"pacman","packages":["b"]},"addon_of":"a"},
+          {"id":"c","name":"C","category":"Work","source":{"type":"pacman","packages":["c"]},"addon_of":"b"},
+          {"id":"d","name":"D","category":"Work","source":{"type":"pacman","packages":["d"]},"addon_of":"d"},
+          {"id":"e","name":"E","category":"Work","source":{"type":"pacman","packages":["e"]},"addon_of":"nothing"},
+          {"id":"f","name":"F","category":"Work","source":{"type":"pacman","packages":["f"]},"addon_of":"../a"}]}"#;
+        let c = parse_catalog(t, "x", true).unwrap();
+        assert!(c.apps.iter().filter(|a| a.id != "a").all(|a| !shown(&c.apps, &everything, a) || a.id == "b"));
+        let apps = for_edition(c, "plain").apps;
+        assert_eq!(ids(&apps, &listed(&apps, &everything)), ["a", "b"]);
+    }
+
+    /// Modelled on the components test: `addon_of` is the operating system's catalog's alone. From an added repository
+    /// the entry is an ordinary, unreviewed one: it can neither hide itself nor put itself on another app's page.
+    #[test]
+    fn a_repository_cannot_make_an_add_on() {
+        let t = r#"{"name":"x","apps":[
+          {"id":"krita","name":"Krita","category":"Create","source":{"type":"pacman","packages":["krita"]}},
+          {"id":"extra","name":"Extra","category":"Create","source":{"type":"pacman","packages":["extra"]},"addon_of":"krita"}]}"#;
+        let added = parse_catalog(t, "Some repo", false).unwrap();
+        assert_eq!(added.apps.len(), 2);
+        assert!(added.apps.iter().all(|a| a.addon_of.is_empty()));
+        let ours = parse_catalog(t, "OS", true).unwrap();
+        assert_eq!(ours.apps[1].addon_of, "krita");
+        // beside the system's catalog (always first): the repository's entry is on nobody's page, and is listed as itself
+        let mut apps = sample("plain");
+        apps.extend(added.apps);
+        let with = have(&["krita"]);
+        assert_eq!(ids(&apps, &addons_of(&apps, at(&apps, "krita"))), ["krita-brushes", "krita-storyboard"]);
+        assert!(ids(&apps, &listed(&apps, &have(&[]))).contains(&"extra"));
+        // nor does a repository's entry with a parent's id become the parent
+        let extra = apps.len() - 1;
+        assert!(addons_of(&apps, extra - 1).is_empty(), "the repository's own krita has no add-ons");
+        assert_eq!(parent_of(&apps, &apps[at(&apps, "krita-brushes")]), Some(0));
+        assert!(shown(&apps, &with, &apps[at(&apps, "krita-brushes")]));
+        // and a wrong type for the key is no add-on
+        let odd = r#"{"apps":[{"id":"a","name":"A","source":{"type":"pacman","packages":["a"]},"addon_of":["krita"]}]}"#;
+        assert!(parse_catalog(odd, "OS", true).unwrap().apps[0].addon_of.is_empty());
+    }
+
+    #[test]
+    fn search_hides_an_add_on_and_shows_it_with_its_parent() {
+        let apps = sample("plain");
+        let find = |installed: &Installed, q: &str| ids(&apps, &search(&apps, &listed(&apps, installed), q)).join(" ");
+        let (none, with) = (have(&[]), have(&["krita"]));
+        assert_eq!(find(&none, "brush"), "");
+        assert_eq!(find(&none, "storyboard"), "");
+        assert_eq!(find(&none, "krita"), "krita", "its add-ons name it in their subtitles: still not found");
+        assert_eq!(find(&with, "brush"), "krita-brushes");
+        assert_eq!(find(&with, "krita"), "krita krita-brushes krita-storyboard", "the app itself first");
+        assert_eq!(find(&with, "lab filters"), "", "another edition's");
+        // as before for everything else
+        assert_eq!(find(&none, "PDF tools"), "pdfcraft");
+        assert_eq!(find(&none, "create"), "krita gimp");
+        assert_eq!(find(&none, "nothing-like-this"), "");
+    }
+
+    /// A component counts as an add-on's parent by its own package (its `pkgbuild`), not by everything it brings: with
+    /// one of its extra packages gone the app's page still has its add-ons.
+    #[test]
+    fn a_components_own_package_is_what_its_add_ons_ask_for() {
+        let text = r#"{"components":[
+            {"id":"sarina","pkgbuild":"sarina-git","packages":["espeak-ng","bubblewrap"]},
+            {"id":"steam","packages":["steam","gamemode"]},
+            {"id":"pass","pkgbuild":"pass-bin","installed_as":{"pass-bin":["pass"]}}]}"#;
+        let on = |names: &[&str]| {
+            let pacman: HashSet<String> = names.iter().map(|s| s.to_string()).collect();
+            Installed { components: component_packages(text, &pacman), own: component_own(text, &pacman), pacman, ..Default::default() }
+        };
+        assert_eq!(on(&[]).own, [("sarina".to_string(), "sarina-git".to_string()), ("pass".to_string(), "pass-bin".to_string())]);
+        let mut apps = sample("plain");
+        let (sarina, steam, addon) = (at(&apps, "krita"), at(&apps, "pdfcraft"), at(&apps, "krita-brushes"));
+        apps[sarina].source = Source::Component("sarina".into());
+        apps[steam].source = Source::Component("steam".into());
+        let own_only = on(&["sarina-git"]);
+        assert!(!own_only.has(&apps[sarina]), "the component is not whole");
+        assert!(own_only.has_own(&apps[sarina]));
+        assert!(shown(&apps, &own_only, &apps[addon]));
+        let extras_only = on(&["espeak-ng", "bubblewrap"]);
+        assert!(!extras_only.has_own(&apps[sarina]) && !shown(&apps, &extras_only, &apps[addon]));
+        // a component without a recipe of its own: all of it, as `has`
+        assert!(!on(&["steam"]).has_own(&apps[steam]));
+        assert!(on(&["steam", "gamemode"]).has_own(&apps[steam]));
+        // the own package under its twin's name
+        apps[steam].source = Source::Component("pass".into());
+        assert!(on(&["pass"]).has_own(&apps[steam]));
+        // a component the file does not know is not installed
+        apps[steam].source = Source::Component("unknown".into());
+        assert!(!on(&["steam", "sarina-git"]).has_own(&apps[steam]));
+    }
+
+    #[test]
+    fn an_installed_add_on_opens_only_when_it_has_something_to_start() {
+        let apps = sample("plain");
+        let e = |id: &str| &apps[at(&apps, id)];
+        let all = have(&["krita", "krita-brushes", "krita-storyboard", "krita-storyboard-data"]);
+        assert_eq!(offer(&apps, &all, e("krita")), Offer::Open, "an app without `launch` opens by its id, as before");
+        assert_eq!(offer(&apps, &all, e("krita-brushes")), Offer::Installed);
+        assert_eq!(offer(&apps, &all, e("krita-storyboard")), Offer::Open, "it names what to start");
+        let parent_only = have(&["krita"]);
+        assert_eq!(offer(&apps, &parent_only, e("krita-brushes")), Offer::Get);
+        assert_eq!(offer(&apps, &have(&[]), e("krita-brushes")), Offer::NeedsParent);
+        assert_eq!(offer(&apps, &have(&[]), e("krita")), Offer::Get);
+        // half of an add-on without its parent is still not to be had
+        assert_eq!(offer(&apps, &have(&["krita-storyboard-data"]), e("krita-storyboard")), Offer::NeedsParent);
+        // an update for an installed add-on is offered, with its parent and without it
+        let mut updated = all.clone();
+        updated.updates = vec!["krita-brushes".into()];
+        assert_eq!(offer(&apps, &updated, e("krita-brushes")), Offer::Update);
+        assert_eq!(ids(&apps, &with_updates(&apps, &updated)), ["krita-brushes"]);
+        let mut orphaned = have(&["krita-brushes"]);
+        orphaned.updates = vec!["krita-brushes".into()];
+        assert!(!shown(&apps, &orphaned, e("krita-brushes")), "no list shows it");
+        assert_eq!(offer(&apps, &orphaned, e("krita-brushes")), Offer::Update);
+        assert_eq!(ids(&apps, &with_updates(&apps, &orphaned)), ["krita-brushes"], "but its update is");
+        orphaned.updates.clear();
+        assert_eq!(offer(&apps, &orphaned, e("krita-brushes")), Offer::Installed);
+        // the page of an add-on that cannot be had does not show the command that would install it either
+        assert_eq!(shown_install_script(&apps, &have(&[]), e("krita-brushes")), None);
+        assert_eq!(shown_install_script(&apps, &have(&["krita-storyboard-data"]), e("krita-storyboard")), None);
+        assert_eq!(shown_install_script(&apps, &parent_only, e("krita-brushes")).unwrap(), "sudo pacman -S --needed krita-brushes");
+        assert_eq!(shown_install_script(&apps, &all, e("krita-brushes")).unwrap(), "sudo pacman -S --needed krita-brushes");
+        assert_eq!(shown_install_script(&apps, &have(&[]), e("krita")).unwrap(), "sudo pacman -S --needed krita", "an app: as before");
+        // a plugin is viewed, whatever else
+        let plugin = parse_omarchy(r#"{"sources":[{"repo":"https://github.com/a/b","plugins":{"io.a.x":{}}}]}"#, "Omarchy").unwrap();
+        assert_eq!(offer(&plugin.apps, &all, &plugin.apps[0]), Offer::View);
+        assert!(plugin.apps[0].addon_of.is_empty());
+    }
+
+    /// Removing an app takes its installed add-ons first: from the repositories in one pacman call with the add-ons'
+    /// packages named first, a component after a call for the add-ons.
+    #[test]
+    fn an_apps_installed_add_ons_are_removed_first() {
+        let mut apps = sample("lab");
+        let krita = at(&apps, "krita");
+        let on = have(&["krita", "krita-brushes", "krita-storyboard-data", "pdfcraft-bin"]);
+        // installed add-ons: the whole one and the half one; not the one that is not there
+        let theirs = installed_addons(&apps, &on, krita);
+        assert_eq!(ids(&apps, &theirs), ["krita-brushes", "krita-storyboard"]);
+        let order = |apps: &[Entry], on: &Installed| {
+            let theirs: Vec<&Entry> = installed_addons(apps, on, krita).into_iter().map(|i| &apps[i]).collect();
+            removal(&apps[krita], &theirs, on)
+        };
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            order(&apps, &on),
+            [Source::Pacman(names(&["krita-brushes", "krita-storyboard-data", "krita"]))],
+            "only what is installed of an add-on is named, and the app last"
+        );
+        let os = Some(vec!["/usr/bin/os-apps".to_string()]);
+        assert_eq!(
+            remove_script_all_with(&order(&apps, &on), os.clone()).unwrap(),
+            "sudo pacman -Rs krita-brushes krita-storyboard-data krita"
+        );
+        // no add-on installed: the app alone, as before
+        assert!(installed_addons(&apps, &have(&["krita"]), krita).is_empty());
+        assert_eq!(order(&apps, &have(&["krita"])), [Source::Pacman(names(&["krita"]))]);
+        // an app from the AUR is removed by pacman too
+        apps[krita].source = Source::Aur(names(&["krita"]));
+        assert_eq!(order(&apps, &on), [Source::Pacman(names(&["krita-brushes", "krita-storyboard-data", "krita"]))]);
+        // a component: its add-ons' packages first, then the component's own removal
+        apps[krita].source = Source::Component("sarina".into());
+        let steps = order(&apps, &on);
+        assert_eq!(steps, [Source::Pacman(names(&["krita-brushes", "krita-storyboard-data"])), Source::Component("sarina".into())]);
+        assert_eq!(
+            remove_script_all_with(&steps, os.clone()).unwrap(),
+            "sudo pacman -Rs krita-brushes krita-storyboard-data && /usr/bin/os-apps remove sarina"
+        );
+        assert_eq!(remove_script_all_with(&steps, None), None, "no component command: no half removal");
+        assert_eq!(remove_script_all_with(&[], os.clone()), None);
+        // an add-on from Flathub is a step of its own, between the package calls it parts
+        let filters = at(&apps, "krita-lab-filters");
+        apps[filters].source = Source::Flatpak("org.example.Filters".into());
+        let mut mixed = have(&["krita-brushes", "krita-storyboard", "krita-storyboard-data"]);
+        mixed.flatpak.insert("org.example.Filters".into());
+        apps[krita].source = Source::Pacman(names(&["krita"]));
+        assert_eq!(
+            order(&apps, &mixed),
+            [
+                Source::Pacman(names(&["krita-brushes", "krita-storyboard", "krita-storyboard-data"])),
+                Source::Flatpak("org.example.Filters".into()),
+                Source::Pacman(names(&["krita"])),
+            ]
+        );
+        assert_eq!(
+            remove_script_all_with(&order(&apps, &mixed), os).unwrap(),
+            "sudo pacman -Rs krita-brushes krita-storyboard krita-storyboard-data && flatpak uninstall org.example.Filters && sudo pacman -Rs krita"
+        );
+        // a package two add-ons share is named once
+        let brushes = at(&apps, "krita-brushes");
+        apps[brushes].source = Source::Pacman(names(&["krita-brushes", "krita-storyboard-data"]));
+        apps[filters].source = Source::Pacman(names(&["krita-lab-filters"]));
+        assert_eq!(order(&apps, &on), [Source::Pacman(names(&["krita-brushes", "krita-storyboard-data", "krita"]))]);
+        // an add-on that is part of the base system is not removed from here
+        apps[brushes].preinstalled = true;
+        assert_eq!(ids(&apps, &installed_addons(&apps, &on, krita)), ["krita-storyboard"]);
+        // and another app's add-ons are not this one's
+        assert!(installed_addons(&apps, &have(&["ghidra", "krita-brushes"]), at(&apps, "ghidra")).is_empty());
+    }
+
+    /// Jobs of one family that would cross wait: an add-on asked for while its parent is being removed would bring the
+    /// parent's package back by dependency (the half set-up parent add-ons are hidden to avoid), and an app removed while
+    /// an add-on of it is still being installed is refused by pacman.
+    #[test]
+    fn an_add_on_waits_while_its_parent_leaves_and_an_app_while_its_add_ons_work() {
+        let apps = sample("plain");
+        let (krita, brushes, story, gimp) =
+            (at(&apps, "krita"), at(&apps, "krita-brushes"), at(&apps, "krita-storyboard"), at(&apps, "gimp"));
+        let no = |_: usize| false;
+        for i in 0..apps.len() {
+            assert!(!must_wait(&apps, i, false, no, no) && !must_wait(&apps, i, true, no, no), "nothing at work: nothing waits");
+        }
+        // the parent on its way out: nothing is done to its add-ons meanwhile; nobody else waits
+        let leaving = |i: usize| i == krita;
+        assert!(must_wait(&apps, brushes, false, leaving, no), "not installed: its package would bring Krita back");
+        assert!(must_wait(&apps, story, false, leaving, no));
+        assert!(must_wait(&apps, brushes, true, leaving, no), "nor removed: the parent's job is doing that");
+        assert!(!must_wait(&apps, gimp, false, leaving, no));
+        assert!(
+            !must_wait(&apps, krita, false, leaving, no) && !must_wait(&apps, krita, true, leaving, no),
+            "its own job is not its family"
+        );
+        // a parent that is only at work (an update) holds nothing: the add-on asks whether it leaves
+        assert!(!must_wait(&apps, brushes, false, no, |i| i == krita));
+        // an add-on at work: its parent is not removed meanwhile, but may be updated; other apps and add-ons are free
+        let busy = |i: usize| i == brushes;
+        assert!(must_wait(&apps, krita, true, no, busy));
+        assert!(!must_wait(&apps, krita, false, no, busy));
+        assert!(!must_wait(&apps, gimp, true, no, busy));
+        assert!(!must_wait(&apps, story, false, no, busy) && !must_wait(&apps, story, true, no, busy));
+        // an entry that is not there waits for nothing
+        assert!(!must_wait(&apps, apps.len(), true, leaving, busy));
     }
 }

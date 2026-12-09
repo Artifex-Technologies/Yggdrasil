@@ -7,6 +7,10 @@
     {"id": "krita", "name": "Krita", "subtitle": "Digital painting", "category": "Create", "subcategory": "Graphics & Design", "source": {"type": "pacman", "packages": ["krita"]}, "reviewed": true},
     {"id": "pdfcraft", "name": "PDFCraft", "subtitle": "PDF tools", "category": "Work", "subcategory": "Documents", "source": {"type": "aur", "packages": ["pdfcraft-bin"]}, "reviewed": true, "icon_url": "https://raw.githubusercontent.com/storytold/pdfcraft/e191b0ea69b7dcc4e554c1c4e51b6214bec1c590/assets/app-icon/hicolor/128x128/apps/ai.storyteller.pdfcraft.png"},
     {"id": "gimp", "name": "GIMP", "subtitle": "Image editor", "category": "Create", "subcategory": "Graphics & Design", "source": {"type": "flatpak", "app": "org.gimp.GIMP"}, "reviewed": true},
-    {"id": "ghidra", "name": "Ghidra", "subtitle": "Reverse engineering", "category": "Develop", "subcategory": "Tools", "source": {"type": "pacman", "packages": ["ghidra"]}, "reviewed": true, "editions": ["lab"]}
+    {"id": "ghidra", "name": "Ghidra", "subtitle": "Reverse engineering", "category": "Develop", "subcategory": "Tools", "source": {"type": "pacman", "packages": ["ghidra"]}, "reviewed": true, "editions": ["lab"]},
+    {"id": "krita-brushes", "name": "Brush Pack", "subtitle": "More brushes for Krita", "category": "Create", "subcategory": "Graphics & Design", "source": {"type": "pacman", "packages": ["krita-brushes"]}, "reviewed": true, "addon_of": "krita"},
+    {"id": "krita-storyboard", "name": "Storyboard", "subtitle": "Plan a film in Krita", "category": "Create", "subcategory": "Film", "source": {"type": "pacman", "packages": ["krita-storyboard", "krita-storyboard-data"]}, "reviewed": true, "launch": "krita-storyboard", "addon_of": "krita"},
+    {"id": "krita-lab-filters", "name": "Lab Filters", "subtitle": "Filters for the lab edition", "category": "Create", "subcategory": "Graphics & Design", "source": {"type": "pacman", "packages": ["krita-lab-filters"]}, "reviewed": true, "editions": ["lab"], "addon_of": "krita"},
+    {"id": "ghidra-scripts", "name": "Ghidra Scripts", "subtitle": "Scripts for Ghidra", "category": "Develop", "subcategory": "Tools", "source": {"type": "pacman", "packages": ["ghidra-scripts"]}, "reviewed": true, "addon_of": "ghidra"}
   ]
 }

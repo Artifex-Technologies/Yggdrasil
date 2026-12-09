@@ -2,6 +2,9 @@
 //! read line by line; anything that needs administrator rights asks through the desktop's own password box (pkexec / polkit), so no terminal
 //! is needed. Only apps from the operating system's own (reviewed) catalog are installed this way: for anything else the Marketplace keeps opening a
 //! terminal, where the prompts (an AUR package's build file, for instance) can be read before saying yes.
+//!
+//! A job is one command, or a few run one after the other (`Step`): removing an app with its add-ons removes the add-ons
+//! first. The first step that does not end well ends the job.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
@@ -40,6 +43,14 @@ impl Op {
             Op::UpdateAll => "completed",
         }
     }
+    /// What a cancelled job leaves, in words. A cancelled install is taken back; a removal is not: what was removed
+    /// before the cancel (the add-ons of an app, removed before it) stays removed.
+    pub fn cancelled(self) -> &'static str {
+        match self {
+            Op::Remove => "what was already removed stays removed",
+            _ => "what it had downloaded or installed was removed",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,8 +80,11 @@ pub struct Job {
     pub log: Vec<String>,
     /// What it is doing now, in words.
     pub phase: String,
-    /// How far along, when the tool says (otherwise the bar just moves).
+    /// How far along the step that runs is, when the tool says (otherwise the bar just moves); `whole` is the job's.
     pub frac: Option<f32>,
+    /// Which of its steps it is on (from 0), and how many it has: each is an equal share of the bar.
+    pub step: usize,
+    pub steps: usize,
     pub status: Status,
     /// Progress of the downloading part and of the installing part (pacman does them one after the other).
     pub dl: Option<f32>,
@@ -332,14 +346,34 @@ const ROOT_HELPER: &str = "/usr/lib/agora/pkg-root";
 /// Replaced by the job's cancel file when it starts.
 const CANCEL: &str = "{CANCEL}";
 
+/// One command of a job: the program and its arguments.
+pub type Step = (String, Vec<String>);
+
 /// The command for an entry and operation, as program + arguments; None when it cannot be done here (a plugin).
-pub fn command(e: &Entry, op: Op) -> Option<(String, Vec<String>)> {
+pub fn command(e: &Entry, op: Op) -> Option<Step> {
+    source_command(&e.source, op, crate::catalog::component_command())
+}
+
+/// The commands that remove several things in the order given (`catalog::removal`: an app's installed add-ons, then the
+/// app), one job's steps; None when one of them cannot be removed here. Every root step is one of the pacman calls the root
+/// helper already accepts (`pacman -Rs`), or the component command's own.
+pub fn remove_steps(order: &[Source]) -> Option<Vec<Step>> {
+    remove_steps_with(order, crate::catalog::component_command())
+}
+
+fn remove_steps_with(order: &[Source], component: Option<Vec<String>>) -> Option<Vec<Step>> {
+    let steps: Option<Vec<Step>> = order.iter().map(|s| source_command(s, Op::Remove, component.clone())).collect();
+    steps.filter(|s| !s.is_empty())
+}
+
+/// The command for one source; `component` is the operating system's component command, if it has one.
+fn source_command(source: &Source, op: Op, component: Option<Vec<String>>) -> Option<Step> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let with = |mut base: Vec<String>, pk: &[String]| {
         base.extend(pk.iter().cloned());
         base
     };
-    Some(match (&e.source, op) {
+    Some(match (source, op) {
         (Source::Pacman(p), Op::Install) => {
             ("pkexec".into(), with(s(&[ROOT_HELPER, CANCEL, "pacman", "-S", "--needed", "--noconfirm"]), p))
         }
@@ -359,10 +393,8 @@ pub fn command(e: &Entry, op: Op) -> Option<(String, Vec<String>)> {
         }
         (Source::Flatpak(a), Op::Remove) => ("flatpak".into(), s(&["uninstall", "--user", "-y", "--noninteractive", a])),
         (Source::Component(c), op) if op != Op::UpdateAll => {
-            let mut cmd = crate::catalog::component_command()?;
-            let prog = cmd.remove(0);
+            let mut cmd = component.filter(|c| !c.is_empty())?;
             cmd.extend(s(&[if op == Op::Remove { "remove" } else { "install" }, c]));
-            cmd.insert(0, prog);
             under_broker(cmd)
         }
         (_, Op::UpdateAll) => {
@@ -656,6 +688,8 @@ pub fn queued(id: &str, title: &str, op: Op) -> Shared {
         log: vec![],
         phase: "Waiting until the one before it is done".into(),
         frac: None,
+        step: 0,
+        steps: 1,
         status: Status::Queued,
         dl: None,
         inst: None,
@@ -674,11 +708,11 @@ pub fn queued(id: &str, title: &str, op: Op) -> Shared {
     }))
 }
 
-/// Runs a job made by `queued` in the background; it fills in as it goes. `repaint` is called on every change, `done` at the end.
+/// Runs a job made by `queued` in the background: its steps one after the other, until one does not end well. It fills in
+/// as it goes. `repaint` is called on every change, `done` at the end.
 pub fn run(
     job: Shared,
-    prog: String,
-    args: Vec<String>,
+    steps: Vec<Step>,
     undo: Undo,
     repaint: impl Fn() + Send + Sync + 'static,
     done: impl FnOnce(Status) + Send + 'static,
@@ -690,60 +724,85 @@ pub fn run(
         g.started = Instant::now();
         g.moved = g.started;
         g.heard = g.started;
+        g.step = 0;
+        g.steps = steps.len().max(1);
         g.cancel_file.clone()
     };
     let j = job;
     let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
-    let args: Vec<String> = args.into_iter().map(|a| if a == CANCEL { cancel_file.to_string_lossy().into_owned() } else { a }).collect();
-    let args = if prog == "yay" { with_download_limit(args) } else { args };
     let socket = own::socket();
-    let (prog, args) = through_own_broker(prog, args, socket.is_some());
+    let steps: Vec<Step> = steps
+        .into_iter()
+        .map(|(prog, args)| {
+            let args: Vec<String> =
+                args.into_iter().map(|a| if a == CANCEL { cancel_file.to_string_lossy().into_owned() } else { a }).collect();
+            let args = if prog == "yay" { with_download_limit(args) } else { args };
+            through_own_broker(prog, args, socket.is_some())
+        })
+        .collect();
     std::thread::spawn(move || {
         if socket.is_some() {
             *own::CURRENT.lock().unwrap() = Some(own::Current { job: j.clone(), cancel: cancel_file.clone(), repaint: repaint.clone() });
         }
-        let mut c = Command::new(&prog);
-        if let Some(s) = socket {
-            c.env(broker::ENV, s);
-        }
-        let child = c
-            .args(&args)
-            .env("AGORA_SUDO", SUDO_WRAPPER)
-            .env("AGORA_CANCEL_FILE", &cancel_file)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn();
-        let mut child = match child {
-            Ok(c) => c,
-            Err(e) => {
-                *own::CURRENT.lock().unwrap() = None;
-                j.lock().unwrap().status = Status::Failed(format!("could not start {prog}: {e}"));
-                repaint();
-                done(Status::Failed(e.to_string()));
-                return;
+        let mut code = Some(0);
+        for (n, (prog, args)) in steps.iter().enumerate() {
+            // cancelled between two steps: the next one never starts
+            if j.lock().unwrap().cancel_requested {
+                break;
             }
-        };
-        j.lock().unwrap().pid = Some(child.id() as i32);
-        // cancelled before the process existed
-        if j.lock().unwrap().cancel_requested {
-            unsafe { libc_killpg(child.id() as i32, 15) };
-        }
-        let mut readers = vec![];
-        let mut streams: Vec<Box<dyn Read + Send>> = vec![];
-        if let Some(o) = child.stdout.take() {
-            streams.push(Box::new(o));
-        }
-        if let Some(e) = child.stderr.take() {
-            streams.push(Box::new(e));
-        }
-        for st in streams {
-            readers.push(read_into(st, j.clone(), repaint.clone()));
-        }
-        let code = child.wait().ok().and_then(|s| s.code());
-        for r in readers {
-            let _ = r.join();
+            let mut c = Command::new(prog);
+            if let Some(s) = socket {
+                c.env(broker::ENV, s);
+            }
+            let child = c
+                .args(args)
+                .env("AGORA_SUDO", SUDO_WRAPPER)
+                .env("AGORA_CANCEL_FILE", &cancel_file)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .process_group(0)
+                .spawn();
+            let mut child = match child {
+                Ok(c) => c,
+                Err(e) => {
+                    *own::CURRENT.lock().unwrap() = None;
+                    j.lock().unwrap().status = Status::Failed(format!("could not start {prog}: {e}"));
+                    repaint();
+                    done(Status::Failed(e.to_string()));
+                    return;
+                }
+            };
+            j.lock().unwrap().pid = Some(child.id() as i32);
+            // cancelled before the process existed
+            if j.lock().unwrap().cancel_requested {
+                unsafe { libc_killpg(child.id() as i32, 15) };
+            }
+            let mut readers = vec![];
+            let mut streams: Vec<Box<dyn Read + Send>> = vec![];
+            if let Some(o) = child.stdout.take() {
+                streams.push(Box::new(o));
+            }
+            if let Some(e) = child.stderr.take() {
+                streams.push(Box::new(e));
+            }
+            for st in streams {
+                readers.push(read_into(st, j.clone(), repaint.clone()));
+            }
+            code = child.wait().ok().and_then(|s| s.code());
+            for r in readers {
+                let _ = r.join();
+            }
+            // the step's programs are gone: a cancel from here on signals nothing (the number may be another program's by then)
+            let mut g = j.lock().unwrap();
+            g.pid = None;
+            if code != Some(0) {
+                break;
+            }
+            // it ended well: the job is on the next one from here, whatever happens before that one starts (`Job::rest`)
+            if n + 1 < steps.len() {
+                g.next_step();
+            }
         }
         *own::CURRENT.lock().unwrap() = None;
         let cancelled = j.lock().unwrap().cancel_requested;
@@ -774,7 +833,7 @@ pub fn run(
                     g.frac = Some(1.0);
                     g.phase = "Done".into();
                 }
-                Status::Cancelled => g.phase = "Cancelled; what it had downloaded or installed was removed".into(),
+                Status::Cancelled => g.phase = format!("Cancelled; {}", g.op.cancelled()),
                 _ => {}
             }
         }
@@ -828,6 +887,37 @@ fn with_download_limit(args: Vec<String>) -> Vec<String> {
 pub const STALL: Duration = Duration::from_secs(4 * 60);
 
 impl Job {
+    /// How far along the whole job is: the steps done and the running one's share (`frac`). With one step it is `frac`.
+    pub fn whole(&self) -> Option<f32> {
+        let steps = self.steps.max(1);
+        if steps == 1 {
+            return self.frac;
+        }
+        (self.step > 0 || self.frac.is_some()).then(|| (self.step.min(steps - 1) as f32 + self.frac.unwrap_or(0.0)) / steps as f32)
+    }
+
+    /// What is left of `steps` (the ones this job was started with) when it is run again: the step it stopped at and
+    /// those after it. The steps before it ended well and are not run twice: the add-ons that were removed are not there
+    /// to remove again, and pacman would end the job at "target not found".
+    pub fn rest<'a>(&self, steps: &'a [Step]) -> &'a [Step] {
+        &steps[self.step.min(steps.len().saturating_sub(1))..]
+    }
+
+    /// The next step begins: what was read of the one before (its downloads, its counts) is not the new one's.
+    fn next_step(&mut self) {
+        self.step += 1;
+        self.frac = None;
+        self.dl = None;
+        self.inst = None;
+        self.dl_files = 1;
+        self.dl_done = 0;
+        self.dl_current.clear();
+        self.aur_total = 0;
+        self.aur_started = 0;
+        self.aur_current.clear();
+        self.moved = Instant::now();
+    }
+
     /// How long it has printed nothing, when that is past STALL while it runs.
     pub fn stalled(&self, now: Instant) -> Option<Duration> {
         let quiet = now.saturating_duration_since(self.heard);
@@ -839,8 +929,17 @@ impl Job {
 pub const KEEP_JOBS: usize = 20;
 
 /// Where each job's output is kept: ~/.local/state/yggdrasil/agora/jobs.
+#[cfg(not(test))]
 pub fn jobs_dir() -> PathBuf {
     yggdrasil_conf::dirs::state().join("agora/jobs")
+}
+
+/// In the tests: a folder of their own, so the jobs they run leave nothing in the account's state folder (where they
+/// would show under Activity, and push real jobs' outputs out of the KEEP_JOBS kept). One folder for every run, so it
+/// never holds more than KEEP_JOBS files.
+#[cfg(test)]
+pub fn jobs_dir() -> PathBuf {
+    std::env::temp_dir().join("agora-test-jobs")
 }
 
 fn unix_now() -> i64 {
@@ -903,8 +1002,7 @@ pub fn kept_outputs(dir: &Path) -> Vec<Kept> {
 /// A job waiting to run, with what it runs.
 pub struct Pending {
     pub job: Shared,
-    pub prog: String,
-    pub args: Vec<String>,
+    pub steps: Vec<Step>,
     pub undo: Undo,
 }
 
@@ -959,7 +1057,7 @@ mod tests {
         done: impl FnOnce(Status) + Send + 'static,
     ) -> Shared {
         let job = queued(id, title, op);
-        run(job.clone(), prog, args, undo, repaint, done);
+        run(job.clone(), vec![(prog, args)], undo, repaint, done);
         job
     }
 
@@ -974,6 +1072,8 @@ mod tests {
             log: vec![],
             phase: String::new(),
             frac: None,
+            step: 0,
+            steps: 1,
             status: Status::Running,
             dl: None,
             inst: None,
@@ -1206,26 +1306,211 @@ mod tests {
         let first = queued("a", "A", Op::Install);
         jobs.push(first.clone());
         assert!(!q.must_wait(&jobs));
-        run(first.clone(), "sh".into(), cmd("a"), Undo::default(), || {}, |_| {});
+        run(first.clone(), vec![("sh".into(), cmd("a"))], Undo::default(), || {}, |_| {});
         let second = queued("b", "B", Op::Install);
         jobs.push(second.clone());
         assert!(q.must_wait(&jobs), "the first runs");
-        q.push(Pending { job: second.clone(), prog: "sh".into(), args: cmd("b"), undo: Undo::default() });
+        q.push(Pending { job: second.clone(), steps: vec![("sh".into(), cmd("b"))], undo: Undo::default() });
         let third = queued("c", "C", Op::Install);
         jobs.push(third.clone());
-        q.push(Pending { job: third.clone(), prog: "sh".into(), args: cmd("c"), undo: Undo::default() });
+        q.push(Pending { job: third.clone(), steps: vec![("sh".into(), cmd("c"))], undo: Undo::default() });
         request_cancel(&third);
         assert_eq!(third.lock().unwrap().status, Status::Cancelled, "cancelled while it waited: nothing ran");
         assert_eq!(second.lock().unwrap().status, Status::Queued);
         assert!(q.next(&jobs).is_none(), "not while the first runs");
         assert_eq!(wait(&first).status, Status::Done);
         let p = q.next(&jobs).expect("the second's turn");
-        run(p.job, p.prog, p.args, p.undo, || {}, |_| {});
+        run(p.job, p.steps, p.undo, || {}, |_| {});
         assert_eq!(wait(&second).status, Status::Done);
         assert!(q.next(&jobs).is_none(), "the cancelled one is dropped");
         let lines = std::fs::read_to_string(&log).unwrap();
         let _ = std::fs::remove_file(&log);
         assert_eq!(lines.lines().collect::<Vec<_>>(), ["start-a", "end-a", "start-b", "end-b"], "one after the other");
+    }
+
+    /// YGG-402: a job of several steps runs them one after the other and its bar gives each a share; a step that fails ends
+    /// the job, and the ones after it never start.
+    #[test]
+    fn a_jobs_steps_run_in_order_and_stop_at_the_first_that_fails() {
+        let log = std::env::temp_dir().join(format!("agora-steps-{}", std::process::id()));
+        let _ = std::fs::remove_file(&log);
+        let step = |text: &str, code: u8| -> Step {
+            ("sh".into(), vec!["-c".into(), format!("echo {text} >> '{}'; echo '(1/1) removing {text}'; exit {code}", log.display())])
+        };
+        let job = queued("steps", "Steps", Op::Remove);
+        run(job.clone(), vec![step("add-on", 0), step("parent", 0)], Undo::default(), || {}, |_| {});
+        let j = wait(&job);
+        assert_eq!(j.status, Status::Done);
+        assert_eq!((j.step, j.steps, j.whole()), (1, 2, Some(1.0)));
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "add-on\nparent\n", "the add-on first");
+        assert!(j.log.iter().any(|l| l.contains("removing add-on")) && j.log.iter().any(|l| l.contains("removing parent")));
+        let _ = std::fs::remove_file(&log);
+        let job = queued("steps", "Steps", Op::Remove);
+        run(job.clone(), vec![step("add-on", 4), step("parent", 0)], Undo::default(), || {}, |_| {});
+        let j = wait(&job);
+        assert!(matches!(j.status, Status::Failed(ref w) if w.contains("code 4")), "{:?}", j.status);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "add-on\n", "the parent's removal never started");
+        let _ = std::fs::remove_file(&log);
+        // it waits its turn as one job and then runs whole; cancelled while it waits, nothing of it runs
+        let mut q = Queue::default();
+        let (kept, dropped) = (queued("steps", "Steps", Op::Remove), queued("other", "Other", Op::Remove));
+        q.push(Pending { job: dropped.clone(), steps: vec![step("never", 0), step("never", 0)], undo: Undo::default() });
+        q.push(Pending { job: kept.clone(), steps: vec![step("add-on", 0), step("parent", 0)], undo: Undo::default() });
+        request_cancel(&dropped);
+        assert_eq!(dropped.lock().unwrap().status, Status::Cancelled);
+        let p = q.next(&[dropped, kept.clone()]).expect("the one that still waits");
+        assert_eq!(p.steps.len(), 2);
+        run(p.job, p.steps, p.undo, || {}, |_| {});
+        assert_eq!(wait(&kept).status, Status::Done);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "add-on\nparent\n");
+        let _ = std::fs::remove_file(&log);
+    }
+
+    /// YGG-402: a job that stopped is run again (Retry) from the step it stopped at. The steps before it ended well: an
+    /// app's add-ons that were removed are not removed a second time, which pacman would end with "target not found".
+    #[test]
+    fn a_job_run_again_starts_at_the_step_it_stopped_at() {
+        let log = std::env::temp_dir().join(format!("agora-again-{}", std::process::id()));
+        let _ = std::fs::remove_file(&log);
+        let step =
+            |text: &str, code: u8| -> Step { ("sh".into(), vec!["-c".into(), format!("echo {text} >> '{}'; exit {code}", log.display())]) };
+        // the add-ons went, then the app's own removal failed
+        let steps = vec![step("add-on", 0), step("parent", 3)];
+        let job = queued("again", "Again", Op::Remove);
+        run(job.clone(), steps.clone(), Undo::default(), || {}, |_| {});
+        let j = wait(&job);
+        assert!(matches!(j.status, Status::Failed(ref w) if w.contains("code 3")), "{:?}", j.status);
+        assert_eq!(j.step, 1, "it stopped at the second step");
+        assert_eq!(j.rest(&steps), &steps[1..]);
+        let again = queued("again", "Again", Op::Remove);
+        run(again.clone(), j.rest(&steps).to_vec(), Undo::default(), || {}, |_| {});
+        assert_eq!(wait(&again).steps, 1);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "add-on\nparent\nparent\n", "the add-on's step ran once");
+        let _ = std::fs::remove_file(&log);
+        // the first step is the one that failed: all of it again
+        let steps = vec![step("add-on", 3), step("parent", 0)];
+        let job = queued("again", "Again", Op::Remove);
+        run(job.clone(), steps.clone(), Undo::default(), || {}, |_| {});
+        let j = wait(&job);
+        assert_eq!(j.step, 0);
+        assert_eq!(j.rest(&steps), &steps[..]);
+        let _ = std::fs::remove_file(&log);
+        // one step, as every job but such a removal has: that step; and nothing of nothing
+        let one = vec![step("only", 0)];
+        let mut j = self::job();
+        assert_eq!(j.rest(&one), &one[..]);
+        assert!(j.rest(&[]).is_empty());
+        // a step count that does not fit the steps given never reaches past them
+        j.step = 7;
+        assert_eq!(j.rest(&steps), &steps[1..]);
+    }
+
+    /// YGG-402: a cancel stops the step that runs and starts no further one, and a cancelled removal does not say that
+    /// anything was put back: what the steps before it removed stays removed.
+    #[test]
+    fn a_cancel_stops_the_running_step_and_starts_no_other() {
+        let marker = std::env::temp_dir().join(format!("agora-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let first: Step = ("sh".into(), vec!["-c".into(), "echo started; exec sleep 30".into()]);
+        let second: Step = ("sh".into(), vec!["-c".into(), format!("echo second > '{}'", marker.display())]);
+        let job = queued("stop", "Stop", Op::Remove);
+        run(job.clone(), vec![first, second], Undo::default(), || {}, |_| {});
+        for _ in 0..100 {
+            if job.lock().unwrap().log.iter().any(|l| l == "started") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        request_cancel(&job);
+        let j = wait(&job);
+        assert_eq!(j.status, Status::Cancelled);
+        assert_eq!(j.step, 0);
+        assert!(!marker.exists(), "the second step never started");
+        assert_eq!(j.phase, "Cancelled; what was already removed stays removed");
+        assert_eq!(Op::Install.cancelled(), "what it had downloaded or installed was removed", "an install is taken back");
+        // cancelled while the first step was ending (it takes no signal and ends well): the second never starts, and the
+        // job stands at the second, so run again it does not repeat the first
+        let first: Step = ("sh".into(), vec!["-c".into(), "trap '' TERM; echo first; sleep 0.3".into()]);
+        let second: Step = ("sh".into(), vec!["-c".into(), format!("echo second > '{}'", marker.display())]);
+        let steps = vec![first, second];
+        let job = queued("stop", "Stop", Op::Remove);
+        let seen = job.clone();
+        let cancel_once_heard = move || {
+            let heard = seen.lock().unwrap().log.iter().any(|l| l == "first");
+            if heard {
+                request_cancel(&seen);
+            }
+        };
+        run(job.clone(), steps.clone(), Undo::default(), cancel_once_heard, |_| {});
+        let j = wait(&job);
+        assert_eq!(j.status, Status::Cancelled);
+        assert!(!marker.exists(), "cancelled between the two: the second never started");
+        assert_eq!(j.step, 1, "the first ended well");
+        assert_eq!(j.rest(&steps), &steps[1..]);
+    }
+
+    /// The jobs the tests run keep their output in a folder of the tests' own, not in the account's state folder (where
+    /// Agora's Activity page would list them and real jobs' outputs would be pushed out).
+    #[test]
+    fn a_test_jobs_output_stays_out_of_the_accounts_state_folder() {
+        assert!(jobs_dir().starts_with(std::env::temp_dir()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let job = queued("kept-apart", "Kept apart", Op::Install);
+        run(
+            job,
+            vec![("sh".into(), vec!["-c".into(), "echo done".into()])],
+            Undo::default(),
+            || {},
+            move |s| {
+                let _ = tx.send(s);
+            },
+        );
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(Status::Done));
+        assert!(jobs_dir().is_dir(), "written where the tests say");
+    }
+
+    /// The bar of a job with several steps: each step an equal share, and one step is the step's own progress as before.
+    #[test]
+    fn each_step_is_a_share_of_the_bar() {
+        let mut j = job();
+        assert_eq!(j.whole(), None);
+        j.frac = Some(0.4);
+        assert_eq!(j.whole(), Some(0.4), "one step: its own progress");
+        j.steps = 2;
+        assert_eq!(j.whole(), Some(0.2));
+        j.dl = Some(1.0);
+        j.next_step();
+        assert_eq!((j.step, j.frac, j.dl), (1, None, None), "the step before's numbers are not this one's");
+        assert_eq!(j.whole(), Some(0.5), "the first step is done");
+        j.frac = Some(1.0);
+        assert_eq!(j.whole(), Some(1.0));
+    }
+
+    /// YGG-402: removing an app that has installed add-ons: the add-ons' packages go first, in a pacman call the root helper
+    /// already accepts, then the app, by its own command; from the repositories both are one transaction.
+    #[test]
+    fn an_apps_add_ons_are_removed_before_it() {
+        let os = Some(vec!["/usr/bin/os-apps".to_string()]);
+        let order = [Source::Pacman(vec!["sarina-tarot-git".into(), "sarina-extra".into()]), Source::Component("sarina".into())];
+        let steps = remove_steps_with(&order, os.clone()).unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].0, "pkexec");
+        assert_eq!(steps[0].1.join(" "), format!("{ROOT_HELPER} {CANCEL} pacman -Rs --noconfirm sarina-tarot-git sarina-extra"));
+        assert_eq!(steps[1], under_broker(["/usr/bin/os-apps", "remove", "sarina"].map(String::from).to_vec()));
+        // the root helper's own check takes the first step as it is (a cancel file of the invoking user's, plain names)
+        let mut asked: Vec<String> = steps[0].1[1..].to_vec();
+        asked[0] = "/run/user/1000/agora/sarina-1.cancel".into();
+        let plan = pkg_root::plan(&asked, "1000", &|_| false).expect("pkg-root accepts it");
+        assert_eq!(plan.args, ["-Rs", "--noconfirm", "sarina-tarot-git", "sarina-extra"]);
+        assert!(!plan.installing);
+        // an operating system without a component command cannot remove a component: no job at all, not half of one
+        assert_eq!(remove_steps_with(&order, None), None);
+        assert_eq!(remove_steps_with(&[], os.clone()), None);
+        assert_eq!(remove_steps_with(&[Source::Plugin { repo: "https://example.org/x".into() }], os.clone()), None);
+        // an app from the repositories: one call, the add-on's package named first
+        let one = remove_steps_with(&[Source::Pacman(vec!["krita-brushes".into(), "krita".into()])], os).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].1.join(" "), format!("{ROOT_HELPER} {CANCEL} pacman -Rs --noconfirm krita-brushes krita"));
     }
 
     #[test]

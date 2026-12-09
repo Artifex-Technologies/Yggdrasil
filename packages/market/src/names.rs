@@ -124,6 +124,7 @@ mod tests {
             logo: String::new(),
             icon_url: String::new(),
             recommends: vec![],
+            addon_of: String::new(),
         }
     }
 
