@@ -1,0 +1,98 @@
+# yggdrasil-sarina
+
+Sarina's own window on Yggdrasil (Rust, egui, yggdrasil-ui), named "Sarina" in the app menu. It talks only to Sarina's local
+interface, the socket `$XDG_RUNTIME_DIR/labyrinth-sarina/app.sock` served by `sarina app-host` (protocol 1.0, one JSON object per
+line; Sarina's docs/CONTRACTS.md, "The app host"), never a network port. Every field it reads or sends is in `src/proto.rs`.
+
+- **The conversation**: one ongoing conversation, the one Sarina has open (when Sarina's host has none open yet, the newest
+  saved one, which is the one Sarina's next run continues). Sarina's text streams in; an answer the core
+  corrects or takes back is swapped in place, with a small note; each tool call folds open to its output; checks, cautions and
+  errors show as small notes. Enter sends, Shift + Enter starts a new line, Stop ends what Sarina is doing.
+- **Approval cards**, in the conversation: what Sarina wants to do, with the text exactly as it would be sent. Hidden
+  characters (control and format characters, the marks that turn text around) are written out as `\u{202e}` and the card says
+  so; every other text from Sarina (tool names, paths, summaries, risk, the conversations list, memory, tiers) is drawn
+  the same way. The main answer (Allow once, Approve) is filled with the accent, the others are framed; Tab reaches each, Space
+  or a click answers, and Enter never does, so an Enter meant for the message box cannot answer a card. A card's answers take
+  no press for 0.7 seconds after the card is first drawn, and again after the window gains focus or is shown again while a
+  card is open (drawn dimmed until then; the time is the window's own, never the host's), so a click or key meant for
+  something else cannot land on "Allow once" in the moment a run brings the card. The call a card asks about reads
+  "[waiting for your answer]" while the card is open, and "[running]" only once it is allowed. The buttons are the host's own answers and never more: Allow once and Deny; "Allow for the rest of this task" only when
+  Sarina's host offers it, for a file write inside the workspace; Approve, Send back (with a reason) or Reject for a plan.
+  A card left unanswered is denied by Sarina after its time. The window never asks for a password: a step that needs one goes
+  through the system's own sign-in dialog.
+- **Conversations** (left): the open one pinned under Now, the rest under Earlier; search, continue one (the next message
+  goes to it); spoken conversations are marked "(voice)". Deleting one appears only when Sarina's host offers a delete op
+  (none does yet): then an X shows on a row under the pointer or with the keyboard, and asks before it deletes.
+- **Memory**: what Sarina proposes to remember, each kept or dropped.
+- **Tiers**: the access tier in force and each compute tier's state, read only. Nothing here changes what Sarina may do.
+
+The host's hello lists the ops it answers (`ops`). Memory and Tiers are in the sidebar only when their op is listed, Keep and
+Drop only with `memory_review`; what is not offered is not shown at all, and nothing is asked of the host that it did not list.
+Protocol 1.0 has no op for installed add-ons or for deleting a conversation, so the window has neither.
+
+The socket is only ever the one in this account's runtime folder: when `XDG_RUNTIME_DIR` is unset, not absolute or not owned
+by this account, the window says so and tries nothing. Before a word is written, the process at the socket's other end must run
+as this account (SO_PEERCRED), and its hello must name itself `sarina`. A message longer than the 1 MiB the host takes in a line
+is not sent, and the window says so. Nothing from Sarina is run, opened or used as a path.
+
+Every line from Sarina is read in pieces up to one cap, 16 MiB (`proto::MAX_LINE`): the host's own bound on an answer, so no
+answer passes it (a longer one comes as `too_large`, with its request's id, and the window says the conversation is too long to
+show). Sarina bounds no event line yet (Sarina's row SAR-182), so an event can: that line is not read on and costs no more memory than
+the cap. The window shows a calm notice, makes the link again at once and asks for the events after the skipped one (`events`
+with `after` = its seq; it can only be the event right after the last one shown, as events come in order), so it is not fetched
+again; skipping it counts as a missed event, so the state and the open conversation are read again once, and a skipped answer or
+tool output shows from the saved conversation.
+
+When Sarina is not running, the window says so calmly and connects once Sarina is there: it tries again after 2 seconds, then
+waits twice as long each time up to a minute, without drawing anything, and at once on Try again. A host that speaks another major
+version of the interface is not used; the window says why. A host that turns the window away before its hello (too many windows
+at once) is tried again like a missing one. After a dropped connection it follows the events after the last one it showed, so
+nothing is shown twice; when some already left the host's ring (`missed`, `resync`) the window reads the state and the
+conversation again (after the run in progress ends, if one is going). `sessions_changed` reads the conversations list again.
+
+Light: a reader thread wakes the window only when a line arrives from Sarina; while nothing happens nothing is drawn.
+
+    yggdrasil-sarina          the window (running it again closes it)
+    yggdrasil-sarina --demo   with the demo feature only: the window on a stand-in host with a made-up run waiting on a card
+
+## Tests
+
+    cargo test
+
+The stand-in host and `--demo` are behind the crate's `demo` feature: `cargo test` turns it on (the crate is its own
+dev-dependency with the feature), `scripts/screenshots.sh` builds with `--features demo`, and the package never has it (its
+PKGBUILD refuses a program that holds the demo).
+
+`src/standin.rs` is a stand-in host that speaks the same protocol 1.0 as `sarina app-host` (the hello and its refusals, the ten
+ops, ids and `"id": null` only for a line it cannot use, the error codes, `conflict` for every answer to a card after the first,
+`too_large` with the request's id, the ring with `missed` and `resync`, `sessions_changed` with `run_id` "", at most 8 clients
+and 1 MiB a line, no bound on an event line) and plays scripted runs (a file read and a card before
+`cargo build`, an answer replaced by a corrected one, an error, a card whose path holds a hidden character). `tests/standin.rs`
+drives the app's state against it over a real socket in a runtime folder of its own: a card answered and denied, a replaced
+answer, an error, Stop, a missing host that comes later (and wakes nothing while missing), a dropped link that resumes after
+its last event, a run already waiting when the window opens, a host of another major version, the lists, a host whose hello
+lists none of the optional ops (nothing else is asked of it), a line past the cap (the link drops on it), an event past the cap
+(a calm notice, the link made again once, the events after it with no second fetch, the state and conversation read again
+once), events that left the ring, `sessions_changed`, a host with no conversation open, something at the socket that is not
+Sarina, a host that turns the window away, a message too long to send, and a card answered twice (`conflict`).
+
+`tests/frames.rs` replays real lines of Sarina's own host (`tests/fixtures/app-host-1.0-*.txt`, recorded from `sarina app-host`
+at Sarina main commit df8fb77; the files say how) into the app's state: every line is read, and the recorded answers and events
+drive a saved conversation, a `/help` run, a write allowed for the task, a command denied, a plan rejected, a streamed answer
+and a run stopped while its card waits; the recorded error answers (`conflict` for a second card answer, `too_large` with its
+id, `"id": null` only for lines the host could not use) are read as the contract says. `tests/app_host.rs` runs the app against a real `sarina app-host` when
+`YGG_SARINA_APP_HOST` names a `sarina-rs` built with Sarina's `testhook` feature (in folders of its own, with no model);
+without it the test says so and passes. The window's own tests
+check that every control has a name for screen readers, that Enter never answers a card while Tab reaches Deny and Space
+answers, that a card takes no click or key in the moment it appears or 300 ms later but one answer after 700 ms (and again
+after focus comes back), that a call waiting on its card says so, that each view and the delete X show only with their op, and that no text from the host is drawn with a hidden
+character in it.
+
+## Known limitations
+
+- Installed add-ons and deleting a conversation are not ops of protocol 1.0, so the window shows neither. Deleting is built
+  behind `proto::DELETE_OP` (none) and appears once the contract names the op and the host lists it.
+- An event line longer than 16 MiB (possible until Sarina's SAR-182 bounds events) is skipped with a notice; what it carried
+  shows once the saved conversation is read again.
+- Spoken conversations appear in the list when the host says a conversation was saved (`sessions_changed`), when the window
+  connects and after each run; a spoken turn is not shown while it is spoken.

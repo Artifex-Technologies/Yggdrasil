@@ -31,6 +31,7 @@ Every folder under `packages/`, the programs it builds and what they are. Each i
 | `packages/clipboard` | `yggdrasil-clipboard` | clipboard history and snippets (Win + V) |
 | `packages/colorpicker` | `yggdrasil-colorpicker` | pick a colour anywhere on the screen and copy it (Win + Shift + C) |
 | `packages/authenticator` | `yggdrasil-authenticator` | Proton Authenticator's codes: type to search, Enter copies |
+| `packages/sarina` | `yggdrasil-sarina` | Sarina's own window, "Sarina" in the app menu (shown only while Sarina is installed): the conversation as it happens (streamed text, a corrected answer swapped in place, tool calls that fold open, checks and cautions), approval cards with their text exactly as it would be sent, the conversations list (search, continue; spoken ones marked), memory review and tiers; it talks only to Sarina's local socket ([README](../packages/sarina/README.md)) |
 | `packages/timer` | `yggdrasil-timer` | a countdown timer in the top bar |
 | `packages/health` | `yggdrasil-health` | break reminders (eyes, movement, water, breathing, meals, wind-down) with a top bar pill |
 | `packages/leakwatch` | `yggdrasil-leakwatch` | the leak watch: every 5 minutes (a timer; nothing stays running) each program's memory and the images it left with the compositor; a warning when one keeps growing for hours |

@@ -1,0 +1,33 @@
+[package]
+name = "yggdrasil-sarina"
+version = "0.1.0"
+edition = "2021"
+description = "Sarina's own window: the conversation, approval cards, conversations, memory review and tiers, over Sarina's local socket"
+license = "MPL-2.0"
+
+# the app's logic (the wire, the link, the state, the stand-in host) is a library, so the tests in tests/ drive it over a real
+# socket without a window
+[lib]
+name = "yggdrasil_sarina"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yggdrasil-sarina"
+path = "src/main.rs"
+
+[dependencies]
+yggdrasil-ui = { path = "../yggdrasil-ui" }
+# eframe's features as packages/yggdrasil-ui/Cargo.toml lists them (no system_fonts, no winit title bars)
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "wgpu", "x11"] }
+# the socket's lines are JSON objects (proto.rs)
+serde_json = "1.0.151"
+# this account's id, and the account behind Sarina's socket (getuid, SO_PEERCRED)
+libc = "0.2"
+
+[features]
+# the stand-in host (src/standin.rs) and `--demo`: for the tests and the screenshots, never in the package
+demo = []
+
+# the tests always have the stand-in: the crate itself again, with `demo` on (a plain `cargo build` stays without it)
+[dev-dependencies]
+yggdrasil-sarina = { path = ".", features = ["demo"] }
