@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Sarina
+GenericName=Assistant
+Comment=Talk with Sarina, answer approval cards and review what Sarina remembers
+Exec=yggdrasil-sarina
+TryExec=sarina
+Icon=sarina
+Terminal=false
+Categories=Utility;
+Keywords=assistant;ai;sarina;chat;conversation;memory;
+StartupWMClass=yggdrasil-sarina

@@ -1,0 +1,80 @@
+# Lines captured on 2026-12-10 from Sarina's own app host, `sarina app-host` at Sarina main commit df8fb77 (the
+# SAR-138 merge; a debug build with its `testhook` feature), run with HOME and XDG_RUNTIME_DIR in temporary folders. No
+# model was asked: a saved conversation was put in the session folder, and the only run is `/help`, which the host
+# answers itself. At the end, a saved conversation of more than 16 MiB was added (its answer is `too_large`, with the
+# request's id), a client line past 1 MiB was sent (shown cut short here: it gets `closing` and no answer), and the host
+# was ended with SIGTERM.
+# Folder paths are replaced by /tmp/sarina-app and the stand-in model's port by 9; nothing else is changed.
+# `<< ` a line from the host, `>> ` a line the client sent, `== ` a note; lines are in the order they came.
+
+== main connection
+<< {"hello":"sarina","protocol":"1.0","ops":["state","sessions","session","start","cancel","approve","events","memory","memory_review","tiers"],"first_seq":1,"last_seq":0}
+>> {"hello": "yggdrasil-sarina", "protocol": "1.0"}
+>> {"id": 1, "op": "state"}
+>> {"id": 2, "op": "sessions"}
+>> {"id": 3, "op": "sessions", "query": "NOTES"}
+>> {"id": 4, "op": "session", "session_id": "s-voice"}
+>> {"id": 5, "op": "session", "session_id": "gone"}
+>> {"id": 6, "op": "events"}
+<< {"id":1,"ok":true,"result":{"access_tier":0,"approval_timeout_seconds":300,"base_url":"http://127.0.0.1:9/v1","first_seq":1,"last_seq":0,"model":"made-up-model","pending_approvals":[],"permissions":{"shell":false,"write":false},"run":null,"session_directory":"/tmp/sarina-app/sessions","session_id":"","workspace":"/tmp/sarina-app/ws"}}
+<< {"id":2,"ok":true,"result":{"sessions":[{"current":false,"model":"m","modified_at":1796968283,"origin":"voice","preview":"what is in the notes folder?","session_id":"s-voice","tool_calls":1,"turns":1}]}}
+<< {"id":3,"ok":true,"result":{"sessions":[{"current":false,"model":"m","modified_at":1796968283,"origin":"voice","preview":"what is in the notes folder?","session_id":"s-voice","tool_calls":1,"turns":1}]}}
+<< {"id":4,"ok":true,"result":{"file_history":[],"messages":[{"content":"\u003csystem-reminder\u003e\nnote\n\u003c/system-reminder\u003e","role":"user"},{"content":"what is in the notes folder?","message_id":"user_0","role":"user"},{"content":"","role":"assistant","tool_calls":[{"function":{"arguments":"{\"path\":\"notes\"}","name":"list_dir"},"id":"c1","type":"function"}]},{"content":"{\"ok\":true,\"entries\":[\"a.md\"]}","metadata":{"ok":true},"name":"list_dir","role":"tool","tool_call_id":"c1"},{"content":"One file, a.md.","role":"assistant"}],"model":"m","origin":"voice","plan":{"mode":"normal","note":"","pending":""},"session_id":"s-voice","tool_calls":1,"total_cost_usd":0,"turns":1,"usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"reasoning_tokens":0,"total_tokens":0}}}
+<< {"id":5,"ok":false,"error":{"code":"not_found","message":"session not found"}}
+<< {"id":6,"ok":true,"result":{"first_seq":1,"last_seq":0,"missed":false}}
+>> {"id": 7, "op": "start", "prompt": "/help"}
+<< {"access_tier":0,"at":"2026-12-11T05:51:25Z","event":"run_start","prompt":"/help","resumed":true,"run_id":"bcd42f20587a","seq":1,"session_id":"s-voice"}
+<< {"at":"2026-12-11T05:51:25Z","content":"# Slash Commands\n- /help: list the slash commands\n- /plan: plan mode: /plan (enter), /plan show, /plan approve, /plan revise <feedback>, /plan reject\n- /skill: run a skill: /skill <name> [args]; /skill alone lists them\n- /tier: compute tiers: /tier status, /tier up (next turn starts one tier higher), /tier down\nThese are handled locally; the model is not called for them.","event":"assistant_message","run_id":"bcd42f20587a","seq":2,"tool_calls":0,"turn":0}
+<< {"id":7,"ok":true,"result":{"resumed":true,"run_id":"bcd42f20587a","session_id":"s-voice"}}
+<< {"at":"2026-12-11T05:51:25Z","cancelled":false,"event":"done","ok":true,"result":{"final_output":"# Slash Commands\n- /help: list the slash commands\n- /plan: plan mode: /plan (enter), /plan show, /plan approve, /plan revise <feedback>, /plan reject\n- /skill: run a skill: /skill <name> [args]; /skill alone lists them\n- /tier: compute tiers: /tier status, /tier up (next turn starts one tier higher), /tier down\nThese are handled locally; the model is not called for them.","session_id":"s-voice","stop_reason":"slash_command","tool_calls":0,"total_cost_usd":0,"turns":0},"run_id":"bcd42f20587a","seq":3,"session_id":"s-voice"}
+>> {"id": 8, "op": "start", "prompt": "/help", "session_id": "gone"}
+>> {"id": 9, "op": "start", "prompt": "  "}
+>> {"id": 10, "op": "approve", "approval_id": "a1-x", "decision": "allow_once"}
+>> {"id": 11, "op": "cancel"}
+>> {"id": 12, "op": "memory"}
+>> {"id": 13, "op": "memory_review", "entry_id": "m1", "decision": "keep"}
+>> {"id": 14, "op": "memory_review", "entry_id": "m1", "decision": "approve"}
+>> {"id": 15, "op": "addons"}
+>> {"id": 16, "op": "delete_session", "session_id": "s-voice"}
+>> {"id": 17, "op": "events", "after": 1}
+>> {"id": 18, "op": "events", "after": -1}
+>> {"id": 19, "op": "state"}
+>> not json
+>> {"id": 1.5, "op": "state"}
+<< {"id":8,"ok":false,"error":{"code":"not_found","message":"session to resume not found"}}
+<< {"id":9,"ok":false,"error":{"code":"bad_request","message":"prompt must not be blank"}}
+<< {"id":10,"ok":false,"error":{"code":"not_found","message":"no pending approval with that id"}}
+<< {"id":11,"ok":true,"result":{"cancelled":false}}
+<< {"id":12,"ok":true,"result":{"limits":{"entry_chars":1500,"scope_chars":4000},"pending_review":[],"scopes":{"agent":{"entries":[]},"user":{"entries":[]}}}}
+<< {"id":13,"ok":false,"error":{"code":"bad_request","message":"decision must be approve or reject"}}
+<< {"id":14,"ok":false,"error":{"code":"conflict","message":"no pending review entry with id m1"}}
+<< {"id":15,"ok":false,"error":{"code":"unknown_op","message":"no such op"}}
+<< {"id":16,"ok":false,"error":{"code":"unknown_op","message":"no such op"}}
+<< {"id":17,"ok":true,"result":{"first_seq":1,"last_seq":3,"missed":false}}
+<< {"at":"2026-12-11T05:51:25Z","content":"# Slash Commands\n- /help: list the slash commands\n- /plan: plan mode: /plan (enter), /plan show, /plan approve, /plan revise <feedback>, /plan reject\n- /skill: run a skill: /skill <name> [args]; /skill alone lists them\n- /tier: compute tiers: /tier status, /tier up (next turn starts one tier higher), /tier down\nThese are handled locally; the model is not called for them.","event":"assistant_message","run_id":"bcd42f20587a","seq":2,"tool_calls":0,"turn":0}
+<< {"at":"2026-12-11T05:51:25Z","cancelled":false,"event":"done","ok":true,"result":{"final_output":"# Slash Commands\n- /help: list the slash commands\n- /plan: plan mode: /plan (enter), /plan show, /plan approve, /plan revise <feedback>, /plan reject\n- /skill: run a skill: /skill <name> [args]; /skill alone lists them\n- /tier: compute tiers: /tier status, /tier up (next turn starts one tier higher), /tier down\nThese are handled locally; the model is not called for them.","session_id":"s-voice","stop_reason":"slash_command","tool_calls":0,"total_cost_usd":0,"turns":0},"run_id":"bcd42f20587a","seq":3,"session_id":"s-voice"}
+<< {"id":18,"ok":false,"error":{"code":"bad_request","message":"after must be a whole number"}}
+<< {"id":19,"ok":true,"result":{"access_tier":0,"approval_timeout_seconds":300,"base_url":"http://127.0.0.1:9/v1","first_seq":1,"last_seq":3,"model":"made-up-model","pending_approvals":[],"permissions":{"shell":false,"write":false},"run":null,"session_directory":"/tmp/sarina-app/sessions","session_id":"s-voice","workspace":"/tmp/sarina-app/ws"}}
+<< {"id":null,"ok":false,"error":{"code":"bad_request","message":"a request is one JSON object"}}
+<< {"id":null,"ok":false,"error":{"code":"bad_request","message":"id must be a whole number from 0 to 2^53"}}
+>> {"id": 30, "op": "tiers"}
+<< {"id":30,"ok":true,"result":{"config_path":"","configured":false,"tiers":[{"allow_data":"all","api_key_env":"","api_key_set":false,"auto":true,"base_url":"http://127.0.0.1:9/v1","current":true,"enabled":true,"healthy":false,"kind":"openai_compat","max_context":0,"model":"made-up-model","name":"local","why":"unreachable (127.0.0.1:9)"}],"warnings":null}}
+== another major version
+<< {"hello":"sarina","protocol":"1.0","ops":["state","sessions","session","start","cancel","approve","events","memory","memory_review","tiers"],"first_seq":1,"last_seq":3}
+>> {"hello": "x", "protocol": "2.0"}
+<< {"closing":"protocol \"2.0\" is not spoken here; this host speaks 1.0"}
+== a request before the hello
+<< {"hello":"sarina","protocol":"1.0","ops":["state","sessions","session","start","cancel","approve","events","memory","memory_review","tiers"],"first_seq":1,"last_seq":3}
+>> {"id": 1, "op": "state"}
+<< {"closing":"the first line must be a hello object"}
+== an answer too large for a line: a saved conversation of more than 16 MiB
+<< {"hello":"sarina","protocol":"1.0","ops":["state","sessions","session","start","cancel","approve","events","memory","memory_review","tiers"],"first_seq":1,"last_seq":3}
+>> {"hello": "yggdrasil-sarina", "protocol": "1.0"}
+>> {"id": 41, "op": "session", "session_id": "s-huge"}
+<< {"id":41,"ok":false,"error":{"code":"too_large","message":"the answer is larger than a line may be"}}
+== a client line longer than 1 MiB: closed, no answer
+<< {"hello":"sarina","protocol":"1.0","ops":["state","sessions","session","start","cancel","approve","events","memory","memory_review","tiers"],"first_seq":1,"last_seq":4}
+>> {"hello": "yggdrasil-sarina", "protocol": "1.0"}
+>> {"id": 51, "op": "start", "prompt": "zzz... (1048625 bytes in all)
+<< {"closing":"a line is longer than 1048576 bytes"}
+== host exit after SIGTERM: 0 socket left: False

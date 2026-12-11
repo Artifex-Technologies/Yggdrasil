@@ -63,6 +63,15 @@ levels, filters, an entry's details, live tail and export: [packages/events](../
 
 ![The Event Viewer: Security, an entry's details open](../assets/screenshots/events-security.png)
 
+## Sarina
+
+Sarina's own window, in the app menu while Sarina is installed: one ongoing conversation as it happens, approval cards with the
+text exactly as it would be sent (hidden characters written out), the conversations list with spoken ones marked, memory review
+and tiers. It talks only to Sarina's local socket and cannot give Sarina more than Sarina's host offers:
+[packages/sarina](../packages/sarina/README.md). The picture is the window on its stand-in host (`yggdrasil-sarina --demo`, built with the `demo` feature).
+
+![Sarina: a run waiting on an approval card before a command](../assets/screenshots/sarina.png)
+
 ## Lock screen and login screen
 
 The lock screen and the login screen, each with selectable designs, the on-screen keyboard and power buttons:

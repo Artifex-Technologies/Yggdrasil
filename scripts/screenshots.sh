@@ -164,6 +164,7 @@ shots() {
     shot events                         desktop app yggdrasil-events --demo
     shot events-security                desktop app yggdrasil-events --demo security
     shot events-setup-light             desktop app yggdrasil-events --demo setup
+    shot sarina                         desktop app yggdrasil-sarina --demo
     shot marketplace                    desktop app agora
     shot calculator                     desktop app yggdrasil-calculator
     shot notes                          desktop app yggdrasil-notes /home/example/Documents/Recipes.md
@@ -221,9 +222,11 @@ outside() {
         exit 0
     fi
     if [ $build = 1 ]; then
-        local p
-        for p in compositor panel settings minos taskmanager events market calculator notes installer lock agent-usage; do
-            (cd "$repo/packages/$p" && cargo build --locked)
+        local p features
+        for p in compositor panel settings minos taskmanager events market calculator notes installer lock agent-usage sarina; do
+            # Sarina's window has its stand-in host (--demo) only with the demo feature
+            if [ "$p" = sarina ]; then features=(--features demo); else features=(); fi
+            (cd "$repo/packages/$p" && cargo build --locked "${features[@]}")
         done
         # the lock screen's test build (a stand-in password check) goes to a folder of its own, never mixed with the real one
         (cd "$repo/packages/lock" && cargo build --locked --features test-auth --target-dir "$repo/target/test-auth" --bin yggdrasil-lock)

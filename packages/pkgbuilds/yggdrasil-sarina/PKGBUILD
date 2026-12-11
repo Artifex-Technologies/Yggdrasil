@@ -1,0 +1,40 @@
+# Sarina's own window: the conversation, approval cards, conversations, memory review and tiers (packages/sarina).
+# It talks only to Sarina's local socket. Sarina itself is not a dependency: the window is an add-on of Sarina's entry in
+# Agora, offered only while Sarina is installed, and its menu entry shows only while the `sarina` program is there (TryExec).
+pkgname=yggdrasil-sarina
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Sarina's window: the conversation, approval cards, conversations, memory review and tiers"
+arch=('x86_64')
+url="https://github.com/Artifex-Technologies/Yggdrasil"
+license=('MPL-2.0')
+depends=('gcc-libs' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libglvnd' 'fontconfig')
+makedepends=('cargo')
+options=('!lto')
+
+_src="$startdir/../../sarina"
+# The version is the system's (VERSION at the top of this repository); the build number counts the commits since that release
+# which touch the folders above, the crates they use and this recipe (scripts/package-version.sh, Labyrinth_OS docs/VERSIONING.md)
+. "$startdir/../../../scripts/package-version.sh"
+_version "$startdir" "$_src"
+
+# The stand-in host and `--demo` are behind the crate's `demo` feature, which this package never turns on. The tests turn it
+# on (a dev-dependency), and a test build rebuilds the program with it, so they get a target folder of their own.
+build() {
+  cd "$_src"
+  cargo build --release --locked --target-dir "$srcdir/target"
+  if grep -qa -e 'yggdrasil-sarina-demo-' -e '--demo' "$srcdir/target/release/yggdrasil-sarina"; then
+    echo "yggdrasil-sarina was built with the demo in it" >&2
+    return 1
+  fi
+}
+
+check() {
+  cd "$_src"
+  cargo test --release --locked --target-dir "$srcdir/target-test"
+}
+
+package() {
+  install -Dm755 "$srcdir/target/release/yggdrasil-sarina" "$pkgdir/usr/bin/yggdrasil-sarina"
+  install -Dm644 "$_src/yggdrasil-sarina.desktop" "$pkgdir/usr/share/applications/yggdrasil-sarina.desktop"
+}

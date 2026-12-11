@@ -111,6 +111,7 @@ Each app's main keys; the link has all of them.
 | Color Picker (Win + Shift + C) | arrows move one pixel, wheel zooms, Enter or click picks, Esc cancels | [keys/colorpicker.md](keys/colorpicker.md) |
 | Screenshot, lock and login screens | screenshot: drag an area, click a window, Enter whole screen; lock: Enter unlocks, Esc clears; login: Tab another user, F2 session | [keys/lock-and-login.md](keys/lock-and-login.md) |
 | Authenticator | type to search, ↑ ↓ move, Enter copies the code | [keys/authenticator.md](keys/authenticator.md) |
+| Sarina | Enter sends, Shift + Enter starts a new line | [keys/sarina.md](keys/sarina.md) |
 | Event Viewer | F5 read again, Ctrl + F find (Enter searches the whole log), ↑ ↓ move between entries | [keys/events.md](keys/events.md) |
 | Calculator | type the sum, Enter works it out, Esc clears | [keys/calculator.md](keys/calculator.md) |
 | Notes | Ctrl + N / T new tab, Ctrl + W close tab, Ctrl + Tab next tab, Ctrl + S save, Ctrl + F find, Ctrl + H replace, Ctrl + Alt + Enter replace all, Ctrl + E Markdown formatted / source, Alt + ← back after a link, Alt + Z word wrap, Ctrl + + / − / 0 text size | [keys/notes.md](keys/notes.md) |

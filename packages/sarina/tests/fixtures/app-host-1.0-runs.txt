@@ -1,0 +1,127 @@
+# Lines captured on 2026-12-10 from Sarina's own app host, `sarina app-host` at Sarina main commit df8fb77 (the
+# SAR-138 merge; a debug build with its `testhook` feature), run with HOME and XDG_RUNTIME_DIR in temporary folders. The
+# model was a stand-in on loopback that answers as SAR-138's rust/sarina/src/app/tests.rs `model()` does (a write in the
+# workspace, a command, a plan, a streamed answer), at access tier 3. The host was ended with SIGTERM.
+# Folder paths are replaced by /tmp/sarina-app and the stand-in model's port by 9; nothing else is changed.
+# `<< ` a line from the host, `>> ` a line the client sent, `== ` a note; lines are in the order they came.
+
+<< {"hello":"sarina","protocol":"1.0","ops":["state","sessions","session","start","cancel","approve","events","memory","memory_review","tiers"],"first_seq":1,"last_seq":0}
+>> {"hello": "yggdrasil-sarina", "protocol": "1.0"}
+>> {"id": 1, "op": "events"}
+<< {"id":1,"ok":true,"result":{"first_seq":1,"last_seq":0,"missed":false}}
+== a write inside the workspace: allow_task
+>> {"id": 2, "op": "start", "prompt": "SCRIPT-TASK", "new": true}
+<< {"access_tier":3,"at":"2026-12-11T05:51:37Z","event":"run_start","prompt":"SCRIPT-TASK","resumed":false,"run_id":"098a9829f4d8","seq":1,"session_id":""}
+<< {"id":2,"ok":true,"result":{"resumed":false,"run_id":"098a9829f4d8","session_id":""}}
+<< {"at":"2026-12-11T05:51:37Z","event":"turn_start","run_id":"098a9829f4d8","seq":2,"turn":1}
+<< {"at":"2026-12-11T05:51:37Z","content":"","event":"assistant_message","run_id":"098a9829f4d8","seq":3,"tool_calls":1,"turn":1}
+<< {"arguments":{"content":"a","path":"a.txt"},"at":"2026-12-11T05:51:37Z","effect":"write","event":"tool_call","name":"write_file","run_id":"098a9829f4d8","seq":4,"tool_call_id":"call_write_file"}
+<< {"approval":{"approval_id":"a1-1dcfc8d1","arguments":{"content":"a","path":"a.txt"},"choices":["allow_once","allow_task","deny"],"created_at":"2026-12-11T05:51:37Z","effect":"write","kind":"tool","risk":"medium: changes files or saved state","run_id":"098a9829f4d8","session_id":"","summary":"write_file on a.txt","timeout_seconds":300,"tool_name":"write_file"},"at":"2026-12-11T05:51:37Z","event":"approval_request","run_id":"098a9829f4d8","seq":5}
+>> {"id": 3, "op": "state"}
+<< {"id":3,"ok":true,"result":{"access_tier":3,"approval_timeout_seconds":300,"base_url":"http://127.0.0.1:9/v1","first_seq":1,"last_seq":5,"model":"made-up-model","pending_approvals":[{"approval_id":"a1-1dcfc8d1","arguments":{"content":"a","path":"a.txt"},"choices":["allow_once","allow_task","deny"],"created_at":"2026-12-11T05:51:37Z","effect":"write","kind":"tool","risk":"medium: changes files or saved state","run_id":"098a9829f4d8","session_id":"","summary":"write_file on a.txt","timeout_seconds":300,"tool_name":"write_file"}],"permissions":{"shell":true,"write":true},"run":{"run_id":"098a9829f4d8","session_id":"","started_at":"2026-12-11T05:51:37Z","state":"waiting_approval"},"session_directory":"/tmp/sarina-app/sessions","session_id":"","workspace":"/tmp/sarina-app/ws"}}
+>> {"id": 4, "op": "approve", "approval_id": "a1-1dcfc8d1", "decision": "allow_task"}
+>> {"id": 5, "op": "approve", "approval_id": "a1-1dcfc8d1", "decision": "deny"}
+<< {"id":4,"ok":true,"result":{"approval_id":"a1-1dcfc8d1","decision":"allow_task"}}
+<< {"id":5,"ok":false,"error":{"code":"conflict","message":"that card was already answered (or it timed out, or its run was cancelled)"}}
+<< {"answered":true,"approval_id":"a1-1dcfc8d1","at":"2026-12-11T05:51:38Z","decision":"allow_task","event":"approval_resolved","run_id":"098a9829f4d8","seq":6}
+<< {"at":"2026-12-11T05:51:38Z","delta":"Wrote a.txt (1 characters). Read back from disk: it matches.","event":"tool_delta","run_id":"098a9829f4d8","seq":7,"stream":"tool","tool_call_id":"call_write_file"}
+<< {"at":"2026-12-11T05:51:38Z","content":"Wrote a.txt (1 characters). Read back from disk: it matches.","event":"tool_result","metadata":{},"name":"write_file","ok":true,"run_id":"098a9829f4d8","seq":8,"tool_call_id":"call_write_file"}
+<< {"at":"2026-12-11T05:51:38Z","event":"turn_start","run_id":"098a9829f4d8","seq":9,"turn":2}
+<< {"at":"2026-12-11T05:51:38Z","content":"","event":"assistant_message","run_id":"098a9829f4d8","seq":10,"tool_calls":1,"turn":2}
+<< {"arguments":{"content":"b","path":"sub/b.txt"},"at":"2026-12-11T05:51:38Z","effect":"write","event":"tool_call","name":"write_file","run_id":"098a9829f4d8","seq":11,"tool_call_id":"call_s2_0"}
+<< {"at":"2026-12-11T05:51:38Z","delta":"Wrote sub/b.txt (1 characters). Read back from disk: it matches.","event":"tool_delta","run_id":"098a9829f4d8","seq":12,"stream":"tool","tool_call_id":"call_s2_0"}
+<< {"at":"2026-12-11T05:51:38Z","content":"Wrote sub/b.txt (1 characters). Read back from disk: it matches.","event":"tool_result","metadata":{},"name":"write_file","ok":true,"run_id":"098a9829f4d8","seq":13,"tool_call_id":"call_s2_0"}
+<< {"at":"2026-12-11T05:51:38Z","event":"turn_start","run_id":"098a9829f4d8","seq":14,"turn":3}
+<< {"at":"2026-12-11T05:51:38Z","delta":"Done.","event":"text_delta","run_id":"098a9829f4d8","seq":15}
+<< {"at":"2026-12-11T05:51:38Z","content":"Done.","event":"assistant_message","run_id":"098a9829f4d8","seq":16,"tool_calls":0,"turn":3}
+<< {"at":"2026-12-11T05:51:38Z","event":"claim_check","run_id":"098a9829f4d8","seq":17,"turn":3}
+<< {"at":"2026-12-11T05:51:38Z","event":"turn_start","run_id":"098a9829f4d8","seq":18,"turn":4}
+<< {"at":"2026-12-11T05:51:38Z","delta":"Done.","event":"text_delta","run_id":"098a9829f4d8","seq":19}
+<< {"at":"2026-12-11T05:51:38Z","content":"Done.","event":"assistant_message","run_id":"098a9829f4d8","seq":20,"tool_calls":0,"turn":4}
+<< {"at":"2026-12-11T05:51:38Z","event":"usage","run_id":"098a9829f4d8","seq":21,"tool_calls":2,"total_cost_usd":0,"turns":4,"usage":{"input_tokens":17042,"output_tokens":27,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"reasoning_tokens":0,"total_tokens":17069}}
+<< {"at":"2026-12-11T05:51:38Z","cancelled":false,"event":"done","ok":true,"result":{"final_output":"Done.","session_id":"d3e472d9a2bd4be48c697959f3528a47","stop_reason":"stop","tool_calls":2,"total_cost_usd":0,"turns":4},"run_id":"098a9829f4d8","seq":22,"session_id":"d3e472d9a2bd4be48c697959f3528a47"}
+<< {"at":"2026-12-11T05:51:38Z","event":"sessions_changed","run_id":"","seq":23}
+== a shell command: allow_once and deny only; answered deny
+>> {"id": 6, "op": "start", "prompt": "SCRIPT-SHELL"}
+<< {"access_tier":3,"at":"2026-12-11T05:51:39Z","event":"run_start","prompt":"SCRIPT-SHELL","resumed":true,"run_id":"1dba3880455e","seq":24,"session_id":"d3e472d9a2bd4be48c697959f3528a47"}
+<< {"id":6,"ok":true,"result":{"resumed":true,"run_id":"1dba3880455e","session_id":"d3e472d9a2bd4be48c697959f3528a47"}}
+<< {"at":"2026-12-11T05:51:39Z","event":"turn_start","run_id":"1dba3880455e","seq":25,"turn":1}
+<< {"at":"2026-12-11T05:51:39Z","content":"","event":"assistant_message","run_id":"1dba3880455e","seq":26,"tool_calls":1,"turn":1}
+<< {"arguments":{"command":"echo hi"},"at":"2026-12-11T05:51:39Z","effect":"shell","event":"tool_call","name":"bash","run_id":"1dba3880455e","seq":27,"tool_call_id":"call_bash"}
+<< {"approval":{"approval_id":"a2-e0b71881","arguments":{"command":"echo hi"},"choices":["allow_once","deny"],"created_at":"2026-12-11T05:51:39Z","effect":"shell","kind":"tool","risk":"high: runs a command on this machine","run_id":"1dba3880455e","session_id":"d3e472d9a2bd4be48c697959f3528a47","summary":"run: echo hi","timeout_seconds":300,"tool_name":"bash"},"at":"2026-12-11T05:51:39Z","event":"approval_request","run_id":"1dba3880455e","seq":28}
+>> {"id": 7, "op": "approve", "approval_id": "a2-e0b71881", "decision": "allow_task"}
+>> {"id": 8, "op": "approve", "approval_id": "a2-e0b71881", "decision": "deny", "reason": "not now"}
+<< {"id":7,"ok":false,"error":{"code":"bad_request","message":"decision must be one of: allow_once, deny"}}
+<< {"id":8,"ok":true,"result":{"approval_id":"a2-e0b71881","decision":"deny"}}
+<< {"answered":true,"approval_id":"a2-e0b71881","at":"2026-12-11T05:51:39Z","decision":"deny","event":"approval_resolved","run_id":"1dba3880455e","seq":29}
+<< {"at":"2026-12-11T05:51:39Z","delta":"denied by the operator: not now","event":"tool_delta","run_id":"1dba3880455e","seq":30,"stream":"tool","tool_call_id":"call_bash"}
+<< {"at":"2026-12-11T05:51:39Z","content":"denied by the operator: not now","event":"tool_result","metadata":{"error_kind":"permission_denied"},"name":"bash","ok":false,"run_id":"1dba3880455e","seq":31,"tool_call_id":"call_bash"}
+<< {"at":"2026-12-11T05:51:39Z","event":"turn_start","run_id":"1dba3880455e","seq":32,"turn":2}
+<< {"at":"2026-12-11T05:51:39Z","delta":"Done.","event":"text_delta","run_id":"1dba3880455e","seq":33}
+<< {"at":"2026-12-11T05:51:39Z","content":"Done.","event":"assistant_message","run_id":"1dba3880455e","seq":34,"tool_calls":0,"turn":2}
+<< {"at":"2026-12-11T05:51:39Z","event":"claim_check","run_id":"1dba3880455e","seq":35,"turn":2}
+<< {"at":"2026-12-11T05:51:39Z","event":"turn_start","run_id":"1dba3880455e","seq":36,"turn":3}
+<< {"at":"2026-12-11T05:51:39Z","delta":"Done.","event":"text_delta","run_id":"1dba3880455e","seq":37}
+<< {"at":"2026-12-11T05:51:39Z","content":"Done.","event":"assistant_message","run_id":"1dba3880455e","seq":38,"tool_calls":0,"turn":3}
+<< {"at":"2026-12-11T05:51:39Z","event":"usage","run_id":"1dba3880455e","seq":39,"tool_calls":3,"total_cost_usd":0,"turns":3,"usage":{"input_tokens":30725,"output_tokens":38,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"reasoning_tokens":0,"total_tokens":30763}}
+<< {"at":"2026-12-11T05:51:39Z","cancelled":false,"event":"done","ok":true,"result":{"final_output":"Done.","session_id":"d3e472d9a2bd4be48c697959f3528a47","stop_reason":"stop","tool_calls":3,"total_cost_usd":0,"turns":3},"run_id":"1dba3880455e","seq":40,"session_id":"d3e472d9a2bd4be48c697959f3528a47"}
+<< {"at":"2026-12-11T05:51:40Z","event":"sessions_changed","run_id":"","seq":41}
+== a plan
+>> {"id": 9, "op": "start", "prompt": "SCRIPT-PLAN"}
+<< {"access_tier":3,"at":"2026-12-11T05:51:40Z","event":"run_start","prompt":"SCRIPT-PLAN","resumed":true,"run_id":"ea36b027c9da","seq":42,"session_id":"d3e472d9a2bd4be48c697959f3528a47"}
+<< {"id":9,"ok":true,"result":{"resumed":true,"run_id":"ea36b027c9da","session_id":"d3e472d9a2bd4be48c697959f3528a47"}}
+<< {"at":"2026-12-11T05:51:40Z","event":"turn_start","run_id":"ea36b027c9da","seq":43,"turn":1}
+<< {"at":"2026-12-11T05:51:40Z","content":"","event":"assistant_message","run_id":"ea36b027c9da","seq":44,"tool_calls":1,"turn":1}
+<< {"arguments":{},"at":"2026-12-11T05:51:40Z","effect":"read","event":"tool_call","name":"enter_plan_mode","run_id":"ea36b027c9da","seq":45,"tool_call_id":"call_enter_plan_mode"}
+<< {"at":"2026-12-11T05:51:40Z","delta":"Plan mode is on. Only read-only tools are available. Investigate, then call exit_plan_mode with your plan; the operator decides whether to approve it.","event":"tool_delta","run_id":"ea36b027c9da","seq":46,"stream":"tool","tool_call_id":"call_enter_plan_mode"}
+<< {"at":"2026-12-11T05:51:40Z","content":"Plan mode is on. Only read-only tools are available. Investigate, then call exit_plan_mode with your plan; the operator decides whether to approve it.","event":"tool_result","metadata":{},"name":"enter_plan_mode","ok":true,"run_id":"ea36b027c9da","seq":47,"tool_call_id":"call_enter_plan_mode"}
+<< {"at":"2026-12-11T05:51:40Z","event":"turn_start","run_id":"ea36b027c9da","seq":48,"turn":2}
+<< {"at":"2026-12-11T05:51:40Z","content":"","event":"assistant_message","run_id":"ea36b027c9da","seq":49,"tool_calls":1,"turn":2}
+<< {"arguments":{"plan":"1. Read the notes. 2. Write the summary."},"at":"2026-12-11T05:51:40Z","effect":"read","event":"tool_call","name":"exit_plan_mode","run_id":"ea36b027c9da","seq":50,"tool_call_id":"call_exit_plan_mode"}
+<< {"at":"2026-12-11T05:51:40Z","delta":"Plan submitted to the operator.","event":"tool_delta","run_id":"ea36b027c9da","seq":51,"stream":"tool","tool_call_id":"call_exit_plan_mode"}
+<< {"approval":{"approval_id":"a3-ccb1e22c","choices":["approve","revise","reject"],"created_at":"2026-12-11T05:51:40Z","kind":"plan","plan":"1. Read the notes. 2. Write the summary.","risk":"none: nothing changes until you approve","run_id":"ea36b027c9da","session_id":"d3e472d9a2bd4be48c697959f3528a47","summary":"Sarina submitted a plan and is waiting for your decision.","timeout_seconds":300},"at":"2026-12-11T05:51:40Z","event":"approval_request","run_id":"ea36b027c9da","seq":52}
+>> {"id": 10, "op": "approve", "approval_id": "a3-ccb1e22c", "decision": "revise"}
+>> {"id": 11, "op": "approve", "approval_id": "a3-ccb1e22c", "decision": "reject"}
+<< {"id":10,"ok":false,"error":{"code":"bad_request","message":"revising a plan needs feedback in reason"}}
+<< {"id":11,"ok":true,"result":{"approval_id":"a3-ccb1e22c","decision":"reject"}}
+<< {"answered":true,"approval_id":"a3-ccb1e22c","at":"2026-12-11T05:51:41Z","decision":"reject","event":"approval_resolved","run_id":"ea36b027c9da","seq":53}
+<< {"at":"2026-12-11T05:51:41Z","content":"The operator rejected the plan. Plan mode is off and the plan is discarded; do not carry it out.","event":"tool_result","metadata":{},"name":"exit_plan_mode","ok":true,"run_id":"ea36b027c9da","seq":54,"tool_call_id":"call_exit_plan_mode"}
+<< {"at":"2026-12-11T05:51:41Z","event":"turn_start","run_id":"ea36b027c9da","seq":55,"turn":3}
+<< {"at":"2026-12-11T05:51:41Z","delta":"Done.","event":"text_delta","run_id":"ea36b027c9da","seq":56}
+<< {"at":"2026-12-11T05:51:41Z","content":"Done.","event":"assistant_message","run_id":"ea36b027c9da","seq":57,"tool_calls":0,"turn":3}
+<< {"at":"2026-12-11T05:51:41Z","event":"usage","run_id":"ea36b027c9da","seq":58,"tool_calls":5,"total_cost_usd":0,"turns":3,"usage":{"input_tokens":43019,"output_tokens":62,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"reasoning_tokens":0,"total_tokens":43081}}
+<< {"at":"2026-12-11T05:51:41Z","cancelled":false,"event":"done","ok":true,"result":{"final_output":"Done.","session_id":"d3e472d9a2bd4be48c697959f3528a47","stop_reason":"stop","tool_calls":5,"total_cost_usd":0,"turns":3},"run_id":"ea36b027c9da","seq":59,"session_id":"d3e472d9a2bd4be48c697959f3528a47"}
+<< {"at":"2026-12-11T05:51:41Z","event":"sessions_changed","run_id":"","seq":60}
+== streamed
+>> {"id": 12, "op": "start", "prompt": "SCRIPT-STREAM"}
+<< {"access_tier":3,"at":"2026-12-11T05:51:41Z","event":"run_start","prompt":"SCRIPT-STREAM","resumed":true,"run_id":"4dbec35500b7","seq":61,"session_id":"d3e472d9a2bd4be48c697959f3528a47"}
+<< {"id":12,"ok":true,"result":{"resumed":true,"run_id":"4dbec35500b7","session_id":"d3e472d9a2bd4be48c697959f3528a47"}}
+<< {"at":"2026-12-11T05:51:41Z","event":"turn_start","run_id":"4dbec35500b7","seq":62,"turn":1}
+<< {"at":"2026-12-11T05:51:41Z","delta":"Hel","event":"text_delta","run_id":"4dbec35500b7","seq":63}
+<< {"at":"2026-12-11T05:51:41Z","delta":"lo, ","event":"text_delta","run_id":"4dbec35500b7","seq":64}
+<< {"at":"2026-12-11T05:51:41Z","delta":"world.","event":"text_delta","run_id":"4dbec35500b7","seq":65}
+<< {"at":"2026-12-11T05:51:41Z","content":"Hello, world.","event":"assistant_message","run_id":"4dbec35500b7","seq":66,"tool_calls":0,"turn":1}
+<< {"at":"2026-12-11T05:51:41Z","event":"usage","run_id":"4dbec35500b7","seq":67,"tool_calls":5,"total_cost_usd":0,"turns":1,"usage":{"input_tokens":47827,"output_tokens":66,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"reasoning_tokens":0,"total_tokens":47893}}
+<< {"at":"2026-12-11T05:51:41Z","cancelled":false,"event":"done","ok":true,"result":{"final_output":"Hello, world.","session_id":"d3e472d9a2bd4be48c697959f3528a47","stop_reason":"stop","tool_calls":5,"total_cost_usd":0,"turns":1},"run_id":"4dbec35500b7","seq":68,"session_id":"d3e472d9a2bd4be48c697959f3528a47"}
+<< {"at":"2026-12-11T05:51:42Z","event":"sessions_changed","run_id":"","seq":69}
+== cancelled while a card waits; a second start is busy
+>> {"id": 13, "op": "start", "prompt": "SCRIPT-HOLD"}
+<< {"access_tier":3,"at":"2026-12-11T05:51:42Z","event":"run_start","prompt":"SCRIPT-HOLD","resumed":true,"run_id":"8050a0dcb76a","seq":70,"session_id":"d3e472d9a2bd4be48c697959f3528a47"}
+<< {"id":13,"ok":true,"result":{"resumed":true,"run_id":"8050a0dcb76a","session_id":"d3e472d9a2bd4be48c697959f3528a47"}}
+<< {"at":"2026-12-11T05:51:42Z","event":"turn_start","run_id":"8050a0dcb76a","seq":71,"turn":1}
+<< {"at":"2026-12-11T05:51:42Z","content":"","event":"assistant_message","run_id":"8050a0dcb76a","seq":72,"tool_calls":1,"turn":1}
+<< {"arguments":{"command":"echo hi"},"at":"2026-12-11T05:51:42Z","effect":"shell","event":"tool_call","name":"bash","run_id":"8050a0dcb76a","seq":73,"tool_call_id":"call_s12_0"}
+<< {"approval":{"approval_id":"a4-4ef22948","arguments":{"command":"echo hi"},"choices":["allow_once","deny"],"created_at":"2026-12-11T05:51:42Z","effect":"shell","kind":"tool","risk":"high: runs a command on this machine","run_id":"8050a0dcb76a","session_id":"d3e472d9a2bd4be48c697959f3528a47","summary":"run: echo hi","timeout_seconds":300,"tool_name":"bash"},"at":"2026-12-11T05:51:42Z","event":"approval_request","run_id":"8050a0dcb76a","seq":74}
+>> {"id": 14, "op": "start", "prompt": "again"}
+>> {"id": 15, "op": "cancel"}
+<< {"id":14,"ok":false,"error":{"code":"busy","message":"a run is already in progress; stop it first"}}
+<< {"id":15,"ok":true,"result":{"cancelled":true,"run_id":"8050a0dcb76a"}}
+<< {"answered":false,"approval_id":"a4-4ef22948","at":"2026-12-11T05:51:43Z","decision":"deny","event":"approval_resolved","run_id":"8050a0dcb76a","seq":75}
+<< {"at":"2026-12-11T05:51:43Z","delta":"denied by the operator: the run was cancelled","event":"tool_delta","run_id":"8050a0dcb76a","seq":76,"stream":"tool","tool_call_id":"call_s12_0"}
+<< {"at":"2026-12-11T05:51:43Z","content":"denied by the operator: the run was cancelled","event":"tool_result","metadata":{"error_kind":"permission_denied"},"name":"bash","ok":false,"run_id":"8050a0dcb76a","seq":77,"tool_call_id":"call_s12_0"}
+<< {"at":"2026-12-11T05:51:43Z","event":"usage","run_id":"8050a0dcb76a","seq":78,"tool_calls":6,"total_cost_usd":0,"turns":1,"usage":{"input_tokens":52638,"output_tokens":73,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"reasoning_tokens":0,"total_tokens":52711}}
+<< {"at":"2026-12-11T05:51:43Z","cancelled":true,"event":"done","ok":true,"result":{"final_output":"Interrupted before the model was called.","session_id":"d3e472d9a2bd4be48c697959f3528a47","stop_reason":"interrupted","tool_calls":6,"total_cost_usd":0,"turns":1},"run_id":"8050a0dcb76a","seq":79,"session_id":"d3e472d9a2bd4be48c697959f3528a47"}
+<< {"at":"2026-12-11T05:51:43Z","event":"sessions_changed","run_id":"","seq":80}
+>> {"id": 16, "op": "sessions"}
+<< {"id":16,"ok":true,"result":{"sessions":[{"current":true,"model":"made-up-model","modified_at":1796968303,"origin":"app","preview":"SCRIPT-TASK","session_id":"d3e472d9a2bd4be48c697959f3528a47","tool_calls":6,"turns":12}]}}
+== host exit after SIGTERM: 0 socket left: False
