@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/icon.png" width="128" alt="Yggdrasil icon"></p>
+
 # Yggdrasil
 
 [![checks](https://github.com/Artifex-Technologies/Yggdrasil/actions/workflows/checks.yml/badge.svg)](https://github.com/Artifex-Technologies/Yggdrasil/actions/workflows/checks.yml)
