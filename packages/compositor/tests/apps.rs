@@ -2167,8 +2167,10 @@ fn quick_settings_opens_beside_the_taskbar_with_its_pages() {
     std::thread::sleep(Duration::from_secs(1));
     let quick_open = |c: &Compositor| layer(&c.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0 && l.keyboard == "exclusive");
 
-    // the status button, left of the clock at the right end
-    comp.must("pointer 1490 876");
+    // the status button, left of the clock at the right end. The clock is as wide as its longer line, the time or the date,
+    // so the button moves with them. From the narrowest clock to the widest ("Wed 12 May", in the CI's DejaVu Sans), 12 or 24
+    // hours, the button always covers x 1452 to 1483; 1467 is the middle. 1490 missed on dates as wide as "Sat 12 Dec".
+    comp.must("pointer 1467 876");
     comp.must("click left");
     wait_for(&comp, &mut p, 5, "quick settings, with the keyboard", quick_open);
     std::thread::sleep(Duration::from_millis(1500));
