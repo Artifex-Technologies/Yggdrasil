@@ -7,5 +7,6 @@ Icon=minos
 Terminal=false
 Type=Application
 Categories=Utility;FileTools;FileManager;
+Keywords=files;folders;file manager;file explorer;explorer;windows explorer;finder;nautilus;dolphin;thunar;documents;browse;
 MimeType=inode/directory;
 StartupWMClass=minos

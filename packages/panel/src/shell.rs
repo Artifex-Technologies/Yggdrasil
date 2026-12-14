@@ -2241,6 +2241,16 @@ mod tests {
     }
 
     #[test]
+    fn minos_is_found_by_what_other_systems_call_a_file_manager() {
+        let minos = crate::apps::parse_entry("minos", include_str!("../../minos/minos.desktop")).unwrap();
+        let apps = vec![minos];
+        let found = |q: &str| super::search_apps(&apps, q).len() == 1;
+        for q in ["Finder", "File Explorer", "explorer", "files", "file manager"] {
+            assert!(found(q), "{q} does not find Minos");
+        }
+    }
+
+    #[test]
     fn the_dock_slot_changes_halfway_through_the_gap() {
         // icons of 48 from 14, 10 apart: the first spans 14..62, the second 72..120
         assert_eq!(super::dock_slot(0.0, 48), 0);
