@@ -442,6 +442,13 @@ fn put_over(src: &Path, dst: &Path, mv: bool, prog: &Progress) -> io::Result<()>
 /// files are added, and a file that is already there (and not the same) is put to `ask`, which answers
 /// `None` to stop the whole transfer. Nothing is overwritten without a `Replace`. With `mv`, a source file
 /// is removed only after it has been put in place. Returns where the item ended up.
+/// Whether items being dragged may be let go into `dest`: never a folder into itself or one of its own subfolders, and not
+/// where every item already is (nothing would happen). Drop targets ask this every frame, so it only compares paths and
+/// touches no disk; transfer() still refuses a folder into itself on its own.
+pub fn drop_allowed(paths: &[PathBuf], dest: &Path) -> bool {
+    !paths.is_empty() && !paths.iter().any(|p| dest.starts_with(p)) && !paths.iter().all(|p| p.parent() == Some(dest))
+}
+
 pub fn transfer(
     src: &Path,
     dest_dir: &Path,
@@ -1277,6 +1284,25 @@ mod tests {
         // "sub" now sits next to nothing, but renaming onto an existing sibling must fail.
         std::fs::create_dir(r.with_file_name("taken")).unwrap();
         assert!(rename(&r, "taken").is_err());
+    }
+
+    #[test]
+    fn drop_allowed_never_into_itself() {
+        let p = PathBuf::from;
+        let (a, f) = ("/home/u/Documents/a", "/home/u/Documents/notes.txt");
+        // the folder itself, one of its subfolders, deeper down
+        assert!(!drop_allowed(&[p(a)], Path::new("/home/u/Documents/a")));
+        assert!(!drop_allowed(&[p(a)], Path::new("/home/u/Documents/a/b")));
+        assert!(!drop_allowed(&[p(f), p(a)], Path::new("/home/u/Documents/a/b/c")));
+        // where they already are: nothing to do
+        assert!(!drop_allowed(&[p(a), p(f)], Path::new("/home/u/Documents")));
+        assert!(!drop_allowed(&[], Path::new("/home/u")));
+        // a sibling, a parent further up, a folder whose name only starts the same
+        assert!(drop_allowed(&[p(a)], Path::new("/home/u/Documents/b")));
+        assert!(drop_allowed(&[p(a)], Path::new("/home/u")));
+        assert!(drop_allowed(&[p(a)], Path::new("/home/u/Documents/ab")));
+        // one of several already there, the other not: the drop moves that one
+        assert!(drop_allowed(&[p(f), p("/home/u/x.txt")], Path::new("/home/u/Documents")));
     }
 
     #[test]
