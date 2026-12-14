@@ -230,6 +230,17 @@ fn same_drive(src: Option<&PathBuf>, dest: &Path) -> bool {
 /// Drag-and-drop payload: the files being dragged.
 struct DragPaths(Vec<PathBuf>);
 
+/// A place dragged files can be let go on (a folder row, a tab, a part of the path bar, a sidebar place), standing for the
+/// folder `dest`. Where they may not go (a folder over itself or one of its own subfolders, or over the folder they are
+/// already in) the pointer says so and letting go does nothing; where they may, letting go returns them.
+fn drop_on(r: &egui::Response, dest: &Path) -> Option<Vec<PathBuf>> {
+    if r.dnd_hover_payload::<DragPaths>().is_some_and(|p| !fileops::drop_allowed(&p.0, dest)) {
+        r.ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
+        return None;
+    }
+    r.dnd_release_payload::<DragPaths>().map(|p| p.0.clone())
+}
+
 /// A favorite being dragged in the sidebar to a new place: its index.
 #[derive(Clone, Copy, Debug)]
 struct DragFav(usize);
@@ -932,7 +943,7 @@ fn entry_interact(
         ctx.data_mut(|d| {
             d.get_temp_mut_or_default::<Vec<(Rect, PathBuf)>>(egui::Id::unique("minos-drop-rows")).push((r.interact_rect, e.path.clone()))
         });
-        if egui::DragAndDrop::has_payload_of_type::<DragPaths>(ctx) && r.contains_pointer() {
+        if r.dnd_hover_payload::<DragPaths>().is_some_and(|p| fileops::drop_allowed(&p.0, &e.path)) {
             ctx.layer_painter(r.layer_id).rect_stroke(
                 r.interact_rect,
                 6,
@@ -940,8 +951,8 @@ fn entry_interact(
                 egui::StrokeKind::Inside,
             );
         }
-        if let Some(p) = r.dnd_release_payload::<DragPaths>() {
-            actions.push(Action::Move(p.0.clone(), e.path.clone()));
+        if let Some(p) = drop_on(r, &e.path) {
+            actions.push(Action::Move(p, e.path.clone()));
         }
     }
 
@@ -1482,8 +1493,8 @@ fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, layout: y
             } else if resp.clicked() {
                 actions.push(Action::SelectTab(pi, i));
             }
-            if let Some(p) = resp.dnd_release_payload::<DragPaths>() {
-                actions.push(Action::Move(p.0.clone(), dir.clone()));
+            if let Some(p) = drop_on(&resp, &dir) {
+                actions.push(Action::Move(p, dir.clone()));
             }
             // Holding files over another tab for a moment opens it, so they can go into one of its folders.
             if !active && egui::DragAndDrop::has_payload_of_type::<DragPaths>(ui.ctx()) {
@@ -1642,8 +1653,8 @@ fn breadcrumb(ui: &mut egui::Ui, pal: &Palette, t: &mut TabView, pi: usize, widt
         if r.clicked() {
             actions.push(Action::Go(pi, segs[i].1.clone()));
         }
-        if let Some(d) = r.dnd_release_payload::<DragPaths>() {
-            actions.push(Action::Move(d.0.clone(), segs[i].1.clone()));
+        if let Some(p) = drop_on(&r, &segs[i].1) {
+            actions.push(Action::Move(p, segs[i].1.clone()));
         }
         x += w;
         if i + 1 < segs.len() {
@@ -2714,7 +2725,11 @@ impl App {
         }
         if let Some(at) = self.ext_hover {
             let pt = pos2(at.0, at.1);
-            if let Some((rect, _)) = rows.iter().find(|(r, _)| r.contains(pt)) {
+            // our own files, out of the window and back, are never offered a place they may not go; others' files are not
+            // known until they are let go
+            let ours = dnd.dragging_out().then(|| dnd.out_paths());
+            let may = |dest: &Path| ours.as_ref().is_none_or(|o| fileops::drop_allowed(o, dest));
+            if let Some((rect, _)) = rows.iter().find(|(r, p)| r.contains(pt) && may(p)) {
                 ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("minos-ext-hover"))).rect_stroke(
                     *rect,
                     6,
@@ -2741,8 +2756,8 @@ impl App {
             if paths.is_empty() {
                 continue;
             }
-            if paths.iter().any(|p| dest.starts_with(p)) {
-                self.status = "A folder cannot go into itself".into();
+            // a folder over itself or one of its own subfolders: such a place is not offered, so letting go does nothing
+            if !fileops::drop_allowed(&paths, &dest) {
                 continue;
             }
             let mv = moved && same_drive(paths.first(), &dest);
@@ -4144,8 +4159,8 @@ impl App {
             actions.push(Action::OpenTab(self.focus, path.to_path_buf()));
         }
         if !places::is_virtual(path) {
-            if let Some(d) = r.dnd_release_payload::<DragPaths>() {
-                actions.push(Action::Move(d.0.clone(), path.to_path_buf()));
+            if let Some(p) = drop_on(&r, path) {
+                actions.push(Action::Move(p, path.to_path_buf()));
             }
         }
         if fav.is_some() {

@@ -293,8 +293,8 @@ impl App {
                 actions.push(Action::OpenTab(self.focus, d.path().to_path_buf()));
             }
             if state.usable() {
-                if let Some(p) = r.dnd_release_payload::<DragPaths>() {
-                    actions.push(Action::Move(p.0.clone(), d.path().to_path_buf()));
+                if let Some(p) = drop_on(&r, d.path()) {
+                    actions.push(Action::Move(p, d.path().to_path_buf()));
                 }
             }
             r.context_menu(|ui| {

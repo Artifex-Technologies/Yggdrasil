@@ -151,6 +151,11 @@ impl Dnd {
         self.dragging_out = false;
     }
 
+    /// The files of the drag this window started (what it hands over when they are let go anywhere).
+    pub fn out_paths(&self) -> Vec<PathBuf> {
+        self.out_paths.lock().unwrap().clone()
+    }
+
     /// Hand these files to the compositor as a drag, so they can be dropped on another window or the desktop.
     pub fn start_drag(&mut self, paths: Vec<PathBuf>) {
         if paths.is_empty() || !self.can_start() {
