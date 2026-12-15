@@ -793,6 +793,20 @@ impl smithay::input::keyboard::KeyboardTarget<App> for KbFocus {
             KbFocus::X11(x) => smithay::input::keyboard::KeyboardTarget::key(x, seat, data, key, state, serial, time),
         }
     }
+    // called only for compositor-side key repeat (wl_keyboard 10), which is off here: clients repeat keys themselves
+    fn key_repeat(
+        &self,
+        seat: &Seat<App>,
+        data: &mut App,
+        key: smithay::input::keyboard::KeysymHandle<'_>,
+        serial: Serial,
+        time: InputTime,
+    ) {
+        match self {
+            KbFocus::Wl(s) => smithay::input::keyboard::KeyboardTarget::key_repeat(s, seat, data, key, serial, time),
+            KbFocus::X11(x) => smithay::input::keyboard::KeyboardTarget::key_repeat(x, seat, data, key, serial, time),
+        }
+    }
     fn modifiers(&self, seat: &Seat<App>, data: &mut App, modifiers: ModifiersState, serial: Serial) {
         match self {
             KbFocus::Wl(s) => smithay::input::keyboard::KeyboardTarget::modifiers(s, seat, data, modifiers, serial),
