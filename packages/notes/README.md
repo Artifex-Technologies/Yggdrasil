@@ -41,6 +41,7 @@ desktop, in the system font.
   current one in the accent colour. Every button has a name for screen readers and a tooltip with its key, and Tab reaches
   each of them.
 - **Markdown.** Below.
+- **Drawing on pages.** Below.
 - **The sidebar.** Below.
 - **View.** Word wrap (Alt+Z), a monospace font, the text size (Ctrl+plus, Ctrl+minus, Ctrl+0, or Ctrl+wheel). The bar at the
   bottom shows the line and column, the characters (and how many are selected), the zoom, wrap, the line ends and the encoding.
@@ -80,6 +81,66 @@ too). The mode is kept per tab.
 
     yggdrasil-notes [FILE...]
 
+## Drawing on pages
+
+A Markdown or `.txt` tab shown formatted (or as both views) has a **Draw** switch under the menus (View > Draw, or
+**Ctrl+Shift+D**). On, the pen draws on the page; off, it points, scrolls and follows links as before. The pen reaches Notes as
+the mouse (its tip the left button), so the switch is what tells drawing from pointing; pressure, tilt and the pen's eraser end
+come later, when Notes reads the pen itself. The switch is kept with the sidebar's list. A `.txt` file's formatted view (Ctrl+E)
+is its text as plain paragraphs on a page, nothing in it read as Markdown; a `.txt` that has a drawing opens on its page.
+
+- **A note becomes a page.** Any Markdown or `.txt` file, in `~/Documents/Notes` or anywhere else, turns into a page at its
+  first drawing: from then on its text is laid out at a fixed page width, in the font and text size it had then (kept with the
+  page, so a font chosen later in Settings does not move its words under the ink), and Ctrl+plus, Ctrl+minus and a narrower
+  window scale the whole page instead of wrapping its text anew. While the Draw switch is on, a note not yet a page is shown that
+  way already, so the first stroke lands where it was drawn.
+- **The text file is never changed by drawing.** What is drawn goes into a file beside the note with its name and the ending
+  `.mtzy` (`Trip plan.md` and `Trip plan.mtzy`), made at the first drawing with no question and removed when the last thing on
+  the page is. It is a zip with the page, the ink, the labels, the pictures placed on the page and a preview; the format is open
+  and written up in [docs/MTZY.md](../../docs/MTZY.md). Two notes of one name in one folder (`x.md`, `x.txt`): the first drawn
+  on takes `x.mtzy`, the other `x.txt.mtzy`. Opening a `.mtzy` (from Minos, say) opens its note.
+- **Ink stays with its text.** Each stroke, label and picture belongs to the top-level block it was put on (a heading, a
+  paragraph, a list, a code block; in a `.txt`, a paragraph): a paragraph added or changed above it carries it down, an edited
+  paragraph keeps its ink, and ink whose block is deleted stays where it was on the page. The container keeps a fingerprint of
+  each block, so this holds when the text was changed in another program too: the ink finds its paragraph when the note is
+  read again.
+- **Typing stays in the text**: the source, or the left side of both views (where the page on the right follows as I type). The
+  page takes ink and pictures only.
+- **Tools**: Pen, Pencil (thinner and lighter), Marker (broad), Highlighter (broad and see-through, under the text); the
+  Eraser, taking whole strokes or only the part of a stroke it passes over; the Lasso, drawn round ink to select it, then dragged
+  to move it or by its corners to resize it (Delete removes it, Esc lets it go); Line, Arrow, Rectangle and Ellipse, dragged
+  from corner to corner; **holding the pen still at the end of a stroke straightens it** (a line, or a rectangle or ellipse
+  when the stroke closes on itself), as on an iPad; Fill, a tap inside a closed shape filling it with the colour; Text, a tap to
+  put a label on the page (a tap on a label changes it, emptied it goes). Three widths per tool, a palette (the page's own text
+  colour first, which is light on a dark page and dark on a light one, then six colours) and a picker for any other colour.
+  **Ruler**: a ruler on the page to move by its middle and turn by its knob (it settles at level and every 45°); a stroke begun
+  just outside its edge runs along that edge. **Undo** and **Redo** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y on the page) step through
+  the ink; in both views they are the text's while the text has the keyboard. **Paper**: blank, grid or dots, per page.
+- **Pictures** (Picture…, a picture file dropped on the page, or a picture pasted, while drawing) are copied into the note's
+  `.mtzy` and put on the page in line, under the block they were put on. Right-click one for its place: in line, wrapped with
+  the text on its right or its left, behind the text, or in front of it; or to delete it. With the Lasso tool it is dragged to
+  another place and resized by its corners. Pictures linked in the Markdown text itself stay in its `Name.assets` folder, as
+  before.
+- **A finger or the pen.** View > **Draw with finger** is off by default: a finger on the page scrolls and never draws, so only
+  the pen (or the mouse) leaves ink. On, a finger draws too. Either way, touches are ignored while the pen is down, so a hand
+  resting on the screen moves nothing (palm rejection). Both are told apart from what the windowing layer sends: a finger
+  arrives as a touch followed by the pointer events made from it, the pen as the pointer alone.
+- **Saved as drawn.** The `.mtzy` is written with the tabs' own beat (about half a second after the pen stops; no Ctrl+S), when
+  a tab closes and when the window closes, each time whole and safely: a temporary file in the same folder, flushed to the disk,
+  renamed over the old one, and the folder flushed, so a crash leaves the old drawing or the new one. It keeps its permissions;
+  a new one takes its note's. Saving a note as another file (Save as) writes its drawing beside that file too.
+- **A drawing that cannot be read is never lost.** A `.mtzy` that is damaged, from a newer Notes, too large, or with a name in
+  it that points outside it, does not keep its note from opening: the text opens as it is, the bar under the menus says the
+  drawing could not be read and why, and that note cannot be drawn on, so the file is never written over. Moving the note in
+  Notes takes such a file along as it is.
+- **Moving and renaming** a note in Notes (the sidebar's Move, Copy and Rename, and the naming of a new note from its first
+  line) take its `.mtzy` along and rename it with the note.
+
+**Light.** Nothing is drawn while nothing changes; the only wait is while the pen is held still at the end of a stroke (to
+straighten it). Each finished stroke is turned into triangles once, kept by the stroke, the scale and the text colour, and
+copied where its block is on each frame; only strokes in view are copied, so a long page redraws cheaply. The ink is drawn in
+the page's own scroll area, over the text, with the paper, the pictures behind the text and the highlighter under it.
+
 ## The sidebar
 
 A pane at the left, as iPad's Notes has it, shown or hidden with the button at the left of the menu bar, View > Sidebar or
@@ -105,8 +166,9 @@ started with a file (a double-click in Minos, `yggdrasil-notes FILE`) it opens a
   shared fallback store, with the colours and names Minos uses too ([packages/tags](../tags/README.md)).
 - **Moving a note**: drag it onto a folder, or right-click > Move to. Inside the Notes folder it simply moves. A file from
   anywhere else asks first, saying where it lives: Move, Copy instead (the original stays as it was) or Cancel. A note's
-  `Name.assets` folder (its pictures) moves or is copied with it; a file from outside also brings the local pictures it links
-  to into that folder, and the links in the moved or copied note are rewritten to them (on Copy the original is untouched).
+  `Name.assets` folder (its pictures) and its drawing (`Name.mtzy`) move or are copied with it; a file from outside also brings
+  the local pictures it links to into that folder, and the links in the moved or copied note are rewritten to them (on Copy the
+  original is untouched).
   The note's tab, Recent and Pinned follow a move, and its tags (and those of its pictures) follow a move, a rename and a
   copy.
 
@@ -173,9 +235,9 @@ another start knocks.
   going round the end, Replace and Replace All, the next match from the cursor, and "3 of 4" / "No results".
 - The find box: Ctrl+F opens it at the field, F3 and Shift+F3 go round the end, Ctrl+H opens the Replace row (Ctrl+F leaves it
   open), Ctrl+Alt+Enter replaces every match, Esc closes it; no control is about case.
-- `md`, `highlight`, `page`: the Markdown tree (headings and their anchors, lists, tables, alerts, HTML kept inert) and where
-  in the text each top-level block begins, the code colours per language, where links go (anchors, web, other files, file://
-  addresses) and which files are Markdown.
+- `md`, `highlight`, `page`: a plain text as its paragraphs, lines kept and nothing read as Markdown; the Markdown tree (headings
+  and their anchors, lists, tables, alerts, HTML kept inert) and where in the text each top-level block begins, the code colours
+  per language, where links go (anchors, web, other files, file:// addresses) and which files are Markdown.
 - The Markdown view: a `.md` file opens formatted and a `.txt` as text, the choice kept with the tabs; Find counts the page's
   matches; a link to another Markdown file opens it in a tab, Alt+Left comes back, and Ctrl+E shows the source.
 - Both views: Ctrl+Shift+E on a long README shows both sides (Both views, Formatted and Source named); after scrolling the
@@ -189,14 +251,16 @@ another start knocks.
   Ctrl+Shift+E does nothing on a text file), and no key is listed twice in the keys doc.
 - `instance`: a second start hands its files to the first (the socket 0600), with no files it only brings the window up, and once
   the first is gone the next start is the first; only absolute paths are taken.
-- `library`: a deleted file drops off Recent (and Pinned) and stays off; Remove from Recent and Clear all history leave every
-  file as it was; a new note is a Markdown file at once, named once from its first line (numbered when taken, never again by
-  itself, and a rename never over another file); an empty new note goes when closed and no other file does; folders are real
-  folders, listed without hidden and `.assets` ones; the sidebar closed when started with a file, else as left; picture
-  addresses found in `![](...)` and `<img src>`; a README from outside copied in brings its assets folder and linked pictures
-  (links rewritten, the original and its pictures untouched), and a move inside the Notes folder that has to number the name
-  renames the assets folder and the links with it; a tagged note keeps its tags when named from its first line, renamed, moved
-  and copied (the copy has them too, and so do its pictures), with the attribute and with the fallback store (forced).
+- `library`: a deleted file drops off Recent (and Pinned) and stays off; Remove from Recent and Clear all history leave every file
+  as it was; a new note is a Markdown file at once, named once from its first line (numbered when taken, never again by itself,
+  and a rename never over another file); an empty new note goes when closed and no other file does; folders are real folders,
+  listed without hidden and `.assets` ones; the sidebar closed when started with a file, else as left; picture addresses found in
+  `![](...)` and `<img src>`; a README from outside copied in brings its assets folder and linked pictures (links rewritten, the
+  original and its pictures untouched), and a move inside the Notes folder that has to number the name renames the assets folder
+  and the links with it; a note's `.mtzy` moves with it into a folder that has one of its name (numbered with it, its manifest
+  naming the new name), a copy gets its own and the original keeps its, Rename renames it, a damaged one goes along untouched, and
+  a new note never takes a name whose `.mtzy` is there; a tagged note keeps its tags when named from its first line, renamed,
+  moved and copied (the copy has them too, and so do its pictures), with the attribute and with the fallback store (forced).
 - The sidebar: New note writes its text without a save key and names it once; a file outside the Notes folder still waits for
   Ctrl+S; a move from outside asks (the question names where the file lives) and Cancel and Copy instead leave the original,
   Move takes it and its tab follows; inside the Notes folder a move does not ask; Clear all history asks first; every sidebar
@@ -205,6 +269,41 @@ another start knocks.
   notes with their counts (a tagged file elsewhere that was never opened is not listed), a click lists the notes, a row names
   its tags; the right-click menu's Tags submenu opens with a named checkmark per tag and the New tag box; an untagged tag
   leaves the list.
+- `ink`: a page's `page.json` round-trips exactly (look, strokes, labels and pictures, the blocks' fingerprints, which are fixed
+  numbers on every machine); a damaged one (an unknown kind, broken JSON, broken points or fingerprints, a width out of range,
+  fingerprints that do not match the blocks, a block index past them) is refused; points round-trip compactly; ink stays with
+  its paragraph when one is added above, after it is written and read again against a text changed meanwhile, and when the
+  paragraph is edited; a `.txt`'s blocks are its paragraphs; ink and a label of a
+  deleted paragraph stay where it was; blocks are found again in order; the eraser's reach, a cut into two pieces, the end cut
+  off, a filled shape erased from inside; the lasso takes what is mostly inside; holding still straightens a wobbly line into a
+  line, a drawn square into a rectangle and a ring into an ellipse; a concave shape is filled whole; the ink as an SVG
+  picture, the preview (colours, a label's text escaped, an arrow's head).
+- `mtzy`: a container round-trips (`mimetype` first, stored and readable at byte 38; the manifest; the page; the picture's
+  bytes; the preview); a new one takes its note's permissions, a written one keeps its own, and no temporary file is left;
+  `x.md` and `x.txt` side by side each get their own (`x.mtzy`, `x.md.mtzy`) and each opens its note; a note renamed with its
+  container by another program takes it back, and its manifest is rewritten with the rest copied as it was. Cut short, not a
+  zip, no or a compressed `mimetype`, a newer version, a name with `..` or an absolute one, a page that unpacks past its cap
+  (a zip bomb), a broken page and too many entries are all refused, and the file is left byte for byte. The type's
+  shared-mime-info file and the desktop file name it.
+- `touch`: a finger told from the pen; a palm put down, moved and lifted while the pen draws leaves only the pen's events; the
+  pen coming down on a resting finger drops that finger.
+- `canvas`: the ruler puts a stroke begun just outside it on its edge; corners scale what they hold; a stroke's and a filled
+  shape's triangles at their scale.
+- `session`: a note with a `.mtzy` opens with its page and its text exactly as the file has it, a `.txt` drawn on opens on its
+  page, one whose `.mtzy` is damaged opens as its text with the reason and no page (the `.mtzy` untouched), the same from the
+  tabs' cache; opening writes nothing; opening a `.mtzy` opens its note; ink drawn before another program added a paragraph
+  above it is on its paragraph when the note is opened again.
+- Drawing (pointer and touch events, headless): a stroke over a note's third block makes the note a page, its ink in
+  `map.mtzy` and its file the same to the byte (nothing waits for Ctrl+S); another program adds a paragraph above and the file
+  is read again: the ink belongs to the same paragraph, now lower; the same after a restart with the text changed again; the
+  last stroke undone, the `.mtzy` is removed. A README outside the Notes folder gets its `README.mtzy` the same way and its file
+  is untouched; a `.txt` shown formatted is its two paragraphs and gets `list.mtzy`; a note with a damaged `.mtzy` has no Draw
+  switch, says why, and a stroke leaves the file as it was. With Draw with finger off a finger leaves no mark and the pen draws;
+  on, the finger draws; a palm put down while the pen draws does not pull its line. Every drawing control is named, and only
+  what applies shows (no paper before a page, Undo once there is something to undo, the eraser's two ways with the eraser);
+  Ctrl+Z and Ctrl+Shift+Z step the ink; with the switch off the pen leaves no mark. The lasso selects a stroke, Delete removes
+  it and Ctrl+Z brings it back. A picture put on a page goes into the `.mtzy` (no assets folder), the text below makes room for
+  it, and its place is kept; a label typed with the Text tool is kept.
 - The window: every control has a name for screen readers, Tab and Shift+Tab reach every control, and keys that come faster than
   the frames (Ctrl+T and typing) act in the order they came.
 
@@ -225,5 +324,22 @@ pasted nothing.
   the status bar speak for the tab in front only. Both views keep the sides together block by block, so inside one very long
   block (a huge code block or table) the two can drift a little until the next block.
 - When another start hands a file over, the window asks the desktop to come to the front; the desktop may only mark it instead.
+- Drawing: no pen pressure or tilt yet, and the pen's eraser end is the pen; until Notes reads the pen itself, the Draw switch
+  says whether the pen draws or points. Strokes are smoothed lightly, not fitted to curves.
+- A page scales its text with its fixed width, but a few spacings on the page (code blocks' and quotes' margins) are fixed
+  points, so at a zoom far from 100 % ink drawn inside a code block or a quote can sit a little off its line (ink follows each
+  block's top exactly).
+- A page's own font is loaded through fontconfig by its family name; a font no longer installed falls back to what
+  fontconfig offers for that name. Code on a page is in the system's monospace font of the day.
+- Ink and the pictures placed on a page are in its `.mtzy`, not in its Markdown, so GitHub and other viewers show the text
+  without them. Pictures are copied into the `.mtzy` (at most 64 MB each) and the whole file is written again as the page
+  changes, so many large photos make each save larger. A deleted picture stays in memory while the tab is open (Undo can bring
+  it back) and leaves the `.mtzy` at its next save.
+- An untitled tab cannot be drawn on (its drawing needs a file to go beside); a `.mtzy` that cannot be read stops drawing on its
+  note until it is put right or moved away, and a damaged `x.mtzy` beside both `x.md` and `x.txt` stops both, since whose it is
+  cannot be told. If writing a `.mtzy` fails (a read-only folder), the status bar says so and the ink stays in the open tab
+  only, to be written at its next change.
+- Wrapped pictures make room beside whole blocks: the text beside one is narrower from the block it is put on until the block
+  after its bottom, not line by line.
 - A moved note's links to anything other than pictures (another file next to a README, say) are not rewritten; Search reads
   every listed note once per change of the query, which is quick for a notebook but not meant for thousands of large files.

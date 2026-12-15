@@ -741,8 +741,11 @@ impl App {
         }
     }
 
-    /// Before tab `i` closes: a note in the Notes folder named and written; one made from the sidebar and never written to goes.
+    /// Before tab `i` closes: its drawing written to its container; a note in the Notes folder named and written; one made from
+    /// the sidebar and never written to goes.
     pub(crate) fn settle_tab(&mut self, i: usize) {
+        // its drawing goes to its container before the tab goes
+        self.keep_pages(Some(i));
         let Some(path) = self.s.tabs.get(i).and_then(|t| t.path.clone()) else { return };
         if !self.lib.in_notes(&path) {
             return;

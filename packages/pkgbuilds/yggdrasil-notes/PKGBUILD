@@ -35,4 +35,6 @@ check() {
 package() {
   install -Dm755 "$srcdir/target/release/yggdrasil-notes" "$pkgdir/usr/bin/yggdrasil-notes"
   install -Dm644 "$_src/yggdrasil-notes.desktop" "$pkgdir/usr/share/applications/yggdrasil-notes.desktop"
+  # the type of a page's drawing (Name.mtzy, docs/MTZY.md): shared-mime-info's pacman hook updates the database
+  install -Dm644 "$_src/yggdrasil-mtzy.xml" "$pkgdir/usr/share/mime/packages/yggdrasil-mtzy.xml"
 }
