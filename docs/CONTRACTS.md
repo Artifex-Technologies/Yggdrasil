@@ -88,6 +88,14 @@ folder) are rclone remotes; `[folder NAME]` sections (`path`) are folders a sync
 Drive's remote `proton`, which uses `proton-drive.service` shipped with Minos. Format and rules: [packages/clouddrives/README.md](../packages/clouddrives/README.md).
 Used by: Minos, Settings.
 
+### File tags (`user.xdg.tags`, `~/.local/share/yggdrasil/tags`)
+
+A file's tags are its `user.xdg.tags` extended attribute, names separated by commas (`Red,Work`), the freedesktop convention
+other file managers read and write too. On a disk without extended attributes they are kept in `fallback.json` by the file's
+full path; the known tags and their colours are in `tags.json`; every change takes the `.lock` there first (flock). Both go
+through `packages/tags`; format and rules: [packages/tags/README.md](../packages/tags/README.md).
+Used by: Notes.
+
 ### The `yggdrasil-ui` crate (a git dependency)
 
 The egui apps' shared look: palette and accent, widgets, the system font, accessibility (`theme::apply_accessibility`),
