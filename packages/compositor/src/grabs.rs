@@ -3,8 +3,10 @@
 //! and a program's drag and drop (`DragGrab`).
 //!
 //! A move or a resize (`Move`, `Resize`: what the window does) is held by a pointer button (`ByButton`) until that button is let
-//! go, or by a finger (`ByFinger`) until that finger lifts or the touchscreen cancels it.
+//! go, by a finger (`ByFinger`) until that finger lifts or the touchscreen cancels it, or by the pen's tip on a tablet-v2
+//! program (`ByPen`, pen.rs) until it lifts or the pen leaves the glass.
 
+use smithay::backend::input::InputTime;
 use smithay::desktop::Window;
 use smithay::input::dnd::GrabType;
 use smithay::input::pointer::{
@@ -12,8 +14,10 @@ use smithay::input::pointer::{
     GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, GrabStartData as PointerStart,
     MotionEvent, PointerGrab, PointerInnerHandle, RelativeMotionEvent,
 };
+use smithay::input::tablet::tool::{self as pen, GrabStartData as PenStart, TabletToolGrab, TabletToolInnerHandle};
 use smithay::input::touch::{self, GrabStartData as TouchStart, TouchGrab, TouchInnerHandle};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Size};
 
 use crate::state::{App, PtrFocus};
@@ -239,6 +243,72 @@ impl<F: Follow> TouchGrab<App> for ByFinger<F> {
 
     fn start_data(&self) -> &TouchStart<App> {
         &self.start
+    }
+
+    fn unset(&mut self, data: &mut App) {
+        data.moving = false;
+        data.by_hand = None;
+    }
+}
+
+/// A move or resize held by the pen's tip on a tablet-v2 program, until it lifts or the pen leaves the glass. The program
+/// hears nothing of the pen meanwhile (it was told the tool left when this began); once the tip lifts the pen is its again
+/// if it is still over it.
+pub struct ByPen<F> {
+    pub start: PenStart<App>,
+    pub what: F,
+}
+
+impl<F: Follow> TabletToolGrab<App> for ByPen<F> {
+    fn start_data(&self) -> &PenStart<App> {
+        &self.start
+    }
+
+    fn proximity_in(
+        &mut self,
+        data: &mut App,
+        handle: &mut TabletToolInnerHandle<'_, App>,
+        _focus: Option<(WlSurface, Point<f64, Logical>)>,
+        event: &pen::ProximityInEvent,
+    ) {
+        handle.proximity_in(data, None, event);
+    }
+
+    fn proximity_out(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::ProximityOutEvent) {
+        handle.proximity_out(data, event);
+        handle.unset_grab(self, data, event.serial, event.time, false);
+    }
+
+    fn motion(
+        &mut self,
+        data: &mut App,
+        handle: &mut TabletToolInnerHandle<'_, App>,
+        _focus: Option<(WlSurface, Point<f64, Logical>)>,
+        event: &pen::MotionEvent,
+    ) {
+        handle.motion(data, None, event);
+        self.what.follow(data, event.location - self.start.location);
+    }
+
+    fn down(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::DownEvent) {
+        handle.down(data, event);
+    }
+
+    fn up(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::UpEvent) {
+        handle.up(data, event);
+        handle.unset_grab(self, data, event.serial, event.time, true);
+    }
+
+    fn button(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, event: &pen::ButtonEvent) {
+        handle.button(data, event);
+    }
+
+    fn axis(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, frame: pen::AxisFrame) {
+        handle.axis(data, frame);
+    }
+
+    fn frame(&mut self, data: &mut App, handle: &mut TabletToolInnerHandle<'_, App>, time: InputTime) {
+        handle.frame(data, time);
     }
 
     fn unset(&mut self, data: &mut App) {

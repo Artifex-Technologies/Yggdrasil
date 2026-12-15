@@ -8,8 +8,8 @@
 //!   ends every finger and a move, resize or drag made with one, and the programs with a finger down are told (wl_touch.cancel,
 //!   also when it comes in a frame of its own, as libinput's does: our Smithay fork); XWayland then ends an X11 program's
 //!   finger, which it hears as the release, during its finger drag too.
-//! - **The pen** moves the pointer, and its tip is the left button, its first side button the right one and its second the
-//!   middle one, so every program takes it (tablet-v2, pressure and tilt for drawing programs, is not offered yet).
+//! - **The pen** lands on the same screen, turned the same way; where it goes from there (tablet-v2 to a program that took
+//!   it, else the pointer) is pen.rs's.
 //!
 //! A turned screen (`transform`, the tablet watcher's in a 2-in-1's tablet mode) turns where a touch or the pen lands the same way:
 //! libinput tells the point across the glass as it is built, and `on_glass` finds it in the turned picture.
@@ -22,24 +22,12 @@
 //! `touch-move`, `touch-up`, `touch-cancel`), for the tests.
 
 use smithay::backend::input::InputTime;
-use smithay::backend::input::{
-    AbsolutePositionEvent, ButtonState, Event, InputBackend, InputEvent, ProximityState, TabletToolButtonEvent, TabletToolProximityEvent,
-    TabletToolTipEvent, TabletToolTipState, TouchEvent, TouchSlot,
-};
+use smithay::backend::input::{AbsolutePositionEvent, Event, InputBackend, InputEvent, TouchEvent, TouchSlot};
 use smithay::input::touch::{DownEvent, MotionEvent, UpEvent};
 use smithay::output::Output;
 use smithay::utils::{Logical, Point, Rectangle, Serial, Size, Transform, SERIAL_COUNTER};
 
 use crate::state::{output_rect, App};
-
-/// The pen's buttons as pointer buttons: BTN_STYLUS (0x14b) the right one, BTN_STYLUS2 (0x14c) the middle one.
-pub fn pen_button(code: u32) -> u32 {
-    match code {
-        0x14b => 0x111,
-        0x14c => 0x112,
-        c => c,
-    }
-}
 
 /// Where a point on the glass lands in the picture of a screen of `size` (logical, as the picture is turned): `u` and `v` are
 /// libinput's, from 0 to 1 across and down the glass as it is built. A turn is wl_output's: the picture turned counter-clockwise
@@ -183,22 +171,7 @@ impl App {
             InputEvent::TouchUp { event } => self.touch_up(event.slot(), event.time()),
             InputEvent::TouchFrame { .. } => self.touch_frame(),
             InputEvent::TouchCancel { .. } => self.touch_cancel(),
-            InputEvent::TabletToolAxis { event } => self.pointer_to(at(event.position_transformed(glass)), event.time()),
-            InputEvent::TabletToolProximity { event } => {
-                if event.state() == ProximityState::In {
-                    self.pointer_to(at(event.position_transformed(glass)), event.time());
-                }
-            }
-            InputEvent::TabletToolTip { event } => {
-                self.pointer_to(at(event.position_transformed(glass)), event.time());
-                let state = match event.tip_state() {
-                    TabletToolTipState::Down => ButtonState::Pressed,
-                    TabletToolTipState::Up => ButtonState::Released,
-                };
-                self.button(0x110, state, event.time());
-            }
-            InputEvent::TabletToolButton { event } => self.button(pen_button(event.button()), event.button_state(), event.time()),
-            _ => return false,
+            _ => return self.on_pen(event, &at),
         }
         true
     }
@@ -222,13 +195,6 @@ mod tests {
         assert!(super::second_tap(Some(t), t + Duration::from_millis(300)));
         assert!(super::second_tap(Some(t), t + Duration::from_millis(500)));
         assert!(!super::second_tap(Some(t), t + Duration::from_millis(501)), "too far apart: a new first tap");
-    }
-
-    #[test]
-    fn the_pens_buttons_are_the_right_and_middle_ones() {
-        assert_eq!(super::pen_button(0x14b), 0x111);
-        assert_eq!(super::pen_button(0x14c), 0x112);
-        assert_eq!(super::pen_button(0x110), 0x110);
     }
 
     #[test]
