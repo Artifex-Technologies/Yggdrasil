@@ -16,7 +16,9 @@
 | Enter in the Replace field | Replace the current match |
 | Ctrl + Alt + Enter | Replace All |
 | Esc | Close Find (in the text: leave the text, so Tab moves to the controls) |
-| Ctrl + E | A Markdown tab formatted, or its source (any tab can be switched) |
+| Ctrl + E | A Markdown tab formatted, or its source (any tab can be switched; from both views, the formatted page) |
+| Ctrl + Shift + E | A Markdown tab as both views: its source on the left, the formatted page on the right, scrolling together (again: the source) |
+| Ctrl + \ | The tab to the side: the window splits into two tab groups (split already: the tab moves to the other group) |
 | Alt + ← | Back to the tab a link on a formatted page was followed from |
 | F5 | Read the tab's file again if another program changed it |
 | Alt + Z | Word wrap on or off |
