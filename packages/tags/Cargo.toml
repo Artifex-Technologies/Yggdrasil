@@ -1,0 +1,19 @@
+[package]
+name = "yggdrasil-tags"
+version = "0.1.0"
+edition = "2021"
+description = "File tags shared by Notes and Minos: the user.xdg.tags extended attribute, a fallback store for disks without one, and the tags' colours and names"
+license = "MPL-2.0"
+
+[lib]
+name = "yggdrasil_tags"
+path = "src/lib.rs"
+
+[dependencies]
+# where the tags' own files live (~/.local/share/yggdrasil/tags)
+yggdrasil-conf = { path = "../yggdrasil-conf" }
+# getxattr, setxattr, listxattr and flock (no xattr crate: four calls)
+libc = "0.2"
+# the colours and names, and the fallback store (both already in the tree of Notes and Minos)
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
