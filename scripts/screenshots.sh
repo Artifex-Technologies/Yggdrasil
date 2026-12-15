@@ -59,6 +59,8 @@ declare -A ACTIONS=(
     [calculator]="type 1299*12"
     [notes]="key ctrl+t; type Call the garage about the brakes; key return; type Thursday or Friday morning; key ctrl+t; type Shopping; key return; type milk, flour, lemons; key return; type olive oil, oat milk; key ctrl+h; type milk; tap 630 296; type almond milk"
     [notes-light]="key ctrl+t; type Call the garage about the brakes; key return; type Thursday or Friday morning; key ctrl+t; type Shopping; key return; type milk, flour, lemons; key return; type olive oil, oat milk; key ctrl+h; type milk; tap 630 296; type almond milk"
+    [notes-markdown]="wait 2"
+    [notes-markdown-source]="key ctrl+e; wait 2"
     [notes-undo]="key ctrl+t; type Call the garage about the brakes; key ctrl+t; type Shopping; key ctrl+t; type Draft for the neighbours; key ctrl+w"
     [settings-software-update-available]="tap 816 425; wait 2"
     [settings-software-update-history]="tap 806 567; wait 3; tap 795 300; wait 2"
@@ -170,6 +172,8 @@ shots() {
     shot notes                          desktop app yggdrasil-notes /home/example/Documents/Recipes.md
     shot notes-light                    desktop app yggdrasil-notes /home/example/Documents/Recipes.md
     shot notes-undo                     desktop app yggdrasil-notes /home/example/Documents/Recipes.md
+    shot notes-markdown                 desktop app yggdrasil-notes "/home/example/Documents/Trip plan.md"
+    shot notes-markdown-source          desktop app yggdrasil-notes "/home/example/Documents/Trip plan.md"
     shot installer-welcome              desktop app yggdrasil-installer --demo welcome
     shot installer-appearance           desktop app yggdrasil-installer --demo appearance
     shot installer-network              desktop app yggdrasil-installer --demo network

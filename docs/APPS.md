@@ -39,6 +39,12 @@ Ctrl + E switches a tab to its source and back: [packages/notes](../packages/not
 
 ![Notes](../assets/screenshots/notes.png)
 
+A Markdown file formatted, and the same file as its source after Ctrl + E:
+
+![Notes: a Markdown file formatted](../assets/screenshots/notes-markdown.png)
+
+![Notes: the same file as Markdown source](../assets/screenshots/notes-markdown-source.png)
+
 ## Calculator
 
 A standard calculator with a history that turns scientific when the window is widened: [keys/calculator.md](keys/calculator.md).
