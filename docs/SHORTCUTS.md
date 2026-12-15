@@ -114,7 +114,7 @@ Each app's main keys; the link has all of them.
 | Sarina | Enter sends, Shift + Enter starts a new line | [keys/sarina.md](keys/sarina.md) |
 | Event Viewer | F5 read again, Ctrl + F find (Enter searches the whole log), ↑ ↓ move between entries | [keys/events.md](keys/events.md) |
 | Calculator | type the sum, Enter works it out, Esc clears | [keys/calculator.md](keys/calculator.md) |
-| Notes | Ctrl + N / T new tab, Ctrl + W close tab, Ctrl + Tab next tab, Ctrl + S save, Ctrl + F find, Ctrl + H replace, Ctrl + Alt + Enter replace all, Ctrl + E Markdown formatted / source, Alt + ← back after a link, Alt + Z word wrap, Ctrl + + / − / 0 text size, Ctrl + Shift + L sidebar | [keys/notes.md](keys/notes.md) |
+| Notes | Ctrl + N / T new tab, Ctrl + W close tab, Ctrl + Tab next tab, Ctrl + S save, Ctrl + F find, Ctrl + H replace, Ctrl + Alt + Enter replace all, Ctrl + E Markdown formatted / source, Ctrl + Shift + E both views, Ctrl + \ tab to the side, Alt + ← back after a link, Alt + Z word wrap, Ctrl + + / − / 0 text size, Ctrl + Shift + L sidebar | [keys/notes.md](keys/notes.md) |
 | Video player | Space or K play / pause, ← → or J / L step, ↑ ↓ volume, M mute, F full screen, O open | [keys/player.md](keys/player.md) |
 | 2048 | arrows, WASD or HJKL slide, U undo, N new game | [keys/2048.md](keys/2048.md) |
 | Sudoku | arrows or HJKL move, 1-9 place, N notes, U undo, Shift + H hint, P pause | [keys/sudoku.md](keys/sudoku.md) |
