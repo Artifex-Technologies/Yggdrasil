@@ -50,8 +50,9 @@ given a CRTC first; the lid (closed with a monitor on: the panel leaves its CRTC
 suspend); the tablet-mode switch recorded; hotplug with CRTCs given back and docks' new MST connectors; a default scale from the
 screen's size (1.25 for the laptop's 14-inch 1920x1200 panel, what I had chosen for it by hand); waking from a suspend told by the kernel
 (a timer cancelled on resume: no D-Bus) and every screen set up again; screens off as a CRTC switched off; the touchpad's and
-TrackPoint's settings from input.conf; the touchscreen as wl_touch and the pen as a pointer; and screen copies drawn again on the
-GPU (grim, the panel's previews). The rules have unit tests and the touchscreen a headless test; the rest is tried by hand on
+TrackPoint's settings from input.conf; the touchscreen as wl_touch and the pen as tablet-v2 to a program that takes it (pressure,
+tilt, the eraser end), else as a pointer; and screen copies drawn again on the GPU (grim, the panel's previews). The rules have unit
+tests and the touchscreen and the pen headless tests; the rest is tried by hand on
 the laptop's text console with `packages/compositor/tests/laptop-tty.sh`. What each part does and whether it has been checked:
 [packages/compositor/README.md](../packages/compositor/README.md#the-laptop).
 

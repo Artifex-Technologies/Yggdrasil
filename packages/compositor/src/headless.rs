@@ -74,6 +74,10 @@
 //!   touch-down ID X Y, touch-move ID X Y, touch-up ID
 //!                                a finger (ID 0 to 15) on a touchscreen, at X,Y of the touchscreen's screen (touch.rs)
 //!   touch-cancel                 the touchscreen cancels its fingers, as libinput's touch cancel does
+//!   pen-in X Y [pen|eraser], pen-move X Y [PRESSURE [TILT_X TILT_Y]], pen-down, pen-up, pen-button 1|2 press|release, pen-out
+//!                                a pen (or its eraser end) on the touchscreen's screen, at X,Y of it as a finger is: it comes
+//!                                near, moves (pressure 0 to 1, tilt in degrees), touches the glass and lifts, presses a side
+//!                                button, goes away; as tablet-v2 to a program that took it, else as the pointer (pen.rs)
 //!   power NAME on|off            switch an output on or off (as wlr-output-power does)
 //!   clock [stop|run|+MS]         the clock the animations run on: stop it, move a stopped one on, let it run again; without
 //!                                a word: "running" or "stopped" and its time (ms). For tests: a frame in an animation
@@ -299,13 +303,14 @@ const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, 
                      refuse-mode NAME WxH[@HZ], unplug NAME, replug NAME, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
                      lock, switcher, hint, frames, key COMBO..., key-down COMBO, key-up COMBO, type TEXT, pointer X Y, click [BUTTON], \
                      press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], input, leds, touch-down ID X Y, \
-                     touch-move ID X Y, touch-up ID, touch-cancel, clock [stop|run|+MS], watch, quit; for the tools: clients, \
+                     touch-move ID X Y, touch-up ID, touch-cancel, pen-in X Y [pen|eraser], pen-move X Y [PRESSURE [TILT_X TILT_Y]], \
+                     pen-down, pen-up, pen-button 1|2 press|release, pen-out, clock [stop|run|+MS], watch, quit; for the tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, \
                      paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, ctm, \
                      transform [NAME N], mounted, exit";
 
-/// This backend's own commands (`own_command`; the touch ones are `touch_command`'s).
+/// This backend's own commands (`own_command`; the touch ones are `touch_command`'s, the pen's `pen_command`'s).
 const OWN: [&str; 21] = [
     "resize",
     "add-output",
@@ -819,7 +824,7 @@ pub fn run(
 
 /// The headless backend's own commands (the rest are control.rs's): None for a command that is not one of them.
 fn command(words: &[&str], app: &mut App, h: &mut Headless) -> Option<Result<Vec<String>, String>> {
-    if let Some(r) = touch_command(words, app) {
+    if let Some(r) = touch_command(words, app).or_else(|| pen_command(words, app)) {
         return Some(r);
     }
     if !words.first().is_some_and(|w| OWN.contains(w)) {
@@ -866,6 +871,105 @@ fn touch_command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, St
         }
         [w, ..] if w.starts_with("touch-") => usage(),
         _ => return None,
+    };
+    Some(r)
+}
+
+/// The headless pen (pen.rs), on a tablet of its own: `pen-in X Y [pen|eraser]` (X, Y in the touchscreen's screen, as a
+/// finger's), `pen-move X Y [PRESSURE [TILT_X TILT_Y]]`, `pen-down` and `pen-up` (the tip where the pen is), `pen-button 1|2
+/// press|release` (BTN_STYLUS, BTN_STYLUS2) and `pen-out`, each a frame of its own; the tool is a pen with pressure, tilt and
+/// distance, the eraser its other end (a tool of its own, as libinput tells it).
+fn pen_command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, String>> {
+    use smithay::backend::input::{ButtonState, InputTime, TabletToolCapabilities, TabletToolDescriptor, TabletToolType};
+    use smithay::input::tablet::tool::AxisFrame;
+    use smithay::input::tablet::{TabletDescriptor, TabletSeatTrait};
+    let usage = || {
+        Err("pen-in X Y [pen|eraser], pen-move X Y [PRESSURE [TILT_X TILT_Y]], pen-down, pen-up, pen-button 1|2 press|release, pen-out"
+            .to_string())
+    };
+    if !words.first().is_some_and(|w| w.starts_with("pen-")) {
+        return None;
+    }
+    let num = |v: &str| v.parse::<f64>().ok().filter(|v| v.is_finite());
+    let at = |app: &App, x: &str, y: &str| -> Option<smithay::utils::Point<f64, smithay::utils::Logical>> {
+        let (x, y) = (num(x)?, num(y)?);
+        let r = state::output_rect(&app.touch_output());
+        Some((r.loc.x as f64 + x.clamp(0.0, r.size.w as f64), r.loc.y as f64 + y.clamp(0.0, r.size.h as f64)).into())
+    };
+    let tool = |tool_type| TabletToolDescriptor {
+        tool_type,
+        hardware_serial: 1,
+        hardware_id_wacom: 0,
+        capabilities: TabletToolCapabilities::PRESSURE | TabletToolCapabilities::TILT | TabletToolCapabilities::DISTANCE,
+    };
+    // the tool near the glass now, and where it is
+    let near =
+        |app: &App| app.seat.tablet_seat().get_tools().into_values().find_map(|t| Some((t.descriptor().clone(), t.current_location()?)));
+    let now = InputTime::now();
+    let r = match words {
+        ["pen-in", x, y, kind @ ..] => {
+            let kind = match kind {
+                [] | ["pen"] => TabletToolType::Pen,
+                ["eraser"] => TabletToolType::Eraser,
+                _ => return Some(usage()),
+            };
+            let Some(p) = at(app, x, y) else { return Some(usage()) };
+            if near(app).is_some() {
+                return Some(Err("a pen is already near: pen-out first".into()));
+            }
+            let tablet = TabletDescriptor { name: "yggdrasil-headless-pen".into(), usb_id: None, syspath: None };
+            app.pen_proximity(&tablet, &tool(kind), p, AxisFrame::default().distance(0.1), true, now);
+            Ok(vec![])
+        }
+        ["pen-move", x, y, axes @ ..] => {
+            let (Some(p), Some((desc, _))) = (at(app, x, y), near(app)) else { return Some(usage()) };
+            let frame = match axes {
+                [] => AxisFrame::default(),
+                [pressure] => AxisFrame::default().pressure(num(pressure).unwrap_or(0.0).clamp(0.0, 1.0)),
+                [pressure, tx, ty] => match (num(pressure), num(tx), num(ty)) {
+                    (Some(pr), Some(tx), Some(ty)) => AxisFrame::default().pressure(pr.clamp(0.0, 1.0)).tilt(tx, ty),
+                    _ => return Some(usage()),
+                },
+                _ => return Some(usage()),
+            };
+            app.pen_motion(&desc, p, frame, now);
+            Ok(vec![])
+        }
+        [w @ ("pen-down" | "pen-up")] => match near(app) {
+            Some((desc, p)) => {
+                app.pen_tip(&desc, p, *w == "pen-down", now);
+                Ok(vec![])
+            }
+            None => Err("no pen near: pen-in first".into()),
+        },
+        ["pen-button", n, st] => {
+            let button = match *n {
+                "1" => 0x14b,
+                "2" => 0x14c,
+                _ => return Some(usage()),
+            };
+            let state = match *st {
+                "press" => ButtonState::Pressed,
+                "release" => ButtonState::Released,
+                _ => return Some(usage()),
+            };
+            match near(app) {
+                Some((desc, _)) => {
+                    app.pen_side_button(&desc, button, state, now);
+                    Ok(vec![])
+                }
+                None => Err("no pen near: pen-in first".into()),
+            }
+        }
+        ["pen-out"] => match near(app) {
+            Some((desc, p)) => {
+                let tablet = TabletDescriptor { name: "yggdrasil-headless-pen".into(), usb_id: None, syspath: None };
+                app.pen_proximity(&tablet, &desc, p, AxisFrame::default(), false, now);
+                Ok(vec![])
+            }
+            None => Err("no pen near".into()),
+        },
+        _ => usage(),
     };
     Some(r)
 }
@@ -1245,7 +1349,7 @@ mod tests {
     }
 
     /// An unknown command is answered with every command: each word the control socket takes here is named in USAGE. This
-    /// backend's own are OWN and the touch ones, `watch` is served before any command, and the tools' (wmctl.rs) and the
+    /// backend's own are OWN, the touch ones and the pen's, `watch` is served before any command, and the tools' (wmctl.rs) and the
     /// common ones (control.rs) are the first words of the arms of their `command`, read from the source.
     #[test]
     fn the_usage_names_every_command() {
@@ -1258,7 +1362,8 @@ mod tests {
         };
         let (tools, common) = (arms(include_str!("wmctl.rs")), arms(include_str!("control.rs")));
         assert!(tools.contains(&"clients") && common.contains(&"quit"), "the arms were read: {tools:?} {common:?}");
-        let own = OWN.iter().chain(&["touch-down", "touch-move", "touch-up", "touch-cancel", "watch"]);
+        let pen = ["pen-in", "pen-move", "pen-down", "pen-up", "pen-button", "pen-out"];
+        let own = OWN.iter().chain(&["touch-down", "touch-move", "touch-up", "touch-cancel", "watch"]).chain(&pen);
         for c in own.chain(&tools).chain(&common) {
             assert!(named.contains(c), "{c} is not in USAGE");
         }

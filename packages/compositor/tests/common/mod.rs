@@ -535,6 +535,13 @@ pub struct State {
     pub ws_removed: usize,
     pub ws_group_outputs: usize,
     pub ws_done: usize,
+    /// tablet-v2 (tests/tablet.rs): every tool's events in the order they came, each with the tool's type first ("pen
+    /// proximity_in", "eraser pressure 32767", "pen frame"), the tools' types as told, and the last proximity_in's serial
+    pub pen: Vec<String>,
+    pub pen_types: HashMap<ObjectId, String>,
+    pub pen_serial: u32,
+    /// the serial of the pen's last tip down (a move made with the tip names it)
+    pub pen_down_serial: u32,
 }
 
 /// A wl_keyboard event: enter (the surface, the keys held, kernel codes), leave, a key (the surface with the keyboard, the

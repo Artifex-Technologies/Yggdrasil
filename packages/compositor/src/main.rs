@@ -38,6 +38,7 @@ mod look;
 mod outputmgmt;
 mod outputpower;
 mod outputs;
+mod pen;
 mod placement;
 mod places;
 mod pointer;
