@@ -121,6 +121,29 @@ Virtual outputs, a virtual keyboard and mouse, window lists and screenshots driv
 (never the real devices): [packages/compositor/README.md](../packages/compositor/README.md), "The headless test mode".
 Used by: the Argus app's `argus-tools/crates/argus-app/smoke-yggdrasil.sh` (the app against its fake Flipper, in CI).
 
+### The compositor's frame-times stream (`frame-times NAME` on its control socket)
+
+One line for each page flip of a screen, for measuring how frames reach it (a game's frames against the screen's flips). On
+every backend but the nested window, `frame-times NAME` on the control socket (`$XDG_RUNTIME_DIR/yggdrasil-compositor-*.ctl`,
+or `yggdrasil-compositor ctl frame-times NAME`) keeps the connection open and writes a header, then a line per flip:
+
+```
+frame-times NAME refresh_mhz=N
+flip seq=N t_us=N since_us=N game=0|1 game_since_us=N commit_us=N direct=0|1 vrr=0|1
+```
+
+- `seq`: the kernel's frame number of the flip (0 on a driver that gives none; the headless backend counts its own flips).
+- `t_us`: when it flipped, CLOCK_MONOTONIC in microseconds; `since_us`: since the screen's flip before (absent on the first).
+- `game`: the flip shows a new frame of the full screen window. `game_since_us`, since the last flip that showed one, and
+  `commit_us`, from that window's last commit before the frame was queued to the flip, come only with `game=1`, each only
+  when known.
+- `direct`: the frame went to the screen directly (scanout); `vrr`: variable refresh was on.
+- An unknown screen answers `error: no output NAME`. A reader that stops reading is let go once its socket is full; the
+  compositor never waits for it. Nothing is measured for a screen no one watches.
+
+Provided by `packages/compositor/src/frametimes.rs`. Used by: measurements by hand
+(`yggdrasil-compositor ctl frame-times NAME > frametimes.txt`).
+
 ### Sandboxes' own Wayland sockets (wp-security-context-v1)
 
 The compositor offers `wp_security_context_manager_v1` (version 1) to ordinary clients. A sandbox makes a listening socket and

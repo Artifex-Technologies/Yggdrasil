@@ -244,6 +244,42 @@ impl App {
         self.cursor_theme.clone().unwrap_or_else(|| self.cursor.configured.clone())
     }
 
+    /// The screens the pointer's picture may be drawn on with its hotspot at `at` (`pointer_picture` draws it on each one it
+    /// overlaps): the one under it, and any other within the picture's reach, so a pointer near an edge is drawn, and taken
+    /// away, on both sides.
+    pub fn pointer_screens(&self, at: Point<f64, Logical>) -> Vec<Output> {
+        // how far the picture reaches from its hotspot, in logical pixels: a theme's pictures come at up to about twice their
+        // size; a program's own is its size plus its hotspot (which may lie outside it)
+        let reach = match &self.cursor.status {
+            CursorImageStatus::Hidden => 0.0,
+            CursorImageStatus::Named(_) => 2.0 * self.pointer_theme().1 as f64,
+            CursorImageStatus::Surface(s) => with_states(s, |st| {
+                use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
+                let hot = st.data_map.get::<CursorImageSurfaceData>().map(|d| d.lock().unwrap().hotspot).unwrap_or_default();
+                let size = st.data_map.get::<RendererSurfaceStateUserData>().and_then(|d| d.lock().unwrap().view()).map(|v| v.dst);
+                size.map_or(0, |z| z.w.max(z.h)) as f64 + hot.x.abs().max(hot.y.abs()) as f64
+            }),
+        };
+        let under = self.output_at(at);
+        let mut on: Vec<Output> = self
+            .space
+            .outputs()
+            .filter(|o| {
+                *o != &under
+                    && self.space.output_geometry(o).is_some_and(|g| {
+                        let g = g.to_f64();
+                        at.x + reach > g.loc.x
+                            && at.x - reach < g.loc.x + g.size.w
+                            && at.y + reach > g.loc.y
+                            && at.y - reach < g.loc.y + g.size.h
+                    })
+            })
+            .cloned()
+            .collect();
+        on.push(under);
+        on
+    }
+
     /// Whether the pointer is hidden for resting (`pointer-timeout`, while the screen is dimmed).
     pub fn pointer_resting(&self) -> bool {
         self.pointer_timeout > 0.0 && self.cursor.last_motion.elapsed().as_secs_f64() >= self.pointer_timeout

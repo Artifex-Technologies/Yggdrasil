@@ -76,7 +76,7 @@ it has run on hardware yet. Each part and its check:
 
 ## Headless: the hidden test mode
 
-    yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S]]... [--run COMMAND ...]
+    yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S[@HZ]]]... [--run COMMAND ...]
 
 (`--backend headless` is the same.) No window, no screen, no GPU and no input devices: each output is a picture in memory, drawn with
 Smithay's software renderer (pixman), so it runs in a CI container. Source: `src/headless.rs`.
@@ -194,6 +194,34 @@ session's `window-places` file), windows opening on a screen set to tile
 (`~/.config/yggdrasil/tiling`) tile there, and Steam's own maximize request is ignored. `tests/outputs.rs` and `tests/places.rs`
 (with two PNG snapshots) run in CI's `compositor-headless` job and in `tests/apps-podman.sh`. Settings lists and changes the
 screens through it (packages/compositor/README.md, item 1).
+
+## Frame pacing: each screen at its own rate
+
+A program learns when to draw its next frame from its frame callbacks. Each screen sends them at its own page flips
+(`src/state/frames.rs`, `src/pacing.rs`), so a window on a 60 Hz screen next to a faster one draws at 60 and a window on the
+faster one at its rate, instead of every screen's frames following whichever flipped last.
+
+- **Which screen times a surface**: the one that drew the most of it. A window straddling two screens stays with one until the
+  other shows at least twice as much of it, or is faster and the first does not show twice as much, so it never flips between
+  them frame by frame.
+- **A pass that drew nothing new** (a key that changed nothing on the screen, a program committing an unchanged buffer) sends no
+  frame: the callbacks go out at the vblank that frame would have flipped at, and the screen waits for that vblank before it is
+  drawn again. A program's new frame right after input is still drawn at once and flips at the next vblank. A program that
+  commits nothing in a loop gets at most one pass a refresh, the full screen window included; another program's new frame on that
+  screen waits for the same vblank, up to one refresh.
+- **Only the screens a change touched** are drawn: a window's commit draws the screens it is on, a panel's its own screen, the
+  pointer's move the screens its picture was and is on (near an edge, both). Keys, buttons and the wheel still wake every
+  screen, and so does an X11 window's commit (Smithay may count it on the wrong screen).
+- **A surface no screen shows** (covered by an opaque window, on a screen switched off or unplugged a moment ago, behind the
+  lock) gets about one callback a second while it asks, from a timer that runs only then; once it stops asking nothing runs. A
+  surface with no picture yet gets none until it shows, as before.
+- **Headless**, each output has its own rate (`--output 640x480@1@30`, 60 Hz unless given) and flips on its own simulated vblanks,
+  so the tests above run in CI. `tests/pacing.rs` holds them: the rates per screen, a window moved and straddling, a commit
+  drawing only its screen, the first vblank after a key, the empty-commit loop, the covered and dark windows, the frame-times
+  stream and a colour filter's rate.
+- **Measuring**: `yggdrasil-compositor ctl frame-times NAME` prints a line for each page flip of a screen (when, the gap since
+  the one before, whether it carried a new frame of the full screen window and how long after that window's commit). The format
+  is in [CONTRACTS.md](CONTRACTS.md).
 
 ## Window switching: Alt + Tab
 

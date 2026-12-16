@@ -6,7 +6,7 @@
 //!   yggdrasil-compositor [OPTIONS] [--run COMMAND ARGS... [--run COMMAND ...]]
 //!       opens a window and serves a Wayland socket (its name is printed as WAYLAND_DISPLAY=...);
 //!       programs given with --run are started inside it (options go before the first --run)
-//!   yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S]]... [--run ...]
+//!   yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S[@HZ]]]... [--run ...]
 //!       no window, no GPU: outputs drawn in memory with the software renderer, a control socket for tests (headless.rs)
 //!   yggdrasil-compositor --drm [--run ...]
 //!       the hardware backend: drives the screens itself, started from a text console (udev.rs)
@@ -27,6 +27,7 @@ mod ctm;
 mod deco;
 mod draw;
 mod filter;
+mod frametimes;
 mod grabs;
 mod headless;
 mod icons;
@@ -38,6 +39,7 @@ mod look;
 mod outputmgmt;
 mod outputpower;
 mod outputs;
+mod pacing;
 mod placement;
 mod places;
 mod pointer;
@@ -66,7 +68,7 @@ use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::ping::{Ping, PingSource};
 use smithay::reexports::calloop::{EventLoop, Interest, Mode as LoopMode, PostAction};
 use smithay::reexports::wayland_server::Display;
-use smithay::utils::{Rectangle, Transform};
+use smithay::utils::Transform;
 use smithay::wayland::socket::ListeningSocketSource;
 
 use state::{App, ClientState};
@@ -389,14 +391,17 @@ fn run_nested(
     }));
     // a wake-up asks the window for a new frame; nothing is drawn while nothing changes
     let for_ping = backend.clone();
-    event_loop.handle().insert_source(ping_source, move |_, _, _| for_ping.borrow().window().request_redraw())?;
+    // one screen: whatever changed draws it again
+    event_loop.handle().insert_source(ping_source, move |_, _, app| {
+        app.take_dirty();
+        for_ping.borrow().window().request_redraw()
+    })?;
     ping.ping();
     app.space.map_output(&output, (0, 0));
 
     serve(&event_loop, display, &mut app, run, true)?;
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
     let mut filter = filter::Screen::default();
-    let start = std::time::Instant::now();
     let mut dh2 = dh.clone();
     event_loop.handle().insert_source(winit, move |event, _, app| match event {
         WinitEvent::Resized { size, .. } => {
@@ -406,7 +411,8 @@ fn run_nested(
         WinitEvent::Input(event) => app.on_input(event, false),
         WinitEvent::Redraw => {
             let mut backend = backend.borrow_mut();
-            let damage: Option<Vec<Rectangle<i32, smithay::utils::Physical>>> = {
+            // what changed (None: nothing) and the elements' states, once the frame is drawn
+            let drawn = {
                 let age = backend.buffer_age().unwrap_or(0);
                 let Ok((renderer, mut fb)) = backend.bind() else { return };
                 // While the session is locked only the locker's own picture is drawn: nothing of the session shows.
@@ -417,17 +423,27 @@ fn run_nested(
                 };
                 // through the colour filter's shader while one is on (filter.rs)
                 let elements = filter.through(renderer, &output, app.filter_matrix(), elements, clear);
-                damage_tracker.render_output(renderer, &mut fb, age, &elements, clear).ok().and_then(|r| r.damage.cloned())
+                damage_tracker.render_output(renderer, &mut fb, age, &elements, clear).ok().map(|r| (r.damage.cloned(), r.states))
             };
+            let (damage, mut states) = drawn.unzip();
+            // the windows drawn in the colour filter's pass: their states are the pass's
+            if let Some(states) = &mut states {
+                filter.add_states_to(states);
+            }
             // only what changed is sent on; a frame with no change at all is not even submitted
-            if let Some(d) = &damage {
-                let _ = backend.submit(Some(d));
+            if let Some(d) = damage.flatten() {
+                let _ = backend.submit(Some(&d));
             }
             // an animation running: the next frame
             if app.animating() {
                 app.wake();
             }
-            app.send_frames(start.elapsed());
+            // the host paces this window: its surfaces get their frame callbacks after each redraw (and the ones it covers
+            // about one a second, frames.rs)
+            if let Some(states) = &states {
+                app.update_primary_scanout(&output, states);
+            }
+            app.send_frames_on(&output, app.mono_now());
             app.space.refresh();
             app.foreign_refresh();
             app.workspaces_refresh();

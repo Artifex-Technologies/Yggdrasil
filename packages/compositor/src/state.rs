@@ -64,6 +64,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod bar;
+mod frames;
 mod stacking;
 pub use bar::STRIP_H;
 use stacking::Under;
@@ -265,6 +266,16 @@ pub struct GameCommits {
 /// A screen's `GameCommits`, kept with its output.
 struct GameCommitsOf(std::cell::Cell<GameCommits>);
 
+/// Which screens changed since the backend last looked (`App::take_dirty`): every one, or only those listed; and whether a
+/// program's commit changed them (`by_commit`), which a screen's hold after input never keeps back (pacing.rs).
+#[derive(Debug, Default)]
+pub struct Dirty {
+    pub all: bool,
+    /// `all` came from a commit too
+    pub all_by_commit: bool,
+    pub outputs: Vec<(Output, bool)>,
+}
+
 pub struct App {
     /// GPU pictures from programs (linux-dmabuf): the protocol's state, and how the renderer takes one in (set by the backend;
     /// None until then, when every import fails and programs fall back to shared memory).
@@ -292,6 +303,10 @@ pub struct App {
     pub mode_check: Option<ModeCheck>,
     /// Wakes the drawing: the screen is drawn only when something changed (a program committed a picture, input, a setting).
     ping: smithay::reexports::calloop::ping::Ping,
+    /// what changed since the backend last drew (`wake`, `wake_outputs`)
+    dirty: std::cell::RefCell<Dirty>,
+    /// the one clock every frame callback is timed by (CLOCK_MONOTONIC, the clock of the kernel's page-flip times)
+    pub frame_clock: smithay::utils::Clock<smithay::utils::Monotonic>,
     pub display_handle: DisplayHandle,
     pub loop_signal: LoopSignal,
     pub space: Space<Window>,
@@ -444,6 +459,8 @@ pub struct App {
     pub x11_active: Option<u32>,
     pub xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState,
     pub overlays: Vec<X11Surface>,
+    /// the control socket's `frame-times NAME` streams: who watches which screen's flips (frametimes.rs)
+    pub frame_times: crate::frametimes::Watchers,
     /// XWayland as a Wayland client: its client scale is the scale X11 programs draw at (xwayland.rs, follow_scale).
     pub xwayland_client: Option<smithay::reexports::wayland_server::Client>,
     /// xwayland.conf's stamp, as `reload_config` last saw it (configs.rs).
@@ -457,6 +474,8 @@ pub struct App {
     pub pointer_timeout: f64,
     /// A timer waits for the moment the resting pointer hides (`arm_pointer_hide`).
     pointer_hide_armed: bool,
+    /// the timer that sends overdue frame callbacks is armed (frames.rs)
+    frame_fallback: std::cell::Cell<bool>,
     /// The magnifier: the screen under the pointer drawn this many times larger about the pointer (1: off; up to 8).
     pub zoom: f64,
     /// The pointer's theme and size as Yggdrasil's tools set it on the running compositor (ygg-theme); None: the files' (pointer.rs).
@@ -1151,6 +1170,8 @@ impl App {
         let loop_handle = handle.clone();
         App {
             ping,
+            dirty: Default::default(),
+            frame_clock: smithay::utils::Clock::new(),
             display_handle: dh.clone(),
             loop_signal,
             space: Space::default(),
@@ -1262,12 +1283,14 @@ impl App {
             x11_active: None,
             xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState::new::<Self>(dh),
             overlays: vec![],
+            frame_times: Default::default(),
             xwayland_client: None,
             xwayland_conf_stamp: None,
             loop_handle,
             opaque_shader: None,
             pointer_timeout: 0.0,
             pointer_hide_armed: false,
+            frame_fallback: Default::default(),
             zoom: 1.0,
             cursor_theme: None,
             cursor: Default::default(),
@@ -1751,11 +1774,9 @@ impl App {
     ) {
         for w in self.space.elements() {
             if self.space.outputs_for_element(w).contains(output) {
-                w.send_dmabuf_feedback(
-                    output,
-                    |_, _| Some(output.clone()),
-                    |surface, _| smithay::backend::renderer::element::utils::select_dmabuf_feedback(surface, states, render, scanout),
-                );
+                w.send_dmabuf_feedback(output, smithay::desktop::utils::surface_primary_scanout_output, |surface, _| {
+                    smithay::backend::renderer::element::utils::select_dmabuf_feedback(surface, states, render, scanout)
+                });
             }
         }
     }
@@ -2069,7 +2090,7 @@ impl App {
         }
         let Some(w) = self.window_for(root) else { return };
         let out = self.output.clone();
-        w.send_frame(&out, self.clock.now(), Some(Duration::ZERO), |_, _| Some(out.clone()));
+        w.send_frame(&out, self.mono_now(), Some(Duration::ZERO), |_, _| Some(out.clone()));
     }
 
     pub fn minimize_surface(&mut self, surface: &WlSurface) {
@@ -3347,9 +3368,44 @@ impl App {
         self.opaque_shader.clone().flatten()
     }
 
-    /// Something changed: draw the screen again soon.
+    /// Something changed: draw the screens again soon (every screen; `wake_outputs` when only some changed).
     pub fn wake(&self) {
+        self.dirty.borrow_mut().all = true;
         self.ping.ping();
+    }
+
+    /// A program's commit changed something that may show on any screen (a menu, a window that moved or changed size).
+    pub fn wake_all_by_commit(&self) {
+        {
+            let mut d = self.dirty.borrow_mut();
+            d.all = true;
+            d.all_by_commit = true;
+        }
+        self.ping.ping();
+    }
+
+    /// Only these screens changed: by a program's commit (`by_commit`), or by input or the compositor itself.
+    pub fn wake_outputs(&self, outputs: &[Output], by_commit: bool) {
+        {
+            let mut d = self.dirty.borrow_mut();
+            for o in outputs {
+                match d.outputs.iter_mut().find(|(x, _)| x == o) {
+                    Some((_, c)) => *c |= by_commit,
+                    None => d.outputs.push((o.clone(), by_commit)),
+                }
+            }
+        }
+        self.ping.ping();
+    }
+
+    /// What changed since the last time the backend asked (its ping handler asks once a pass).
+    pub fn take_dirty(&self) -> Dirty {
+        std::mem::take(&mut *self.dirty.borrow_mut())
+    }
+
+    /// Now on the frame clock (CLOCK_MONOTONIC): the time every frame callback is sent with.
+    pub fn mono_now(&self) -> Duration {
+        self.frame_clock.now().into()
     }
 
     pub fn quit(&mut self) {
@@ -3511,38 +3567,6 @@ impl App {
         for w in self.space.elements() {
             let o = self.space.outputs_for_element(w).into_iter().next().unwrap_or_else(|| self.output.clone());
             w.with_surfaces(|surface, states| tell(&o, surface, states));
-        }
-    }
-
-    pub fn send_frames(&self, t: Duration) {
-        let primary = self.output.clone();
-        for w in self.space.elements() {
-            let out = self.space.outputs_for_element(w).into_iter().next().unwrap_or_else(|| primary.clone());
-            w.send_frame(&out, t, Some(Duration::ZERO), |_, _| Some(out.clone()));
-        }
-        for out in self.space.outputs() {
-            let map = layer_map_for_output(out);
-            for l in map.layers() {
-                l.send_frame(out, t, Some(Duration::ZERO), |_, _| Some(out.clone()));
-            }
-        }
-        for (out, ls) in &self.lock_surfaces {
-            smithay::desktop::utils::send_frames_surface_tree(ls.wl_surface(), out, t, Some(Duration::ZERO), |_, _| Some(out.clone()));
-        }
-        // a program's own pointer picture (an animated one waits for this)
-        if let CursorImageStatus::Surface(s) = &self.cursor.status {
-            let out = self.output_at(self.pointer_location);
-            smithay::desktop::utils::send_frames_surface_tree(s, &out, t, Some(Duration::ZERO), |_, _| Some(out.clone()));
-        }
-        for (icon, held, _) in self.drag_icons() {
-            let out = self.output_at(held);
-            smithay::desktop::utils::send_frames_surface_tree(icon, &out, t, Some(Duration::ZERO), |_, _| Some(out.clone()));
-        }
-        let out = primary;
-        for x in &self.overlays {
-            if let Some(s) = x.wl_surface() {
-                smithay::desktop::utils::send_frames_surface_tree(&s, &out, t, Some(Duration::ZERO), |_, _| Some(out.clone()));
-            }
         }
     }
 
@@ -3724,11 +3748,36 @@ impl App {
         }
     }
 
-    /// The pointer moved to `pos` (in the space's coordinates): input, so it shows again if it was resting.
+    /// The pointer moved to `pos` (in the space's coordinates): input, so it shows again if it was resting. Only the screens
+    /// it left and reached are drawn again, unless something that shows elsewhere follows it: a grab (a window resized), a
+    /// drag, a window being moved, the magnifier, or a window bar's hover changing.
     pub fn pointer_to(&mut self, pos: Point<f64, Logical>, time: InputTime) {
-        self.input_seen();
+        self.idle_state.notify_activity(&self.seat);
+        let mut screens = self.pointer_screens(self.pointer_location);
+        let hover = self.bar_hover.clone();
         self.pointer_motion_seen();
         self.motion(pos, time);
+        let wide = self.pointer.is_grabbed()
+            || self.pointer_drag.is_some()
+            || self.finger_drag.is_some()
+            || self.moving
+            || self.zoom != 1.0
+            || hover != self.bar_hover;
+        if wide {
+            self.wake();
+        } else {
+            // where its picture was and where it is now (with the picture the place it went to set)
+            screens.extend(self.pointer_screens(self.pointer_location));
+            self.wake_outputs(&screens, false);
+        }
+    }
+
+    /// Whether a window's commit changes only its own screens: it is not sliding or fading (an animation), and neither the
+    /// window switcher nor the workspace chooser, which show every window, is open.
+    fn stays_put(&self, w: &Window) -> bool {
+        self.switcher.is_none()
+            && self.chooser.is_none()
+            && !w.user_data().get::<std::cell::RefCell<crate::look::WinLook>>().is_some_and(|l| crate::look::animating(&l.borrow()))
     }
 
     /// The pointer moved: its rest starts again (`pointer_resting`).
@@ -3983,8 +4032,10 @@ impl CompositorHandler for App {
         crate::sync::wait_for_gpu(surface);
     }
     fn commit(&mut self, surface: &WlSurface) {
-        self.wake();
         on_commit_buffer_handler::<Self>(surface);
+        // the screens this commit can change: only a window's, a panel's, a lock picture's or the pointer picture's own when it
+        // stayed where it was and as large; None: every screen (a menu, a drag's icon, a window that moved or changed size)
+        let mut only: Option<Vec<Output>> = None;
         if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
             if let Some(x) = self.overlays.iter().find(|x| x.wl_surface().as_ref() == Some(surface)) {
                 let size = smithay::backend::renderer::utils::with_renderer_surface_state(surface, |s| s.buffer_size()).flatten();
@@ -4019,15 +4070,23 @@ impl CompositorHandler for App {
             }
             let found = self.space.elements().find(|w| is_window_of(w, &root)).cloned();
             if let Some(w) = found {
+                let before = self.space.element_bbox(&w);
                 w.on_commit();
                 if win_has(&w, xdg_toplevel::State::Fullscreen) {
                     self.count_game_commit(&w);
                 }
-                if self.unplaced.contains(&root) {
+                let unplaced = self.unplaced.contains(&root);
+                if unplaced {
                     let size = window_geometry(&w).size;
                     if size.w > 0 && size.h > 0 {
                         self.place_new(&w);
                     }
+                }
+                // an X11 window is left out: Smithay's Space may count it on the wrong screen (docs/COMPOSITOR.md), and its
+                // own screen would then never be drawn
+                if before.is_some() && before == self.space.element_bbox(&w) && !unplaced && self.stays_put(&w) && w.x11_surface().is_none()
+                {
+                    only = Some(self.space.outputs_for_element(&w));
                 }
             }
         }
@@ -4060,8 +4119,19 @@ impl CompositorHandler for App {
                 drop(map);
                 self.keep_clear();
                 self.layer_keyboard(surface);
+                only = Some(vec![o.clone()]);
                 break;
             }
+        }
+        if let Some((o, _)) = self.lock_surfaces.iter().find(|(_, ls)| ls.wl_surface() == surface) {
+            only = Some(vec![o.clone()]);
+        }
+        if matches!(&self.cursor.status, CursorImageStatus::Surface(s) if s == surface) {
+            only = Some(self.pointer_screens(self.pointer_location));
+        }
+        match only {
+            Some(outputs) if !outputs.is_empty() => self.wake_outputs(&outputs, true),
+            _ => self.wake_all_by_commit(),
         }
     }
 }
