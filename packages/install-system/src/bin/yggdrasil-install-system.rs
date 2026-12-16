@@ -17,6 +17,9 @@ fn main() {
             &mut install_system::sys::Real,
         ));
     }
+    if args.first().map(String::as_str) == Some("--secure-boot-enroll") {
+        std::process::exit(install_system::secure_boot_enroll_main(&install_system::install::Host::real(), &mut install_system::sys::Real));
+    }
     if args.first().map(String::as_str) == Some("--unattended") {
         std::process::exit(install_system::unattended::main(
             &install_system::Env::from_process(),

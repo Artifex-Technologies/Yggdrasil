@@ -110,6 +110,7 @@ only, in one call (`mount --rbind --make-rslave`), and the cleanup makes everyth
 | `components` | what each optional part installs and switches on | |
 | `first_login` | where chosen parts the medium lacks are written down (`{"user", "components"}`) for the OS's own first-login program | they are left for Agora |
 | `base_packages` | the OS's base system: one package name a line, `#` comments (Labyrinth's `packages.base`). A part not chosen never takes one of these away, even when its component names it | a part not chosen takes all of its packages that no chosen part needs |
+| `secure_boot` | `yes`: the install sets Secure Boot up where the computer allows it: its own keys (sbctl) with Microsoft's kept, GRUB built for it, GRUB, the kernels and memtest signed, the keys enrolled at the new system's first start ("Secure Boot", below). The OS's image carries sbctl and no sbctl keys (`/var/lib/sbctl/keys`) | nothing of it: no sbctl program runs, GRUB is installed as above and the log says nothing |
 | `boot_files_from_medium` | packages (names, space between) whose files in /boot the system image lacks and the install medium carries at the same path: copied from the medium and checked against the package's record (below) | such a package stays without its /boot files until its next update |
 
 Paths are absolute, without `..`.
@@ -677,7 +678,8 @@ step, says Secure Boot's state in plain words (`INFO Secure Boot is on`, `is off
 nothing is checked at start-up)`, `this computer's firmware has no Secure Boot`, or that it could not be read), from the
 firmware's variables `SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c` and `SetupMode-8be4df61-...` under
 `/sys/firmware/efi/efivars` (src/secure_boot.rs; setup mode first, since nothing is checked then). The line is in the window's
-log and the new system's `/var/log/installer.log`, where a start-up problem is looked into; the install does the same either
+log and the new system's `/var/log/installer.log`, where a start-up problem is looked into; for an OS that does not ask for Secure Boot's
+set-up (`secure_boot`, below) the install does the same either
 way (`step_one_says_secure_boots_state_and_installs_the_same_either_way`; each state from made-up variables:
 `secure_boot_on_off_and_setup_mode_from_the_firmwares_variables`). Then it writes a GPT with a 1 GiB EFI
 partition and the rest for the system (then `udevadm settle`, and each partition it is about to use looked for every 50 ms,
@@ -800,6 +802,68 @@ start from memory, a file that is not the record's, a record that cannot be read
 and files in a user namespace: afterwards `pacman --root NEW -Qkk memtest86+-efi` found both .efi files as the package has
 them.
 
+**Secure Boot.** An OS that says `secure_boot = yes` has it set up by the install, on the computers that allow it; for any other OS
+nothing here runs and the log says nothing of it. The decision is made once, at the start of step 7, before GRUB is installed (its
+options depend on it), and said in one line: `INFO Secure Boot is set up: ...`, or `INFO Secure Boot is not set up: REASON`. It is set up
+only when all of this holds:
+
+- the firmware is in setup mode (no platform key enrolled: a firmware's "clear the Secure Boot keys" or "reset to setup mode"). The install
+  never changes the firmware's keys itself during the install, and a computer with its factory keys enrolled is left as it is, with the reason;
+- the computer has a TPM 2.0 (`/sys/class/tpm/tpm0/tpm_version_major` is 2): GRUB 2.16 needs one under Secure Boot (below);
+- the new system has `sbctl` and no sbctl keys (`/var/lib/sbctl/keys`, or the older `/usr/share/secureboot/keys`; keys that came with the image
+  are never reused, and a `WARN` says so). The folder `/var/lib/sbctl` alone is no sign of keys: sbctl's package hook makes it, with empty
+  lists, in every image that has sbctl;
+- no other system's boot loader is on the EFI partition (a folder under `EFI/` other than `BOOT`, `Microsoft` and the OS's own, compared
+  without case): it is not signed with these keys and may stop starting unless Microsoft signed it (a distribution's shim still starts, since
+  Microsoft's keys stay). Other disks cannot be checked.
+
+A firmware that has no Secure Boot, or whose state cannot be read, says so as its reason. One that is on or off but not in setup mode is
+told how to have it set up (clear its Secure Boot keys before installing).
+
+*GRUB.* Both `grub-install` calls (GRUB's own copy and the firmware's fallback copy) then end with `--disable-shim-lock --modules=tpm`;
+without the decision they are exactly as in the steps above. Under Secure Boot (setup mode off, Secure Boot on) GRUB 2.16 locks itself
+down and refuses every file it loads ("verification requested but nobody cares") unless a verifier takes it. There is no shim here, and
+the `tpm` module is the one verifier that needs no signature file for each file: with a TPM present it takes and measures every file, every
+GRUB command and the kernel command line. `--disable-shim-lock` stops GRUB asking a shim that is not there. The kernel itself is then
+checked by the firmware, against the enrolled keys (GRUB hands a modern kernel to the firmware's `LoadImage`). The initramfs, `grub.cfg`
+and the command line are not verified, and a kernel that is not a PE image (or an old stub) is started by GRUB's legacy loader without a
+check. On an encrypted install the disk's encryption keeps those files from being changed without the password; on an unencrypted one
+nothing does, and anyone with the disk can change them. A TPM switched off in the firmware afterwards stops the computer from starting under Secure
+Boot until it is switched on or Secure Boot is off. `GRUB_OPTIONS` in src/secure_boot.rs is the one place the two options are written.
+
+*Keys and signatures,* at the end of step 9 after the Install click and the firmware's boot entry, and before the OS's `finish` program, so
+the "fresh install" snapshot it takes holds them: `sbctl create-keys`, one `sbctl sign -s FILE` for GRUB's own file in its folder on the
+EFI partition (`EFI/<name>/grubx64.efi`), the fallback copy `EFI/BOOT/BOOTX64.EFI` when it is there (it is not written on an EFI partition kept as it
+was, and its writing may fail without stopping the install), every
+`/boot/vmlinuz-*` and `/boot/memtest86+/memtest86x64.efi` when it is there (never a file of Windows' or of another system), then
+`ESP_PATH=/boot/efi sbctl verify --json` of them all. Only the JSON counts: sbctl exits 0 for an unsigned file and prints nothing for a file
+that is not a program, so every wanted file must be reported with `is_signed` 1, and empty or unreadable JSON is a failure. Every failure is
+one `WARN Secure Boot is not set up: WHY; the system starts as before` (WHY ends with what sbctl said when one of its runs failed; the not-signed form names the files), and the install goes on to `DONE`: Secure Boot stays off in the
+firmware and nothing is checked, as before. The signing keys are plain files in `/var/lib/sbctl/keys`, protected by the disk's encryption
+(an install onto an unencrypted disk is set up the same way, and the keys are readable by anyone holding the disk).
+
+*Enrolling the keys* is the new system's first start, not the install's. Once the signatures check out and the OS's `finish` program has
+succeeded, the install writes a root-only marker (`/var/lib/yggdrasil-install/secure-boot-pending`, 0600) and enables
+`yggdrasil-secure-boot-enroll.service` (shipped in the `yggdrasil-installer` package, which stays on the installed system): an install that stops at
+its last checks arms nothing, and the "fresh install" snapshot holds neither the marker nor the unit's link. When the new system has reached
+`graphical.target`, so the signed GRUB and kernel have started on this computer, the unit runs `yggdrasil-install-system --secure-boot-enroll`:
+it takes the marker away first and writes the removal out to the disk (one try only; when either cannot be done nothing else runs), checks again
+that the firmware is still in setup mode and has its TPM, and that every file in sbctl's own list of signed files (`/var/lib/sbctl/files.json`: the
+`output_file` of each entry, the file `sbctl verify` checks) is signed by `sbctl verify --json`, then runs
+`sbctl enroll-keys --microsoft --ignore-immutable --firmware-builtin=db,KEK` and, when enrolling with the firmware's own keys fails (for whatever cause), says so and runs it once
+more without the last option. `--microsoft` keeps Microsoft's keys (Windows' boot manager and graphics cards' firmware are signed by them); with it, as with `-t`, `-a` or `--yolo`, sbctl skips its
+check of the firmware's event log for option ROMs, since Microsoft's Option ROM CA is then in db. `--ignore-immutable` skips only sbctl's
+check of efivarfs' immutable flag on the keys (sbctl clears the flag where it writes). It never uses `--yolo` or
+`--yes-this-might-brick-my-machine`, `-t`/`--tpm-eventlog` or `-a`/`--append`. The journal says either `INFO Secure Boot keys enrolled ...` or
+`WARN Secure Boot keys not enrolled: WHY` (exit code 1; the system keeps starting as before). Secure Boot's checks begin at the next start, when the
+firmware's Secure Boot option is on; `sbctl status` shows the real state after that start.
+
+What a person should know: the install medium (its boot loader is not signed with these keys) starts only with Secure Boot off; reinstalling
+over a computer whose keys these are means clearing the firmware's Secure Boot keys first, since the medium only starts with Secure Boot off, and the install then finds the old keys still
+enrolled (the firmware not in setup mode, Secure Boot off) and sets nothing up; other systems on other disks that Microsoft did not sign stop starting; clearing the
+firmware's keys can also empty its revocation list (dbx) on some computers, which this does not manage. Tests: `tests/secure_boot.rs` (the decision and each reason, the
+files, the order against the Install click and the finish program, every failure, the first start's enrollment) and the module's own.
+
 **Timing.** The program's clock starts when it does. Each `STEP` line carries the milliseconds since then and `DONE` the
 total. Right before the new system is unmounted, the program writes `/var/log/yggdrasil-install-timing.json` into it (0644)
 and prints the same record as a `TIMING` line:
@@ -812,7 +876,8 @@ and prints the same record as a `TIMING` line:
 
 Step names and milliseconds only: no disk, size, account, computer name or anything else of the person or the computer. The
 parts are timed inside their steps: the OS's clean-up, the language, the start-up images, the account, the browsers, the
-optional parts, the boot loader, the boot menu and its theme, and the OS's last checks. With a two-part plan the program starts
+optional parts, the boot files from the install medium, the boot loader, the boot menu and its theme, the firmware boot entry, Secure Boot's keys
+and signatures (an OS that asks for it), and the OS's last checks. With a two-part plan the program starts
 at the Disk page's confirmation and the person then answers the later pages: it reads the rest of the plan on a thread of its
 own as soon as the window sends it, so `waiting_ms` is the time from `READY` until the rest came (counted in no step) and
 `install_to_done_ms` runs from the Install click to the record (when Install was clicked before `READY`, the rest of steps 1

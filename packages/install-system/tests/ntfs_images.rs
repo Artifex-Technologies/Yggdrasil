@@ -164,6 +164,7 @@ fn host(dir: &Path) -> Host {
         medium_check: at("medium"),
         boot_medium: at("bootmnt"),
         install_lock: at("install.lock"),
+        tpm: at("tpm"),
     }
 }
 

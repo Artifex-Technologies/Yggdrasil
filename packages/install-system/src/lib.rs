@@ -35,6 +35,9 @@
 //!                                                    (src/ntfs.rs); reads only
 //! yggdrasil-install-system --prefetch < choices      fetch beforehand what the install will download (src/prefetch.rs):
 //!                                                    {"browsers": [...], "extras": [...]} on one line; stops when stdin closes
+//! yggdrasil-install-system --secure-boot-enroll    on an installed system, run once by its unit after the first start: enrolls
+//!                                                    the Secure Boot keys the install made (src/secure_boot.rs); exit 0 enrolled
+//!                                                    or nothing to do, 1 not enrolled (it says why); never asks, never installs
 //! yggdrasil-install-system --unattended             virtual-machine tests only: the plan from a drive of its own
 //!                                                    (src/unattended.rs)
 //! yggdrasil-install-system --check-medium           read and check the medium's image while the pages are answered
@@ -108,6 +111,11 @@ fn traceback(sys: &mut dyn System, e: Fail) -> i32 {
 pub fn read_plan(bytes: &[u8]) -> Result<Py, pyjson::NotJson> {
     let text = std::str::from_utf8(bytes).map_err(|_| pyjson::NotJson)?;
     loads(if text.is_empty() { "{}" } else { text }, PLAN_NESTING)
+}
+
+/// `--secure-boot-enroll` (secure_boot.rs): the first start's one try at enrolling the keys the install made. Returns the exit code.
+pub fn secure_boot_enroll_main(host: &Host, sys: &mut dyn System) -> i32 {
+    secure_boot::enroll_main("", host, sys)
 }
 
 /// `--prefetch`: the choices on the first line of `stdin`; the rest of it is watched on a thread of its own, and its end (the

@@ -15,6 +15,8 @@ Installed as `/usr/bin/yggdrasil-install-system` (package `yggdrasil-installer`)
   install taking them from there;
 - the files a package keeps in /boot that the system image lacks, copied from the live medium and checked against the
   package's record, for the packages the OS names (`boot_files_from_medium`);
+- Secure Boot set up for an OS that asks (`secure_boot = yes`): its own keys, a GRUB built for it, signed boot files, the keys enrolled once at the new
+  system's first start by `--secure-boot-enroll` (docs/INSTALLER.md, "Secure Boot");
 - an optional part not chosen never removes a package of the OS's base system (the list the OS names in `base_packages`);
 - an encrypted disk's key slots: the key file's made first with luksFormat and the password's (Argon2id) added before the
   copy (docs/INSTALLER.md, "The encrypted disk's key slots");
@@ -36,8 +38,9 @@ docs/INSTALLER.md describes the plan, the steps and the contract with the window
 | `src/timing.rs` | the install's clock: the milliseconds on the `STEP` lines and the timing record |
 | `src/boot_files.rs` | `boot_files_from_medium`: a package's files in /boot from the live medium, checked against its record (pacman's mtree) as `pacman -Qkk` checks them (tests: the module's own and `tests/install.rs`) |
 | `src/medium.rs` | `--check-medium`: the medium's image read and checked while the pages are answered, and the install's refusal of a damaged one (tests: `tests/medium.rs`) |
-| `src/unattended.rs`, `units/` | `--unattended`, for virtual-machine tests only: the plan from a drive of its own (tests: `tests/unattended.rs`) |
-| `src/secure_boot.rs` | Secure Boot's state from the firmware's variables (efivarfs), said at the end of step 1; only reported |
+| `src/unattended.rs`, `units/yggdrasil-install-unattended.service` | `--unattended`, for virtual-machine tests only: the plan from a drive of its own (tests: `tests/unattended.rs`) |
+| `units/yggdrasil-secure-boot-enroll.service` | the installed system's one-time enrollment of the Secure Boot keys (`--secure-boot-enroll`), enabled by the install only when everything is signed |
+| `src/secure_boot.rs` | Secure Boot's state from the firmware's variables (efivarfs), said at the end of step 1; and, for an OS with `secure_boot = yes`, the decision, GRUB's options, the files to sign, sbctl's check and the first start's enrollment (`--secure-boot-enroll`; tests: the module's own and `tests/secure_boot.rs`) |
 | `src/esp.rs` | the EFI partition's room: the free space on a kept one's FAT (counted in its FAT, as root), checked against what the install writes there; the window checks the same |
 | `src/ntfs.rs` | Windows' NTFS partition: what it can give (ntfsresize --info, with 20 GB or a tenth kept free), whether Windows left it in use (its hibernation file and journal read as libntfs-3g reads them), `--probe`, and the shrink (tests: the module's own, `tests/install.rs`, and `tests/ntfs_images.rs` with the real ntfsprogs on image files) |
 | `src/lock.rs` | one install at a time: the lock it holds for its whole run, and the window's look at it (tests: the module's own and `tests/install.rs`) |

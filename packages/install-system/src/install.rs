@@ -9,6 +9,7 @@ use crate::disks::{arg, free_space, get, index, iterate, part, to_int, Disk};
 use crate::plan::MIB;
 use crate::py::{self, read_text, tail_chars, write_text, Fail, R};
 use crate::pyjson::{dict, loads, s, Int, Py, OTHER_NESTING};
+use crate::secure_boot::{self, Decision};
 use crate::sys::{Job, Output, System};
 use crate::timing::{self, Timing};
 
@@ -80,6 +81,8 @@ pub struct Host {
     pub boot_medium: String,
     /// the lock an install holds for its whole run (lock.rs), so a second one refuses
     pub install_lock: String,
+    /// the kernel's list of TPMs (/sys/class/tpm): each `tpmN` folder says its `tpm_version_major` (secure_boot.rs)
+    pub tpm: String,
 }
 
 impl Host {
@@ -105,6 +108,7 @@ impl Host {
             medium_check: "/run/yggdrasil-install".into(),
             boot_medium: "/run/archiso/bootmnt".into(),
             install_lock: crate::lock::FILE.into(),
+            tpm: "/sys/class/tpm".into(),
         }
     }
 }
@@ -1607,7 +1611,7 @@ FILES+=(/crypto_keyfile.bin)
 
     /// GRUB's settings (grub-install reads GRUB_ENABLE_CRYPTODISK from them) and the grub-install calls for
     /// `initramfs`.
-    fn grub_settings(&mut self, encrypted: bool, crypt_uuid: &str, fallback: bool) -> R<Vec<Vec<String>>> {
+    fn grub_settings(&mut self, encrypted: bool, crypt_uuid: &str, fallback: bool, secure_boot: bool) -> R<Vec<Vec<String>>> {
         let path = self.t("/etc/default/grub");
         let mut text = if py::exists(&path) { read_text(&path)? } else { String::new() };
         let mut options = self.os.kernel_options.clone();
@@ -1649,7 +1653,106 @@ FILES+=(/crypto_keyfile.bin)
         if fallback {
             loader.push(strings(&["grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable"]));
         }
+        // built for Secure Boot (secure_boot::GRUB_OPTIONS): both copies
+        if secure_boot {
+            for argv in &mut loader {
+                argv.extend(strings(&secure_boot::GRUB_OPTIONS));
+            }
+        }
         Ok(loader)
+    }
+
+    /// Whether Secure Boot is set up by this install (`secure_boot::decide`), said in one line; false and silent for an OS that
+    /// does not ask for it. Read here, in the new system: its sbctl (the clean-up has run), the keys it must not come with and
+    /// the other boot loaders on its EFI partition.
+    fn secure_boot_decision(&mut self) -> R<bool> {
+        if !self.os.secure_boot {
+            return Ok(false);
+        }
+        let state = secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
+        let tpm2 = secure_boot::tpm2(std::path::Path::new(&self.host.tpm));
+        let sbctl = py::exists(&self.t("/usr/bin/sbctl"));
+        // sbctl's key folders: /var/lib/sbctl alone is no sign (its package hook makes it, with empty lists, in every image)
+        let keys = secure_boot::KEYS_DIRS.iter().any(|d| py::lexists(&self.t(d)));
+        let others = secure_boot::other_loaders(std::path::Path::new(&self.t("/boot/efi/EFI")), &self.loader_id());
+        // sbctl set up another way by the image (a configuration file, or the old /usr/share/secureboot folder): its files are elsewhere
+        let configured = secure_boot::SBCTL_CONFIG.iter().any(|p| py::lexists(&self.t(p)));
+        match secure_boot::decide(state, tpm2, sbctl, keys, configured, &others) {
+            Decision::SetUp => {
+                self.say("INFO", "Secure Boot is set up: its own keys and Microsoft's, GRUB built for it, the boot files signed, and the keys enrolled when the new system first starts")?;
+                Ok(true)
+            }
+            Decision::Not(why) => self.say("INFO", &format!("Secure Boot is not set up: {why}")).map(|()| false),
+            Decision::Refused(why) => self.say("WARN", &format!("Secure Boot is not set up: {why}")).map(|()| false),
+        }
+    }
+
+    /// Secure Boot's keys and signatures inside the new system (step 9): `sbctl create-keys`, one `sbctl sign -s` for each boot
+    /// file (secure_boot::files), then `sbctl verify --json` of them all, whose JSON must say every one is signed. Every
+    /// failure is one WARN, with what sbctl said, and the system starts as before (Secure Boot stays off in the firmware and
+    /// nothing is checked); the install goes on. The number of files signed when it is all done: the first start's enrollment is armed later
+    /// (`secure_boot_arm`), once the OS's last checks have passed.
+    fn secure_boot_prepare(&mut self, fallback: bool) -> R<Option<usize>> {
+        let kernels: Vec<String> = py::listdir(&self.t("/boot"))?.into_iter().filter(|n| n.starts_with("vmlinuz-")).collect();
+        let memtest = py::exists(&self.t("/boot/memtest86+/memtest86x64.efi"));
+        // the fallback copy may have failed (never a reason to stop): only a file that is there is signed
+        let fallback = fallback && py::exists(&self.t("/boot/efi/EFI/BOOT/BOOTX64.EFI"));
+        let wanted = secure_boot::files(&self.loader_id(), fallback, memtest, &kernels);
+        let failed = |me: &mut Self, why: String| {
+            me.say("WARN", &format!("Secure Boot is not set up: {why}; the system starts as before")).map(|()| None)
+        };
+        let done = |o: &R<Output>| matches!(o, Ok(o) if o.code == 0);
+        let r = self.inside(&strings(&["sbctl", "create-keys"]), None, false);
+        if !done(&r) {
+            return failed(self, secure_boot::with_said("sbctl could not make the keys", &r));
+        }
+        for file in &wanted {
+            let r = self.inside(&strings(&["sbctl", "sign", "-s", file]), None, false);
+            if !done(&r) {
+                return failed(self, secure_boot::with_said(&format!("sbctl could not sign {file}"), &r));
+            }
+        }
+        // only what the JSON says counts: sbctl exits 0 for unsigned files
+        let r = self.inside(&secure_boot::verify_argv(&wanted), None, false);
+        let missing = match &r {
+            Ok(o) => secure_boot::unsigned(&o.stdout, &wanted),
+            Err(_) => Err("sbctl verify could not be run".to_string()),
+        };
+        match missing {
+            Ok(m) if m.is_empty() => Ok(Some(wanted.len())),
+            Ok(m) => failed(self, format!("not signed: {}", m.join(", "))),
+            Err(why) => failed(self, secure_boot::with_said(&why, &r)),
+        }
+    }
+
+    /// The first start's one try at enrolling the keys (step 10, once the OS's last checks passed: an install that fails
+    /// there leaves the firmware alone and nothing armed, and the fresh-install snapshot is taken before this): a root-only
+    /// marker and the unit that runs `--secure-boot-enroll` when the new system has started. A failure is one WARN.
+    fn secure_boot_arm(&mut self, signed: usize) -> R<()> {
+        let marker = self.t(secure_boot::MARKER);
+        let written = (|| -> R<()> {
+            if let Some(dir) = std::path::Path::new(&marker).parent() {
+                py::makedirs(&dir.to_string_lossy())?;
+            }
+            write_text(&marker, "")?;
+            py::chmod(&marker, 0o600)
+        })();
+        // a marker that could not be written is like a unit that could not be enabled: nothing armed, one WARN, the install is done
+        if let Err(Fail::Stop(m) | Fail::Crash(m)) = written {
+            let _ = std::fs::remove_file(&marker);
+            return self
+                .say("WARN", &format!("Secure Boot is not set up: the marker could not be written: {m}; the system starts as before"));
+        }
+        let r = self.inside(&strings(&["systemctl", "enable", secure_boot::UNIT]), None, false);
+        if !matches!(&r, Ok(o) if o.code == 0) {
+            let _ = std::fs::remove_file(&marker);
+            let why = secure_boot::with_said(&format!("{} could not be enabled", secure_boot::UNIT), &r);
+            return self.say("WARN", &format!("Secure Boot is not set up: {why}; the system starts as before"));
+        }
+        self.say(
+            "INFO",
+            &format!("Secure Boot: keys made and {signed} boot files signed; the keys are enrolled when the new system first starts"),
+        )
     }
 
     /// GRUB's bootloader id: its folder on the EFI partition (`EFI/<id>`) and its firmware boot entry's label.
@@ -1800,7 +1903,10 @@ FILES+=(/crypto_keyfile.bin)
         let esp_formatted = plan.iter().find(|u| u.1 == "/boot/efi").is_some_and(|u| u.2.is_some());
         let crypt_uuid = self.uuid_of(&arg(&root_part)?)?;
         self.uuid_of(&arg(&root)?)?;
-        let loader = self.grub_settings(encrypted, &crypt_uuid, esp_formatted)?;
+        // Secure Boot (YGG-296): decided here, before GRUB is installed, since GRUB's options depend on it; an OS that does not
+        // ask for it hears nothing and installs as before
+        let secure_boot = self.secure_boot_decision()?;
+        let loader = self.grub_settings(encrypted, &crypt_uuid, esp_formatted, secure_boot)?;
         self.initramfs(encrypted, loader)?;
         // the rest of the choices: the same plan, or in a two-part plan the whole plan once the person clicked Install
         let p = &rest(self)?;
@@ -1820,6 +1926,13 @@ FILES+=(/crypto_keyfile.bin)
         self.boot_menu()?;
         // the firmware's boot entry only now: an install stopped before the Install click (or before this) changed nothing there
         self.timed("firmware boot entry (efibootmgr)", |me| me.boot_entry(&disk, &esp))?;
+        // Secure Boot's keys and signatures after the Install click (nothing of it before), and before the finishing program, so
+        // the fresh-install snapshot it takes holds them; the firmware's keys are only changed at the new system's first start
+        let signed = if secure_boot {
+            self.timed("Secure Boot: keys and signatures (sbctl)", |me| me.secure_boot_prepare(esp_formatted))?
+        } else {
+            None
+        };
         self.step(10)?;
         if let Some(finish) = self.os.finish.clone().filter(|f| py::exists(&self.t(f))) {
             let r = self.timed("the system's last checks", |me| me.inside(&[finish], None, false))?;
@@ -1828,6 +1941,10 @@ FILES+=(/crypto_keyfile.bin)
                 let said = if r.stdout.is_empty() { &r.stderr } else { &r.stdout };
                 return stop(format!("the last checks of the new system failed: {}", tail_chars(pycompat::strip(said), 400)));
             }
+        }
+        // the first start's enrollment is armed only now, after the keys, the signatures and the OS's last checks all held
+        if let Some(files) = signed {
+            self.secure_boot_arm(files)?;
         }
         self.write_timing()?;
         self.write_log()?;

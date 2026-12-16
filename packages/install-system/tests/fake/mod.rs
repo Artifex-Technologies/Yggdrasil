@@ -258,6 +258,8 @@ pub struct Fake {
     pub together: Vec<Vec<Vec<Vec<String>>>>,
     /// a look into the new system while a program runs in it: (program, path in the new system)
     pub watch: Vec<(String, String)>,
+    /// grub-install leaves its file on the EFI partition (GRUB's own, or the fallback copy for --removable), as the real one does
+    pub grub_files: bool,
     /// what was seen then: (program, the path's link target or text, None when it was not there)
     pub seen: Vec<(String, Option<String>)>,
     /// argv prefixes (inside the new system: the program's own argv) that print this on standard output and exit 0
@@ -357,6 +359,7 @@ impl Fake {
             watch: vec![],
             seen: vec![],
             answers: vec![],
+            grub_files: false,
             polled: vec![],
             missing_nodes: vec![],
             slept_ms: 0,
@@ -659,6 +662,17 @@ impl Fake {
 
     fn inside(&mut self, a: &[String]) -> Output {
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        if let (true, ["grub-install", rest @ ..]) = (self.grub_files, a.as_slice()) {
+            let file = if rest.contains(&"--removable") {
+                "boot/efi/EFI/BOOT/BOOTX64.EFI".to_string()
+            } else {
+                let id = rest.iter().find_map(|x| x.strip_prefix("--bootloader-id=")).unwrap_or("grub");
+                format!("boot/efi/EFI/{id}/grubx64.efi")
+            };
+            let path = format!("{}/{file}", self.target);
+            std::fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+            std::fs::write(path, "MZ GRUB").unwrap();
+        }
         match a.as_slice() {
             ["pacman", "-Q", names @ ..] if !names.is_empty() => {
                 let (mut found, mut missing) = (String::new(), String::new());
@@ -971,6 +985,8 @@ impl Live {
         dir.write("zoneinfo/UTC", "TZif");
         dir.write("zoneinfo/Europe/Lisbon", "TZif");
         dir.write("firmware/efi/efivars/x", "");
+        // a TPM 2.0, as most computers have (a test of a computer without one removes the folder)
+        dir.write("tpm/tpm0/tpm_version_major", "2\n");
         dir.write("resolv.conf", "# made up\n");
         dir.write("medium/airootfs.sfs", "squashfs\n");
         dir.write("meminfo", "MemTotal:       16000000 kB\nMemFree:         9000000 kB\nMemAvailable:   12000000 kB\n");
@@ -1017,6 +1033,7 @@ impl Live {
             medium_check: dir.path("run-install"),
             boot_medium: dir.path("bootmnt"),
             install_lock: dir.path("install.lock"),
+            tpm: dir.path("tpm"),
         };
         let env = Env { sfs: Some(dir.path("medium/airootfs.sfs")), target: Some(dir.path("target")) };
         Live { dir, host, env }

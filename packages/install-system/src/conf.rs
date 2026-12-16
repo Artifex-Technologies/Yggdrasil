@@ -131,6 +131,9 @@ pub struct Os {
     pub boot_files_from_medium: Vec<String>,
     /// What GRUB is set up with, in order: a short menu and no submenu or recovery entries.
     pub grub_defaults: Vec<(String, String)>,
+    /// `secure_boot = yes`: the OS wants Secure Boot set up (secure_boot.rs): its own keys, a GRUB built for it, everything
+    /// the firmware starts signed, and the keys enrolled at the new system's first start. Without it nothing of that happens.
+    pub secure_boot: bool,
 }
 
 impl Default for Os {
@@ -167,6 +170,7 @@ impl Default for Os {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect(),
+            secure_boot: false,
         }
     }
 }
@@ -230,6 +234,7 @@ pub fn configure(conf: &Conf, release: &Conf, env_sfs: Option<&str>, env_target:
         .map(str::to_string)
         .collect();
     os.grub_defaults.push(("GRUB_DISTRIBUTOR".into(), os.name.clone()));
+    os.secure_boot = conf.get("secure_boot") == Some("yes");
     Ok(os)
 }
 
@@ -319,12 +324,22 @@ mod tests {
     }
 
     #[test]
+    fn secure_boot_is_set_up_only_when_the_os_says_yes() {
+        let set = |v: &str| configure(&Conf::from_pairs(&[("secure_boot", v)]), &Conf::default(), None, None).unwrap().secure_boot;
+        assert!(set("yes"));
+        for no in ["no", "true", "1", "Yes", "yes please"] {
+            assert!(!set(no), "{no}");
+        }
+    }
+
+    #[test]
     fn a_system_that_says_nothing() {
         let os = configure(&Conf::default(), &Conf::default(), None, None).unwrap();
         assert_eq!((os.name.as_str(), os.id.as_str()), ("Linux", "linux"));
         assert_eq!(os.cleanup, None);
         assert_eq!(os.browsers_file, None);
         assert!(os.boot_files_from_medium.is_empty());
+        assert!(!os.secure_boot, "no Secure Boot set-up unless the OS asks");
         assert_eq!(
             configure(&Conf::from_pairs(&[("min_size_gb", "\u{b2}")]), &Conf::default(), None, None),
             Err(Fail::Crash("invalid literal for int() with base 10: '\u{b2}'".into()))
