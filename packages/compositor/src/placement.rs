@@ -7,6 +7,8 @@
 //!   is on, bare screen edges too (made to fit along a side where it has become longer than the room);
 //! - a window back from maximize or full screen that still covers nearly all the free room gets a normal size: three quarters
 //!   of the room each way, centred.
+//! - a window that will not be made that small (its program keeps a bigger minimum) is drawn shrunk until it fits, and its
+//!   input mapped back (`shrink_to_fit`).
 //!
 //! Pure functions on rectangles in the layout's coordinates.
 
@@ -77,6 +79,22 @@ pub fn open(win: Rect, screen: Rect, zone: Rect, gap: i32) -> Option<Rect> {
     let round = |v: f64| v.round() as i32;
     let out = rect(x0 + round((fw - nw) as f64 / 2.0), y0 + round((fh - nh) as f64 / 2.0), nw, nh);
     (out != win).then_some(out)
+}
+
+/// A window that will not be made as small as its screen's free room (a program keeps its own minimum: a GTK 3 dialog holding
+/// one long unbroken line, YGG-436): how much it is drawn shrunk so all of it shows, its input mapped back the same way. The
+/// room is the free room less `gap` on each side (none when that would leave under 100, as `open`). 1.0: it fits as it is.
+pub fn shrink_to_fit(size: (i32, i32), room: (i32, i32), gap: i32) -> f64 {
+    let (w, h) = size;
+    if w <= 0 || h <= 0 || room.0 < 1 || room.1 < 1 || (w <= room.0 && h <= room.1) {
+        return 1.0;
+    }
+    let mut gap = gap.clamp(0, 64);
+    if room.0 - 2 * gap < 100 || room.1 - 2 * gap < 100 {
+        gap = 0;
+    }
+    let (fw, fh) = ((room.0 - 2 * gap) as f64, (room.1 - 2 * gap) as f64);
+    (fw / w as f64).min(fh / h as f64).min(1.0)
 }
 
 /// A window whose screen changed under it (a smaller mode, another scale, or its screen gone and the window moved to another):
@@ -162,6 +180,18 @@ mod tests {
         let (s, z) = (rect(0, 0, 1920, 1080), rect(70, 28, 1850, 1052));
         assert_eq!(fit(rect(10, 100, 800, 600), s, z, true), Some(rect(70, 100, 800, 600)), "left dock");
         assert_eq!(fit(rect(0, 100, 1920, 600), s, z, true), Some(rect(70, 100, 1850, 600)), "wider than the room");
+    }
+
+    #[test]
+    fn a_window_too_big_for_its_room_is_drawn_shrunk_to_fit() {
+        assert_eq!(shrink_to_fit((800, 600), (1920, 1172), 10), 1.0, "fits");
+        assert_eq!(shrink_to_fit((1920, 1172), (1920, 1172), 10), 1.0, "exactly the room");
+        // the VS Code dialog of YGG-436: 2133 wide in a 1920 room, less a 10 px gap each side
+        let f = shrink_to_fit((2133, 148), (1920, 1172), 10);
+        assert!((f - 1900.0 / 2133.0).abs() < 1e-9, "{f}");
+        assert!((shrink_to_fit((1000, 3000), (1920, 1172), 0) - 1172.0 / 3000.0).abs() < 1e-9, "too tall");
+        assert_eq!(shrink_to_fit((4000, 200), (150, 150), 64), 150.0 / 4000.0, "a tiny room has no gap");
+        assert_eq!(shrink_to_fit((0, 0), (1920, 1080), 10), 1.0, "nothing drawn yet");
     }
 
     #[test]

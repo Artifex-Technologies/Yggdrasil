@@ -142,6 +142,19 @@ impl App {
                 return Some(Under::Controls(w.clone(), Hit::Drag));
             }
         }
+        // a window drawn shrunk to fit its screen (fit_scale, YGG-436): the point is taken back to where it is in the window's
+        // own size, and the origin given is the one that makes the event's place right in its own pixels; no grips around it
+        let fit = self.fit_scale(w);
+        if fit < 1.0 {
+            let shown = Rectangle::new(loc.to_f64(), geo.size.to_f64().upscale(fit));
+            if !shown.contains(pos) {
+                return None;
+            }
+            let own = loc.to_f64() + (pos - loc.to_f64()).downscale(fit);
+            let render = loc - geo.loc;
+            let (s, p) = w.surface_under(own - render.to_f64(), WindowSurfaceType::ALL)?;
+            return Some(Under::Window(w.clone(), s, pos - own + (p + render).to_f64()));
+        }
         let inner = Rectangle::new(loc, geo.size).to_f64();
         let around = |by: f64| inner + FrameExtents::new(by, by, by, by);
         let decorated = self.bar_visible(w);
