@@ -1521,6 +1521,18 @@ impl App {
         self.space.elements().filter(|w| self.free_floating(w)).cloned().collect()
     }
 
+    /// How much a window is drawn shrunk (1.0: as it is): a floating Wayland window without the compositor's bar whose program
+    /// keeps it bigger than its screen's free room after being asked for less (placement.rs's `shrink_to_fit`, YGG-436). Its
+    /// input is mapped back the same way (stacking.rs's `window_part`). Not while it is moved or resized by hand.
+    pub(crate) fn fit_scale(&self, w: &Window) -> f64 {
+        if w.toplevel().is_none() || self.by_hand.as_ref() == Some(w) || self.bar_visible(w) || !self.free_floating(w) {
+            return 1.0;
+        }
+        let geo = window_geometry(w);
+        let room = self.free_area(&self.window_output(w)).size;
+        crate::placement::shrink_to_fit((geo.size.w, geo.size.h), (room.w, room.h), self.look.gaps_out)
+    }
+
     /// Is this window floating free: not tiled, maximized, full screen or snapped to a side?
     pub(crate) fn free_floating(&self, w: &Window) -> bool {
         use xdg_toplevel::State as S;
@@ -3209,7 +3221,10 @@ impl App {
             let full = win_has(&w, xdg_toplevel::State::Fullscreen);
             // where it should be: its place, and the size the compositor asked for while the program has not drawn it yet
             let asked = asked_size(&w);
-            let goal = Rectangle::new(loc, asked.unwrap_or(geo.size));
+            // a window that will not fit its screen is drawn shrunk to fit (fit_scale), stretched there as an animation is
+            let fit = self.fit_scale(&w);
+            let shown = if fit < 1.0 { geo.size.to_f64().upscale(fit).to_i32_round() } else { geo.size };
+            let goal = Rectangle::new(loc, asked.unwrap_or(shown));
             let wl = w.user_data().get_or_insert(|| std::cell::RefCell::new(crate::look::WinLook::default()));
             // the window moved or resized by hand is drawn where the hand puts it, not animated after it; a button or a finger held
             // anywhere else stops no other window's animation (YGG-144)
@@ -4460,8 +4475,11 @@ impl XdgShellHandler for App {
         // their first picture says how big they are: place_new), and take the keyboard.
         let at = self.output_at(self.pointer_location).current_location() + self.cascade();
         let window = Window::new_wayland_window(surface.clone());
+        // the room it has, so a program that sizes itself can stay inside it (xdg_toplevel.configure_bounds, YGG-436)
+        let room = self.free_area(&self.output_at(self.pointer_location)).size;
         surface.with_pending_state(|s| {
             s.states.set(xdg_toplevel::State::Activated);
+            s.bounds = (room.w > 0 && room.h > 0).then_some(room);
         });
         surface.send_configure();
         self.space.map_element(window.clone(), at, true);

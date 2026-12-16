@@ -445,6 +445,8 @@ pub struct Win {
     /// the last configure's states (xdg_toplevel::State values)
     pub states: Vec<u32>,
     pub close_asked: bool,
+    /// the last xdg_toplevel.configure_bounds (0, 0: none sent)
+    pub bounds: (i32, i32),
 }
 
 /// One screen copy's side of things (wlr-screencopy).
@@ -1069,6 +1071,7 @@ impl Dispatch<XdgToplevel, usize> for State {
                 st.toplevel_size = (width, height);
             }
             xdg_toplevel::Event::Close => st.wins[*i].close_asked = true,
+            xdg_toplevel::Event::ConfigureBounds { width, height } => st.wins[*i].bounds = (width, height),
             _ => {}
         }
     }
