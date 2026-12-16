@@ -169,10 +169,21 @@ fn renderer_wanted() -> Option<Renderer> {
     }
 }
 
-type GbmManager = DrmOutputManager<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
-type GbmOut = DrmOutput<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
-type DumbManager = DrmOutputManager<Rc<RefCell<DumbAllocator>>, DrmDeviceFd, (), DrmDeviceFd>;
-type DumbOut = DrmOutput<Rc<RefCell<DumbAllocator>>, DrmDeviceFd, (), DrmDeviceFd>;
+type GbmManager = DrmOutputManager<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, FrameMeta, DrmDeviceFd>;
+type GbmOut = DrmOutput<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, FrameMeta, DrmDeviceFd>;
+type DumbManager = DrmOutputManager<Rc<RefCell<DumbAllocator>>, DrmDeviceFd, FrameMeta, DrmDeviceFd>;
+type DumbOut = DrmOutput<Rc<RefCell<DumbAllocator>>, DrmDeviceFd, FrameMeta, DrmDeviceFd>;
+
+/// What a queued frame carries to its page flip (`frame_submitted`), for the frame-times stream (frametimes.rs): the full
+/// screen window's commits when it was queued (`game.last`, its last commit, gives commit_us), whether the frame has a new
+/// one of them, whether a window went to the screen directly, and whether variable refresh was on.
+#[derive(Debug)]
+struct FrameMeta {
+    game: GameCommits,
+    game_frame: bool,
+    direct: bool,
+    vrr: bool,
+}
 
 /// A GPU's way of drawing and its screens' manager.
 enum Gpu {
@@ -221,6 +232,12 @@ struct Screen {
     callbacks_due: bool,
     /// when its last page flip happened (the kernel's time for it); the vblank grid starts there
     last_flip: Option<Instant>,
+    /// the same on CLOCK_MONOTONIC, and the last flip that showed a new frame of the full screen window (frame-times'
+    /// since_us and game_since_us)
+    last_flip_mono: Option<Duration>,
+    last_game_flip: Option<Duration>,
+    /// the full screen window's commits in the last frame queued (a frame with more has a new one: `FrameMeta::game_frame`)
+    queued_game: u64,
     /// the tint its CRTC's gamma table has (red, green, blue scale; ctm.rs); None: not set yet, or to be set again (after a
     /// terminal had the screen, which may have reset it)
     gamma: Option<[f64; 3]>,
@@ -871,7 +888,8 @@ fn ctm_allowed() -> bool {
 /// The commands, for an unknown one's answer: this backend's own (`command`), the common ones (control.rs) and the tools'
 /// (wmctl.rs). `the_usage_names_every_command` holds it complete.
 const USAGE: &str = "outputs, scale NAME S, power NAME on|off, switches, lid open|closed, tablet-mode on|off, resumed, input, main, \
-                     pointer-look, windows, focus, free, workspace, lock, switcher, hint, watch, quit; for the tools: clients, \
+                     pointer-look, windows, focus, free, workspace, lock, switcher, hint, watch, frame-times NAME, quit; for the \
+                     tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, \
                      paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, ctm, \
@@ -1492,6 +1510,9 @@ fn scan(
                         hold: None,
                         callbacks_due: false,
                         last_flip: None,
+                        last_flip_mono: None,
+                        last_game_flip: None,
+                        queued_game: 0,
                         gamma: None,
                         ctm,
                         matrix: None,
@@ -2153,11 +2174,12 @@ macro_rules! pointer_element {
     }};
 }
 
-/// One screen's frame: its mode as Settings set it, its elements, drawn and queued for the page flip. Gives whether a frame was
+/// One screen's frame: its mode as Settings set it, its elements, drawn and queued for the page flip with what `$meta` makes
+/// of whether a window went to the screen directly (`FrameMeta`). Gives whether a frame was
 /// queued, the elements' states, the element that went to the screen directly, when the one that did in the last frame
 /// no longer does, why, and, while a full screen window (`$full`) is copied rather than sent directly, why (`why_held`).
 macro_rules! frame {
-    ($cache:expr, $app:expr, $renderer:expr, $out:expr, $screen:expr, $elem:ty, $flags:expr, $full:expr, $filter:expr) => {{
+    ($cache:expr, $app:expr, $renderer:expr, $out:expr, $screen:expr, $elem:ty, $flags:expr, $full:expr, $filter:expr, $meta:expr) => {{
         let output = $screen.output.clone();
         let mut elements: Vec<$elem> = vec![];
         if let Some(p) = pointer_element!($cache, $app, $renderer, &output) {
@@ -2222,7 +2244,7 @@ macro_rules! frame {
                 if empty {
                     Ok((false, states, direct, why, held))
                 } else {
-                    $out.queue_frame(()).map(|_| (true, states, direct, why, held)).map_err(|e| e.to_string())
+                    $out.queue_frame($meta(direct.is_some())).map(|_| (true, states, direct, why, held)).map_err(|e| e.to_string())
                 }
             }
             Err(e) => Err(e.to_string()),
@@ -2438,12 +2460,14 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
         app.mode_kept(&name, kept);
         return None;
     }
+    let game_frame = game.count != screen.queued_game;
+    let meta = move |direct| FrameMeta { game, game_frame, direct, vrr: now_vrr };
     let result = match (&mut dev.gpu, &mut screen.drm) {
         (Gpu::Gles { renderer, .. }, Out::Gles(out)) => {
-            frame!(b.pointer, app, renderer, out, screen, Elem, frame_flags(scanout_allowed(), full), full, shader)
+            frame!(b.pointer, app, renderer, out, screen, Elem, frame_flags(scanout_allowed(), full), full, shader, meta)
         }
         (Gpu::Pixman { renderer, .. }, Out::Pixman(out)) => {
-            frame!(b.pointer, app, renderer, out, screen, PixElem, frame_flags(scanout_allowed(), full), full, None)
+            frame!(b.pointer, app, renderer, out, screen, PixElem, frame_flags(scanout_allowed(), full), full, None, meta)
         }
         _ => Err("the screen and its GPU do not match".into()),
     };
@@ -2493,6 +2517,7 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
             screen.queued_at = Some(Instant::now());
             // its flip sends the frame callbacks
             (screen.hold, screen.callbacks_due) = (None, false);
+            screen.queued_game = game.count;
             screen.frame_errors.clear();
             let modesets = screen.ladder.modesets();
             if screen.ladder.shown() {
@@ -2679,15 +2704,15 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
         _ => now_mono,
     };
     let flipped = Instant::now().checked_sub(now_mono - flip_mono).unwrap_or_else(Instant::now);
-    let (again, output) = {
+    let (again, output, record) = {
         let mut b = udev.borrow_mut();
         let Some(dev) = b.devices.get_mut(&node) else { return };
         let Some(screen) = dev.screens.get_mut(&crtc) else { return };
         let done = match &mut screen.drm {
-            Out::Gles(o) => o.frame_submitted().map(|_| ()).map_err(|e| e.to_string()),
-            Out::Pixman(o) => o.frame_submitted().map(|_| ()).map_err(|e| e.to_string()),
+            Out::Gles(o) => o.frame_submitted().map_err(|e| e.to_string()),
+            Out::Pixman(o) => o.frame_submitted().map_err(|e| e.to_string()),
         };
-        match done {
+        match &done {
             Err(e) if !e.contains(&DrmError::DeviceInactive.to_string()) => {
                 if let Some(more) = screen.flip_errors.failed(Instant::now()) {
                     eprintln!(
@@ -2698,10 +2723,27 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
                 }
             }
             Err(_) => {}
-            Ok(()) => {
+            Ok(_) => {
                 screen.flip_errors.clear();
                 dev.errors.clear();
             }
+        }
+        let frame = done.ok().flatten();
+        let game_frame = frame.as_ref().is_some_and(|f| f.game_frame);
+        // the frame-times line, only for a screen someone watches (frametimes.rs)
+        let record = app.frame_times.watching(&screen.output.name()).then(|| crate::frametimes::Record {
+            seq: meta.map_or(0, |m| m.sequence),
+            t: flip_mono,
+            since: screen.last_flip_mono.map(|l| flip_mono.saturating_sub(l)),
+            game: game_frame,
+            game_since: screen.last_game_flip.map(|l| flip_mono.saturating_sub(l)),
+            commit_to_flip: frame.as_ref().and_then(|f| f.game.last).map(|c| flipped.saturating_duration_since(c)),
+            direct: frame.as_ref().is_some_and(|f| f.direct),
+            vrr: frame.as_ref().is_some_and(|f| f.vrr),
+        });
+        screen.last_flip_mono = Some(flip_mono);
+        if game_frame {
+            screen.last_game_flip = Some(flip_mono);
         }
         if let (Some(at), Some(_)) = (screen.queued_at, screen.stuck_told) {
             eprintln!(
@@ -2715,7 +2757,7 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
         screen.stuck_told = None;
         screen.last_flip = Some(flipped);
         screen.callbacks_due = false;
-        let shown = (screen.dirty, screen.output.clone());
+        let shown = (screen.dirty, screen.output.clone(), record);
         // a screen in the watchdog's note is taken out of it once its flip came (or it was reset meanwhile)
         if b.stuck_noted {
             note_stuck(&mut b, Instant::now());
@@ -2724,6 +2766,9 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
     };
     // with the backend let go: a program's answer may come back into it
     app.send_frames_on(&output, flip_mono);
+    if let Some(r) = record {
+        app.frame_times.push(&output.name(), &r);
+    }
     if again {
         schedule(udev, &app.loop_handle.clone());
     }
@@ -3016,7 +3061,8 @@ mod tests {
         };
         let (own, tools, common) = (arms(include_str!("udev.rs")), arms(include_str!("wmctl.rs")), arms(include_str!("control.rs")));
         assert!(own.contains(&"switches") && tools.contains(&"clients") && common.contains(&"quit"), "the arms were read: {own:?}");
-        let missing: Vec<&&str> = own.iter().chain(&tools).chain(&common).chain(&["watch"]).filter(|c| !named.contains(c)).collect();
+        let missing: Vec<&&str> =
+            own.iter().chain(&tools).chain(&common).chain(&["watch", "frame-times"]).filter(|c| !named.contains(c)).collect();
         assert!(missing.is_empty(), "not in USAGE: {missing:?}");
     }
 

@@ -27,6 +27,7 @@ mod ctm;
 mod deco;
 mod draw;
 mod filter;
+mod frametimes;
 mod grabs;
 mod headless;
 mod icons;

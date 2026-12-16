@@ -54,7 +54,7 @@
 //!   switcher                     the window switcher's cards while it is open (control.rs)
 //!   hint                         the hint's line while one shows (control.rs)
 //!   frames                       how many frames were drawn since the start: "drawn N" (screens drawn with something changed
-//!                                on them) and "passes N" (times the screens were looked at); for tests that nothing is drawn
+//!                                on them) and "passes N" (passes that drew a screen); for tests that nothing is drawn
 //!                                while nothing changes. Then "game NAME N" for each output: the commits of the full screen
 //!                                windows on it, the only ones that start a refresh under variable refresh on the hardware
 //!                                (udev.rs, `vrr_flip`). Then "output NAME passes=N drawn=N flips=N" for each screen: the
@@ -82,6 +82,8 @@
 //!   clock [stop|run|+MS]         the clock the animations run on: stop it, move a stopped one on, let it run again; without
 //!                                a word: "running" or "stopped" and its time (ms). For tests: a frame in an animation
 //!   watch                        the connection stays open and hears "desktops" whenever the desktops change (control.rs)
+//!   frame-times NAME             the connection stays open and hears a line for each (simulated) flip of the screen NAME
+//!                                (control.rs, frametimes.rs; seq counts the flips, direct=0 vrr=0)
 //!   quit                         end the compositor
 //! and the desktop commands Yggdrasil's own tools use through yggdrasil-wm (wmctl.rs: clients, active, workspaces, workspace N,
 //! activate, close, minimize, maximize, send, place, cursor, screens, screens all, pointer-timeout, zoom, modifiers, layers,
@@ -295,6 +297,13 @@ struct Screen {
     callbacks_due: bool,
     /// the full screen window's commits drawn so far (a hold its own empty commit armed: `pacing::Hold::by_game`)
     game_drawn: u64,
+    /// for the frame-times stream (frametimes.rs): the full screen window's commits in the last frame queued, and those when
+    /// the frame now queued was drawn with whether it has a new one of them; its last flip on CLOCK_MONOTONIC, and the last
+    /// that showed a new frame of that window
+    queued_game: u64,
+    queued_meta: Option<(state::GameCommits, bool)>,
+    last_flip_mono: Option<Duration>,
+    last_game_flip: Option<Duration>,
     /// the `frames` command's `output` line: passes over it, frames drawn with a change, flips
     passes: u64,
     frames: u64,
@@ -332,7 +341,7 @@ pub struct Headless {
     timer: Option<(Instant, smithay::reexports::calloop::RegistrationToken)>,
     /// The control socket's watchers (control.rs).
     control: crate::control::Control,
-    /// Frames drawn with a change on a screen, and passes over the screens (the `frames` command).
+    /// Frames drawn with a change on a screen, and passes that drew a screen (the `frames` command).
     drawn: u64,
     passes: u64,
     /// The modes `refuse-mode` named, which the App's mode_check refuses for their screen.
@@ -345,7 +354,8 @@ const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, 
                      remove-output NAME, refuse-mode NAME WxH[@HZ] (HZ the rate), unplug NAME, replug NAME, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
                      lock, switcher, hint, frames, key COMBO..., key-down COMBO, key-up COMBO, type TEXT, pointer X Y, click [BUTTON], \
                      press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], input, leds, touch-down ID X Y, \
-                     touch-move ID X Y, touch-up ID, touch-cancel, clock [stop|run|+MS], watch, quit; for the tools: clients, \
+                     touch-move ID X Y, touch-up ID, touch-cancel, clock [stop|run|+MS], watch, frame-times NAME, quit; for the \
+                     tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, \
                      paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, ctm, \
@@ -442,6 +452,10 @@ impl Headless {
                     hold: None,
                     callbacks_due: false,
                     game_drawn: 0,
+                    queued_game: 0,
+                    queued_meta: None,
+                    last_flip_mono: None,
+                    last_game_flip: None,
                     passes: 0,
                     frames: 0,
                     flips: 0,
@@ -472,14 +486,33 @@ impl Headless {
     /// is drawn now, held, queued or not. The work that follows every pass is done whichever screens were drawn.
     fn pass(&mut self, app: &mut App, all: bool) {
         self.sync(app);
-        self.passes += 1;
         let now = Instant::now();
         let mono = app.mono_now();
         for s in &mut self.screens {
             if let Some(vblank) = s.queued_until.filter(|v| *v <= now) {
                 (s.queued_until, s.last_flip, s.callbacks_due) = (None, Some(vblank), false);
                 s.flips += 1;
-                app.send_frames_on(&s.output, mono.saturating_sub(now - vblank));
+                let t = mono.saturating_sub(now - vblank);
+                app.send_frames_on(&s.output, t);
+                let (game, game_frame) = s.queued_meta.take().unwrap_or_default();
+                let name = s.output.name();
+                if app.frame_times.watching(&name) {
+                    let record = crate::frametimes::Record {
+                        seq: s.flips as u32,
+                        t,
+                        since: s.last_flip_mono.map(|l| t.saturating_sub(l)),
+                        game: game_frame,
+                        game_since: s.last_game_flip.map(|l| t.saturating_sub(l)),
+                        commit_to_flip: game.last.map(|c| vblank.saturating_duration_since(c)),
+                        direct: false,
+                        vrr: false,
+                    };
+                    app.frame_times.push(&name, &record);
+                }
+                s.last_flip_mono = Some(t);
+                if game_frame {
+                    s.last_game_flip = Some(t);
+                }
             }
             if s.callbacks_due && s.hold.is_none_or(|h| h.until <= now) {
                 (s.callbacks_due, s.hold) = (false, None);
@@ -496,6 +529,8 @@ impl Headless {
             }
         }
         app.closing.retain(|c| c.picture.is_some());
+        // (a pass that only flips or sends the callbacks a hold owed looks at no screen: it is not counted)
+        let mut looked = false;
         for s in &mut self.screens {
             let game = app.game_commits(&s.output).count;
             let held = crate::pacing::held(s.hold, now, s.commit_dirty, game != s.game_drawn);
@@ -508,6 +543,7 @@ impl Headless {
             let (by_commit, by_game) = (std::mem::take(&mut s.commit_dirty), game != s.game_drawn);
             (s.dirty, s.game_drawn) = (false, game);
             s.passes += 1;
+            looked = true;
             let done = draw_screen(&mut self.renderer, self.gl.as_deref_mut(), s, app);
             self.drawn += done.unwrap_or(false) as u64;
             let now = Instant::now();
@@ -516,6 +552,10 @@ impl Headless {
                     s.frames += 1;
                     s.queued_until = s.queued_until.or(Some(s.next_vblank(now)));
                     (s.hold, s.callbacks_due) = (None, false);
+                    // what the flip shows of the full screen window (a frame drawn again before its flip keeps a new one)
+                    let g = app.game_commits(&s.output);
+                    let fresh = s.queued_meta.is_some_and(|(_, f)| f) || g.count != s.queued_game;
+                    (s.queued_meta, s.queued_game) = (Some((g, fresh)), g.count);
                 }
                 // a frame on its way sends the callbacks at its flip
                 Some(false) if s.queued_until.is_some() => {}
@@ -529,6 +569,7 @@ impl Headless {
                 }
             }
         }
+        self.passes += u64::from(looked);
         self.serve_copies(app);
         self.serve_captures(app);
         self.look_at_corners(app);
@@ -1452,7 +1493,7 @@ mod tests {
         };
         let (tools, common) = (arms(include_str!("wmctl.rs")), arms(include_str!("control.rs")));
         assert!(tools.contains(&"clients") && common.contains(&"quit"), "the arms were read: {tools:?} {common:?}");
-        let own = OWN.iter().chain(&["touch-down", "touch-move", "touch-up", "touch-cancel", "watch"]);
+        let own = OWN.iter().chain(&["touch-down", "touch-move", "touch-up", "touch-cancel", "watch", "frame-times"]);
         for c in own.chain(&tools).chain(&common) {
             assert!(named.contains(c), "{c} is not in USAGE");
         }

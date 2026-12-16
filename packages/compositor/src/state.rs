@@ -459,6 +459,8 @@ pub struct App {
     pub x11_active: Option<u32>,
     pub xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState,
     pub overlays: Vec<X11Surface>,
+    /// the control socket's `frame-times NAME` streams: who watches which screen's flips (frametimes.rs)
+    pub frame_times: crate::frametimes::Watchers,
     /// XWayland as a Wayland client: its client scale is the scale X11 programs draw at (xwayland.rs, follow_scale).
     pub xwayland_client: Option<smithay::reexports::wayland_server::Client>,
     /// xwayland.conf's stamp, as `reload_config` last saw it (configs.rs).
@@ -1281,6 +1283,7 @@ impl App {
             x11_active: None,
             xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState::new::<Self>(dh),
             overlays: vec![],
+            frame_times: Default::default(),
             xwayland_client: None,
             xwayland_conf_stamp: None,
             loop_handle,
