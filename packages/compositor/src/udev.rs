@@ -2999,6 +2999,150 @@ mod tests {
         );
     }
 
+    /// What changes a screen: input (nothing drawn changes by itself), or a program's commit with something new to show or
+    /// nothing, from the full screen window (`game`) or another one.
+    #[derive(Clone, Copy)]
+    enum Change {
+        Input,
+        Commit { new: bool, game: bool },
+    }
+
+    /// One screen at a fixed refresh as draw_all and draw hold it (`pacing::held`): a change marks it to be drawn, a pass draws
+    /// it unless its hold still holds, a frame with something new is queued to flip at the next vblank (one frame in flight), a
+    /// pass with nothing new holds the screen until that vblank, and the hold's end wakes it (`hold_timer`). Times in ms from
+    /// the start, which is a flip.
+    struct Holds {
+        t0: std::time::Instant,
+        now: std::time::Instant,
+        period: std::time::Duration,
+        last_flip: Option<std::time::Instant>,
+        queued: Option<std::time::Instant>,
+        hold: Option<crate::pacing::Hold>,
+        dirty: bool,
+        commit_dirty: bool,
+        new: bool,
+        game: u64,
+        game_drawn: u64,
+        passes: Vec<f64>,
+        flips: Vec<f64>,
+    }
+
+    impl Holds {
+        fn new(hz: i32) -> Holds {
+            let t0 = std::time::Instant::now();
+            Holds {
+                t0,
+                now: t0,
+                period: crate::pacing::period_of(hz * 1000),
+                last_flip: Some(t0),
+                queued: None,
+                hold: None,
+                dirty: false,
+                commit_dirty: false,
+                new: false,
+                game: 0,
+                game_drawn: 0,
+                passes: vec![],
+                flips: vec![],
+            }
+        }
+
+        fn ms(&self, t: std::time::Instant) -> f64 {
+            ((t - self.t0).as_secs_f64() * 10_000.0).round() / 10.0
+        }
+
+        /// draw_all at `now`, for this screen
+        fn pass(&mut self, now: std::time::Instant) {
+            self.now = now;
+            let pending = self.game != self.game_drawn;
+            if !self.dirty || self.queued.is_some() || crate::pacing::held(self.hold, now, self.commit_dirty, pending).is_some() {
+                return;
+            }
+            self.passes.push(self.ms(now));
+            let by_commit = std::mem::take(&mut self.commit_dirty);
+            (self.dirty, self.game_drawn) = (false, self.game);
+            let until = crate::pacing::next_vblank(self.last_flip, self.period, now, false);
+            if std::mem::take(&mut self.new) {
+                (self.queued, self.hold) = (Some(until), None);
+            } else {
+                self.hold = Some(crate::pacing::Hold { until, strict: by_commit, by_game: pending });
+            }
+        }
+
+        /// the flips and the ends of holds up to `to`, in time order (a hold that ended is not waited for again)
+        fn run_to(&mut self, to: std::time::Instant) {
+            loop {
+                let flip = self.queued.filter(|f| *f <= to);
+                let end = self.hold.map(|h| h.until).filter(|u| self.dirty && *u > self.now && *u <= to);
+                match (flip, end) {
+                    (Some(f), e) if e.is_none_or(|e| f <= e) => {
+                        (self.queued, self.last_flip) = (None, Some(f));
+                        self.flips.push(self.ms(f));
+                        self.pass(f);
+                    }
+                    (_, Some(e)) => self.pass(e),
+                    _ => return,
+                }
+            }
+        }
+
+        fn change(&mut self, ms: f64, c: Change) {
+            let at = self.t0 + std::time::Duration::from_secs_f64(ms / 1000.0);
+            self.run_to(at);
+            self.dirty = true;
+            if let Change::Commit { new, game } = c {
+                self.commit_dirty = true;
+                self.new |= new;
+                self.game += u64::from(game);
+            }
+            self.pass(at);
+        }
+
+        fn finish(&mut self, ms: f64) {
+            self.run_to(self.t0 + std::time::Duration::from_secs_f64(ms / 1000.0));
+        }
+    }
+
+    #[test]
+    fn a_commit_right_after_input_flips_at_the_next_vblank() {
+        // 60 Hz: vblanks at 0, 16.7, 33.3 ms. A key at 2 ms makes a pass that draws nothing and holds the screen to 16.7; the
+        // program's new frame at 5 ms is drawn at once and flips at 16.7, not a refresh later
+        for game in [true, false] {
+            let mut s = Holds::new(60);
+            s.change(2.0, Change::Input);
+            s.change(5.0, Change::Commit { new: true, game });
+            s.finish(100.0);
+            assert_eq!((s.passes.as_slice(), s.flips.as_slice()), ([2.0, 5.0].as_slice(), [16.7].as_slice()), "game: {game}");
+        }
+        // more input in the hold waits for its end
+        let mut s = Holds::new(60);
+        s.change(2.0, Change::Input);
+        s.change(4.0, Change::Input);
+        s.finish(100.0);
+        assert_eq!(s.passes, [2.0, 16.7]);
+        assert!(s.flips.is_empty());
+    }
+
+    #[test]
+    fn a_program_that_commits_nothing_in_a_loop_gets_a_pass_a_refresh() {
+        // 1000 empty commits a second for 100 ms at 60 Hz, from the full screen window (its hold is its own: `by_game`) and
+        // from another window: one pass for each refresh, none flips
+        for game in [true, false] {
+            let mut s = Holds::new(60);
+            for i in 0..100 {
+                s.change(i as f64 + 0.5, Change::Commit { new: false, game });
+            }
+            s.finish(100.0);
+            assert_eq!(s.passes, [0.5, 16.7, 33.3, 50.0, 66.7, 83.3, 100.0], "game: {game}");
+            assert!(s.flips.is_empty());
+            // a real frame in the hold of the last empty pass (to 116.7) waits for that vblank, where the frame callbacks go
+            // out (a program that waits for its callback commits then anyway), and flips at the next one
+            s.change(101.0, Change::Commit { new: true, game });
+            s.finish(200.0);
+            assert_eq!((s.passes.last(), s.flips.as_slice()), (Some(&116.7), [133.3].as_slice()), "game: {game}");
+        }
+    }
+
     #[test]
     fn the_gpu_with_the_screens_draws_and_the_variable_wins() {
         use std::path::{Path, PathBuf};

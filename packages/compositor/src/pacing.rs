@@ -76,7 +76,7 @@ mod tests {
         assert_eq!(period_of(60_000), Duration::from_nanos(16_666_666));
         assert_eq!(period_of(59_951), Duration::from_nanos(16_680_288));
         assert_eq!(period_of(143_970), Duration::from_nanos(6_945_891));
-        // a mode with no rate (0 or less) counts as 1 Hz, as the old refresh_of did
+        // a mode with no rate (0 or less) counts as 1 Hz
         assert_eq!(period_of(0), Duration::from_secs(1));
         assert_eq!(period_of(-5), Duration::from_secs(1));
     }
