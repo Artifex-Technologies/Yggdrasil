@@ -402,9 +402,11 @@ after the list):
      feedback is discarded at the same pace, once it has been out of sight at two ticks in a row (a window that has only just
      come has no screen until its first frame, a moment later).
    - **SDL programs**: with fifo offered, the system's SDL3 and sdl2-compat choose native Wayland over XWayland by themselves.
-     `YGGDRASIL_COMPOSITOR_FIFO=0` leaves fifo and commit timing out (wp_presentation stays), the way back: the line
-     `YGGDRASIL_COMPOSITOR_FIFO=0` in `/etc/environment` and a new sign-in (the login reads that file and the session passes
-     it on to the compositor); in the test machine `YGG_DRM_ENV="YGGDRASIL_COMPOSITOR_FIFO=0"`.
+     The way back for one program, without admin rights: SDL's own `SDL_VIDEODRIVER=x11` (both libraries read it; in Steam the
+     launch option `SDL_VIDEODRIVER=x11 %command%`). For every program, `YGGDRASIL_COMPOSITOR_FIFO=0` leaves fifo and commit
+     timing out (wp_presentation stays): the line `YGGDRASIL_COMPOSITOR_FIFO=0` in `/etc/environment` (admin rights) and a new
+     sign-in (the login reads that file and the session passes it on to the compositor), or the compositor started once from a
+     text console with it; in the test machine `YGG_DRM_ENV="YGGDRASIL_COMPOSITOR_FIFO=0"`.
    - **Nested gamescope** (`gamescope -- %command%`, a common Steam launch option) needs wp_presentation besides what was
      offered already, linux-dmabuf among it (on the GPU backends only, so not headless).
    Only the surfaces that use one of the three are walked at a frame, and timers run only while something waits: at rest
