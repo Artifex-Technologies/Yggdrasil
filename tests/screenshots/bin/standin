@@ -4,7 +4,10 @@
 # answers and changes nothing.
 case "$(basename "$0") $*" in
 "yggdrasil-gpu-run list --json")
-  echo '[{"number":1,"name":"GeForce RTX 4070","driver":"nvidia","boot":true,"screens":2},{"number":2,"name":"UHD Graphics 770","driver":"i915","boot":false,"screens":0}]' ;;
+  echo '[{"number":1,"name":"GeForce RTX 2080 Ti","driver":"nvidia","boot":true,"screens":2},{"number":2,"name":"UHD Graphics 630","driver":"i915","boot":false,"screens":0}]' ;;
+"nvidia-smi --query-gpu=name,utilization.gpu,clocks.gr,memory.used,memory.total --format=csv,noheader,nounits")
+  # Fylgja's graphics card: the same made-up GeForce RTX 2080 Ti as the Task Manager's NVML stand-in (tests/screenshots/nvml)
+  echo 'NVIDIA GeForce RTX 2080 Ti, 23, 1635, 3277, 11264' ;;
 "game-fix list --json")
   echo '[{"appid":"367520","name":"Hollow Knight","title":"Ultrawide","about":"The game draws at 16:9; this lets it use the whole screen.","tip":"","state":"applied","screen":"3440x1440"},{"appid":"620","name":"Portal 2","title":"Screen size","about":"Sets the game to the screen size.","tip":"","state":"start once","screen":""}]' ;;
 "snapper --jsonout -c root list")

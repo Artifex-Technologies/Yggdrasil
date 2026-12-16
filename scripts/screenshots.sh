@@ -15,9 +15,10 @@
 # for a name ending in "-light"; in the Windows-style layout, the taskbar in place of the bar and the dock, for a Settings picture
 # whose name has "-windows"). The made-up system is in tests/screenshots: the account "example" (Example User) on "example-pc",
 # a home folder with a few files, stand-ins for the programs the apps run directly (tests/screenshots/bin/standin), a
-# laptop's sensors and, for the desktop, a graphics card (tests/screenshots/drm: an AMD card's sysfs files, made-up numbers); Settings' pages get theirs from its fixtures (packages/settings/tests/fixtures: system.json, laptop.json,
+# laptop's sensors and, for the desktop, an Intel Core i9-9900K and its graphics (tests/screenshots/drm: UHD Graphics 630 and a
+# GeForce RTX 2080 Ti, made-up numbers through stand-ins for nvidia-smi and NVML, tests/screenshots/nvml); Settings' pages get theirs from its fixtures (packages/settings/tests/fixtures: system.json, laptop.json,
 # wifi.json, peripherals.json, displays-single.json). Two sandboxes are made, a
-# desktop computer and a laptop (a battery, no fan controller).
+# desktop computer and a laptop (a battery, no fan controller). The icons are Liki, made in the sandbox by this build's liki-build.
 #
 # YGG_SHOT_FONTS=DIR adds the font files in DIR (the account's own fonts inside), for the Font pages' pictures on a computer
 # that does not have the fonts to choose from installed (Labyrinth's font packages, unpacked).
@@ -56,7 +57,7 @@ declare -A ACTIONS=(
     [settings-wallpaper]="wait 30"
     [settings-font]="wait 20"
     [settings-fonts-installed]="wait 20"
-    [taskmanager]="tap 474 265; wait 3; tap 735 430; wait 5"
+    [taskmanager]="tap 474 265; wait 3; tap 735 498; wait 5"
     [events-security]="tap 1100 395; wait 2"
     [minos-privacy-menu]="pointer 900 322; click right; wait 3"
     [calculator]="type 1299*12"
@@ -76,7 +77,7 @@ declare -A ACTIONS=(
     [minos-settings]="tap 382 155; wait 1; tap 404 341; wait 2"
     [settings-cloud-drives-add]="tap 769 603; wait 2; tap 940 653; wait 1"
     [settings-cloud-drive-page]="tap 1435 371; wait 2"
-    [settings-report-problem]="wait 2; pointer 1100 600; scroll 400; wait 1; scroll 400; wait 2; tap 1394 748; wait 2; type No sound after the computer wakes up from sleep.; wait 1; tap 773 709; wait 12"
+    [settings-report-problem]="wait 2; pointer 1100 600; scroll 400; wait 1; scroll 400; wait 2; tap 1394 794; wait 2; type No sound after the computer wakes up from sleep.; wait 1; tap 773 709; wait 12"
     [taskbar-menu]="pointer 1320 1056; click right; wait 1"
     [quick-settings-wifi]="tap 1649 750; wait 2"
     [fastfetch]="wait 2; type fastfetch; key return; wait 3"
@@ -232,13 +233,15 @@ outside() {
     fi
     if [ $build = 1 ]; then
         local p features
-        for p in compositor panel settings minos taskmanager events market calculator notes installer lock agent-usage sarina; do
+        for p in compositor panel settings minos taskmanager events market calculator notes installer lock agent-usage sarina liki; do
             # Sarina's window has its stand-in host (--demo) only with the demo feature
             if [ "$p" = sarina ]; then features=(--features demo); else features=(); fi
             (cd "$repo/packages/$p" && cargo build --locked "${features[@]}")
         done
         # the lock screen's test build (a stand-in password check) goes to a folder of its own, never mixed with the real one
         (cd "$repo/packages/lock" && cargo build --locked --features test-auth --target-dir "$repo/target/test-auth" --bin yggdrasil-lock)
+        # the desktop's made-up NVIDIA card for the Task Manager (a stand-in libnvidia-ml.so.1)
+        (cd "$data/nvml" && cargo build --locked)
     fi
     local machine
     for machine in desktop laptop; do
@@ -268,7 +271,7 @@ sandbox() {
         --ro-bind / / --proc /proc --dev /dev
         --tmpfs /home --tmpfs /root --tmpfs /run --tmpfs /tmp
         --ro-bind "$repo" /run/ygg/src --bind "$out" /run/ygg/out
-        --ro-bind "$data/proc/cpuinfo" /proc/cpuinfo --ro-bind "$data/proc/meminfo" /proc/meminfo
+        --ro-bind "$data/proc/meminfo" /proc/meminfo
         --ro-bind "$data/etc/hostname" /etc/hostname --ro-bind "$data/etc/passwd" /etc/passwd --ro-bind "$data/etc/group" /etc/group
     )
     local d
@@ -277,16 +280,20 @@ sandbox() {
     # this repository's own bar items for the pictures (the Agents item), beside the system's
     [ -d /usr/share/yggdrasil/integrations ] && args+=(--overlay-src /usr/share/yggdrasil/integrations --overlay-src "$data/integrations"
         --ro-overlay /usr/share/yggdrasil/integrations)
+    # the system's Liki (the package's /usr/share/icons/Liki) made again inside from this repository (inside), whether or not this
+    # computer has liki-icon-theme installed: the icon folder over a throw-away layer, its Liki an empty folder
+    args+=(--overlay-src /usr/share/icons --tmp-overlay /usr/share/icons --tmpfs /usr/share/icons/Liki)
     # no batteries (a wireless mouse's would show its name; Settings' laptop battery comes from its fixture)
     args+=(--tmpfs /sys/class/power_supply)
     if [ "$machine" = laptop ]; then
         # no fan controller (Settings shows a laptop's own fans then), and a laptop's sensors
         [ -d /usr/lib/yggdrasil ] && args+=(--tmpfs /usr/lib/yggdrasil)
-        args+=(--ro-bind "$data/laptop/hwmon" /sys/class/hwmon)
+        args+=(--ro-bind "$data/laptop/hwmon" /sys/class/hwmon --ro-bind "$data/laptop/proc/cpuinfo" /proc/cpuinfo)
     else
-        # a made-up graphics card instead of the real ones (the Task Manager reads /sys/class/drm; /dev has no NVIDIA nodes, so
-        # NVML finds nothing)
-        args+=(--ro-bind "$data/drm" /sys/class/drm)
+        # made-up graphics instead of the real ones (tests/screenshots/drm: the processor's UHD Graphics 630 and a GeForce RTX
+        # 2080 Ti, whose numbers come from the stand-ins for nvidia-smi and NVML: /dev has no NVIDIA nodes, so the real ones
+        # find nothing) and an Intel Core i9-9900K
+        args+=(--ro-bind "$data/drm" /sys/class/drm --ro-bind "$data/proc/cpuinfo" /proc/cpuinfo)
     fi
     local p
     for p in /usr/bin/yggdrasil-gpu-run /usr/lib/yggdrasil/game-fix /usr/bin/labyrinth-sarina-setting /usr/bin/labyrinth-quarantine \
@@ -314,9 +321,24 @@ inside() {
     local wall
     wall=$(sed -n 's/^wallpaper *= *//p' /usr/share/yggdrasil/integrations/*.conf 2>/dev/null | head -1) || true
     if [ -f "$wall" ]; then echo "$wall" > "$HOME/.config/yggdrasil/wallpaper"; fi
+    # Liki as a new Labyrinth account has it (its appearance.conf says `icons = Liki`): the package's pack in /usr/share/icons/Liki
+    # (in the sandbox only: CI's container keeps its own) and the account's own, the installed apps' logos, made by this build's
+    # liki-build with a new account's shape and style (glyph, brand) and the account's accent, from this repository's logos
+    export LIKI_BRAND_ICONS=$repo/packages/liki/share/brand-icons
+    if [ "${CI:-}" != true ]; then
+        "$target/debug/liki-build" --natives-only --out /usr/share/icons/Liki > /dev/null
+        rm -f /usr/share/icons/Liki/icon-theme.cache
+    fi
+    env -u XDG_DATA_HOME -u XDG_CONFIG_HOME "$target/debug/liki-build" > /dev/null
     # programs found by name: the stand-ins, and this build's lock screen for Settings' lock screen previews
     local n
     for n in snapper systemctl heimdall-strip; do ln -s "$data/bin/standin" "$work/bin/$n"; done
+    # the desktop's GeForce RTX 2080 Ti: nvidia-smi for Fylgja, NVML (only for the Task Manager, LD_LIBRARY_PATH below)
+    mkdir -p "$work/lib"
+    if [ "$machine" = desktop ]; then
+        ln -s "$data/bin/standin" "$work/bin/nvidia-smi"
+        ln -s "$target/debug/libnvml_standin.so" "$work/lib/libnvidia-ml.so.1"
+    fi
     ln -s "$target/debug/yggdrasil-lock" "$work/bin/yggdrasil-lock"
     # the Agents item asks this stand-in instead of the assistant (outside PATH: nothing else finds it)
     mkdir -p "$work/agents"
@@ -385,7 +407,9 @@ EOF
             shift
             # Notes brings back the tabs it had: each of its pictures starts with none
             [ "$prog" != yggdrasil-notes ] || rm -rf "$HOME/.local/state/yggdrasil/notes"
-            "$target/debug/$prog" "$@" > "$work/$name.log" 2>&1 &
+            local lib=()
+            [ "$prog" != yggdrasil-taskmanager ] || lib=(LD_LIBRARY_PATH="$work/lib")
+            env "${lib[@]}" "$target/debug/$prog" "$@" > "$work/$name.log" 2>&1 &
             app=$! ;;
         panel)
             case "$1" in
