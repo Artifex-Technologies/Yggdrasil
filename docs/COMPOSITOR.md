@@ -213,8 +213,8 @@ faster one at its rate, instead of every screen's frames following whichever fli
   pointer's move the screens its picture was and is on (near an edge, both). Keys, buttons and the wheel still wake every
   screen, and so does an X11 window's commit (Smithay may count it on the wrong screen).
 - **A surface no screen shows** (covered by an opaque window, on a screen switched off or unplugged a moment ago, behind the
-  lock) gets about one callback a second while it asks, from a timer that runs only then; once it stops asking nothing runs. A
-  surface with no picture yet gets none until it shows, as before.
+  lock, in a window minimized or on another workspace) gets about one callback a second while it asks, from a timer that runs
+  only then; once it stops asking nothing runs. A surface with no picture yet gets none until it shows.
 - **Headless**, each output has its own rate (`--output 640x480@1@30`, 60 Hz unless given) and flips on its own simulated vblanks,
   so the tests above run in CI. `tests/pacing.rs` holds them: the rates per screen, a window moved and straddling, a commit
   drawing only its screen, the first vblank after a key, the empty-commit loop, the covered and dark windows, the frame-times
@@ -222,6 +222,40 @@ faster one at its rate, instead of every screen's frames following whichever fli
 - **Measuring**: `yggdrasil-compositor ctl frame-times NAME` prints a line for each page flip of a screen (when, the gap since
   the one before, whether it carried a new frame of the full screen window and how long after that window's commit). The format
   is in [CONTRACTS.md](CONTRACTS.md).
+
+## Presentation timing: wp_presentation, fifo and commit timing
+
+Games, video players and nested gamescope time their frames by three protocols (`src/state/present.rs`, `src/timing.rs`):
+wp_presentation says when a picture reached the screen, wp_fifo_v1 holds a program's next update until its last is on its way,
+and wp_commit_timing_v1 holds an update until the time the program names. Smithay keeps their state per surface and blocks the
+commits; the compositor decides when each is released, which is where a compositor that draws only on change differs from
+Smithay's example one (anvil), which draws every refresh.
+
+- **Only what uses them**: a surface joins a short list the first time it commits with one of the three, and a frame walks only
+  that list, not every window's tree. A dead surface leaves it.
+- **Which screen**: the one that times the surface's frame callbacks (above); the program's own pointer picture, the screen under
+  the pointer; none at all while another terminal shows.
+- **Feedback** goes with the frame: after a render the screen that times each surface is settled first, then the feedback of
+  the surfaces it shows is taken (the other way round a surface that has just come would lose its first answer), and the page
+  flip answers it with the kernel's time, sequence and flags. A pass that drew nothing keeps it for the vblank its frame would
+  have flipped at, or for the next frame's flip if one comes first.
+- **Fifo at the latch**: an update is released when the frame that shows it is queued. Released at the flip instead, an update
+  the program made after the frame was queued would be released too, and the next would replace it before it is drawn.
+- **Timed commits**: a hook sees each timed commit before Smithay holds it back and sets one timer for the earliest: a refresh
+  before the vblank at or after the commit's time, on the vblank grid each backend keeps with its output. The timer wakes that
+  screen; just before the screen draws, every timed commit due by the time its frame goes out is released, so the frame has it.
+  A commit no screen shows is released by the timer itself at its time. The timer waits a second at most and is set again, so a
+  time far ahead (or not a time at all) asks the event loop for nothing it cannot hold.
+- **Out of sight**, the frame-callback timer's tick (about once a second) releases each surface's fifo update and, once the
+  surface was out of sight at the tick before too, discards its feedback. One frame a second saves about 98 % of a game's work
+  at 60 Hz and is the slowest that keeps games which run their network or sound from their frame loop from timing out.
+- **Nothing at rest**: the timers exist only while something waits; a test checks that the compositor does not wake at all once a
+  fifo program and a timed commit are done.
+- **Releasing runs the program's commit at once**, so it never happens with a backend's state borrowed or a layer map locked:
+  the hardware backend releases between its screens' draws, after it has let its state go.
+
+`tests/timing.rs` holds the headless tests, the timing case of `tests/hostile.rs` the hostile ones. The switch
+`YGGDRASIL_COMPOSITOR_FIFO=0` and where to set it are in the compositor's README (item 15).
 
 ## Window switching: Alt + Tab
 
