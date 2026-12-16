@@ -3753,7 +3753,7 @@ impl App {
     /// drag, a window being moved, the magnifier, or a window bar's hover changing.
     pub fn pointer_to(&mut self, pos: Point<f64, Logical>, time: InputTime) {
         self.idle_state.notify_activity(&self.seat);
-        let from = self.output_at(self.pointer_location);
+        let mut screens = self.pointer_screens(self.pointer_location);
         let hover = self.bar_hover.clone();
         self.pointer_motion_seen();
         self.motion(pos, time);
@@ -3766,7 +3766,9 @@ impl App {
         if wide {
             self.wake();
         } else {
-            self.wake_outputs(&[from, self.output_at(pos)], false);
+            // where its picture was and where it is now (with the picture the place it went to set)
+            screens.extend(self.pointer_screens(self.pointer_location));
+            self.wake_outputs(&screens, false);
         }
     }
 
@@ -4080,7 +4082,10 @@ impl CompositorHandler for App {
                         self.place_new(&w);
                     }
                 }
-                if before.is_some() && before == self.space.element_bbox(&w) && !unplaced && self.stays_put(&w) {
+                // an X11 window is left out: Smithay's Space may count it on the wrong screen (docs/COMPOSITOR.md), and its
+                // own screen would then never be drawn
+                if before.is_some() && before == self.space.element_bbox(&w) && !unplaced && self.stays_put(&w) && w.x11_surface().is_none()
+                {
                     only = Some(self.space.outputs_for_element(&w));
                 }
             }
@@ -4122,7 +4127,7 @@ impl CompositorHandler for App {
             only = Some(vec![o.clone()]);
         }
         if matches!(&self.cursor.status, CursorImageStatus::Surface(s) if s == surface) {
-            only = Some(vec![self.output_at(self.pointer_location)]);
+            only = Some(self.pointer_screens(self.pointer_location));
         }
         match only {
             Some(outputs) if !outputs.is_empty() => self.wake_outputs(&outputs, true),

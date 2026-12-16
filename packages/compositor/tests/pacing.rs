@@ -481,3 +481,77 @@ fn a_colour_filter_keeps_each_screen_s_rate() {
     let n = beats[0].times.len();
     assert!((45..=75).contains(&n), "{n} frames in 2 s on a 30 Hz screen under a colour filter");
 }
+
+/// A window moved wholly onto a screen no faster than its own (HEADLESS-1 is drawn before HEADLESS-2 in a pass) gets the
+/// frame it asked for before the move from the new screen at once. The old screen's last render still showed all of it: had
+/// the compare believed that, the new screen would have left it to the old one, which then drew without it, and the window
+/// would have waited for the fallback's second.
+#[test]
+fn a_window_moved_to_a_screen_no_faster_gets_its_owed_frame_at_once() {
+    let _l = limit(60, "a moved window's frame");
+    // 10 Hz: the frame asked for is still owed when the move is drawn
+    let comp = Compositor::start(&["--output", "640x480@1@10", "--output", "640x480@1@10"]);
+    let mut c = comp.connect();
+    let w = c.window("test.move", "Move");
+    c.draw(&w, (200, 200), BLUE);
+    comp.wait(5, "the window", |c| c.window("test.move").is_some());
+    let id = id_of(&comp, "test.move");
+    for (i, colour) in [RED, GREEN, YELLOW].into_iter().enumerate() {
+        placed(&comp, &mut c, &w, "test.move", 740, 100);
+        let before = c.frames(&w);
+        c.frame(&w);
+        c.until("a frame on HEADLESS-2", |s| s.frames.get(&w.index).copied().unwrap_or(0) > before);
+        // a new picture with its frame asked for, and at once the move
+        let before = c.frames(&w);
+        w.surface.frame(&c.qh, w.index);
+        let b = c.buffer(200, 200, colour);
+        w.surface.attach(Some(&b), 0, 0);
+        w.surface.damage_buffer(0, 0, 200, 200);
+        w.surface.commit();
+        let _ = c.conn.flush();
+        let t = Instant::now();
+        comp.must(&format!("place {id} 100 100 200 200"));
+        c.until("the frame asked for before the move", |s| s.frames.get(&w.index).copied().unwrap_or(0) > before);
+        let took = t.elapsed();
+        assert!(took < Duration::from_millis(500), "try {i}: the owed frame came {took:?} after the move");
+    }
+}
+
+/// A window that asks for a frame before it has a picture is sent none until it shows (as Smithay sends them), and keeps
+/// no timer going meanwhile.
+#[test]
+fn a_frame_asked_for_before_the_first_picture_keeps_nothing_running() {
+    let _l = limit(30, "a frame before the first picture");
+    let comp = Compositor::start(&["--output", "640x480"]);
+    let mut c = comp.connect();
+    let w = c.window("test.early", "Early");
+    c.frame(&w);
+    // a pass for the commit, a fallback tick a second after it at most, then rest
+    std::thread::sleep(Duration::from_millis(1500));
+    settle(&comp);
+    assert_eq!(idle_for(&comp, 2500), (0, 0), "passes and wake-ups in 2.5 s with a frame asked for and no picture");
+    assert_eq!(c.frames(&w), 0);
+}
+
+/// The pointer's picture is drawn on every screen it overlaps: one whose hotspot is just inside HEADLESS-1's right edge
+/// reaches into HEADLESS-2, so moving it away draws HEADLESS-2 again (its piece of the pointer goes). Far from the edge a
+/// move draws only the screen under it.
+#[test]
+fn a_pointer_near_an_edge_is_drawn_and_taken_away_on_both_screens() {
+    let _l = limit(30, "a pointer near an edge");
+    let comp = Compositor::start(&["--output", "640x480", "--output", "640x480"]);
+    let passes = |comp: &Compositor| counts(comp, "HEADLESS-2").0;
+    comp.must("pointer 300 100");
+    settle(&comp);
+    let far = passes(&comp);
+    comp.must("pointer 250 120");
+    settle(&comp);
+    assert_eq!(passes(&comp), far, "a move far from the edge draws HEADLESS-2");
+    comp.must("pointer 637 100");
+    settle(&comp);
+    let near = passes(&comp);
+    assert!(near > far, "the pointer reaching into HEADLESS-2 is drawn there");
+    comp.must("pointer 300 100");
+    settle(&comp);
+    assert!(passes(&comp) > near, "its piece on HEADLESS-2 is taken away when it leaves the edge");
+}

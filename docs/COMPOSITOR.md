@@ -210,9 +210,11 @@ faster one at its rate, instead of every screen's frames following whichever fli
   commits nothing in a loop gets at most one pass a refresh, the full screen window included; another program's new frame on that
   screen waits for the same vblank, up to one refresh.
 - **Only the screens a change touched** are drawn: a window's commit draws the screens it is on, a panel's its own screen, the
-  pointer's move the screens it left and entered. Keys, buttons and the wheel still wake every screen.
-- **A surface no screen shows** (covered by an opaque window, on a screen switched off, behind the lock) gets about one callback
-  a second while it asks, from a timer that runs only then; once it stops asking nothing runs.
+  pointer's move the screens its picture was and is on (near an edge, both). Keys, buttons and the wheel still wake every
+  screen, and so does an X11 window's commit (Smithay may count it on the wrong screen).
+- **A surface no screen shows** (covered by an opaque window, on a screen switched off or unplugged a moment ago, behind the
+  lock) gets about one callback a second while it asks, from a timer that runs only then; once it stops asking nothing runs. A
+  surface with no picture yet gets none until it shows, as before.
 - **Headless**, each output has its own rate (`--output 640x480@1@30`, 60 Hz unless given) and flips on its own simulated vblanks,
   so the tests above run in CI. `tests/pacing.rs` holds them: the rates per screen, a window moved and straddling, a commit
   drawing only its screen, the first vblank after a key, the empty-commit loop, the covered and dark windows, the frame-times

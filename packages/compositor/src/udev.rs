@@ -514,6 +514,7 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
     let u = udev.clone();
     handle.insert_source(ping_source, move |_, _, app| {
         let changed = app.take_dirty();
+        let mut matched = 0;
         for d in u.borrow_mut().devices.values_mut() {
             for s in d.screens.values_mut() {
                 if changed.all {
@@ -523,8 +524,14 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
                 if let Some((_, by_commit)) = changed.outputs.iter().find(|(o, _)| *o == s.output) {
                     s.dirty = true;
                     s.commit_dirty |= by_commit;
+                    matched += 1;
                 }
             }
+        }
+        // a change on a screen unplugged a moment ago (its output stays for UNPLUG_GRACE, its CRTC is gone): nothing draws
+        // there, so the programs on it get their frames from the fallback until their windows move
+        if matched < changed.outputs.len() {
+            app.arm_frame_fallback();
         }
         schedule(&u, &app.loop_handle);
     })?;
@@ -2383,12 +2390,14 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
                     b.copy_changed.insert(screen.output.name());
                     // the surfaces it timed are timed by no screen now: about one frame a second each, while they ask
                     app.update_primary_scanout(&screen.output, &RenderElementStates::default());
-                    app.arm_frame_fallback();
                 }
                 Err(e) if b.session.is_active() => eprintln!("yggdrasil-compositor: {}: not switched off: {e}", screen.output.name()),
                 Err(_) => (screen.dirty, screen.commit_dirty) = (true, by_commit),
             }
         }
+        // a program on it that asks for its next frame (a video under a screen saver) gets it from the fallback: this screen
+        // never flips, and the last fallback tick stopped once nothing asked
+        app.arm_frame_fallback();
         return None;
     }
     if screen.off {

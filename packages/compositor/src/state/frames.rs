@@ -35,16 +35,20 @@
 use std::cell::RefCell;
 use std::time::Duration;
 
+use std::cell::Cell;
+
 use smithay::backend::renderer::element::{Id, RenderElementPresentationState, RenderElementState, RenderElementStates};
-use smithay::desktop::layer_map_for_output;
+use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
 use smithay::desktop::utils::{
     send_frames_surface_tree, surface_primary_scanout_output, update_surface_primary_scanout_output, with_surfaces_surface_tree,
 };
+use smithay::desktop::{layer_map_for_output, PopupManager, Window};
 use smithay::input::pointer::CursorImageStatus;
 use smithay::output::Output;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{SurfaceAttributes, SurfaceData};
+use smithay::wayland::seat::WaylandFocus;
 
 use super::App;
 
@@ -73,10 +77,34 @@ fn refresh_of(output: &Output) -> i32 {
 }
 
 /// `pacing::steady_switch` as Smithay's compare, for the surface `id` drawn on `next` with `drawn`; `current` times it now.
-fn steady<'a>(id: &Id, current: &'a Output, _kept: &'a RenderElementState, next: &'a Output, drawn: &'a RenderElementState) -> &'a Output {
-    match crate::pacing::steady_switch(area_on(current, id), refresh_of(current), drawn.visible_area, refresh_of(next)) {
+/// `still_on`: whether the surface is still on `current`. A window moved off it shows nothing there any more, whatever that
+/// screen's last render showed: the screen it went to takes it at once, before the old one draws without it (Smithay then
+/// clears it, and with no screen timing it the window would wait for the fallback's second).
+fn steady<'a>(
+    id: &Id,
+    still_on: bool,
+    current: &'a Output,
+    _kept: &'a RenderElementState,
+    next: &'a Output,
+    drawn: &'a RenderElementState,
+) -> &'a Output {
+    let shown = if still_on { area_on(current, id) } else { 0 };
+    match crate::pacing::steady_switch(shown, refresh_of(current), drawn.visible_area, refresh_of(next)) {
         true => next,
         false => current,
+    }
+}
+
+/// `update_primary_scanout`'s step for each surface of one element drawn on `output`; `on` tells whether the element is
+/// still on a screen.
+fn take<'a>(
+    output: &'a Output,
+    states: &'a RenderElementStates,
+    on: &'a dyn Fn(&Output) -> bool,
+) -> impl FnMut(&WlSurface, &SurfaceData) + 'a {
+    move |surface, data| {
+        let id = Id::from(surface);
+        update_surface_primary_scanout_output(surface, output, data, None, states, |c, k, n, d| steady(&id, on(c), c, k, n, d));
     }
 }
 
@@ -85,13 +113,36 @@ fn no_screen(_: &WlSurface, _: &SurfaceData) -> Option<smithay::output::Output> 
     None
 }
 
-/// Whether a surface (or one of its subsurfaces) has asked for a frame callback it has not had yet.
+/// A surface with no picture: Smithay's `send_frames_surface_tree` sends it nothing, nor anything under it.
+fn unmapped(data: &SurfaceData) -> bool {
+    data.data_map.get::<RendererSurfaceStateUserData>().is_some_and(|d| d.lock().unwrap().view().is_none())
+}
+
+/// Whether a surface (or one of its subsurfaces) has asked for a frame callback that a send would give it: a surface with no
+/// picture, and what is under it, waits until it shows, so its callbacks never keep the fallback going.
 fn asks(surface: &WlSurface) -> bool {
-    let mut asks = false;
-    with_surfaces_surface_tree(surface, |_, data| {
-        asks |= !data.cached_state.get::<SurfaceAttributes>().current().frame_callbacks.is_empty();
-    });
-    asks
+    use smithay::wayland::compositor::{with_surface_tree_downward, TraversalAction};
+    let asks = Cell::new(false);
+    with_surface_tree_downward(
+        surface,
+        (),
+        |_, data, _| match unmapped(data) {
+            true => TraversalAction::SkipChildren,
+            false => TraversalAction::DoChildren(()),
+        },
+        |_, data, _| {
+            if !unmapped(data) && !data.cached_state.get::<SurfaceAttributes>().current().frame_callbacks.is_empty() {
+                asks.set(true);
+            }
+        },
+        |_, _, _| !asks.get(),
+    );
+    asks.get()
+}
+
+/// `asks` for a window and its pop-ups, as `Window::send_frame` goes through them.
+fn window_asks(w: &Window) -> bool {
+    w.wl_surface().is_some_and(|s| asks(&s) || PopupManager::popups_for_surface(&s).any(|(p, _)| asks(p.wl_surface())))
 }
 
 impl App {
@@ -100,27 +151,31 @@ impl App {
     /// there loses it. A screen that went dark is given empty states, so the surfaces it timed lose it.
     pub fn update_primary_scanout(&self, output: &Output, states: &RenderElementStates) {
         *output.user_data().get_or_insert(|| LastStates(RefCell::new(RenderElementStates::default()))).0.borrow_mut() = states.clone();
-        let mut update = |surface: &WlSurface, data: &SurfaceData| {
-            let id = Id::from(surface);
-            update_surface_primary_scanout_output(surface, output, data, None, states, |c, k, n, d| steady(&id, c, k, n, d));
-        };
         for w in self.space.elements() {
-            w.with_surfaces(&mut update);
+            // where the window is now (a move is not in any screen's last render yet)
+            let bbox = self.space.element_bbox(w);
+            let on = |o: &Output| bbox.zip(self.space.output_geometry(o)).is_some_and(|(b, g)| b.overlaps(g));
+            w.with_surfaces(take(output, states, &on));
         }
+        // panels, lock pictures and X11 menus stay on their screens
+        let stays = |_: &Output| true;
         for l in layer_map_for_output(output).layers() {
-            l.with_surfaces(&mut update);
+            l.with_surfaces(take(output, states, &stays));
         }
         for (o, ls) in &self.lock_surfaces {
             if o == output {
-                with_surfaces_surface_tree(ls.wl_surface(), &mut update);
+                with_surfaces_surface_tree(ls.wl_surface(), take(output, states, &stays));
             }
         }
+        // a drag icon goes with the pointer
+        let under = self.output_at(self.pointer_location);
+        let with_pointer = |o: &Output| *o == under;
         for (icon, _, _) in self.drag_icons() {
-            with_surfaces_surface_tree(icon, &mut update);
+            with_surfaces_surface_tree(icon, take(output, states, &with_pointer));
         }
         for x in &self.overlays {
             if let Some(s) = x.wl_surface() {
-                with_surfaces_surface_tree(&s, &mut update);
+                with_surfaces_surface_tree(&s, take(output, states, &stays));
             }
         }
     }
@@ -172,11 +227,7 @@ impl App {
 
     /// Whether a window, panel, lock picture or X11 menu has asked for a frame callback it has not had.
     fn callbacks_asked(&self) -> bool {
-        let mut asked = false;
-        for w in self.space.elements() {
-            w.with_surfaces(|_, data| asked |= !data.cached_state.get::<SurfaceAttributes>().current().frame_callbacks.is_empty());
-        }
-        asked
+        self.space.elements().any(window_asks)
             || self.space.outputs().any(|o| layer_map_for_output(o).layers().any(|l| asks(l.wl_surface())))
             || self.lock_surfaces.iter().any(|(_, ls)| asks(ls.wl_surface()))
             || self.overlays.iter().any(|x| x.wl_surface().is_some_and(|s| asks(&s)))
