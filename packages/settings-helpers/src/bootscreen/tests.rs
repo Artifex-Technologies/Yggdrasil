@@ -1,5 +1,6 @@
 //! The Python script's tests (helpers/tests/test_bootscreen.py), carried over: GRUB's kernel options, the OS's own
-//! animation, the mkinitcpio drop-ins (run in bash, as the script's test did), a picture decoded only from plain formats.
+//! animation (its own tests, and the mkinitcpio drop-ins' with them, are in yggdrasil-conf), a picture decoded only from plain
+//! formats.
 
 use super::*;
 use crate::testutil::TempDir;
@@ -35,6 +36,10 @@ fn test_the_os_names_its_own_animation() {
     assert_eq!(os_theme(&p).unwrap(), "labyrinth-rain");
     std::fs::write(d.0.join("int/x-branding.conf"), "kind = branding\nboot_theme = not-installed\n").unwrap();
     assert_eq!(os_theme(&p).unwrap(), "spinner", "a theme that is not there");
+    // a file that is not UTF-8: the script stopped there, with Python's own words and no errno
+    std::fs::write(d.0.join("int/c.conf"), b"kind = branding\xff\n").unwrap();
+    let Err(crash) = os_theme(&p) else { panic!("a conf that is not UTF-8 must stop") };
+    assert!(crash.0.starts_with("UnicodeDecodeError: "), "{}", crash.0);
 }
 
 #[test]
@@ -42,36 +47,6 @@ fn test_choices() {
     assert_eq!(choice_of("details"), "messages");
     assert_eq!(choice_of("yggdrasil-picture"), "picture");
     assert_eq!(choice_of("labyrinth-rain"), "animation");
-}
-
-fn bash(script: &str) -> String {
-    let out = std::process::Command::new("bash").args(["-c", script]).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-#[test]
-fn test_the_nvidia_dropin_adds_its_modules_once() {
-    for (mods, want) in
-        [("", "nvidia nvidia_modeset nvidia_uvm nvidia_drm"), ("btrfs nvidia", "btrfs nvidia nvidia_modeset nvidia_uvm nvidia_drm")]
-    {
-        let script = format!("MODULES=({mods})\n{NVIDIA_DROPIN_TEXT}\n{NVIDIA_DROPIN_TEXT}\necho \"${{MODULES[*]}}\"\n");
-        assert_eq!(bash(&script), want);
-    }
-}
-
-#[test]
-fn test_the_dropin_puts_plymouth_after_kms() {
-    for (hooks, want) in [
-        (
-            "base udev autodetect microcode kms modconf block filesystems",
-            "base udev autodetect microcode kms plymouth modconf block filesystems",
-        ),
-        ("base udev autodetect block filesystems", "base udev plymouth autodetect block filesystems"),
-        ("base udev plymouth kms block", "base udev plymouth kms block"),
-    ] {
-        let script = format!("HOOKS=({hooks})\n{DROPIN_TEXT}\necho \"${{HOOKS[*]}}\"\n");
-        assert_eq!(bash(&script), want);
-    }
 }
 
 #[test]
@@ -150,26 +125,6 @@ fn grub_lines_as_the_script_wrote_them() {
         grub_splash("# GRUB_CMDLINE_LINUX_DEFAULT=x\n GRUB_CMDLINE_LINUX_DEFAULT=y"),
         "# GRUB_CMDLINE_LINUX_DEFAULT=x\n GRUB_CMDLINE_LINUX_DEFAULT=y"
     );
-}
-
-#[test]
-fn only_a_branding_file_names_the_animation() {
-    let d = TempDir::new();
-    std::fs::create_dir_all(d.0.join("themes/rain")).unwrap();
-    std::fs::create_dir_all(d.0.join("themes/snow")).unwrap();
-    std::fs::create_dir_all(d.0.join("int/z.conf")).unwrap();
-    let p = paths(&d);
-    std::fs::write(d.0.join("int/a.conf"), "kind = assistant\nboot_theme = snow\n").unwrap();
-    std::fs::write(d.0.join("int/.hidden.conf"), "kind = branding\nboot_theme = snow\n").unwrap();
-    std::fs::write(d.0.join("int/b.txt"), "kind = branding\nboot_theme = snow\n").unwrap();
-    assert_eq!(os_theme(&p).unwrap(), "spinner", "not branding, hidden, not .conf, a folder");
-    // the first boot_theme that is installed, in the files' sorted order
-    std::fs::write(d.0.join("int/m.conf"), "boot_theme =\nboot_theme = gone\nkind=branding\nboot_theme = rain\n").unwrap();
-    std::fs::write(d.0.join("int/n.conf"), "kind = branding\nboot_theme = snow\n").unwrap();
-    assert_eq!(os_theme(&p).unwrap(), "rain");
-    // a file that is not UTF-8: the script stopped there
-    std::fs::write(d.0.join("int/c.conf"), b"kind = branding\xff\n").unwrap();
-    assert!(os_theme(&p).is_err());
 }
 
 /// YGG-73, run by hand (`cargo test --release --lib -- --ignored a_12_mp_photo_peak --nocapture`): the peak memory of

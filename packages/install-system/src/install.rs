@@ -729,7 +729,7 @@ impl<'a> Ctx<'a> {
             }
         }
         // Secure Boot's state, for the log (YGG-266): reported only, the install does the same either way
-        let secure_boot = crate::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
+        let secure_boot = yggdrasil_conf::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
         self.say("INFO", secure_boot.words())
     }
 
@@ -1669,7 +1669,7 @@ FILES+=(/crypto_keyfile.bin)
         if !self.os.secure_boot {
             return Ok(false);
         }
-        let state = secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
+        let state = yggdrasil_conf::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
         let tpm2 = secure_boot::tpm2(std::path::Path::new(&self.host.tpm));
         let sbctl = py::exists(&self.t("/usr/bin/sbctl"));
         // sbctl's key folders: /var/lib/sbctl alone is no sign (its package hook makes it, with empty lists, in every image)

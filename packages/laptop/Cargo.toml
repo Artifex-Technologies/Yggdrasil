@@ -26,7 +26,7 @@ path = "src/bin/yggdrasil-osk.rs"
 [dependencies]
 # the compositor (its control socket): the built-in screen's turn, its touchscreen and pen
 yggdrasil-wm = { path = "../wm" }
-# ~/.config/yggdrasil (tablet.conf)
+# ~/.config/yggdrasil (tablet.conf); the on-screen keyboard's program; the fingerprint's Secure Boot check
 yggdrasil-conf = { path = "../yggdrasil-conf" }
 serde_json = "1"
 # iio-sensor-proxy (the accelerometer) and fprintd, on the system bus

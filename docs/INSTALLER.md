@@ -677,10 +677,10 @@ made ("Windows' partition shrunk", below). Not supported: partitions on more tha
 step, says Secure Boot's state in plain words (`INFO Secure Boot is on`, `is off`, `is in setup mode (no keys enrolled, so
 nothing is checked at start-up)`, `this computer's firmware has no Secure Boot`, or that it could not be read), from the
 firmware's variables `SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c` and `SetupMode-8be4df61-...` under
-`/sys/firmware/efi/efivars` (src/secure_boot.rs; setup mode first, since nothing is checked then). The line is in the window's
+`/sys/firmware/efi/efivars` (`yggdrasil_conf::secure_boot`, packages/yggdrasil-conf/src/secure_boot.rs, which the fingerprint reader and the graphics card unlock read too; setup mode first, since nothing is checked then). The line is in the window's
 log and the new system's `/var/log/installer.log`, where a start-up problem is looked into; for an OS that does not ask for Secure Boot's
 set-up (`secure_boot`, below) the install does the same either
-way (`step_one_says_secure_boots_state_and_installs_the_same_either_way`; each state from made-up variables:
+way (`step_one_says_secure_boots_state_and_installs_the_same_either_way`; each state from made-up variables, in yggdrasil-conf:
 `secure_boot_on_off_and_setup_mode_from_the_firmwares_variables`). Then it writes a GPT with a 1 GiB EFI
 partition and the rest for the system (then `udevadm settle`, and each partition it is about to use looked for every 50 ms,
 up to 10 s, until its device is the kernel's; no fixed wait), optionally LUKS2 (the partition's old contents discarded first with `blkdiscard`, where the drive supports it, since

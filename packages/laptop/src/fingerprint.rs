@@ -125,18 +125,10 @@ impl Trust {
 
     pub fn here() -> Trust {
         Trust {
-            secure_boot: std::fs::read(SECURE_BOOT_VAR).map(|b| secure_boot_on(&b)).unwrap_or(false),
+            secure_boot: yggdrasil_conf::secure_boot::on(Path::new(yggdrasil_conf::secure_boot::EFIVARS)),
             encrypted: root_encrypted(Path::new("/proc/self/mountinfo"), Path::new("/sys/class/block")),
         }
     }
-}
-
-/// The firmware's SecureBoot variable (UEFI global variables' GUID).
-pub const SECURE_BOOT_VAR: &str = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
-
-/// efivarfs gives 4 bytes of attributes, then the value: 1 is on.
-pub fn secure_boot_on(var: &[u8]) -> bool {
-    var.get(4) == Some(&1)
 }
 
 /// The block device the root file system is on (`/dev/nvme0n1p2`, `/dev/mapper/root`), from mountinfo's source field.
@@ -290,7 +282,6 @@ pub fn words(result: &str) -> &'static str {
 mod tests {
     #[test]
     fn a_finger_waits_for_secure_boot_and_an_encrypted_disk() {
-        assert!(secure_boot_on(&[6, 0, 0, 0, 1]) && !secure_boot_on(&[6, 0, 0, 0, 0]) && !secure_boot_on(&[]));
         let mi = "24 1 0:22 /@ / rw,relatime shared:1 - btrfs /dev/mapper/root rw\n25 24 0:23 / /boot rw - vfat /dev/nvme0n1p1 rw\n";
         assert_eq!(root_source(mi).as_deref(), Some("/dev/mapper/root"));
         // dm-1 (LVM) on dm-0 (LUKS) on nvme0n1p2; and a plain partition

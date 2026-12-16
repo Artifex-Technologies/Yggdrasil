@@ -11,40 +11,13 @@ use std::fs;
 use std::path::Path;
 
 use pycompat::json::{self, Map, Value};
+use yggdrasil_conf::bootscreen::{DROPIN_TEXT, NVIDIA_DROPIN_TEXT};
 
 use crate::py::{self, Crash, R};
 
 pub const DOC: &str = include_str!("doc/bootscreen.txt");
 pub const PICTURE_THEME: &str = "yggdrasil-picture";
 pub const MESSAGES_THEME: &str = "details";
-
-pub const DROPIN_TEXT: &str = r#"# Yggdrasil (Settings > Appearance > Boot screen): Plymouth shows the boot screen. Added after "kms" (or "udev").
-if [[ " ${HOOKS[*]} " != *" plymouth "* ]]; then
-  _ygg_hooks=()
-  _ygg_done=0
-  for _h in "${HOOKS[@]}"; do
-    _ygg_hooks+=("$_h")
-    if [[ $_ygg_done == 0 && ( $_h == kms || $_h == sd-vconsole ) ]]; then _ygg_hooks+=(plymouth); _ygg_done=1; fi
-  done
-  if [[ $_ygg_done == 0 ]]; then
-    _ygg_hooks=()
-    for _h in "${HOOKS[@]}"; do
-      _ygg_hooks+=("$_h")
-      if [[ $_ygg_done == 0 && ( $_h == udev || $_h == systemd ) ]]; then _ygg_hooks+=(plymouth); _ygg_done=1; fi
-    done
-  fi
-  HOOKS=("${_ygg_hooks[@]}")
-  unset _ygg_hooks _ygg_done _h
-fi
-"#;
-
-pub const NVIDIA_DROPIN_TEXT: &str = r#"# Yggdrasil (Settings > Appearance > Boot screen): NVIDIA's driver starts inside the start-up image, so the boot screen is drawn
-# through it at the screen's own resolution from the first moment (it loaded later and took the screen over mid-animation).
-for _m in nvidia nvidia_modeset nvidia_uvm nvidia_drm; do
-  [[ " ${MODULES[*]} " == *" $_m "* ]] || MODULES+=("$_m")
-done
-unset _m
-"#;
 
 pub const PICTURE_SCRIPT: &str = r#"# Yggdrasil: your own picture in the middle of the screen while the computer starts (Settings > Appearance > Boot screen).
 Window.SetBackgroundTopColor(0, 0, 0);
@@ -90,49 +63,11 @@ fn isdir(p: &str) -> bool {
     Path::new(p).is_dir()
 }
 
-/// key = value lines of a text: (key, value) of each line with an "=", both stripped.
-fn kv(text: &str) -> Vec<(String, String)> {
-    pycompat::splitlines(text)
-        .into_iter()
-        .filter_map(|l| l.split_once('=').map(|(k, v)| (pycompat::strip(k).to_string(), pycompat::strip(v).to_string())))
-        .collect()
-}
-
-/// glob(DIR/*.conf), sorted: the names ending in .conf that do not start with a dot.
-fn confs(dir: &str) -> Vec<String> {
-    let mut out: Vec<String> = match fs::read_dir(dir) {
-        Ok(rd) => rd
-            .flatten()
-            .filter_map(|e| e.file_name().to_str().map(str::to_string))
-            .filter(|n| n.ends_with(".conf") && !n.starts_with('.'))
-            .map(|n| py::join(dir, &n))
-            .collect(),
-        Err(_) => vec![],
-    };
-    out.sort();
-    out
-}
-
 /// The operating system's own animation: boot_theme in its branding file, else Plymouth's plain spinner.
 pub fn os_theme(p: &Paths) -> R<String> {
-    for f in confs(&p.integrations) {
-        let Some(text) = read_plain(&f)? else { continue };
-        let pairs = kv(&text);
-        if !pairs.iter().any(|(k, v)| k == "kind" && v == "branding") {
-            continue;
-        }
-        for (k, v) in &pairs {
-            if k == "boot_theme" && !v.is_empty() && isdir(&py::join(&p.themes, v)) {
-                return Ok(v.clone());
-            }
-        }
-    }
-    Ok("spinner".into())
-}
-
-/// A text file read whole, as open(...).read() in universal-newline mode (None: an OSError; Err: not UTF-8).
-fn read_plain(path: &str) -> R<Option<String>> {
-    py::read_text(path)
+    // not `?` on the io::Error: From<io::Error> for Crash would add "[Errno 0]" to the script's own text
+    let found = yggdrasil_conf::bootscreen::os_theme(Path::new(&p.integrations), Path::new(&p.themes)).map_err(|e| Crash(e.to_string()))?;
+    Ok(found.unwrap_or_else(|| "spinner".into()))
 }
 
 /// GRUB_CMDLINE_LINUX_DEFAULT=... with "splash" added (the same line when it is there already).
