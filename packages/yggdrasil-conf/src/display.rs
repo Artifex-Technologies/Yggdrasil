@@ -12,6 +12,10 @@
 //!   main_connector = DP-1
 //!
 //! No file (or an empty choice): the top-left screen. The panel watches the file and the screens and moves the dock at once.
+//!
+//! One more line, written by hand for now: `tearing = off` keeps full screen games that ask for tearing (asynchronous page flips)
+//! at the vblank; without it they may tear (`tearing_allowed`). The compositor reads it again as the file changes. Saving the main
+//! display keeps it, and any other line it does not own.
 
 use std::path::PathBuf;
 
@@ -92,15 +96,45 @@ pub fn load() -> Option<MainDisplay> {
     std::fs::read_to_string(path()).ok().and_then(|t| MainDisplay::parse(&t))
 }
 
-/// Keeps the choice (written beside and renamed, so the panel never reads half a file).
+/// Keeps the choice (written beside and renamed, so the panel never reads half a file), with the file's other lines as they were.
 pub fn save(c: &MainDisplay) -> std::io::Result<()> {
     let p = path();
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
     }
+    let old = std::fs::read_to_string(&p).unwrap_or_default();
     let tmp = p.with_extension("conf.tmp");
-    std::fs::write(&tmp, c.to_text())?;
+    std::fs::write(&tmp, c.to_text() + &others(&old))?;
     std::fs::rename(tmp, p)
+}
+
+/// The keys the main display's choice owns (with the comment `to_text` writes over them).
+const MAIN_KEYS: [&str; 3] = ["main_make", "main_model", "main_connector"];
+
+/// The lines of the file that the main display's choice does not own, as they are.
+fn others(text: &str) -> String {
+    text.lines()
+        .filter(|l| {
+            let t = l.trim();
+            let key = t.split_once('=').map(|(k, _)| k.trim());
+            !t.starts_with("# The main display") && !key.is_some_and(|k| MAIN_KEYS.contains(&k)) && !t.is_empty()
+        })
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+/// Whether full screen games that ask may tear: true unless the file says `tearing = off` (or no, false, 0).
+pub fn tearing_allowed(text: &str) -> bool {
+    !text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .any(|(k, v)| k.trim() == "tearing" && matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "no" | "false" | "0"))
+}
+
+/// `tearing_allowed` of the file as it is now (no file: allowed).
+pub fn load_tearing() -> bool {
+    tearing_allowed(&std::fs::read_to_string(path()).unwrap_or_default())
 }
 
 /// Which of the connected screens is the main one (its place in `screens`): the chosen monitor when it is connected (`chosen`),
@@ -251,6 +285,30 @@ pub(crate) fn read_trusted(path: &std::path::Path, owner: u32, max: usize) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tearing_is_allowed_unless_the_file_switches_it_off() {
+        assert!(tearing_allowed(""));
+        assert!(tearing_allowed("main_make = A\ntearing = on\n"));
+        for off in ["tearing = off", "tearing=OFF", "  tearing = no  ", "tearing = false", "tearing = 0"] {
+            assert!(!tearing_allowed(&format!("main_make = A\n{off}\n")), "{off}");
+        }
+        // a comment is not a line of the file
+        assert!(tearing_allowed("# tearing = off\n"));
+    }
+
+    #[test]
+    fn saving_the_main_display_keeps_the_lines_it_does_not_own() {
+        let old = "# The main display (Settings > Displays): old\nmain_make = A\nmain_model = B\nmain_connector = DP-1\n\
+                   tearing = off\n# my note\n";
+        let c = MainDisplay { make: "C".into(), model: "D".into(), connector: "HDMI-A-1".into() };
+        let new = c.to_text() + &others(old);
+        assert_eq!(MainDisplay::parse(&new), Some(c));
+        assert!(!tearing_allowed(&new));
+        assert!(new.contains("# my note\n"));
+        assert_eq!(new.matches("main_make").count(), 1);
+        assert_eq!(new.matches("# The main display").count(), 1);
+    }
 
     // made-up monitors: a wide one and a tall one
     fn wide(connector: &str, x: i32) -> Seen<'_> {

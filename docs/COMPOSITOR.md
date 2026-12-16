@@ -257,6 +257,34 @@ Smithay's example one (anvil), which draws every refresh.
 `tests/timing.rs` holds the headless tests, the timing case of `tests/hostile.rs` the hostile ones. The switch
 `YGGDRASIL_COMPOSITOR_FIFO=0` and where to set it are in the compositor's README (item 15).
 
+## Tearing for full screen games
+
+A game that asks for tearing (wp_tearing_control_v1, often what "V-Sync off" turns on) wants its frame on the screen the
+moment it is drawn, not at the next vblank: lower latency, at the price of a tear line. The hardware backend flips such a frame
+asynchronously (`src/tearing.rs` decides, `src/udev.rs` asks Smithay's DrmCompositor; the asynchronous flips themselves are
+Smithay's pull requests #1948 and #1949, carried in our fork with a port of #1325's protocol code).
+
+- **Which frames**: only a full screen window's own buffer that went to the screen directly in the frame before, with nothing
+  drawn over it and the pointer hidden. A composited frame never tears: copying a game that draws hundreds of frames a second
+  would cost a full screen copy each, against the rule that Yggdrasil stays light. So tearing shows only where direct scanout
+  works.
+- **With variable refresh** both stay on: inside the monitor's range a frame goes out at once and does not tear; above its top
+  rate it tears instead of waiting.
+- **A refusal is remembered**: when the GPU refuses the buffer for an asynchronous flip (its format is not in the plane's
+  IN_FORMATS_ASYNC, or the test fails), Smithay copies that frame. Asking again the next frame would switch between direct and
+  copied every frame, so that picture is not asked again in the full screen spell; the program is sent the formats the planes
+  flip asynchronously (a third dmabuf feedback) and may pick one.
+- **The switch** is `tearing = off` in display.conf (Settings > Displays' file), read again as the file changes: the login
+  session's environment cannot be set without admin rights.
+- **What the log says** is enough to tell on a real GPU whether it works: the start line's `asynchronous page flips: yes|no`,
+  `tearing on`, `tearing off: why`, why a game that asks is held back, and a spell's flips a second with their share
+  asynchronous.
+- **What it does not do**: Kairos forces FIFO on the games it runs, so they never ask; the headless backend never flips
+  asynchronously (the tests read what the frame asks); the test machine boots in 2d, drawn in software, so it shows only the
+  holds.
+
+`tests/tearing.rs` holds the headless tests.
+
 ## Window switching: Alt + Tab
 
 Switching windows should feel as good as on Windows 11, in Yggdrasil's own look (`src/switcher.rs`, `src/icons.rs`):
@@ -646,8 +674,9 @@ VRR (while a full screen window covers the screen, paced by its frames and not b
 direct scanout of a full screen
 window (its buffer on the primary plane, offered only while the compositor draws it exactly as the program made it: not while
 it is stretched, faded, rounded or cut) is built and unit-tested, but has not been seen on a real GPU yet
-(packages/compositor/README.md, "Games on the hardware backend"); there is no tearing control (Smithay has no asynchronous
-page flips yet). Screen sharing through the portal (ScreenCast:
+(packages/compositor/README.md, "Games on the hardware backend"); tearing for a full screen game that asks
+(wp_tearing_control_v1, asynchronous page flips from Smithay's pull requests #1948 and #1949 in our fork) is built and tested
+headless, for frames that go to the screen directly only, but not seen on a GPU yet. Screen sharing through the portal (ScreenCast:
 yggdrasil-portal, the share picker and yggdrasil-screencast, packages/screencast) is built and tested headless, whole screens in
 shared memory, but not tried with a browser or OBS; screenshots and picked colours through the portal (the same backend)
 are tested headless but not tried with a program by hand. It is developed in a virtual machine, never on the live session, and the

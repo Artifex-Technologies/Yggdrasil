@@ -10,6 +10,7 @@ use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, UnderlyingStorage};
 use smithay::backend::renderer::gles::{GlesError, GlesFrame, GlesRenderer, GlesTexProgram};
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
+use smithay::backend::renderer::PresentationMode;
 use smithay::desktop::Window;
 use smithay::input::pointer::{Focus, GrabStartData};
 use smithay::reexports::calloop::LoopHandle;
@@ -995,6 +996,13 @@ impl Element for OpaqueElement {
     // never a scanout candidate: an overlay plane would show the buffer's alpha channel (see underlying_storage)
     fn kind(&self) -> Kind {
         Kind::Unspecified
+    }
+    // the game's wish for tearing (XWayland's wp_tearing_control for it) while it is drawn as it is (tearing.rs)
+    fn presentation_mode(&self) -> PresentationMode {
+        match self.change() {
+            None => self.inner.presentation_mode(),
+            Some(_) => PresentationMode::VSync,
+        }
     }
 }
 

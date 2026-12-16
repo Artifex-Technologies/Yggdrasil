@@ -297,6 +297,9 @@ struct Screen {
     hold: Option<crate::pacing::Hold>,
     /// its frame callbacks are owed when the hold ends: the pass drew nothing, so no flip sends them
     callbacks_due: bool,
+    /// what its last frame's picture on top asked for tearing (tearing.rs; headless never flips asynchronously: the `frames`
+    /// command shows it to the tests)
+    tear_ask: crate::tearing::Ask,
     /// the full screen window's commits drawn so far (a hold its own empty commit armed: `pacing::Hold::by_game`)
     game_drawn: u64,
     /// for the frame-times stream (frametimes.rs): the full screen window's commits in the last frame queued, and those when
@@ -460,6 +463,7 @@ impl Headless {
                     last_flip: None,
                     hold: None,
                     callbacks_due: false,
+                    tear_ask: crate::tearing::Ask::NotFull,
                     game_drawn: 0,
                     queued_game: 0,
                     queued_meta: None,
@@ -842,6 +846,7 @@ fn draw_gl(gl: &mut GlesRenderer, s: &mut Screen, app: &mut App, age: usize) -> 
     } else {
         (app.scene(gl, &s.output), [0.05, 0.05, 0.08, 1.0])
     };
+    s.tear_ask = crate::tearing::asked(&elements, &s.output, app.fullscreen_on(&s.output), |e| e.kind());
     let elements = g.filter.through(gl, &s.output, app.filter_matrix(), elements, clear);
     let mut fb = gl.bind(&mut g.target).ok()?;
     let r = s.damage.render_output(gl, &mut fb, age, &elements, clear).ok()?;
@@ -940,6 +945,7 @@ fn draw_screen(renderer: &mut PixmanRenderer, gl: Option<&mut GlesRenderer>, s: 
                 Ok(r) => Some((r.damage.is_some_and(|d| !d.is_empty()), r.states)),
                 Err(_) => None,
             };
+            s.tear_ask = crate::tearing::Ask::NotFull;
             if !app.power.is_on(&s.output) {
                 // switched off (wlr-output-power): black, as a screen that is off
                 let none: Vec<state::PixElem> = vec![];
@@ -949,6 +955,7 @@ fn draw_screen(renderer: &mut PixmanRenderer, gl: Option<&mut GlesRenderer>, s: 
                 changed(s.damage.render_output(renderer, &mut target, age, &elements, [0.0f32, 0.0, 0.0, 1.0]))
             } else {
                 let elements = app.scene(renderer, &s.output);
+                s.tear_ask = crate::tearing::asked(&elements, &s.output, app.fullscreen_on(&s.output), |e| e.kind());
                 changed(s.damage.render_output(renderer, &mut target, age, &elements, [0.05f32, 0.05, 0.08, 1.0]))
             }
         }
@@ -1199,6 +1206,14 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
             lines.extend(
                 h.screens.iter().map(|s| format!("output {} passes={} drawn={} flips={}", s.output.name(), s.passes, s.frames, s.flips)),
             );
+            lines.extend(h.screens.iter().map(|s| {
+                let ask = match s.tear_ask {
+                    crate::tearing::Ask::Asked => "asked",
+                    crate::tearing::Ask::Over(_) => "over",
+                    _ => "-",
+                };
+                format!("tearing {} {ask}", s.output.name())
+            }));
             Ok(lines)
         }
         ["key", combos @ ..] if !combos.is_empty() => {
