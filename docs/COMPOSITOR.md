@@ -76,7 +76,7 @@ it has run on hardware yet. Each part and its check:
 
 ## Headless: the hidden test mode
 
-    yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S]]... [--run COMMAND ...]
+    yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S[@HZ]]]... [--run COMMAND ...]
 
 (`--backend headless` is the same.) No window, no screen, no GPU and no input devices: each output is a picture in memory, drawn with
 Smithay's software renderer (pixman), so it runs in a CI container. Source: `src/headless.rs`.

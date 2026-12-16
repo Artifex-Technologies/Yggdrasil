@@ -2,9 +2,10 @@
 //! renderer (pixman), no screen, no GPU and no input devices. It lets Yggdrasil's own programs (the panel first) be tested on this
 //! compositor in a CI container.
 //!
-//!   yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S]]... [--run COMMAND ...]
-//!       --outputs N      N outputs side by side (default 1), each --size (default 1920x1080) at --scale (default 1)
-//!       --output WxH@S   one output of its own size and scale; repeat for more (instead of --outputs/--size/--scale)
+//!   yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S[@HZ]]]... [--run COMMAND ...]
+//!       --outputs N         N outputs side by side (default 1), each --size (default 1920x1080) at --scale (default 1)
+//!       --output WxH@S@HZ   one output of its own size, scale and refresh rate (60 Hz unless given); repeat for more
+//!                           (instead of --outputs/--size/--scale)
 //!   (`--backend headless` is the same as `--headless`.)
 //!
 //! With YGGDRASIL_COMPOSITOR_RENDERER=gles the screens are drawn with OpenGL ES instead, on Mesa's software device (llvmpipe:
@@ -24,11 +25,13 @@
 //!                                off (wlr-output-power) and " disabled" for one switched off (Settings, wlr-output-management)
 //!   resize NAME WxH              the output becomes a screen of that size: its own (preferred) mode, which it is set to
 //!   scale NAME S                 change an output's scale
-//!   add-output WxH[@S] [NAME]    a screen is plugged in (named HEADLESS-N, the next number, or NAME: eDP-1 is taken for a
+//!   add-output WxH[@S[@HZ]] [NAME]
+//!                                a screen is plugged in (named HEADLESS-N, the next number, or NAME: eDP-1 is taken for a
 //!                                laptop's own screen, as on the hardware), placed as Settings' file says or to the right of
 //!                                the others (a laptop's own screen first)
 //!   remove-output NAME           a screen is unplugged: its panels are closed, its windows move to the first screen
-//!   refuse-mode NAME WxH[@HZ]    from now on the screen's (pretend) GPU refuses that mode (60 Hz unless HZ says), as the
+//!   refuse-mode NAME WxH[@HZ]    from now on the screen's (pretend) GPU refuses that mode (60 Hz unless HZ says; its @ is the
+//!                                rate, where add-output's first @ is the scale), as the
 //!                                hardware backend's test commit can: a program asking for it through wlr-output-management
 //!                                is answered 'failed' (outputs.rs, `modes_taken`)
 //!   unplug NAME, replug NAME     a screen's link goes and comes back, as the hardware backend sees a connector: the screen is
@@ -54,7 +57,8 @@
 //!                                on them) and "passes N" (times the screens were looked at); for tests that nothing is drawn
 //!                                while nothing changes. Then "game NAME N" for each output: the commits of the full screen
 //!                                windows on it, the only ones that start a refresh under variable refresh on the hardware
-//!                                (udev.rs, `vrr_flip`)
+//!                                (udev.rs, `vrr_flip`). Then "output NAME passes=N drawn=N flips=N" for each screen: the
+//!                                passes that drew it, the frames with a change, and its (simulated) page flips
 //!   key COMBO...                 press and let go of keys, one combination after another: super+ctrl+2, Return, a,
 //!                                XF86AudioMute, ctrl (the left one; rctrl the right one)
 //!   key-down COMBO, key-up COMBO press keys and keep them down (a held key repeats its shortcut), let them go
@@ -109,12 +113,13 @@ use smithay::utils::Transform;
 
 use crate::state::{self, App};
 
-/// One virtual output: its size in pixels and its scale.
+/// One virtual output: its size in pixels, its scale and its refresh rate (Hz).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OutputSpec {
     pub w: i32,
     pub h: i32,
     pub scale: f64,
+    pub hz: f64,
 }
 
 /// The backend was asked for: `--headless`, `--backend headless` or `--backend=headless`.
@@ -136,14 +141,19 @@ pub fn parse_scale(s: &str) -> Option<f64> {
     (v.is_finite() && (0.25..=8.0).contains(&v)).then_some(v)
 }
 
-/// "1600x900" or "1600x900@1.5".
+/// A refresh rate from 1 to 1000 Hz.
+pub fn parse_hz(s: &str) -> Option<f64> {
+    let v = s.trim().parse::<f64>().ok()?;
+    (v.is_finite() && (1.0..=1000.0).contains(&v)).then_some(v)
+}
+
+/// "1600x900", "1600x900@1.5" or "1600x900@1.5@144" (the scale, then the refresh rate: 60 Hz unless given).
 pub fn parse_output(s: &str) -> Option<OutputSpec> {
-    let (size, scale) = match s.split_once('@') {
-        Some((a, b)) => (a, parse_scale(b)?),
-        None => (s, 1.0),
-    };
-    let (w, h) = parse_size(size)?;
-    Some(OutputSpec { w, h, scale })
+    let mut parts = s.split('@');
+    let (w, h) = parse_size(parts.next()?)?;
+    let scale = parts.next().map_or(Some(1.0), parse_scale)?;
+    let hz = parts.next().map_or(Some(60.0), parse_hz)?;
+    parts.next().is_none().then_some(OutputSpec { w, h, scale, hz })
 }
 
 /// The outputs asked for on the command line.
@@ -173,7 +183,10 @@ pub fn outputs_from(opts: &[String]) -> Result<Vec<OutputSpec>, String> {
             }
             "--output" => {
                 let v = value(i, "--output")?;
-                listed.push(parse_output(&v).ok_or_else(|| format!("--output {v}: give WIDTHxHEIGHT or WIDTHxHEIGHT@SCALE"))?);
+                listed.push(
+                    parse_output(&v)
+                        .ok_or_else(|| format!("--output {v}: give WIDTHxHEIGHT, WIDTHxHEIGHT@SCALE or WIDTHxHEIGHT@SCALE@HZ"))?,
+                );
                 i += 1;
             }
             _ => {}
@@ -181,7 +194,7 @@ pub fn outputs_from(opts: &[String]) -> Result<Vec<OutputSpec>, String> {
         i += 1;
     }
     if listed.is_empty() {
-        listed = vec![OutputSpec { w: size.0, h: size.1, scale }; count];
+        listed = vec![OutputSpec { w: size.0, h: size.1, scale, hz: 60.0 }; count];
     }
     Ok(listed)
 }
@@ -231,8 +244,8 @@ fn runtime_ok(dir: &Path, uid: u32, allow_shared: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// A virtual screen HEADLESS-n of this size and scale (its wl_output global and its place come with `App::add_output`).
-/// A virtual screen named `name` (HEADLESS-N, or as the kernel names a real one: eDP-1, HDMI-A-1).
+/// A virtual screen named `name` (HEADLESS-N, or as the kernel names a real one: eDP-1, HDMI-A-1) of this size, scale and
+/// refresh rate (its wl_output global and its place come with `App::add_output`).
 pub fn make_output(name: String, s: &OutputSpec) -> Output {
     let o = Output::new(
         name,
@@ -244,7 +257,7 @@ pub fn make_output(name: String, s: &OutputSpec) -> Output {
             serial_number: String::new(),
         },
     );
-    let mode = Mode { size: (s.w, s.h).into(), refresh: 60_000 };
+    let mode = Mode { size: (s.w, s.h).into(), refresh: (s.hz * 1000.0).round() as i32 };
     o.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Fractional(s.scale)), None);
     o.set_preferred(mode);
     o
@@ -266,6 +279,38 @@ struct Screen {
     changed: bool,
     /// drawn with OpenGL ES: the picture on the GPU it is drawn into, and the colour filter's pass
     gl: Option<GlScreen>,
+    /// something changed on it since it was last drawn, and a program's commit did (`commit_dirty`)
+    dirty: bool,
+    commit_dirty: bool,
+    /// its vblank grid: from here on, a vblank every refresh (`pacing::period_of`), as a screen's own
+    epoch: Instant,
+    /// a frame with a change was drawn: it is shown (a simulated page flip) at this vblank, and the screen is not drawn again
+    /// before then
+    queued_until: Option<Instant>,
+    /// its last simulated flip
+    last_flip: Option<Instant>,
+    /// after a pass that drew nothing: not drawn again before this vblank, unless the change may go through (`pacing::held`)
+    hold: Option<crate::pacing::Hold>,
+    /// its frame callbacks are owed when the hold ends: the pass drew nothing, so no flip sends them
+    callbacks_due: bool,
+    /// the full screen window's commits drawn so far (a hold its own empty commit armed: `pacing::Hold::by_game`)
+    game_drawn: u64,
+    /// the `frames` command's `output` line: passes over it, frames drawn with a change, flips
+    passes: u64,
+    frames: u64,
+    flips: u64,
+}
+
+impl Screen {
+    /// One refresh of the screen's mode.
+    fn period(&self) -> Duration {
+        crate::pacing::period_of(self.output.current_mode().map_or(60_000, |m| m.refresh))
+    }
+
+    /// The vblank after `now` on its grid.
+    fn next_vblank(&self, now: Instant) -> Instant {
+        crate::pacing::next_vblank(Some(self.last_flip.unwrap_or(self.epoch)), self.period(), now, false)
+    }
 }
 
 struct GlScreen {
@@ -281,9 +326,10 @@ pub struct Headless {
     screens: Vec<Screen>,
     /// the number the next screen plugged in gets (HEADLESS-n; never one used before)
     next: usize,
-    /// a frame is already on its way (the wake-ups before it are folded into it)
+    /// a pass is already asked for (the wake-ups before it are folded into it)
     pending: bool,
-    last: Instant,
+    /// the timer for the next simulated flip or the end of a hold (`arm`): when it fires, and its source
+    timer: Option<(Instant, smithay::reexports::calloop::RegistrationToken)>,
     /// The control socket's watchers (control.rs).
     control: crate::control::Control,
     /// Frames drawn with a change on a screen, and passes over the screens (the `frames` command).
@@ -295,8 +341,8 @@ pub struct Headless {
 
 /// The commands, for an unknown one's answer: this backend's own (`command`), the common ones (control.rs) and the tools'
 /// (wmctl.rs).
-const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, add-output WxH[@S] [NAME], remove-output NAME, \
-                     refuse-mode NAME WxH[@HZ], unplug NAME, replug NAME, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
+const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, add-output WxH[@S[@HZ]] [NAME] (S the scale), \
+                     remove-output NAME, refuse-mode NAME WxH[@HZ] (HZ the rate), unplug NAME, replug NAME, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
                      lock, switcher, hint, frames, key COMBO..., key-down COMBO, key-up COMBO, type TEXT, pointer X Y, click [BUTTON], \
                      press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], input, leds, touch-down ID X Y, \
                      touch-move ID X Y, touch-up ID, touch-cancel, clock [stop|run|+MS], watch, quit; for the tools: clients, \
@@ -329,9 +375,6 @@ const OWN: [&str; 21] = [
     "clock",
     "frames",
 ];
-
-/// About 60 frames a second at most, however often programs commit.
-const FRAME: Duration = Duration::from_millis(16);
 
 fn new_image(renderer: &mut PixmanRenderer, o: &Output) -> Result<Image<'static, 'static>, String> {
     let size = o.current_mode().map(|m| m.size).unwrap_or((1, 1).into());
@@ -368,7 +411,7 @@ impl Headless {
             screens: vec![],
             next,
             pending: false,
-            last: Instant::now() - FRAME,
+            timer: None,
             control: Default::default(),
             drawn: 0,
             passes: 0,
@@ -391,16 +434,58 @@ impl Headless {
                     drawn: false,
                     changed: true,
                     gl: None,
+                    dirty: true,
+                    commit_dirty: false,
+                    epoch: Instant::now(),
+                    queued_until: None,
+                    last_flip: None,
+                    hold: None,
+                    callbacks_due: false,
+                    game_drawn: 0,
+                    passes: 0,
+                    frames: 0,
+                    flips: 0,
                 }),
                 Err(e) => eprintln!("yggdrasil-compositor: {e}"),
             }
         }
     }
 
-    /// Draw every output (only what changed), then tell the programs their frame is done.
-    fn render(&mut self, app: &mut App) {
+    /// The screens that changed (`App::take_dirty`) are to be drawn, and whether a program's commit changed them.
+    fn mark(&mut self, changed: &state::Dirty) {
+        for s in &mut self.screens {
+            if changed.all {
+                s.dirty = true;
+                s.commit_dirty |= changed.all_by_commit;
+            }
+            if let Some((_, by_commit)) = changed.outputs.iter().find(|(o, _)| *o == s.output) {
+                s.dirty = true;
+                s.commit_dirty |= by_commit;
+            }
+        }
+    }
+
+    /// One pass, as the hardware backend's vblanks and draws go: each screen whose queued frame's vblank has come flips (its
+    /// frame callbacks go out, timed at that vblank), a screen whose hold ended sends the callbacks it owes, and each screen
+    /// that changed and is neither queued nor held is drawn. A frame with a change is queued for the next vblank on the
+    /// screen's grid; one with none holds the screen until then. With `all` (a screenshot shows what is pending) every screen
+    /// is drawn now, held, queued or not. The work that follows every pass is done whichever screens were drawn.
+    fn pass(&mut self, app: &mut App, all: bool) {
         self.sync(app);
         self.passes += 1;
+        let now = Instant::now();
+        let mono = app.mono_now();
+        for s in &mut self.screens {
+            if let Some(vblank) = s.queued_until.filter(|v| *v <= now) {
+                (s.queued_until, s.last_flip, s.callbacks_due) = (None, Some(vblank), false);
+                s.flips += 1;
+                app.send_frames_on(&s.output, mono.saturating_sub(now - vblank));
+            }
+            if s.callbacks_due && s.hold.is_none_or(|h| h.until <= now) {
+                (s.callbacks_due, s.hold) = (false, None);
+                app.send_frames_on(&s.output, mono);
+            }
+        }
         // a window that has just closed: its last picture, from the screen, for its closing animation (not while the screens are
         // drawn through a colour filter: the picture would be filtered twice)
         let filtered = self.gl.is_some() && app.filter_matrix().is_some();
@@ -412,81 +497,59 @@ impl Headless {
         }
         app.closing.retain(|c| c.picture.is_some());
         for s in &mut self.screens {
-            let size = s.output.current_mode().map(|m| m.size).unwrap_or_default();
-            if s.image.width() as i32 != size.w || s.image.height() as i32 != size.h {
-                match new_image(&mut self.renderer, &s.output) {
-                    Ok(img) => {
-                        s.image = img;
-                        s.damage = OutputDamageTracker::from_output(&s.output);
-                        s.drawn = false;
-                        s.gl = None;
-                    }
-                    Err(e) => {
-                        eprintln!("yggdrasil-compositor: {e}");
-                        continue;
-                    }
-                }
-            }
-            let age = if s.drawn { 1 } else { 0 };
-            if let Some(gl) = self.gl.as_deref_mut() {
-                let done = draw_gl(gl, s, app, age);
-                if let Some((_, states)) = &done {
-                    app.update_primary_scanout(&s.output, states);
-                }
-                let done = done.map(|(changed, _)| changed);
-                s.drawn = done.is_some();
-                self.drawn += done.unwrap_or(false) as u64;
-                s.changed |= done.unwrap_or(false) || age == 0;
-                if done == Some(true) && !app.capture.sessions.is_empty() {
-                    app.capture_output_changed(&s.output, false);
-                }
+            let game = app.game_commits(&s.output).count;
+            let held = crate::pacing::held(s.hold, now, s.commit_dirty, game != s.game_drawn);
+            // a copy of the screen asked for gets what it shows now (the hardware draws a copy anew): a screen that changed
+            // is drawn for it, queued or held
+            let copied = s.dirty && copy_asked(app, &s.output);
+            if !all && !copied && !(s.dirty && s.queued_until.is_none() && held.is_none()) {
                 continue;
             }
-            let Ok(mut target) = self.renderer.bind(&mut s.image) else { continue };
-            let changed = |r: Result<smithay::backend::renderer::damage::RenderOutputResult<'_>, _>| match r {
-                Ok(r) => Some((r.damage.is_some_and(|d| !d.is_empty()), r.states)),
-                Err(_) => None,
-            };
-            let done = if !app.power.is_on(&s.output) {
-                // switched off (wlr-output-power): black, as a screen that is off
-                let none: Vec<state::PixElem> = vec![];
-                changed(s.damage.render_output(&mut self.renderer, &mut target, age, &none, [0.0f32, 0.0, 0.0, 1.0]))
-            } else if app.locked {
-                let elements = app.lock_elements(&mut self.renderer, &s.output);
-                changed(s.damage.render_output(&mut self.renderer, &mut target, age, &elements, [0.0f32, 0.0, 0.0, 1.0]))
-            } else {
-                let elements = app.scene(&mut self.renderer, &s.output);
-                changed(s.damage.render_output(&mut self.renderer, &mut target, age, &elements, [0.05f32, 0.05, 0.08, 1.0]))
-            };
-            // which screen times each surface (a screen switched off has none drawn: its surfaces lose it)
-            if let Some((_, states)) = &done {
-                app.update_primary_scanout(&s.output, states);
-            }
-            let done = done.map(|(changed, _)| changed);
-            s.drawn = done.is_some();
+            let (by_commit, by_game) = (std::mem::take(&mut s.commit_dirty), game != s.game_drawn);
+            (s.dirty, s.game_drawn) = (false, game);
+            s.passes += 1;
+            let done = draw_screen(&mut self.renderer, self.gl.as_deref_mut(), s, app);
             self.drawn += done.unwrap_or(false) as u64;
-            s.changed |= done.unwrap_or(false) || age == 0;
-            if done == Some(true) && !app.capture.sessions.is_empty() {
-                app.capture_output_changed(&s.output, false);
+            let now = Instant::now();
+            match done {
+                Some(true) => {
+                    s.frames += 1;
+                    s.queued_until = s.queued_until.or(Some(s.next_vblank(now)));
+                    (s.hold, s.callbacks_due) = (None, false);
+                }
+                // a frame on its way sends the callbacks at its flip
+                Some(false) if s.queued_until.is_some() => {}
+                Some(false) => {
+                    s.hold = Some(crate::pacing::Hold { until: s.next_vblank(now), strict: by_commit, by_game });
+                    s.callbacks_due = true;
+                }
+                None => {
+                    s.hold = Some(crate::pacing::Hold { until: now + s.period(), strict: true, by_game: false });
+                    s.callbacks_due = true;
+                }
             }
         }
         self.serve_copies(app);
         self.serve_captures(app);
         self.look_at_corners(app);
-        self.last = Instant::now();
-        // an animation running: the next frame (at most one every 16 ms)
+        // an animation running: its next frame, at each screen's own rate
         if app.animating() {
             app.wake();
-        }
-        let t = app.mono_now();
-        for s in &self.screens {
-            app.send_frames_on(&s.output, t);
         }
         app.space.refresh();
         app.foreign_refresh();
         app.workspaces_refresh();
         app.popups.cleanup();
         let _ = app.display_handle.flush_clients();
+    }
+
+    /// When the next pass is due without a wake-up: the earliest queued frame's vblank, or the end of a hold on a screen that
+    /// is to be drawn or owes its callbacks. None while nothing waits.
+    fn due(&self) -> Option<Instant> {
+        self.screens
+            .iter()
+            .flat_map(|s| s.queued_until.into_iter().chain(s.hold.filter(|_| s.dirty || s.callbacks_due).map(|h| h.until)))
+            .min()
     }
 
     /// The screen copies asked for (wlr-screencopy), made from the pictures just drawn. A copy that waits for a change waits on.
@@ -771,6 +834,91 @@ fn write_png(image: &Image<'static, 'static>, path: &Path, pointer: Option<(&cra
 }
 
 /// Run the headless backend until `quit` (or the loop is stopped). The outputs are already mapped in the space.
+/// Whether a copy of the screen `o` waits to be made from its picture: wlr-screencopy's, or a screen's ext-image-copy-capture.
+fn copy_asked(app: &App, o: &Output) -> bool {
+    app.screencopy.pending.iter().any(|c| c.output == *o)
+        || app.capture.pending.iter().any(|p| {
+            app.capture.sessions.iter().any(|s| s.resource == p.session && matches!(&s.source, crate::capture::Source::Output(x) if x == o))
+        })
+}
+
+/// Draw one screen (only what changed): Some(something changed), or None when it could not be drawn. Which screen times each
+/// surface follows from what was drawn (a screen switched off has nothing drawn: its surfaces lose it).
+fn draw_screen(renderer: &mut PixmanRenderer, gl: Option<&mut GlesRenderer>, s: &mut Screen, app: &mut App) -> Option<bool> {
+    let size = s.output.current_mode().map(|m| m.size).unwrap_or_default();
+    if s.image.width() as i32 != size.w || s.image.height() as i32 != size.h {
+        match new_image(renderer, &s.output) {
+            Ok(img) => {
+                s.image = img;
+                s.damage = OutputDamageTracker::from_output(&s.output);
+                s.drawn = false;
+                s.gl = None;
+            }
+            Err(e) => {
+                eprintln!("yggdrasil-compositor: {e}");
+                return None;
+            }
+        }
+    }
+    let age = if s.drawn { 1 } else { 0 };
+    let done = match gl {
+        Some(gl) => draw_gl(gl, s, app, age),
+        None => {
+            let mut target = renderer.bind(&mut s.image).ok()?;
+            let changed = |r: Result<smithay::backend::renderer::damage::RenderOutputResult<'_>, _>| match r {
+                Ok(r) => Some((r.damage.is_some_and(|d| !d.is_empty()), r.states)),
+                Err(_) => None,
+            };
+            if !app.power.is_on(&s.output) {
+                // switched off (wlr-output-power): black, as a screen that is off
+                let none: Vec<state::PixElem> = vec![];
+                changed(s.damage.render_output(renderer, &mut target, age, &none, [0.0f32, 0.0, 0.0, 1.0]))
+            } else if app.locked {
+                let elements = app.lock_elements(renderer, &s.output);
+                changed(s.damage.render_output(renderer, &mut target, age, &elements, [0.0f32, 0.0, 0.0, 1.0]))
+            } else {
+                let elements = app.scene(renderer, &s.output);
+                changed(s.damage.render_output(renderer, &mut target, age, &elements, [0.05f32, 0.05, 0.08, 1.0]))
+            }
+        }
+    };
+    if let Some((_, states)) = &done {
+        app.update_primary_scanout(&s.output, states);
+    }
+    let done = done.map(|(changed, _)| changed);
+    s.drawn = done.is_some();
+    s.changed |= done.unwrap_or(false) || age == 0;
+    if done == Some(true) && !app.capture.sessions.is_empty() {
+        app.capture_output_changed(&s.output, false);
+    }
+    done
+}
+
+/// The timer for the next pass no wake-up asks for (`Headless::due`): set for it, moved when it changes, taken away when
+/// nothing waits, so a compositor at rest has none.
+fn arm(h: &Rc<RefCell<Headless>>, app: &App) {
+    let mut b = h.borrow_mut();
+    let at = b.due();
+    if b.timer.map(|(t, _)| t) == at {
+        return;
+    }
+    if let Some((_, token)) = b.timer.take() {
+        app.loop_handle.remove(token);
+    }
+    let Some(at) = at else { return };
+    let h2 = h.clone();
+    let armed = app.loop_handle.insert_source(Timer::from_deadline(at), move |_, _, app| {
+        {
+            let mut b = h2.borrow_mut();
+            b.timer = None;
+            b.pass(app, false);
+        }
+        arm(&h2, app);
+        TimeoutAction::Drop
+    });
+    b.timer = armed.ok().map(|token| (at, token));
+}
+
 pub fn run(
     mut event_loop: EventLoop<'static, App>,
     mut app: App,
@@ -788,22 +936,25 @@ pub fn run(
     // a closing window's last picture can be taken from the screens in memory
     app.pictures_of_closing = true;
 
-    // a wake-up (a commit, a setting, a command) draws soon: right away when the last frame is old enough, else at the next tick
+    // a wake-up (a commit, a setting, a command): the screens it changed are drawn in a pass once this turn of the loop is
+    // done, each when it is neither queued nor held (`pass`)
     let (h2, handle2) = (h.clone(), handle.clone());
     handle.insert_source(ping_source, move |_, _, app| {
-        app.take_dirty();
+        let changed = app.take_dirty();
         let mut b = h2.borrow_mut();
+        b.mark(&changed);
         if b.pending {
             return;
         }
         b.pending = true;
-        let delay = (b.last + FRAME).saturating_duration_since(Instant::now());
         let h3 = h2.clone();
-        let _ = handle2.insert_source(Timer::from_duration(delay), move |_, _, app| {
-            let mut b = h3.borrow_mut();
-            b.pending = false;
-            b.render(app);
-            TimeoutAction::Drop
+        handle2.insert_idle(move |app| {
+            {
+                let mut b = h3.borrow_mut();
+                b.pending = false;
+                b.pass(app, false);
+            }
+            arm(&h3, app);
         });
     })?;
     app.wake();
@@ -812,10 +963,14 @@ pub fn run(
     let h4 = h.clone();
     handle.insert_source(Generic::new(listener, Interest::READ, LoopMode::Level), move |_, l, app| {
         while let Ok((stream, _)) = l.accept() {
-            let mut b = h4.borrow_mut();
-            let mut control = std::mem::take(&mut b.control);
-            control.serve(stream, app, &mut |words, app| command(words, app, &mut b), USAGE);
-            b.control = control;
+            {
+                let mut b = h4.borrow_mut();
+                let mut control = std::mem::take(&mut b.control);
+                control.serve(stream, app, &mut |words, app| command(words, app, &mut b), USAGE);
+                b.control = control;
+            }
+            // a screenshot draws what is pending: a frame it drew waits for its vblank
+            arm(&h4, app);
         }
         Ok(PostAction::Continue)
     })?;
@@ -892,7 +1047,8 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
         ["resize", name, size] => {
             let o = output(name, app)?;
             let (w, hh) = parse_size(size).ok_or_else(|| format!("{size}: give WIDTHxHEIGHT"))?;
-            let mode = Mode { size: (w, hh).into(), refresh: 60_000 };
+            // at the refresh it has
+            let mode = Mode { size: (w, hh).into(), refresh: o.current_mode().map_or(60_000, |m| m.refresh) };
             // another screen of this size: its own mode is that one, and the old one is gone (once the windows have seen where
             // the screen was: with its mode deleted first it had no size)
             let olds: Vec<Mode> = [o.current_mode(), o.preferred_mode()].into_iter().flatten().filter(|m| *m != mode).collect();
@@ -906,7 +1062,8 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
             Ok(vec![])
         }
         ["add-output", spec, named @ ..] if named.len() <= 1 => {
-            let spec = parse_output(spec).ok_or_else(|| format!("{spec}: give WIDTHxHEIGHT or WIDTHxHEIGHT@SCALE"))?;
+            let spec =
+                parse_output(spec).ok_or_else(|| format!("{spec}: give WIDTHxHEIGHT, WIDTHxHEIGHT@SCALE or WIDTHxHEIGHT@SCALE@HZ"))?;
             if app.heads.list.len() >= 16 {
                 return Err("16 outputs at most".into());
             }
@@ -949,7 +1106,7 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
             if app.head(name).is_none_or(|hd| !hd.enabled) {
                 return Err(format!("no output {name} that is on"));
             }
-            h.render(app);
+            h.pass(app, true);
             let o = output(name, app)?;
             let pointer = if rest.is_empty() { None } else { app.pointer_picture(&o) };
             let s = h.screen(name).ok_or("the output went away")?;
@@ -959,6 +1116,9 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
         ["frames"] => {
             let mut lines = vec![format!("drawn {}", h.drawn), format!("passes {}", h.passes)];
             lines.extend(app.space.outputs().map(|o| format!("game {} {}", o.name(), app.game_commits(o).count)));
+            lines.extend(
+                h.screens.iter().map(|s| format!("output {} passes={} drawn={} flips={}", s.output.name(), s.passes, s.frames, s.flips)),
+            );
             Ok(lines)
         }
         ["key", combos @ ..] if !combos.is_empty() => {
@@ -1220,18 +1380,36 @@ mod tests {
         assert_eq!(parse_size("1600x900"), Some((1600, 900)));
         assert_eq!(parse_size("0x900"), None);
         assert_eq!(parse_size("1600"), None);
-        assert_eq!(parse_output("1280x720@1.5"), Some(OutputSpec { w: 1280, h: 720, scale: 1.5 }));
+        assert_eq!(parse_output("1280x720@1.5"), Some(OutputSpec { w: 1280, h: 720, scale: 1.5, hz: 60.0 }));
         assert_eq!(parse_output("1280x720@0"), None);
         assert_eq!(parse_scale("nan"), None);
+        // the refresh rate after the scale: 1 to 1000 Hz, 60 unless given
+        assert_eq!(parse_output("640x480"), Some(OutputSpec { w: 640, h: 480, scale: 1.0, hz: 60.0 }));
+        assert_eq!(parse_output("640x480@1@30"), Some(OutputSpec { w: 640, h: 480, scale: 1.0, hz: 30.0 }));
+        assert_eq!(parse_output("2560x1440@1.25@143.97"), Some(OutputSpec { w: 2560, h: 1440, scale: 1.25, hz: 143.97 }));
+        for bad in ["640x480@1@0", "640x480@1@1001", "640x480@1@nan", "640x480@1@", "640x480@1@60@2", "640x480@@60"] {
+            assert_eq!(parse_output(bad), None, "{bad}");
+        }
+        // a screen made at 143.97 Hz has that rate, in mHz as a mode has it
+        let o = make_output("HEADLESS-1".into(), &OutputSpec { w: 800, h: 600, scale: 1.0, hz: 143.97 });
+        assert_eq!(o.current_mode().map(|m| m.refresh), Some(143_970));
     }
 
     #[test]
     fn outputs_on_the_command_line() {
-        assert_eq!(outputs_from(&v(&["--headless"])).unwrap(), vec![OutputSpec { w: 1920, h: 1080, scale: 1.0 }]);
+        assert_eq!(outputs_from(&v(&["--headless"])).unwrap(), vec![OutputSpec { w: 1920, h: 1080, scale: 1.0, hz: 60.0 }]);
         let two = outputs_from(&v(&["--headless", "--outputs", "2", "--size", "800x600", "--scale", "2"])).unwrap();
-        assert_eq!(two, vec![OutputSpec { w: 800, h: 600, scale: 2.0 }; 2]);
-        let listed = outputs_from(&v(&["--output", "1600x900", "--output", "1280x720@1.25"])).unwrap();
-        assert_eq!(listed, vec![OutputSpec { w: 1600, h: 900, scale: 1.0 }, OutputSpec { w: 1280, h: 720, scale: 1.25 }]);
+        assert_eq!(two, vec![OutputSpec { w: 800, h: 600, scale: 2.0, hz: 60.0 }; 2]);
+        let listed = outputs_from(&v(&["--output", "1600x900", "--output", "1280x720@1.25", "--output", "640x480@1@30"])).unwrap();
+        assert_eq!(
+            listed,
+            vec![
+                OutputSpec { w: 1600, h: 900, scale: 1.0, hz: 60.0 },
+                OutputSpec { w: 1280, h: 720, scale: 1.25, hz: 60.0 },
+                OutputSpec { w: 640, h: 480, scale: 1.0, hz: 30.0 }
+            ]
+        );
+        assert!(outputs_from(&v(&["--output", "640x480@1@2000"])).is_err());
         assert!(outputs_from(&v(&["--size", "big"])).is_err());
         assert!(outputs_from(&v(&["--outputs"])).is_err());
     }

@@ -6,7 +6,7 @@
 //!   yggdrasil-compositor [OPTIONS] [--run COMMAND ARGS... [--run COMMAND ...]]
 //!       opens a window and serves a Wayland socket (its name is printed as WAYLAND_DISPLAY=...);
 //!       programs given with --run are started inside it (options go before the first --run)
-//!   yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S]]... [--run ...]
+//!   yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S[@HZ]]]... [--run ...]
 //!       no window, no GPU: outputs drawn in memory with the software renderer, a control socket for tests (headless.rs)
 //!   yggdrasil-compositor --drm [--run ...]
 //!       the hardware backend: drives the screens itself, started from a text console (udev.rs)

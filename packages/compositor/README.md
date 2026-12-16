@@ -11,7 +11,7 @@ and screen in a virtual machine). The nested mode, XWayland and what was tried b
 
 ## The headless test mode
 
-    yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S]]... [--run COMMAND ...]
+    yggdrasil-compositor --headless [--outputs N] [--size WxH] [--scale S] [--output WxH[@S[@HZ]]]... [--run COMMAND ...]
 
 No window, no screen, no GPU and no input device: every output is a picture in memory drawn by pixman (software).
 `YGGDRASIL_COMPOSITOR_RENDERER=gles` draws the screens with OpenGL ES instead, on Mesa's software device (llvmpipe: still no
