@@ -21,5 +21,18 @@ the screen stops changing. The installer pictures use `yggdrasil-installer --dem
 (a stand-in password check). The `fastfetch` picture, for Labyrinth OS's own pages, is the system's Ghostty with someone
 typing `fastfetch`: Labyrinth's Ghostty settings and fastfetch's logo and colours are copied into `tests/screenshots/ghostty` and
 `tests/screenshots/fastfetch`, and every line fastfetch prints there is a made-up value written in that config, so nothing is
-read from the computer that makes the picture (it needs `ghostty` and `fastfetch` installed). A new picture is one `shot` line in the script, and a click or typing before it one `ACTIONS` entry.
+read from the computer that makes the picture (it needs `ghostty` and `fastfetch` installed). The icons are **Liki** ([LIKI.md](LIKI.md)), as a new Labyrinth account has it: the
+example account's `appearance.conf` says `icons = Liki`, and inside the sandbox this build's `liki-build` (built with the rest,
+debug) makes the package's pack (`--natives-only`, into `/usr/share/icons/Liki`, an empty folder laid over this computer's on a
+throw-away layer, so it does not matter whether `liki-icon-theme` is installed here) and the account's own in
+`/home/example/.local/share/icons/Liki`, with a new account's shape and style (glyph, brand) and its accent. Both read the logos
+from this repository (`packages/liki/share`, through `LIKI_BRAND_ICONS`) and the apps installed as the sandbox sees them (this
+computer's `/usr/share/applications`, read-only), and write nowhere outside the sandbox. In CI the account's pack is made the
+same way and the container's `/usr/share/icons` is left as it is. Fylgja's Top apps and number of processes are made up too
+(`tests/screenshots/panel-fixture.json`). The desktop is an Intel Core i9-9900K with a GeForce RTX 2080 Ti (and the
+processor's UHD Graphics 630): `tests/screenshots/proc/cpuinfo`, the cards' sysfs files in `tests/screenshots/drm`, and the
+NVIDIA card's numbers from stand-ins, `nvidia-smi` for Fylgja (`tests/screenshots/bin/standin`) and `libnvidia-ml.so.1` for the
+Task Manager (`tests/screenshots/nvml`, a small Rust library the script builds); Settings reads the cards from its fixture's
+`lspci`. The laptop keeps its own processor (`tests/screenshots/laptop/proc/cpuinfo`).
+A new picture is one `shot` line in the script, and a click or typing before it one `ACTIONS` entry.
 CI's `compositor-headless` job runs it on Settings' pages, so it keeps working.

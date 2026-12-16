@@ -288,6 +288,24 @@ pub fn fixture_snapshot(snap: &mut crate::fylgja::Snapshot) {
     }
 }
 
+/// Fylgja's Stats from the fixture (`fixture`): its "Top apps" (`"top_apps": [[PROGRAM, CPU %, RAM MB], ...]`) and its number
+/// of processes (`"procs": N`), each None when the fixture names none.
+pub fn fixture_stats() -> (Option<Vec<crate::stats::TopApp>>, Option<u32>) {
+    let Some(f) = fixture() else { return (None, None) };
+    let apps = f.get("top_apps").and_then(|v| v.as_array()).map(|list| {
+        list.iter()
+            .filter_map(|a| {
+                Some(crate::stats::TopApp {
+                    comm: a.get(0)?.as_str()?.to_string(),
+                    cpu: a.get(1)?.as_f64()? as f32,
+                    rss_mb: a.get(2)?.as_u64()?,
+                })
+            })
+            .collect()
+    });
+    (apps, f.get("procs").and_then(|v| v.as_u64()).map(|n| n as u32))
+}
+
 /// Quick settings' own readings with the fixture's over them; true when it names the networks and the devices (none are read
 /// then).
 fn fixture_quick(q: &mut QSnap) -> bool {

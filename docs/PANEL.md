@@ -189,7 +189,7 @@ size.
 
 ![Settings > Appearance > Taskbar, with the taskbar at the bottom](../assets/screenshots/settings-appearance-taskbar-windows.png)
 
-The pictures' notifications, Wi-Fi, Bluetooth, sound and what plays are made up (`tests/screenshots/panel-fixture.json`, read by a debug build
+The pictures' notifications, Wi-Fi, Bluetooth, sound, what plays, and Fylgja's Top apps and number of processes are made up (`tests/screenshots/panel-fixture.json`, read by a debug build
 of the panel named in `YGGDRASIL_PANEL_FIXTURE`; a release build never reads it).
 
 Tested: `packages/panel/src/taskbar.rs` (the edge a drag points at, where the cards go on each edge, where the apps go, the menu

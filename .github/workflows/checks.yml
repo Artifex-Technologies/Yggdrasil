@@ -186,6 +186,10 @@ jobs:
       - name: The screenshot command still runs (scripts/screenshots.sh, a few of Settings' pages; the pictures are not compared)
         timeout-minutes: 10
         run: |
+          # the two programs the script needs that the steps above don't build: liki-build (the sandbox's icons) and the
+          # stand-in NVML library (the desktop's graphics card)
+          (cd packages/liki && cargo build --locked)
+          (cd tests/screenshots/nvml && cargo build --locked)
           scripts/screenshots.sh --no-build --out "$RUNNER_TEMP/shots" --only '^settings-(network|displays|power|about)'
           test "$(ls "$RUNNER_TEMP"/shots/*.png | wc -l)" = "$(scripts/screenshots.sh --list --only '^settings-(network|displays|power|about)' | wc -l)"
   recipes:
