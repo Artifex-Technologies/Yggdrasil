@@ -93,7 +93,7 @@ use smithay::backend::drm::compositor::PrimaryPlaneElement;
 use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
 use smithay::backend::drm::output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements};
 use smithay::backend::drm::VrrSupport;
-use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, NodeType};
+use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmNode, NodeType};
 use smithay::backend::egl::context::ContextPriority;
 use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
 use smithay::backend::input::InputEvent;
@@ -108,12 +108,14 @@ use smithay::backend::renderer::{ImportDma, ImportEgl, ImportMemWl};
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{self, UdevBackend, UdevEvent};
+use smithay::desktop::utils::OutputPresentationFeedback;
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode as LoopMode, PostAction, RegistrationToken};
 use smithay::reexports::drm::control::{connector, crtc, property, Device as _, ModeTypeFlags, ResourceHandle};
 use smithay::reexports::input::{AccelProfile, DeviceCapability, Libinput};
+use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as FeedbackKind;
 use smithay::wayland::dmabuf::DmabufFeedback;
 
 use crate::input::{DeviceInfo, Kind as InputKind};
@@ -176,13 +178,15 @@ type DumbOut = DrmOutput<Rc<RefCell<DumbAllocator>>, DrmDeviceFd, FrameMeta, Drm
 
 /// What a queued frame carries to its page flip (`frame_submitted`), for the frame-times stream (frametimes.rs): the full
 /// screen window's commits when it was queued (`game.last`, its last commit, gives commit_us), whether the frame has a new
-/// one of them, whether a window went to the screen directly, and whether variable refresh was on.
+/// one of them, whether a window went to the screen directly, and whether variable refresh was on; and the presentation
+/// feedback the flip answers (present.rs; a frame that is never shown drops it, and each is told it was discarded).
 #[derive(Debug)]
 struct FrameMeta {
     game: GameCommits,
     game_frame: bool,
     direct: bool,
     vrr: bool,
+    feedback: Vec<OutputPresentationFeedback>,
 }
 
 /// A GPU's way of drawing and its screens' manager.
@@ -230,6 +234,9 @@ struct Screen {
     hold: Option<crate::pacing::Hold>,
     /// its frame callbacks are owed when the hold ends: the pass drew nothing, so no flip sends them
     callbacks_due: bool,
+    /// the presentation feedback of passes that drew nothing: answered at the vblank the hold ends at, or by the next frame's
+    /// flip (present.rs)
+    empty_feedback: Vec<OutputPresentationFeedback>,
     /// when its last page flip happened (the kernel's time for it); the vblank grid starts there
     last_flip: Option<Instant>,
     /// the same on CLOCK_MONOTONIC, and the last flip that showed a new frame of the full screen window (frame-times'
@@ -370,6 +377,8 @@ pub struct Udev {
     input_seen: Option<yggdrasil_wm::input::InputConf>,
     /// a draw is already asked for (the wake-ups of one pass are folded into it)
     idle_pending: bool,
+    /// the screens that queued a frame in this pass: their fifo updates are latched once the backend is let go (present.rs)
+    latched: Vec<Output>,
     /// the timer for screens held after a pass that drew nothing (`pacing::held`): when it fires, and its source
     hold_timer: Option<(Instant, RegistrationToken)>,
     /// the watchdog for page flips that do not come (`watch_flips`) runs
@@ -429,6 +438,7 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
         copy_changed: HashSet::new(),
         input_seen: None,
         idle_pending: false,
+        latched: vec![],
         hold_timer: None,
         flip_watch: false,
         stuck_noted: false,
@@ -557,6 +567,10 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
                     Gpu::Pixman { manager, .. } => manager.pause(),
                 }
             }
+            drop(b);
+            // nothing is shown now: a game's fifo updates and the feedback asked for go by the slow pass (present.rs)
+            app.session_paused = true;
+            app.arm_frame_fallback();
         }
         SessionEvent::ActivateSession => {
             {
@@ -582,6 +596,8 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
                         s.off = false;
                         s.last_flip = None;
                         s.hold = None;
+                        // what passes that drew nothing owed is not shown now: discarded
+                        s.empty_feedback.clear();
                         s.gamma = None;
                         s.matrix = None;
                         match &s.drm {
@@ -596,6 +612,7 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
             for n in nodes {
                 device_changed(&u, app, n);
             }
+            app.session_paused = false;
             // the flip watchdog stopped with the switch: it looks again if a frame is on its way already
             watch_flips(&u, app);
             app.wake();
@@ -1516,6 +1533,7 @@ fn scan(
                         commit_dirty: false,
                         hold: None,
                         callbacks_due: false,
+                        empty_feedback: vec![],
                         last_flip: None,
                         last_flip_mono: None,
                         last_game_flip: None,
@@ -1944,22 +1962,28 @@ fn draw_all(udev: &Rc<RefCell<Udev>>, app: &mut App) {
         return;
     }
     let now = Instant::now();
-    let due: Vec<Output> = {
+    let due: Vec<(Output, Vec<OutputPresentationFeedback>, Instant)> = {
         let mut b = udev.borrow_mut();
         b.devices
             .values_mut()
             .flat_map(|d| d.screens.values_mut())
             .filter(|s| s.callbacks_due && s.hold.is_none_or(|h| h.until <= now))
             .map(|s| {
+                let at = s.hold.map_or(now, |h| h.until);
                 (s.callbacks_due, s.hold) = (false, None);
-                s.output.clone()
+                (s.output.clone(), std::mem::take(&mut s.empty_feedback), at)
             })
             .collect()
     };
     if !due.is_empty() {
         let t = app.mono_now();
-        for o in &due {
-            app.send_frames_on(o, t);
+        for (o, feedback, at) in due {
+            // the vblank the pass that drew nothing would have gone out at: its feedback is answered with that time, and the
+            // fifo updates it showed are latched
+            let at = t.saturating_sub(now.saturating_duration_since(at));
+            crate::timing::present_held(&o, feedback, at, FeedbackKind::Vsync);
+            app.latched(&o);
+            app.send_frames_on(&o, t);
         }
     }
     let todo: Vec<(DrmNode, crtc::Handle)> = {
@@ -1979,10 +2003,22 @@ fn draw_all(udev: &Rc<RefCell<Udev>>, app: &mut App) {
     let mut drew = false;
     let mut waits: Option<Instant> = None;
     for (n, c) in todo {
+        // the timed commits due by the time this screen's frame goes out are released first, so it has them (with the
+        // backend let go: each runs its commit)
+        let output = udev.borrow().devices.get(&n).and_then(|d| d.screens.get(&c)).map(|s| s.output.clone());
+        if let Some(o) = output {
+            let target = crate::timing::frame_target(crate::timing::vblanks(&o), crate::timing::period(&o), app.mono_now());
+            app.release_timers(&o, target);
+        }
         match draw(udev, app, n, c) {
             Some(at) => waits = Some(waits.map_or(at, |w| w.min(at))),
             None => drew = true,
         }
+    }
+    // the screens that queued a frame: their fifo updates are latched
+    let latched = std::mem::take(&mut udev.borrow_mut().latched);
+    for o in &latched {
+        app.latched(o);
     }
     serve_copies(udev, app);
     look_at_corners(udev, app);
@@ -2248,10 +2284,18 @@ macro_rules! frame {
                 let (empty, mut states) = (r.is_empty, r.states);
                 // the windows drawn in the colour filter's pass are not among the frame's elements: their states are the pass's
                 $screen.filter.add_states_to(&mut states);
+                // which screen times each surface, then the presentation feedback that goes by it (a surface that has just come
+                // would lose its first feedback the other way round)
+                $app.update_primary_scanout(&output, &states);
+                let feedback = $app.take_feedback(&output, &states);
                 if empty {
+                    // answered at the vblank this frame would have gone out at (`draw_all`), or by the next frame's flip
+                    $screen.empty_feedback.push(feedback);
                     Ok((false, states, direct, why, held))
                 } else {
-                    $out.queue_frame($meta(direct.is_some())).map(|_| (true, states, direct, why, held)).map_err(|e| e.to_string())
+                    let mut all = std::mem::take(&mut $screen.empty_feedback);
+                    all.push(feedback);
+                    $out.queue_frame($meta(direct.is_some(), all)).map(|_| (true, states, direct, why, held)).map_err(|e| e.to_string())
                 }
             }
             Err(e) => Err(e.to_string()),
@@ -2390,6 +2434,8 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
                     b.copy_changed.insert(screen.output.name());
                     // the surfaces it timed are timed by no screen now: about one frame a second each, while they ask
                     app.update_primary_scanout(&screen.output, &RenderElementStates::default());
+                    // and what passes that drew nothing owed is never shown
+                    screen.empty_feedback.clear();
                 }
                 Err(e) if b.session.is_active() => eprintln!("yggdrasil-compositor: {}: not switched off: {e}", screen.output.name()),
                 Err(_) => (screen.dirty, screen.commit_dirty) = (true, by_commit),
@@ -2470,7 +2516,7 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
         return None;
     }
     let game_frame = game.count != screen.queued_game;
-    let meta = move |direct| FrameMeta { game, game_frame, direct, vrr: now_vrr };
+    let meta = move |direct, feedback| FrameMeta { game, game_frame, direct, vrr: now_vrr, feedback };
     let result = match (&mut dev.gpu, &mut screen.drm) {
         (Gpu::Gles { renderer, .. }, Out::Gles(out)) => {
             frame!(b.pointer, app, renderer, out, screen, Elem, frame_flags(scanout_allowed(), full), full, shader, meta)
@@ -2492,8 +2538,7 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
     }
     let result = match result {
         Ok((queued, states, direct, why, held)) => {
-            // which screen times each surface, before the feedback that goes by it
-            app.update_primary_scanout(&screen.output, &states);
+            // (which screen times each surface was settled in `frame!`, before the feedback that goes by it)
             if let Some(f) = &screen.feedback {
                 app.send_dmabuf_feedback(&screen.output, &f.render, &f.scanout, &states);
             }
@@ -2524,6 +2569,8 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
         Ok(true) => {
             screen.queued = true;
             screen.queued_at = Some(Instant::now());
+            // its fifo updates are latched once the backend is let go (`draw_all`)
+            b.latched.push(screen.output.clone());
             // its flip sends the frame callbacks
             (screen.hold, screen.callbacks_due) = (None, false);
             screen.queued_game = game.count;
@@ -2708,10 +2755,7 @@ fn why_held(top: Option<(&str, String)>, over: &[&str]) -> String {
 fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Handle, meta: Option<DrmEventMetadata>) {
     // when the flip happened: the kernel's time for it on CLOCK_MONOTONIC (frame_clock's), else now when a driver gives none
     let now_mono = app.mono_now();
-    let flip_mono = match meta.map(|m| m.time) {
-        Some(DrmEventTime::Monotonic(t)) if !t.is_zero() => t.min(now_mono),
-        _ => now_mono,
-    };
+    let (flip_mono, how) = crate::timing::flip_time(meta.as_ref(), now_mono);
     let flipped = Instant::now().checked_sub(now_mono - flip_mono).unwrap_or_else(Instant::now);
     let (again, output, record) = {
         let mut b = udev.borrow_mut();
@@ -2753,6 +2797,15 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
         screen.last_flip_mono = Some(flip_mono);
         if game_frame {
             screen.last_game_flip = Some(flip_mono);
+        }
+        // the programs that asked how their picture was shown are told (present.rs), and the vblank grid is kept with the
+        // output for timed commits
+        let vrr = frame.as_ref().is_some_and(|f| f.vrr);
+        let seq = meta.map(|m| u64::from(m.sequence)).unwrap_or_else(|| crate::timing::vblanks(&screen.output).seq + 1);
+        crate::timing::flipped(&screen.output, flip_mono, seq, vrr);
+        if let Some(f) = frame {
+            let refresh = crate::timing::refresh_kind(vrr, crate::pacing::period_of(screen.mode.refresh));
+            crate::timing::present(f.feedback, flip_mono, refresh, seq, how);
         }
         if let (Some(at), Some(_)) = (screen.queued_at, screen.stuck_told) {
             eprintln!(

@@ -106,11 +106,13 @@ use smithay::backend::renderer::element::RenderElementStates;
 use smithay::backend::renderer::gles::{GlesRenderbuffer, GlesRenderer};
 use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::backend::renderer::{Bind, ExportMem, Offscreen};
+use smithay::desktop::utils::OutputPresentationFeedback;
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{EventLoop, Interest, Mode as LoopMode, PostAction};
 use smithay::reexports::pixman::Image;
+use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as FeedbackKind;
 use smithay::utils::Transform;
 
 use crate::state::{self, App};
@@ -308,6 +310,13 @@ struct Screen {
     passes: u64,
     frames: u64,
     flips: u64,
+    /// the presentation feedback the queued frame's flip answers, and that of passes that drew nothing (answered when their
+    /// hold ends, or by the next flip): with the frame clock's time, no hardware flags (present.rs)
+    queued_feedback: Vec<OutputPresentationFeedback>,
+    empty_feedback: Vec<OutputPresentationFeedback>,
+    /// a pass drew nothing new while a frame was queued: what it showed goes out with that frame's flip, which latches its
+    /// fifo updates (on the hardware backend a queued screen is not drawn again before its flip)
+    latch_at_flip: bool,
 }
 
 impl Screen {
@@ -459,6 +468,9 @@ impl Headless {
                     passes: 0,
                     frames: 0,
                     flips: 0,
+                    queued_feedback: vec![],
+                    empty_feedback: vec![],
+                    latch_at_flip: false,
                 }),
                 Err(e) => eprintln!("yggdrasil-compositor: {e}"),
             }
@@ -493,6 +505,15 @@ impl Headless {
                 (s.queued_until, s.last_flip, s.callbacks_due) = (None, Some(vblank), false);
                 s.flips += 1;
                 let t = mono.saturating_sub(now - vblank);
+                // the vblank grid for timed commits, and the feedback this frame answers
+                crate::timing::flipped(&s.output, t, s.flips, false);
+                let refresh = crate::timing::refresh_kind(false, s.period());
+                let mut feedback = std::mem::take(&mut s.queued_feedback);
+                feedback.append(&mut s.empty_feedback);
+                crate::timing::present(feedback, t, refresh, s.flips, FeedbackKind::empty());
+                if std::mem::take(&mut s.latch_at_flip) {
+                    app.latched(&s.output);
+                }
                 app.send_frames_on(&s.output, t);
                 let (game, game_frame) = s.queued_meta.take().unwrap_or_default();
                 let name = s.output.name();
@@ -515,7 +536,11 @@ impl Headless {
                 }
             }
             if s.callbacks_due && s.hold.is_none_or(|h| h.until <= now) {
+                // the vblank a pass that drew nothing would have gone out at: its feedback, its fifo updates latched
+                let at = mono.saturating_sub(now.saturating_duration_since(s.hold.map_or(now, |h| h.until)));
                 (s.callbacks_due, s.hold) = (false, None);
+                crate::timing::present_held(&s.output, std::mem::take(&mut s.empty_feedback), at, FeedbackKind::empty());
+                app.latched(&s.output);
                 app.send_frames_on(&s.output, mono);
             }
         }
@@ -544,6 +569,9 @@ impl Headless {
             (s.dirty, s.game_drawn) = (false, game);
             s.passes += 1;
             looked = true;
+            // the timed commits due by the time this frame goes out are released first, so it has them
+            let target = crate::timing::frame_target(crate::timing::vblanks(&s.output), s.period(), app.mono_now());
+            app.release_timers(&s.output, target);
             let done = draw_screen(&mut self.renderer, self.gl.as_deref_mut(), s, app);
             self.drawn += done.unwrap_or(false) as u64;
             let now = Instant::now();
@@ -551,14 +579,16 @@ impl Headless {
                 Some(true) => {
                     s.frames += 1;
                     s.queued_until = s.queued_until.or(Some(s.next_vblank(now)));
+                    // on its way: the fifo updates it shows are latched
+                    app.latched(&s.output);
                     (s.hold, s.callbacks_due) = (None, false);
                     // what the flip shows of the full screen window (a frame drawn again before its flip keeps a new one)
                     let g = app.game_commits(&s.output);
                     let fresh = s.queued_meta.is_some_and(|(_, f)| f) || g.count != s.queued_game;
                     (s.queued_meta, s.queued_game) = (Some((g, fresh)), g.count);
                 }
-                // a frame on its way sends the callbacks at its flip
-                Some(false) if s.queued_until.is_some() => {}
+                // a frame on its way sends the callbacks at its flip, and latches what this pass showed
+                Some(false) if s.queued_until.is_some() => s.latch_at_flip = true,
                 Some(false) => {
                     s.hold = Some(crate::pacing::Hold { until: s.next_vblank(now), strict: by_commit, by_game });
                     s.callbacks_due = true;
@@ -923,8 +953,17 @@ fn draw_screen(renderer: &mut PixmanRenderer, gl: Option<&mut GlesRenderer>, s: 
             }
         }
     };
-    if let Some((_, states)) = &done {
+    if let Some((changed, states)) = &done {
+        // which screen times each surface, then the presentation feedback that goes by it
         app.update_primary_scanout(&s.output, states);
+        let feedback = app.take_feedback(&s.output, states);
+        match changed {
+            true => {
+                s.queued_feedback.append(&mut s.empty_feedback);
+                s.queued_feedback.push(feedback);
+            }
+            false => s.empty_feedback.push(feedback),
+        }
     }
     let done = done.map(|(changed, _)| changed);
     s.drawn = done.is_some();
