@@ -40,7 +40,6 @@ pub const PARAM: &str = "turing_unlock.targets=";
 const MODULE_FIRMWARE: &str = "/usr/lib/firmware/turing-unlock/610.43.03";
 const MODULE_DROPIN: &str = "/etc/mkinitcpio.conf.d/zz-turing-unlock.conf";
 const METHODS: &[&str] = &["turing-unlock-module"];
-pub const SECURE_BOOT_VAR: &str = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
 /// Ollama's list of loaded models (host:port and path)
 const OLLAMA: &str = "127.0.0.1:11434";
 const OLLAMA_PATH: &str = "/api/ps";
@@ -879,9 +878,17 @@ impl Gpu {
         None
     }
 
-    /// True when the firmware says Secure Boot is on (the variable's fifth byte is 1).
+    /// True when arming must be refused for Secure Boot: the firmware says it is on, or its variables' folder is there but a
+    /// variable cannot be read, is not one byte, or holds something other than 0 or 1 (fails closed, even when SecureBoot reads
+    /// 0). Setup mode checks nothing; without the folder (a BIOS start) there is no Secure Boot.
     pub fn secure_boot(&self) -> bool {
-        fs::read(self.at(SECURE_BOOT_VAR)).map(|b| b.len() >= 5 && b[4] == 1).unwrap_or(false)
+        use yggdrasil_conf::secure_boot::{state, State, EFIVARS};
+        let efivars = self.at(EFIVARS);
+        match state(Path::new(&efivars)) {
+            State::On => true,
+            State::Unknown => Path::new(&efivars).is_dir(),
+            State::Off | State::SetupMode | State::Absent => false,
+        }
     }
 
     // ------------------------------------------------------------ the support table

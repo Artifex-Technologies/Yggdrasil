@@ -6,6 +6,7 @@
 pub mod appearance;
 pub mod apps;
 pub mod bar_hidden;
+pub mod bootscreen;
 pub mod contrast;
 
 /// Yggdrasil's own session (XDG_CURRENT_DESKTOP names Yggdrasil), rather than another desktop's with Yggdrasil's panel in it:
@@ -24,6 +25,7 @@ pub mod lighting;
 pub mod nightlight;
 pub mod notifyrules;
 pub mod osk;
+pub mod secure_boot;
 pub mod shortcuts;
 pub mod tiling;
 pub mod tools;

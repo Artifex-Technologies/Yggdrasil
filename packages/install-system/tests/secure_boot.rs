@@ -31,7 +31,7 @@ fn set_up() -> (Live, fake::Fake) {
 }
 
 fn firmware(live: &Live, secure: Option<u8>, setup: Option<u8>) {
-    let guid = secure_boot::GLOBAL;
+    let guid = yggdrasil_conf::secure_boot::GLOBAL;
     for (var, value) in [("SecureBoot", secure), ("SetupMode", setup)] {
         let file = live.dir.path(&format!("firmware/efi/efivars/{var}-{guid}"));
         let _ = std::fs::remove_file(&file);

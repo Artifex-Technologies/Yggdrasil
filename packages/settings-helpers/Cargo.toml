@@ -61,7 +61,8 @@ serde_json = "1"
 ring = "0.17"
 # autozone: where the computer is, from its IP address only (and nothing while a VPN is on)
 yggdrasil-geolocate = { path = "../geolocate" }
-# fontconf: the font choices and their fontconfig file
+# fontconf: the font choices and their fontconfig file; bootscreen: the mkinitcpio drop-ins and the OS's animation; gpuunlock:
+# Secure Boot's state
 yggdrasil-conf = { path = "../yggdrasil-conf" }
 
 [profile.release]

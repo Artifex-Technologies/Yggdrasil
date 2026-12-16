@@ -352,14 +352,66 @@ fn an_entry_no_longer_experimental_is_not_offered() {
     assert!(t.reason().contains("marked measured-no-benefit"));
 }
 
+/// One of the firmware's global variables, relative to the test's root.
+fn efivar(name: &str) -> String {
+    use yggdrasil_conf::secure_boot::{EFIVARS, GLOBAL};
+    format!("{}/{name}-{GLOBAL}", EFIVARS.trim_start_matches('/'))
+}
+
+/// A variable as efivarfs shows it: 4 bytes of attributes, then the data.
+fn var_bytes(data: &[u8]) -> Vec<u8> {
+    [&[6u8, 0, 0, 0][..], data].concat()
+}
+
 #[test]
 fn secure_boot_on_refuses_and_arm_writes_nothing() {
     let t = T::new();
-    t.root(SECURE_BOOT_VAR.trim_start_matches('/'), b"\x06\x00\x00\x00\x01");
+    t.root(&efivar("SecureBoot"), var_bytes(&[1]));
     assert_eq!(t.status()["state"], "secure-boot");
     assert_eq!(t.arm(), 2);
     assert!(t.written().is_empty());
     assert!(t.ran("snapper").is_empty());
+}
+
+/// Arming is refused while Secure Boot is on, and also when its variables' folder is there but a variable cannot be read or is
+/// malformed (the kernel counts SecureBoot=1 with a SetupMode it cannot read as on); setup mode checks nothing, and a BIOS start
+/// (no folder) has no Secure Boot.
+#[test]
+fn only_a_readable_secure_boot_that_is_off_or_in_setup_mode_arms() {
+    // a variable: None = no file, Some(None) = a folder where the file should be, Some(Some(data)) = its bytes
+    type Var = Option<Option<Vec<u8>>>;
+    let v = |data: &[u8]| -> Var { Some(Some(var_bytes(data))) };
+    // (what the case is, whether the efivars folder exists, SecureBoot, SetupMode, the state arming must show)
+    let cases: [(&str, bool, Var, Var, &str); 9] = [
+        ("setup mode", true, v(&[1]), v(&[1]), "supported"),
+        ("SetupMode holds 7", true, v(&[1]), v(&[7]), "secure-boot"),
+        ("SecureBoot 0, SetupMode holds 7", true, v(&[0]), v(&[7]), "secure-boot"),
+        ("SecureBoot is 6 bytes", true, v(&[1, 0]), v(&[0]), "secure-boot"),
+        ("SecureBoot unreadable", true, Some(None), v(&[0]), "secure-boot"),
+        ("off", true, v(&[0]), v(&[0]), "supported"),
+        ("folder, no variables", true, None, None, "supported"),
+        ("no SecureBoot, SetupMode 0", true, None, v(&[0]), "supported"),
+        ("no efivars folder", false, None, None, "supported"),
+    ];
+    for (name, folder, secure, setup, want) in cases {
+        let t = T::new();
+        if folder {
+            fs::create_dir_all(format!("{}/{}", t.g.root, yggdrasil_conf::secure_boot::EFIVARS.trim_start_matches('/'))).unwrap();
+        }
+        for (var, value) in [("SecureBoot", secure), ("SetupMode", setup)] {
+            match value {
+                Some(Some(bytes)) => t.root(&efivar(var), bytes),
+                Some(None) => fs::create_dir_all(format!("{}/{}", t.g.root, efivar(var))).unwrap(),
+                None => {}
+            }
+        }
+        assert_eq!(t.status()["state"], want, "{name}");
+        if want == "secure-boot" {
+            assert_eq!(t.arm(), 2, "{name}");
+            assert!(t.written().is_empty(), "{name}");
+            assert!(t.ran("snapper").is_empty(), "{name}");
+        }
+    }
 }
 
 #[test]
@@ -387,7 +439,7 @@ fn status_json_has_the_same_shape_in_every_state() {
     put(&t.state("state.json"), r#"{"state": "failed", "why": "x"}"#);
     check(); // failed
     fs::remove_file(t.state("state.json")).unwrap();
-    t.root(SECURE_BOOT_VAR.trim_start_matches('/'), b"\x06\x00\x00\x00\x01");
+    t.root(&efivar("SecureBoot"), var_bytes(&[1]));
     check(); // secure-boot
     t.card(&ASUS, OPEN, true);
     check(); // unsupported

@@ -552,7 +552,7 @@ fn an_image_named_by_the_os_is_never_swapped_for_the_copy_in_memory() {
 /// install runs the same programs whatever it is (YGG-266: reported only).
 #[test]
 fn step_one_says_secure_boots_state_and_installs_the_same_either_way() {
-    let guid = install_system::secure_boot::GLOBAL;
+    let guid = yggdrasil_conf::secure_boot::GLOBAL;
     let mut runs = vec![];
     for (secure, setup, said) in [
         (Some(1u8), Some(0u8), "INFO Secure Boot is on"),
