@@ -96,6 +96,7 @@ use std::time::{Duration, Instant};
 
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
+use smithay::backend::renderer::element::RenderElementStates;
 use smithay::backend::renderer::gles::{GlesRenderbuffer, GlesRenderer};
 use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::backend::renderer::{Bind, ExportMem, Offscreen};
@@ -283,7 +284,6 @@ pub struct Headless {
     /// a frame is already on its way (the wake-ups before it are folded into it)
     pending: bool,
     last: Instant,
-    start: Instant,
     /// The control socket's watchers (control.rs).
     control: crate::control::Control,
     /// Frames drawn with a change on a screen, and passes over the screens (the `frames` command).
@@ -369,7 +369,6 @@ impl Headless {
             next,
             pending: false,
             last: Instant::now() - FRAME,
-            start: Instant::now(),
             control: Default::default(),
             drawn: 0,
             passes: 0,
@@ -431,6 +430,10 @@ impl Headless {
             let age = if s.drawn { 1 } else { 0 };
             if let Some(gl) = self.gl.as_deref_mut() {
                 let done = draw_gl(gl, s, app, age);
+                if let Some((_, states)) = &done {
+                    app.update_primary_scanout(&s.output, states);
+                }
+                let done = done.map(|(changed, _)| changed);
                 s.drawn = done.is_some();
                 self.drawn += done.unwrap_or(false) as u64;
                 s.changed |= done.unwrap_or(false) || age == 0;
@@ -441,7 +444,7 @@ impl Headless {
             }
             let Ok(mut target) = self.renderer.bind(&mut s.image) else { continue };
             let changed = |r: Result<smithay::backend::renderer::damage::RenderOutputResult<'_>, _>| match r {
-                Ok(r) => Some(r.damage.is_some_and(|d| !d.is_empty())),
+                Ok(r) => Some((r.damage.is_some_and(|d| !d.is_empty()), r.states)),
                 Err(_) => None,
             };
             let done = if !app.power.is_on(&s.output) {
@@ -455,6 +458,11 @@ impl Headless {
                 let elements = app.scene(&mut self.renderer, &s.output);
                 changed(s.damage.render_output(&mut self.renderer, &mut target, age, &elements, [0.05f32, 0.05, 0.08, 1.0]))
             };
+            // which screen times each surface (a screen switched off has none drawn: its surfaces lose it)
+            if let Some((_, states)) = &done {
+                app.update_primary_scanout(&s.output, states);
+            }
+            let done = done.map(|(changed, _)| changed);
             s.drawn = done.is_some();
             self.drawn += done.unwrap_or(false) as u64;
             s.changed |= done.unwrap_or(false) || age == 0;
@@ -470,7 +478,10 @@ impl Headless {
         if app.animating() {
             app.wake();
         }
-        app.send_frames(self.start.elapsed());
+        let t = app.mono_now();
+        for s in &self.screens {
+            app.send_frames_on(&s.output, t);
+        }
         app.space.refresh();
         app.foreign_refresh();
         app.workspaces_refresh();
@@ -676,9 +687,9 @@ impl Headless {
 }
 
 /// One screen drawn with OpenGL ES: its elements (through the colour filter's shader while one is on: filter.rs) into its
-/// picture on the GPU, read back into its picture in memory when something changed. Some(something changed), or None when it
-/// could not be drawn.
-fn draw_gl(gl: &mut GlesRenderer, s: &mut Screen, app: &mut App, age: usize) -> Option<bool> {
+/// picture on the GPU, read back into its picture in memory when something changed. Some(something changed, the elements'
+/// states), or None when it could not be drawn.
+fn draw_gl(gl: &mut GlesRenderer, s: &mut Screen, app: &mut App, age: usize) -> Option<(bool, RenderElementStates)> {
     let size = s.output.current_mode()?.size;
     if s.gl.is_none() {
         match gl.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into()) {
@@ -699,7 +710,11 @@ fn draw_gl(gl: &mut GlesRenderer, s: &mut Screen, app: &mut App, age: usize) -> 
     };
     let elements = g.filter.through(gl, &s.output, app.filter_matrix(), elements, clear);
     let mut fb = gl.bind(&mut g.target).ok()?;
-    let changed = s.damage.render_output(gl, &mut fb, age, &elements, clear).ok()?.damage.is_some_and(|d| !d.is_empty());
+    let r = s.damage.render_output(gl, &mut fb, age, &elements, clear).ok()?;
+    let changed = r.damage.is_some_and(|d| !d.is_empty());
+    let mut states = r.states;
+    // the windows drawn in the colour filter's pass: their states are the pass's
+    g.filter.add_states_to(&mut states);
     if changed {
         // XRGB8888's own order where the GPU reads it, else GL's RGBA, swapped (readback.rs)
         let region = smithay::utils::Rectangle::from_size((size.w, size.h).into());
@@ -716,7 +731,7 @@ fn draw_gl(gl: &mut GlesRenderer, s: &mut Screen, app: &mut App, age: usize) -> 
             into[y * stride..y * stride + w * 4].copy_from_slice(row);
         }
     }
-    Some(changed)
+    Some((changed, states))
 }
 
 /// An output's picture: XRGB8888, rows `stride` bytes apart.

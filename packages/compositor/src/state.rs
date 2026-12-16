@@ -64,6 +64,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod bar;
+mod frames;
 mod stacking;
 pub use bar::STRIP_H;
 use stacking::Under;
@@ -471,6 +472,8 @@ pub struct App {
     pub pointer_timeout: f64,
     /// A timer waits for the moment the resting pointer hides (`arm_pointer_hide`).
     pointer_hide_armed: bool,
+    /// the timer that sends overdue frame callbacks is armed (frames.rs)
+    frame_fallback: std::cell::Cell<bool>,
     /// The magnifier: the screen under the pointer drawn this many times larger about the pointer (1: off; up to 8).
     pub zoom: f64,
     /// The pointer's theme and size as Yggdrasil's tools set it on the running compositor (ygg-theme); None: the files' (pointer.rs).
@@ -1284,6 +1287,7 @@ impl App {
             opaque_shader: None,
             pointer_timeout: 0.0,
             pointer_hide_armed: false,
+            frame_fallback: Default::default(),
             zoom: 1.0,
             cursor_theme: None,
             cursor: Default::default(),
@@ -1767,11 +1771,9 @@ impl App {
     ) {
         for w in self.space.elements() {
             if self.space.outputs_for_element(w).contains(output) {
-                w.send_dmabuf_feedback(
-                    output,
-                    |_, _| Some(output.clone()),
-                    |surface, _| smithay::backend::renderer::element::utils::select_dmabuf_feedback(surface, states, render, scanout),
-                );
+                w.send_dmabuf_feedback(output, smithay::desktop::utils::surface_primary_scanout_output, |surface, _| {
+                    smithay::backend::renderer::element::utils::select_dmabuf_feedback(surface, states, render, scanout)
+                });
             }
         }
     }
@@ -3562,38 +3564,6 @@ impl App {
         for w in self.space.elements() {
             let o = self.space.outputs_for_element(w).into_iter().next().unwrap_or_else(|| self.output.clone());
             w.with_surfaces(|surface, states| tell(&o, surface, states));
-        }
-    }
-
-    pub fn send_frames(&self, t: Duration) {
-        let primary = self.output.clone();
-        for w in self.space.elements() {
-            let out = self.space.outputs_for_element(w).into_iter().next().unwrap_or_else(|| primary.clone());
-            w.send_frame(&out, t, Some(Duration::ZERO), |_, _| Some(out.clone()));
-        }
-        for out in self.space.outputs() {
-            let map = layer_map_for_output(out);
-            for l in map.layers() {
-                l.send_frame(out, t, Some(Duration::ZERO), |_, _| Some(out.clone()));
-            }
-        }
-        for (out, ls) in &self.lock_surfaces {
-            smithay::desktop::utils::send_frames_surface_tree(ls.wl_surface(), out, t, Some(Duration::ZERO), |_, _| Some(out.clone()));
-        }
-        // a program's own pointer picture (an animated one waits for this)
-        if let CursorImageStatus::Surface(s) = &self.cursor.status {
-            let out = self.output_at(self.pointer_location);
-            smithay::desktop::utils::send_frames_surface_tree(s, &out, t, Some(Duration::ZERO), |_, _| Some(out.clone()));
-        }
-        for (icon, held, _) in self.drag_icons() {
-            let out = self.output_at(held);
-            smithay::desktop::utils::send_frames_surface_tree(icon, &out, t, Some(Duration::ZERO), |_, _| Some(out.clone()));
-        }
-        let out = primary;
-        for x in &self.overlays {
-            if let Some(s) = x.wl_surface() {
-                smithay::desktop::utils::send_frames_surface_tree(&s, &out, t, Some(Duration::ZERO), |_, _| Some(out.clone()));
-            }
         }
     }
 

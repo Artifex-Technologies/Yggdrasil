@@ -16,7 +16,7 @@
 //! pixel is clamped to 0..1 at the end, as the shader did (the CTM clamps the same way).
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
-use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement};
+use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, RenderElementStates};
 use smithay::backend::renderer::gles::{GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName};
 use smithay::backend::renderer::gles::{UniformType, UniformValue};
 use smithay::backend::renderer::utils::{CommitCounter, DamageBag, DamageSet, DamageSnapshot, OpaqueRegions};
@@ -118,6 +118,9 @@ struct Pass {
     damage: DamageBag<i32, Physical>,
     id: Id,
     matrix: [f64; 9],
+    /// the states of the elements drawn into the texture in its last draw: which screen times each window's frames goes by
+    /// these (`Screen::add_states_to`), as the screen's own frame has only the filter's element
+    states: RenderElementStates,
 }
 
 impl Pass {
@@ -132,6 +135,7 @@ impl Pass {
             damage: DamageBag::default(),
             id: Id::new(),
             matrix,
+            states: RenderElementStates::default(),
         })
     }
 
@@ -142,6 +146,7 @@ impl Pass {
         if let Some(d) = r.damage {
             self.damage.add(d.iter().copied());
         }
+        self.states = r.states;
         self.drawn = true;
         Ok(())
     }
@@ -158,6 +163,15 @@ pub struct Screen {
 }
 
 impl Screen {
+    /// The states of the elements drawn through the filter in this frame, added to the frame's own (`states`), which have
+    /// only the filter's element: so a window under a colour filter is timed by its screen as any other. Nothing while no
+    /// filter is on.
+    pub fn add_states_to(&self, states: &mut RenderElementStates) {
+        if let Some(p) = &self.pass {
+            states.states.extend(p.states.states.iter().map(|(id, s)| (id.clone(), *s)));
+        }
+    }
+
     /// The elements a screen shows: as they are without a filter (`matrix` None), else drawn into the pass's picture and given
     /// back as the one element that draws it through the filter. `clear` is the screen's background.
     pub fn through(
