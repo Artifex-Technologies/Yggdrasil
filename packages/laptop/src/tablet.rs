@@ -14,6 +14,10 @@
 //! - On demand (YGG-32): `osk toggle` on the socket (yggdrasil-osk: Super+Ctrl+O and the top bar's keyboard button) shows it or
 //!   hides it, whatever tablet mode says, until the laptop is folded or opened again. On a computer without tablet mode no
 //!   watcher runs, and yggdrasil-osk keeps the keyboard itself (a watcher with no screen to turn) until it is asked to hide it.
+//! - Folding has to hold (YGG-437): tablet mode is believed only once the switch has said so for `SETTLE` and, on a ThinkPad,
+//!   thinkpad_acpi still says so then; opened, the laptop is upright at once. An X1 Yoga's switches report tablet mode for a
+//!   moment when the open laptop is only moved, and each report reaches the watcher as its own `tablet mode` command, so they
+//!   may also arrive out of order: before this, a nudge turned the screen with the keyboard still in use.
 //! - `keyboard?` on the socket answers `yes` while the keyboard is wanted: the lock screen then shows its own (packages/lock).
 
 use std::io::{BufRead, BufReader, Write};
@@ -23,7 +27,7 @@ use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use yggdrasil_wm::own::Own;
 use yggdrasil_wm::Screen;
@@ -406,7 +410,14 @@ pub struct Watcher {
     last_error: Option<String>,
     /// The keyboard is wanted now (`keyboard?` on the socket).
     pub wants: Arc<AtomicBool>,
+    /// How long the switch must say tablet mode before it is believed (`SETTLE`; tests set their own).
+    pub settle: Duration,
+    /// The switch said tablet mode at this moment and has not said otherwise since; not believed yet.
+    folding: Option<Instant>,
 }
+
+/// How long a 2-in-1's switch must hold tablet mode before the screen follows the accelerometer (YGG-437).
+pub const SETTLE: Duration = Duration::from_millis(1500);
 
 impl Watcher {
     pub fn new(state: State, own: Option<Own>, accel: Option<Accel>, osk: Osk, root: PathBuf, conf_path: PathBuf) -> Watcher {
@@ -415,7 +426,19 @@ impl Watcher {
         if let Some(a) = applied {
             state.rotation = a;
         }
-        Watcher { state, own, accel, osk, root, conf_path, applied, last_error: None, wants: Arc::new(AtomicBool::new(false)) }
+        Watcher {
+            state,
+            own,
+            accel,
+            osk,
+            root,
+            conf_path,
+            applied,
+            last_error: None,
+            wants: Arc::new(AtomicBool::new(false)),
+            settle: SETTLE,
+            folding: None,
+        }
     }
 
     fn note(&mut self, r: Result<(), String>) {
@@ -432,12 +455,18 @@ impl Watcher {
 
     pub fn handle(&mut self, e: Event) {
         match e {
-            Event::Mode(on) => {
-                // folded or opened: tablet mode decides again
-                if on != self.state.tablet {
+            // folded: believed once it has held (settle_at); opened: at once, and tablet mode decides the keyboard again
+            Event::Mode(true) => {
+                if !self.state.tablet && self.folding.is_none() {
+                    self.folding = Some(Instant::now());
+                }
+            }
+            Event::Mode(false) => {
+                self.folding = None;
+                if self.state.tablet {
                     self.state.asked = None;
                 }
-                self.state.tablet = on;
+                self.state.tablet = false;
             }
             Event::Osk(want) => self.state.asked = Some(want.unwrap_or(!self.osk.shown())),
             Event::Orientation(o) => self.state.orientation = o,
@@ -446,8 +475,29 @@ impl Watcher {
         }
     }
 
+    /// Tablet mode said `settle` ago and not taken back is believed, unless a ThinkPad's thinkpad_acpi says it is open after all
+    /// (a report that came late, or a moment's flicker).
+    pub fn settle_at(&mut self, now: Instant) {
+        let Some(since) = self.folding else { return };
+        if now.saturating_duration_since(since) < self.settle {
+            return;
+        }
+        self.folding = None;
+        if crate::sysfs::thinkpad_tablet_mode(&self.root) == Some(false) {
+            return;
+        }
+        self.state.asked = None;
+        self.state.tablet = true;
+    }
+
+    /// How long until a fold said is believed (the watcher's loop wakes then); None: nothing waiting.
+    pub fn wait(&self) -> Option<Duration> {
+        self.folding.map(|since| self.settle.saturating_sub(since.elapsed()))
+    }
+
     /// Brings the screen, the accelerometer's claim and the keyboard in line with the state.
     pub fn step(&mut self) {
+        self.settle_at(Instant::now());
         let follows = self.state.follows();
         if let Some(a) = &mut self.accel {
             let r = a.claim(follows);
@@ -738,6 +788,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let keyboard = Osk::new(vec!["/usr/bin/sleep".into(), "30".into()]);
         let mut w = Watcher::new(yoga(), None, None, keyboard, dir.clone(), dir.join("tablet.conf"));
+        // folding believed at once here (the wait has its own test)
+        w.settle = Duration::ZERO;
         w.step();
         assert!(!w.osk.shown() && !w.wants.load(Ordering::Relaxed), "a laptop: no keyboard");
         // on demand: shown, then hidden again
@@ -767,6 +819,51 @@ mod tests {
         w.handle(Event::Mode(false));
         w.step();
         assert!(!w.osk.shown(), "opened as a laptop: gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// YGG-437: an open laptop moved a little makes its switch say tablet mode for a moment (an X1 Yoga), and the reports may
+    /// come late or out of order: the screen turns only once tablet mode has held, and not when thinkpad_acpi says it is open.
+    #[test]
+    fn the_screen_turns_only_once_tablet_mode_has_held() {
+        let dir = std::env::temp_dir().join(format!("yggdrasil-tablet-settle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (own, asked) = fake_own(&dir);
+        let turns = || -> Vec<String> { asked.lock().unwrap().iter().filter(|l| l.starts_with("transform ")).cloned().collect() };
+        let mut state = yoga();
+        state.orientation = Some(Orientation::LeftUp);
+        let mut w = Watcher::new(state, Some(own), None, Osk::new(vec!["true".into()]), dir.clone(), dir.join("tablet.conf"));
+        let t0 = Instant::now();
+        // a nudge: on, then off before it has held
+        w.handle(Event::Mode(true));
+        assert!(w.wait().is_some_and(|d| d <= SETTLE), "woken when it would have held");
+        w.settle_at(t0 + SETTLE / 2);
+        w.handle(Event::Mode(false));
+        w.settle_at(t0 + SETTLE * 2);
+        w.step();
+        assert!(!w.state.tablet && turns().is_empty(), "nudged: still a laptop, upright: {:?}", turns());
+        assert_eq!(w.wait(), None);
+        // a late "on" after the "off" while thinkpad_acpi says it is open: not believed
+        let acpi = dir.join("sys/devices/platform/thinkpad_acpi");
+        std::fs::create_dir_all(&acpi).unwrap();
+        std::fs::write(acpi.join("hotkey_tablet_mode"), "0\n").unwrap();
+        w.handle(Event::Mode(true));
+        w.settle_at(Instant::now() + SETTLE);
+        w.step();
+        assert!(!w.state.tablet && turns().is_empty(), "thinkpad_acpi says open: {:?}", turns());
+        // really folded: held, and thinkpad_acpi agrees; the screen follows the accelerometer
+        std::fs::write(acpi.join("hotkey_tablet_mode"), "1\n").unwrap();
+        w.handle(Event::Mode(true));
+        w.handle(Event::Mode(true));
+        w.settle_at(Instant::now() + SETTLE);
+        w.step();
+        assert!(w.state.tablet);
+        assert_eq!(turns(), ["transform eDP-1 1"]);
+        // opened: upright at once
+        w.handle(Event::Mode(false));
+        w.step();
+        assert_eq!(turns(), ["transform eDP-1 1", "transform eDP-1 0"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

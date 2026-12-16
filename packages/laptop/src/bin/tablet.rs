@@ -55,7 +55,18 @@ fn watch() -> Result<(), String> {
     tablet::listen(&tablet::socket_path(&run), tx, w.wants.clone()).map_err(|e| e.to_string())?;
     loop {
         w.step();
-        let Ok(e) = rx.recv() else { return Ok(()) };
+        // a fold not believed yet: woken when it has held (Watcher::settle_at)
+        let e = match w.wait() {
+            Some(d) => match rx.recv_timeout(d) {
+                Ok(e) => e,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            },
+            None => match rx.recv() {
+                Ok(e) => e,
+                Err(_) => return Ok(()),
+            },
+        };
         w.handle(e);
         // a burst (the accelerometer settling, several devices at once) is acted on once
         while let Ok(e) = rx.try_recv() {
