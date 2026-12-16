@@ -29,6 +29,13 @@ the system image lacks (mkarchiso empties its /boot) are copied from the same pa
 update. Used by: Labyrinth OS's installer integration (`memtest86+-efi`, so GRUB's memory tester entry is there from the first
 start).
 
+The installer integration may say `secure_boot = yes`: where the computer is in setup mode and has a TPM 2.0, the install makes the
+keys with `sbctl` (the OS's image carries it, no sbctl keys in `/var/lib/sbctl/keys` and no sbctl configuration of its own, and there is no other
+system's boot loader on the EFI partition), builds GRUB with `--disable-shim-lock --modules=tpm` for each copy it writes (an EFI partition kept as it was gets one), signs GRUB's files, the kernels and memtest, and enrolls the keys, Microsoft's too, once at the installed system's first
+start ([INSTALLER.md](INSTALLER.md), "Secure Boot"). A program of the OS that installs GRUB again (a rescue) gives it the same two
+options whenever the system has sbctl keys, and signs what it writes. An older Yggdrasil ignores the key and installs as it did. Used
+by: Labyrinth OS's installer integration.
+
 ### The operating system's catalog file (`catalog` in a `packages` integration file)
 
 The JSON file Agora lists apps from: `apps` (each with `id`, `name`, `category`, `subcategory`, a `source` of type `pacman`,

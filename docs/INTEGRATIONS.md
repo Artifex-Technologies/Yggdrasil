@@ -315,7 +315,7 @@ cleanup = /usr/local/bin/labyrinth-install-cleanup
 ```
 
 The window (`yggdrasil-installer`) runs `command`; the other keys (name, clean-up and finishing programs, boot menu theme, kernel
-options, the browser and optional-part lists) are in [INSTALLER.md](INSTALLER.md).
+options, the browser and optional-part lists, `secure_boot = yes` to have Secure Boot set up) are in [INSTALLER.md](INSTALLER.md).
 
 ### `report` (where Report a problem sends a report)
 

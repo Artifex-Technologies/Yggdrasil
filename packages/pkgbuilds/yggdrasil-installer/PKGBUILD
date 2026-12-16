@@ -56,4 +56,8 @@ package() {
   # the unattended install for virtual-machine tests: enabled nowhere, started only by the kernel command line
   install -Dm644 "$_sys/units/yggdrasil-install-unattended.service" \
     "$pkgdir/usr/lib/systemd/system/yggdrasil-install-unattended.service"
+  # Secure Boot's keys, enrolled once at the installed system's first start: enabled by the install itself, only for an OS that asks
+  # for it and only once everything is signed (install-system's src/secure_boot.rs)
+  install -Dm644 "$_sys/units/yggdrasil-secure-boot-enroll.service" \
+    "$pkgdir/usr/lib/systemd/system/yggdrasil-secure-boot-enroll.service"
 }
