@@ -1,0 +1,49 @@
+// fastfetch for the "fastfetch" picture (scripts/screenshots.sh): Labyrinth OS's own look, the logo, colours and layout of
+// Labyrinth_OS's profile/airootfs/etc/xdg/fastfetch/config.jsonc, with labyrinth.txt beside this file a copy of its
+// profile/airootfs/usr/share/labyrinth/fastfetch/labyrinth.txt (the Labyrinth emblem). Copies, so this repository needs nothing
+// from that one.
+// The modules are not fastfetch's own: each line is a "custom" one with a made-up value, so nothing is read from the computer
+// that makes the picture. The values match the made-up desktop of the other pictures (tests/screenshots: its processor,
+// memory and graphics card; packages/settings/tests/fixtures/system.json: its kernel, screens and disks). Like Labyrinth's,
+// no IP address.
+// The logo's path is this file's folder in the sandbox; the script puts it in when it copies this file into the account.
+{
+  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
+  "logo": {
+    "type": "file",
+    "source": "@LOGO@",
+    "color": { "1": "38;2;124;84;214" },
+    "padding": { "top": 1, "right": 3 }
+  },
+  "display": {
+    "color": { "keys": "38;2;124;84;214", "title": "38;2;124;84;214" },
+    "separator": "  "
+  },
+  "modules": [
+    { "type": "custom", "format": "{#1;38;2;124;84;214}example{#}@{#1;38;2;124;84;214}example-pc" },
+    { "type": "custom", "format": "------------------" },
+    { "type": "custom", "key": "OS", "format": "Labyrinth OS x86_64" },
+    { "type": "custom", "key": "Kernel", "format": "Linux 6.17.8-2-cachyos" },
+    { "type": "custom", "key": "Uptime", "format": "2 hours, 14 mins" },
+    { "type": "custom", "key": "Packages", "format": "1187 (pacman)" },
+    { "type": "custom", "key": "Shell", "format": "bash 5.3.3" },
+    { "type": "custom", "key": "Display (UW34)", "format": "3440x1440 @ 165 Hz in 34\" [External]" },
+    { "type": "custom", "key": "Display (FHD24)", "format": "1920x1080 @ 60 Hz in 24\" [External]" },
+    { "type": "custom", "key": "DE", "format": "Yggdrasil 1.1.0" },
+    { "type": "custom", "key": "WM", "format": "Yggdrasil (Wayland)" },
+    { "type": "custom", "key": "Theme", "format": "Yggdrasil-dark [GTK2/3/4]" },
+    { "type": "custom", "key": "Icons", "format": "Liki [GTK2/3/4]" },
+    { "type": "custom", "key": "Font", "format": "Sans (10pt) [GTK2/3/4]" },
+    { "type": "custom", "key": "Cursor", "format": "Yggdrasil (24px)" },
+    { "type": "custom", "key": "Terminal", "format": "ghostty 1.4.0" },
+    { "type": "custom", "key": "Terminal Font", "format": "JetBrains Mono (13pt)" },
+    { "type": "custom", "key": "CPU", "format": "AMD Ryzen 7 7800X3D (16) @ 5.05 GHz" },
+    { "type": "custom", "key": "GPU", "format": "AMD Radeon RX 7800 XT [Discrete]" },
+    { "type": "custom", "key": "Memory", "format": "9.41 GiB / 31.25 GiB (30%)" },
+    { "type": "custom", "key": "Swap", "format": "0 B / 15.62 GiB (0%)" },
+    { "type": "custom", "key": "Disk (/)", "format": "663.46 GiB / 1.82 TiB (36%) - btrfs" },
+    { "type": "custom", "key": "Disk (/run/media/example/Games)", "format": "2.60 TiB / 3.64 TiB (72%) - ext4" },
+    { "type": "custom", "key": "Locale", "format": "en_US.UTF-8" },
+    "break", "colors"
+  ]
+}

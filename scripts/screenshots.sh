@@ -22,7 +22,8 @@
 # YGG_SHOT_FONTS=DIR adds the font files in DIR (the account's own fonts inside), for the Font pages' pictures on a computer
 # that does not have the fonts to choose from installed (Labyrinth's font packages, unpacked).
 #
-# Needs bwrap (bubblewrap), dbus-daemon and busctl. In CI (CI=true, already a throw-away container) it runs without bwrap.
+# Needs bwrap (bubblewrap), dbus-daemon and busctl, and for the fastfetch picture ghostty and fastfetch. In CI (CI=true,
+# already a throw-away container) it runs without bwrap.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -41,6 +42,8 @@ SIZE=1920x1080
 #                                    or the notification centre open (made-up notifications; Do not disturb on, or a Focus of 25
 #                                    minutes running)
 #   lock                             the lock screen (its test-auth build)
+#   term                             Ghostty, Labyrinth OS's terminal (the system's /usr/bin/ghostty), with Labyrinth's look and
+#                                    bash (tests/screenshots/ghostty); fastfetch shows a made-up system (tests/screenshots/fastfetch)
 # and what to do in the window before the picture, ";" between the steps: `tap X Y` (a click there), `wait S` (seconds) or any
 # compositor control command (`yggdrasil-compositor ctl`, e.g. `type TEXT`); `agents-demo` writes the Agents item's made-up agents
 declare -A ACTIONS=(
@@ -76,6 +79,7 @@ declare -A ACTIONS=(
     [settings-report-problem]="wait 2; pointer 1100 600; scroll 400; wait 1; scroll 400; wait 2; tap 1394 748; wait 2; type No sound after the computer wakes up from sleep.; wait 1; tap 773 709; wait 12"
     [taskbar-menu]="pointer 1320 1056; click right; wait 1"
     [quick-settings-wifi]="tap 1649 750; wait 2"
+    [fastfetch]="wait 2; type fastfetch; key return; wait 3"
 )
 shots() {
     shot desktop                        desktop panel desktop
@@ -202,6 +206,7 @@ shots() {
     shot installer-browsers             desktop app yggdrasil-installer --demo browsers
     shot installer-extras               desktop app yggdrasil-installer --demo extras
     shot lock-screen                    desktop lock
+    shot fastfetch                      desktop term
     # last: the Agents pill stays in the bar once its made-up agents are written
     shot agents                         desktop panel plain
     shot agents-sarina                  desktop panel plain
@@ -423,8 +428,18 @@ EOF
             grep -qa YGGDRASIL_LOCK_TEST_PASSWORD "$target/test-auth/debug/yggdrasil-lock" || { echo "not a test-auth lock" >&2; return 1; }
             YGGDRASIL_LOCK_TEST_PASSWORD=example "$target/test-auth/debug/yggdrasil-lock" > "$work/$name.log" 2>&1 &
             app=$! ;;
+        term)
+            # Labyrinth's Ghostty (its GTK settings: the dark style, the window buttons in Windows order) and fastfetch, whose
+            # config finds the logo in the account's folder; bash's prompt is the account's .bashrc (Arch's /etc/skel/.bashrc)
+            mkdir -p "$HOME/.config/ghostty" "$HOME/.config/gtk-4.0" "$HOME/.config/fastfetch"
+            cp "$data/ghostty/config" "$data/ghostty/labyrinth.css" "$HOME/.config/ghostty/"
+            cp "$data/ghostty/gtk-settings.ini" "$HOME/.config/gtk-4.0/settings.ini"
+            cp "$data/fastfetch/labyrinth.txt" "$HOME/.config/fastfetch/"
+            sed "s|@LOGO@|$HOME/.config/fastfetch/labyrinth.txt|" "$data/fastfetch/config.jsonc" > "$HOME/.config/fastfetch/config.jsonc"
+            /usr/bin/ghostty > "$work/$name.log" 2>&1 &
+            app=$! ;;
         esac
-        if [ "$kind" = settings ] || [ "$kind" = app ]; then
+        if [ "$kind" = settings ] || [ "$kind" = app ] || [ "$kind" = term ]; then
             for i in $(seq 300); do [ -n "$(ctl windows)" ] && break; kill -0 "$app" 2>/dev/null || break; pause 0.1; done
             [ -n "$(ctl windows)" ] || { echo "screenshots: $name opened no window:"; tail -20 "$work/$name.log"; return 1; }
         elif [ "$kind" = lock ]; then
@@ -459,7 +474,7 @@ EOF
             ctl key Return > /dev/null
             wait "$app" 2>/dev/null || true
             [ "$(ctl lock | head -1)" = unlocked ] || { echo "screenshots: the lock screen did not unlock" >&2; return 1; } ;;
-        settings | app)
+        settings | app | term)
             kill "$app" 2>/dev/null; wait "$app" 2>/dev/null || true
             for i in $(seq 100); do [ -z "$(ctl windows)" ] && break; pause 0.1; done
             if [[ $name == *-windows* ]]; then
