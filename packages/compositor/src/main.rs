@@ -390,7 +390,11 @@ fn run_nested(
     }));
     // a wake-up asks the window for a new frame; nothing is drawn while nothing changes
     let for_ping = backend.clone();
-    event_loop.handle().insert_source(ping_source, move |_, _, _| for_ping.borrow().window().request_redraw())?;
+    // one screen: whatever changed draws it again
+    event_loop.handle().insert_source(ping_source, move |_, _, app| {
+        app.take_dirty();
+        for_ping.borrow().window().request_redraw()
+    })?;
     ping.ping();
     app.space.map_output(&output, (0, 0));
 

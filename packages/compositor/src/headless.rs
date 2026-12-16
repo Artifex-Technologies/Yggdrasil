@@ -775,7 +775,8 @@ pub fn run(
 
     // a wake-up (a commit, a setting, a command) draws soon: right away when the last frame is old enough, else at the next tick
     let (h2, handle2) = (h.clone(), handle.clone());
-    handle.insert_source(ping_source, move |_, _, _app| {
+    handle.insert_source(ping_source, move |_, _, app| {
+        app.take_dirty();
         let mut b = h2.borrow_mut();
         if b.pending {
             return;

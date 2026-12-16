@@ -265,6 +265,16 @@ pub struct GameCommits {
 /// A screen's `GameCommits`, kept with its output.
 struct GameCommitsOf(std::cell::Cell<GameCommits>);
 
+/// Which screens changed since the backend last looked (`App::take_dirty`): every one, or only those listed; and whether a
+/// program's commit changed them (`by_commit`), which a screen's hold after input never keeps back (pacing.rs).
+#[derive(Debug, Default)]
+pub struct Dirty {
+    pub all: bool,
+    /// `all` came from a commit too
+    pub all_by_commit: bool,
+    pub outputs: Vec<(Output, bool)>,
+}
+
 pub struct App {
     /// GPU pictures from programs (linux-dmabuf): the protocol's state, and how the renderer takes one in (set by the backend;
     /// None until then, when every import fails and programs fall back to shared memory).
@@ -292,6 +302,10 @@ pub struct App {
     pub mode_check: Option<ModeCheck>,
     /// Wakes the drawing: the screen is drawn only when something changed (a program committed a picture, input, a setting).
     ping: smithay::reexports::calloop::ping::Ping,
+    /// what changed since the backend last drew (`wake`, `wake_outputs`)
+    dirty: std::cell::RefCell<Dirty>,
+    /// the one clock every frame callback is timed by (CLOCK_MONOTONIC, the clock of the kernel's page-flip times)
+    pub frame_clock: smithay::utils::Clock<smithay::utils::Monotonic>,
     pub display_handle: DisplayHandle,
     pub loop_signal: LoopSignal,
     pub space: Space<Window>,
@@ -1151,6 +1165,8 @@ impl App {
         let loop_handle = handle.clone();
         App {
             ping,
+            dirty: Default::default(),
+            frame_clock: smithay::utils::Clock::new(),
             display_handle: dh.clone(),
             loop_signal,
             space: Space::default(),
@@ -2069,7 +2085,7 @@ impl App {
         }
         let Some(w) = self.window_for(root) else { return };
         let out = self.output.clone();
-        w.send_frame(&out, self.clock.now(), Some(Duration::ZERO), |_, _| Some(out.clone()));
+        w.send_frame(&out, self.mono_now(), Some(Duration::ZERO), |_, _| Some(out.clone()));
     }
 
     pub fn minimize_surface(&mut self, surface: &WlSurface) {
@@ -3347,9 +3363,44 @@ impl App {
         self.opaque_shader.clone().flatten()
     }
 
-    /// Something changed: draw the screen again soon.
+    /// Something changed: draw the screens again soon (every screen; `wake_outputs` when only some changed).
     pub fn wake(&self) {
+        self.dirty.borrow_mut().all = true;
         self.ping.ping();
+    }
+
+    /// A program's commit changed something that may show on any screen (a menu, a window that moved or changed size).
+    pub fn wake_all_by_commit(&self) {
+        {
+            let mut d = self.dirty.borrow_mut();
+            d.all = true;
+            d.all_by_commit = true;
+        }
+        self.ping.ping();
+    }
+
+    /// Only these screens changed: by a program's commit (`by_commit`), or by input or the compositor itself.
+    pub fn wake_outputs(&self, outputs: &[Output], by_commit: bool) {
+        {
+            let mut d = self.dirty.borrow_mut();
+            for o in outputs {
+                match d.outputs.iter_mut().find(|(x, _)| x == o) {
+                    Some((_, c)) => *c |= by_commit,
+                    None => d.outputs.push((o.clone(), by_commit)),
+                }
+            }
+        }
+        self.ping.ping();
+    }
+
+    /// What changed since the last time the backend asked (its ping handler asks once a pass).
+    pub fn take_dirty(&self) -> Dirty {
+        std::mem::take(&mut *self.dirty.borrow_mut())
+    }
+
+    /// Now on the frame clock (CLOCK_MONOTONIC): the time every frame callback is sent with.
+    pub fn mono_now(&self) -> Duration {
+        self.frame_clock.now().into()
     }
 
     pub fn quit(&mut self) {
@@ -3724,11 +3775,34 @@ impl App {
         }
     }
 
-    /// The pointer moved to `pos` (in the space's coordinates): input, so it shows again if it was resting.
+    /// The pointer moved to `pos` (in the space's coordinates): input, so it shows again if it was resting. Only the screens
+    /// it left and reached are drawn again, unless something that shows elsewhere follows it: a grab (a window resized), a
+    /// drag, a window being moved, the magnifier, or a window bar's hover changing.
     pub fn pointer_to(&mut self, pos: Point<f64, Logical>, time: InputTime) {
-        self.input_seen();
+        self.idle_state.notify_activity(&self.seat);
+        let from = self.output_at(self.pointer_location);
+        let hover = self.bar_hover.clone();
         self.pointer_motion_seen();
         self.motion(pos, time);
+        let wide = self.pointer.is_grabbed()
+            || self.pointer_drag.is_some()
+            || self.finger_drag.is_some()
+            || self.moving
+            || self.zoom != 1.0
+            || hover != self.bar_hover;
+        if wide {
+            self.wake();
+        } else {
+            self.wake_outputs(&[from, self.output_at(pos)], false);
+        }
+    }
+
+    /// Whether a window's commit changes only its own screens: it is not sliding or fading (an animation), and neither the
+    /// window switcher nor the workspace chooser, which show every window, is open.
+    fn stays_put(&self, w: &Window) -> bool {
+        self.switcher.is_none()
+            && self.chooser.is_none()
+            && !w.user_data().get::<std::cell::RefCell<crate::look::WinLook>>().is_some_and(|l| crate::look::animating(&l.borrow()))
     }
 
     /// The pointer moved: its rest starts again (`pointer_resting`).
@@ -3983,8 +4057,10 @@ impl CompositorHandler for App {
         crate::sync::wait_for_gpu(surface);
     }
     fn commit(&mut self, surface: &WlSurface) {
-        self.wake();
         on_commit_buffer_handler::<Self>(surface);
+        // the screens this commit can change: only a window's, a panel's, a lock picture's or the pointer picture's own when it
+        // stayed where it was and as large; None: every screen (a menu, a drag's icon, a window that moved or changed size)
+        let mut only: Option<Vec<Output>> = None;
         if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
             if let Some(x) = self.overlays.iter().find(|x| x.wl_surface().as_ref() == Some(surface)) {
                 let size = smithay::backend::renderer::utils::with_renderer_surface_state(surface, |s| s.buffer_size()).flatten();
@@ -4019,15 +4095,20 @@ impl CompositorHandler for App {
             }
             let found = self.space.elements().find(|w| is_window_of(w, &root)).cloned();
             if let Some(w) = found {
+                let before = self.space.element_bbox(&w);
                 w.on_commit();
                 if win_has(&w, xdg_toplevel::State::Fullscreen) {
                     self.count_game_commit(&w);
                 }
-                if self.unplaced.contains(&root) {
+                let unplaced = self.unplaced.contains(&root);
+                if unplaced {
                     let size = window_geometry(&w).size;
                     if size.w > 0 && size.h > 0 {
                         self.place_new(&w);
                     }
+                }
+                if before.is_some() && before == self.space.element_bbox(&w) && !unplaced && self.stays_put(&w) {
+                    only = Some(self.space.outputs_for_element(&w));
                 }
             }
         }
@@ -4060,8 +4141,19 @@ impl CompositorHandler for App {
                 drop(map);
                 self.keep_clear();
                 self.layer_keyboard(surface);
+                only = Some(vec![o.clone()]);
                 break;
             }
+        }
+        if let Some((o, _)) = self.lock_surfaces.iter().find(|(_, ls)| ls.wl_surface() == surface) {
+            only = Some(vec![o.clone()]);
+        }
+        if matches!(&self.cursor.status, CursorImageStatus::Surface(s) if s == surface) {
+            only = Some(vec![self.output_at(self.pointer_location)]);
+        }
+        match only {
+            Some(outputs) if !outputs.is_empty() => self.wake_outputs(&outputs, true),
+            _ => self.wake_all_by_commit(),
         }
     }
 }
