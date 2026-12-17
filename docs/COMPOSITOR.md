@@ -209,9 +209,11 @@ faster one at its rate, instead of every screen's frames following whichever fli
   drawn again. A program's new frame right after input is still drawn at once and flips at the next vblank. A program that
   commits nothing in a loop gets at most one pass a refresh, the full screen window included; another program's new frame on that
   screen waits for the same vblank, up to one refresh.
-- **Only the screens a change touched** are drawn: a window's commit draws the screens it is on, a panel's its own screen, the
+- **Only the screens a change touched** are drawn: a window's commit draws the screens it is on (when it moved or changed size,
+  those it was on as well), its menu's the screens the window and its menus were and are on, a panel's its own screen, the
   pointer's move the screens its picture was and is on (near an edge, both). Keys, buttons and the wheel still wake every
-  screen, and so does an X11 window's commit (Smithay may count it on the wrong screen).
+  screen, and so does the commit of an X11 window or menu (Smithay may count it on the wrong screen), of a window sliding or
+  fading, and of a panel's menu.
 - **A surface no screen shows** (covered by an opaque window, on a screen switched off or unplugged a moment ago, behind the
   lock, in a window minimized or on another workspace) gets about one callback a second while it asks, from a timer that runs
   only then; once it stops asking nothing runs. A surface with no picture yet gets none until it shows.

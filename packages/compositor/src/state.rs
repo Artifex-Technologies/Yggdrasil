@@ -3818,6 +3818,32 @@ impl App {
             && !w.user_data().get::<std::cell::RefCell<crate::look::WinLook>>().is_some_and(|l| crate::look::animating(&l.borrow()))
     }
 
+    /// The screens a window's commit can change (YGG-448): those it was on when last drawn (`Space::outputs_for_element`, as of
+    /// the last pass, menus included) and those its box, its menus included, reaches now or reached at `was`.
+    fn screens_of(&self, w: &Window, was: Option<Rectangle<i32, Logical>>) -> Vec<Output> {
+        let mut out = self.space.outputs_for_element(w);
+        let now = self.space.element_bbox(w);
+        let reached: Vec<Output> = self
+            .space
+            .outputs()
+            .filter(|o| !out.contains(o))
+            .filter(|o| self.space.output_geometry(o).is_some_and(|g| [now, was].into_iter().flatten().any(|r| r.overlaps(g))))
+            .cloned()
+            .collect();
+        out.extend(reached);
+        out
+    }
+
+    /// The window a menu (xdg_popup, or a menu of one) belongs to, when its commit changes only that window's screens: a
+    /// Wayland window that is placed and stays put (`stays_put`). None for any other menu (a panel's, one whose window is
+    /// gone), which draws every screen.
+    fn menu_window(&self, surface: &WlSurface) -> Option<Window> {
+        let popup = self.popups.find_popup(surface)?;
+        let top = smithay::desktop::find_popup_root_surface(&popup).ok()?;
+        let w = self.space.elements().find(|w| is_window_of(w, &top)).cloned()?;
+        (w.x11_surface().is_none() && !self.unplaced.contains(&top) && self.stays_put(&w)).then_some(w)
+    }
+
     /// The pointer moved: its rest starts again (`pointer_resting`).
     pub fn pointer_motion_seen(&mut self) {
         self.cursor.last_motion = std::time::Instant::now();
@@ -4074,8 +4100,9 @@ impl CompositorHandler for App {
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.timing_commit(surface);
-        // the screens this commit can change: only a window's, a panel's, a lock picture's or the pointer picture's own when it
-        // stayed where it was and as large; None: every screen (a menu, a drag's icon, a window that moved or changed size)
+        // the screens this commit can change: a window's own, and when it moved or changed size the screens it was on as well; a
+        // window's menu's, its window's; a panel's, a lock picture's or the pointer picture's own. None: every screen (an X11
+        // window or menu, a window sliding or fading, a drag's icon, a panel's menu)
         let mut only: Option<Vec<Output>> = None;
         if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
             if let Some(x) = self.overlays.iter().find(|x| x.wl_surface().as_ref() == Some(surface)) {
@@ -4125,10 +4152,17 @@ impl CompositorHandler for App {
                 }
                 // an X11 window is left out: Smithay's Space may count it on the wrong screen (docs/COMPOSITOR.md), and its
                 // own screen would then never be drawn
-                if before.is_some() && before == self.space.element_bbox(&w) && !unplaced && self.stays_put(&w) && w.x11_surface().is_none()
-                {
-                    only = Some(self.space.outputs_for_element(&w));
+                if let Some(was) = before.filter(|_| !unplaced && self.stays_put(&w) && w.x11_surface().is_none()) {
+                    only = Some(if Some(was) == self.space.element_bbox(&w) {
+                        self.space.outputs_for_element(&w)
+                    } else {
+                        // moved or changed size (YGG-448): the screens it was on and those it is on now
+                        self.screens_of(&w, Some(was))
+                    });
                 }
+            } else if let Some(w) = self.menu_window(&root) {
+                // a menu (xdg_popup) of a window: the screens the window and its menus were on and are on now (YGG-448)
+                only = Some(self.screens_of(&w, None));
             }
         }
         // Panels and backgrounds: their size and place are settled on every commit, and the first commit is answered with the
