@@ -1,6 +1,7 @@
 //! Random plans on the made-up computer (tests/fake): the checks never panic, a refused plan runs no program at all, and an
 //! install, whatever the plan, never gives a disk tool anything but the chosen disk, its partitions and the encrypted system's
-//! mapper: another disk with Windows on it (/dev/vdy) and the live USB (/dev/sdy) are never named.
+//! mapper: another disk with Windows on it (/dev/vdy) is never named unless the plan chooses it, and the live USB (/dev/sdy)
+//! never is.
 
 mod fake;
 
@@ -217,11 +218,13 @@ fn windows(path: &str) -> Disk {
 }
 
 /// Runs a plan on a computer with Windows on /dev/vdz (the chosen disk) and on /dev/vdy, and checks what it may and may not do.
+/// A plan may choose /dev/vdy instead (a random change of the disk can name it, YGG-466): then that one is the chosen disk and
+/// /dev/vdz the other.
 fn check(plan: &str) -> Result<(), TestCaseError> {
     let live = Live::new();
     let mut f = live.fake();
     f.disks = vec![windows("/dev/vdz"), Disk::windows("/dev/vdy"), Disk::empty("/dev/sdy", 16 * fake::GB)];
-    let before: Vec<u32> = f.disks[0].parts.iter().map(|q| q.n).collect();
+    let before: Vec<Vec<u32>> = f.disks.iter().map(|d| d.parts.iter().map(|q| q.n).collect()).collect();
     let code = live.run(&mut f, &[], plan);
     prop_assert!([0, 1, 2].contains(&code));
     prop_assert!(!f.out.is_empty(), "every run says something");
@@ -231,16 +234,19 @@ fn check(plan: &str) -> Result<(), TestCaseError> {
         prop_assert!(f.calls.is_empty(), "a refused plan ran {:?}", f.calls.first());
         return Ok(());
     }
+    let p = install_system::read_plan(plan.as_bytes()).unwrap();
+    let (chosen, other) = if p.at("disk").as_str() == Some("/dev/vdy") { (1, 0) } else { (0, 1) };
+    let disk = f.disks[chosen].path.clone();
     for (argv, _) in &f.calls {
         if !DISK_TOOLS.contains(&argv[0].as_str()) {
             continue;
         }
         for a in argv.iter().filter(|a| a.starts_with("/dev")) {
-            prop_assert!(a == "/dev" || a.starts_with("/dev/vdz") || a == "/dev/mapper/example-root", "{:?} touched {}", argv, a);
+            prop_assert!(a == "/dev" || a.starts_with(&disk) || a == "/dev/mapper/example-root", "{:?} touched {}", argv, a);
         }
     }
-    prop_assert_eq!(f.disks[1].parts.len(), 3, "the other disk is as it was");
-    let p = install_system::read_plan(plan.as_bytes()).unwrap();
+    let now: Vec<u32> = f.disks[other].parts.iter().map(|q| q.n).collect();
+    prop_assert_eq!(&now, &before[other], "the other disk is as it was");
     // Windows' file system resized only as the plan's shrink names it, after a dry run of the same
     let shrink = p.at("shrink").at("part").as_str();
     let resized: Vec<&Vec<String>> =
@@ -263,8 +269,8 @@ fn check(plan: &str) -> Result<(), TestCaseError> {
         for n in &deleted {
             prop_assert!(named.contains(&(*n as i128)), "deleted {} not named", n);
         }
-        for n in before {
-            prop_assert!(deleted.contains(&n) || f.disks[0].parts.iter().any(|q| q.n == n), "partition {} disappeared", n);
+        for n in before[chosen].iter().copied() {
+            prop_assert!(deleted.contains(&n) || f.disks[chosen].parts.iter().any(|q| q.n == n), "partition {} disappeared", n);
         }
     }
     Ok(())
@@ -294,6 +300,18 @@ proptest! {
     fn manual_plans_touch_the_chosen_disk_only(plan in manual()) {
         check(&plan)?;
     }
+}
+
+/// YGG-466: the whole-disk plan with its disk changed to the other Windows disk, the smallest plan proptest found failing on
+/// CI (run 49715211382): that disk is the chosen one, and erasing it is what the plan asks.
+#[test]
+fn a_plan_that_chooses_the_other_disk_erases_that_one_only() {
+    check(&fake::plan_with(&[("disk", "\"/dev/vdy\"")])).unwrap();
+    let live = Live::new();
+    let mut f = live.fake();
+    f.disks = vec![windows("/dev/vdz"), Disk::windows("/dev/vdy")];
+    assert_eq!(live.run(&mut f, &[], &fake::plan_with(&[("disk", "\"/dev/vdy\"")])), 0, "{:?}", f.out.last());
+    assert!(f.calls.iter().any(|(a, _)| a[..] == ["wipefs", "-a", "/dev/vdy"]), "the chosen disk is erased");
 }
 
 #[test]
