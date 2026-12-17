@@ -48,6 +48,9 @@ pub trait System {
     fn sleep_ms(&mut self, ms: u64);
     /// From now on this program (its thread) runs at the lowest priority: nice 19 and the idle I/O class.
     fn lower_priority(&mut self);
+    /// From now on this program (its thread, and every thread and program it starts) has a mount namespace of its own, each
+    /// mount in it a slave of the live system's: what the live system mounts still comes in, nothing mounted here goes out.
+    fn own_mounts(&mut self) -> std::io::Result<()>;
     /// Whether a partition's device node is ready: a block device whose number is the kernel's for that partition (in
     /// /sys/class/block), not a stale node udev has yet to replace.
     fn node_ready(&mut self, node: &str) -> bool;
@@ -250,6 +253,20 @@ impl System for Real {
             libc::setpriority(libc::PRIO_PROCESS, 0, 19);
             libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
         }
+    }
+
+    fn own_mounts(&mut self) -> std::io::Result<()> {
+        // unshare moves this thread only; a thread started earlier (the one reading the rest of a two-part plan) mounts and
+        // starts nothing. Right after it, before anything is mounted, every mount is made a slave: a shared one would otherwise
+        // stay a peer of the live system's and carry this namespace's mounts back to it.
+        if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let flags = libc::MS_REC | libc::MS_SLAVE;
+        if unsafe { libc::mount(std::ptr::null(), c"/".as_ptr(), std::ptr::null(), flags, std::ptr::null()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     fn node_ready(&mut self, node: &str) -> bool {

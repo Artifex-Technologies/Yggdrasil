@@ -261,14 +261,14 @@ fn beside_windows_the_boot_menu_starts_windows_from_its_efi_partition() {
     assert!(f.program_calls("mkfs.vfat").is_empty() && f.program_calls("wipefs").is_empty());
     assert_eq!(f.program_calls("cryptsetup")[0].0.last().map(String::as_str), Some("/dev/vdz4"));
     // Windows' own partitions are named by no program; its EFI partition is only read and mounted, and only grub-install
-    // writes on it (GRUB's folder, no fallback copy over Windows' own)
+    // writes on it (GRUB's folder, no fallback copy over Windows' own); the cleanup's sync -f only finishes those writes
     for (a, _) in &f.calls {
         assert!(!a.iter().any(|x| x == "/dev/vdz2" || x == "/dev/vdz3"), "{a:?}");
         if a.iter().any(|x| x == "/dev/vdz1") {
             assert!(a[0] == "blkid" || (a[0] == "mount" && a.len() == 3), "{a:?}");
         }
         let own = if a[0] == "chroot" { &a[4..] } else { &a[..] };
-        if own.iter().any(|x| x.contains("boot/efi")) && own[0] != "mount" {
+        if own.iter().any(|x| x.contains("boot/efi")) && own[0] != "mount" && own[..2] != ["sync", "-f"] {
             assert_eq!(own[0], "grub-install", "{a:?}");
             assert!(own.contains(&"--efi-directory=/boot/efi".to_string()) && !own.contains(&"--removable".to_string()), "{a:?}");
         }
@@ -932,25 +932,132 @@ fn a_failure_anywhere_never_unmounts_the_live_dev() {
 
 #[test]
 fn left_mounted_rather_than_unmounted_unsafely() {
-    let live = Live::new();
-    let mut f = live.fake();
-    f.fail.push(vec!["mount".into(), "--make-rslave".into()]);
-    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0);
-    let out = plain(&f.out);
-    let n = out.len();
-    assert_eq!(
-        out[n - 2..],
-        [format!("WARN the new system stays mounted at {} until the computer restarts", live.target()), "DONE".to_string()]
-    );
-    assert!(
-        !f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"] || a[..2] == ["cryptsetup", "close"]),
-        "nothing unmounted, nothing closed"
-    );
+    // nothing is unmounted or closed then; the new system's mounts go when the install ends (its own mount namespace with
+    // them), and what stays until a restart is an encryption it opened
+    let encrypted = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
+    let open = "WARN the new system's encryption (example-root) stays open until the computer restarts".to_string();
+    for (p, said) in [(plan().dumps(), vec!["DONE".to_string()]), (encrypted, vec![open, "DONE".to_string()])] {
+        let live = Live::new();
+        let mut f = live.fake();
+        f.fail.push(vec!["mount".into(), "--make-rslave".into()]);
+        assert_eq!(live.run(&mut f, &[], &p), 0);
+        let out = plain(&f.out);
+        let warns = out.iter().filter(|l| l.starts_with("WARN")).count();
+        assert_eq!(out[out.len() - said.len()..], said, "{out:?}");
+        assert_eq!(warns, said.len() - 1, "{out:?}");
+        assert!(
+            !f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"] || a[..2] == ["cryptsetup", "close"]),
+            "nothing unmounted, nothing closed"
+        );
+    }
     // a failure before the live /dev is bound: nothing to make a slave
+    let live = Live::new();
     let mut f = live.fake();
     f.fail.push(vec!["mkfs.btrfs".into()]);
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
     assert!(!f.calls.iter().any(|(a, _)| a[..2] == ["mount", "--make-rslave"]));
+}
+
+/// YGG-468: every mount of the new system is made in a mount namespace of the program's own, taken after step 1's checks and
+/// before anything on the disk changes, so no service of the live system, started before the install or during it, gets a
+/// copy that keeps the new system mounted and its encryption open. The cleanup writes the new system's own file systems to
+/// the disks first (sync -f), then unmounts and closes.
+#[test]
+fn the_install_mounts_in_a_namespace_of_its_own() {
+    let encrypted = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
+    for p in [plan().dumps(), encrypted] {
+        let live = Live::new();
+        let mut f = live.fake();
+        assert_eq!(live.run(&mut f, &[], &p), 0);
+        let target = live.target();
+        let taken = f.own_mounts_at.expect("a mount namespace of its own");
+        let changes = |a: &[String]| matches!(a[0].as_str(), "wipefs" | "sfdisk" | "cryptsetup" | "mount") || a[0].starts_with("mkfs");
+        let first = f.calls.iter().position(|(a, _)| changes(a)).unwrap();
+        assert!(taken <= first, "taken only after {:?}", f.calls[first].0);
+        let at = |want: &[&str]| f.calls.iter().rposition(|(a, _)| a.len() >= want.len() && a[..want.len()] == *want).unwrap();
+        let sync = at(&["sync", "-f"]);
+        assert_eq!(f.calls[sync].0[2..], [target.clone(), format!("{target}/boot/efi")], "its / and its EFI partition");
+        assert!(f.calls.iter().rposition(|(a, _)| a[0] == "chroot").unwrap() < sync, "after the new system's last program");
+        assert!(sync < at(&["mount", "--make-rslave", &target]));
+        assert!(at(&["mount", "--make-rslave", &target]) < at(&["umount", "-R", &target]));
+        assert!(at(&["umount", "-R", &target]) < at(&["cryptsetup", "close"]));
+        let out = plain(&f.out);
+        assert_eq!(out.last().unwrap(), "DONE");
+        assert!(!out.iter().any(|l| l.starts_with("WARN the new system")), "{out:?}");
+    }
+    // a manual plan beside Windows: an ext4 /, an xfs /home, Windows' EFI partition kept; each of its file systems once, / first
+    let live = Live::new();
+    let mut f = live.fake();
+    f.disks[0] = Disk::windows("/dev/vdz");
+    let p = manual_plan(&[
+        (
+            "create",
+            r#"[{"id": "r", "start": 322122547200, "size": 64424509440, "kind": "linux"},
+                {"id": "h", "start": 386547056640, "size": 64424509440, "kind": "linux"}]"#,
+        ),
+        (
+            "use",
+            r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": null}, {"part": "new:r", "mount": "/", "format": "ext4"},
+                {"part": "new:h", "mount": "/home", "format": "xfs"}]"#,
+        ),
+    ]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let target = live.target();
+    let synced = f.program_calls("sync");
+    assert_eq!(synced.len(), 1, "{synced:?}");
+    assert_eq!(synced[0].0[..3], ["sync".to_string(), "-f".to_string(), target.clone()]);
+    let mut rest = synced[0].0[3..].to_vec();
+    rest.sort();
+    assert_eq!(rest, [format!("{target}/boot/efi"), format!("{target}/home")]);
+}
+
+/// YGG-468: without a mount namespace of its own the install stops at step 1, before anything on the disk changes.
+#[test]
+fn no_namespace_of_its_own_stops_before_the_disk_changes() {
+    let live = Live::new();
+    let mut f = live.fake();
+    f.own_mounts_fail = true;
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    let out = plain(&f.out);
+    assert!(out.last().unwrap().starts_with("ERROR the install could not get a mount namespace of its own: "), "{out:?}");
+    assert!(out.iter().all(|l| !l.starts_with("STEP 2")), "{out:?}");
+    // only looked at the disks, then the clean-up every stop runs (nothing mounted, so nothing to sync)
+    let changed = |a: &[String]| !matches!(a[0].as_str(), "lsblk" | "findmnt" | "umount") && a[..2] != ["cryptsetup", "close"];
+    assert!(!f.calls.iter().any(|(a, _)| changed(a)), "{:?}", f.calls);
+}
+
+/// YGG-468: an encryption the install opened and could not close is said, after an install and after a stop; without
+/// encryption nothing was opened, and the cleanup's close (which then finds nothing) says nothing. A sync that fails stops
+/// nothing that follows it.
+#[test]
+fn an_encryption_left_open_is_said() {
+    let encrypted = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
+    let open = "WARN the new system's encryption (example-root) stays open until the computer restarts".to_string();
+    let live = Live::new();
+    let mut f = live.fake();
+    f.fail.push(vec!["cryptsetup".into(), "close".into()]);
+    f.fail.push(vec!["sync".into()]);
+    assert_eq!(live.run(&mut f, &[], &encrypted), 0);
+    let out = plain(&f.out);
+    assert_eq!(out[out.len() - 2..], [open.clone(), "DONE".to_string()]);
+    assert!(f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"]), "unmounted after the failed sync");
+    // a stop once the encryption was open
+    let live = Live::new();
+    let mut f = live.fake();
+    f.fail.push(vec!["cryptsetup".into(), "close".into()]);
+    f.fail.push(vec!["mkfs.btrfs".into()]);
+    assert_eq!(live.run(&mut f, &[], &encrypted), 1);
+    let out = plain(&f.out);
+    assert!(out[out.len() - 2].starts_with("ERROR mkfs.btrfs"), "{out:?}");
+    assert_eq!(out[out.len() - 1], open);
+    // not encrypted
+    let live = Live::new();
+    let mut f = live.fake();
+    f.fail.push(vec!["cryptsetup".into(), "close".into()]);
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0);
+    let out = plain(&f.out);
+    assert!(!out.iter().any(|l| l.starts_with("WARN") && l.contains("encryption")), "{out:?}");
+    assert_eq!(out.last().unwrap(), "DONE");
 }
 
 const WIFI_PW: &str = "pw-WIFI-3";

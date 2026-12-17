@@ -64,9 +64,19 @@ The live system's /dev and /run/udev are bound into the new system one way only 
 so the cleanup's `umount -R` of the new system can never unmount the live system's own /dev/pts, /dev/shm ... through a
 shared bind. The cleanup now also makes every
 mount under the new system a slave (`mount --make-rslave TARGET`) before `umount -R`, once anything of the live system was
-bound in, and unmounts nothing when that fails (the new system then stays mounted until the restart, with a WARN line when
-the install itself went through). A test makes each of the install's calls fail in turn, with that cleanup call failing or
+bound in, and unmounts nothing when that fails (the new system's mounts then go when the install ends, its own mount
+namespace with them, and a WARN line says when its encryption stays open). A test makes each of the install's calls fail in turn, with that cleanup call failing or
 not, and checks that `umount -R` never follows a bind without a slave first.
+
+The install makes every mount of the new system in a mount namespace of its own (after step 1's checks, before anything on
+the disk changes: `unshare(CLONE_NEWNS)`, then every mount in it a slave of the live system's), which the programs it starts
+share and nothing else sees. The live system's sandboxed services copy the live system's mounts whenever one starts, and
+until YGG-468 they got the new system's too: after the cleanup unmounted it, about 30 of their processes still held it, and
+one that started during the install kept the encryption open, so a hard power-off soon after DONE could lose the install's
+last writes. Without that namespace the install stops at step 1. The cleanup first writes the new system's own file systems
+to the disks (`sync -f`, nothing else of the live system's), and says a WARN line when an encryption the install opened
+cannot be closed, after a stop too. Tests: `the_install_mounts_in_a_namespace_of_its_own`,
+`no_namespace_of_its_own_stops_before_the_disk_changes`, `an_encryption_left_open_is_said`.
 
 ## Known limitations
 

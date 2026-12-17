@@ -28,6 +28,9 @@ impl System for Nothing {
     }
     fn sleep_ms(&mut self, _ms: u64) {}
     fn lower_priority(&mut self) {}
+    fn own_mounts(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
     fn node_ready(&mut self, _node: &str) -> bool {
         true
     }

@@ -90,7 +90,11 @@ never followed), and a profile only the live account could use (`permissions=use
 how many, never a network's name. The live system's /dev and /run/udev are bound into the new system one way
 only, in one call (`mount --rbind --make-rslave`), and the cleanup makes everything under the new system a slave before
 `umount -R` (and unmounts nothing if it cannot): unmounting the new system must never unmount the live system's /dev/pts or
-/dev/shm. What belongs to the OS comes from the same integration file and
+/dev/shm. The new system itself is mounted in a mount namespace of the install program's own, which only the programs it
+starts share, so no sandboxed service of the live system, started before the install or during it, gets a copy that would
+keep it mounted, and its encryption open, after the install; the cleanup writes its file systems to the disks first, and a
+WARN line says when an encryption it opened stays open until the restart. What belongs to the OS comes from the same
+integration file and
 `/etc/os-release`; every key is optional:
 
 | Key | What it is | Without it |

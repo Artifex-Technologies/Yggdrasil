@@ -119,6 +119,11 @@ pub struct Ctx<'a> {
     pub sys: &'a mut dyn System,
     /// Whether the live system's /dev or /run/udev has been bound into the new system (unmount_all() then takes care).
     pub bound: bool,
+    /// Whether the new system's encryption was opened (unmount_all() then says when it could not close it).
+    pub opened: bool,
+    /// Where the new system's own file systems were mounted (its /, then each partition of its own under it): what
+    /// unmount_all() writes to the disks before it unmounts.
+    pub mounted: Vec<String>,
     /// The clock from the program's start, and what each step took (timing.rs).
     pub timing: Timing,
     /// What the program said (`say`), the last LOG_LINES lines, for the new system's /var/log/installer.log.
@@ -446,7 +451,7 @@ impl<'a> Ctx<'a> {
     /// The program's work on this computer; the clock starts now.
     pub fn new(os: Os, host: Host, sys: &'a mut dyn System) -> Ctx<'a> {
         let timing = Timing::new(sys.clock());
-        Ctx { os, host, sys, bound: false, timing, said: Default::default(), hung_up: None }
+        Ctx { os, host, sys, bound: false, opened: false, mounted: vec![], timing, said: Default::default(), hung_up: None }
     }
 
     /// print(f"{kind} {text}".rstrip(), flush=True)
@@ -915,6 +920,7 @@ impl<'a> Ctx<'a> {
         )?;
         let mapper = self.os.mapper.clone();
         self.run(&strings(&["cryptsetup", "open", "--key-file", &key, dev, &mapper]), None, true)?;
+        self.opened = true;
         Ok(format!("/dev/mapper/{mapper}"))
     }
 
@@ -943,6 +949,7 @@ impl<'a> Ctx<'a> {
         if root_fs.as_deref() == Some("btrfs") {
             let subs: Vec<(&str, &str)> = SUBVOLUMES.iter().copied().filter(|(_, w)| !(*w == "home" && own_home)).collect();
             self.run(&strings(&["mount", &root_dev, &target]), None, true)?;
+            self.mounted.push(target.clone());
             for (sub, _) in &subs {
                 self.run(&strings(&["btrfs", "subvolume", "create", &format!("{target}/{sub}")]), None, true)?;
             }
@@ -957,6 +964,7 @@ impl<'a> Ctx<'a> {
             }
         } else {
             self.run(&strings(&["mount", &root_dev, &target]), None, true)?;
+            self.mounted.push(target.clone());
             let u = self.uuid_of(&root_dev)?;
             fstab.push(format!("UUID={u} / {} noatime 0 1", root_fs.unwrap_or_default()));
         }
@@ -967,6 +975,7 @@ impl<'a> Ctx<'a> {
             let dst = format!("{target}{mount}");
             py::makedirs(&dst)?;
             self.run(&strings(&["mount", &dev, &dst]), None, true)?;
+            self.mounted.push(dst.clone());
             let fs = match fmt.as_deref().filter(|f| !f.is_empty()) {
                 Some(f) => f.to_string(),
                 None => pycompat::strip(&self.capture(&["blkid", "-s", "TYPE", "-o", "value", &dev], true)?).to_string(),
@@ -1831,21 +1840,32 @@ FILES+=(/crypto_keyfile.bin)
         Ok(())
     }
 
-    /// Unmounts the new system and closes its encryption. Once the live system's /dev was bound into it, everything under it is
-    /// made a slave first, so that umount -R can never reach the live system's own mounts (whatever happened to the bind); when
-    /// that cannot be done nothing is unmounted, and false is returned (a restart unmounts it).
-    pub fn unmount_all(&mut self) -> R<bool> {
+    /// Writes what is still in memory to the new system's disks (sync -f, its own file systems only), unmounts it and closes
+    /// its encryption. Once the live system's /dev was bound into it, everything under it is made a slave first, so that
+    /// umount -R can never reach the live system's own mounts whatever happened to the bind (a second guard: in the install's
+    /// own mount namespace nothing is shared); when that cannot be done nothing is unmounted here, and the new system's mounts
+    /// go when the install ends, its mount namespace with them. Returns what stays behind until a restart, for a WARN line: an
+    /// encryption it opened and could not close.
+    pub fn unmount_all(&mut self) -> R<Option<String>> {
         let target = self.os.target.clone();
+        // first, so that a hard power-off right after the install loses nothing, whatever the rest manages
+        if !self.mounted.is_empty() {
+            let mut argv = strings(&["sync", "-f"]);
+            argv.extend(self.mounted.iter().cloned());
+            self.run(&argv, None, false)?;
+        }
+        let mapper = self.os.mapper.clone();
+        let left_open = format!("the new system's encryption ({mapper}) stays open until the computer restarts");
         if self.bound && self.run(&strings(&["mount", "--make-rslave", &target]), None, false)?.code != 0 {
-            return Ok(false);
+            self.forget_key_file();
+            return Ok(self.opened.then_some(left_open));
         }
         if self.run(&strings(&["umount", "-R", &target]), None, false)?.code != 0 {
             self.run(&strings(&["umount", "-R", "-l", &target]), None, false)?;
         }
-        let mapper = self.os.mapper.clone();
-        self.run(&strings(&["cryptsetup", "close", &mapper]), None, false)?;
+        let closed = self.run(&strings(&["cryptsetup", "close", &mapper]), None, false)?.code == 0;
         self.forget_key_file();
-        Ok(true)
+        Ok((self.opened && !closed).then_some(left_open))
     }
 
     /// The install: `p` is the plan, or a two-part plan's first part (the disk and what the pages before it chose); `rest`
@@ -1853,6 +1873,12 @@ FILES+=(/crypto_keyfile.bin)
     pub fn install(&mut self, p: &Py, rest: &mut dyn FnMut(&mut Self) -> R<Py>) -> R<()> {
         self.step(1)?;
         self.preflight(p)?;
+        // Every mount of the new system is made where only this program and what it starts see it (YGG-468): the live
+        // system's sandboxed services get a copy of the live system's mounts whenever they start, and a copy of the new
+        // system's would keep it mounted, and its encryption open, after the cleanup unmounted it here.
+        if let Err(e) = self.sys.own_mounts() {
+            return stop(format!("the install could not get a mount namespace of its own: {e}"));
+        }
         self.step(2)?;
         let disk = p.at("disk").as_str().unwrap_or("").to_string();
         let (mut plan, root_part): (Vec<Use>, Py) = if p.at("mode").as_str() == Some("erase") {
@@ -1948,9 +1974,8 @@ FILES+=(/crypto_keyfile.bin)
         }
         self.write_timing()?;
         self.write_log()?;
-        if !self.unmount_all()? {
-            let target = self.os.target.clone();
-            self.say("WARN", &format!("the new system stays mounted at {target} until the computer restarts"))?;
+        if let Some(left) = self.unmount_all()? {
+            self.say("WARN", &left)?;
         }
         // DONE with the milliseconds since the program started
         let ms = self.timing.now();
