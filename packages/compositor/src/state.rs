@@ -1448,6 +1448,9 @@ impl App {
         // back from full screen: its bar again, if it has one
         set_bar_height(window, self.wanted_bar(window, false));
         let back = surface.as_ref().and_then(|surface| self.saved.iter().position(|(s, _)| s == surface)).map(|i| self.saved.remove(i).1);
+        // an X11 window shown full screen or maximized that leaves it before XWayland has made its surface: its place is still
+        // with it (YGG-473)
+        let back = back.or_else(|| window.user_data().get::<crate::xwayland::PlaceBefore>().and_then(|p| p.0.take()));
         // as the session's keep-clear does: a window that comes back nearly as big as the free room gets a normal size, and none
         // comes back under the bar or the dock
         let from_full_screen = win_has(window, xdg_toplevel::State::Fullscreen);
@@ -1853,9 +1856,9 @@ impl App {
         }
         // an X11 window made full screen or maximized as it was shown goes back to where it would have gone (places are kept by
         // surface, which it has only now)
-        if let Some(p) = window.user_data().get::<crate::xwayland::PlaceBefore>() {
+        if let Some(r) = window.user_data().get::<crate::xwayland::PlaceBefore>().and_then(|p| p.0.take()) {
             if !self.saved.iter().any(|(s, _)| s == surface) {
-                self.saved.push((surface.clone(), p.0));
+                self.saved.push((surface.clone(), r));
             }
         }
         // opened on a screen set to tile: it tiles (the session's tile-on-SCREEN rule, decided when a window opens)
