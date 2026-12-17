@@ -184,8 +184,9 @@ pub fn fit_in(zone: Rectangle<i32, Logical>, want: Rectangle<i32, Logical>) -> R
 }
 
 /// Where an X11 window made full screen or maximized as it was shown (it asked before) would have gone: where it goes back to.
-/// Kept with the window until XWayland has made its surface (state.rs, adopt).
-pub struct PlaceBefore(pub Rectangle<i32, Logical>);
+/// Kept with the window until XWayland has made its surface (state.rs, `adopt` moves it to the places kept by surface), or
+/// taken by a restore that comes before that (`restore_window`: a program that leaves the state at once, YGG-473). Taken once.
+pub struct PlaceBefore(pub std::cell::Cell<Option<Rectangle<i32, Logical>>>);
 
 /// An X11 window that asked to start minimized (WM_HINTS' initial state Iconic): minimized once XWayland has made its surface.
 struct StartsMinimized;
@@ -598,7 +599,7 @@ impl XwmHandler for App {
         if !full && !maximized && window.is_maximized() {
             let _ = window.set_maximized(false);
         } else if full || maximized {
-            w.user_data().insert_if_missing(|| PlaceBefore(place));
+            w.user_data().insert_if_missing(|| PlaceBefore(std::cell::Cell::new(Some(place))));
             if full {
                 self.fullscreen(&w);
             } else {

@@ -165,6 +165,45 @@ fn an_x11_window_opens_as_it_asked_before_it_was_shown() {
     until("told it is minimized again", &|states, wm| states.contains(&hidden) && wm == Some(3));
 }
 
+/// YGG-473: an X11 window shown full screen or maximized that leaves that state at once, before XWayland has made its surface
+/// (a program that takes its state back as it starts, or any under load: CI saw it), goes back to its own size all the same.
+/// Its place was found by its surface, which it did not have yet, so it kept the screen's size.
+#[test]
+fn an_x11_window_that_leaves_its_state_at_once_goes_back_to_its_own_size() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    use x11rb::protocol::xproto::ClientMessageEvent;
+    let _l = limit(60, "an X11 window leaving its state at once");
+    let (comp, display) = with_xwayland_on(&["--size", "800x600"], |_| {});
+    let (conn, screen) = x11rb::connect(Some(&display)).expect("connect to XWayland");
+    let root = conn.setup().roots[screen].root;
+    let atom = |n: &[u8]| conn.intern_atom(false, n).unwrap().reply().unwrap().atom;
+    let (net_state, full, vert, horz) = (
+        atom(b"_NET_WM_STATE"),
+        atom(b"_NET_WM_STATE_FULLSCREEN"),
+        atom(b"_NET_WM_STATE_MAXIMIZED_VERT"),
+        atom(b"_NET_WM_STATE_MAXIMIZED_HORZ"),
+    );
+    for (class, name, states) in [(&b"full\0Full\0"[..], "Full", [full, 0]), (&b"max\0Max\0"[..], "Max", [vert, horz])] {
+        let win = conn.generate_id().unwrap();
+        conn.create_window(0, win, root, 0, 0, 300, 200, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
+        conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, class).unwrap();
+        let asked: Vec<u32> = states.into_iter().filter(|a| *a != 0).collect();
+        conn.change_property32(PropMode::REPLACE, win, net_state, AtomEnum::ATOM, &asked).unwrap();
+        conn.map_window(win).unwrap();
+        // and with it the state ended, as programs end it (a _NET_WM_STATE remove message to the root): the window manager
+        // has both before XWayland can make the window's surface
+        let ev = ClientMessageEvent::new(32, win, net_state, [0, states[0], states[1], 1, 0]);
+        conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ev).unwrap();
+        conn.flush().unwrap();
+        comp.wait(10, "the window back at its own size", |c| {
+            c.window(name).is_some_and(|w| !w.has("fullscreen") && !w.has("maximized") && w.size == (300, 200))
+        });
+    }
+}
+
 /// An X11 window that asked to be full screen or maximized before it was shown is laid out by that state from the start, as a
 /// Wayland window whose state is still pending is (YGG-164): every place the window manager tells it (ConfigureNotify) is the
 /// whole screen at 0,0 for full screen, and the free room for maximized; it is never told first the place and size a floating
