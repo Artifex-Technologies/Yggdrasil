@@ -37,6 +37,15 @@ jobs:
           export YGGDRASIL_TEST_NICE_LIMIT_REQUIRED=1
           # and install-system's NTFS shrink with the real ntfsprogs, on image files (packages/install-system/tests/ntfs_images.rs)
           export YGGDRASIL_TEST_NTFS_REQUIRED=1
+          # RustSec's advisory database, fetched once for every crate's audit, tried three times: each audit fetching its own
+          # made about 40 fetches a run, and one DNS failure failed the job (YGG-471)
+          db="$HOME/.cargo/advisory-db"
+          for try in 1 2 3; do
+            git clone --quiet --depth 1 https://github.com/RustSec/advisory-db.git "$db" && break
+            rm -rf "$db"
+            [ "$try" = 3 ] || sleep 20
+          done
+          [ -d "$db/.git" ] || failed="$failed advisory-db(fetch)"
           for d in packages/*/; do
             [ -f "$d/Cargo.toml" ] || continue
             # formatting (rustfmt.toml at the top) and lints: the debt cleared on 2026-11-11 must not come back
@@ -47,7 +56,7 @@ jobs:
             # 0.7, the newest, in the compositor; nothing here calls swap_columns. Revisit when smithay drops cgmath.
             # RUSTSEC-2026-0543: chrono is unmaintained (no vulnerability); it comes with `trash` 5.2 in Minos (moving files to
             # the trash). Revisit when trash drops chrono, or write Minos's own trash (the freedesktop spec is small).
-            (cd "$d" && ~/.cargo/bin/cargo-audit audit -D warnings --ignore RUSTSEC-2024-0436 --ignore RUSTSEC-2026-0192 --ignore RUSTSEC-2026-0370 --ignore RUSTSEC-2026-0371 --ignore RUSTSEC-2026-0372 --ignore RUSTSEC-2026-0196 --ignore RUSTSEC-2026-0197 --ignore RUSTSEC-2026-0543) || failed="$failed $d(audit)"
+            if [ -d "$db/.git" ]; then (cd "$d" && ~/.cargo/bin/cargo-audit audit --db "$db" --no-fetch -D warnings --ignore RUSTSEC-2024-0436 --ignore RUSTSEC-2026-0192 --ignore RUSTSEC-2026-0370 --ignore RUSTSEC-2026-0371 --ignore RUSTSEC-2026-0372 --ignore RUSTSEC-2026-0196 --ignore RUSTSEC-2026-0197 --ignore RUSTSEC-2026-0543) || failed="$failed $d(audit)"; fi
           done
           [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
   # The panel in a headless sway, building new pictures over and over (pop-ups, toasts, the screen changing size): the buffers it
