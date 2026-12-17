@@ -240,3 +240,51 @@ fn a_game_gets_relative_motion_and_can_lock_or_confine_the_pointer() {
     comp.must("pointer-move 5000 0");
     assert!(at(&comp).0 > (r.0 + r.2) as f64, "free again: {:?}", at(&comp));
 }
+
+/// A game played with the mouse alone, its pointer locked or confined: the motion is the person there, so the screen does
+/// not dim or lock meanwhile (YGG-446: a held pointer's motion returned before the idle timer heard of it). Each part has a
+/// notification of its own, asked for just before its motion, so time spent setting up is not counted.
+#[test]
+fn a_held_pointers_motion_keeps_the_screen_awake() {
+    use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1;
+    let _l = limit(60, "a held pointer and idle");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let mut c = comp.connect();
+    let (_k, p) = c.input();
+    let w = c.window("test.game", "Game");
+    c.draw(&w, (400, 300), 0xff0000ff);
+    comp.must("pointer 640 360");
+    let notifier: ExtIdleNotifierV1 = c.globals.bind(&c.qh, 1..=1, ()).expect("ext-idle-notify");
+    // moved every 100 ms for 2.5 s, against an idle time of 1 s
+    let keep_moving = |c: &mut Client, by: &str| {
+        for _ in 0..25 {
+            comp.must(&format!("pointer-move {by}"));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            c.roundtrip();
+        }
+    };
+
+    let lock = c.lock_pointer(&w, &p);
+    c.roundtrip();
+    assert_eq!(comp.must("pointer-held"), ["locked"]);
+    let n = notifier.get_idle_notification(1000, &c.seat, &c.qh, 0);
+    keep_moving(&mut c, "20 0");
+    assert_eq!(c.state.idled.get(&0), None, "idle while the locked pointer moved");
+    n.destroy();
+    lock.destroy();
+    c.roundtrip();
+
+    // confined and pushed against its window's edge: the motion moves nothing
+    let conf = c.confine_pointer(&w, &p);
+    c.roundtrip();
+    assert_eq!(comp.must("pointer-held"), ["confined"]);
+    comp.must("pointer-move 5000 0");
+    let n = notifier.get_idle_notification(1000, &c.seat, &c.qh, 1);
+    keep_moving(&mut c, "50 0");
+    assert_eq!(c.state.idled.get(&1), None, "idle while the confined pointer pushed at its edge");
+
+    // the mouse at rest: idle comes
+    c.until("idle once the mouse rests", |s| s.idled.get(&1) == Some(&1));
+    n.destroy();
+    conf.destroy();
+}
