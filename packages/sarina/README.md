@@ -48,7 +48,8 @@ waits twice as long each time up to a minute, without drawing anything, and at o
 version of the interface is not used; the window says why. A host that turns the window away before its hello (too many windows
 at once) is tried again like a missing one. After a dropped connection it follows the events after the last one it showed, so
 nothing is shown twice; when some already left the host's ring (`missed`, `resync`) the window reads the state and the
-conversation again (after the run in progress ends, if one is going). `sessions_changed` reads the conversations list again.
+conversation again (after the run in progress ends, if one is going; a message sent whose run's start has not come counts as
+one, and if the state read again shows no run, that run is over). `sessions_changed` reads the conversations list again.
 
 Light: a reader thread wakes the window only when a line arrives from Sarina; while nothing happens nothing is drawn.
 

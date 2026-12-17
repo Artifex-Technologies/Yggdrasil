@@ -209,9 +209,11 @@ faster one at its rate, instead of every screen's frames following whichever fli
   drawn again. A program's new frame right after input is still drawn at once and flips at the next vblank. A program that
   commits nothing in a loop gets at most one pass a refresh, the full screen window included; another program's new frame on that
   screen waits for the same vblank, up to one refresh.
-- **Only the screens a change touched** are drawn: a window's commit draws the screens it is on, a panel's its own screen, the
+- **Only the screens a change touched** are drawn: a window's commit draws the screens it is on (when it moved or changed size,
+  those it was on as well), its menu's the screens the window and its menus were and are on, a panel's its own screen, the
   pointer's move the screens its picture was and is on (near an edge, both). Keys, buttons and the wheel still wake every
-  screen, and so does an X11 window's commit (Smithay may count it on the wrong screen).
+  screen, and so does the commit of an X11 window or menu (Smithay may count it on the wrong screen), of a window sliding or
+  fading, and of a panel's menu.
 - **A surface no screen shows** (covered by an opaque window, on a screen switched off or unplugged a moment ago, behind the
   lock, in a window minimized or on another workspace) gets about one callback a second while it asks, from a timer that runs
   only then; once it stops asking nothing runs. A surface with no picture yet gets none until it shows.
@@ -936,6 +938,15 @@ checked by `packages/panel/tests/leak-stress.sh`). Measured on this PC after the
 panel grew by 0.25, 0.26, -0.01 and 0.36 MB, by 0.22 and 0.31 MB with glibc's threshold fixed as well ("Lightness"), and by 0.25
 MB over 30 rounds; its files by none and its mappings by -2 to +2; the panel before the change fails it (+28 MB). The margin of 3 MB is eight times the most measured and a tenth of the growth it is
 for. Known limitation: a leak in the panel smaller than about 2.5 kB a window stays within the 3 MB.
+
+Stalls in CI: 2 of 60 runs failed on a control request, both on pushes to main (883 ms in round 11 and 6.4 s in round 19;
+YGG-464). In both the control requests and the frames stopped together while the machine did not stand still, so the
+compositor's event loop was held. 25 runs here with its threads sampled never came near it (68 ms at most). While a control
+request waits over a second, the test now prints what every thread of the compositor and of its Xwayland is doing, from /proc:
+its state, the kernel function it waits in, its system call and the files it waits on (a poll's are read from its memory), and
+for a Unix socket who holds the other end (`ss`, iproute2). The test started the compositor, so Yama's ptrace_scope 1 lets it
+read these. The next stall in CI says where the loop waits. The suspect is Smithay's X11 window manager, which asks XWayland
+and waits for the reply on the event loop, but nothing confirms it yet.
 
 Minimized windows' pictures: with the step that minimizes a resident, opens its window list and brings it back
 (12 times a run), the panel that pictures minimized windows grew by 0.23 and 0.17 MB and the compositor by 0.03 and 0.23 MB

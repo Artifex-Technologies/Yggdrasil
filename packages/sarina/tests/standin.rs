@@ -38,11 +38,13 @@ impl Drop for Runtime {
     }
 }
 
-/// The model and the link, how often the link woke the window, and every time the link went down.
+/// The model and the link, how often the link woke the window, how many things it handed over, and every time the link went
+/// down.
 struct App {
     model: Model,
     client: Client,
     wakes: Arc<AtomicUsize>,
+    taken: usize,
     downs: Vec<Down>,
 }
 
@@ -56,7 +58,7 @@ impl App {
                 w.fetch_add(1, Ordering::Relaxed);
             }),
         );
-        App { model: Model::new(), client, wakes, downs: Vec::new() }
+        App { model: Model::new(), client, wakes, taken: 0, downs: Vec::new() }
     }
 
     /// Hands lines both ways until `done` holds (at most 10 seconds).
@@ -78,6 +80,7 @@ impl App {
     }
 
     fn take(&mut self, x: Inbound) {
+        self.taken += 1;
         if let Inbound::Down(d) = &x {
             self.downs.push(d.clone());
         }
@@ -94,6 +97,20 @@ impl App {
             if let Ok(x) = self.client.rx.recv_timeout(left.min(Duration::from_millis(50))) {
                 self.take(x);
             }
+        }
+    }
+
+    /// How often the link woke the window, once the wake of everything taken so far is counted. The link wakes the window
+    /// after it hands a thing over, so that wake can come just after the thing was taken here (YGG-463).
+    fn wakes_so_far(&self) -> usize {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            let n = self.wakes.load(Ordering::Relaxed);
+            if n >= self.taken {
+                return n;
+            }
+            assert!(Instant::now() < end, "{} things taken but {n} wakes", self.taken);
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -247,7 +264,7 @@ fn a_missing_host_is_said_calmly_and_picked_up_later() {
     let rt = Runtime::new("missing");
     let mut app = App::new(&rt);
     app.until("down", |m| m.link == Link::Down(Down::Missing));
-    let woken = app.wakes.load(Ordering::Relaxed);
+    let woken = app.wakes_so_far();
     std::thread::sleep(Duration::from_millis(2500));
     // a failed try every few seconds wakes nothing
     assert_eq!(app.wakes.load(Ordering::Relaxed), woken, "the window was woken while nothing changed");
@@ -510,7 +527,7 @@ fn an_idle_link_wakes_nothing() {
     while let Ok(x) = app.client.rx.try_recv() {
         app.take(x);
     }
-    let woken = app.wakes.load(Ordering::Relaxed);
+    let woken = app.wakes_so_far();
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(app.wakes.load(Ordering::Relaxed), woken);
 }
@@ -617,7 +634,7 @@ fn a_host_that_turns_the_window_away_is_tried_again_quietly() {
     app.until("turned away", |m| matches!(m.link, Link::Down(Down::Turned(_))));
     let Link::Down(Down::Turned(why)) = &app.model.link else { unreachable!() };
     assert!(why.contains("too many clients"), "{why}");
-    let woken = app.wakes.load(Ordering::Relaxed);
+    let woken = app.wakes_so_far();
     // the next try comes after 2 seconds and is turned away the same way
     std::thread::sleep(Duration::from_millis(2600));
     assert_eq!(app.wakes.load(Ordering::Relaxed), woken, "the window was woken while nothing changed");

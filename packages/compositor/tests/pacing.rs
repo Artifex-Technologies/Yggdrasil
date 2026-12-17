@@ -1,6 +1,6 @@
 //! Frame pacing per screen (YGG-151), on the headless backend with screens of their own rates: each screen sends the frame
 //! callbacks of what it shows at its own (simulated) flips; a window takes the rate of the screen that shows the most of it,
-//! steadily when it straddles two; a commit draws only its own screen; a commit right after a key press is shown at the next
+//! steadily when it straddles two; a commit draws only its own screen, a menu's and a resize's too; a commit right after a key press is shown at the next
 //! vblank, not a refresh later; a program that commits nothing in a loop gets at most a pass a refresh; a covered window and
 //! one on a dark screen get about one frame a second while they ask, and nothing runs once they stop; the frame-times
 //! stream; a colour filter keeps each screen's rate. The ctl client runs only with --socket (the harness's own socket).
@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_protocols::xdg::shell::client::xdg_positioner::{Anchor as PAnchor, Gravity, XdgPositioner};
 
 const RED: u32 = 0xffff0000;
 const GREEN: u32 = 0xff00ff00;
@@ -281,6 +282,80 @@ fn a_commit_draws_only_its_own_screen() {
     placed(&comp, &mut c, &w, "test.own", 540, 100);
     settle(&comp);
     assert!(counts(&comp, "HEADLESS-1").0 > a && counts(&comp, "HEADLESS-2").0 > b, "both screens drawn after the move");
+}
+
+/// YGG-448: a window's menu (an xdg_popup) draws only the screens it and its window are on, and so does a window that changes
+/// size: 20 commits of a menu on HEADLESS-1, and 20 of a window growing and shrinking there, leave HEADLESS-2 as it was; a menu
+/// that reaches across the edge draws both.
+#[test]
+fn a_menus_commits_and_a_resize_draw_only_their_own_screens() {
+    let _l = limit(60, "a menu's own screens");
+    let comp = Compositor::start(&["--output", "640x480", "--output", "640x480"]);
+    let mut c = comp.connect();
+    let w = c.window("test.menu", "Menu");
+    c.draw(&w, (200, 200), BLUE);
+    comp.wait(5, "the window", |c| c.window("test.menu").is_some());
+    placed(&comp, &mut c, &w, "test.menu", 100, 100);
+    // a menu of the window, `size` from its point `at` (no constraint: it goes where it is put)
+    let menu = |c: &mut Client, at: (i32, i32), size: (i32, i32)| {
+        let index = c.state.wins.len();
+        c.state.wins.push(Win::default());
+        let surface = c.compositor.create_surface(&c.qh, ());
+        let xdg = c.wm_base.get_xdg_surface(&surface, &c.qh, index);
+        let pos: XdgPositioner = c.wm_base.create_positioner(&c.qh, ());
+        pos.set_size(size.0, size.1);
+        pos.set_anchor_rect(at.0, at.1, 1, 1);
+        pos.set_anchor(PAnchor::TopLeft);
+        pos.set_gravity(Gravity::BottomRight);
+        let popup = xdg.get_popup(Some(&w.xdg), &pos, &c.qh, ());
+        surface.commit();
+        c.until("the menu's configure", |st| st.wins[index].configured);
+        (surface, xdg, popup)
+    };
+    let draw = |c: &mut Client, s: &WlSurface, size: (i32, i32), colour: u32| {
+        let buf = c.buffer(size.0, size.1, colour);
+        s.attach(Some(&buf), 0, 0);
+        s.damage_buffer(0, 0, size.0, size.1);
+        s.commit();
+        c.roundtrip();
+    };
+
+    // on HEADLESS-1 only: the window at 100,100, its menu from 120,120 to 270,220
+    let (s, xdg, popup) = menu(&mut c, (20, 20), (150, 100));
+    draw(&mut c, &s, (150, 100), RED);
+    settle(&comp);
+    let (own, other) = (counts(&comp, "HEADLESS-1").0, counts(&comp, "HEADLESS-2").0);
+    for i in 0..20 {
+        draw(&mut c, &s, (150, 100), if i % 2 == 0 { GREEN } else { RED });
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    settle(&comp);
+    assert!(counts(&comp, "HEADLESS-1").0 > own, "the menu's screen drawn");
+    assert_eq!(counts(&comp, "HEADLESS-2").0, other, "20 commits of a menu on HEADLESS-1 draw nothing on HEADLESS-2");
+    popup.destroy();
+    xdg.destroy();
+    s.destroy();
+    c.roundtrip();
+    settle(&comp);
+
+    // the window grows and shrinks within HEADLESS-1
+    let (own, other) = (counts(&comp, "HEADLESS-1").0, counts(&comp, "HEADLESS-2").0);
+    for i in 0..20 {
+        c.draw(&w, if i % 2 == 0 { (260, 240) } else { (200, 200) }, BLUE);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    settle(&comp);
+    assert!(counts(&comp, "HEADLESS-1").0 > own, "the window's screen drawn");
+    assert_eq!(counts(&comp, "HEADLESS-2").0, other, "a window changing size on HEADLESS-1 draws nothing on HEADLESS-2");
+
+    // a menu from 380,120 to 680,220: past HEADLESS-1's edge at 640, so both screens are drawn
+    let (s, _xdg, _popup) = menu(&mut c, (280, 20), (300, 100));
+    draw(&mut c, &s, (300, 100), RED);
+    settle(&comp);
+    let (own, other) = (counts(&comp, "HEADLESS-1").0, counts(&comp, "HEADLESS-2").0);
+    draw(&mut c, &s, (300, 100), GREEN);
+    settle(&comp);
+    assert!(counts(&comp, "HEADLESS-1").0 > own && counts(&comp, "HEADLESS-2").0 > other, "a menu across the edge draws both screens");
 }
 
 #[test]
