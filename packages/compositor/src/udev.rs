@@ -250,6 +250,9 @@ struct Screen {
     /// the presentation feedback of passes that drew nothing: answered at the vblank the hold ends at, or by the next frame's
     /// flip (present.rs)
     empty_feedback: Vec<OutputPresentationFeedback>,
+    /// the fifo updates passes that drew nothing showed (present.rs `showing_fifo`): latched at the vblank the hold ends at, or
+    /// when the next frame is queued. An update made after such a pass waits for the frame that draws it (YGG-470)
+    empty_fifo: crate::state::ShownFifo,
     /// when its last page flip happened (the kernel's time for it); the vblank grid starts there
     last_flip: Option<Instant>,
     /// the same on CLOCK_MONOTONIC, and the last flip that showed a new frame of the full screen window (frame-times'
@@ -637,8 +640,10 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
                         s.off = false;
                         s.last_flip = None;
                         s.hold = None;
-                        // what passes that drew nothing owed is not shown now: discarded
+                        // what passes that drew nothing owed is not shown now: discarded (their fifo updates are released
+                        // by the slow pass, as everything out of sight is)
                         s.empty_feedback.clear();
+                        s.empty_fifo.clear();
                         s.gamma = None;
                         s.matrix = None;
                         match &s.drm {
@@ -1585,6 +1590,7 @@ fn scan(
                         hold: None,
                         callbacks_due: false,
                         empty_feedback: vec![],
+                        empty_fifo: vec![],
                         last_flip: None,
                         last_flip_mono: None,
                         last_game_flip: None,
@@ -2018,7 +2024,7 @@ fn draw_all(udev: &Rc<RefCell<Udev>>, app: &mut App) {
         return;
     }
     let now = Instant::now();
-    let due: Vec<(Output, Vec<OutputPresentationFeedback>, Instant)> = {
+    let due: Vec<(Output, Vec<OutputPresentationFeedback>, crate::state::ShownFifo, Instant)> = {
         let mut b = udev.borrow_mut();
         b.devices
             .values_mut()
@@ -2027,18 +2033,18 @@ fn draw_all(udev: &Rc<RefCell<Udev>>, app: &mut App) {
             .map(|s| {
                 let at = s.hold.map_or(now, |h| h.until);
                 (s.callbacks_due, s.hold) = (false, None);
-                (s.output.clone(), std::mem::take(&mut s.empty_feedback), at)
+                (s.output.clone(), std::mem::take(&mut s.empty_feedback), std::mem::take(&mut s.empty_fifo), at)
             })
             .collect()
     };
     if !due.is_empty() {
         let t = app.mono_now();
-        for (o, feedback, at) in due {
+        for (o, feedback, fifo, at) in due {
             // the vblank the pass that drew nothing would have gone out at: its feedback is answered with that time, and the
             // fifo updates it showed are latched
             let at = t.saturating_sub(now.saturating_duration_since(at));
             crate::timing::present_held(&o, feedback, at, FeedbackKind::Vsync);
-            app.latched(&o);
+            app.latch(fifo);
             app.send_frames_on(&o, t);
         }
     }
@@ -2516,8 +2522,9 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
                     b.copy_changed.insert(screen.output.name());
                     // the surfaces it timed are timed by no screen now: about one frame a second each, while they ask
                     app.update_primary_scanout(&screen.output, &RenderElementStates::default());
-                    // and what passes that drew nothing owed is never shown
+                    // and what passes that drew nothing owed is never shown (their fifo updates: the slow pass's, now)
                     screen.empty_feedback.clear();
+                    screen.empty_fifo.clear();
                 }
                 Err(e) if b.session.is_active() => eprintln!("yggdrasil-compositor: {}: not switched off: {e}", screen.output.name()),
                 Err(_) => (screen.dirty, screen.commit_dirty) = (true, by_commit),
@@ -2655,8 +2662,9 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
             screen.queued_at = Some(Instant::now());
             // its fifo updates are latched once the backend is let go (`draw_all`)
             b.latched.push(screen.output.clone());
-            // its flip sends the frame callbacks
+            // its flip sends the frame callbacks (and the latch takes what passes that drew nothing showed too)
             (screen.hold, screen.callbacks_due) = (None, false);
+            screen.empty_fifo.clear();
             screen.queued_game = game.count;
             screen.frame_errors.clear();
             let modesets = screen.ladder.modesets();
@@ -2684,6 +2692,7 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
             let until = crate::pacing::next_vblank(screen.last_flip, crate::pacing::period_of(screen.mode.refresh), now, now_vrr);
             screen.hold = Some(crate::pacing::Hold { until, strict: by_commit, by_game });
             screen.callbacks_due = true;
+            screen.empty_fifo.extend(app.showing_fifo(&screen.output));
         }
         // the seat was taken away (a switch to another terminal) before its pause reached us: drawn whole when it comes back
         Err(e) if e.contains("Permission denied") => (screen.dirty, screen.commit_dirty) = (true, by_commit),
@@ -2722,6 +2731,7 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
             let until = Instant::now() + crate::pacing::period_of(screen.mode.refresh);
             screen.hold = Some(crate::pacing::Hold { until, strict: true, by_game: false });
             screen.callbacks_due = true;
+            screen.empty_fifo.extend(app.showing_fifo(&screen.output));
         }
     }
     None

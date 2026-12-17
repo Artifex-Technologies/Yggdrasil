@@ -9,8 +9,10 @@
 //! - **Which screen**: the one that times the surface's frames (its primary scan-out output, frames.rs), the program's own
 //!   pointer picture the screen under the pointer, and none at all while another terminal has the screens.
 //! - **Fifo** is released at the latch: when a frame of that screen is queued (`latched`), or, after a pass that drew nothing,
-//!   at the vblank that frame would have gone out at. Not at the flip: an update the program made after the frame was queued
-//!   would be released before it is ever drawn.
+//!   at the vblank that frame would have gone out at, for the updates that pass showed (`showing_fifo`, then `latch`). Not at
+//!   the flip, and not every update the screen shows at that vblank: one the program made after the frame was queued, or
+//!   after the pass that drew nothing, would be released before it is ever drawn, and its next update would replace it (a
+//!   frame the game made, never shown: YGG-470).
 //! - **Timed commits** are released just before the screen draws the frame that goes out at or after their time
 //!   (`release_timers`); one timer (`commit_timer`) wakes the screen a refresh before that, and releases those no screen
 //!   shows at their time.
@@ -36,7 +38,7 @@ use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_pre
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Resource};
 use smithay::wayland::commit_timing::{CommitTimerBarrierStateUserData, CommitTimerStateUserData};
-use smithay::wayland::compositor::{add_pre_commit_hook, with_states, CompositorHandler, SurfaceData};
+use smithay::wayland::compositor::{add_pre_commit_hook, with_states, Barrier, CompositorHandler, SurfaceData};
 use smithay::wayland::fifo::FifoBarrierCachedState;
 use smithay::wayland::presentation::PresentationFeedbackCachedState;
 
@@ -72,6 +74,9 @@ fn release_fifo(surface: &WlSurface, data: &SurfaceData) -> Option<Client> {
     barrier.signal();
     surface.client()
 }
+
+/// The fifo updates a pass that drew nothing showed: each surface with its update's barrier (`showing_fifo`, `latch`).
+pub type ShownFifo = Vec<(WlSurface, Barrier)>;
 
 fn add(clients: &mut Vec<Client>, c: Option<Client>) {
     if let Some(c) = c.filter(|c| !clients.contains(c)) {
@@ -243,8 +248,7 @@ impl App {
         feedback
     }
 
-    /// A frame of `output` is on its way (queued, or a pass that drew nothing reached its vblank): the fifo updates it shows
-    /// are latched, and each program may make its next one.
+    /// A frame of `output` is queued: the fifo updates it shows are latched, and each program may make its next one.
     pub fn latched(&mut self, output: &Output) {
         let mut clients = vec![];
         for s in self.paced() {
@@ -253,6 +257,42 @@ impl App {
                     add(&mut clients, release_fifo(s, d));
                 }
             });
+        }
+        self.unblock(clients);
+    }
+
+    /// A pass of `output` drew nothing: the fifo updates it shows now, which the vblank it would have gone out at latches
+    /// (`latch`). An update made after this pass is not among them: it waits for the frame that draws it.
+    pub fn showing_fifo(&self, output: &Output) -> ShownFifo {
+        self.paced()
+            .filter_map(|s| {
+                with_states(s, |d| {
+                    if self.shown_on(s, d).as_ref() != Some(output) || !d.cached_state.has::<FifoBarrierCachedState>() {
+                        return None;
+                    }
+                    let b = d.cached_state.get::<FifoBarrierCachedState>().current().barrier.clone()?;
+                    (!b.is_signaled()).then(|| (s.clone(), b))
+                })
+            })
+            .collect()
+    }
+
+    /// The vblank a pass that drew nothing would have gone out at: the fifo updates it showed (`showing_fifo`) are latched,
+    /// and each program may make its next one.
+    pub fn latch(&mut self, shown: ShownFifo) {
+        let mut clients = vec![];
+        for (s, b) in shown.into_iter().filter(|(_, b)| !b.is_signaled()) {
+            b.signal();
+            if s.is_alive() {
+                // taken off the surface while it is still its update's, as `release_fifo` takes it
+                with_states(&s, |d| {
+                    let mut st = d.cached_state.get::<FifoBarrierCachedState>();
+                    if st.current().barrier.as_ref() == Some(&b) {
+                        st.current().barrier = None;
+                    }
+                });
+                add(&mut clients, s.client());
+            }
         }
         self.unblock(clients);
     }

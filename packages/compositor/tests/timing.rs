@@ -219,6 +219,41 @@ fn fifo_shows_every_update_for_a_frame() {
     assert!(seqs.windows(2).all(|s| s[0] < s[1]), "vblanks {seqs:?}");
 }
 
+/// The screen's passes and the frames it drew with a change (the `frames` command's line for it).
+fn passes_and_drawn(comp: &Compositor, name: &str) -> (u64, u64) {
+    let lines = comp.must("frames");
+    let line = lines.iter().find(|l| l.starts_with(&format!("output {name} "))).unwrap_or_else(|| panic!("{name} in {lines:?}"));
+    let n = |key: &str| line.split(' ').find_map(|w| w.strip_prefix(key)).unwrap().parse().unwrap();
+    (n("passes="), n("drawn="))
+}
+
+/// YGG-470: fifo updates made while the screen is held after a pass that drew nothing are not let through at the vblank that
+/// pass would have gone out at: only what it showed is latched there, and each update is drawn in a frame of its own (CI
+/// saw the first one discarded, replaced by the second before any frame showed it).
+#[test]
+fn fifo_updates_made_during_a_hold_are_each_shown() {
+    let _l = limit(30, "fifo updates during a hold");
+    // 2 Hz: a hold lasts up to half a second, time enough for the updates to come while it holds
+    let comp = Compositor::start(&["--output", "800x600@1@2"]);
+    let mut c = comp.connect();
+    let (w, size) = shown(&comp, &mut c, "test.fifohold", BLUE);
+    // a picture shown at a vblank, and right after it a commit with nothing new: the pass that takes it draws nothing and
+    // holds the screen until the next vblank, about half a second on
+    let (p, _) = c.presentation();
+    let fb = c.feedback(&p, &w.surface);
+    paint(&c, &w.surface, size, GREEN);
+    presented(c.told(&fb, 5.0, "a new picture"), "a new picture");
+    let (passes, drawn) = passes_and_drawn(&comp, "HEADLESS-1");
+    w.surface.commit();
+    let _ = c.conn.flush();
+    comp.wait(5, "the pass that drew nothing", |comp| passes_and_drawn(comp, "HEADLESS-1").0 > passes);
+    assert_eq!(passes_and_drawn(&comp, "HEADLESS-1").1, drawn, "that pass drew nothing");
+    let fbs = three_fifo_updates(&mut c, &w, size);
+    let seqs: Vec<u64> =
+        fbs.iter().enumerate().map(|(i, fb)| presented(c.told(fb, 5.0, "a fifo update"), &format!("update {i}")).2).collect();
+    assert!(seqs.windows(2).all(|s| s[0] < s[1]), "vblanks {seqs:?}");
+}
+
 /// Three fifo updates of a window out of sight: each is answered (discarded), one about a second after the other, so the
 /// program goes on instead of waiting forever for a vblank that never comes.
 fn fifo_goes_on_out_of_sight(c: &mut Client, w: &Window, size: (i32, i32)) {
