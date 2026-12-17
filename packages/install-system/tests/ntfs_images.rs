@@ -73,6 +73,9 @@ impl System for Files {
     }
     fn sleep_ms(&mut self, _: u64) {}
     fn lower_priority(&mut self) {}
+    fn own_mounts(&mut self) -> std::io::Result<()> {
+        unreachable!("not asked here")
+    }
     fn node_ready(&mut self, _: &str) -> bool {
         false
     }

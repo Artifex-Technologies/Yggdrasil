@@ -272,6 +272,9 @@ pub struct Fake {
     pub archive: Vec<String>,
     /// the program put itself at the lowest priority
     pub lowered: bool,
+    /// how many programs had run when the program took a mount namespace of its own (YGG-468), and whether that fails
+    pub own_mounts_at: Option<usize>,
+    pub own_mounts_fail: bool,
     /// the firmware's boot entries (its NVRAM), as `efibootmgr` lists them: written by `efibootmgr -c` and by a grub-install
     /// that registers itself (neither --no-nvram nor --removable), as GRUB does
     pub nvram: Vec<String>,
@@ -365,6 +368,8 @@ impl Fake {
             slept_ms: 0,
             archive: vec!["C.utf8".into(), "en_US.utf8".into()],
             lowered: false,
+            own_mounts_at: None,
+            own_mounts_fail: false,
             nvram: vec!["Boot0000* Windows Boot Manager\tHD(1,GPT,0000-made-up)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi".into()],
             at_ready: None,
         }
@@ -886,6 +891,14 @@ impl System for Fake {
 
     fn lower_priority(&mut self) {
         self.lowered = true;
+    }
+
+    fn own_mounts(&mut self) -> std::io::Result<()> {
+        if self.own_mounts_fail {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        }
+        self.own_mounts_at = Some(self.calls.len());
+        Ok(())
     }
 
     fn node_ready(&mut self, node: &str) -> bool {

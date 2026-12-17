@@ -324,6 +324,8 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
         // standard input closing without the rest (the window closed): the install stops before its next step (YGG-268)
         let hung_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         ctx.hung_up = Some(hung_up.clone());
+        // this thread only reads: it starts before the install's own mount namespace (own_mounts() moves the thread that
+        // calls it, and what that thread starts later), so whatever it mounted or started would reach the live system
         std::thread::spawn(move || {
             let mut line = String::new();
             let _ = std::io::BufRead::read_line(&mut input, &mut line);
@@ -353,6 +355,10 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
     // the new system is unmounted whether or not the line could be said (YGG-298: the window may have gone)
     let said = ctx.say("ERROR", &message);
     let unmounted = ctx.unmount_all();
+    // what stays behind until a restart, said as after an install; whether this line can be said changes nothing here
+    if let Ok(Some(left)) = &unmounted {
+        let _ = ctx.say("WARN", left);
+    }
     match said.and(unmounted.map(|_| ())) {
         Ok(()) => 1,
         Err(e) => traceback(ctx.sys, e),
