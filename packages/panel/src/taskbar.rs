@@ -333,15 +333,11 @@ pub fn paint(pix: &mut Pixmap, s: f32, m: &Model, edge: TaskbarEdge, fonts: &Fon
             Tail::Status { battery } => {
                 let (vol, muted) = m.fylgja.snap.master.unwrap_or((100, false));
                 let names = [m.status.net.icon(), crate::quick::volume_icon(vol, muted)];
-                let isz = (STATUS_ICON * s) as u32;
                 // along the button: its icons one after the other, then the battery
                 let mut a = if vertical { r.1 } else { r.0 } + 6.0;
                 for name in names {
                     let (ix, iy) = if vertical { (cx, a + STATUS_SLOT / 2.0) } else { (a + STATUS_SLOT / 2.0, cy) };
-                    if let Some(ic) = icons.get_tinted(name, isz, lk.text) {
-                        let half = STATUS_ICON / 2.0;
-                        paint::draw_pixmap(pix, ic, ((ix - half) * s).round() as i32, ((iy - half) * s).round() as i32);
-                    }
+                    crate::quick::icon(pix, s, icons, name, (ix, iy), STATUS_ICON, lk.text);
                     a += STATUS_SLOT;
                 }
                 if let Some(i) = *battery {

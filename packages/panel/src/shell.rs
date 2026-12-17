@@ -808,6 +808,9 @@ pub fn paint_bar(pix: &mut Pixmap, s: f32, slim: bool, m: &Model, fonts: &Fonts,
         }
         if let Some(ic) = icons.get_tinted(name, isz, lk.text) {
             paint::draw_pixmap(pix, ic, (*rx + (iw - isz as f32) / 2.0) as i32, (cy - isz as f32 / 2.0).round() as i32);
+        } else {
+            // a pack without it: the panel's own picture, never an empty pill
+            crate::quick::icon(pix, s, icons, name, ((*rx + iw / 2.0) / s, cy / s), 14.0, lk.text);
         }
         hits.push(Hit { rect: (*rx, 0.0, iw, h), action });
         *rx -= 6.0 * s;
