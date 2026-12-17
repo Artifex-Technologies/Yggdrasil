@@ -16,6 +16,9 @@
 //!   it, `watch_machine`)
 //! - the dock's window list took too long to open on an icon rested on, or the panel or the compositor ended.
 //!
+//! While a control request waits over a second, what every thread of the compositor and of its Xwayland is doing is printed
+//! (`sample_stalls`, YGG-464): CI's stalls of 0.9 and 6.4 s came without the machine standing still, and none came here.
+//!
 //! Not part of the normal run (about two minutes): CI's compositor-churn job runs it; by hand, from packages/compositor, with
 //! the panel built (packages/panel: cargo build):
 //!   YGGDRASIL_TEST_PANEL=$PWD/../../target/debug/yggdrasil-panel cargo test --test churn -- --ignored --nocapture
@@ -30,6 +33,7 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::path::Path;
@@ -638,11 +642,13 @@ fn heartbeat(mut c: Client, hb: LayerSurf, stop: &AtomicBool, waits: &Mutex<Wait
     }
 }
 
-/// A control request every 10 ms: how long each waits for its answer.
-fn prober(comp: &Compositor, stop: &AtomicBool, waits: &Mutex<Waits>) {
+/// A control request every 10 ms: how long each waits for its answer (`asked` holds when the one waiting was sent).
+fn prober(comp: &Compositor, stop: &AtomicBool, waits: &Mutex<Waits>, asked: &Mutex<Option<Instant>>) {
     while !stop.load(Ordering::SeqCst) {
         let t = Instant::now();
+        *asked.lock().unwrap() = Some(t);
         let r = comp.ctl("frames");
+        *asked.lock().unwrap() = None;
         let d = t.elapsed();
         assert!(r.is_ok(), "the control socket did not answer: {r:?} after {d:?}");
         waits.lock().unwrap().ctl(t, d);
@@ -666,6 +672,257 @@ fn watch_machine(stop: &AtomicBool, pauses: &Mutex<Vec<(Instant, Instant)>>) {
             pauses.lock().unwrap().push((t + nap, woke));
         }
     }
+}
+
+// ------------------------------------------------------------------ what the compositor does while a request waits (YGG-464)
+
+/// A control request waiting longer than this has the threads of the compositor and of the programs it started read, every
+/// SAMPLE_EVERY while it waits, at most SAMPLES times. The test started the compositor, so it may read its threads' system
+/// calls under Yama's ptrace_scope 1 (an ancestor may), as CI's does.
+const SAMPLE_AFTER: Duration = Duration::from_millis(1000);
+const SAMPLE_EVERY: Duration = Duration::from_millis(250);
+const SAMPLES: usize = 8;
+
+fn sample_stalls(pid: u32, stop: &AtomicBool, asked: &Mutex<Option<Instant>>) {
+    // the request sampled last (when it was sent), its samples so far and when the last was taken
+    let mut sampled: Option<(Instant, usize, Instant)> = None;
+    while !stop.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(50));
+        let Some(sent) = *asked.lock().unwrap() else { continue };
+        let waited = sent.elapsed();
+        if waited < SAMPLE_AFTER {
+            continue;
+        }
+        let (n, last) = match sampled {
+            Some((s, n, last)) if s == sent => (n, Some(last)),
+            _ => (0, None),
+        };
+        if n >= SAMPLES || last.is_some_and(|l| l.elapsed() < SAMPLE_EVERY) {
+            continue;
+        }
+        println!("churn: a control request has waited {waited:?}; the threads now:\n{}", threads_now(pid));
+        sampled = Some((sent, n + 1, Instant::now()));
+    }
+}
+
+/// A /proc file's text, trimmed; what went wrong instead when it cannot be read.
+fn proc_text(path: &str) -> String {
+    std::fs::read_to_string(path).map_or_else(|e| format!("({e})"), |t| t.trim().to_owned())
+}
+
+/// The processes whose parent is `pid`.
+fn children_of(pid: u32) -> Vec<u32> {
+    let Ok(all) = std::fs::read_dir("/proc") else { return vec![] };
+    all.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|n| {
+            let stat = std::fs::read_to_string(format!("/proc/{n}/stat")).unwrap_or_default();
+            // after the name in parentheses: the state, then the parent
+            stat.rsplit_once(") ").and_then(|(_, r)| r.split(' ').nth(1)?.parse::<u32>().ok()) == Some(pid)
+        })
+        .collect()
+}
+
+/// Every thread of `pid` and of the programs it started (Xwayland): its state, the kernel function it waits in and its system
+/// call; for a call on a file, or a poll of files, where each leads, and for a Unix socket, who holds its other end.
+fn threads_now(pid: u32) -> String {
+    let mut procs = vec![pid];
+    procs.extend(children_of(pid));
+    // who may hold a socket's other end: those, this test and what it started (the panel, the bus)
+    let me = std::process::id();
+    let mut near = procs.clone();
+    near.push(me);
+    near.extend(children_of(me).into_iter().filter(|p| !procs.contains(p)));
+    let peers = socket_peers();
+    let mut out = String::new();
+    for &p in &procs {
+        let name = proc_text(&format!("/proc/{p}/comm"));
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{p}/task")) else { continue };
+        let mut tids: Vec<u32> = tasks.filter_map(|t| t.ok()?.file_name().to_str()?.parse().ok()).collect();
+        tids.sort_unstable();
+        for t in tids {
+            let dir = format!("/proc/{p}/task/{t}");
+            let stat = proc_text(&format!("{dir}/stat"));
+            let state = stat.rsplit_once(") ").and_then(|(_, r)| r.chars().next()).unwrap_or('?');
+            out += &format!(
+                "  {name} {p}/{t} ({}) {state} in {}: {}\n",
+                proc_text(&format!("{dir}/comm")),
+                proc_text(&format!("{dir}/wchan")),
+                call_told(p, &proc_text(&format!("{dir}/syscall")), &near, &peers)
+            );
+        }
+    }
+    out
+}
+
+/// The system calls worth naming (x86_64, as CI and the PC run), and whether each waits on a file (its first argument) or
+/// on a poll of files (an array of pollfd and its length).
+#[derive(Clone, Copy, PartialEq)]
+enum On {
+    Nothing,
+    File,
+    Poll,
+}
+
+fn syscall(nr: i64) -> Option<(&'static str, On)> {
+    if !cfg!(target_arch = "x86_64") {
+        return None;
+    }
+    Some(match nr {
+        0 => ("read", On::File),
+        1 => ("write", On::File),
+        7 => ("poll", On::Poll),
+        19 => ("readv", On::File),
+        20 => ("writev", On::File),
+        23 => ("select", On::Nothing),
+        35 => ("nanosleep", On::Nothing),
+        44 => ("sendto", On::File),
+        45 => ("recvfrom", On::File),
+        46 => ("sendmsg", On::File),
+        47 => ("recvmsg", On::File),
+        61 => ("wait4", On::Nothing),
+        202 => ("futex", On::Nothing),
+        230 => ("clock_nanosleep", On::Nothing),
+        232 => ("epoll_wait", On::File),
+        270 => ("pselect6", On::Nothing),
+        271 => ("ppoll", On::Poll),
+        281 => ("epoll_pwait", On::File),
+        441 => ("epoll_pwait2", On::File),
+        _ => return None,
+    })
+}
+
+/// A thread's /proc syscall line in words: `running`, no call (its own code), or the call and the files it waits on.
+fn call_told(p: u32, line: &str, near: &[u32], peers: &HashMap<u64, u64>) -> String {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    let Some(nr) = w.first().and_then(|n| n.parse::<i64>().ok()) else { return line.to_owned() };
+    if nr < 0 {
+        return "in its own code, not in a system call".into();
+    }
+    let arg = |i: usize| w.get(i).and_then(|a| u64::from_str_radix(a.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+    let Some((name, on)) = syscall(nr) else { return format!("system call {nr}") };
+    let fds = match on {
+        On::Nothing => return name.into(),
+        On::File => vec![arg(1) as i32],
+        On::Poll => poll_fds(p, arg(1), arg(2)),
+    };
+    let told: Vec<String> = fds.iter().map(|&fd| fd_told(p, fd, near, peers)).collect();
+    format!("{name}({})", told.join("; "))
+}
+
+/// The files a poll waits on: its pollfd array read from the process's memory (at most 16).
+fn poll_fds(p: u32, addr: u64, n: u64) -> Vec<i32> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut buf = vec![0u8; n.min(16) as usize * 8];
+    let read = std::fs::File::open(format!("/proc/{p}/mem")).and_then(|mut f| {
+        f.seek(SeekFrom::Start(addr))?;
+        f.read_exact(&mut buf)
+    });
+    if read.is_err() {
+        return vec![];
+    }
+    buf.as_chunks::<8>().0.iter().map(|c| i32::from_ne_bytes([c[0], c[1], c[2], c[3]])).collect()
+}
+
+/// Where file `fd` of process `p` leads; for a Unix socket, who holds its other end.
+fn fd_told(p: u32, fd: i32, near: &[u32], peers: &HashMap<u64, u64>) -> String {
+    let target = std::fs::read_link(format!("/proc/{p}/fd/{fd}")).map_or_else(|e| format!("({e})"), |t| t.display().to_string());
+    let Some(inode) = target.strip_prefix("socket:[").and_then(|s| s.strip_suffix(']')).and_then(|s| s.parse::<u64>().ok()) else {
+        return format!("fd {fd} {target}");
+    };
+    match peers.get(&inode) {
+        Some(&peer) => format!("fd {fd} {target}, {}", holder(peer, near)),
+        None => format!("fd {fd} {target}, its other end not known"),
+    }
+}
+
+/// Which of `near` holds the socket `inode`, and as which file.
+fn holder(inode: u64, near: &[u32]) -> String {
+    let want = format!("socket:[{inode}]");
+    let me = std::process::id();
+    for &p in near {
+        let Ok(fds) = std::fs::read_dir(format!("/proc/{p}/fd")) else { continue };
+        for e in fds.flatten() {
+            if std::fs::read_link(e.path()).is_ok_and(|t| t.as_os_str() == want.as_str()) {
+                let who = if p == me { "this test".to_owned() } else { proc_text(&format!("/proc/{p}/comm")) };
+                return format!("its other end held by {who} ({p}) as fd {}", e.file_name().to_string_lossy());
+            }
+        }
+    }
+    format!("its other end {want} held elsewhere")
+}
+
+/// Each Unix socket's other end (inode to inode) from `ss` (iproute2); none when it cannot run.
+fn socket_peers() -> HashMap<u64, u64> {
+    let Ok(o) = std::process::Command::new("ss").arg("-xaH").output() else { return HashMap::new() };
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            let n = w.len();
+            // `* INODE * PEER` at the end of each line
+            let (inode, peer) = (w.get(n.checked_sub(3)?)?.parse().ok()?, w.get(n - 1)?.parse().ok()?);
+            (peer != 0).then_some((inode, peer))
+        })
+        .collect()
+}
+
+/// The sampler reads a thread blocked on a socket: a shell waiting to read its input, a socket whose other end this test
+/// holds.
+#[test]
+fn a_thread_waiting_on_a_socket_is_told_with_who_holds_its_other_end() {
+    let (mine, its) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut sh = std::process::Command::new("sh")
+        .args(["-c", "read x"])
+        .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(its)))
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    let told = loop {
+        let t = threads_now(sh.id());
+        if t.contains("read(fd 0") || Instant::now() > end {
+            break t;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = sh.kill();
+    let _ = sh.wait();
+    assert!(told.contains(" S in "), "{told}");
+    assert!(told.contains("read(fd 0 socket:["), "{told}");
+    if std::process::Command::new("ss").arg("-V").output().is_ok() {
+        let want = format!("its other end held by this test ({}) as fd {}", std::process::id(), mine.as_raw_fd());
+        assert!(told.contains(&want), "{told}");
+    }
+}
+
+/// The same for a poll (as the compositor's waits on an X11 reply and on its event loop are): a thread of this test polls a
+/// socket, and the files it polls are read from its memory.
+#[test]
+fn a_thread_in_a_poll_is_told_with_the_files_it_polls() {
+    use std::os::unix::net::UnixStream;
+    let (polled, other) = UnixStream::pair().unwrap();
+    let fd = polled.as_raw_fd();
+    let waiting = std::thread::spawn(move || {
+        let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one pollfd, alive for the call
+        unsafe { libc::poll(&mut p, 1, 10_000) };
+    });
+    let want = format!("poll(fd {fd} socket:[");
+    let end = Instant::now() + Duration::from_secs(5);
+    let told = loop {
+        let t = threads_now(std::process::id());
+        if t.contains(&want) || Instant::now() > end {
+            break t;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    (&other).write_all(b"x").unwrap();
+    waiting.join().unwrap();
+    let line = told.lines().find(|l| l.contains(&want)).unwrap_or_else(|| panic!("no thread in a poll of fd {fd}: {told}"));
+    if std::process::Command::new("ss").arg("-V").output().is_ok() {
+        let held = format!("its other end held by this test ({}) as fd {}", std::process::id(), other.as_raw_fd());
+        assert!(line.contains(&held), "{line}");
+    }
+    drop(polled);
 }
 
 // ------------------------------------------------------------------ the test
@@ -765,6 +1022,7 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
     let stop = AtomicBool::new(false);
     let waits = Mutex::new(Waits::default());
     let pauses = Mutex::new(vec![]);
+    let asked = Mutex::new(None);
     let mut wc = comp.connect();
     let mut rng = Rng::new(87);
     let warmup = 3;
@@ -775,8 +1033,9 @@ fn windows_churning_under_the_dock_and_alt_tab_leave_no_memory_behind_and_never_
         // a failing round ends the watchers too (the scope waits for them)
         let _stop = Raise(&stop);
         s.spawn(|| heartbeat(hb, beat, &stop, &waits));
-        s.spawn(|| prober(&comp, &stop, &waits));
+        s.spawn(|| prober(&comp, &stop, &waits, &asked));
         s.spawn(|| watch_machine(&stop, &pauses));
+        s.spawn(|| sample_stalls(pid, &stop, &asked));
         for round in 1..=warmup + rounds {
             let started = Instant::now();
             let done = AtomicBool::new(false);
