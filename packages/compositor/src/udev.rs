@@ -73,9 +73,19 @@
 //!   starts going out directly and why it is composited again (`why_composited`), and, while a full screen window is copied
 //!   instead, why (`why_held`: each new reason, a few for each full screen spell).
 //!
+//! - **Tearing** (tearing.rs, wp_tearing_control_v1): a full screen game that asks, on top with nothing drawn over it, the
+//!   pointer hidden, and its buffer sent to the screen directly in the frame before, is flipped asynchronously when the GPU's
+//!   driver can (DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP, read once a device; the start line says it). Variable refresh stays on with
+//!   it. A buffer the GPU refuses for it (its format: IN_FORMATS_ASYNC, or the test) is not asked again in that full screen
+//!   spell, and programs get a third dmabuf feedback with the formats the planes flip asynchronously. display.conf's
+//!   `tearing = off` switches it off, read again live. The log says when tearing goes on and off and why, why a game that
+//!   asks is held back (a few times a spell), and 5 s in how many flips a second went out and how many asynchronously; a
+//!   frame that flipped asynchronously is not told vsync in wp_presentation. Kairos forces FIFO, so a game under it never
+//!   asks.
+//!
 //! Known limitations (docs/COMPOSITOR.md): each GPU draws only its own screens (none draws for another, as a laptop's NVIDIA
-//! GPU behind the Intel one would need); only the primary plane takes a window, the overlay planes only the pointer; no
-//! tearing control (Smithay's DRM compositor has no asynchronous page flips).
+//! GPU behind the Intel one would need); only the primary plane takes a window, the overlay planes only the pointer; tearing
+//! is not seen on a real GPU yet.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -84,10 +94,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::tearing::{Ask, Hold};
 use smithay::backend::allocator::dumb::DumbAllocator;
 use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Format, Fourcc, Modifier};
+use smithay::backend::drm::compositor::FrameError;
 use smithay::backend::drm::compositor::FrameFlags;
 use smithay::backend::drm::compositor::PrimaryPlaneElement;
 use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
@@ -104,7 +116,7 @@ use smithay::backend::renderer::element::{
 };
 use smithay::backend::renderer::gles::{GlesRenderbuffer, GlesRenderer};
 use smithay::backend::renderer::pixman::PixmanRenderer;
-use smithay::backend::renderer::{ImportDma, ImportEgl, ImportMemWl};
+use smithay::backend::renderer::{ImportDma, ImportEgl, ImportMemWl, PresentationMode};
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{self, UdevBackend, UdevEvent};
@@ -114,6 +126,7 @@ use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode as LoopMode, PostAction, RegistrationToken};
 use smithay::reexports::drm::control::{connector, crtc, property, Device as _, ModeTypeFlags, ResourceHandle};
+use smithay::reexports::drm::{Device as _, DriverCapability};
 use smithay::reexports::input::{AccelProfile, DeviceCapability, Libinput};
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as FeedbackKind;
 use smithay::wayland::dmabuf::DmabufFeedback;
@@ -269,12 +282,31 @@ struct Screen {
     held_told: u32,
     /// its frames paced by its full screen window's under variable refresh (`vrr_flip`)
     pacer: Pacer,
+    /// tearing (tearing.rs): whether its last frame flipped asynchronously; while a full screen game asks, the hold last told
+    /// and how many were; the picture the GPU refused for an asynchronous flip in this full screen spell; and the spell's
+    /// start, flips, asynchronous flips and whether their count was told (`tear_log`)
+    tearing: bool,
+    tear_hold: Option<Hold>,
+    tear_told: u32,
+    async_refused: Option<Id>,
+    spell: Option<(Instant, u32, u32, bool)>,
 }
 
-/// A screen's two dmabuf feedbacks: the renderer's (the default), and the one with the planes' scanout formats first.
+/// A frame's tearing (tearing.rs): what its picture on top asks, the decision, whether it went out asynchronously, and the
+/// picture the GPU refused for an asynchronous flip in it.
+struct Tear {
+    ask: Ask,
+    tear: Result<bool, Hold>,
+    sent: bool,
+    refused: Option<Id>,
+}
+
+/// A screen's three dmabuf feedbacks: the renderer's (the default), the one with the planes' scanout formats first, and the one
+/// with the formats they flip asynchronously first (for a game that tears, or whose buffer was refused for it).
 struct Feedback {
     render: DmabufFeedback,
     scanout: DmabufFeedback,
+    asynchronous: DmabufFeedback,
 }
 
 /// The feedbacks for a screen drawn by a GBM compositor: its primary and overlay planes' formats that the renderer can also
@@ -290,11 +322,18 @@ fn screen_feedback(out: &GbmOut, render_node: DrmNode, render_formats: &FormatSe
             .flat_map(|p| p.formats.iter().copied())
             .filter(|f| render_formats.contains(f))
             .collect();
+        // the formats a plane flips asynchronously (IN_FORMATS_ASYNC), or all of its formats when its driver does not say
+        let asynchronous: FormatSet = std::iter::once(surface.plane_info())
+            .chain(planes.overlay.iter())
+            .flat_map(|p| p.formats_async.as_ref().unwrap_or(&p.formats).iter().copied())
+            .filter(|f| render_formats.contains(f))
+            .collect();
         let device = surface.device_fd().dev_id().ok()?;
         let builder = DmabufFeedbackBuilder::new(render_node.dev_id(), render_formats.iter().copied());
         let render = builder.clone().build().ok()?;
-        let scanout = builder.add_preference_tranche(device, TrancheFlags::Scanout, scanout, 4u32..=6).build().ok()?;
-        Some(Feedback { render, scanout })
+        let scanout = builder.clone().add_preference_tranche(device, TrancheFlags::Scanout, scanout, 4u32..=6).build().ok()?;
+        let asynchronous = builder.add_preference_tranche(device, TrancheFlags::Scanout, asynchronous, 4u32..=6).build().ok()?;
+        Some(Feedback { render, scanout, asynchronous })
     })
 }
 
@@ -316,6 +355,8 @@ struct Device {
     tinted: HashSet<crtc::Handle>,
     /// the errors the device reports itself (`DrmEvent::Error`), told sparingly
     errors: Repeats,
+    /// its driver flips asynchronously (DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP, or the legacy one without atomic modesetting)
+    async_flips: bool,
 }
 
 /// A failure that may come again every frame is told the first time and then at most once every REPEAT_TOLD_EVERY, with how
@@ -1098,6 +1139,11 @@ fn device_added(udev: &Rc<RefCell<Udev>>, handle: &LoopHandle<'static, App>, nod
         .map_err(|e| format!("the seat would not open it: {e}"))?;
     let fd = DrmDeviceFd::new(DeviceFd::from(fd));
     let (drm, notifier) = DrmDevice::new(fd.clone(), true).map_err(|e| format!("not a display device: {e}"))?;
+    // whether its driver flips asynchronously (tearing for games, tearing.rs), as Smithay itself asks it
+    let async_flips = drm
+        .get_driver_capability(if drm.is_atomic() { DriverCapability::AtomicASyncPageFlip } else { DriverCapability::ASyncPageFlip })
+        .unwrap_or(0)
+        == 1;
     let gpu = make_gpu(node, drm, fd)?;
     let u = udev.clone();
     let token = handle
@@ -1114,7 +1160,11 @@ fn device_added(udev: &Rc<RefCell<Udev>>, handle: &LoopHandle<'static, App>, nod
         Gpu::Gles { renderer, .. } => format!("OpenGL ES ({})", priority_words(renderer.egl_context().get_context_priority())),
         Gpu::Pixman { .. } => "software (pixman)".into(),
     };
-    eprintln!("yggdrasil-compositor: {} draws with {kind}", path.display());
+    eprintln!(
+        "yggdrasil-compositor: {} draws with {kind}, asynchronous page flips: {}",
+        path.display(),
+        if async_flips { "yes" } else { "no" }
+    );
     let known = gpu_drm(&gpu).resource_handles().map(|r| r.connectors().to_vec()).unwrap_or_default();
     let device = Device {
         node,
@@ -1127,6 +1177,7 @@ fn device_added(udev: &Rc<RefCell<Udev>>, handle: &LoopHandle<'static, App>, nod
         rescan_pending: false,
         tinted: HashSet::new(),
         errors: Repeats::default(),
+        async_flips,
     };
     b.devices.insert(node, device);
     drop(b);
@@ -1548,6 +1599,11 @@ fn scan(
                         held: None,
                         held_told: 0,
                         pacer: Pacer::default(),
+                        tearing: false,
+                        tear_hold: None,
+                        tear_told: 0,
+                        async_refused: None,
+                        spell: None,
                     },
                 );
                 added.push(output);
@@ -2222,7 +2278,7 @@ macro_rules! pointer_element {
 /// queued, the elements' states, the element that went to the screen directly, when the one that did in the last frame
 /// no longer does, why, and, while a full screen window (`$full`) is copied rather than sent directly, why (`why_held`).
 macro_rules! frame {
-    ($cache:expr, $app:expr, $renderer:expr, $out:expr, $screen:expr, $elem:ty, $flags:expr, $full:expr, $filter:expr, $meta:expr) => {{
+    ($cache:expr, $app:expr, $renderer:expr, $out:expr, $screen:expr, $elem:ty, $flags:expr, $full:expr, $filter:expr, $meta:expr, $gles:expr, $gpu_async:expr) => {{
         let output = $screen.output.clone();
         let mut elements: Vec<$elem> = vec![];
         if let Some(p) = pointer_element!($cache, $app, $renderer, &output) {
@@ -2237,8 +2293,23 @@ macro_rules! frame {
         };
         // through the colour filter's shader while one is on and the CRTC has no colour matrix (the pointer stays outside)
         elements.extend(crate::state::Draw::filtered(&mut $screen.filter, &mut **$renderer, &output, $filter, shown, clear));
-        match $out.render_frame(&mut **$renderer, &elements, clear, $flags) {
+        // tearing (tearing.rs): whether the full screen game on top asks, and whether this frame flips asynchronously
+        let ask = crate::tearing::asked(&elements[pointers..], &output, $full, |e| e.kind());
+        let top = elements.get(pointers).map(|e| e.id().clone());
+        let (refused, direct_before) = (top.is_some() && $screen.async_refused == top, top.is_some() && $screen.direct == top);
+        let tear = crate::tearing::decide($app.tearing, $gles, $gpu_async, ask, refused, pointers > 0, direct_before);
+        match $out.render_frame(&mut **$renderer, &elements, clear, $flags, crate::tearing::mode(tear)) {
             Ok(r) => {
+                // the GPU refused the game's buffer for an asynchronous flip (its format, or the test): Smithay copied it
+                let refused = top.filter(|id| {
+                    tear == Ok(true)
+                        && matches!(
+                            r.states.element_render_state(id.clone()).map(|s| s.presentation_state),
+                            Some(RenderElementPresentationState::Rendering {
+                                reason: Some(RenderingReason::AsyncFormatUnsupported | RenderingReason::AsyncScanoutFailed)
+                            })
+                        )
+                });
                 let direct = match &r.primary_element {
                     PrimaryPlaneElement::Element(e) => Some(e.id().clone()),
                     PrimaryPlaneElement::Swapchain(_) => None,
@@ -2266,7 +2337,11 @@ macro_rules! frame {
                             let drawn = |e: &$elem| {
                                 !matches!(
                                     r.states.element_render_state(e.id().clone()).map(|s| s.presentation_state),
-                                    Some(RenderElementPresentationState::ZeroCopy | RenderElementPresentationState::Skipped)
+                                    Some(
+                                        RenderElementPresentationState::ZeroCopy
+                                            | RenderElementPresentationState::Async
+                                            | RenderElementPresentationState::Skipped
+                                    )
                                 )
                             };
                             let over: Vec<&str> = elements[..i]
@@ -2291,11 +2366,18 @@ macro_rules! frame {
                 if empty {
                     // answered at the vblank this frame would have gone out at (`draw_all`), or by the next frame's flip
                     $screen.empty_feedback.push(feedback);
-                    Ok((false, states, direct, why, held))
+                    Ok((false, states, direct, why, held, Tear { ask, tear, sent: false, refused }))
                 } else {
                     let mut all = std::mem::take(&mut $screen.empty_feedback);
                     all.push(feedback);
-                    $out.queue_frame($meta(direct.is_some(), all)).map(|_| (true, states, direct, why, held)).map_err(|e| e.to_string())
+                    match $out.queue_frame($meta(direct.is_some(), all)) {
+                        Ok(_) => {
+                            // how Smithay flips it: asynchronously only when it asked and nothing but the primary plane changed
+                            let sent = $out.with_pending_frame(|f| f.map(|f| f.presentation_mode)) == Some(PresentationMode::Async);
+                            Ok((true, states, direct, why, held, Tear { ask, tear, sent, refused }))
+                        }
+                        Err(e) => Err(e.to_string()),
+                    }
                 }
             }
             Err(e) => Err(e.to_string()),
@@ -2517,12 +2599,13 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
     }
     let game_frame = game.count != screen.queued_game;
     let meta = move |direct, feedback| FrameMeta { game, game_frame, direct, vrr: now_vrr, feedback };
+    let gpu_async = dev.async_flips;
     let result = match (&mut dev.gpu, &mut screen.drm) {
         (Gpu::Gles { renderer, .. }, Out::Gles(out)) => {
-            frame!(b.pointer, app, renderer, out, screen, Elem, frame_flags(scanout_allowed(), full), full, shader, meta)
+            frame!(b.pointer, app, renderer, out, screen, Elem, frame_flags(scanout_allowed(), full), full, shader, meta, true, gpu_async)
         }
         (Gpu::Pixman { renderer, .. }, Out::Pixman(out)) => {
-            frame!(b.pointer, app, renderer, out, screen, PixElem, frame_flags(scanout_allowed(), full), full, None, meta)
+            frame!(b.pointer, app, renderer, out, screen, PixElem, frame_flags(scanout_allowed(), full), full, None, meta, false, false)
         }
         _ => Err("the screen and its GPU do not match".into()),
     };
@@ -2533,15 +2616,16 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
             "frame {} at {:?}: {:?}",
             screen.output.name(),
             b.start.elapsed(),
-            result.as_ref().map(|(q, _, d, _, _)| (q, d.is_some()))
+            result.as_ref().map(|(q, _, d, _, _, t)| (q, d.is_some(), if t.sent { "asynchronous" } else { "vsync" }))
         );
     }
     let result = match result {
-        Ok((queued, states, direct, why, held)) => {
+        Ok((queued, states, direct, why, held, tear)) => {
             // (which screen times each surface was settled in `frame!`, before the feedback that goes by it)
             if let Some(f) = &screen.feedback {
-                app.send_dmabuf_feedback(&screen.output, &f.render, &f.scanout, &states);
+                app.send_dmabuf_feedback(&screen.output, &f.render, &f.scanout, &f.asynchronous, &states);
             }
+            tear_log(screen, full, queued, &tear);
             if direct.is_some() != screen.direct.is_some() {
                 let name = screen.output.name();
                 match &why {
@@ -2688,6 +2772,19 @@ fn scanout_allowed() -> bool {
     A.with(|a| *a)
 }
 
+/// A page flip's error for the log; None for a flip with no frame pending (Smithay's EmptyFrame), which is not one.
+fn flip_error<A, B, F>(e: FrameError<A, B, F>) -> Option<String>
+where
+    A: std::error::Error + Send + Sync + 'static,
+    B: std::error::Error + Send + Sync + 'static,
+    F: std::error::Error + Send + Sync + 'static,
+{
+    match e {
+        FrameError::EmptyFrame => None,
+        e => Some(e.to_string()),
+    }
+}
+
 /// What a frame may do with the planes: Smithay's default (the primary plane takes a program's buffer of the screen's own
 /// format, the overlay planes scanout candidates, the cursor plane the pointer); while a full screen window covers the
 /// screen, the primary plane takes a buffer of any format the plane lists (a game's 10-bit or ABGR one): the GPU's test decides.
@@ -2715,12 +2812,18 @@ fn why_composited(change: Option<crate::look::Change>, covers: bool, state: Opti
     match state.map(|s| s.presentation_state) {
         None => "it is no longer drawn".into(),
         Some(RenderElementPresentationState::Skipped) => "it is hidden".into(),
-        Some(RenderElementPresentationState::ZeroCopy) => "it went to another plane".into(),
+        Some(RenderElementPresentationState::ZeroCopy | RenderElementPresentationState::Async) => "it went to another plane".into(),
         Some(RenderElementPresentationState::Rendering { reason: Some(RenderingReason::FormatUnsupported) }) => {
             "the primary plane does not take its buffer's format".into()
         }
         Some(RenderElementPresentationState::Rendering { reason: Some(RenderingReason::ScanoutFailed) }) => {
             "the GPU refused its buffer on the primary plane".into()
+        }
+        Some(RenderElementPresentationState::Rendering { reason: Some(RenderingReason::AsyncFormatUnsupported) }) => {
+            "the primary plane does not flip its buffer's format asynchronously (it asked for tearing)".into()
+        }
+        Some(RenderElementPresentationState::Rendering { reason: Some(RenderingReason::AsyncScanoutFailed) }) => {
+            "the GPU refused its buffer for an asynchronous flip (it asked for tearing)".into()
         }
         Some(RenderElementPresentationState::Rendering { reason: None }) if !covers => {
             "it no longer covers the whole screen (moved or drawn smaller)".into()
@@ -2750,6 +2853,47 @@ fn why_held(top: Option<(&str, String)>, over: &[&str]) -> String {
     }
 }
 
+/// Tearing's lines in the log (tearing.rs): when it goes on or off and why; while a full screen game that asks is held back,
+/// why, each time the reason changes and a few times a spell (HELD_TOLD); and once a spell, 5 s in, how many flips a second went
+/// out and how many of them asynchronously.
+fn tear_log(screen: &mut Screen, full: bool, queued: bool, t: &Tear) {
+    let name = screen.output.name();
+    if !full {
+        (screen.tear_hold, screen.tear_told, screen.async_refused, screen.spell) = (None, 0, None, None);
+    }
+    if t.refused.is_some() {
+        screen.async_refused.clone_from(&t.refused);
+    }
+    if queued {
+        let refused_flip = t.tear == Ok(true) && !t.sent;
+        if let Some(line) = crate::tearing::change_told(screen.tearing, t.sent, t.tear, t.ask, refused_flip) {
+            eprintln!("yggdrasil-compositor: {name}: {line}");
+        }
+        screen.tearing = t.sent;
+        if t.ask == Ask::Asked {
+            let s = screen.spell.get_or_insert((Instant::now(), 0, 0, false));
+            s.1 += 1;
+            s.2 += u32::from(t.sent);
+            let secs = s.0.elapsed().as_secs_f64();
+            if !s.3 && secs >= 5.0 {
+                eprintln!("yggdrasil-compositor: {name}: {:.0} flips a second, {}% asynchronous", f64::from(s.1) / secs, s.2 * 100 / s.1);
+                s.3 = true;
+            }
+        }
+    }
+    match t.tear {
+        Err(h) if screen.tear_hold != Some(h) => {
+            if screen.tear_told < HELD_TOLD {
+                eprintln!("yggdrasil-compositor: {name}: the full screen game asks for tearing; held: {h}");
+                screen.tear_told += 1;
+            }
+            screen.tear_hold = Some(h);
+        }
+        Err(_) => {}
+        Ok(_) => screen.tear_hold = None,
+    }
+}
+
 /// A page flip happened on a CRTC: its frame is on screen, the programs it times get their frame callbacks, and the next frame
 /// may be drawn (at once if something changed meanwhile).
 fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Handle, meta: Option<DrmEventMetadata>) {
@@ -2761,12 +2905,19 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
         let mut b = udev.borrow_mut();
         let Some(dev) = b.devices.get_mut(&node) else { return };
         let Some(screen) = dev.screens.get_mut(&crtc) else { return };
+        // a frame that flipped asynchronously is not told it was in step with the vblank (wp_presentation)
+        let flipped_async = match &screen.drm {
+            Out::Gles(o) => o.with_pending_frame(|f| f.map(|f| f.presentation_mode)),
+            Out::Pixman(o) => o.with_pending_frame(|f| f.map(|f| f.presentation_mode)),
+        } == Some(PresentationMode::Async);
         let done = match &mut screen.drm {
-            Out::Gles(o) => o.frame_submitted().map_err(|e| e.to_string()),
-            Out::Pixman(o) => o.frame_submitted().map_err(|e| e.to_string()),
+            Out::Gles(o) => o.frame_submitted().map_err(flip_error),
+            Out::Pixman(o) => o.frame_submitted().map_err(flip_error),
         };
         match &done {
-            Err(e) if !e.contains(&DrmError::DeviceInactive.to_string()) => {
+            // nothing was pending: a flip this screen did not ask for (none is expected; not a failure)
+            Err(None) => {}
+            Err(Some(e)) if !e.contains(&DrmError::DeviceInactive.to_string()) => {
                 if let Some(more) = screen.flip_errors.failed(Instant::now()) {
                     eprintln!(
                         "yggdrasil-compositor: {}: the page flip finished with an error: {e}{}",
@@ -2781,7 +2932,7 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
                 dev.errors.clear();
             }
         }
-        let frame = done.ok().flatten();
+        let frame = done.ok();
         let game_frame = frame.as_ref().is_some_and(|f| f.game_frame);
         // the frame-times line, only for a screen someone watches (frametimes.rs)
         let record = app.frame_times.watching(&screen.output.name()).then(|| crate::frametimes::Record {
@@ -2805,6 +2956,10 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
         crate::timing::flipped(&screen.output, flip_mono, seq, vrr);
         if let Some(f) = frame {
             let refresh = crate::timing::refresh_kind(vrr, crate::pacing::period_of(screen.mode.refresh));
+            let mut how = how;
+            if flipped_async {
+                how.remove(FeedbackKind::Vsync);
+            }
             crate::timing::present(f.feedback, flip_mono, refresh, seq, how);
         }
         if let (Some(at), Some(_)) = (screen.queued_at, screen.stuck_told) {

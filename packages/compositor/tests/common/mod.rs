@@ -2008,6 +2008,9 @@ use wayland_protocols::wp::presentation_time::client::{
     wp_presentation::{self, WpPresentation},
     wp_presentation_feedback::{self, WpPresentationFeedback},
 };
+use wayland_protocols::wp::tearing_control::v1::client::{
+    wp_tearing_control_manager_v1::WpTearingControlManagerV1, wp_tearing_control_v1::WpTearingControlV1,
+};
 
 /// What a presentation feedback was told.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2078,6 +2081,11 @@ impl Client {
         self.globals.bind(&self.qh, 1..=1, ()).expect("wp_fifo_manager_v1")
     }
 
+    /// wp_tearing_control_manager_v1 (YGG-157): a game asks for its frames to tear with it.
+    pub fn tearing_control(&self) -> WpTearingControlManagerV1 {
+        self.globals.bind(&self.qh, 1..=1, ()).expect("wp_tearing_control_manager_v1")
+    }
+
     pub fn commit_timing(&self) -> WpCommitTimingManagerV1 {
         self.globals.bind(&self.qh, 1..=1, ()).expect("wp_commit_timing_manager_v1")
     }
@@ -2129,3 +2137,5 @@ delegate_noop!(State: WpFifoManagerV1);
 delegate_noop!(State: WpFifoV1);
 delegate_noop!(State: WpCommitTimingManagerV1);
 delegate_noop!(State: WpCommitTimerV1);
+delegate_noop!(State: WpTearingControlManagerV1);
+delegate_noop!(State: WpTearingControlV1);

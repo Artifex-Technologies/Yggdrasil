@@ -49,6 +49,7 @@ mod shortcuts;
 mod state;
 mod switcher;
 mod sync;
+mod tearing;
 mod tiling;
 mod timing;
 mod toplevels;

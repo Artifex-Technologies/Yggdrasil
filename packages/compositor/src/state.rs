@@ -490,6 +490,10 @@ pub struct App {
     commit_timer: Option<(Duration, smithay::reexports::calloop::RegistrationToken)>,
     /// another terminal has the screens (the hardware backend's session is paused): nothing is shown
     pub session_paused: bool,
+    /// wp_tearing_control_v1: a program may ask for its frames to tear (YGG-157, tearing.rs); a sandboxed one too
+    pub _tearing_control_state: smithay::wayland::tearing_control::TearingControlState,
+    /// display.conf's switch for tearing (`tearing = off`), read again as the file changes
+    pub tearing: bool,
     /// The magnifier: the screen under the pointer drawn this many times larger about the pointer (1: off; up to 8).
     pub zoom: f64,
     /// The pointer's theme and size as Yggdrasil's tools set it on the running compositor (ygg-theme); None: the files' (pointer.rs).
@@ -1316,6 +1320,8 @@ impl App {
             hidden_before: vec![],
             commit_timer: None,
             session_paused: false,
+            _tearing_control_state: smithay::wayland::tearing_control::TearingControlState::new::<Self>(dh),
+            tearing: yggdrasil_conf::display::load_tearing(),
             zoom: 1.0,
             cursor_theme: None,
             cursor: Default::default(),
@@ -1787,7 +1793,8 @@ impl App {
 
     /// Tells the programs whose windows are on `output` how to allocate their GPU buffers: the scanout feedback for a window
     /// the screen tried to show directly and could not for its buffer's format or the GPU's refusal (or does show directly),
-    /// the renderer's otherwise (Smithay's choice from the frame's states). A window is tried when its element (look::Clipped,
+    /// the asynchronous one (the formats the planes flip asynchronously) for a window that tears or was refused for it, the
+    /// renderer's otherwise (Smithay's choice from the frame's states). A window is tried when its element (look::Clipped,
     /// xwayland::OpaqueElement) offers its buffer, which it does while it is drawn exactly as the program made it (a full
     /// screen window once it has settled); the element has the surface's own id, so the frame's state for it is the surface's.
     pub fn send_dmabuf_feedback(
@@ -1795,12 +1802,13 @@ impl App {
         output: &Output,
         render: &smithay::wayland::dmabuf::DmabufFeedback,
         scanout: &smithay::wayland::dmabuf::DmabufFeedback,
+        asynchronous: &smithay::wayland::dmabuf::DmabufFeedback,
         states: &smithay::backend::renderer::element::RenderElementStates,
     ) {
         for w in self.space.elements() {
             if self.space.outputs_for_element(w).contains(output) {
                 w.send_dmabuf_feedback(output, smithay::desktop::utils::surface_primary_scanout_output, |surface, _| {
-                    smithay::backend::renderer::element::utils::select_dmabuf_feedback(surface, states, render, scanout)
+                    smithay::backend::renderer::element::utils::select_dmabuf_feedback(surface, states, render, scanout, asynchronous)
                 });
             }
         }
@@ -2613,6 +2621,7 @@ impl App {
             self.main_stamp = md_t;
             self.main_choice = yggdrasil_conf::display::load();
             self.choose_main();
+            self.tearing = yggdrasil_conf::display::load_tearing();
         }
         // Settings > Displays' modes, scales and places (outputs.rs)
         self.reload_monitors();
