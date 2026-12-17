@@ -68,6 +68,7 @@ mod frames;
 mod present;
 mod stacking;
 pub use bar::STRIP_H;
+pub use present::ShownFifo;
 use stacking::Under;
 
 smithay::render_elements! {

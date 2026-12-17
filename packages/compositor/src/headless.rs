@@ -317,9 +317,11 @@ struct Screen {
     /// hold ends, or by the next flip): with the frame clock's time, no hardware flags (present.rs)
     queued_feedback: Vec<OutputPresentationFeedback>,
     empty_feedback: Vec<OutputPresentationFeedback>,
-    /// a pass drew nothing new while a frame was queued: what it showed goes out with that frame's flip, which latches its
-    /// fifo updates (on the hardware backend a queued screen is not drawn again before its flip)
-    latch_at_flip: bool,
+    /// the fifo updates passes that drew nothing showed (present.rs `showing_fifo`): latched at the vblank they would have
+    /// gone out at, the hold's end, or the queued frame's flip when one drew nothing while a frame was queued (on the hardware
+    /// backend a queued screen is not drawn again before its flip). An update made after such a pass waits for the frame
+    /// that draws it (YGG-470)
+    empty_fifo: state::ShownFifo,
 }
 
 impl Screen {
@@ -474,7 +476,7 @@ impl Headless {
                     flips: 0,
                     queued_feedback: vec![],
                     empty_feedback: vec![],
-                    latch_at_flip: false,
+                    empty_fifo: vec![],
                 }),
                 Err(e) => eprintln!("yggdrasil-compositor: {e}"),
             }
@@ -515,9 +517,7 @@ impl Headless {
                 let mut feedback = std::mem::take(&mut s.queued_feedback);
                 feedback.append(&mut s.empty_feedback);
                 crate::timing::present(feedback, t, refresh, s.flips, FeedbackKind::empty());
-                if std::mem::take(&mut s.latch_at_flip) {
-                    app.latched(&s.output);
-                }
+                app.latch(std::mem::take(&mut s.empty_fifo));
                 app.send_frames_on(&s.output, t);
                 let (game, game_frame) = s.queued_meta.take().unwrap_or_default();
                 let name = s.output.name();
@@ -544,7 +544,7 @@ impl Headless {
                 let at = mono.saturating_sub(now.saturating_duration_since(s.hold.map_or(now, |h| h.until)));
                 (s.callbacks_due, s.hold) = (false, None);
                 crate::timing::present_held(&s.output, std::mem::take(&mut s.empty_feedback), at, FeedbackKind::empty());
-                app.latched(&s.output);
+                app.latch(std::mem::take(&mut s.empty_fifo));
                 app.send_frames_on(&s.output, mono);
             }
         }
@@ -583,23 +583,26 @@ impl Headless {
                 Some(true) => {
                     s.frames += 1;
                     s.queued_until = s.queued_until.or(Some(s.next_vblank(now)));
-                    // on its way: the fifo updates it shows are latched
+                    // on its way: the fifo updates it shows are latched (those passes that drew nothing showed among them)
                     app.latched(&s.output);
                     (s.hold, s.callbacks_due) = (None, false);
+                    s.empty_fifo.clear();
                     // what the flip shows of the full screen window (a frame drawn again before its flip keeps a new one)
                     let g = app.game_commits(&s.output);
                     let fresh = s.queued_meta.is_some_and(|(_, f)| f) || g.count != s.queued_game;
                     (s.queued_meta, s.queued_game) = (Some((g, fresh)), g.count);
                 }
                 // a frame on its way sends the callbacks at its flip, and latches what this pass showed
-                Some(false) if s.queued_until.is_some() => s.latch_at_flip = true,
+                Some(false) if s.queued_until.is_some() => s.empty_fifo.extend(app.showing_fifo(&s.output)),
                 Some(false) => {
                     s.hold = Some(crate::pacing::Hold { until: s.next_vblank(now), strict: by_commit, by_game });
                     s.callbacks_due = true;
+                    s.empty_fifo.extend(app.showing_fifo(&s.output));
                 }
                 None => {
                     s.hold = Some(crate::pacing::Hold { until: now + s.period(), strict: true, by_game: false });
                     s.callbacks_due = true;
+                    s.empty_fifo.extend(app.showing_fifo(&s.output));
                 }
             }
         }
