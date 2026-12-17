@@ -9,7 +9,7 @@ keeps **one word list** that all your apps share.
 - **Your languages:** `~/.config/yggdrasil/spell.conf` (`languages = en_US, de_DE`). A word is right when any of them knows it.
 - **Your words:** `~/.local/share/yggdrasil/spell/words.txt` (each word with the apps it came from) and `removed.txt` (words you
   took out, so they stay out everywhere).
-- **The apps' lists, kept in step** by `yggdrasil-spell watch` (the user service `yggdrasil-spell.service`):
+- **The apps' lists, kept in step** by `yggdrasil-spell watch` (the user service `yggdrasil-spell.service`, in people's accounts only, not in system accounts such as the login screen's):
   GTK apps through enchant (`~/.config/enchant/<language>.dic`), Firefox (`persdict.dat` in each profile), and every Chromium
   browser and Electron app (`Custom Dictionary.txt` in each profile, with the checksum line Chromium expects). Apps are found by
   what is on disk, so a newly installed Electron app joins by itself. A browser reads its list when it starts.
