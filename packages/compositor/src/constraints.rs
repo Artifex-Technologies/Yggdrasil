@@ -35,17 +35,18 @@ impl App {
         pointer.relative_motion(self, under.clone(), &RelativeMotionEvent { delta, delta_unaccel: raw, time });
         let to = self.pointer_location + delta;
         let to = self.nearest_on_screens(to).unwrap_or(to);
-        match self.hold(&pointer, under.as_ref()) {
-            Hold::Locked => {
-                self.pointer_motion_seen();
-                pointer.frame(self);
-                return;
-            }
-            Hold::Confined(inside) if !inside(to) => {
-                pointer.frame(self);
-                return;
-            }
-            _ => {}
+        let held = match self.hold(&pointer, under.as_ref()) {
+            Hold::Free => false,
+            Hold::Locked => true,
+            Hold::Confined(inside) => !inside(to),
+        };
+        if held {
+            // the pointer stays where it is, but the person is there: the screen does not dim or lock while a game is played
+            // with the mouse alone, and a resting pointer's timer starts again (YGG-446)
+            self.idle_state.notify_activity(&self.seat);
+            self.pointer_motion_seen();
+            pointer.frame(self);
+            return;
         }
         self.pointer_to(to, time);
         self.constraint_check();
