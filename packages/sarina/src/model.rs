@@ -92,7 +92,11 @@ impl Card {
 /// What a sent request was for.
 #[derive(Clone, Debug, PartialEq)]
 enum Pending {
-    State { first: bool },
+    State {
+        first: bool,
+        /// asked after a message was sent and before its run's start came, so the host had the message first
+        starting: bool,
+    },
     Sessions,
     Session,
     Start,
@@ -298,7 +302,7 @@ impl Model {
                 self.ask(Req::Events { after: Some(past) }, Pending::Events);
                 // one gap: a `missed` answer or `resync` line about it reads nothing a second time
                 self.resyncing = true;
-                self.ask(Req::State, Pending::State { first: false });
+                self.ask(Req::State, Pending::State { first: false, starting: false });
                 if self.run.is_some() {
                     // the run's saved turns come with its end
                     self.reread_after_run = true;
@@ -310,12 +314,12 @@ impl Model {
             // again after a drop: what came since, and the state (a card may have been answered elsewhere)
             Some(after) => {
                 self.ask(Req::Events { after: Some(after) }, Pending::Events);
-                self.ask(Req::State, Pending::State { first: false });
+                self.ask(Req::State, Pending::State { first: false, starting: false });
             }
             // the first time: the state decides where to follow from
             None => {
                 self.last_seq = Some(host_last);
-                self.ask(Req::State, Pending::State { first: true });
+                self.ask(Req::State, Pending::State { first: true, starting: false });
             }
         }
         self.refresh_lists();
@@ -346,7 +350,7 @@ impl Model {
             Err(e) => return self.refused(what, e),
         };
         match what {
-            Pending::State { first } => {
+            Pending::State { first, starting } => {
                 let st = proto::State::parse(&v);
                 self.model_name = st.model.clone();
                 self.access_tier = st.access_tier;
@@ -373,8 +377,9 @@ impl Model {
                     };
                     self.last_seq = Some(after);
                     self.ask(Req::Events { after: Some(after) }, Pending::Events);
-                } else if st.run.is_none() && self.run.is_some() {
-                    // the run ended while the link was down and its end left the ring
+                } else if st.run.is_none() && (self.run.is_some() || (starting && self.starting)) {
+                    // the run ended while the link was down or behind, and its end left the ring (a message's whole run
+                    // can: the host took it before this was asked, so no run now means it is over)
                     self.run_ended();
                 }
             }
@@ -597,13 +602,14 @@ impl Model {
     }
 
     /// Events were lost (the host's ring moved on): the state is read again, and the conversation now, or when the run
-    /// in progress ends (its saved turns come with its end).
+    /// in progress ends (its saved turns come with its end). A message sent whose run's start has not come counts as a run
+    /// in progress: its start may be among the lost events.
     fn resync(&mut self) {
         if std::mem::replace(&mut self.resyncing, true) {
             return;
         }
-        self.ask(Req::State, Pending::State { first: false });
-        if self.run.is_some() {
+        self.ask(Req::State, Pending::State { first: false, starting: self.starting });
+        if self.run.is_some() || self.starting {
             self.reread_after_run = true;
             self.missed_note = true;
         } else if !self.session_id.is_empty() {
@@ -876,6 +882,72 @@ mod tests {
         feed(&mut m, r#"{"seq":5,"event":"approval_resolved","run_id":"r","approval_id":"a1","decision":"allow_once","answered":true}"#);
         assert!(m.waiting_tools().is_empty(), "allowed: it runs");
         assert!(m.items.iter().any(|i| matches!(i, Item::Tool { id, running: true, .. } if id == "c2")));
+    }
+
+    fn feed(m: &mut Model, line: &str) {
+        m.on_inbound(Inbound::Line(proto::parse_line(line)));
+    }
+
+    /// The ops of the requests waiting to go out, and the id of the last `state` among them.
+    fn asked(m: &mut Model) -> (Vec<String>, Option<u64>) {
+        let lines: Vec<serde_json::Value> = m.take_outbox().iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let state = lines.iter().rev().find(|v| v["op"] == "state").and_then(|v| v["id"].as_u64());
+        (lines.iter().map(|v| v["op"].as_str().unwrap_or("").to_owned()).collect(), state)
+    }
+
+    fn up_in(session: &str) -> Model {
+        let mut m = Model::new();
+        m.on_inbound(Inbound::Up { protocol: "1.0".into(), first_seq: 1, last_seq: 0, ops: vec![] });
+        m.take_outbox();
+        m.session_id = session.into();
+        m
+    }
+
+    /// A gap (`resync`) after a message was sent and before its run's start came: the run is under way, so the
+    /// conversation is read again after its end, not over what it streams (YGG-463).
+    #[test]
+    fn a_gap_before_the_runs_start_is_read_again_after_its_end() {
+        let mut m = up_in("s");
+        assert!(m.send("hello"));
+        m.take_outbox();
+        feed(&mut m, r#"{"event":"resync","first_seq":5,"last_seq":8}"#);
+        let (ops, _) = asked(&mut m);
+        assert!(!ops.contains(&"session".to_owned()), "read again while the run streams: {ops:?}");
+        feed(&mut m, r#"{"seq":7,"event":"assistant_message","run_id":"r","content":"Hello."}"#);
+        feed(&mut m, r#"{"seq":8,"event":"done","run_id":"r","session_id":"s","ok":true,"cancelled":false}"#);
+        assert!(m.can_send());
+        assert!(matches!(m.items.last(), Some(Item::Sarina { text, .. }) if text == "Hello."), "{:?}", m.items);
+        let (ops, _) = asked(&mut m);
+        assert!(ops.contains(&"session".to_owned()), "read again after the run: {ops:?}");
+    }
+
+    /// A run lost whole in a gap (its start and its end left the ring): the state asked after the gap has no run, so the
+    /// window can send again and the conversation is read again.
+    #[test]
+    fn a_run_lost_whole_in_a_gap_is_ended_by_the_state() {
+        let mut m = up_in("s");
+        assert!(m.send("hello"));
+        m.take_outbox();
+        feed(&mut m, r#"{"event":"resync","first_seq":5,"last_seq":8}"#);
+        let (_, state) = asked(&mut m);
+        let id = state.expect("the state asked again");
+        feed(&mut m, &format!(r#"{{"id":{id},"ok":true,"result":{{"run":null,"session_id":"s","first_seq":5,"last_seq":8}}}}"#));
+        assert!(m.can_send(), "still starting: {m:#?}");
+        let (ops, _) = asked(&mut m);
+        assert!(ops.contains(&"session".to_owned()), "read again: {ops:?}");
+    }
+
+    /// A state asked before the message was sent (after a reconnection) has no run yet: the message is still starting.
+    #[test]
+    fn a_state_asked_before_the_message_does_not_end_it() {
+        let mut m = up_in("s");
+        m.on_inbound(Inbound::Down(Down::Lost("dropped".into())));
+        m.on_inbound(Inbound::Up { protocol: "1.0".into(), first_seq: 1, last_seq: 4, ops: vec![] });
+        let (_, state) = asked(&mut m);
+        let id = state.expect("the state asked on connecting again");
+        assert!(m.send("hello"));
+        feed(&mut m, &format!(r#"{{"id":{id},"ok":true,"result":{{"run":null,"session_id":"s","first_seq":1,"last_seq":4}}}}"#));
+        assert!(m.starting && !m.can_send(), "{m:#?}");
     }
 
     #[test]
