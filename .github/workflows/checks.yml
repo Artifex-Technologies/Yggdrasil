@@ -96,14 +96,16 @@ jobs:
   # Wayland and X11 windows opened and closed fast, most living under 100 ms as Steam's do, menus on them and programs ending
   # with their windows showing, while the dock is clicked and rested on and Alt+Tab switches. Fails when the compositor's memory,
   # open files or mappings grew past a margin after the warm-up, a control request or a frame waited over 500 ms, or the dock's
-  # window list did not open. The test is built as root, as the other jobs build, and run by a normal account.
+  # window list did not open. The test is built as root, as the other jobs build, and run by a normal account. While a control
+  # request waits over a second it prints what the compositor's threads are doing (YGG-464), naming sockets' other ends with ss.
   compositor-churn:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
       - name: Tools
-        # xorg-xwayland: the X11 windows; dbus: the panel's session bus; fontconfig and ttf-dejavu: the panel's text
-        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig dbus ttf-dejavu pixman mesa libinput seatd xorg-xwayland
+        # xorg-xwayland: the X11 windows; dbus: the panel's session bus; fontconfig and ttf-dejavu: the panel's text; iproute2:
+        # ss, for who holds a socket's other end in a stall's report
+        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig dbus ttf-dejavu pixman mesa libinput seatd xorg-xwayland iproute2
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
         with:
           persist-credentials: false
