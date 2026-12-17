@@ -506,7 +506,8 @@ pub fn icon(pix: &mut Pixmap, s: f32, icons: &mut Icons, name: &str, (cx, cy): (
 }
 
 /// The pictures drawn here, in an 18-unit box scaled by `k`: an airplane, a person (accessibility), a leaf (the energy saver),
-/// the circling arrow of a fresh look and a plus. False for a name it does not draw.
+/// the circling arrow of a fresh look, a plus and a phone (the bar's network through the phone, for a pack without one).
+/// False for a name it does not draw.
 fn glyph(pix: &mut Pixmap, s: f32, name: &str, (cx, cy): (f32, f32), k: f32, c: Rgba) -> bool {
     let at = |x: f32, y: f32| ((cx + x * k) * s, (cy + y * k) * s);
     let line = |pix: &mut Pixmap, pts: &[(f32, f32)], w: f32| {
@@ -554,6 +555,13 @@ fn glyph(pix: &mut Pixmap, s: f32, name: &str, (cx, cy): (f32, f32), k: f32, c: 
         "list-add-symbolic" => {
             line(pix, &[(-6.0, 0.0), (6.0, 0.0)], 1.7);
             line(pix, &[(0.0, -6.0), (0.0, 6.0)], 1.7);
+        }
+        "phone-symbolic" => {
+            // a phone standing up, and its home dot
+            let (x, y) = at(-4.5, -7.5);
+            paint::stroke_rounded(pix, x, y, 9.0 * k * s, 15.0 * k * s, 2.0 * k * s, 1.6 * k * s, c);
+            let (dx, dy) = at(0.0, 4.5);
+            paint::fill_circle(pix, dx, dy, 1.0 * k * s, c);
         }
         _ => return false,
     }
@@ -1183,5 +1191,29 @@ mod tests {
         assert_eq!(volume_icon(80, true), "audio-volume-muted-symbolic");
         assert_eq!(volume_icon(20, false), "audio-volume-low-symbolic");
         assert_eq!(volume_icon(100, false), "audio-volume-high-symbolic");
+    }
+
+    /// Every icon the panel names (a "...-symbolic" in its sources) is in Liki, the pack it draws from, or drawn by the panel
+    /// itself: one missing left the bar's network an empty slot while the internet went through the phone (YGG-474).
+    #[test]
+    fn every_icon_the_panel_names_is_in_liki_or_drawn_here() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let liki = dir.join("../liki/share/symbolic");
+        let mut missing = vec![];
+        for f in std::fs::read_dir(dir.join("src")).unwrap().flatten() {
+            let text = std::fs::read_to_string(f.path()).unwrap_or_default();
+            for (i, _) in text.match_indices("-symbolic\"") {
+                let start = text[..i].rfind('"').unwrap() + 1;
+                let name = &text[start..i + "-symbolic".len()];
+                if name.starts_with('-') || !name.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
+                    continue;
+                }
+                let mut pix = Pixmap::new(18, 18).unwrap();
+                if !liki.join(format!("{name}.svg")).exists() && !glyph(&mut pix, 1.0, name, (9.0, 9.0), 1.0, (0, 0, 0, 255)) {
+                    missing.push(format!("{name} ({})", f.file_name().to_string_lossy()));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "neither in Liki nor drawn by the panel: {missing:?}");
     }
 }
