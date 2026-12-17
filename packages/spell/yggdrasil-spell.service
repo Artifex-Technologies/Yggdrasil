@@ -1,6 +1,10 @@
 [Unit]
 Description=Yggdrasil spelling: keeps every app's word list in step with yours (Settings > Keyboard > Spelling and languages)
 Documentation=file:///usr/share/doc/yggdrasil-spell/README.md
+# default.target.wants starts it in every account's user manager, the login screen's greeter too (a system account with the
+# home /): there its ExecStartPre could not make //.config and Restart= tried again every 10 s for as long as the login screen
+# ran (YGG-469). People's accounts only
+ConditionUser=!@system
 
 [Service]
 ExecStart=/usr/bin/yggdrasil-spell watch
