@@ -880,7 +880,7 @@ impl App {
             ui.painter().text(
                 pos2(rect.left() + 64.0, rect.top() + 42.0),
                 Align2::LEFT_CENTER,
-                format!("{} on {}", it.what[..1].to_uppercase() + &it.what[1..], it.when),
+                format!("{} on {}", capitalized(&it.what), it.when),
                 FontId::proportional(12.0),
                 self.pal.dim,
             );
@@ -2252,6 +2252,13 @@ fn main() -> eframe::Result {
     )
 }
 
+/// The history file's word with its first letter a capital: read as written, it may be empty or start with a letter of more
+/// than one byte (YGG-404).
+fn capitalized(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
 /// The desktop id an app is started by (its catalog `launch`, else its id), when a menu entry of that name is installed. An
 /// add-on is started only by what it names: without `launch` it has nothing to pin.
 fn desktop_id(e: &Entry) -> Option<String> {
@@ -2272,6 +2279,15 @@ fn desktop_id(e: &Entry) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_history_line_starts_with_a_capital_whatever_its_first_letter() {
+        // the history file is read as written: an empty or a multi-byte first letter once panicked the page (YGG-404)
+        assert_eq!(super::capitalized("installed"), "Installed");
+        assert_eq!(super::capitalized(""), "");
+        assert_eq!(super::capitalized("éteint"), "Éteint");
+        assert_eq!(super::capitalized("ß"), "SS");
+    }
+
     #[test]
     fn a_stalled_step_and_an_earlier_job_are_said_in_plain_words() {
         let q = std::time::Duration::from_secs(5 * 60 + 10);

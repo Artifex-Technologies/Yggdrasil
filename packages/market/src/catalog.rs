@@ -192,6 +192,11 @@ pub fn parse_catalog(text: &str, from: &str, trusted: bool) -> Result<Catalog, S
         // name that starts with "-" as an option: "--noconfirm" among an entry's packages would answer the very prompts the
         // terminal is there to show (no package, Flatpak or component is named like that)
         let plain = |x: &str| !x.is_empty() && !x.starts_with('-') && x.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+@".contains(c));
+        // the launch (else the id) goes to gtk-launch on Open and names a .desktop file: plain names too (YGG-404)
+        let launch = s(a, "launch");
+        if !plain(&id) || !(launch.is_empty() || plain(&launch)) {
+            continue;
+        }
         let ok = match &source {
             Source::Pacman(p) | Source::Aur(p) => !p.is_empty() && p.iter().all(|x| plain(x)),
             Source::Flatpak(x) | Source::Component(x) => plain(x),
@@ -211,7 +216,7 @@ pub fn parse_catalog(text: &str, from: &str, trusted: bool) -> Result<Catalog, S
             tags: strings(&a["tags"]),
             from: from.to_string(),
             publisher: if trusted { s(a, "publisher") } else { String::new() },
-            launch: s(a, "launch"),
+            launch,
             editions: if trusted { strings(&a["editions"]) } else { vec![] },
             repo: if trusted && s(a, "repo").starts_with("https://") { s(a, "repo") } else { String::new() },
             preinstalled: trusted && a.get("preinstalled").and_then(|p| p.as_bool()).unwrap_or(false),
@@ -974,6 +979,27 @@ mod tests {
             let c = parse_catalog(t, "x", trusted).unwrap();
             assert_eq!(c.apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["e"], "a dash inside a name is fine");
         }
+    }
+
+    #[test]
+    fn an_id_or_launch_that_gtk_launch_would_read_as_an_option_is_skipped() {
+        // Open hands the entry's launch (else its id) to gtk-launch, which reads a value starting with "-" as an option, and
+        // the same value names a .desktop file: only plain names (YGG-404)
+        let t = r#"{"name":"x","apps":[
+          {"id":"--help","name":"A","category":"Work","source":{"type":"pacman","packages":["a"]}},
+          {"id":"b","name":"B","category":"Work","launch":"--version","source":{"type":"pacman","packages":["b"]}},
+          {"id":"c","name":"C","category":"Work","launch":"../../c","source":{"type":"pacman","packages":["c"]}},
+          {"id":"d e","name":"D","category":"Work","source":{"type":"pacman","packages":["d"]}},
+          {"id":"f","name":"F","category":"Work","launch":"org.example.F.desktop","source":{"type":"pacman","packages":["f"]}},
+          {"id":"g","name":"G","category":"Work","source":{"type":"pacman","packages":["g"]}}]}"#;
+        for trusted in [false, true] {
+            let c = parse_catalog(t, "x", trusted).unwrap();
+            assert_eq!(
+                c.apps.iter().map(|a| (a.id.as_str(), a.launch.as_str())).collect::<Vec<_>>(),
+                [("f", "org.example.F.desktop"), ("g", "")]
+            );
+        }
+        assert_eq!(parse_catalog(SAMPLE, "Sample", true).unwrap().apps.len(), 8, "the sample's entries all pass");
     }
 
     #[test]

@@ -39,7 +39,8 @@ integration's `devices`, the installer's own list); see packages/device-offers/R
 ```
 `source.type` is `pacman`, `aur` (packages) or `flatpak` (`app`). `category` is any text (Create, Work, Play and Develop get their own tabs).
 A package or app name is letters, digits and `-_.+@`, and does not start with `-` (pacman, yay and flatpak would read it as
-an option); an entry with any other name is left out.
+an option); an entry with any other name is left out. The same goes for `id` and `launch`: Open hands the launch (else the id)
+to gtk-launch, and it names a `.desktop` file.
 
 `publisher` (the operating system's catalog only) names who makes the app ("Proton AG"). An app's page says "from PUBLISHER" as a
 link that lists everything of that publisher's in the catalogs, and a search for the name finds them. Without one the page names
