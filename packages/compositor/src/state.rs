@@ -65,6 +65,7 @@ use std::sync::Arc;
 
 mod bar;
 mod frames;
+mod present;
 mod stacking;
 pub use bar::STRIP_H;
 use stacking::Under;
@@ -476,6 +477,19 @@ pub struct App {
     pointer_hide_armed: bool,
     /// the timer that sends overdue frame callbacks is armed (frames.rs)
     frame_fallback: std::cell::Cell<bool>,
+    /// wp_presentation, and wp_fifo_v1 and wp_commit_timing_v1 unless YGGDRASIL_COMPOSITOR_FIFO=0 leaves those two out
+    /// (YGG-154, present.rs); a sandboxed program gets them too (a Flatpak game needs them)
+    pub _presentation_state: smithay::wayland::presentation::PresentationState,
+    pub _fifo_state: Option<smithay::wayland::fifo::FifoManagerState>,
+    pub _commit_timing_state: Option<smithay::wayland::commit_timing::CommitTimingManagerState>,
+    /// the surfaces that use fifo, commit timing or presentation feedback, and those of them out of sight at the slow pass's
+    /// last tick (present.rs)
+    paced: Vec<WlSurface>,
+    hidden_before: Vec<WlSurface>,
+    /// the timer for timed commits: when it fires (CLOCK_MONOTONIC) and its token (present.rs)
+    commit_timer: Option<(Duration, smithay::reexports::calloop::RegistrationToken)>,
+    /// another terminal has the screens (the hardware backend's session is paused): nothing is shown
+    pub session_paused: bool,
     /// The magnifier: the screen under the pointer drawn this many times larger about the pointer (1: off; up to 8).
     pub zoom: f64,
     /// The pointer's theme and size as Yggdrasil's tools set it on the running compositor (ygg-theme); None: the files' (pointer.rs).
@@ -1168,10 +1182,14 @@ impl App {
         let leds = keyboard.led_state();
         let pointer = seat.add_pointer();
         let loop_handle = handle.clone();
+        // presentation times are on CLOCK_MONOTONIC, the frame clock's (YGG-154)
+        let frame_clock = smithay::utils::Clock::<smithay::utils::Monotonic>::new();
+        let clock_id = frame_clock.id() as u32;
+        let fifo = crate::switched_on(std::env::var("YGGDRASIL_COMPOSITOR_FIFO").ok().as_deref());
         App {
             ping,
             dirty: Default::default(),
-            frame_clock: smithay::utils::Clock::new(),
+            frame_clock,
             display_handle: dh.clone(),
             loop_signal,
             space: Space::default(),
@@ -1291,6 +1309,13 @@ impl App {
             pointer_timeout: 0.0,
             pointer_hide_armed: false,
             frame_fallback: Default::default(),
+            _presentation_state: smithay::wayland::presentation::PresentationState::new::<Self>(dh, clock_id),
+            _fifo_state: fifo.then(|| smithay::wayland::fifo::FifoManagerState::new::<Self>(dh)),
+            _commit_timing_state: fifo.then(|| smithay::wayland::commit_timing::CommitTimingManagerState::new::<Self>(dh)),
+            paced: vec![],
+            hidden_before: vec![],
+            commit_timer: None,
+            session_paused: false,
             zoom: 1.0,
             cursor_theme: None,
             cursor: Default::default(),
@@ -2078,8 +2103,9 @@ impl App {
         self.frames_to_close_in(surface);
     }
 
-    /// A window that is not drawn (minimized, or on another workspace) gets no frames, but a program may need some to act on
-    /// a close: an eframe program closes in its next frames, and a hidden Minos stopped a sign-out and a restart (2026-11-20).
+    /// A window that is not drawn (minimized, or on another workspace) gets about one frame a second (frames.rs), but a program
+    /// may need them sooner to act on a close: an eframe program closes in its next frames, and a hidden Minos stopped a
+    /// sign-out and a restart (2026-11-20).
     /// So for CLOSE_FRAMES after it was asked, a hidden window's frame requests are answered at once (when asked, and on each
     /// of its commits): only that window's, and only for a while, so a program that stays open (asking whether to save) does
     /// not keep drawing for nothing. A window on screen has its frames as usual.
@@ -2114,6 +2140,7 @@ impl App {
         if let Some(t) = window.toplevel() {
             t.send_pending_configure();
         }
+        self.off_screen(&window);
         self.minimized.push(window);
         self.retile();
         // the keyboard, and the active look, go to the window now on top
@@ -2917,6 +2944,7 @@ impl App {
         for w in shown {
             let loc = self.space.element_location(&w).unwrap_or_default();
             self.space.unmap_elem(&w);
+            self.off_screen(&w);
             self.parked.push((w, here, loc));
         }
         let mut still = vec![];
@@ -2952,6 +2980,7 @@ impl App {
         let Some(window) = self.shown_window(surface) else { return };
         let loc = self.space.element_location(&window).unwrap_or_default();
         self.space.unmap_elem(&window);
+        self.off_screen(&window);
         self.parked.push((window, n, loc));
         self.retile();
         let next = self.focus_order.iter().find(|s| *s != surface && self.space.elements().any(|w| is_window_of(w, s))).cloned();
@@ -4027,12 +4056,15 @@ impl CompositorHandler for App {
             self.idle_state.set_is_inhibited(!self.inhibitors.is_empty());
         }
     }
-    /// Every new surface's GPU buffers are used only once the program's GPU has drawn them (sync.rs).
+    /// Every new surface's GPU buffers are used only once the program's GPU has drawn them (sync.rs), and its timed commits
+    /// set the commit timer (present.rs).
     fn new_surface(&mut self, surface: &WlSurface) {
         crate::sync::wait_for_gpu(surface);
+        present::watch(surface);
     }
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        self.timing_commit(surface);
         // the screens this commit can change: only a window's, a panel's, a lock picture's or the pointer picture's own when it
         // stayed where it was and as large; None: every screen (a menu, a drag's icon, a window that moved or changed size)
         let mut only: Option<Vec<Output>> = None;

@@ -1,8 +1,10 @@
 //! Frame callbacks per screen (YGG-151). Each surface is timed by one screen, its primary scan-out output: the screen that
 //! drew the most of it, kept steady for a window straddling two (`pacing::steady_switch`). A screen sends the callbacks of
 //! the surfaces it times when its frame is shown, or, after a pass that drew nothing, at the vblank it would have been shown
-//! at. A surface no screen times (covered by an opaque window, on a dark screen, behind the lock, on no screen) gets one only
-//! when it is overdue, about once a second; a fallback timer keeps that going while such a surface asks and no screen flips.
+//! at. A surface no screen times (covered by an opaque window, on a dark screen, behind the lock, on no screen, in a window
+//! that is minimized or on another workspace) gets one only when it is overdue, about once a second; a fallback timer, the
+//! slow pass, keeps that going while such a surface asks and no screen flips. The same tick releases the fifo updates and
+//! discards the feedback of surfaces out of sight (present.rs, YGG-154).
 //!
 //! Every callback is timed on `App::frame_clock` (CLOCK_MONOTONIC), so the overdue rule compares like with like.
 //!
@@ -225,24 +227,41 @@ impl App {
         self.arm_frame_fallback();
     }
 
-    /// Whether a window, panel, lock picture or X11 menu has asked for a frame callback it has not had.
+    /// A window goes out of sight (minimized, or to another workspace): no screen times its surfaces any more, so they get
+    /// their frame callbacks, and their fifo updates, from the slow pass.
+    pub(super) fn off_screen(&self, w: &Window) {
+        let none = RenderElementStates::default();
+        w.with_surfaces(|s, d| {
+            if let Some(o) = surface_primary_scanout_output(s, d) {
+                // a screen whose render no longer has the surface stops timing it
+                update_surface_primary_scanout_output(s, &o, d, None, &none, |c, _, _, _| c);
+            }
+        });
+    }
+
+    /// Whether a window (shown, minimized or on another workspace), panel, lock picture or X11 menu has asked for a frame
+    /// callback it has not had.
     fn callbacks_asked(&self) -> bool {
         self.space.elements().any(window_asks)
+            || self.minimized.iter().any(window_asks)
+            || self.parked.iter().any(|(w, _, _)| window_asks(w))
             || self.space.outputs().any(|o| layer_map_for_output(o).layers().any(|l| asks(l.wl_surface())))
             || self.lock_surfaces.iter().any(|(_, ls)| asks(ls.wl_surface()))
             || self.overlays.iter().any(|x| x.wl_surface().is_some_and(|s| asks(&s)))
     }
 
-    /// While a surface still asks for a frame callback after a screen sent its own (or went dark), one timer a second later
-    /// sends the overdue ones: no screen's flip may come to send them. Nothing is armed while nothing asks, so a compositor
-    /// at rest has no timer.
+    /// While a surface still asks for a frame callback after a screen sent its own (or went dark), or one out of sight waits
+    /// for its fifo update or its feedback, one timer a second later sends the overdue callbacks and gives the rest
+    /// (`release_hidden`): no screen's flip may come to. Nothing is armed while nothing asks, so a compositor at rest has no
+    /// timer.
     pub fn arm_frame_fallback(&self) {
-        if self.frame_fallback.get() || !self.callbacks_asked() {
+        if self.frame_fallback.get() || !(self.callbacks_asked() || self.waits_hidden()) {
             return;
         }
         let armed = self.loop_handle.insert_source(Timer::from_duration(FRAME_THROTTLE + Duration::from_millis(1)), |_, _, app| {
             app.frame_fallback.set(false);
             app.send_overdue(app.mono_now());
+            app.release_hidden();
             app.arm_frame_fallback();
             TimeoutAction::Drop
         });
@@ -254,7 +273,7 @@ impl App {
         let throttle = Some(FRAME_THROTTLE);
         // with no screen given for any surface the output passed is never matched: any screen does
         let any = self.output.clone();
-        for w in self.space.elements() {
+        for w in self.space.elements().chain(&self.minimized).chain(self.parked.iter().map(|(w, _, _)| w)) {
             w.send_frame(&any, t, throttle, no_screen);
         }
         for o in self.space.outputs() {

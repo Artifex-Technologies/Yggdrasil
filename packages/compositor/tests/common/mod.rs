@@ -1996,3 +1996,136 @@ pub fn wait_for(comp: &Compositor, app: &mut App, secs: u64, what: &str, done: i
 pub fn layer<'a>(layers: &'a [LayerInfo], ns: &str) -> Option<&'a LayerInfo> {
     layers.iter().find(|l| l.namespace == ns)
 }
+
+// Presentation timing (YGG-154): wp_presentation's feedback, wp_fifo_v1 and wp_commit_timing_v1, as a game or a video
+// player uses them.
+
+use wayland_protocols::wp::commit_timing::v1::client::{
+    wp_commit_timer_v1::WpCommitTimerV1, wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
+};
+use wayland_protocols::wp::fifo::v1::client::{wp_fifo_manager_v1::WpFifoManagerV1, wp_fifo_v1::WpFifoV1};
+use wayland_protocols::wp::presentation_time::client::{
+    wp_presentation::{self, WpPresentation},
+    wp_presentation_feedback::{self, WpPresentationFeedback},
+};
+
+/// What a presentation feedback was told.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Told {
+    #[default]
+    Waiting,
+    /// shown at `t` (the compositor's clock), at refresh `refresh` ns, vblank `seq`, with these flags
+    Presented {
+        t: Duration,
+        refresh: u32,
+        seq: u64,
+        flags: u32,
+    },
+    Discarded,
+}
+
+/// One presentation feedback's answer, and whether it named the output first (sync_output).
+#[derive(Debug, Default)]
+pub struct FeedbackLog {
+    pub told: Told,
+    pub synced: bool,
+}
+
+pub type Feedback = Arc<std::sync::Mutex<FeedbackLog>>;
+
+/// The clock wp_presentation names (clock_id).
+pub type PresentationClock = Arc<std::sync::Mutex<Option<u32>>>;
+
+/// Now on CLOCK_MONOTONIC, the clock the compositor's presentation times and commit timestamps are on.
+pub fn monotonic_now() -> Duration {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a timespec that lives through the call
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
+impl Client {
+    /// wp_presentation, bound (its clock_id lands in the returned value).
+    pub fn presentation(&mut self) -> (WpPresentation, PresentationClock) {
+        let clock = PresentationClock::default();
+        let p: WpPresentation = self.globals.bind(&self.qh, 1..=2, clock.clone()).expect("wp_presentation");
+        self.roundtrip();
+        (p, clock)
+    }
+
+    /// A presentation feedback for the surface's next commit.
+    pub fn feedback(&self, p: &WpPresentation, surface: &WlSurface) -> Feedback {
+        let log = Feedback::default();
+        p.feedback(surface, &self.qh, log.clone());
+        log
+    }
+
+    /// Round trips until the feedback is answered, or `secs` pass (then it fails, saying `what`).
+    pub fn told(&mut self, fb: &Feedback, secs: f64, what: &str) -> Told {
+        let end = Instant::now() + Duration::from_secs_f64(secs);
+        loop {
+            let told = fb.lock().unwrap().told;
+            if told != Told::Waiting {
+                return told;
+            }
+            assert!(Instant::now() < end, "no answer to the feedback of {what} within {secs} s");
+            self.roundtrip();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    pub fn fifo_manager(&self) -> WpFifoManagerV1 {
+        self.globals.bind(&self.qh, 1..=1, ()).expect("wp_fifo_manager_v1")
+    }
+
+    pub fn commit_timing(&self) -> WpCommitTimingManagerV1 {
+        self.globals.bind(&self.qh, 1..=1, ()).expect("wp_commit_timing_manager_v1")
+    }
+}
+
+impl Dispatch<WpPresentation, PresentationClock> for State {
+    fn event(
+        _: &mut Self,
+        _: &WpPresentation,
+        event: wp_presentation::Event,
+        clock: &PresentationClock,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_presentation::Event::ClockId { clk_id } = event {
+            *clock.lock().unwrap() = Some(clk_id);
+        }
+    }
+}
+
+impl Dispatch<WpPresentationFeedback, Feedback> for State {
+    fn event(
+        _: &mut Self,
+        _: &WpPresentationFeedback,
+        event: wp_presentation_feedback::Event,
+        log: &Feedback,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let mut log = log.lock().unwrap();
+        match event {
+            wp_presentation_feedback::Event::SyncOutput { .. } => log.synced = true,
+            wp_presentation_feedback::Event::Presented { tv_sec_hi, tv_sec_lo, tv_nsec, refresh, seq_hi, seq_lo, flags } => {
+                let secs = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
+                let flags = match flags {
+                    WEnum::Value(k) => k.bits(),
+                    WEnum::Unknown(u) => u,
+                };
+                log.told =
+                    Told::Presented { t: Duration::new(secs, tv_nsec), refresh, seq: (u64::from(seq_hi) << 32) | u64::from(seq_lo), flags };
+            }
+            wp_presentation_feedback::Event::Discarded => log.told = Told::Discarded,
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(State: WpFifoManagerV1);
+delegate_noop!(State: WpFifoV1);
+delegate_noop!(State: WpCommitTimingManagerV1);
+delegate_noop!(State: WpCommitTimerV1);

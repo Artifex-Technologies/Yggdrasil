@@ -10,7 +10,9 @@ licence, listed here.
 - **omarchy-nightlight** (MIT, (c) 2026 Jeremy Langer): Night Light (the notch and Settings > Displays, `packages/yggdrasil-conf/src/nightlight.rs`) follows its design; the fade (one-minute hyprsunset profiles, even steps in mireds, cut to fit the schedule) is adapted from its `Panel.qml`.
 - **Smithay** (MIT): the library `packages/compositor` is built on.
   `packages/compositor/src/state/frames.rs` adapts `update_primary_scanout_output` and `post_repaint` from anvil, Smithay's
-  example compositor (MIT, (c) 2017 Victor Berger and Victoria Brekenfeld), with Smithay's notice kept in the file.
+  example compositor (MIT, (c) 2017 Victor Berger and Victoria Brekenfeld), with Smithay's notice kept in the file;
+  `packages/compositor/src/state/present.rs` follows anvil's release order for fifo and commit timing (`pre_repaint`,
+  `post_repaint`), rewritten, no code copied.
 - The Rust crates each program depends on are listed in its `Cargo.lock`; `cargo audit` runs in CI.
 - **Material Design Icons** (Apache 2.0, Pictogrammers): `night-light-symbolic` in `packages/liki/share/symbolic` is its `theme-light-dark`, the icon omarchy-nightlight shows.
 - **Lucide** (ISC, Lucide Contributors; portions (c) Cole Bemis 2013-2022, Feather, MIT): the line icons in `packages/liki/share/symbolic` (volume, Wi-Fi, Bluetooth, power and the like), taken from `lucide-static` 0.468.0 and renamed to the freedesktop symbolic names.

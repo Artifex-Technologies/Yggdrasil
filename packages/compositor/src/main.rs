@@ -50,6 +50,7 @@ mod state;
 mod switcher;
 mod sync;
 mod tiling;
+mod timing;
 mod toplevels;
 mod touch;
 mod udev;
@@ -403,6 +404,8 @@ fn run_nested(
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
     let mut filter = filter::Screen::default();
     let mut dh2 = dh.clone();
+    // the frames shown, for presentation feedback's sequence numbers
+    let mut shown: u64 = 0;
     event_loop.handle().insert_source(winit, move |event, _, app| match event {
         WinitEvent::Resized { size, .. } => {
             output.change_current_state(Some(Mode { size, refresh: 60_000 }), None, None, None);
@@ -410,6 +413,8 @@ fn run_nested(
         }
         WinitEvent::Input(event) => app.on_input(event, false),
         WinitEvent::Redraw => {
+            // the host paces this window, and a frame goes out as it is drawn: the timed commits due now are released first
+            app.release_timers(&output, app.mono_now());
             let mut backend = backend.borrow_mut();
             // what changed (None: nothing) and the elements' states, once the frame is drawn
             let drawn = {
@@ -434,15 +439,24 @@ fn run_nested(
             if let Some(d) = damage.flatten() {
                 let _ = backend.submit(Some(&d));
             }
+            drop(backend);
             // an animation running: the next frame
             if app.animating() {
                 app.wake();
             }
             // the host paces this window: its surfaces get their frame callbacks after each redraw (and the ones it covers
             // about one a second, frames.rs)
+            // the feedback this frame answers, with the frame clock's time and no hardware flags (the host's vblanks are not
+            // known here); its fifo updates are latched
             if let Some(states) = &states {
                 app.update_primary_scanout(&output, states);
+                let feedback = app.take_feedback(&output, states);
+                shown += 1;
+                let refresh = smithay::wayland::presentation::Refresh::fixed(timing::period(&output));
+                let kind = smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty();
+                timing::present(vec![feedback], app.mono_now(), refresh, shown, kind);
             }
+            app.latched(&output);
             app.send_frames_on(&output, app.mono_now());
             app.space.refresh();
             app.foreign_refresh();

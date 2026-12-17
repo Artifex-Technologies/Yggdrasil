@@ -33,7 +33,9 @@ const PRIVILEGED: [&str; 13] = [
 ];
 
 /// What a window needs, sandboxed or not.
-const ORDINARY: [&str; 4] = ["wl_compositor", "wl_shm", "xdg_wm_base", "wl_seat"];
+// with the timing protocols a game or a video player in a sandbox (Flatpak) needs (YGG-154)
+const ORDINARY: [&str; 7] =
+    ["wl_compositor", "wl_shm", "xdg_wm_base", "wl_seat", "wp_presentation", "wp_fifo_manager_v1", "wp_commit_timing_manager_v1"];
 
 struct Plain;
 

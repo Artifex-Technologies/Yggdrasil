@@ -148,3 +148,79 @@ fn hostile_requests_do_not_bring_the_compositor_down() {
     }
     still_serving(&mut comp, "all of it");
 }
+
+/// Presentation timing (YGG-154): a commit timestamp is 96 bits a program chooses, and Smithay keeps them as they came. None
+/// may bring the compositor down (a conversion that panics would end the session), and a program that leaves with commits
+/// still held back leaves nothing behind that waits.
+#[test]
+fn hostile_timing_requests_do_not_bring_the_compositor_down() {
+    let _l = limit(60, "hostile timing requests");
+    let mut comp = Compositor::start(&["--size", "800x600"]);
+    let mut b = comp.connect();
+    let bystander = b.window("test.bystander", "Bystander");
+    b.draw(&bystander, (300, 200), GREEN);
+    b.roundtrip();
+
+    // timestamps that are not times: every field 0xffffffff, nanoseconds past a second, and one ten years ahead
+    let ten_years = monotonic_now() + Duration::from_secs(10 * 365 * 24 * 3600);
+    let cases = [
+        (u32::MAX, u32::MAX, u32::MAX),
+        (0, 5, 1_000_000_000),
+        (0, 5, u32::MAX),
+        (0, 0, 0),
+        ((ten_years.as_secs() >> 32) as u32, ten_years.as_secs() as u32, ten_years.subsec_nanos()),
+    ];
+    for (hi, lo, nsec) in cases {
+        let mut c = comp.connect();
+        let w = c.window("test.stamp", "Stamp");
+        let size = c.draw(&w, (200, 100), GREEN);
+        let timer = c.commit_timing().get_timer(&w.surface, &c.qh, ());
+        timer.set_timestamp(hi, lo, nsec);
+        let buf = c.buffer(size.0, size.1, GREEN);
+        w.surface.attach(Some(&buf), 0, 0);
+        w.surface.damage_buffer(0, 0, size.0, size.1);
+        w.surface.commit();
+        let _ = c.conn.flush();
+        std::thread::sleep(Duration::from_millis(200));
+        still_serving(&mut comp, &format!("a commit timestamp of {hi:#x} {lo:#x} {nsec:#x}"));
+    }
+
+    // a second fifo object on the same surface (the protocol's already_exists error ends that program)
+    {
+        let mut c = comp.connect();
+        let w = c.window("test.fifo2", "Fifo");
+        c.draw(&w, (200, 100), GREEN);
+        let m = c.fifo_manager();
+        let _a = m.get_fifo(&w.surface, &c.qh, ());
+        let _b = m.get_fifo(&w.surface, &c.qh, ());
+        let _ = c.conn.flush();
+        std::thread::sleep(Duration::from_millis(200));
+        still_serving(&mut comp, "a second fifo object");
+    }
+
+    // a program that leaves with fifo updates and a timed commit held back
+    {
+        let mut c = comp.connect();
+        let w = c.window("test.leaving", "Leaving");
+        let size = c.draw(&w, (200, 100), GREEN);
+        let fifo = c.fifo_manager().get_fifo(&w.surface, &c.qh, ());
+        let timer = c.commit_timing().get_timer(&w.surface, &c.qh, ());
+        for i in 0..20 {
+            if i == 10 {
+                timer.set_timestamp((ten_years.as_secs() >> 32) as u32, ten_years.as_secs() as u32, 0);
+            }
+            fifo.wait_barrier();
+            fifo.set_barrier();
+            let buf = c.buffer(size.0, size.1, GREEN);
+            w.surface.attach(Some(&buf), 0, 0);
+            w.surface.damage_buffer(0, 0, size.0, size.1);
+            w.surface.commit();
+        }
+        let _ = c.conn.flush();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    still_serving(&mut comp, "a program that left with commits held back");
+    // and nothing it left wakes the compositor (its timer went with it)
+    std::thread::sleep(Duration::from_millis(1500));
+    still_serving(&mut comp, "all of it");
+}
