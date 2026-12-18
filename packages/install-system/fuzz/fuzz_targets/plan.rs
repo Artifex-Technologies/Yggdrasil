@@ -62,13 +62,16 @@ impl System for Nothing {
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(plan) = install_system::read_plan(data) {
-        let os = install_system::conf::Os::default();
-        let mut exists = |l: &str| l == "taken";
-        let _ = install_system::plan::check_plan(
-            &plan,
-            &os,
-            &mut install_system::plan::Ask { zoneinfo: "/usr/share/zoneinfo", account_exists: &mut exists },
-        );
+        // checked for an OS on each boot loader (YGG-443: a boot partition only with systemd-boot)
+        for boot_loader in [install_system::conf::Loader::Grub, install_system::conf::Loader::SystemdBoot] {
+            let os = install_system::conf::Os { boot_loader, ..Default::default() };
+            let mut exists = |l: &str| l == "taken";
+            let _ = install_system::plan::check_plan(
+                &plan,
+                &os,
+                &mut install_system::plan::Ask { zoneinfo: "/usr/share/zoneinfo", account_exists: &mut exists },
+            );
+        }
         let _ = plan.dumps();
         let _ = plan.py_str();
     }

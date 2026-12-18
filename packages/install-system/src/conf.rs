@@ -106,6 +106,18 @@ pub fn absolute(v: Option<&str>) -> Option<String> {
     v.filter(|v| !v.is_empty() && v.starts_with('/') && !v.split('/').any(|p| p == "..")).map(str::to_string)
 }
 
+/// The boot loader an install sets up (`boot_loader` in the installer integration file).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Loader {
+    /// GRUB on the EFI partition at /boot/efi, the kernels and start-up images in /boot on / (inside the encryption when / is
+    /// encrypted): every OS that names no other.
+    #[default]
+    Grub,
+    /// systemd-boot (`boot_loader = systemd-boot`): the kernels as unified kernel images on FAT at /boot, the EFI partition or a
+    /// boot partition of their own (install.rs, `Layout`; systemd_boot.rs).
+    SystemdBoot,
+}
+
 /// The operating system's values. The defaults (Os::default) are what a system that says nothing gets.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Os {
@@ -134,6 +146,8 @@ pub struct Os {
     /// `secure_boot = yes`: the OS wants Secure Boot set up (secure_boot.rs): its own keys, a GRUB built for it, everything
     /// the firmware starts signed, and the keys enrolled at the new system's first start. Without it nothing of that happens.
     pub secure_boot: bool,
+    /// `boot_loader = systemd-boot`: systemd-boot instead of GRUB.
+    pub boot_loader: Loader,
 }
 
 impl Default for Os {
@@ -171,6 +185,7 @@ impl Default for Os {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect(),
             secure_boot: false,
+            boot_loader: Loader::Grub,
         }
     }
 }
@@ -235,6 +250,9 @@ pub fn configure(conf: &Conf, release: &Conf, env_sfs: Option<&str>, env_target:
         .collect();
     os.grub_defaults.push(("GRUB_DISTRIBUTOR".into(), os.name.clone()));
     os.secure_boot = conf.get("secure_boot") == Some("yes");
+    if conf.get("boot_loader") == Some("systemd-boot") {
+        os.boot_loader = Loader::SystemdBoot;
+    }
     Ok(os)
 }
 
@@ -330,6 +348,20 @@ mod tests {
         for no in ["no", "true", "1", "Yes", "yes please"] {
             assert!(!set(no), "{no}");
         }
+    }
+
+    #[test]
+    fn systemd_boot_only_when_the_os_names_it() {
+        let loader = |v: Option<&str>| {
+            let conf = v.map_or_else(Conf::default, |v| Conf::from_pairs(&[("boot_loader", v)]));
+            configure(&conf, &Conf::default(), None, None).unwrap().boot_loader
+        };
+        assert_eq!(loader(Some("systemd-boot")), Loader::SystemdBoot);
+        for grub in [None, Some("grub"), Some("systemd"), Some("Systemd-boot"), Some("sd-boot"), Some("limine")] {
+            assert_eq!(loader(grub), Loader::Grub, "{grub:?}");
+        }
+        let conf = parse_conf("kind = installer\nboot_loader = systemd-boot   # signed unified kernel images\n");
+        assert_eq!(configure(&conf, &Conf::default(), None, None).unwrap().boot_loader, Loader::SystemdBoot, "as the file is read");
     }
 
     #[test]

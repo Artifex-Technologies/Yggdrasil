@@ -40,7 +40,7 @@ const KEYS: [&str; 29] = [
     "mount",
     "format",
 ];
-const WORDS: [&str; 30] = [
+const WORDS: [&str; 31] = [
     "/dev/vdz",
     "/dev/vdy",
     "/dev/vdz1",
@@ -52,6 +52,7 @@ const WORDS: [&str; 30] = [
     "new:",
     "/",
     "/boot/efi",
+    "/boot",
     "/home",
     "swap",
     "btrfs",
@@ -153,6 +154,7 @@ fn manual() -> impl Strategy<Value = String> {
             ("/dev/vdz3", "/srv", "null"),
             ("/dev/vdz2", "/home", "null"),
             ("new:b", "/var", "\"btrfs\""),
+            ("new:b", "/boot", "\"vfat\""),
         ]),
     );
     let delete = prop::sample::select(vec![vec![], vec![], vec![], vec![], vec![3], vec![3, 2], vec![2], vec![9], vec![1]]);

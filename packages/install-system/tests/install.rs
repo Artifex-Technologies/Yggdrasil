@@ -1474,8 +1474,9 @@ fn an_os_s_own_lists_never_take_its_base_system() {
 /// An OS's settings make its install (OsFiles): its name, system image, target and encrypted system's name follow its
 /// integration file and os-release (docs/INSTALLER.md); its reserved accounts and the live medium's own account (the person's
 /// account its sysusers.d makes, whose saved networks the install hands to the new account) are refused for the new account;
-/// and an encrypted install on the made-up computer names the boot menu after it, starts the kernel with its options, opens
-/// the disk under that name and gives the new account its groups.
+/// and an install on the made-up computer starts the kernel with its options and gives the new account its groups: on GRUB
+/// an encrypted one, which names the boot menu after it and opens the disk under that name; on systemd-boot an unencrypted
+/// one, its options first on the line every start-up image carries.
 #[test]
 fn an_os_s_settings_make_its_install() {
     let Some(files) = OsFiles::from_env() else {
@@ -1525,16 +1526,29 @@ fn an_os_s_settings_make_its_install() {
         );
     }
     let (live, mut f) = files.live();
-    let p = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
-    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
-    let grub = live.read("etc/default/grub");
-    assert!(grub.lines().any(|l| l == format!("GRUB_DISTRIBUTOR={}", os.name)), "{grub}");
-    let cmdline = grub.lines().find_map(|l| l.strip_prefix("GRUB_CMDLINE_LINUX_DEFAULT=")).unwrap_or_else(|| panic!("{grub}"));
-    let cmdline = cmdline.trim_matches('\'');
-    assert!(cmdline.starts_with(&(os.kernel_options.join(" ") + " ")), "{cmdline}");
-    assert!(cmdline.split(' ').any(|w| w == format!("root=/dev/mapper/{}", os.mapper)), "{cmdline}");
-    let cryptsetup = f.program_calls("cryptsetup");
-    assert!(cryptsetup.iter().any(|(a, _)| a[1] == "open" && a.last() == Some(&os.mapper)), "{cryptsetup:?}");
+    match os.boot_loader {
+        install_system::conf::Loader::Grub => {
+            let p = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
+            assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+            let grub = live.read("etc/default/grub");
+            assert!(grub.lines().any(|l| l == format!("GRUB_DISTRIBUTOR={}", os.name)), "{grub}");
+            let cmdline = grub.lines().find_map(|l| l.strip_prefix("GRUB_CMDLINE_LINUX_DEFAULT=")).unwrap_or_else(|| panic!("{grub}"));
+            let cmdline = cmdline.trim_matches('\'');
+            assert!(cmdline.starts_with(&(os.kernel_options.join(" ") + " ")), "{cmdline}");
+            assert!(cmdline.split(' ').any(|w| w == format!("root=/dev/mapper/{}", os.mapper)), "{cmdline}");
+            let cryptsetup = f.program_calls("cryptsetup");
+            assert!(cryptsetup.iter().any(|(a, _)| a[1] == "open" && a.last() == Some(&os.mapper)), "{cryptsetup:?}");
+        }
+        // systemd-boot (YGG-443): unencrypted until YGG-454; the presets its clean-up writes, made up here
+        install_system::conf::Loader::SystemdBoot => {
+            f.uki_presets(&os.id);
+            assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+            let cmdline = live.read("etc/kernel/cmdline");
+            assert!(cmdline.starts_with(&(os.kernel_options.join(" ") + " ")), "{cmdline}");
+            assert!(cmdline.ends_with(" rw\n"), "{cmdline}");
+            assert_eq!(live.read("boot/loader/loader.conf"), format!("timeout 2\neditor no\ndefault {}-*.efi\n", os.id));
+        }
+    }
     let useradd = &f.program_calls("useradd")[0].0;
     let groups = useradd.iter().position(|a| a == "-G").map(|i| useradd[i + 1].clone());
     assert_eq!(groups, Some(os.groups.join(",")), "{useradd:?}");
@@ -2549,4 +2563,498 @@ fn an_install_lock_holder_for_the_test_beside_it() {
     println!("\nlock held");
     std::io::stdout().flush().unwrap();
     let _ = std::io::stdin().read_to_end(&mut vec![]);
+}
+
+// ------------------------------------------------ systemd-boot (YGG-443)
+
+/// An OS that starts through systemd-boot (`boot_loader = systemd-boot`, and the integration file's `more` lines): its image's
+/// presets make UKIs where the menu finds them, and it has systemd-boot's program (fake::Fake::uki_presets).
+fn on_systemd_boot(more: &str) -> (Live, fake::Fake) {
+    let live = Live::new();
+    let conf = live.dir.path("share/integrations/example-installer.conf");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, format!("{text}boot_loader = systemd-boot\n{more}")).unwrap();
+    let mut f = live.fake();
+    f.uki_presets("example");
+    (live, f)
+}
+
+/// The programs run inside the new system, from the program's own name on (the chroot and search path left out).
+fn run_inside(f: &fake::Fake) -> Vec<String> {
+    f.calls.iter().filter(|(a, _)| a[0] == "chroot").map(|(a, _)| a[4..].join(" ")).collect()
+}
+
+/// Every file under a folder of the new system (its path below that folder) and its text.
+fn files_under(live: &Live, dir: &str) -> Vec<(String, String)> {
+    let root = format!("{}/{dir}/", live.target());
+    let mut found = vec![];
+    let mut todo = vec![std::path::PathBuf::from(&root)];
+    while let Some(p) = todo.pop() {
+        if p.is_dir() {
+            todo.extend(std::fs::read_dir(&p).unwrap().flatten().map(|e| e.path()));
+        } else {
+            found.push((p.strip_prefix(&root).unwrap().display().to_string(), std::fs::read_to_string(&p).unwrap()));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The line every start-up image of the made-up install carries: the OS's options, / by its file system's UUID, btrfs's @.
+const SD_CMDLINE: &str = "quiet root=UUID=UUID-OF-_dev_vdz2 rootflags=subvol=@ rw\n";
+const SD_LOADER_CONF: &str = "timeout 2\neditor no\ndefault example-*.efi\n";
+const SD_ENTRY: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
+
+/// The whole disk: a 2 GiB EFI partition that is /boot, bootctl beside the image builds (no firmware variable before the
+/// click), the menu's settings, the update unit, and systemd-boot's firmware entry; nothing of GRUB's.
+#[test]
+fn with_systemd_boot_the_whole_disk_starts_from_a_2_gib_efi_partition() {
+    use std::os::unix::fs::PermissionsExt;
+    let (live, mut f) = on_systemd_boot("");
+    let grub_before = fake::medium().into_iter().find(|(p, _)| p == "etc/default/grub").unwrap().1;
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    let layout = f.program_calls("sfdisk").iter().find(|(a, _)| a[1] == "--wipe").and_then(|(_, stdin)| stdin.clone()).unwrap();
+    assert_eq!(layout, "label: gpt\nsize=2GiB, type=uefi, name=EFI\ntype=linux, name=Example\n");
+    let fstab = live.read("etc/fstab");
+    assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz1 /boot vfat umask=0077 0 2\n"), "{fstab}");
+    assert!(!fstab.contains("/boot/efi"), "{fstab}");
+    assert!(f.calls.iter().any(|(a, _)| *a == ["mount".to_string(), "/dev/vdz1".into(), format!("{}/boot", live.target())]));
+    assert_eq!(live.read("etc/kernel/cmdline"), SD_CMDLINE);
+    let mode = std::fs::metadata(format!("{}/etc/kernel/cmdline", live.target())).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o644);
+    // bootctl inside the new system, beside the image builds, with no firmware variable
+    let jobs: Vec<Vec<String>> = f.together[0].iter().map(|job| job.iter().map(|a| a[4..].join(" ")).collect()).collect();
+    assert_eq!(
+        jobs,
+        [
+            vec!["mkinitcpio -p linux".to_string()],
+            vec!["mkinitcpio -p linux-lts".to_string()],
+            vec!["bootctl install --esp-path=/boot --variables=no --random-seed=no --make-entry-directory=no".to_string()],
+        ]
+    );
+    assert!(f.together[0][2][0][..4] == ["chroot".to_string(), live.target(), "/usr/bin/env".into(), fake::INSIDE_PATH.into()]);
+    let inside = run_inside(&f);
+    for grub in ["grub-install", "grub-mkconfig"] {
+        assert!(!inside.iter().any(|c| c.starts_with(grub)), "{grub}: {inside:?}");
+    }
+    assert_eq!(live.read("etc/default/grub"), grub_before, "GRUB's settings as the image has them");
+    assert_eq!(live.read("boot/loader/loader.conf"), SD_LOADER_CONF);
+    assert_eq!(live.read("boot/EFI/systemd/systemd-bootx64.efi"), "MZ systemd-boot\n");
+    assert_eq!(live.read("boot/EFI/Linux/example-linux.efi"), "MZ linux's unified kernel image\n");
+    assert!(inside.contains(&"systemctl enable systemd-boot-update.service".to_string()), "{inside:?}");
+    let parts: Vec<String> =
+        timing_of(&live, &f).at("parts").as_list().unwrap().iter().map(|p| p.at("name").as_str().unwrap().into()).collect();
+    for part in ["start-up images and boot loader, together", "start-up images (mkinitcpio)", "boot loader (bootctl)"] {
+        assert!(parts.iter().any(|p| p == part), "{part}: {parts:?}");
+    }
+    // the firmware's entry for systemd-boot on the new EFI partition, after the click
+    let writes = f.nvram_writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(&writes[0].0[4..], ["efibootmgr", "-q", "-c", "-d", "/dev/vdz", "-p", "1", "-w", "-L", "Example", "-l", SD_ENTRY]);
+    assert!(f.nvram.last().unwrap().ends_with(&format!("HD(1,GPT,PARTUUID-OF-_dev_vdz1)/{SD_ENTRY}")), "{:?}", f.nvram);
+    assert!(!std::path::Path::new(&format!("{}/etc/grub.d/26_windows", live.target())).exists());
+    assert!(!f.out.iter().any(|l| l.contains("Windows")), "{:?}", f.out);
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+}
+
+/// The command line is in place before anything in the new system can build an image (the OS's clean-up may), and for every
+/// image built in step 7; a word of the live medium's in the OS's options stops the install before either. GRUB's installs
+/// get no such file.
+#[test]
+fn the_command_line_comes_before_any_image() {
+    let (live, mut f) = on_systemd_boot("");
+    f.watch.push(("/usr/local/bin/example-install-cleanup".into(), "etc/kernel/cmdline".into()));
+    f.watch.push(("mkinitcpio".into(), "etc/kernel/cmdline".into()));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    let line = Some(SD_CMDLINE.to_string());
+    assert_eq!(
+        f.seen,
+        [
+            ("/usr/local/bin/example-install-cleanup".to_string(), line.clone()),
+            ("mkinitcpio".to_string(), line.clone()),
+            ("mkinitcpio".to_string(), line)
+        ]
+    );
+    for word in ["archisobasedir=x", "archisolabel=EXAMPLE", "copytoram", "copytoram=y"] {
+        let (live, mut f) = on_systemd_boot(&format!("kernel_options = quiet {word}\n"));
+        assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1, "{word}");
+        assert_eq!(
+            f.out.last().unwrap(),
+            &format!(
+                "ERROR the kernel options hold {word}, a word of the live medium's: the installed system would look for the medium at every start"
+            )
+        );
+        assert!(f.program_calls("/usr/local/bin/example-install-cleanup").is_empty() && f.program_calls("mkinitcpio").is_empty());
+        assert!(!std::path::Path::new(&format!("{}/etc/kernel/cmdline", live.target())).exists());
+    }
+    let live = Live::new();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert!(!std::path::Path::new(&format!("{}/etc/kernel/cmdline", live.target())).exists(), "GRUB's line is its own");
+}
+
+/// Presets that make no UKI where loader.conf's default finds it, or whose image has no folder to go in, stop the install
+/// before any image is built.
+#[test]
+fn presets_that_make_no_uki_stop_before_any_build() {
+    let none = "ERROR the system's start-up presets make no unified kernel image";
+    let uki_needed = format!("{none}: linux.preset has no default_uki at /boot/EFI/Linux/example-<kernel>.efi");
+    let image = "default_image=\"/var/lib/example/boot/initramfs-linux.img\"\n";
+    for (preset, said) in [
+        (Some(format!("PRESETS=('default')\n{image}")), uki_needed.clone()),
+        (Some(format!("PRESETS=('default')\n{image}#default_uki=\"/boot/EFI/Linux/example-linux.efi\"\n")), uki_needed.clone()),
+        (Some(format!("{image}default_uki=\"/boot/EFI/Linux/arch-linux.efi\"\n")), uki_needed.clone()),
+        (Some(format!("{image}default_uki=\"/efi/EFI/Linux/example-linux.efi\"\n")), uki_needed.clone()),
+        (Some(format!("{image}default_uki=\"/boot/EFI/Linux/example-linux.img\"\n")), uki_needed.clone()),
+        (Some(format!("{image}default_uki=\"/boot/EFI/Linux/example-x/linux.efi\"\n")), uki_needed.clone()),
+        (
+            Some("default_image=\"/var/lib/nowhere/initramfs-linux.img\"\ndefault_uki=\"/boot/EFI/Linux/example-linux.efi\"\n".into()),
+            "ERROR the start-up preset linux.preset puts its image in /var/lib/nowhere, which is not there".into(),
+        ),
+        (None, format!("{none}: /etc/mkinitcpio.d has none")),
+    ] {
+        let (live, mut f) = on_systemd_boot("");
+        f.medium.retain(|(p, _)| p != "etc/mkinitcpio.d/linux.preset" && (preset.is_some() || !p.starts_with("etc/mkinitcpio.d/")));
+        if let Some(text) = &preset {
+            f.medium.push(("etc/mkinitcpio.d/linux.preset".into(), text.clone()));
+        }
+        assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1, "{preset:?}");
+        assert_eq!(f.out.last().unwrap(), &said, "{preset:?}");
+        let inside = run_inside(&f);
+        assert!(!inside.iter().any(|c| c.starts_with("mkinitcpio") || c.starts_with("bootctl")), "{preset:?}: {inside:?}");
+    }
+}
+
+/// bootctl in a chroot may exit 0 having done nothing (--graceful): systemd-boot's program must be on the EFI partition and
+/// be the new system's (not one that was there before), or the install stops before the account; a bootctl that fails stops
+/// it too.
+#[test]
+fn a_bootctl_that_put_nothing_there_stops_the_install() {
+    for older in [None, Some("MZ an older systemd-boot\n")] {
+        let (live, mut f) = on_systemd_boot("");
+        f.answers.push((vec!["bootctl".into()], String::new()));
+        if let Some(older) = older {
+            f.medium.push(("boot/EFI/systemd/systemd-bootx64.efi".into(), older.into()));
+        }
+        assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+        assert_eq!(
+            f.out.last().unwrap(),
+            "ERROR systemd-boot is not on the EFI partition: EFI/systemd/systemd-bootx64.efi is missing there, or is not the new system's",
+            "{older:?}"
+        );
+        assert!(f.program_calls("useradd").is_empty() && f.program_calls("efibootmgr").is_empty());
+        assert!(!std::path::Path::new(&format!("{}/boot/loader/loader.conf", live.target())).exists());
+    }
+    let (live, mut f) = on_systemd_boot("");
+    f.fail.push(vec!["bootctl".into()]);
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    assert_eq!(f.out.last().unwrap(), "ERROR bootctl install --esp-path=/boot failed: failed (made up)");
+    assert_eq!(f.program_calls("mkinitcpio").len(), 2, "the images were built");
+    assert!(f.program_calls("useradd").is_empty());
+}
+
+/// As with GRUB: systemd-boot goes onto the EFI partition before the Install click, and the firmware's entries change only
+/// after it.
+#[test]
+fn with_systemd_boot_the_firmware_entry_waits_for_the_install_click() {
+    let (live, mut f) = on_systemd_boot("");
+    let before = f.nvram.clone();
+    let full = plan().dumps();
+    assert_eq!(live.run(&mut f, &[], &format!("{}\n{full}\n", first_part(&full))), 0, "{:?}", f.out);
+    let (click, at_ready) = f.at_ready.clone().expect("READY");
+    assert_eq!(at_ready, before, "nothing written to the firmware before the Install click");
+    let early: Vec<String> = f.calls[..click].iter().filter(|(a, _)| a[0] == "chroot").map(|(a, _)| a[4].clone()).collect();
+    assert!(early.contains(&"bootctl".to_string()) && !early.contains(&"efibootmgr".to_string()), "{early:?}");
+    let write = f.calls.iter().position(|(a, _)| a.get(4).map(String::as_str) == Some("efibootmgr") && a.contains(&"-c".to_string()));
+    assert!(write.unwrap() > click);
+    assert_eq!(f.nvram.len(), before.len() + 1);
+    assert_eq!(f.nvram[..before.len()], before[..], "the other entries as they were");
+}
+
+/// systemd-boot's file has the same path on every EFI partition: only an entry that names this one (its PARTUUID) is ours.
+#[test]
+fn only_an_entry_on_our_efi_partition_is_left_as_it_is() {
+    // another disk's systemd-boot: ours is written all the same
+    let (live, mut f) = on_systemd_boot("");
+    f.nvram.push(format!("Boot0001* Linux Boot Manager\tHD(1,GPT,PARTUUID-OF-_dev_sdx1)/{SD_ENTRY}"));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert_eq!(f.nvram_writes().len(), 1);
+    assert!(f.calls.iter().any(|(a, _)| *a == ["blkid", "-s", "PARTUUID", "-o", "value", "/dev/vdz1"]));
+    // one on this EFI partition (its case changed by the firmware): left as it is
+    let (live, mut f) = on_systemd_boot("");
+    f.nvram.push("Boot0001* Example\tHD(1,GPT,partuuid-of-_dev_vdz1)/\\EFI\\SYSTEMD\\SYSTEMD-BOOTX64.EFI".into());
+    let before = f.nvram.clone();
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert!(f.nvram_writes().is_empty());
+    assert_eq!(f.nvram, before);
+    assert!(f.out.contains(&format!("INFO the firmware already has a boot entry for {SD_ENTRY}: left as it is")), "{:?}", f.out);
+}
+
+/// The plan the window makes beside Windows for an OS on systemd-boot: Windows' EFI partition kept, a new 1 GiB boot partition
+/// and / after it, in the free space.
+fn sd_beside_windows() -> String {
+    manual_plan(&[
+        (
+            "create",
+            r#"[{"id": "1", "start": 322122547200, "size": 1073741824, "kind": "xbootldr"},
+                {"id": "2", "start": 323196289024, "size": 161061273600, "kind": "linux"}]"#,
+        ),
+        (
+            "use",
+            r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": null}, {"part": "new:1", "mount": "/boot", "format": "vfat"},
+                {"part": "new:2", "mount": "/", "format": "btrfs"}]"#,
+        ),
+    ])
+}
+
+/// Beside Windows: the boot partition (XBOOTLDR) and / are the only partitions made; Windows' EFI partition is /efi and gets
+/// only systemd-boot's program, its marker and its settings (no bootctl, which would replace Windows' fallback copy), every
+/// file of Windows' as it was; systemd-boot lists Windows by itself, so there is no GRUB script, and one line says so.
+#[test]
+fn with_systemd_boot_beside_windows_a_boot_partition_and_windows_efi_partition_as_it_is() {
+    let (live, mut f) = on_systemd_boot("");
+    f.disks[0] = Disk::windows("/dev/vdz");
+    assert_eq!(live.run(&mut f, &[], &sd_beside_windows()), 0, "{:?}", f.out);
+    let made: Vec<String> = f.program_calls("sfdisk").iter().filter(|(a, _)| a[1] == "--append").map(|(_, i)| i.clone().unwrap()).collect();
+    assert_eq!(made.len(), 2, "{made:?}");
+    assert!(made[0].contains("type=BC13C2FF-59E6-4262-A352-B275FD6F7172"), "the boot partition first, XBOOTLDR's type: {made:?}");
+    assert!(made[1].contains("type=linux"), "{made:?}");
+    assert!(f.program_calls("wipefs").is_empty() && f.program_calls("sfdisk").iter().all(|(a, _)| a[1] != "--part-type"));
+    let fstab = live.read("etc/fstab");
+    // (the made-up blkid names no file system it did not make: the kept EFI partition's type is not checked here)
+    assert!(fstab.lines().any(|l| l.starts_with("UUID=UUID-OF-_dev_vdz1 /efi ") && l.ends_with(" umask=0077 0 2")), "{fstab}");
+    assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz4 /boot vfat umask=0077 0 2\n"), "{fstab}");
+    assert!(fstab.contains("UUID=UUID-OF-_dev_vdz5 / btrfs"), "{fstab}");
+    assert_eq!(live.read("etc/kernel/cmdline"), "quiet root=UUID=UUID-OF-_dev_vdz5 rootflags=subvol=@ rw\n");
+    assert_eq!(f.program_calls("mkfs.vfat").iter().map(|(a, _)| a.last().unwrap().as_str()).collect::<Vec<_>>(), ["/dev/vdz4"]);
+    assert!(f.program_calls("bootctl").is_empty(), "no bootctl install on Windows' EFI partition");
+    // Windows' EFI partition: its files as they were, and systemd-boot's program, its marker and its settings beside them
+    let mut expected: Vec<(String, String)> = fake::windows_esp_files();
+    expected.extend([
+        ("EFI/systemd/systemd-bootx64.efi".to_string(), "MZ systemd-boot\n".to_string()),
+        ("loader/entries.srel".into(), "type1\n".into()),
+        ("loader/loader.conf".into(), SD_LOADER_CONF.into()),
+    ]);
+    expected.sort();
+    assert_eq!(files_under(&live, "efi"), expected);
+    for (a, _) in &f.calls {
+        assert!(!a.iter().any(|x| x == "/dev/vdz2" || x == "/dev/vdz3"), "{a:?}");
+        if a.iter().any(|x| x == "/dev/vdz1") {
+            assert!(a[0] == "blkid" || (a[0] == "mount" && a.len() == 3), "{a:?}");
+        }
+    }
+    let windows: Vec<&String> = f.out.iter().filter(|l| l.contains("Windows")).collect();
+    assert_eq!(
+        windows,
+        ["INFO Windows' boot manager is on the EFI partition /dev/vdz1: Windows is in the boot menu (hold the space bar while the computer starts)"]
+    );
+    assert!(!std::path::Path::new(&format!("{}/etc/grub.d/26_windows", live.target())).exists());
+    let writes = f.nvram_writes();
+    assert_eq!(&writes[0].0[4..], ["efibootmgr", "-q", "-c", "-d", "/dev/vdz", "-p", "1", "-w", "-L", "Example", "-l", SD_ENTRY]);
+}
+
+/// An EFI partition kept that an earlier install of the same OS used: its UKIs, its snapshot entries (their sort-key is the
+/// OS's) and the files they name go (one line says which), after the Install click: until then the EFI partition is as it
+/// was, since another system may start from it. Another system's files stay, its snapshot entries and their files too; its
+/// loader.conf is kept once beside ours, and systemd-boot's program is the new system's.
+#[test]
+fn an_earlier_install_s_start_up_files_go_from_a_kept_efi_partition() {
+    let (live, mut f) = on_systemd_boot("");
+    f.disks[0] = Disk::windows("/dev/vdz");
+    let earlier = [
+        ("EFI/Linux/example-linux.efi", "MZ an earlier Example"),
+        ("EFI/Linux/example-linux-lts.efi", "MZ an earlier Example"),
+        ("EFI/Linux/arch-linux.efi", "MZ another system"),
+        ("loader/entries/snapshot-3-linux.conf", "title an earlier snapshot\nsort-key example-snapshot-3\nuki /snapshots/3/linux.efi\n"),
+        (
+            "loader/entries/snapshot-7-otheros.conf",
+            "title another system's snapshot\nsort-key otheros-snapshot-7\nuki /snapshots/7/otheros.efi\n",
+        ),
+        ("loader/entries/arch.conf", "title another system\n"),
+        ("snapshots/3/linux.efi", "MZ an earlier snapshot"),
+        ("snapshots/7/otheros.efi", "MZ another system's snapshot"),
+        ("loader/loader.conf", "default arch-*.efi\n"),
+        ("EFI/systemd/systemd-bootx64.efi", "MZ an older systemd-boot"),
+    ];
+    f.disks[0].parts[0].files.extend(earlier.iter().map(|(p, t)| (p.to_string(), t.to_string())));
+    // during the image builds and after the click (the account), before step 9: as they were
+    for program in ["mkinitcpio", "useradd"] {
+        for path in ["efi/EFI/Linux/example-linux.efi", "efi/loader/entries/snapshot-3-linux.conf", "efi/loader/loader.conf"] {
+            f.watch.push((program.into(), path.into()));
+        }
+    }
+    let full = sd_beside_windows();
+    assert_eq!(live.run(&mut f, &[], &format!("{}\n{full}\n", first_part(&full))), 0, "{:?}", f.out);
+    assert!(f.at_ready.is_some(), "a two-part plan");
+    assert_eq!(f.seen.len(), 9, "{:?}", f.seen);
+    assert!(f.seen.iter().all(|(_, s)| s.is_some()), "nothing there changed before step 9: {:?}", f.seen);
+    assert!(f.seen.iter().any(|(_, s)| s.as_deref() == Some("default arch-*.efi\n")));
+    let on_esp: Vec<String> = files_under(&live, "efi").into_iter().map(|(p, _)| p).collect();
+    for gone in ["EFI/Linux/example-linux.efi", "EFI/Linux/example-linux-lts.efi", "loader/entries/snapshot-3-linux.conf"] {
+        assert!(!on_esp.iter().any(|p| p == gone), "{gone}: {on_esp:?}");
+    }
+    assert!(!std::path::Path::new(&format!("{}/efi/snapshots/3", live.target())).exists(), "its emptied folder too");
+    for stays in
+        ["EFI/Linux/arch-linux.efi", "loader/entries/arch.conf", "loader/entries/snapshot-7-otheros.conf", "snapshots/7/otheros.efi"]
+    {
+        assert!(on_esp.iter().any(|p| p == stays), "{stays}: {on_esp:?}");
+    }
+    assert!(f.out.contains(
+        &"INFO an earlier Example install's start-up files are removed from the EFI partition: EFI/Linux/example-linux-lts.efi, EFI/Linux/example-linux.efi, loader/entries/snapshot-3-linux.conf, snapshots/3/linux.efi".to_string()
+    ), "{:?}", f.out);
+    assert_eq!(live.read("efi/loader/loader.conf"), SD_LOADER_CONF);
+    assert_eq!(live.read("efi/loader/loader.conf.before-example"), "default arch-*.efi\n");
+    assert!(f.out.contains(
+        &"INFO the EFI partition's loader.conf is replaced; the one it had is kept as loader/loader.conf.before-example".to_string()
+    ));
+    assert_eq!(live.read("efi/EFI/systemd/systemd-bootx64.efi"), "MZ systemd-boot\n");
+    assert!(!on_esp.iter().any(|p| p.ends_with(".part")), "{on_esp:?}");
+    // a second install keeps the first copy of the other system's settings
+    let (live, mut f) = on_systemd_boot("");
+    f.disks[0] = Disk::windows("/dev/vdz");
+    f.disks[0].parts[0].files.push(("loader/loader.conf".into(), SD_LOADER_CONF.into()));
+    f.disks[0].parts[0].files.push(("loader/loader.conf.before-example".into(), "default arch-*.efi\n".into()));
+    assert_eq!(live.run(&mut f, &[], &sd_beside_windows()), 0, "{:?}", f.out);
+    assert_eq!(live.read("efi/loader/loader.conf.before-example"), "default arch-*.efi\n");
+    assert!(!f.out.iter().any(|l| l.contains("loader.conf is replaced") || l.contains("an earlier")), "{:?}", f.out);
+}
+
+/// An existing partition chosen as the boot partition and formatted gets XBOOTLDR's type, as one chosen as the EFI partition
+/// gets the EFI type: systemd-boot and bootctl find it by its type, so a failure to set it stops the install.
+#[test]
+fn an_existing_partition_formatted_as_boot_gets_xbootldrs_type() {
+    let (live, mut f) = on_systemd_boot("");
+    f.disks[0] = Disk::windows("/dev/vdz");
+    f.disks[0].parts.push(fake::Partition {
+        n: 4,
+        start: 322122547200 / 512,
+        sectors: 1073741824 / 512,
+        fstype: "vfat".into(),
+        efi: false,
+        mounted: false,
+        fat_free: None,
+        files: vec![],
+        ntfs: None,
+    });
+    let p = manual_plan(&[
+        ("create", r#"[{"id": "r", "start": 323196289024, "size": 161061273600, "kind": "linux"}]"#),
+        (
+            "use",
+            r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": null}, {"part": "/dev/vdz4", "mount": "/boot", "format": "vfat"},
+                {"part": "new:r", "mount": "/", "format": "btrfs"}]"#,
+        ),
+    ]);
+    let disk = f.disks.clone();
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let typed: Vec<&Vec<String>> = f.program_calls("sfdisk").into_iter().map(|(a, _)| a).filter(|a| a[1] == "--part-type").collect();
+    assert_eq!(typed, [&["sfdisk", "--part-type", "/dev/vdz", "4", "BC13C2FF-59E6-4262-A352-B275FD6F7172"].map(String::from).to_vec()]);
+    let (live, mut f) = on_systemd_boot("");
+    f.disks = disk;
+    f.fail.push(vec!["sfdisk".into(), "--part-type".into()]);
+    assert_eq!(live.run(&mut f, &[], &p), 1);
+    assert_eq!(f.out.last().unwrap(), "ERROR sfdisk --part-type /dev/vdz failed: failed (made up)");
+    assert!(f.program_calls("mkfs.vfat").is_empty(), "nothing formatted");
+}
+
+/// An EFI partition and a boot partition both made now (chosen by hand): the EFI partition is /efi and bootctl installs onto it
+/// with /boot as the boot partition, the fallback copy too; the UKIs are on the boot partition, and nothing is said of an
+/// earlier install. A hand-written plan whose new /boot is of another kind is refused before anything changes.
+#[test]
+fn an_efi_partition_and_a_boot_partition_both_made_now() {
+    let creates = |boot_kind: &str| {
+        format!(
+            r#"[{{"id": "e", "start": 1048576, "size": 536870912, "kind": "efi"}},
+                {{"id": "b", "start": 537919488, "size": 1073741824, "kind": "{boot_kind}"}},
+                {{"id": "r", "start": 1611661312, "size": 107374182400, "kind": "linux"}}]"#
+        )
+    };
+    let uses = r#"[{"part": "new:e", "mount": "/boot/efi", "format": "vfat"}, {"part": "new:b", "mount": "/boot", "format": "vfat"},
+                   {"part": "new:r", "mount": "/", "format": "btrfs"}]"#;
+    let p = manual_plan(&[("new_table", "true"), ("create", &creates("xbootldr")), ("use", uses)]);
+    let (live, mut f) = on_systemd_boot("");
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let made: Vec<String> = f.program_calls("sfdisk").iter().filter(|(a, _)| a[1] == "--append").map(|(_, i)| i.clone().unwrap()).collect();
+    assert!(made[0].ends_with("type=uefi\n") && made[1].ends_with("type=BC13C2FF-59E6-4262-A352-B275FD6F7172\n"), "{made:?}");
+    let jobs: Vec<String> = f.together[0].iter().map(|job| job[0][4..].join(" ")).collect();
+    assert_eq!(
+        jobs.last().unwrap(),
+        "bootctl install --esp-path=/efi --boot-path=/boot --variables=no --random-seed=no --make-entry-directory=no"
+    );
+    let fstab = live.read("etc/fstab");
+    assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz1 /efi vfat umask=0077 0 2\n"), "{fstab}");
+    assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdz2 /boot vfat umask=0077 0 2\n"), "{fstab}");
+    assert_eq!(live.read("efi/loader/loader.conf"), SD_LOADER_CONF);
+    assert_eq!(live.read("efi/EFI/systemd/systemd-bootx64.efi"), "MZ systemd-boot\n");
+    assert_eq!(live.read("efi/EFI/BOOT/BOOTX64.EFI"), "MZ systemd-boot\n");
+    assert_eq!(live.read("boot/EFI/Linux/example-linux.efi"), "MZ linux's unified kernel image\n");
+    assert!(!std::path::Path::new(&format!("{}/boot/loader/loader.conf", live.target())).exists(), "loader.conf is the EFI partition's");
+    assert!(!f.out.iter().any(|l| l.contains("an earlier") || l.contains("loader.conf is replaced")), "{:?}", f.out);
+    assert_eq!(&f.nvram_writes()[0].0[4..], ["efibootmgr", "-q", "-c", "-d", "/dev/vdz", "-p", "1", "-w", "-L", "Example", "-l", SD_ENTRY]);
+    // its /boot made as a plain Linux partition: systemd-boot would not find it
+    let (live, mut f) = on_systemd_boot("");
+    let p = manual_plan(&[("new_table", "true"), ("create", &creates("linux")), ("use", uses)]);
+    assert_eq!(live.run(&mut f, &[], &p), 2);
+    assert_eq!(f.out.last().unwrap(), "ERROR a new partition for /boot has to be of kind xbootldr, and one of that kind is only for /boot");
+    assert!(devices_touched(&f).is_empty(), "{:?}", f.calls);
+}
+
+/// A preset whose PRESETS leave out `default` builds no UKI, and mkinitcpio exits 0 all the same: the install stops before the
+/// account, as the new system would not be in the menu.
+#[test]
+fn a_preset_that_builds_no_uki_stops_the_install() {
+    let (live, mut f) = on_systemd_boot("");
+    for (path, text) in f.medium.iter_mut() {
+        if path == "etc/mkinitcpio.d/linux-lts.preset" {
+            *text = text.replace("PRESETS=('default')", "PRESETS=('fallback')");
+        }
+    }
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    assert_eq!(
+        f.out.last().unwrap(),
+        "ERROR the start-up preset linux-lts.preset made no unified kernel image at /boot/EFI/Linux/example-linux-lts.efi"
+    );
+    assert_eq!(f.program_calls("mkinitcpio").len(), 2, "after the builds");
+    assert!(f.program_calls("useradd").is_empty() && f.nvram_writes().is_empty());
+}
+
+/// Encrypted installs on systemd-boot are not ready (YGG-454): refused before anything changes.
+#[test]
+fn an_encrypted_systemd_boot_plan_is_refused_before_anything_changes() {
+    let (live, mut f) = on_systemd_boot("");
+    let p = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
+    assert_eq!(live.run(&mut f, &[], &p), 1);
+    assert_eq!(
+        f.out.last().unwrap(),
+        "ERROR encryption with this boot loader (systemd-boot) is not ready: install without encrypting the disk"
+    );
+    assert!(devices_touched(&f).is_empty(), "{:?}", f.calls);
+}
+
+/// Secure Boot asked for by an OS on systemd-boot: not set up (YGG-455), said in one line, and nothing of sbctl runs.
+#[test]
+fn secure_boot_is_not_set_up_with_systemd_boot_yet() {
+    let (live, mut f) = on_systemd_boot("secure_boot = yes\n");
+    f.medium.push(("usr/bin/sbctl".into(), "#!/bin/sh\n".into()));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    assert!(f.out.contains(&"INFO Secure Boot is not set up: not set up with systemd-boot yet".to_string()), "{:?}", f.out);
+    assert!(f.program_calls("sbctl").is_empty());
+}
+
+/// boot_files_from_medium on systemd-boot's FAT /boot: the files are checked by their size and SHA-256.
+#[test]
+fn on_systemd_boot_a_packages_boot_files_are_checked_by_size_and_sha256() {
+    let live = with_memtest("memtest86+-efi");
+    on_the_medium(&live, &[MEMTEST_IA32, MEMTEST_X64]);
+    let conf = live.dir.path("share/integrations/example-installer.conf");
+    std::fs::write(&conf, std::fs::read_to_string(&conf).unwrap() + "boot_loader = systemd-boot\n").unwrap();
+    let mut f = live.fake();
+    f.uki_presets("example");
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    for p in [MEMTEST_IA32, MEMTEST_X64] {
+        assert_eq!(live.read(p), memtest_file(p));
+    }
+    assert_eq!(
+        memtest_lines(&f),
+        ["INFO memtest86+-efi: /boot/memtest86+/memtest86ia32.efi, /boot/memtest86+/memtest86x64.efi taken from the install medium, checked against the package's record (size, SHA-256)"]
+    );
 }

@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! {"disk": "/dev/nvme0n1", "mode": "erase",
-//!  "encrypt": true, "encrypt_password": "...",          (LUKS2; one password at start-up)
+//!  "encrypt": true, "encrypt_password": "...",          (LUKS2; one password at start-up; refused on systemd-boot)
 //!  "user": {"name": "Full Name", "login": "me", "password": "..."},
 //!  "hostname": "my-pc", "timezone": "Europe/Berlin", "locale": "en_US.UTF-8", "keymap": "us", "keymap_variant": "",
 //!  "browsers": ["vivaldi", "librewolf"], "default_browser": "vivaldi",      (optional; ids from the OS's browser list)
@@ -15,10 +15,14 @@
 //! Partitions chosen by hand instead of the whole disk ("mode": "manual"; only on the chosen disk):
 //! {"disk": "/dev/nvme0n1", "mode": "manual", "new_table": false,
 //!  "delete": [4],                                       (partition numbers, removed first)
-//!  "create": [{"id": "a", "start": 512110190592, "size": 214748364800, "kind": "linux"}],   (bytes; kind linux|efi|swap)
+//!  "create": [{"id": "a", "start": 512110190592, "size": 214748364800, "kind": "linux"}],   (bytes; kind linux|efi|xbootldr|swap)
 //!  "use": [{"part": "/dev/nvme0n1p1", "mount": "/boot/efi", "format": null},                  (an existing EFI partition, kept)
 //!          {"part": "new:a", "mount": "/", "format": "btrfs"}],
 //!  "encrypt": true, "encrypt_password": "...", ...}    (encryption is for / only)
+//! On systemd-boot (the OS's `boot_loader`) a plan may add a boot partition, always formatted, at least 1 GiB, and needed
+//! beside a kept EFI partition: {"part": "new:b", "mount": "/boot", "format": "vfat"} with a new partition of kind xbootldr.
+//! The EFI partition ("/boot/efi" in the plan) is then mounted at /efi, or at /boot without one (install.rs, `Layout`;
+//! src/systemd_boot.rs).
 //! (The window's "Install beside Windows" is such a plan, made for the person: src/beside.rs.)
 //! With too little free space beside Windows, the plan can shrink Windows' NTFS partition first, to a size in bytes (its end on
 //! a MiB boundary), and put the new partition in the room made (src/ntfs.rs):
@@ -71,6 +75,7 @@ pub mod py;
 pub mod pyjson;
 pub mod secure_boot;
 pub mod sys;
+pub mod systemd_boot;
 pub mod timing;
 pub mod unattended;
 

@@ -80,10 +80,11 @@ disk that holds Windows, a sample account, made-up networks; nothing is installe
 ## yggdrasil-install-system
 
 It partitions (the
-whole disk: a 1 GiB EFI partition and the rest; or the partitions chosen by hand), encrypts / with LUKS2 if asked (one password,
-typed in GRUB), makes btrfs with the subvolumes `@`, `@home`, `@cache`, `@log` (ext4 or XFS by hand), copies the medium's system,
-sets up language, keyboard, time zone, the computer's name and the account (an administrator through sudo; root stays locked),
-switches on greetd, builds the start-up image and installs GRUB. The networks joined in the live session (NetworkManager's
+whole disk: a 1 GiB EFI partition (2 GiB on systemd-boot) and the rest; or the partitions chosen by hand), encrypts / with LUKS2
+if asked (one password, typed in GRUB), makes btrfs with the subvolumes `@`, `@home`, `@cache`, `@log` (ext4 or XFS by hand),
+copies the medium's system, sets up language, keyboard, time zone, the computer's name and the account (an administrator
+through sudo; root stays locked), switches on greetd, builds the start-up image and installs the boot loader: GRUB, or
+systemd-boot for an OS whose integration file names it ("On systemd-boot", below). The networks joined in the live session (NetworkManager's
 `/etc/NetworkManager/system-connections`, the Wi-Fi with its password) go to the new system as they are, so it is online at its first
 start (as Calamares' networkcfg does): the folder root's alone (0700), each file 0600, plain files only (a link is
 never followed), and a profile only the live account could use (`permissions=user:live:;`) becomes the new account's; the log says
@@ -103,8 +104,9 @@ integration file and
 | `medium` | the squashfs to copy | `/run/archiso/bootmnt/<ID>/x86_64/airootfs.sfs` (`ID` from os-release, archiso's `install_dir`); when archiso copied it into memory at boot (`copytoram`) and unmounted the stick, `/run/archiso/copytoram/airootfs.sfs`, and the stick is still kept off the disk list (found by `archisosearchuuid`) |
 | `cleanup` | a program run inside the new system first, taking away what belongs to the live medium (its account, its automatic sign-in, its no-password rules); a failure stops the install, a `WARNING:` line in its output becomes a note. While it runs, the start-up image's pacman hook is masked (below) | a warning: the new system keeps them |
 | `finish` | a program run inside the new system last; a failure stops the install, a `WARNING:` line in its output becomes a note | nothing |
-| `boot_menu_theme` | a program run inside after the plain boot menu is written | the plain menu |
-| `kernel_options` | the kernel's options in GRUB | `quiet` |
+| `boot_loader` | `systemd-boot`: the system starts through systemd-boot and unified kernel images ("On systemd-boot", below); any other value is GRUB | GRUB |
+| `boot_menu_theme` | a program run inside after the plain boot menu is written (GRUB only) | the plain menu |
+| `kernel_options` | the kernel's options: in GRUB's settings, or on systemd-boot the start of `/etc/kernel/cmdline` | `quiet` |
 | `groups` | the account's groups (those the system has) | users, lp, video, network, storage, wheel, audio, kvm |
 | `reserved_logins` | account names not offered, beyond every account the medium already has and root, live and greeter | |
 | `min_size_gb` | the smallest disk | 30 |
@@ -114,7 +116,7 @@ integration file and
 | `components` | what each optional part installs and switches on | |
 | `first_login` | where chosen parts the medium lacks are written down (`{"user", "components"}`) for the OS's own first-login program | they are left for Agora |
 | `base_packages` | the OS's base system: one package name a line, `#` comments (Labyrinth's `packages.base`). A part not chosen never takes one of these away, even when its component names it | a part not chosen takes all of its packages that no chosen part needs |
-| `secure_boot` | `yes`: the install sets Secure Boot up where the computer allows it: its own keys (sbctl) with Microsoft's kept, GRUB built for it, GRUB, the kernels and memtest signed, the keys enrolled at the new system's first start ("Secure Boot", below). The OS's image carries sbctl and no sbctl keys (`/var/lib/sbctl/keys`) | nothing of it: no sbctl program runs, GRUB is installed as above and the log says nothing |
+| `secure_boot` | `yes`: the install sets Secure Boot up where the computer allows it: its own keys (sbctl) with Microsoft's kept, GRUB built for it, GRUB, the kernels and memtest signed, the keys enrolled at the new system's first start ("Secure Boot", below). The OS's image carries sbctl and no sbctl keys (`/var/lib/sbctl/keys`). On systemd-boot it is not set up (the log says so) | nothing of it: no sbctl program runs, GRUB is installed as above and the log says nothing |
 | `boot_files_from_medium` | packages (names, space between) whose files in /boot the system image lacks and the install medium carries at the same path: copied from the medium and checked against the package's record (below) | such a package stays without its /boot files until its next update |
 
 Paths are absolute, without `..`.
@@ -158,21 +160,30 @@ Choosing another disk starts over.
 **Install beside Windows** (YGG-66) is the first way to install when the chosen disk holds Windows: a GPT
 disk with an EFI partition and an NTFS partition that is not only Windows' recovery partition, or a BitLocker one (what lsblk
 shows the live user; a Windows started the old way, from an MBR disk without an EFI partition, is not offered it). The new
-system goes into the largest free space on the disk (on MiB boundaries, as the install program counts it), as one partition
-for / (btrfs, encrypted when encryption is on; no swap, as Erase makes it), and Windows' EFI partition is used as it is (its
-free space checked as for any kept EFI partition, below). Nothing on the disk is deleted or formatted; the only file written
-on the EFI partition is GRUB's own. It is a manual plan made for the person, so the install program runs it as it runs one
+system goes into the largest free space on the disk (on MiB boundaries, as the install program counts it), on GRUB as one
+partition for / (btrfs, encrypted when encryption is on; no swap, as Erase makes it; on systemd-boot a boot partition comes
+before it, below), and Windows' EFI partition is used as it is (its free space checked as for any kept EFI partition,
+below). Nothing on the disk is deleted or formatted; on GRUB the only file written on the EFI partition is GRUB's own. It is
+a manual plan made for the person, so the install program runs it as it runs one
 chosen by hand. The button's description says what it does ("Labyrinth OS goes into the 530 GB of free space after Windows;
 Windows and its files are kept"), the page says it again once chosen, with where the boot menu goes ("onto Windows' EFI
 partition (/dev/nvme0n1p1) beside Windows' own"), and the question before the disk work and the Summary's "Changes to the
 disk" start with the same line. Windows is then in the new system's boot menu ("Windows in the boot menu", below). The free
 space needed is what Erase needs of a whole disk (the OS's `min_size_gb`, 30 GB by default, and never less than the 20 GB /
-needs). `--demo disk-beside` shows it chosen, `--demo summary-beside` its Summary. Tests:
+needs). On systemd-boot the free space holds a 1 GiB boot partition (`/boot`, FAT, for the start-up images) first and /
+after it, so 1 GiB more is needed; systemd-boot's program, its `loader/loader.conf` and `loader/entries.srel` are what the
+install writes on Windows' EFI partition, after the Install click (step 9, "On systemd-boot", below). The line on the page
+says "A 1 GB boot partition is made for Labyrinth OS's start-up files, and its boot loader goes onto Windows' EFI partition
+(/dev/nvme0n1p1) beside Windows' own. To choose Windows, hold the space bar while the computer starts.", and the question
+before the disk work says "A 1 GB boot partition and the new partition are made now, ... its boot loader goes onto Windows'
+EFI partition beside Windows' own when you click Install." `--demo disk-beside` shows it chosen,
+`--demo summary-beside` its Summary. Tests:
 `install_beside_windows_is_offered_only_for_a_disk_that_holds_windows` (sample disks and `--disks` output: Windows, BitLocker,
 an MBR Windows, NTFS without an EFI partition, an NTFS stick, a recovery partition alone, Linux, empty),
 `beside_windows_the_plan_takes_the_largest_free_space_and_the_install_accepts_it` (the plan passes the install program's own
-checks, `check_plan` and `manual_fits`), `beside_windows_the_page_the_question_and_the_summary_say_what_happens`, and in
-install-system's `beside.rs`, `the_largest_free_space_on_mib_boundaries_and_big_enough`. An NTFS data partition beside an EFI
+checks, `check_plan` and `manual_fits`), `beside_windows_the_page_the_question_and_the_summary_say_what_happens`,
+`beside_windows_on_systemd_boot_a_boot_partition_comes_first`, and in install-system's `beside.rs`,
+`the_largest_free_space_on_mib_boundaries_and_big_enough` and `with_systemd_boot_the_free_space_also_holds_the_boot_partition`. An NTFS data partition beside an EFI
 partition counts as Windows too (lsblk tells the live user no more); the boot menu entry is only written when Windows' boot
 manager is on the EFI partition.
 
@@ -252,7 +263,11 @@ FAT32: `install-system/src/esp.rs`), which only root can read: the window, as th
 partition /dev/nvme0n1p1 has 12 MB free; installing beside what is on it needs 18 MB free ..."; Back on the error returns to
 the Disk page). Where the free space is known the window refuses too, with the same words. One whose FAT cannot be read is
 used only when it is at least 260 MB. An EFI partition formatted or made for the install needs 260 MB (FAT32 on a disk with
-4 KiB sectors needs 256 MiB and its FATs); the one Erase makes is 1 GiB. The count was
+4 KiB sectors needs 256 MiB and its FATs); the one Erase makes is 1 GiB, 2 GiB on systemd-boot, where it holds the start-up
+images too. On systemd-boot a kept EFI partition takes systemd-boot's program instead of GRUB's (157 KiB in systemd 262), its
+`loader/loader.conf` and `loader/entries.srel`, within the same 18 MB (the refusal then says "2 MB for the boot loader"); the
+start-up images go on a boot partition (`/boot`)
+beside it, which such a plan needs (the manual plan, below). The count was
 checked against mkfs.fat and mtools: on a 100 MiB FAT32 with 1 KiB clusters and about 36 MB of Windows-like files (255 files
 and folders) it read 66,432,000 bytes free, as `mdir` and `fsck.fat -n` did; with 46 MiB of firmware updates added, 18,196,480
 (refused); and the same as both on FAT16, FAT12 and a FAT32 with 4 KiB sectors. Tests: `free_space_counted_in_the_fat`,
@@ -614,8 +629,8 @@ yet.
            {"part": "new:p1", "mount": "/", "format": "btrfs"}]}
   ```
 
-  `delete` comes first, then `create` (bytes, on MiB boundaries, in free space; `kind` linux, efi or swap), then `use`: mount points
-  /, /home, /var, /srv, /opt, /boot/efi and swap; `format` is the file system to make (btrfs, ext4, xfs; vfat for /boot/efi; swap)
+  `delete` comes first, then `create` (bytes, on MiB boundaries, in free space; `kind` linux, efi, xbootldr or swap), then `use`: mount points
+  /, /home, /var, /srv, /opt, /boot/efi, /boot (systemd-boot only, below) and swap; `format` is the file system to make (btrfs, ext4, xfs; vfat for /boot/efi; swap)
   or null to keep what is there (never for /). Exactly one / (at least 20 GB) and one /boot/efi are needed: kept as it is, with
   18 MB free on its FAT (or, when that cannot be read, at least 260 MB big); formatted or new, at least 260 MB.
   `new_table` is true or false (or left out); partition numbers are numbers, not true or false; the ids of new partitions are
@@ -623,6 +638,22 @@ yet.
   Encryption applies to / only. An EFI partition that is kept (Windows' own, for one) gets the OS's boot loader beside what is
   on it, and its firmware fallback file is left alone; when it holds Windows' boot manager, the boot menu gets an entry for
   Windows ("Windows in the boot menu", below).
+
+  On systemd-boot a plan may also have a boot partition: mount point `/boot`, format vfat, `kind` xbootldr for a new one, and
+  that kind for nothing else ("a new partition for /boot has to be of kind xbootldr, and one of that kind is only for /boot";
+  on GRUB the kind is refused, as before), since systemd-boot finds the boot partition by its type. An existing partition used
+  for it gets the XBOOTLDR type, `BC13C2FF-59E6-4262-A352-B275FD6F7172`, and the install stops when sfdisk cannot set it. It is always formatted
+  ("the boot partition (/boot) has to be formatted (it holds only the start-up files, made new)"), at least 1 GiB ("needs at least 1 GB"), and needed
+  beside an EFI partition kept as it is ("an EFI partition kept as it is needs a boot partition (/boot) beside it for the
+  start-up files"). `/boot/efi` still names the EFI partition in the plan; it is mounted at `/efi` beside a boot partition, and
+  at `/boot` without one, when it then needs at least 1 GiB itself. On GRUB the plan's check refuses a `/boot` ("/boot
+  cannot have a partition of its own: this system starts from /boot inside /"). An encrypted plan on systemd-boot is refused
+  in step 1, before anything changes ("encryption with this boot loader (systemd-boot) is not ready: install without
+  encrypting the disk").
+  The window offers `/boot (boot partition)` among the mount points only on systemd-boot. Tests:
+  `a_boot_partition_only_with_systemd_boot_and_always_made_new` (plan.rs), `with_systemd_boot_the_boot_partition_needs_a_gigabyte`
+  (install.rs), `a_boot_partition_or_an_efi_partition_holding_boot_needs_a_gigabyte` (esp.rs), `with_systemd_boot_a_boot_partition`
+  (the window's partitions.rs).
 - What it refuses before it changes anything (exit code 2, one `ERROR` line): anything that is not a JSON object, a value of the
   wrong kind (it gets that value's message), a name, language or keyboard with a line break at the end, a password with a line
   break in it (chpasswd reads one account per line; GRUB ends the disk's password at Enter), a time zone that is not a name under
@@ -630,9 +661,10 @@ yet.
   JSON").
 - A two-part plan: the window sends a first line at the Disk page's confirmation, the plan so far (no `user`, `hostname`,
   browsers or extras) with `"stage": "disk"`, checked without the account. Steps 1 to 7 run on it (partitions, encryption with
-  both key slots, formatting, the copy, the system's language, keyboard, font and time zone, the start-up images, and GRUB on
-  the EFI partition, but not its firmware boot entry: that is written in step 9, so an install stopped before the Install
-  click leaves the firmware's boot entries as they were); then the
+  both key slots, formatting, the copy, the system's language, keyboard, font and time zone, the start-up images, and GRUB
+  on the EFI partition (systemd-boot on one made or formatted now; one kept as it is gets it in step 9), but not its firmware
+  boot entry: that is written in step 9, so an install stopped before the Install click leaves the firmware's boot entries as
+  they were); then the
   program says `READY` and reads the second line, the whole plan, checked in full, every value of the first line unchanged
   (otherwise it stops: "the disk's choices changed after it was prepared"). Standard input ending first (the window closed)
   stops it before its next step, from step 2 to 7 ("stopped before step 5 (copying the system): the installer was closed
@@ -686,7 +718,7 @@ log and the new system's `/var/log/installer.log`, where a start-up problem is l
 set-up (`secure_boot`, below) the install does the same either
 way (`step_one_says_secure_boots_state_and_installs_the_same_either_way`; each state from made-up variables, in yggdrasil-conf:
 `secure_boot_on_off_and_setup_mode_from_the_firmwares_variables`). Then it writes a GPT with a 1 GiB EFI
-partition and the rest for the system (then `udevadm settle`, and each partition it is about to use looked for every 50 ms,
+partition (2 GiB on systemd-boot) and the rest for the system (then `udevadm settle`, and each partition it is about to use looked for every 50 ms,
 up to 10 s, until its device is the kernel's; no fixed wait), optionally LUKS2 (the partition's old contents discarded first with `blkdiscard`, where the drive supports it, since
 neither luksFormat nor mkfs's TRIM inside the encryption clears them; two key slots, made before the copy, as the next
 paragraph says; the key file waits in a root-only folder in `/run` until the new system has it), btrfs with `@`, `@home`, `@cache`, `@log`, copies the system from the
@@ -704,6 +736,61 @@ label and folder, N the EFI partition's number; none when an entry the firmware 
 and runs its `finish` program. Labyrinth's integration file names `labyrinth-install-cleanup` and `labyrinth-install-bootfinish` for those,
 and no `boot_menu_theme`: its finishing program installs the menu's look itself, after its own GRUB settings and with other
 systems found (os-prober), so the menu is written twice (the plain one here, then the themed one) and os-prober runs once.
+
+**On systemd-boot** (YGG-443). An OS whose integration file says `boot_loader = systemd-boot` starts through systemd-boot and
+unified kernel images (UKIs: the kernel, its start-up image and its command line in one EFI program, which mkinitcpio builds
+from the OS's own presets). `/boot` is where they live: the EFI partition itself (Erase makes it 2 GiB, since it holds every
+image), or a boot partition (XBOOTLDR, FAT) with the EFI partition at `/efi` (beside Windows, or chosen by hand). Both are
+mounted with `umask=0077`. What differs from the steps above:
+
+- Step 6, right after fstab: `/etc/kernel/cmdline`, one line (0644): the OS's `kernel_options`, `root=UUID=<uuid>`,
+  `rootflags=subvol=@` on btrfs, and `rw`. It is there before anything can build an image (the OS's `cleanup` may), so no
+  image ever carries the live medium's line, and a `kernel_options` word of the live medium's (`archiso...`, `copytoram`,
+  `copytoram=...`) stops the install. Only the installer writes this file (the contract in CONTRACTS.md, "systemd-boot installs").
+- Step 7, before any image: every `/etc/mkinitcpio.d/*.preset` sets `default_uki` to `/boot/EFI/Linux/<id>-<kernel>.efi`
+  (`<id>` is os-release's `ID`), where loader.conf's default finds it, and the folder of its `default_image` is there
+  (mkinitcpio refuses an image whose folder is missing); otherwise the install stops before any image is built ("the
+  system's start-up presets make no unified kernel image: ..."). The installer never writes presets: the OS's `cleanup` does.
+- Step 7, beside the image builds: on an EFI partition made or formatted now, `bootctl install --esp-path=ESP
+  [--boot-path=/boot] --variables=no --random-seed=no --make-entry-directory=no` inside the new system (the firmware's entry
+  waits for step 9). On one kept as it is nothing changes before the Install click, as another system may start from it
+  (step 9).
+- Step 7, after the images: every preset made its UKI (one whose `PRESETS` leaves out `default` makes none, and mkinitcpio
+  exits 0 all the same), or the install stops ("the start-up preset linux.preset made no unified kernel image at
+  /boot/EFI/Linux/<id>-linux.efi"). Then, on an EFI partition made or formatted now: `EFI/systemd/systemd-bootx64.efi` there
+  must be the new system's (bootctl inside the new system may exit 0 having done nothing, or leave an older one), or the
+  install stops; `loader/loader.conf` on the EFI partition (`/boot/loader/loader.conf`, or `/efi/loader/loader.conf` beside a
+  boot partition: systemd-boot reads it only there) gets `timeout 2`, `editor no` and `default <id>-*.efi`;
+  `systemd-boot-update.service` is enabled, so a newer systemd-boot reaches the EFI partition after systemd is updated (a
+  `WARN` when it cannot be).
+- Step 9, after the Install click, on an EFI partition kept as it is: no bootctl runs, since it would also replace the
+  firmware's fallback copy (`EFI/BOOT/BOOTX64.EFI`), which is the other system's. What an earlier install of the same OS left
+  there goes first: `EFI/Linux/<id>-*.efi`, and the snapshot entries `loader/entries/snapshot-*.conf` whose `sort-key` starts
+  with `<id>-snapshot-`, with the files under `snapshots/` they name (one `INFO` line names them all). Another system's files
+  stay, its snapshot entries and their files too. systemd-boot's program is copied to `EFI/systemd/systemd-bootx64.efi` (a
+  temporary file, written out to the disk, then renamed), `loader/entries.srel` says `type1`, and the check, loader.conf and
+  the update unit follow as in step 7; the EFI partition's own loader.conf is kept first as `loader/loader.conf.before-<id>`,
+  with an `INFO` line.
+- Step 9, then: the firmware's boot entry starts `\EFI\systemd\systemd-bootx64.efi`, with the same label. None is written when the
+  firmware already lists that file on this EFI partition (its PARTUUID, read with blkid): another disk's systemd-boot does
+  not count. There is no GRUB menu and no Windows script: systemd-boot lists Windows' boot manager by itself, and with it on
+  the EFI partition one `INFO` line says Windows is in the boot menu (hold the space bar while the computer starts).
+- A package's files in /boot from the medium are checked by size and SHA-256 only: FAT keeps no owner, mode or time.
+- The window says nothing about the keyboard layout at a boot prompt: that note is GRUB's.
+
+Tests on the made-up computer (`tests/install.rs`, the systemd-boot section): `with_systemd_boot_the_whole_disk_starts_from_a_2_gib_efi_partition`,
+`the_command_line_comes_before_any_image`, `presets_that_make_no_uki_stop_before_any_build`,
+`a_bootctl_that_put_nothing_there_stops_the_install`, `with_systemd_boot_the_firmware_entry_waits_for_the_install_click`,
+`only_an_entry_on_our_efi_partition_is_left_as_it_is`, `with_systemd_boot_beside_windows_a_boot_partition_and_windows_efi_partition_as_it_is`,
+`an_earlier_install_s_start_up_files_go_from_a_kept_efi_partition`, `an_existing_partition_formatted_as_boot_gets_xbootldrs_type`,
+`an_efi_partition_and_a_boot_partition_both_made_now`, `a_preset_that_builds_no_uki_stops_the_install`,
+`an_encrypted_systemd_boot_plan_is_refused_before_anything_changes`, `secure_boot_is_not_set_up_with_systemd_boot_yet` and
+`on_systemd_boot_a_packages_boot_files_are_checked_by_size_and_sha256`; `an_os_s_settings_make_its_install`, run with an OS's
+own files (install-system's README), installs it on the boot loader its integration file names.
+
+Known limitations on systemd-boot: the disk is not encrypted (an encrypted plan is refused in step 1, before anything
+changes: "encryption with this boot loader (systemd-boot) is not ready: install without encrypting the disk"), and Secure
+Boot is not set up (`INFO Secure Boot is not set up: not set up with systemd-boot yet`, for an OS with `secure_boot = yes`).
 
 **Windows' partition shrunk** (YGG-309). With `shrink` in the plan, step 1 reads Windows' partition again as root before
 anything on the disk changes (`INFO checking Windows' partition /dev/nvme0n1p3 before shrinking it (ntfsresize --info)`: the
@@ -758,8 +845,9 @@ grub-mkconfig runs; only the new partition is made, no program names Windows' ow
 partition are as they were; the script, run as grub-mkconfig runs it, gives the entry, or nothing with os-prober on and
 installed) and `no_windows_entry_without_windows_boot_manager` (the whole disk erased, an EFI partition with another system's
 files only, Windows' EFI partition formatted); in `beside.rs`, `windows_boot_manager_found_without_case` and
-`the_menu_entry_starts_windows_boot_manager_by_the_efi_partitions_uuid`. Known limitation: it has not been started in a virtual
-machine with Windows on its disk.
+`the_menu_entry_starts_windows_boot_manager_by_the_efi_partitions_uuid`. On systemd-boot none of this is written: systemd-boot
+lists Windows' boot manager on its EFI partition by itself ("On systemd-boot", above). Known limitation: it has not been
+started in a virtual machine with Windows on its disk.
 
 **The encrypted disk's key slots.** GRUB opens the disk at every start to read `/boot`, with the password typed there, and the
 start-up image opens it again with a key file, so the password is typed once. Slot 0 is that key file: 4096 random bytes the
@@ -796,7 +884,9 @@ there. mkarchiso also puts memtest86+'s .efi files on the medium, in its own `/b
 is written (step 9), every plain file under /boot in the package's record (its mtree in `/var/lib/pacman/local`, gzip as
 pacman keeps it) that the new system lacks is copied from the same path under `/run/archiso/bootmnt` (no link followed),
 given the record's owner, mode and time, and checked as `pacman -Qkk` checks it (size, SHA-256, mode, owner, time) before it
-takes its name; a folder it needs is made with the record's owner and mode. An `INFO` line names the files copied. A file
+takes its name; a folder it needs is made with the record's owner and mode. On systemd-boot /boot is FAT, which keeps no
+owner, mode or time: a file is checked by its size and SHA-256 only, and setting the rest may fail without a word. An `INFO`
+line names the files copied (and what they were checked by). A file
 that is not the record's keeps none of the package's files (those already copied and the folders made for them are removed
 again), and a file the medium lacks is left out: both are `WARN` lines, so the window keeps them as notes, and they say how
 the files come later (the package's next update, or `sudo pacman -S NAME` now). Started with archiso's `copytoram` (the image
@@ -806,8 +896,9 @@ start from memory, a file that is not the record's, a record that cannot be read
 and files in a user namespace: afterwards `pacman --root NEW -Qkk memtest86+-efi` found both .efi files as the package has
 them.
 
-**Secure Boot.** An OS that says `secure_boot = yes` has it set up by the install, on the computers that allow it; for any other OS
-nothing here runs and the log says nothing of it. The decision is made once, at the start of step 7, before GRUB is installed (its
+**Secure Boot.** An OS on GRUB that says `secure_boot = yes` has it set up by the install, on the computers that allow it; an OS
+on systemd-boot that says it gets only the line `INFO Secure Boot is not set up: not set up with systemd-boot yet`; for any
+other OS nothing here runs and the log says nothing of it. The decision is made once, at the start of step 7, before GRUB is installed (its
 options depend on it), and said in one line: `INFO Secure Boot is set up: ...`, or `INFO Secure Boot is not set up: REASON`. It is set up
 only when all of this holds:
 
@@ -911,7 +1002,7 @@ language, time zone and sudo as chosen) and encrypted (GRUB asks the password on
 Windows-like layout (its EFI partition kept, a new 40 GB / in the free space, encrypted): the EFI partition was not formatted,
 GRUB went into EFI/Labyrinth without a fallback copy, and the system started to the login screen after one password in GRUB.
 
-Known limit: GRUB reads the encryption password with a US keyboard layout. With another layout (AZERTY, QWERTZ, Dvorak ...)
+Known limit (GRUB): GRUB reads the encryption password with a US keyboard layout. With another layout (AZERTY, QWERTZ, Dvorak ...)
 the same keys give other characters there. The disk page says so in amber under the password fields when the
 chosen keyboard is not plain US. A GRUB keymap (`grub-kbdcomp`, with `ckbcomp` from CachyOS's repository) only works with GRUB's
 `at_keyboard` input, which on many UEFI computers cannot read a USB keyboard at all: that would lock the person out, so it waits
