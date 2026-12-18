@@ -95,9 +95,9 @@ What a system installed on systemd-boot looks like, for the programs that keep i
   `-s`. A `/boot/vmlinuz-*` is never signed. The installed system's first start checks, before it enrolls the keys, every file
   in sbctl's list and every `.efi` file under `/boot/EFI/Linux` and `/boot/snapshots`, and enrolls nothing when
   `/boot/EFI/Linux` has none. A program of the OS that repairs the boot files (a rescue) does it inside the installed system,
-  with its keys: `bootctl install` (or, on an EFI partition another system shares, the program copied as the installer copies
-  it, the `.efi.signed` file when there is one), `mkinitcpio -P`, then `sbctl sign-all` when the keys exist, and signs any
-  image it writes itself without `-s`.
+  with its keys: `bootctl install --variables=no` (or, on an EFI partition another system shares, the program copied as the
+  installer copies it, the `.efi.signed` file when there is one), `mkinitcpio -P`, then `sbctl sign-all` when the keys exist,
+  and signs any image it writes itself without `-s`.
 - A system starts through systemd-boot when `/etc/kernel/cmdline` exists; otherwise it is on GRUB.
 
 Used by: Labyrinth OS (its clean-up and finishing programs, its snapshot keeper, rollback and rescue), Settings > Restore,

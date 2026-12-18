@@ -188,7 +188,8 @@ impl Signing {
 /// - memtest when it is there, kept in the list.
 ///
 /// Never a /boot/vmlinuz-*: a signed kernel would start with any start-up image and command line. Never anything of Windows'
-/// or of another system's.
+/// or of another system's. Never bootctl's backup of the program its update replaced (EFI/systemd/systemd-boot-fallbackx64.efi):
+/// it is not there yet, and nothing starts it (docs/INSTALLER.md, "Secure Boot").
 pub fn systemd_boot_files(esp: &str, fallback: bool, memtest: bool, ukis: &[String]) -> Vec<Signing> {
     let mut list = vec![Signing::saved(format!("{esp}/{ON_ESP}"))];
     if fallback {
