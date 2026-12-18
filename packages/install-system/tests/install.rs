@@ -1394,7 +1394,8 @@ impl OsFiles {
     }
 
     /// The made-up computer with the OS's live system: its integration file (its lists in the image) and os-release, and on
-    /// the medium its default applications, its dock and the clean-up and finishing programs it names; its groups exist.
+    /// the medium its default applications, its dock and the clean-up and finishing programs it names; its groups exist; on
+    /// systemd-boot its start-up presets name unified kernel images.
     fn live(&self) -> (Live, fake::Fake) {
         let live = Live::new();
         let conf: String = self.rooted().0.iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
@@ -1412,10 +1413,15 @@ impl OsFiles {
                 f.medium.push((p[1..].to_string(), "#!/bin/sh\n".into()));
             }
         }
-        for g in self.configured().groups {
-            if !f.groups.contains(&g) {
-                f.groups.push(g);
+        let os = self.configured();
+        for g in &os.groups {
+            if !f.groups.contains(g) {
+                f.groups.push(g.clone());
             }
+        }
+        // on systemd-boot the start-up presets the OS's clean-up writes, made up as in the other tests
+        if os.boot_loader == install_system::conf::Loader::SystemdBoot {
+            f.uki_presets(&os.id);
         }
         (live, f)
     }
@@ -1539,9 +1545,8 @@ fn an_os_s_settings_make_its_install() {
             let cryptsetup = f.program_calls("cryptsetup");
             assert!(cryptsetup.iter().any(|(a, _)| a[1] == "open" && a.last() == Some(&os.mapper)), "{cryptsetup:?}");
         }
-        // systemd-boot (YGG-443, YGG-454): the presets its clean-up writes, made up here
+        // systemd-boot (YGG-443, YGG-454): encrypted, opened with the password alone
         install_system::conf::Loader::SystemdBoot => {
-            f.uki_presets(&os.id);
             assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 0, "{:?}", f.out);
             let cmdline = live.read("etc/kernel/cmdline");
             assert!(cmdline.starts_with(&(os.kernel_options.join(" ") + " ")), "{cmdline}");
