@@ -36,6 +36,11 @@ start ([INSTALLER.md](INSTALLER.md), "Secure Boot"). A program of the OS that in
 options whenever the system has sbctl keys, and signs what it writes. An older Yggdrasil ignores the key and installs as it did. Used
 by: Labyrinth OS's installer integration.
 
+The recovery integration may say `rollback`, a program that takes `list`, a restore point's number and `undo`, and `boot_menu`,
+in words, which restore points the boot menu of a system that starts through systemd-boot offers as older versions; Settings >
+Restore points then says how to use them ([INTEGRATIONS.md](INTEGRATIONS.md), "recovery"). An older Yggdrasil ignores both.
+Used by: no operating system at present (Labyrinth OS's file names only `undo_update`).
+
 ### The operating system's catalog file (`catalog` in a `packages` integration file)
 
 The JSON file Agora lists apps from: `apps` (each with `id`, `name`, `category`, `subcategory`, a `source` of type `pacman`,

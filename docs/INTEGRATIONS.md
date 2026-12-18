@@ -346,11 +346,13 @@ account, which the window says). Without this file the report is made all the sa
 
 ![Report a problem, the report made](../assets/screenshots/settings-report-problem.png)
 
-### `recovery` (undoing an update)
+### `recovery` (undoing an update, going back to a restore point)
 
 ```
 kind = recovery
 undo_update = /usr/bin/labyrinth-rollback last-update     # puts the system back to before the last update
+rollback = /usr/bin/labyrinth-rollback     # optional: takes list, a restore point's number, undo
+boot_menu = the two newest restore points from before an update (the fresh install until there are two)   # optional
 ```
 
 Safe Mode's menu ([SAFE_MODE.md](SAFE_MODE.md)) offers **Undo the last update** when a file of this kind names `undo_update`: the
@@ -358,10 +360,21 @@ command is run with pkexec (the administrator's password, as for any change to t
 say what it will do and ask before it does it. How the update is undone is the operating system's business (a snapshot of
 the whole system, older packages); Yggdrasil only starts the command. Without such a file the entry is not in the menu.
 
-Settings > Restore points uses the same file to say how to go back to a restore point: it names Safe Mode's entry and the
-program of `undo_update` (by its file name), and on a system that starts from GRUB how to use that program in a terminal, as
-root through `run0`: `list` shows the restore points' numbers, a number makes that one the system from the next restart on,
-and `undo` reverses it. Without such a file the page names neither.
+Settings > Restore points uses the same file to say how to go back to a restore point, and names only what the file says the
+system has; it runs none of these commands:
+
+- With `undo_update`: Safe Mode's entry, by what it does (puts the system back to before the last update), never its program.
+- With `rollback`: how to use that program in a terminal, as root through `run0`. The program (an absolute path, and its own
+  arguments if it needs any) must take `list` (the restore points with Snapper's numbers), a restore point's number (that one
+  becomes the system from the next restart on) and `undo` (reverses the last of those), as labyrinth-rollback does. The page
+  names it by its file name when it is in /usr/bin, else by its whole path (`run0` looks a bare name up on the caller's PATH).
+- With `boot_menu`, on a system that starts through systemd-boot (`/etc/kernel/cmdline` exists): to hold the space bar while
+  the computer starts to try an older version from the boot menu, which offers what the key says (its words follow
+  "which offers"). On GRUB the key is not used.
+
+Without `rollback` the page says where Snapper keeps the restore points' files, to copy back by hand (with `undo_update`, for
+any but the one from before the last update); with neither key, or without the file, it says it knows no way on this system
+to put a whole restore point back.
 
 ### `settings-page` (an OS page in Settings)
 
