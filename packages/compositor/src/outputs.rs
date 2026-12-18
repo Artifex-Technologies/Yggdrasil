@@ -446,11 +446,22 @@ impl App {
         // where each screen was, for the windows on it
         let before: Vec<(String, Rectangle<i32, Logical>)> =
             self.heads.list.iter().filter(|h| h.enabled).map(|h| (h.output.name(), state::output_rect(&h.output))).collect();
+        // a screen whose scale alone changes: XWayland is told its resolution at the new scale first (xwayland.rs,
+        // `tell_x11_mode`), and Smithay's `done` gives it that with the screen's new size. Smithay is given the mode only when
+        // it is another: it tells every client the mode it is given, and Xwayland 26.1 would make the X screen that large
+        // for a moment
+        let x11 = crate::xwayland::x11_scale_now(wants.iter().filter(|w| w.enabled).map(|w| w.scale));
+        for (h, w) in self.heads.list.iter().zip(&wants) {
+            if h.output.current_mode() == Some(w.mode) && h.output.current_scale().fractional_scale() != w.scale {
+                self.tell_x11_mode(&h.output, w.scale, x11, true, false);
+            }
+        }
         let dh = self.display_handle.clone();
         let mut gone = vec![];
         for (h, w) in self.heads.list.iter_mut().zip(wants) {
-            if h.output.current_mode() != Some(w.mode) || h.output.current_scale().fractional_scale() != w.scale {
-                h.output.change_current_state(Some(w.mode), None, Some(Scale::Fractional(w.scale)), None);
+            let new_mode = h.output.current_mode() != Some(w.mode);
+            if new_mode || h.output.current_scale().fractional_scale() != w.scale {
+                h.output.change_current_state(new_mode.then_some(w.mode), None, Some(Scale::Fractional(w.scale)), None);
             }
             if let Some(t) = w.transform.filter(|t| *t != h.output.current_transform()) {
                 h.output.change_current_state(None, Some(t), None, None);
