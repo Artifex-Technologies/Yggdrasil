@@ -19,6 +19,11 @@
 //!   replace the firmware's fallback copy, which is the other system's) and `loader_settings` follows. Nothing there changes
 //!   before the click, as another system may start from it. Then the firmware's boot entry (install.rs, `boot_entry`). There
 //!   is no GRUB menu to write, and Windows needs no entry of ours: systemd-boot lists Windows' boot manager by itself;
+//! - step 9, for an OS that asks for Secure Boot on a computer that allows it (secure_boot.rs, `systemd_boot_files`): the
+//!   program on the EFI partition (put there by bootctl or `kept_esp`, and checked against `source`) and its fallback copy
+//!   signed where they are, the new system's program signed to `PROGRAM_SIGNED` (which bootctl copies from then on), the
+//!   unified kernel images and memtest. Nothing of it is checked by the firmware before the keys are enrolled, at the first
+//!   start;
 //! - the end of step 9, for an encrypted disk: the install key's slot is removed and the key forgotten, so the password's is
 //!   the disk's only slot (install.rs, `remove_install_key`).
 
@@ -32,12 +37,19 @@ use crate::py::{self, read_text, R};
 pub const CMDLINE: &str = "/etc/kernel/cmdline";
 /// systemd-boot's program in the new system, as systemd installs it.
 pub const PROGRAM: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi";
+/// Its signed copy (`sbctl sign -o`, under Secure Boot), which bootctl install and update copy instead whenever it is there
+/// (bootctl(1), "SIGNED .EFI FILES").
+pub const PROGRAM_SIGNED: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed";
 /// Its place on the EFI partition.
 pub const ON_ESP: &str = "EFI/systemd/systemd-bootx64.efi";
 /// The file the firmware's boot entry starts (efibootmgr -l).
 pub const ENTRY_FILE: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
 /// The unit that puts a newer systemd-boot on the EFI partition at the start after systemd was updated.
 pub const UPDATE_UNIT: &str = "systemd-boot-update.service";
+/// Where the main unified kernel images are (the OS's presets' `default_uki`, `<id>-<kernel>.efi`), and where an OS's snapshot
+/// entries keep theirs (docs/CONTRACTS.md, "systemd-boot installs").
+pub const UKIS: &str = "/boot/EFI/Linux";
+pub const SNAPSHOT_UKIS: &str = "/boot/snapshots";
 
 /// bash: `hooks FILE...` prints the hooks mkinitcpio takes from FILE..., read as one file as it reads mkinitcpio.conf and its
 /// drop-ins (sourced, then a HOOKS string made a list: /usr/bin/mkinitcpio and `arrayize_config`), on one line. What the
@@ -155,7 +167,7 @@ impl Ctx<'_> {
         if names.is_empty() {
             return stop(format!("{none}: /etc/mkinitcpio.d has none"));
         }
-        let folder = format!("/boot/EFI/Linux/{}-", self.os.id);
+        let folder = format!("{UKIS}/{}-", self.os.id);
         let mut ukis = vec![];
         for name in names {
             let text = read_text(&py::join(&dir, &name))?;
@@ -195,13 +207,24 @@ impl Ctx<'_> {
         vec![argv]
     }
 
+    /// What bootctl copies onto the EFI partition, so what systemd-boot's program there is to be: the new system's signed copy
+    /// when it has one (`PROGRAM_SIGNED`), else the program itself (a path inside the new system).
+    fn source(&self) -> &'static str {
+        if py::isfile(&self.t(PROGRAM_SIGNED)) {
+            PROGRAM_SIGNED
+        } else {
+            PROGRAM
+        }
+    }
+
     /// An EFI partition kept as it is, after the Install click. What an earlier install of this OS left on it goes, said in one
     /// INFO line: its UKIs (a newer one would sort first and start a / that is no longer there), and its snapshot entries (a
     /// `sort-key` of `<id>-snapshot-N`, docs/CONTRACTS.md) with the files under snapshots/ they name; another system's files
-    /// stay, its snapshot entries too. Then systemd-boot's program (a temporary file, flushed to the disk, then renamed) and the
-    /// Boot Loader Specification's marker (loader/entries.srel).
+    /// stay, its snapshot entries too. Then systemd-boot's program as bootctl would copy it (`source`; a temporary file,
+    /// flushed to the disk, then renamed) and the Boot Loader Specification's marker (loader/entries.srel).
     pub(crate) fn kept_esp(&mut self) -> R<()> {
-        let program = std::fs::read(self.t(PROGRAM)).map_err(|e| py::oserror(&e, PROGRAM))?;
+        let source = self.source();
+        let program = std::fs::read(self.t(source)).map_err(|e| py::oserror(&e, source))?;
         let esp = self.t(self.layout.esp);
         let id = self.os.id.clone();
         let mut gone = vec![];
@@ -243,14 +266,15 @@ impl Ctx<'_> {
         write_synced(&format!("{esp}/loader/entries.srel"), b"type1\n")
     }
 
-    /// After bootctl (step 7), or after `kept_esp` (step 9): systemd-boot's program on the EFI partition, the same as the new
-    /// system's (in a chroot bootctl may exit 0 having done nothing); the menu's settings (loader/loader.conf: shown for 2 s, no
-    /// editor, this OS's UKI first); and the unit that keeps the program up to date. On a kept EFI partition another system's
-    /// loader.conf is kept once, as loader/loader.conf.before-<id>.
+    /// After bootctl (step 7), or after `kept_esp` (step 9), and before Secure Boot's signatures (also step 9): systemd-boot's
+    /// program on the EFI partition, the same as what bootctl copies (`source`: in a chroot bootctl may exit 0 having done
+    /// nothing, or leave an older program); the menu's settings (loader/loader.conf: shown for 2 s, no editor, this OS's UKI
+    /// first); and the unit that keeps the program up to date. On a kept EFI partition another system's loader.conf is kept
+    /// once, as loader/loader.conf.before-<id>.
     pub(crate) fn loader_settings(&mut self, kept: bool) -> R<()> {
         let esp = self.t(self.layout.esp);
         let on_esp = std::fs::read(format!("{esp}/{ON_ESP}")).ok();
-        if on_esp.is_none() || on_esp != std::fs::read(self.t(PROGRAM)).ok() {
+        if on_esp.is_none() || on_esp != std::fs::read(self.t(self.source())).ok() {
             return stop(format!("systemd-boot is not on the EFI partition: {ON_ESP} is missing there, or is not the new system's"));
         }
         let id = self.os.id.clone();

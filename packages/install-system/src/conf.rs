@@ -143,8 +143,9 @@ pub struct Os {
     pub boot_files_from_medium: Vec<String>,
     /// What GRUB is set up with, in order: a short menu and no submenu or recovery entries.
     pub grub_defaults: Vec<(String, String)>,
-    /// `secure_boot = yes`: the OS wants Secure Boot set up (secure_boot.rs): its own keys, a GRUB built for it, everything
-    /// the firmware starts signed, and the keys enrolled at the new system's first start. Without it nothing of that happens.
+    /// `secure_boot = yes`: the OS wants Secure Boot set up (secure_boot.rs): its own keys, on GRUB a GRUB built for it,
+    /// everything the firmware starts signed, and the keys enrolled at the new system's first start. Without it nothing of that
+    /// happens.
     pub secure_boot: bool,
     /// `boot_loader = systemd-boot`: systemd-boot instead of GRUB.
     pub boot_loader: Loader,
