@@ -80,7 +80,8 @@ What a system installed on systemd-boot looks like, for the programs that keep i
   files under `snapshots/` their `uki` lines name; another system's snapshot entries and files stay.
 - `loader/loader.conf` is on the EFI partition, the only place systemd-boot reads it: `/boot/loader/loader.conf`, or
   `/efi/loader/loader.conf` beside a boot partition. The installer writes `timeout 2`, `editor no` and `default <id>-*.efi`;
-  the OS's finishing program may narrow `default` to one image.
+  the OS's finishing program may narrow `default` to one image and set its own `timeout` (Labyrinth OS: `menu-hidden`, with
+  systemd-boot's one-shot timeout showing the menu for 2 s after a start that did not reach the login screen).
 - Once the install has made sbctl's keys (`/var/lib/sbctl/keys`, for an OS with `secure_boot = yes`), nothing the firmware
   starts may be unsigned. sbctl's list (`/var/lib/sbctl/files.json`) holds, each signed with `sbctl sign -s`, systemd-boot's
   program on the EFI partition (`EFI/systemd/systemd-bootx64.efi`), the fallback copy `EFI/BOOT/BOOTX64.EFI` when the
