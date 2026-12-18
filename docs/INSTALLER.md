@@ -900,8 +900,8 @@ partition are as they were; the script, run as grub-mkconfig runs it, gives the 
 installed) and `no_windows_entry_without_windows_boot_manager` (the whole disk erased, an EFI partition with another system's
 files only, Windows' EFI partition formatted); in `beside.rs`, `windows_boot_manager_found_without_case` and
 `the_menu_entry_starts_windows_boot_manager_by_the_efi_partitions_uuid`. On systemd-boot none of this is written: systemd-boot
-lists Windows' boot manager on its EFI partition by itself ("On systemd-boot", above). Known limitation: it has not been
-started in a virtual machine with Windows on its disk.
+lists Windows' boot manager on its EFI partition by itself ("On systemd-boot", above). Known limitation: GRUB's entry has not
+been started in a virtual machine with Windows on its disk.
 
 **The encrypted disk's key slots.** GRUB opens the disk at every start to read `/boot`, with the password typed there, and the
 start-up image opens it again with a key file, so the password is typed once. Slot 0 is that key file: 4096 random bytes the
