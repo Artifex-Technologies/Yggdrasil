@@ -314,8 +314,10 @@ name = Labyrinth
 cleanup = /usr/local/bin/labyrinth-install-cleanup
 ```
 
-The window (`yggdrasil-installer`) runs `command`; the other keys (name, clean-up and finishing programs, boot menu theme, kernel
-options, the browser and optional-part lists, `secure_boot = yes` to have Secure Boot set up) are in [INSTALLER.md](INSTALLER.md).
+The window (`yggdrasil-installer`) runs `command`; the other keys (name, clean-up and finishing programs, `boot_loader =
+systemd-boot` to start through systemd-boot instead of GRUB, boot menu theme, kernel options, the browser and optional-part
+lists, `secure_boot = yes` to have Secure Boot set up) are in [INSTALLER.md](INSTALLER.md). An OS on systemd-boot keeps the
+contract in [CONTRACTS.md](CONTRACTS.md), "systemd-boot installs".
 
 ### `report` (where Report a problem sends a report)
 

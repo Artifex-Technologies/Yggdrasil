@@ -4,19 +4,24 @@
 use std::collections::HashSet;
 
 use crate::catalog;
-use crate::conf::Os;
+use crate::conf::{Loader, Os};
 use crate::py;
 use crate::pyjson::{Py, NONE};
 
 pub const MIB: i128 = 1024 * 1024;
+/// The EFI partition's role in a plan: where it is mounted with GRUB; with systemd-boot at /boot or /efi (install.rs, `Layout`).
+pub const ESP_ROLE: &str = "/boot/efi";
+/// The boot partition's role (XBOOTLDR, systemd-boot only): /boot, the start-up files, beside an EFI partition at /efi.
+pub const BOOT_ROLE: &str = "/boot";
 /// manual partitioning: what each mount point may be formatted as
-pub const MOUNTS: [(&str, &[&str]); 7] = [
+pub const MOUNTS: [(&str, &[&str]); 8] = [
     ("/", &["btrfs", "ext4", "xfs"]),
     ("/home", &["btrfs", "ext4", "xfs"]),
     ("/var", &["btrfs", "ext4", "xfs"]),
     ("/srv", &["btrfs", "ext4", "xfs"]),
     ("/opt", &["btrfs", "ext4", "xfs"]),
-    ("/boot/efi", &["vfat"]),
+    (ESP_ROLE, &["vfat"]),
+    (BOOT_ROLE, &["vfat"]),
     ("swap", &["swap"]),
 ];
 /// The live medium's own account (every OS built on Yggdrasil names it so).
@@ -210,7 +215,7 @@ pub fn check_plan(p: &Py, os: &Os, ask: &mut Ask) -> Option<String> {
         return Some("no disk chosen".into());
     }
     if mode == Some("manual") {
-        if let Some(problem) = check_manual(p) {
+        if let Some(problem) = check_manual(p, os.boot_loader) {
             return Some(problem);
         }
     }
@@ -290,9 +295,11 @@ fn list_or_empty<'a>(p: &'a Py, key: &str) -> Result<&'a [Py], ()> {
     v.as_list().ok_or(())
 }
 
-/// The shape of a manual plan (the disk itself is checked in preflight): an error, or None. Something that is not an object
-/// where an object belongs reads as an empty one.
-pub fn check_manual(p: &Py) -> Option<String> {
+/// The shape of a manual plan for an OS on `loader` (the disk itself is checked in preflight): an error, or None. Something that
+/// is not an object where an object belongs reads as an empty one. A boot partition (/boot, XBOOTLDR) only with systemd-boot,
+/// always made new (an earlier system's start-up files never stay there), and needed beside an EFI partition kept as it is; a
+/// new one is of kind xbootldr, the type systemd-boot finds it by, and that kind is for nothing else.
+pub fn check_manual(p: &Py, loader: Loader) -> Option<String> {
     // only true or false: "false" (text) was true, and a new table erases every partition on the disk
     if !matches!(p.at("new_table"), Py::None | Py::Bool(_)) {
         return Some("a new partition table is chosen with true or false".into());
@@ -301,6 +308,8 @@ pub fn check_manual(p: &Py) -> Option<String> {
         return Some("a new partition is not described properly".into());
     };
     let mut ids: Vec<&str> = vec![];
+    // the new partitions of kind xbootldr (systemd-boot only; with GRUB the kind is refused, as before)
+    let mut boot_ids: Vec<&str> = vec![];
     for c in creates {
         let c = if c.as_dict().is_some() { c } else { &NONE };
         let id = c.at("id").as_str().filter(|i| part_id_ok(i));
@@ -308,11 +317,16 @@ pub fn check_manual(p: &Py) -> Option<String> {
             return Some("a new partition has no proper id".into());
         };
         ids.push(id);
-        let kind_ok = matches!(c.at("kind").as_str(), Some("linux" | "efi" | "swap"));
+        let kind = c.at("kind").as_str();
+        let kind_ok = matches!(kind, Some("linux" | "efi" | "swap")) || kind == Some("xbootldr") && loader == Loader::SystemdBoot;
         if !kind_ok || c.at("start").whole().is_none() || c.at("size").whole().is_none_or(|s| s < MIB) {
             return Some("a new partition is not described properly".into());
         }
+        if kind == Some("xbootldr") {
+            boot_ids.push(id);
+        }
     }
+    let boot_kind = "a new partition for /boot has to be of kind xbootldr, and one of that kind is only for /boot";
     match list_or_empty(p, "delete") {
         Ok(deletes) if deletes.iter().all(|n| n.whole().is_some_and(|n| n > 0)) => {}
         _ => return Some("a partition to delete is not a number".into()),
@@ -343,6 +357,9 @@ pub fn check_manual(p: &Py) -> Option<String> {
         let Some(formats) = m.as_str().and_then(formats_of) else {
             return Some(format!("{} cannot be chosen as a mount point", m.py_str()));
         };
+        if m.as_str() == Some(BOOT_ROLE) && loader == Loader::Grub {
+            return Some("/boot cannot have a partition of its own: this system starts from /boot inside /".into());
+        }
         if *fmt != Py::None && !fmt.as_str().is_some_and(|f| formats.contains(&f)) {
             return Some(format!("{} cannot be formatted as {}", m.py_str(), fmt.py_str()));
         }
@@ -353,6 +370,9 @@ pub fn check_manual(p: &Py) -> Option<String> {
             if *fmt == Py::None {
                 return Some("a new partition has to be formatted".into());
             }
+            if boot_ids.contains(&id) != (m.as_str() == Some(BOOT_ROLE)) {
+                return Some(boot_kind.into());
+            }
         } else if !device_ok(&part) {
             return Some("a partition is not named properly".into());
         }
@@ -361,7 +381,7 @@ pub fn check_manual(p: &Py) -> Option<String> {
     if mounts.iter().filter(|m| **m == "/").count() != 1 {
         return Some("choose exactly one partition for / (the system)".into());
     }
-    if mounts.iter().filter(|m| **m == "/boot/efi").count() != 1 {
+    if mounts.iter().filter(|m| **m == ESP_ROLE).count() != 1 {
         return Some("choose an EFI system partition for /boot/efi".into());
     }
     let mut not_swap: Vec<&str> = mounts.iter().copied().filter(|m| *m != "swap").collect();
@@ -373,6 +393,19 @@ pub fn check_manual(p: &Py) -> Option<String> {
     }
     if uses.iter().find(|u| u.at("mount").as_str() == Some("/")).is_some_and(|u| *u.at("format") == Py::None) {
         return Some("the partition for / has to be formatted (the system is copied onto an empty one)".into());
+    }
+    let boot = uses.iter().find(|u| u.at("mount").as_str() == Some(BOOT_ROLE));
+    // one made and not used would be a second partition of XBOOTLDR's type, which systemd-boot could take for the boot partition
+    let boot_new = boot.and_then(|u| u.at("part").as_str()?.strip_prefix("new:"));
+    if boot_ids.iter().any(|id| boot_new != Some(*id)) {
+        return Some(boot_kind.into());
+    }
+    if boot.is_some_and(|u| *u.at("format") == Py::None) {
+        return Some("the boot partition (/boot) has to be formatted (it holds only the start-up files, made new)".into());
+    }
+    let esp_kept = uses.iter().any(|u| u.at("mount").as_str() == Some(ESP_ROLE) && *u.at("format") == Py::None);
+    if loader == Loader::SystemdBoot && esp_kept && boot.is_none() {
+        return Some("an EFI partition kept as it is needs a boot partition (/boot) beside it for the start-up files".into());
     }
     let mut parts: Vec<&str> = uses.iter().map(|u| u.at("part").as_str().unwrap_or("")).collect();
     parts.sort();
@@ -434,6 +467,70 @@ mod tests {
         }
         assert!(part_id_ok("a-_9") && !part_id_ok("") && !part_id_ok(&"a".repeat(17)) && !part_id_ok("a b"));
         assert!(keymap_ok("us") && !keymap_ok("dvorak; rm") && !keymap_ok(""));
+    }
+
+    /// A manual plan's uses (part, mount, format as JSON) and new partitions (id, kind), checked for `loader`.
+    fn manual(uses: &[(&str, &str, &str)], creates: &[(&str, &str)], loader: Loader) -> Option<String> {
+        let creates: Vec<String> = creates
+            .iter()
+            .map(|(id, kind)| format!(r#"{{"id": "{id}", "start": 1048576, "size": 1073741824, "kind": "{kind}"}}"#))
+            .collect();
+        let uses: Vec<String> =
+            uses.iter().map(|(part, mount, format)| format!(r#"{{"part": "{part}", "mount": "{mount}", "format": {format}}}"#)).collect();
+        let text = format!(r#"{{"new_table": false, "create": [{}], "use": [{}]}}"#, creates.join(", "), uses.join(", "));
+        check_manual(&crate::pyjson::loads(&text, 20).unwrap(), loader)
+    }
+
+    /// The boot partition (YGG-443): a role only with systemd-boot, once, as FAT, always formatted, needed beside an EFI
+    /// partition kept as it is, and a new one of kind xbootldr (that kind for nothing else); with GRUB /boot is a folder in /
+    /// and the EFI partition may be kept alone, as before.
+    #[test]
+    fn a_boot_partition_only_with_systemd_boot_and_always_made_new() {
+        let (sd, grub) = (Loader::SystemdBoot, Loader::Grub);
+        let root = ("new:r", "/", r#""btrfs""#);
+        let kept_esp = ("/dev/vda1", "/boot/efi", "null");
+        let boot = ("new:b", "/boot", r#""vfat""#);
+        let new = [("r", "linux"), ("b", "xbootldr")];
+        assert_eq!(manual(&[kept_esp, root, boot], &new, sd), None);
+        assert_eq!(manual(&[("/dev/vda1", "/boot/efi", r#""vfat""#), root], &new[..1], sd), None, "the EFI partition holds /boot");
+        assert_eq!(
+            manual(&[kept_esp, root], &new[..1], sd).as_deref(),
+            Some("an EFI partition kept as it is needs a boot partition (/boot) beside it for the start-up files")
+        );
+        assert_eq!(manual(&[kept_esp, root], &new[..1], grub), None, "GRUB beside a kept EFI partition, as before");
+        assert_eq!(
+            manual(&[kept_esp, root, ("/dev/vda4", "/boot", r#""vfat""#)], &new[..1], grub).as_deref(),
+            Some("/boot cannot have a partition of its own: this system starts from /boot inside /")
+        );
+        assert_eq!(
+            manual(&[kept_esp, root, boot, ("/dev/vda4", "/boot", r#""vfat""#)], &new, sd).as_deref(),
+            Some("a mount point is chosen twice")
+        );
+        assert_eq!(
+            manual(&[kept_esp, root, ("new:b", "/boot", r#""ext4""#)], &new, sd).as_deref(),
+            Some("/boot cannot be formatted as ext4")
+        );
+        assert_eq!(
+            manual(&[kept_esp, root, ("/dev/vda4", "/boot", "null")], &new[..1], sd).as_deref(),
+            Some("the boot partition (/boot) has to be formatted (it holds only the start-up files, made new)")
+        );
+        assert_eq!(manual(&[kept_esp, root, ("/dev/vda4", "/boot", r#""vfat""#)], &new[..1], sd), None, "an existing one, formatted");
+        assert_eq!(
+            manual(&[kept_esp, root, boot], &[("r", "linux"), ("b", "bios")], sd).as_deref(),
+            Some("a new partition is not described properly")
+        );
+        // a new partition's kind is its role: systemd-boot finds the boot partition by XBOOTLDR's type, which only that kind gets
+        let kind = Some("a new partition for /boot has to be of kind xbootldr, and one of that kind is only for /boot");
+        assert_eq!(manual(&[kept_esp, root, boot], &[("r", "linux"), ("b", "linux")], sd).as_deref(), kind, "/boot of kind linux");
+        assert_eq!(manual(&[kept_esp, root, boot], &[("r", "xbootldr"), ("b", "xbootldr")], sd).as_deref(), kind, "/ of kind xbootldr");
+        let esp = ("/dev/vda1", "/boot/efi", r#""vfat""#);
+        assert_eq!(manual(&[esp, root], &new, sd).as_deref(), kind, "one made and not used");
+        assert_eq!(manual(&[kept_esp, root, ("/dev/vda4", "/boot", r#""vfat""#)], &new, sd).as_deref(), kind, "beside an existing /boot");
+        assert_eq!(
+            manual(&[kept_esp, root], &new, grub).as_deref(),
+            Some("a new partition is not described properly"),
+            "with GRUB the kind is refused, as before"
+        );
     }
 
     /// The one account check, as the installer window's Account page and the plan use it (YGG-265): each rule, the first

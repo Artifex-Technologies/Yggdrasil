@@ -27,6 +27,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, vec2, Align, CornerRadius, Layout, Margin, RichText};
+use install_system::conf::Loader;
 use install_system::plan::AccountProblem;
 use yggdrasil_ui::chrome;
 use yggdrasil_ui::theme::{self, Palette};
@@ -440,8 +441,8 @@ fn login_from(name: &str) -> String {
 }
 
 /// The OS's settings as the install program reads them from its installer integration file (the defaults where it has none):
-/// its own account names that are not offered (`reserved_logins`) and the space Erase needs (`min_size_gb`), which installing
-/// beside Windows needs free.
+/// its own account names that are not offered (`reserved_logins`), the space Erase needs (`min_size_gb`), which installing
+/// beside Windows needs free, and its boot loader (`boot_loader`), which decides the partitions beside Windows and the texts.
 fn os_settings() -> install_system::conf::Os {
     use install_system::conf;
     let integration = conf::installer_integration(&conf::INTEGRATION_DIRS);
@@ -592,9 +593,10 @@ fn locales() -> Vec<String> {
 }
 
 /// The warning for an encrypted disk with a keyboard that is not plain US: the boot menu (GRUB) reads the password with the US
-/// layout, so letters that sit elsewhere on this keyboard come out differently there. None for US.
-fn boot_layout_note(layout: &str, variant: &str) -> Option<String> {
-    if layout == "us" && variant.is_empty() {
+/// layout, so letters that sit elsewhere on this keyboard come out differently there. None for US, and with systemd-boot,
+/// whose start-up image asks for the password with the keyboard chosen (the new system's vconsole.conf).
+fn boot_layout_note(loader: Loader, layout: &str, variant: &str) -> Option<String> {
+    if loader == Loader::SystemdBoot || layout == "us" && variant.is_empty() {
         return None;
     }
     Some(format!(
@@ -603,6 +605,20 @@ fn boot_layout_note(layout: &str, variant: &str) -> Option<String> {
          or it will not open the disk.",
         if variant.is_empty() { layout.to_string() } else { format!("{layout} ({variant})") }
     ))
+}
+
+/// How the new system and Windows start once it is installed beside Windows, whose EFI partition is `esp`: GRUB's menu offers
+/// both at each start; systemd-boot's menu is hidden (Windows is in it), on a boot partition of its own (YGG-443).
+fn beside_windows_start(loader: Loader, os: &str, esp: &str) -> String {
+    match loader {
+        Loader::Grub => format!(
+            "Its boot menu goes onto Windows' EFI partition ({esp}) beside Windows' own, and lets you choose {os} or Windows at each start."
+        ),
+        Loader::SystemdBoot => format!(
+            "A 1 GB boot partition is made for {os}'s start-up files, and its boot loader goes onto Windows' EFI partition ({esp}) \
+             beside Windows' own. To choose Windows, hold the space bar while the computer starts."
+        ),
+    }
 }
 
 fn keymaps() -> Vec<String> {
@@ -780,6 +796,9 @@ struct App {
     mode_chosen: bool,
     /// The free space installing beside Windows needs (the OS's `min_size_gb`: what Erase needs of a whole disk).
     min_bytes: u64,
+    /// The OS's boot loader (its installer integration's `boot_loader`): GRUB, or systemd-boot with a boot partition beside
+    /// Windows.
+    boot_loader: Loader,
     manual: partitions::Manual,
     /// Beside Windows without enough free space (YGG-309): the room chosen for the new system when Windows' partition is shrunk
     /// (None: the suggestion), the install program's `--probe` of the chosen disk while it runs, and a probe that failed (the
@@ -975,7 +994,7 @@ impl App {
             let d = &self.disks[0];
             let end = d.parts.iter().map(|p| p.start + p.size).max().unwrap_or(0);
             let free = (d.size - end - (1 << 20)) / (1 << 20) * (1 << 20);
-            self.manual = partitions::Manual::beside(&d.parts, end, free);
+            self.manual = partitions::Manual::beside(&d.parts, end, free, self.boot_loader);
         }
         self.way = match what {
             "disk-manual" | "disk-manual-full" | "summary" => Way::Manual,
@@ -1068,7 +1087,8 @@ impl App {
             way: Way::Erase,
             mode_chosen: false,
             min_bytes: u64::try_from(settings.min_bytes).unwrap_or(u64::MAX),
-            manual: partitions::Manual::default(),
+            boot_loader: settings.boot_loader,
+            manual: partitions::Manual::new(settings.boot_loader),
             shrink_to: None,
             probe: None,
             probe_failed: None,
@@ -1384,7 +1404,7 @@ impl App {
         if self.disk.as_deref() == Some(path) {
             return;
         }
-        self.manual = partitions::Manual::default();
+        self.manual = partitions::Manual::new(self.boot_loader);
         self.shrink_to = None;
         self.way = Way::Erase;
         self.mode_chosen = self.disks.iter().find(|d| d.path == path).is_some_and(|d| !partitions::holds_something(&d.parts));
@@ -1411,7 +1431,7 @@ impl App {
     /// partition shrunk to make room once root read it (YGG-309); a failed read is the reason it cannot be shrunk.
     fn beside(&self) -> Option<partitions::Beside> {
         let d = self.chosen_disk().filter(|_| self.windows_on_disk())?;
-        Some(match partitions::beside(d.size, &d.parts, self.min_bytes, self.shrink_to) {
+        Some(match partitions::beside(d.size, &d.parts, self.min_bytes, self.shrink_to, self.boot_loader) {
             partitions::Beside::TooSmall { largest, needs, refused: None } => {
                 let failed = self.probe_failed.as_ref().filter(|(disk, _)| *disk == d.path);
                 let refused = failed.map(|(_, why)| format!("Windows' C: could not be checked ({why})"));
@@ -1703,10 +1723,9 @@ impl App {
                 ui.add_space(6.0);
                 ui.add(
                     egui::Label::new(format!(
-                        "{}. Its boot menu goes onto Windows' EFI partition ({esp}) beside Windows' own, and lets you choose {} or \
-                         Windows at each start.",
+                        "{}. {}",
                         partitions::beside_line(&self.os, *size, *after),
-                        self.os
+                        beside_windows_start(self.boot_loader, &self.os, &esp)
                     ))
                     .wrap(),
                 );
@@ -1753,7 +1772,7 @@ impl App {
             let first =
                 field(ui, &mut self.crypt_pw, "Encryption password (at least 8 characters)", true).accessible_name("Encryption password");
             field(ui, &mut self.crypt_pw2, "The same again", true).accessible_name("Encryption password, the same again");
-            if let Some(note) = boot_layout_note(&self.keymap, &self.keymap_variant) {
+            if let Some(note) = boot_layout_note(self.boot_loader, &self.keymap, &self.keymap_variant) {
                 readers::describe(&first, &note);
                 ui.add_space(4.0);
                 ui.label(RichText::new(note).color(pal.amber));
@@ -1803,14 +1822,7 @@ impl App {
             RichText::new(format!("{} for {}, from {} to {}", size_text(size), self.os, size_text(least), size_text(most))).color(pal.dim),
         );
         ui.add_space(6.0);
-        ui.add(
-            egui::Label::new(format!(
-                "{line}. Its boot menu goes onto Windows' EFI partition ({esp}) beside Windows' own, and lets you choose {} or \
-                 Windows at each start.",
-                self.os
-            ))
-            .wrap(),
-        );
+        ui.add(egui::Label::new(format!("{line}. {}", beside_windows_start(self.boot_loader, &self.os, &esp))).wrap());
     }
 
     fn plan(&self) -> serde_json::Value {
@@ -1920,14 +1932,32 @@ impl App {
             .unwrap_or_default();
         let what = chosen.map(describe_disk).unwrap_or_default();
         let bitlocker = chosen.is_some_and(|d| partitions::has_bitlocker(&d.parts));
+        // beside Windows: with systemd-boot a boot partition is made before the new one, and its boot loader goes onto Windows'
+        // EFI partition only at the Install click
+        let (made, made_now, onto, loader_goes, unfinished) = match self.boot_loader {
+            Loader::Grub => (
+                "the new partition is made",
+                "The new partition is made now",
+                "it",
+                "its boot menu goes onto Windows' EFI partition beside Windows' own",
+                "the new partition",
+            ),
+            Loader::SystemdBoot => (
+                "a 1 GB boot partition and the new partition are made",
+                "A 1 GB boot partition and the new partition are made now",
+                "them",
+                "its boot loader goes onto Windows' EFI partition beside Windows' own when you click Install",
+                "the new partitions",
+            ),
+        };
         let (title, body) = match (self.way, self.beside()) {
             (Way::Beside, Some(partitions::Beside::Shrink { from, to, size, .. })) => (
                 format!("Shrink Windows and install beside it on {disk}?"),
-                format!("{}. Windows' partition is checked again and shrunk now (if ntfsresize finds a problem, nothing on the disk changes), then the new partition is made, and {} is copied onto it while you answer the remaining questions; its boot menu goes onto Windows' EFI partition beside Windows' own. Closing the installer after this leaves Windows shrunk and the new partition unfinished.", partitions::shrink_line(&self.os, from, to, size), self.os),
+                format!("{}. Windows' partition is checked again and shrunk now (if ntfsresize finds a problem, nothing on the disk changes), then {made}, and {} is copied onto {onto} while you answer the remaining questions; {loader_goes}. Closing the installer after this leaves Windows shrunk and {unfinished} unfinished.", partitions::shrink_line(&self.os, from, to, size), self.os),
             ),
             (Way::Beside, Some(partitions::Beside::Fits { size, after, .. })) => (
                 format!("Install beside Windows on {disk} and start copying?"),
-                format!("{}. The new partition is made now, and {} is copied onto it while you answer the remaining questions; its boot menu goes onto Windows' EFI partition beside Windows' own. Closing the installer after this leaves the new partition unfinished, and Windows as it is.", partitions::beside_line(&self.os, size, after), self.os),
+                format!("{}. {made_now}, and {} is copied onto {onto} while you answer the remaining questions; {loader_goes}. Closing the installer after this leaves {unfinished} unfinished, and Windows as it is.", partitions::beside_line(&self.os, size, after), self.os),
             ),
             (Way::Manual, _) => (
                 "Change the disk and start copying?".to_string(),
@@ -3809,9 +3839,10 @@ mod tests {
         assert_eq!(parse_report("STEP 1 10 0"), Some(Report::Step(1, 10, String::new())));
         assert_eq!(parse_report("DONE 70412"), Some(Report::Done));
         assert_eq!(parse_report("TIMING {\"steps\": []}"), None, "the timing record is for the log, not the window");
-        assert!(boot_layout_note("us", "").is_none());
-        assert!(boot_layout_note("fr", "").unwrap().contains("not fr"));
-        assert!(boot_layout_note("us", "dvorak").unwrap().contains("us (dvorak)"));
+        assert!(boot_layout_note(Loader::Grub, "us", "").is_none());
+        assert!(boot_layout_note(Loader::Grub, "fr", "").unwrap().contains("not fr"));
+        assert!(boot_layout_note(Loader::Grub, "us", "dvorak").unwrap().contains("us (dvorak)"));
+        assert!(boot_layout_note(Loader::SystemdBoot, "fr", "").is_none(), "systemd-boot's image knows the keyboard");
         assert_eq!(parse_report("INFO copied 40%"), Some(Report::Info("copied 40%".into())));
         assert_eq!(parse_report("ERROR the disk is busy"), Some(Report::Error("the disk is busy".into())));
         assert_eq!(parse_report("DONE"), Some(Report::Done));
@@ -4108,7 +4139,8 @@ mod tests {
             plan.as_object_mut().unwrap().remove(key);
         }
         let read = install_system::read_plan(plan.to_string().as_bytes()).unwrap();
-        let os = install_system::conf::Os { reserved_extra: app.reserved_logins.clone(), ..Default::default() };
+        let os =
+            install_system::conf::Os { reserved_extra: app.reserved_logins.clone(), boot_loader: app.boot_loader, ..Default::default() };
         let mut exists = |_: &str| false;
         let mut ask = install_system::plan::Ask { zoneinfo: "/usr/share/zoneinfo", account_exists: &mut exists };
         assert_eq!(install_system::plan::check_plan(&read, &os, &mut ask), None);
@@ -4140,7 +4172,7 @@ mod tests {
         assert_eq!(plan["create"][0]["size"], serde_json::json!(325 * GIB));
         assert_eq!(c.start + to + 325 * GIB, d.parts[3].start, "up to Windows' recovery partition");
         let read = checked_plan(&app);
-        assert_eq!(install_system::install::manual_fits(&read, &as_root_reads(&d)).unwrap(), None);
+        assert_eq!(install_system::install::manual_fits(&read, &as_root_reads(&d), Loader::Grub).unwrap(), None);
         // the page: the slider, and the line
         let pal = theme::palette(true);
         let nodes = crate::readers::tests::tree(|ui| app.disk_page(ui, &pal));
@@ -4302,7 +4334,7 @@ mod tests {
         // the install program's checks: the plan, then the plan against the disk as root reads it (the EFI partition's free
         // space too)
         let read = checked_plan(&app);
-        assert_eq!(install_system::install::manual_fits(&read, &as_root_reads(&d)).unwrap(), None);
+        assert_eq!(install_system::install::manual_fits(&read, &as_root_reads(&d), Loader::Grub).unwrap(), None);
 
         // the bigger of two free spaces, before Windows here
         let mut app = App::new();
@@ -4332,6 +4364,60 @@ mod tests {
         assert_eq!(
             app.disk_changes()[0],
             format!("{} goes into the 400 GB of free space before Windows; Windows and its files are kept", app.os)
+        );
+    }
+
+    /// YGG-443: beside Windows for an OS on systemd-boot: a 1 GiB boot partition (XBOOTLDR) at the start of the free space and
+    /// / after it, Windows' EFI partition kept; the install program's checks accept it, and the page says how Windows starts.
+    #[test]
+    fn beside_windows_on_systemd_boot_a_boot_partition_comes_first() {
+        let mut app = App::new();
+        app.demo("disk-beside");
+        app.boot_loader = Loader::SystemdBoot;
+        app.encrypt = false;
+        assert_eq!(app.missing(Page::Disk), None);
+        let d = app.chosen_disk().unwrap().clone();
+        let start = d.parts.iter().map(|p| p.start + p.size).max().unwrap().div_ceil(MIB) * MIB;
+        let end = (d.size - MIB) / MIB * MIB;
+        let plan = app.plan();
+        assert_eq!(
+            plan["create"],
+            serde_json::json!([
+                {"id": "1", "start": start, "size": GIB, "kind": "xbootldr"},
+                {"id": "2", "start": start + GIB, "size": end - start - GIB, "kind": "linux"},
+            ])
+        );
+        assert_eq!(
+            plan["use"],
+            serde_json::json!([
+                {"part": "/dev/nvme0n1p1", "mount": "/boot/efi", "format": null},
+                {"part": "new:1", "mount": "/boot", "format": "vfat"},
+                {"part": "new:2", "mount": "/", "format": "btrfs"},
+            ])
+        );
+        let read = checked_plan(&app);
+        assert_eq!(install_system::install::manual_fits(&read, &as_root_reads(&d), Loader::SystemdBoot).unwrap(), None);
+        let said = window_says(&mut app);
+        assert!(
+            said.iter().any(|t| t.ends_with(&format!(
+                "A 1 GB boot partition is made for {}'s start-up files, and its boot loader goes onto Windows' EFI partition \
+                 (/dev/nvme0n1p1) beside Windows' own. To choose Windows, hold the space bar while the computer starts.",
+                app.os
+            ))),
+            "{said:?}"
+        );
+        assert!(!said.iter().any(|t| t.contains("at each start")), "{said:?}");
+        // the question before the disk work: two partitions, and Windows' EFI partition only at the Install click
+        app.confirm_erase = true;
+        let said = question_says(&mut app);
+        assert!(
+            said.iter().any(|t| t.contains(&format!(
+                "A 1 GB boot partition and the new partition are made now, and {} is copied onto them while you answer the \
+                 remaining questions; its boot loader goes onto Windows' EFI partition beside Windows' own when you click Install. \
+                 Closing the installer after this leaves the new partitions unfinished, and Windows as it is.",
+                app.os
+            ))),
+            "{said:?}"
         );
     }
 

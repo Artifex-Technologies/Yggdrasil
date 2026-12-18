@@ -1,0 +1,248 @@
+//! systemd-boot (YGG-443): an OS whose integration file says `boot_loader = systemd-boot` starts through systemd-boot and
+//! unified kernel images (UKIs: kernel, start-up image and command line in one EFI program) that mkinitcpio builds from the
+//! OS's own presets. $BOOT is /boot: the EFI partition itself, or a boot partition (XBOOTLDR) with the EFI partition at /efi
+//! (install.rs, `Layout`). What the installer does for it, beside what every install does:
+//!
+//! - step 6: the command line every image carries, /etc/kernel/cmdline (`kernel_cmdline`), before anything can build an
+//!   image (the OS's clean-up may), so that no image is ever made with the live medium's own line;
+//! - step 7, before the images: the presets must make a UKI where loader.conf's default finds it (`uki_presets`); on an EFI
+//!   partition made or formatted now, `bootctl install` runs beside the image builds (`bootctl`);
+//! - step 7, after them: every preset made its UKI (`ukis_made`); on an EFI partition made or formatted now, the program
+//!   there checked, the menu's settings and systemd-boot's update unit (`loader_settings`);
+//! - step 9, after the Install click: on an EFI partition kept as it is (Windows', or another system's), what an earlier
+//!   install of the same OS left there goes, systemd-boot's program is copied there by hand (`kept_esp`: bootctl would also
+//!   replace the firmware's fallback copy, which is the other system's) and `loader_settings` follows. Nothing there changes
+//!   before the click, as another system may start from it. Then the firmware's boot entry (install.rs, `boot_entry`). There
+//!   is no GRUB menu to write, and Windows needs no entry of ours: systemd-boot lists Windows' boot manager by itself.
+
+use std::io::Write;
+
+use crate::install::{stop, strings, write_bytes, Ctx};
+use crate::py::{self, read_text, R};
+
+/// The command line of every start-up image of the new system: mkinitcpio reads it, and /etc/cmdline.d/*.conf after it.
+/// Only the installer writes it; whatever adds words later writes its own file in /etc/cmdline.d.
+pub const CMDLINE: &str = "/etc/kernel/cmdline";
+/// systemd-boot's program in the new system, as systemd installs it.
+pub const PROGRAM: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi";
+/// Its place on the EFI partition.
+pub const ON_ESP: &str = "EFI/systemd/systemd-bootx64.efi";
+/// The file the firmware's boot entry starts (efibootmgr -l).
+pub const ENTRY_FILE: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
+/// The unit that puts a newer systemd-boot on the EFI partition at the start after systemd was updated.
+pub const UPDATE_UNIT: &str = "systemd-boot-update.service";
+
+impl Ctx<'_> {
+    /// /etc/kernel/cmdline (one line, 0644): the OS's kernel options, where / is (its file system's UUID, and btrfs's @
+    /// subvolume) and `rw`. A word of the live medium's (archiso..., copytoram, copytoram=...) stops the install: every start
+    /// of the new system would look for the medium.
+    pub(crate) fn kernel_cmdline(&mut self, root: &str, btrfs: bool) -> R<()> {
+        let live = |w: &&String| w.starts_with("archiso") || *w == "copytoram" || w.starts_with("copytoram=");
+        if let Some(word) = self.os.kernel_options.iter().find(live) {
+            return stop(format!(
+                "the kernel options hold {word}, a word of the live medium's: the installed system would look for the medium at every start"
+            ));
+        }
+        let mut words = self.os.kernel_options.clone();
+        words.push(format!("root=UUID={}", self.uuid_of(root)?));
+        if btrfs {
+            words.push("rootflags=subvol=@".into());
+        }
+        words.push("rw".into());
+        let path = self.t(CMDLINE);
+        py::makedirs(&py::dirname(&path))?;
+        write_bytes(&path, format!("{}\n", words.join(" ")).as_bytes())?;
+        py::chmod(&path, 0o644)
+    }
+
+    /// Before the images are built: every preset of the new system (/etc/mkinitcpio.d/*.preset, which the OS's clean-up
+    /// writes; the installer never does) makes a UKI at /boot/EFI/Linux/<id>-*.efi, where loader.conf's default finds it,
+    /// and the folder of its start-up image is there (mkinitcpio refuses an image whose folder is missing). Each preset's
+    /// name and UKI, for `ukis_made`.
+    pub(crate) fn uki_presets(&mut self) -> R<Vec<(String, String)>> {
+        let dir = self.t("/etc/mkinitcpio.d");
+        let mut names: Vec<String> =
+            py::listdir(&dir).unwrap_or_default().into_iter().filter(|n| n.len() > ".preset".len() && n.ends_with(".preset")).collect();
+        names.sort();
+        let none = "the system's start-up presets make no unified kernel image";
+        if names.is_empty() {
+            return stop(format!("{none}: /etc/mkinitcpio.d has none"));
+        }
+        let folder = format!("/boot/EFI/Linux/{}-", self.os.id);
+        let mut ukis = vec![];
+        for name in names {
+            let text = read_text(&py::join(&dir, &name))?;
+            let named = |u: &String| u.strip_prefix(&folder).and_then(|k| k.strip_suffix(".efi")).is_some_and(|k| !k.contains('/'));
+            let Some(uki) = preset_value(&text, "default_uki").filter(named) else {
+                return stop(format!("{none}: {name} has no default_uki at {folder}<kernel>.efi"));
+            };
+            if let Some(image) = preset_value(&text, "default_image") {
+                let parent = py::dirname(&image);
+                if !py::isdir(&self.t(&parent)) {
+                    return stop(format!("the start-up preset {name} puts its image in {parent}, which is not there"));
+                }
+            }
+            ukis.push((name, uki));
+        }
+        Ok(ukis)
+    }
+
+    /// After the builds: every preset made its UKI. One whose PRESETS leaves out `default` builds none, and mkinitcpio still
+    /// exits 0: the new system would not be in the menu.
+    pub(crate) fn ukis_made(&self, ukis: &[(String, String)]) -> R<()> {
+        match ukis.iter().find(|(_, uki)| !py::isfile(&self.t(uki))) {
+            Some((name, uki)) => stop(format!("the start-up preset {name} made no unified kernel image at {uki}")),
+            None => Ok(()),
+        }
+    }
+
+    /// `bootctl install` for an EFI partition made or formatted now, as the job beside the image builds: no firmware variable
+    /// (the boot entry waits for the Install click), no random seed (systemd-boot-random-seed.service writes it at the first
+    /// start) and no entry folder (UKIs need none). It also writes the firmware's fallback copy (EFI/BOOT/BOOTX64.EFI).
+    pub(crate) fn bootctl(&self) -> Vec<Vec<String>> {
+        let mut argv = vec!["bootctl".to_string(), "install".into(), format!("--esp-path={}", self.layout.esp)];
+        if let Some(boot) = self.layout.xbootldr {
+            argv.push(format!("--boot-path={boot}"));
+        }
+        argv.extend(strings(&["--variables=no", "--random-seed=no", "--make-entry-directory=no"]));
+        vec![argv]
+    }
+
+    /// An EFI partition kept as it is, after the Install click. What an earlier install of this OS left on it goes, said in one
+    /// INFO line: its UKIs (a newer one would sort first and start a / that is no longer there), and its snapshot entries (a
+    /// `sort-key` of `<id>-snapshot-N`, docs/CONTRACTS.md) with the files under snapshots/ they name; another system's files
+    /// stay, its snapshot entries too. Then systemd-boot's program (a temporary file, flushed to the disk, then renamed) and the
+    /// Boot Loader Specification's marker (loader/entries.srel).
+    pub(crate) fn kept_esp(&mut self) -> R<()> {
+        let program = std::fs::read(self.t(PROGRAM)).map_err(|e| py::oserror(&e, PROGRAM))?;
+        let esp = self.t(self.layout.esp);
+        let id = self.os.id.clone();
+        let mut gone = vec![];
+        let mut names = py::listdir(&format!("{esp}/EFI/Linux")).unwrap_or_default();
+        names.sort();
+        for n in names.into_iter().filter(|n| n.starts_with(&format!("{id}-")) && n.ends_with(".efi")) {
+            py::remove(&format!("{esp}/EFI/Linux/{n}"))?;
+            gone.push(format!("EFI/Linux/{n}"));
+        }
+        let entries = format!("{esp}/loader/entries");
+        let mut names = py::listdir(&entries).unwrap_or_default();
+        names.sort();
+        for n in names.into_iter().filter(|n| n.starts_with("snapshot-") && n.ends_with(".conf")) {
+            let text = std::fs::read_to_string(format!("{entries}/{n}")).unwrap_or_default();
+            if !entry_values(&text, "sort-key").any(|k| k.starts_with(&format!("{id}-snapshot-"))) {
+                continue;
+            }
+            py::remove(&format!("{entries}/{n}"))?;
+            gone.push(format!("loader/entries/{n}"));
+            for file in entry_values(&text, "uki").filter_map(snapshot_file) {
+                let path = format!("{esp}/{file}");
+                if py::isfile(&path) {
+                    py::remove(&path)?;
+                    gone.push(file.to_string());
+                    // its folder (snapshots/N) once empty
+                    let _ = std::fs::remove_dir(py::dirname(&path));
+                }
+            }
+        }
+        let _ = std::fs::remove_dir(format!("{esp}/snapshots"));
+        if !gone.is_empty() {
+            let name = self.os.name.clone();
+            self.say(
+                "INFO",
+                &format!("an earlier {name} install's start-up files are removed from the EFI partition: {}", gone.join(", ")),
+            )?;
+        }
+        write_synced(&format!("{esp}/{ON_ESP}"), &program)?;
+        write_synced(&format!("{esp}/loader/entries.srel"), b"type1\n")
+    }
+
+    /// After bootctl (step 7), or after `kept_esp` (step 9): systemd-boot's program on the EFI partition, the same as the new
+    /// system's (in a chroot bootctl may exit 0 having done nothing); the menu's settings (loader/loader.conf: shown for 2 s, no
+    /// editor, this OS's UKI first); and the unit that keeps the program up to date. On a kept EFI partition another system's
+    /// loader.conf is kept once, as loader/loader.conf.before-<id>.
+    pub(crate) fn loader_settings(&mut self, kept: bool) -> R<()> {
+        let esp = self.t(self.layout.esp);
+        let on_esp = std::fs::read(format!("{esp}/{ON_ESP}")).ok();
+        if on_esp.is_none() || on_esp != std::fs::read(self.t(PROGRAM)).ok() {
+            return stop(format!("systemd-boot is not on the EFI partition: {ON_ESP} is missing there, or is not the new system's"));
+        }
+        let id = self.os.id.clone();
+        let conf = format!("{esp}/loader/loader.conf");
+        let before = format!("{conf}.before-{id}");
+        if kept && py::exists(&conf) && !py::exists(&before) {
+            std::fs::copy(&conf, &before).map_err(|e| py::oserror(&e, &before))?;
+            self.say(
+                "INFO",
+                &format!("the EFI partition's loader.conf is replaced; the one it had is kept as loader/loader.conf.before-{id}"),
+            )?;
+        }
+        write_synced(&conf, format!("timeout 2\neditor no\ndefault {id}-*.efi\n").as_bytes())?;
+        let r = self.inside(&strings(&["systemctl", "enable", UPDATE_UNIT]), None, false)?;
+        if r.code != 0 {
+            self.say("WARN", &format!("{UPDATE_UNIT} could not be enabled: systemd-boot is not updated with systemd until it is"))?;
+        }
+        Ok(())
+    }
+}
+
+/// A preset's `key=value` (the last one, as bash leaves it), without its quotes; None when it has none or it is empty.
+fn preset_value(text: &str, key: &str) -> Option<String> {
+    let v = text.lines().filter_map(|l| l.trim().strip_prefix(key)?.strip_prefix('=')).next_back()?;
+    let v = match v.chars().next() {
+        Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or(""),
+        _ => v.split_whitespace().next().unwrap_or(""),
+    };
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// The values of a Boot Loader Specification entry's `key` lines (`key value`).
+fn entry_values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
+    text.lines().filter_map(move |l| l.trim().split_once(char::is_whitespace).filter(|(k, _)| *k == key).map(|(_, v)| v.trim()))
+}
+
+/// A snapshot entry's file as a path on its partition under snapshots/ (an entry's paths start at the partition's top), or
+/// None for anything else.
+fn snapshot_file(path: &str) -> Option<&str> {
+    let path = path.trim_start_matches('/');
+    let plain = path.split('/').all(|c| !c.is_empty() && c != "." && c != "..");
+    (plain && path.starts_with("snapshots/")).then_some(path)
+}
+
+/// A file written whole or not at all: a temporary file beside it, flushed to the disk, then renamed over it.
+fn write_synced(path: &str, data: &[u8]) -> R<()> {
+    py::makedirs(&py::dirname(path))?;
+    let part = format!("{path}.part");
+    let written = std::fs::File::create(&part).and_then(|mut f| f.write_all(data).and_then(|()| f.sync_all()));
+    written.and_then(|()| std::fs::rename(&part, path)).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        py::oserror(&e, path)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{entry_values, preset_value, snapshot_file};
+
+    #[test]
+    fn a_preset_s_values_as_bash_leaves_them() {
+        let preset = "PRESETS=('default')\n#default_uki=\"/boot/EFI/Linux/old.efi\"\ndefault_uki=\"/boot/EFI/Linux/a-linux.efi\"\n  \
+                      default_image='/var/lib/a/boot/initramfs-linux.img' # its image\ndefault_options=\ndefault_uki=/boot/EFI/Linux/a-lts.efi\n";
+        assert_eq!(preset_value(preset, "default_uki").as_deref(), Some("/boot/EFI/Linux/a-lts.efi"), "the last one");
+        assert_eq!(preset_value(preset, "default_image").as_deref(), Some("/var/lib/a/boot/initramfs-linux.img"));
+        assert_eq!(preset_value(preset, "default_options"), None, "empty");
+        assert_eq!(preset_value(preset, "fallback_uki"), None);
+        assert_eq!(preset_value("default_uki_x=/y\n", "default_uki"), None, "another key that starts the same");
+    }
+
+    #[test]
+    fn a_snapshot_entry_s_lines_and_files() {
+        let entry = "title Snapshot 7\nsort-key  labyrinth-snapshot-7\n  uki /snapshots/7/linux.efi\nukiX /x\nuki\n";
+        assert_eq!(entry_values(entry, "sort-key").collect::<Vec<_>>(), ["labyrinth-snapshot-7"]);
+        assert_eq!(entry_values(entry, "uki").collect::<Vec<_>>(), ["/snapshots/7/linux.efi"], "a key alone has no value");
+        assert_eq!(snapshot_file("/snapshots/7/linux.efi"), Some("snapshots/7/linux.efi"));
+        assert_eq!(snapshot_file("snapshots/7/linux.efi"), Some("snapshots/7/linux.efi"));
+        for elsewhere in ["/EFI/Microsoft/Boot/bootmgfw.efi", "/snapshots/../EFI/BOOT/BOOTX64.EFI", "/snapshots//x.efi", "/snapshots"] {
+            assert_eq!(snapshot_file(elsewhere), None, "{elsewhere}");
+        }
+    }
+}

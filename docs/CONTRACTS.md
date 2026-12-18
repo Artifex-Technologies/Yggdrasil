@@ -36,10 +36,40 @@ start ([INSTALLER.md](INSTALLER.md), "Secure Boot"). A program of the OS that in
 options whenever the system has sbctl keys, and signs what it writes. An older Yggdrasil ignores the key and installs as it did. Used
 by: Labyrinth OS's installer integration.
 
+The installer integration may say `boot_loader = systemd-boot`: the install then starts the system through systemd-boot and
+unified kernel images, keeping the contract below ("systemd-boot installs"); any other value, or none, is GRUB, as before.
+An older Yggdrasil ignores the key and installs GRUB, so an OS that names it ships with a Yggdrasil that has it. On
+systemd-boot an encrypted plan is refused before anything changes, and Secure Boot is not set up. Used by: no OS at present
+(Labyrinth OS's and LykanOS's installer integrations name no boot loader, so both install GRUB).
+
 The recovery integration may say `rollback`, a program that takes `list`, a restore point's number and `undo`, and `boot_menu`,
 in words, which restore points the boot menu of a system that starts through systemd-boot offers as older versions; Settings >
 Restore points then says how to use them ([INTEGRATIONS.md](INTEGRATIONS.md), "recovery"). An older Yggdrasil ignores both.
 Used by: no operating system at present (Labyrinth OS's file names only `undo_update`).
+
+### systemd-boot installs
+
+What a system installed on systemd-boot looks like, for the programs that keep it starting afterwards
+([INSTALLER.md](INSTALLER.md), "On systemd-boot"):
+
+- `$BOOT` is `/boot`. The EFI partition is mounted at `/boot` when it holds the start-up images itself, or at `/efi` beside
+  a boot partition (XBOOTLDR, FAT) at `/boot`.
+- `/etc/kernel/cmdline` is written only by the installer: the OS's kernel options, `root=UUID=...`, `rootflags=subvol=@` on
+  btrfs, `rw`. Anything else that adds words to the command line writes its own `/etc/cmdline.d/<owner>.conf`.
+- The main unified kernel images are `/boot/EFI/Linux/<id>-<pkgbase>.efi` (`<id>` is os-release's `ID`), made by mkinitcpio
+  from the OS's presets (`default_uki`), which the OS writes; the installer checks them before the first build, and that
+  each made its image after it.
+- Snapshot entries are `/boot/loader/entries/snapshot-*.conf`, each with `sort-key <id>-snapshot-N` and a `uki` line naming
+  its file under `/boot/snapshots/` (Labyrinth OS's keeper); a rollback's replaced files are kept in
+  `/boot/rollback/<subvolume>/`. On an EFI partition kept as it is, the installer removes, after the Install click, an
+  earlier install's `EFI/Linux/<id>-*.efi` and the snapshot entries whose `sort-key` starts with `<id>-snapshot-`, with the
+  files under `snapshots/` their `uki` lines name; another system's snapshot entries and files stay.
+- `loader/loader.conf` is on the EFI partition, the only place systemd-boot reads it: `/boot/loader/loader.conf`, or
+  `/efi/loader/loader.conf` beside a boot partition. The installer writes `timeout 2`, `editor no` and `default <id>-*.efi`;
+  the OS's finishing program may narrow `default` to one image.
+- A system starts through systemd-boot when `/etc/kernel/cmdline` exists; otherwise it is on GRUB.
+
+Used by: Labyrinth OS (its clean-up and finishing programs, its snapshot keeper, rollback and rescue) and Settings > Restore.
 
 ### The operating system's catalog file (`catalog` in a `packages` integration file)
 

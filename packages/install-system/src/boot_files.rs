@@ -12,6 +12,10 @@
 //! be copied) stops that package's copy, and the files and folders already made for it are removed: no boot file is half
 //! trusted. A file the medium does not have is left out. Both are `WARN` lines (the window keeps them as notes on its last
 //! page) that say how the files come later: the package's next update, or `pacman -S` of it. The install goes on either way.
+//!
+//! With systemd-boot /boot is FAT (the EFI partition or the boot partition, YGG-443), which keeps no owner or mode and its
+//! times in 2-second steps: there a file is checked by its size and SHA-256 only, and the owner, mode and time it cannot take
+//! are no reason to drop it.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -157,8 +161,9 @@ fn same_size(len: u64, e: &Entry) -> Result<(), String> {
     }
 }
 
-/// Whether the file at `path` is the record's, as `pacman -Qkk` checks it; Err says what differs.
-pub fn check(path: &str, e: &Entry) -> Result<(), String> {
+/// Whether the file at `path` is the record's, as `pacman -Qkk` checks it; Err says what differs. On FAT (`fat`) only its size
+/// and SHA-256.
+pub fn check(path: &str, e: &Entry, fat: bool) -> Result<(), String> {
     let m = std::fs::symlink_metadata(path).map_err(|err| why(&err))?;
     if !m.is_file() {
         return Err("it is not a plain file".into());
@@ -168,6 +173,9 @@ pub fn check(path: &str, e: &Entry) -> Result<(), String> {
     std::io::copy(&mut std::fs::File::open(path).map_err(|err| why(&err))?.take(e.size), &mut sum).map_err(|err| why(&err))?;
     if format!("{:x}", sum.finalize()) != e.sha256 {
         return Err("its SHA-256 is not the record's".into());
+    }
+    if fat {
+        return Ok(());
     }
     if m.mode() & 0o7777 != e.mode {
         return Err(format!("its mode is {:o}, the record's {:o}", m.mode() & 0o7777, e.mode));
@@ -181,22 +189,28 @@ pub fn check(path: &str, e: &Entry) -> Result<(), String> {
     Ok(())
 }
 
-/// The medium's file `src` copied to `part` (no link followed either way), with the record's owner, mode and time.
-fn copy(src: &str, part: &str, e: &Entry) -> std::io::Result<()> {
+/// The medium's file `src` copied to `part` (no link followed either way), with the record's owner, mode and time; on FAT
+/// (`fat`) whichever of them it takes.
+fn copy(src: &str, part: &str, e: &Entry, fat: bool) -> std::io::Result<()> {
     let _ = std::fs::remove_file(part);
     let from = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(src)?;
     let mut to = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(part)?;
     // never more than one byte past the record's size (a file that grew since its size was compared shows in the check)
     std::io::copy(&mut from.take(e.size + 1), &mut to)?;
-    std::os::unix::fs::fchown(&to, Some(e.uid), Some(e.gid))?;
-    to.set_permissions(std::fs::Permissions::from_mode(e.mode))?;
-    to.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(e.time))?;
+    let owner = std::os::unix::fs::fchown(&to, Some(e.uid), Some(e.gid));
+    let mode = to.set_permissions(std::fs::Permissions::from_mode(e.mode));
+    let time = to.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(e.time));
+    if !fat {
+        owner?;
+        mode?;
+        time?;
+    }
     to.sync_all()
 }
 
 /// The folders above `path` (below `target`) that are missing, made with the record's owner and mode (0755, the installer's
-/// own, for one the record does not list); each one made is added to `made`.
-fn make_folders(target: &str, path: &str, entries: &[Entry], made: &mut Vec<String>) -> std::io::Result<()> {
+/// own, for one the record does not list; on FAT whichever it takes); each one made is added to `made`.
+fn make_folders(target: &str, path: &str, entries: &[Entry], made: &mut Vec<String>, fat: bool) -> std::io::Result<()> {
     let parts: Vec<&str> = path.split('/').collect();
     for n in 1..parts.len() {
         let rel = parts[..n].join("/");
@@ -208,12 +222,18 @@ fn make_folders(target: &str, path: &str, entries: &[Entry], made: &mut Vec<Stri
         made.push(dir.clone());
         let mode = match entries.iter().find(|e| e.dir && e.path == rel) {
             Some(r) => {
-                std::os::unix::fs::chown(&dir, Some(r.uid), Some(r.gid))?;
+                let owner = std::os::unix::fs::chown(&dir, Some(r.uid), Some(r.gid));
+                if !fat {
+                    owner?;
+                }
                 r.mode
             }
             None => 0o755,
         };
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode))?;
+        let set = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode));
+        if !fat {
+            set?;
+        }
     }
     Ok(())
 }
@@ -254,6 +274,7 @@ impl Ctx<'_> {
         };
         let target = self.os.target.clone();
         let medium = self.host.boot_medium.clone();
+        let fat = self.os.boot_loader == crate::conf::Loader::SystemdBoot;
         let (mut made, mut copied, mut absent) = (vec![], vec![], vec![]);
         for e in entries.iter().filter(|e| !e.dir && !py::lexists(&py::join(&target, &e.path))) {
             let src = py::join(&medium, &e.path);
@@ -267,8 +288,10 @@ impl Ctx<'_> {
             let failed = |err: std::io::Error| format!("could not be copied from the install medium ({})", why(&err));
             let placed = same_size(len, e)
                 .map_err(differs)
-                .and_then(|()| make_folders(&target, &e.path, &entries, &mut made).and_then(|()| copy(&src, &part, e)).map_err(failed))
-                .and_then(|()| check(&part, e).map_err(differs))
+                .and_then(|()| {
+                    make_folders(&target, &e.path, &entries, &mut made, fat).and_then(|()| copy(&src, &part, e, fat)).map_err(failed)
+                })
+                .and_then(|()| check(&part, e, fat).map_err(differs))
                 .and_then(|()| std::fs::rename(&part, &dst).map_err(failed));
             if let Err(problem) = placed {
                 let _ = std::fs::remove_file(&part);
@@ -279,12 +302,10 @@ impl Ctx<'_> {
             copied.push(format!("/{}", e.path));
         }
         if !copied.is_empty() {
+            let checked = if fat { "size, SHA-256" } else { "size, SHA-256, mode, owner, time" };
             self.say(
                 "INFO",
-                &format!(
-                    "{name}: {} taken from the install medium, checked against the package's record (size, SHA-256, mode, owner, time)",
-                    copied.join(", ")
-                ),
+                &format!("{name}: {} taken from the install medium, checked against the package's record ({checked})", copied.join(", ")),
             )?;
         }
         if !absent.is_empty() {
@@ -417,18 +438,55 @@ mod tests {
             size: 7,
             sha256: format!("{:x}", Sha256::digest(b"memtest")),
         };
-        assert_eq!(check(p, &e), Ok(()));
+        assert_eq!(check(p, &e, false), Ok(()));
         let differs = |f: fn(&mut Entry)| {
             let mut x = e.clone();
             f(&mut x);
-            check(p, &x).unwrap_err()
+            check(p, &x, false).unwrap_err()
         };
         assert_eq!(differs(|x| x.size = 8), "its size is 7 bytes, the record's 8");
         assert_eq!(differs(|x| x.sha256 = "0".repeat(64)), "its SHA-256 is not the record's");
         assert_eq!(differs(|x| x.mode = 0o755), "its mode is 644, the record's 755");
         assert!(differs(|x| x.uid += 1).starts_with("its owner is "));
         assert_eq!(differs(|x| x.time = 1001), "its time is not the record's");
-        assert_eq!(check(d.path().to_str().unwrap(), &e).unwrap_err(), "it is not a plain file");
-        assert_eq!(check(&format!("{p}.none"), &e).unwrap_err(), "No such file or directory");
+        assert_eq!(check(d.path().to_str().unwrap(), &e, false).unwrap_err(), "it is not a plain file");
+        assert_eq!(check(&format!("{p}.none"), &e, false).unwrap_err(), "No such file or directory");
+    }
+
+    /// On FAT (systemd-boot's /boot) a file is its size and SHA-256: a mode, owner or time FAT cannot keep (or the copy
+    /// cannot set) does not drop it.
+    #[test]
+    fn on_fat_a_file_is_its_size_and_sha256() {
+        let d = tempdir::Dir::new();
+        let p = d.path().join("f");
+        std::fs::write(&p, b"memtest").unwrap();
+        let p = p.to_str().unwrap();
+        let me = std::fs::metadata(p).unwrap();
+        let root = me.uid() == 0;
+        // the record's mode, time and owner are not the file's (an owner only root may give, unless this runs as root)
+        let e = Entry {
+            path: "boot/f".into(),
+            dir: false,
+            mode: (me.mode() & 0o7777) ^ 0o002,
+            uid: if root { 1 } else { 0 },
+            gid: me.gid(),
+            time: u64::try_from(me.mtime()).unwrap() + 1,
+            size: 7,
+            sha256: format!("{:x}", Sha256::digest(b"memtest")),
+        };
+        assert_eq!(check(p, &e, true), Ok(()));
+        assert!(check(p, &e, false).is_err(), "elsewhere the old rules");
+        let mut x = e.clone();
+        x.sha256 = "0".repeat(64);
+        assert_eq!(check(p, &x, true).unwrap_err(), "its SHA-256 is not the record's");
+        x.size = 8;
+        assert_eq!(check(p, &x, true).unwrap_err(), "its size is 7 bytes, the record's 8");
+        let part = d.path().join("copy.part");
+        let part = part.to_str().unwrap();
+        assert!(copy(p, part, &e, true).is_ok(), "an owner it cannot give is no reason to drop it");
+        assert_eq!(std::fs::read(part).unwrap(), b"memtest");
+        if !root {
+            assert!(copy(p, part, &e, false).is_err(), "elsewhere it is");
+        }
     }
 }
