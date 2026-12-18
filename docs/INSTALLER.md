@@ -1011,9 +1011,12 @@ the "fresh install" snapshot it takes holds them: `sbctl create-keys`, then on G
 EFI partition (`EFI/<name>/grubx64.efi`), the fallback copy `EFI/BOOT/BOOTX64.EFI` when it is there (it is not written on an EFI partition kept as it
 was, and its writing may fail without stopping the install), every
 `/boot/vmlinuz-*` and `/boot/memtest86+/memtest86x64.efi` when it is there (never a file of Windows' or of another system), and on
-systemd-boot the signatures above, then `ESP_PATH=ESP sbctl verify --json` of every signed file (ESP is where the EFI partition is mounted:
-`/boot/efi` on GRUB, `/boot` or `/efi` on systemd-boot; on systemd-boot the program's `.efi.signed` copy is checked, not the program it came
-from). Only the JSON counts: sbctl exits 0 for an unsigned file and prints nothing for a file
+systemd-boot the signatures above, then `ESP_PATH=ESP sbctl --disable-landlock verify --json` of every signed file (ESP is where the EFI
+partition is mounted: `/boot/efi` on GRUB, `/boot` or `/efi` on systemd-boot; on systemd-boot the program's `.efi.signed` copy is checked, not
+the program it came from). `--disable-landlock` turns sbctl's sandbox off for this check, which only reads: with it on, sbctl 0.18's verify
+reads only the EFI partition and the files in its own list and leaves every other file it is given out of its JSON, so the unified kernel
+images on a boot partition beside an EFI partition at `/efi` (signed without `-s`) would never be found signed. Only the JSON counts: sbctl
+exits 0 for an unsigned file and prints nothing for a file
 that is not a program, so every wanted file must be reported with `is_signed` 1, and empty or unreadable JSON is a failure. Every failure is
 one `WARN Secure Boot is not set up: WHY; the system starts as before` (WHY ends with what sbctl said when one of its runs failed; the not-signed form names the files), and the install goes on to `DONE`: Secure Boot stays off in the
 firmware and nothing is checked, as before. The signing keys are plain files in `/var/lib/sbctl/keys`, protected by the disk's encryption
@@ -1029,7 +1032,7 @@ it reads the marker, takes it away and writes the removal out to the disk (one t
 anything else, nothing else runs; an empty marker on a system with `/etc/kernel/cmdline`, one on systemd-boot, is not the install's
 either), checks again
 that the firmware is still in setup mode and, on GRUB, has its TPM, and that every file in sbctl's own list of signed files (`/var/lib/sbctl/files.json`: the
-`output_file` of each entry, the file `sbctl verify` checks) is signed by `sbctl verify --json`, told the EFI partition the marker names;
+`output_file` of each entry, the file `sbctl verify` checks) is signed by the same `sbctl --disable-landlock verify --json`, told the EFI partition the marker names;
 on systemd-boot also every `.efi` file under `/boot/EFI/Linux` and `/boot/snapshots`, at any depth: the images the menu may start, none
 of them in sbctl's list, so one left unsigned stops the enrollment, and so does a `/boot/EFI/Linux` with none (the system started from
 one of them, so none there means the folder cannot be read: a boot partition not mounted, say). Then it runs

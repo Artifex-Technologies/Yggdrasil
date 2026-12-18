@@ -265,11 +265,14 @@ pub fn unsigned(json: &str, wanted: &[String]) -> Result<Vec<String>, String> {
     Ok(wanted.iter().filter(|w| !signed.contains(&w.as_str())).cloned().collect())
 }
 
-/// `sbctl verify --json FILES`, as `Ctx::inside` runs it (after `env`, so the first word sets a variable): the EFI partition
-/// (`esp`, where it is mounted) is named, since sbctl asks lsblk for it, which does not work in a chroot. On the new system
-/// itself the caller puts `env` first.
+/// `sbctl --disable-landlock verify --json FILES`, as `Ctx::inside` runs it (after `env`, so the first word sets a variable): the
+/// EFI partition (`esp`, where it is mounted) is named, since sbctl asks lsblk for it, which does not work in a chroot. On the new
+/// system itself the caller puts `env` first. Without `--disable-landlock` (sbctl's own switch for its sandbox, sbctl(8)) sbctl
+/// 0.18's verify reads only the EFI partition and the files in its list, and leaves any other named file out of its JSON: the
+/// unified kernel images on a boot partition beside an EFI partition at /efi, signed without -s, and every snapshot entry's
+/// image there (YGG-483). sbctl only reads here; its other runs keep the sandbox.
 pub fn verify_argv(esp: &str, files: &[String]) -> Vec<String> {
-    let mut argv = vec![format!("ESP_PATH={esp}"), "sbctl".into(), "verify".into(), "--json".into()];
+    let mut argv = vec![format!("ESP_PATH={esp}"), "sbctl".into(), "--disable-landlock".into(), "verify".into(), "--json".into()];
     argv.extend_from_slice(files);
     argv
 }
@@ -584,7 +587,63 @@ mod tests {
                 assert!(!argv.iter().any(|a| a == banned), "{banned}");
             }
         }
-        assert_eq!(verify_argv("/boot/efi", &["/a".to_string()]), ["ESP_PATH=/boot/efi", "sbctl", "verify", "--json", "/a"]);
+        assert_eq!(
+            verify_argv("/boot/efi", &["/a".to_string()]),
+            ["ESP_PATH=/boot/efi", "sbctl", "--disable-landlock", "verify", "--json", "/a"]
+        );
+    }
+
+    /// The check on each layout (install.rs `Layout`) names where the EFI partition is and turns sbctl's sandbox off; the first
+    /// start's enrollment runs the same check, with the EFI partition the marker names.
+    #[test]
+    fn the_check_names_each_layouts_efi_partition_and_turns_sbctls_sandbox_off() {
+        use crate::install::Layout;
+        let files = ["/a".to_string(), "/b".to_string()];
+        for (loader, boot_partition, want) in [
+            (Loader::Grub, false, "ESP_PATH=/boot/efi sbctl --disable-landlock verify --json /a /b"),
+            (Loader::Grub, true, "ESP_PATH=/boot/efi sbctl --disable-landlock verify --json /a /b"),
+            (Loader::SystemdBoot, false, "ESP_PATH=/boot sbctl --disable-landlock verify --json /a /b"),
+            (Loader::SystemdBoot, true, "ESP_PATH=/efi sbctl --disable-landlock verify --json /a /b"),
+        ] {
+            let esp = Layout::of(loader, boot_partition).esp;
+            assert_eq!(verify_argv(esp, &files).join(" "), want, "{loader:?} {boot_partition}");
+            let (_, marked) = read_marker(&marker_text(loader, esp)).unwrap();
+            assert_eq!(verify_argv(&marked, &files), verify_argv(esp, &files), "{loader:?} {boot_partition}: the first start's");
+        }
+    }
+
+    /// Whether sbctl 0.18's `verify`, run as `argv` with files named, can read `file`, `listed` being the files in its own list
+    /// (files.json: those signed with -s). With its Landlock sandbox on, its default, it reads only the EFI partition it was told
+    /// of (`ESP_PATH`) and its list's files (cmd/sbctl/verify.go `RunVerify`, database.go `LandlockFromFileDatabase`), says
+    /// "permission denied" for any other and leaves it out of its JSON; `--disable-landlock` turns the sandbox off (main.go).
+    fn sbctl_reads(argv: &[String], listed: &[String], file: &str) -> bool {
+        let esp = argv.iter().find_map(|a| a.strip_prefix("ESP_PATH=")).expect("the EFI partition is named");
+        argv.iter().any(|a| a == "--disable-landlock") || file.starts_with(&format!("{esp}/")) || listed.iter().any(|l| l == file)
+    }
+
+    /// Every file the check asks about can be read by sbctl, on every layout: the install's (`files`, `systemd_boot_files`) and,
+    /// at the first start, a snapshot entry's image. With a boot partition the unified kernel images are on /boot, outside the
+    /// EFI partition at /efi and outside sbctl's list (signed without -s), so with the sandbox on they were never found signed
+    /// and Secure Boot was never set up there (YGG-483).
+    #[test]
+    fn sbctl_can_read_every_file_the_check_names_on_every_layout() {
+        use crate::install::Layout;
+        let ukis = ["example-linux.efi".to_string(), "example-linux-lts.efi".to_string()];
+        for (loader, boot_partition) in [(Loader::Grub, false), (Loader::SystemdBoot, false), (Loader::SystemdBoot, true)] {
+            let esp = Layout::of(loader, boot_partition).esp;
+            let signings: Vec<Signing> = match loader {
+                Loader::Grub => files("Example", true, true, &["vmlinuz-linux".to_string()]).into_iter().map(Signing::saved).collect(),
+                Loader::SystemdBoot => systemd_boot_files(esp, true, true, &ukis),
+            };
+            let listed: Vec<String> = signings.iter().filter(|s| s.save).map(|s| s.signed().to_string()).collect();
+            let mut wanted: Vec<String> = signings.iter().map(|s| s.signed().to_string()).collect();
+            if loader == Loader::SystemdBoot {
+                wanted.push(format!("{SNAPSHOT_UKIS}/1/linux.efi"));
+            }
+            let argv = verify_argv(esp, &wanted);
+            let hidden: Vec<&String> = wanted.iter().filter(|f| !sbctl_reads(&argv, &listed, f)).collect();
+            assert!(hidden.is_empty(), "{loader:?} {boot_partition}: sbctl cannot read {hidden:?} with {argv:?}");
+        }
     }
 
     #[test]
