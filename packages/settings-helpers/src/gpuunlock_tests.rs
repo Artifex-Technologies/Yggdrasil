@@ -454,6 +454,31 @@ fn status_json_has_the_same_shape_in_every_state() {
 }
 
 #[test]
+fn on_grub_a_recorded_state_has_no_arm_blocker() {
+    // the systemd-boot reason is for a state recorded on systemd-boot only: on GRUB every recorded state keeps arm_blocker
+    // null, so Settings shows its own GRUB texts ("pick ... in the boot menu", "Allow another try...")
+    let t = T::new();
+    let blocker = || t.status()["arm_blocker"].clone();
+    put(&t.state("armed"), r#"{"boot_id": "aaaa-1111"}"#);
+    assert_eq!(t.status()["state"], "armed");
+    assert_eq!(blocker(), Value::Null, "armed");
+    fs::remove_file(t.state("armed")).unwrap();
+    for (state, json) in [
+        ("unlocked", r#"{"state": "unlocked", "boot_id": "aaaa-1111", "since": "x", "ratio": 2.0}"#),
+        ("throttled", r#"{"state": "throttled", "boot_id": "aaaa-1111"}"#),
+        ("failed", r#"{"state": "failed", "why": "x"}"#),
+    ] {
+        put(&t.state("state.json"), json);
+        assert_eq!(t.status()["state"], state);
+        assert_eq!(blocker(), Value::Null, "{state}");
+    }
+    fs::remove_file(t.state("state.json")).unwrap();
+    t.root(&efivar("SecureBoot"), var_bytes(&[1]));
+    assert_eq!(t.status()["state"], "secure-boot");
+    assert_eq!(blocker(), Value::Null, "secure-boot");
+}
+
+#[test]
 fn an_unlock_from_an_earlier_start_is_gone() {
     let t = T::new();
     put(&t.state("state.json"), r#"{"state": "unlocked", "boot_id": "old-boot", "since": "x", "ratio": 2.0}"#);
