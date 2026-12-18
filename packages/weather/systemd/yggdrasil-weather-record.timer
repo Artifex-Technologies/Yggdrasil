@@ -1,5 +1,8 @@
 [Unit]
 Description=Hourly weather recording
+# enabled for every account (systemctl --global), so it also started in the login screen's greeter, a system account whose
+# home is /: there it would fetch a forecast and fail to write it under /.local/share (YGG-487). People's accounts only
+ConditionUser=!@system
 
 [Timer]
 OnCalendar=hourly

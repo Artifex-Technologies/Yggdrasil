@@ -390,7 +390,7 @@ pub fn main(argv: &[String]) -> i32 {
         Ok(p) => match run(&p, &argv[0]) {
             Ok(code) => code,
             Err(e) => {
-                eprintln!("agora pkg-root: unexpected error (the Python script stopped here with a traceback): {e}");
+                eprintln!("agora pkg-root: unexpected error: {e}");
                 1
             }
         },

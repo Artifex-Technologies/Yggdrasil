@@ -195,6 +195,15 @@ fn pacmans_exit_code_is_given_back() {
     assert_eq!(code(&y.go(&["-S", "--noconfirm", "krita"])), 241, "killed by SIGTERM: sys.exit(-15)");
 }
 
+#[test]
+fn a_pacman_that_cannot_be_started_is_one_line_after_its_name() {
+    // it added "the Python script stopped here with a traceback" (YGG-487): there is no script. No pacman on its PATH at all
+    let y = yay();
+    fs::remove_file(y.d.join("pacman")).unwrap();
+    let r = Command::new(BIN).args([GOOD, "pacman", "-S", "krita"]).env("PKEXEC_UID", "1000").env("PATH", &y.d).output().unwrap();
+    assert_eq!((code(&r), err(&r).as_str()), (1, "agora pkg-root: unexpected error: pacman: No such file or directory (os error 2)\n"));
+}
+
 /// Whether the sandbox works here: a user and mount namespace, and the mounts tests/sandbox.sh makes in it (a container or a
 /// build chroot may allow neither).
 fn namespaces() -> bool {

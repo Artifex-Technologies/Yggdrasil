@@ -1100,6 +1100,17 @@ fn help_and_unknown_commands() {
 }
 
 #[test]
+fn an_unexpected_error_is_one_line_after_its_name() {
+    // it added "the Python script stopped here with a traceback" (YGG-487): there is no script
+    let t = T::new();
+    t.set_bench(Ok(json!(["not", "a", "result"])));
+    let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(t.g.main(&a(&["gpuunlock", "bench", "--quick"])), 1);
+    let err = t.g.captured.as_ref().unwrap().borrow().1.clone();
+    assert_eq!(err, "gpuunlock: unexpected error: AttributeError: 'list' object has no attribute 'get'\n");
+}
+
+#[test]
 fn the_real_runner() {
     let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(run_program(&a(&["sh", "-c", "echo out; echo err >&2; exit 3"]), 10).unwrap(), (3, "out\nerr".into()));

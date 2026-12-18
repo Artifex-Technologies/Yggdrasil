@@ -12,10 +12,11 @@ Nothing stays running. systemd asks before a chore starts, and a timer catches u
   and the chore runs as usual. During a game it notes the unit, logs one line in the chore's journal ("fstrim.service waits
   until the game is over: Steam is running a game (AppId 1091500, process 4210) …") and exits 100. systemd then skips that
   run: no failure, no restart.
-- `yggdrasil-gametime catch-up` runs from a timer every 5 minutes, in the system manager and in each user's. When nothing
-  waits it is a single stat. Once no game runs, it starts each waiting unit (`systemctl [--user] start --no-block`) and clears
-  the list. The system's list is in `/run/yggdrasil-gametime/`, an account's in `$XDG_RUNTIME_DIR/yggdrasil-gametime/`; both are
-  in memory and gone after a restart, when every chore's own timer runs it again anyway.
+- `yggdrasil-gametime catch-up` runs from a timer every 5 minutes, in the system manager and in each person's account (not
+  in system accounts such as the login screen's, where no chore waits). When nothing waits it is a single stat. Once no game
+  runs, it starts each waiting unit (`systemctl [--user] start --no-block`) and clears the list. The system's list is in
+  `/run/yggdrasil-gametime/`, an account's in `$XDG_RUNTIME_DIR/yggdrasil-gametime/`; both are in memory and gone after a
+  restart, when every chore's own timer runs it again anyway.
 - The `+` runs the check outside the chore's sandbox. Several chores hide other users' processes (`ProtectProc=`), run as their
   own user, or make `/run` read-only (`ProtectSystem=strict`); inside that sandbox the check would see no game and could
   not note anything.

@@ -1701,7 +1701,7 @@ impl Gpu {
         match r {
             Ok(c) => c,
             Err(c) => {
-                self.warn(&format!("gpuunlock: unexpected error (the Python script stopped here with a traceback): {}", c.0));
+                self.warn(&format!("gpuunlock: unexpected error: {}", c.0));
                 1
             }
         }

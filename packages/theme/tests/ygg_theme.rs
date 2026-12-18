@@ -111,6 +111,19 @@ fn test_no_kde_files_without_kde_programs() {
     assert_eq!(String::from_utf8_lossy(&r.stdout), "Yggdrasil light, accent 1,2,3\n");
 }
 
+#[test]
+fn a_settings_folder_it_cannot_write_in_stops_it_with_the_error_after_its_name() {
+    // it added "the Python script stopped here with a traceback" (YGG-487): there is no script
+    let h = home();
+    h.write(".config", "");
+    let r = h.run(&["apply", "--dark"], "0");
+    assert_eq!(r.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&r.stderr),
+        format!("ygg-theme: unexpected error: {}/.config/yggdrasil: Not a directory (os error 20)\n", h.0.display())
+    );
+}
+
 // ---- the pointer
 
 #[test]

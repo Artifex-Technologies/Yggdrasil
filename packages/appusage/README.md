@@ -1,7 +1,8 @@
 # App usage (labyrinth-appusage)
 
 How long each app has been running, for Settings > Apps ("sort by usage"). A user service, on for every account
-(`labyrinth-appusage.service`); it keeps app names and seconds only, and nothing leaves the computer.
+(`labyrinth-appusage.service`, in people's accounts only, not in system accounts such as the login screen's); it keeps app
+names and seconds only, and nothing leaves the computer.
 
 The time goes into `~/.local/share/labyrinth/app-usage.json` as `seconds`, next to the launch counts labyrinth-launch writes
 there (`launches`, `last`); every other key in the file is kept. Settings reads the file.
