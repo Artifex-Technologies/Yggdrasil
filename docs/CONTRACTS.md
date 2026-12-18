@@ -26,8 +26,8 @@ The installer integration may say `boot_files_from_medium`, package names: the f
 the system image lacks (mkarchiso empties its /boot) are copied from the same path on the live medium (archiso's
 `/run/archiso/bootmnt`) before the boot menu is written, and kept only when they are what the package's record says
 ([INSTALLER.md](INSTALLER.md)). An older Yggdrasil ignores the key: the package stays without those files until its next
-update. Used by: Labyrinth OS's installer integration (`memtest86+-efi`, so GRUB's memory tester entry is there from the first
-start).
+update. Used by: Labyrinth OS's installer integration (`memtest86+-efi`, so the boot menu's memory tester is there from the
+first start).
 
 The installer integration may say `secure_boot = yes`: where the computer is in setup mode (and, on GRUB, has a TPM 2.0), the install makes the
 keys with `sbctl` (the OS's image carries it, no sbctl keys in `/var/lib/sbctl/keys` and no sbctl configuration of its own, and there is no other
@@ -43,13 +43,13 @@ unified kernel images, keeping the contract below ("systemd-boot installs"); any
 An older Yggdrasil ignores the key and installs GRUB, so an OS that names it ships with a Yggdrasil that has it. On
 systemd-boot an encrypted disk needs start-up images built with systemd (the image's mkinitcpio.conf names the `systemd`
 hook; otherwise the plan is refused before anything changes), and what the OS's clean-up and drop-ins leave must keep the
-`systemd` and `sd-encrypt` hooks in every image ("systemd-boot installs", below). Used by: no OS at present
-(Labyrinth OS's and LykanOS's installer integrations name no boot loader, so both install GRUB).
+`systemd` and `sd-encrypt` hooks in every image ("systemd-boot installs", below). Used by: Labyrinth OS's installer
+integration (LykanOS's names no boot loader and installs GRUB).
 
 The recovery integration may say `rollback`, a program that takes `list`, a restore point's number and `undo`, and `boot_menu`,
 in words, which restore points the boot menu of a system that starts through systemd-boot offers as older versions; Settings >
 Restore points then says how to use them ([INTEGRATIONS.md](INTEGRATIONS.md), "recovery"). An older Yggdrasil ignores both.
-Used by: no operating system at present (Labyrinth OS's file names only `undo_update`).
+Used by: Labyrinth OS's recovery file (labyrinth-recovery.conf, both keys).
 
 ### systemd-boot installs
 
