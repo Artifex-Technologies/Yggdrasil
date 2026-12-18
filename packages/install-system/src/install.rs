@@ -1796,29 +1796,37 @@ fi
 
     /// Whether Secure Boot is set up by this install (`secure_boot::decide`), said in one line; false and silent for an OS that
     /// does not ask for it. Read here, in the new system: its sbctl (the clean-up has run), the keys it must not come with and
-    /// the other boot loaders on its EFI partition.
+    /// the other boot loaders on its EFI partition (before the boot loader is installed there: on systemd-boot an EFI/systemd
+    /// found now is another system's).
     fn secure_boot_decision(&mut self) -> R<bool> {
         if !self.os.secure_boot {
             return Ok(false);
         }
-        let decision = if self.os.boot_loader == Loader::SystemdBoot {
-            // what is signed, and how, for systemd-boot comes with YGG-455: until then it starts without Secure Boot
-            Decision::Not("not set up with systemd-boot yet".into())
-        } else {
-            let state = yggdrasil_conf::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
-            let tpm2 = secure_boot::tpm2(std::path::Path::new(&self.host.tpm));
-            let sbctl = py::exists(&self.t("/usr/bin/sbctl"));
-            // sbctl's key folders: /var/lib/sbctl alone is no sign (its package hook makes it, with empty lists, in every image)
-            let keys = secure_boot::KEYS_DIRS.iter().any(|d| py::lexists(&self.t(d)));
-            let others = secure_boot::other_loaders(std::path::Path::new(&self.t(&format!("{}/EFI", self.layout.esp))), &self.loader_id());
-            // sbctl set up another way by the image (a configuration file, or the old /usr/share/secureboot folder): its files are
-            // elsewhere
-            let configured = secure_boot::SBCTL_CONFIG.iter().any(|p| py::lexists(&self.t(p)));
-            secure_boot::decide(state, tpm2, sbctl, keys, configured, &others)
+        let state = yggdrasil_conf::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
+        let tpm2 = secure_boot::tpm2(std::path::Path::new(&self.host.tpm));
+        let sbctl = py::exists(&self.t("/usr/bin/sbctl"));
+        // sbctl's key folders: /var/lib/sbctl alone is no sign (its package hook makes it, with empty lists, in every image)
+        let keys = secure_boot::KEYS_DIRS.iter().any(|d| py::lexists(&self.t(d)));
+        // the OS's own folder there is GRUB's (grub-install writes it again); systemd-boot never writes it, so on systemd-boot it
+        // is an earlier install's GRUB, whose system may still be there, and counts as another system's
+        let ours = match self.os.boot_loader {
+            Loader::Grub => self.loader_id(),
+            Loader::SystemdBoot => String::new(),
         };
-        match decision {
+        let others = secure_boot::other_loaders(std::path::Path::new(&self.t(&format!("{}/EFI", self.layout.esp))), &ours);
+        // sbctl set up another way by the image (a configuration file, or the old /usr/share/secureboot folder): its files are
+        // elsewhere
+        let configured = secure_boot::SBCTL_CONFIG.iter().any(|p| py::lexists(&self.t(p)));
+        match secure_boot::decide(state, self.os.boot_loader, tpm2, sbctl, keys, configured, &others) {
             Decision::SetUp => {
-                self.say("INFO", "Secure Boot is set up: its own keys and Microsoft's, GRUB built for it, the boot files signed, and the keys enrolled when the new system first starts")?;
+                let how = match self.os.boot_loader {
+                    Loader::Grub => "GRUB built for it, the boot files signed",
+                    Loader::SystemdBoot => "systemd-boot, its unified kernel images and the other boot files signed",
+                };
+                self.say(
+                    "INFO",
+                    &format!("Secure Boot is set up: its own keys and Microsoft's, {how}, and the keys enrolled when the new system first starts"),
+                )?;
                 Ok(true)
             }
             Decision::Not(why) => self.say("INFO", &format!("Secure Boot is not set up: {why}")).map(|()| false),
@@ -1826,17 +1834,31 @@ fi
         }
     }
 
-    /// Secure Boot's keys and signatures inside the new system (step 9): `sbctl create-keys`, one `sbctl sign -s` for each boot
-    /// file (secure_boot::files), then `sbctl verify --json` of them all, whose JSON must say every one is signed. Every
-    /// failure is one WARN, with what sbctl said, and the system starts as before (Secure Boot stays off in the firmware and
-    /// nothing is checked); the install goes on. The number of files signed when it is all done: the first start's enrollment is armed later
-    /// (`secure_boot_arm`), once the OS's last checks have passed.
+    /// Secure Boot's keys and signatures inside the new system (step 9): `sbctl create-keys`, one `sbctl sign` for each boot
+    /// file (on GRUB `secure_boot::files`, each with -s; on systemd-boot `secure_boot::systemd_boot_files`), then `sbctl verify
+    /// --json` of every signed file, whose JSON must say every one is signed. Every failure is one WARN, with what sbctl said,
+    /// and the system starts as before (Secure Boot stays off in the firmware and nothing is checked); the install goes on. The
+    /// number of files signed when it is all done: the first start's enrollment is armed later (`secure_boot_arm`), once the
+    /// OS's last checks have passed.
     fn secure_boot_prepare(&mut self, fallback: bool) -> R<Option<usize>> {
-        let kernels: Vec<String> = py::listdir(&self.t("/boot"))?.into_iter().filter(|n| n.starts_with("vmlinuz-")).collect();
-        let memtest = py::exists(&self.t("/boot/memtest86+/memtest86x64.efi"));
+        let memtest = py::exists(&self.t(secure_boot::MEMTEST));
+        let esp = self.layout.esp;
         // the fallback copy may have failed (never a reason to stop): only a file that is there is signed
-        let fallback = fallback && py::exists(&self.t(&format!("{}/EFI/BOOT/BOOTX64.EFI", self.layout.esp)));
-        let wanted = secure_boot::files(&self.loader_id(), fallback, memtest, &kernels);
+        let fallback = fallback && py::exists(&self.t(&format!("{esp}/EFI/BOOT/BOOTX64.EFI")));
+        let signings: Vec<secure_boot::Signing> = match self.os.boot_loader {
+            Loader::Grub => {
+                let kernels: Vec<String> = py::listdir(&self.t("/boot"))?.into_iter().filter(|n| n.starts_with("vmlinuz-")).collect();
+                secure_boot::files(&self.loader_id(), fallback, memtest, &kernels).into_iter().map(secure_boot::Signing::saved).collect()
+            }
+            Loader::SystemdBoot => {
+                let ukis: Vec<String> = py::listdir(&self.t(crate::systemd_boot::UKIS))?
+                    .into_iter()
+                    .filter(|n| n.to_ascii_lowercase().ends_with(".efi"))
+                    .collect();
+                secure_boot::systemd_boot_files(esp, fallback, memtest, &ukis)
+            }
+        };
+        let wanted: Vec<String> = signings.iter().map(|s| s.signed().to_string()).collect();
         let failed = |me: &mut Self, why: String| {
             me.say("WARN", &format!("Secure Boot is not set up: {why}; the system starts as before")).map(|()| None)
         };
@@ -1845,14 +1867,14 @@ fi
         if !done(&r) {
             return failed(self, secure_boot::with_said("sbctl could not make the keys", &r));
         }
-        for file in &wanted {
-            let r = self.inside(&strings(&["sbctl", "sign", "-s", file]), None, false);
+        for signing in &signings {
+            let r = self.inside(&signing.argv(), None, false);
             if !done(&r) {
-                return failed(self, secure_boot::with_said(&format!("sbctl could not sign {file}"), &r));
+                return failed(self, secure_boot::with_said(&format!("sbctl could not sign {}", signing.file), &r));
             }
         }
         // only what the JSON says counts: sbctl exits 0 for unsigned files
-        let r = self.inside(&secure_boot::verify_argv(&wanted), None, false);
+        let r = self.inside(&secure_boot::verify_argv(esp, &wanted), None, false);
         let missing = match &r {
             Ok(o) => secure_boot::unsigned(&o.stdout, &wanted),
             Err(_) => Err("sbctl verify could not be run".to_string()),
@@ -1866,14 +1888,16 @@ fi
 
     /// The first start's one try at enrolling the keys (step 10, once the OS's last checks passed: an install that fails
     /// there leaves the firmware alone and nothing armed, and the fresh-install snapshot is taken before this): a root-only
-    /// marker and the unit that runs `--secure-boot-enroll` when the new system has started. A failure is one WARN.
+    /// marker, which names the boot loader and the EFI partition's place (`secure_boot::marker_text`), and the unit that runs
+    /// `--secure-boot-enroll` when the new system has started. A failure is one WARN.
     fn secure_boot_arm(&mut self, signed: usize) -> R<()> {
         let marker = self.t(secure_boot::MARKER);
+        let text = secure_boot::marker_text(self.os.boot_loader, self.layout.esp);
         let written = (|| -> R<()> {
             if let Some(dir) = std::path::Path::new(&marker).parent() {
                 py::makedirs(&dir.to_string_lossy())?;
             }
-            write_text(&marker, "")?;
+            write_text(&marker, &text)?;
             py::chmod(&marker, 0o600)
         })();
         // a marker that could not be written is like a unit that could not be enabled: nothing armed, one WARN, the install is done
@@ -2090,6 +2114,9 @@ fi
                 secure_boot
             }
             Loader::SystemdBoot => {
+                // Secure Boot (YGG-455): decided before systemd-boot reaches the EFI partition, so a loader found there now is
+                // another system's; what it signs waits for the Install click (step 9), after the program is on the EFI
+                // partition and checked
                 let secure_boot = self.secure_boot_decision()?;
                 let ukis = self.uki_presets()?;
                 // bootctl only onto an EFI partition made or formatted now; one kept as it is waits for the Install click

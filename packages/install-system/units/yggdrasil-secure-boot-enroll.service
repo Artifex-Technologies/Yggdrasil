@@ -1,8 +1,9 @@
 # Secure Boot's keys, enrolled once (Yggdrasil's docs/INSTALLER.md, "Secure Boot"). The install (an OS that asks for it) made the
-# keys and signed the boot files, wrote the marker below and enabled this unit; here, once the new system has reached its
-# graphical target (the signed GRUB and kernel started on this computer: the trial), the program enrolls them, with
-# Microsoft's, while the firmware is still in setup mode. One try: the marker is removed, and that written out, before anything
-# touches the firmware; when it cannot be removed nothing runs.
+# keys and signed the boot files, wrote the marker below (which names the boot loader: GRUB, or systemd-boot with its unified
+# kernel images) and enabled this unit; here, once the new system has reached its graphical target (the signed boot loader
+# and kernel started on this computer), the program checks the signatures again and enrolls the keys, with Microsoft's, while
+# the firmware is still in setup mode. One try: the marker is removed, and that written out, before anything touches the
+# firmware; when it cannot be removed nothing runs.
 [Unit]
 Description=Enroll the Secure Boot keys the install made (once)
 ConditionPathExists=/var/lib/yggdrasil-install/secure-boot-pending

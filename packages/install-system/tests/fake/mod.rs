@@ -285,6 +285,16 @@ pub struct Fake {
 /// systemd-boot's program in the new system.
 pub const SYSTEMD_BOOT: &str = "usr/lib/systemd/boot/efi/systemd-bootx64.efi";
 
+/// What the made-up `sbctl sign` adds to a file it signs, then that signing's own mark (how many programs had run by then) and a
+/// newline: sbctl writes the signing time into each signature, so two signings of the same file differ. Once: a signed file is
+/// left as it is, as sbctl leaves it.
+pub const SIGNATURE: &str = "signed by sbctl, mark ";
+
+/// Whether the made-up `sbctl sign` signed `text`: its last line is a signature.
+pub fn is_signed(text: &str) -> bool {
+    text.lines().last().is_some_and(|l| l.starts_with(SIGNATURE))
+}
+
 /// A partition's made-up PARTUUID (blkid -s PARTUUID).
 pub fn partuuid_of(dev: &str) -> String {
     format!("PARTUUID-OF-{}", dev.replace('/', "_"))
@@ -756,10 +766,11 @@ impl Fake {
                 out(0, "", "")
             }
             // bootctl install puts the new system's systemd-boot on the EFI partition, its fallback copy too, and its marker and
-            // settings (in a chroot it says nothing when it cannot: --graceful)
+            // settings (in a chroot it says nothing when it cannot: --graceful); the program's signed copy when there is one
             ["bootctl", "install", esp, ..] => {
                 let esp = format!("{}{}", self.target, esp.strip_prefix("--esp-path=").unwrap_or(""));
-                if let Ok(program) = std::fs::read(format!("{}/{SYSTEMD_BOOT}", self.target)) {
+                let program = format!("{}/{SYSTEMD_BOOT}", self.target);
+                if let Ok(program) = std::fs::read(format!("{program}.signed")).or_else(|_| std::fs::read(&program)) {
                     for (path, data) in [
                         ("EFI/systemd/systemd-bootx64.efi", program.clone()),
                         ("EFI/BOOT/BOOTX64.EFI", program),
@@ -772,6 +783,20 @@ impl Fake {
                     }
                 }
                 out(0, "", "")
+            }
+            // sbctl sign [-s] [-o OUTPUT] FILE: the file signed, to OUTPUT or where it is; one that is not there fails
+            ["sbctl", "sign", .., file] => {
+                let output = a.iter().position(|x| *x == "-o").and_then(|i| a.get(i + 1)).unwrap_or(file);
+                match std::fs::read_to_string(format!("{}{file}", self.target)) {
+                    Ok(mut text) => {
+                        if !is_signed(&text) {
+                            text.push_str(&format!("{SIGNATURE}{}\n", self.calls.len()));
+                        }
+                        std::fs::write(format!("{}{output}", self.target), text).unwrap();
+                        out(0, &format!("✓ Signed {output}\n"), "")
+                    }
+                    Err(_) => out(1, "", &format!("failed to read {file}\n")),
+                }
             }
             // GRUB registers itself unless told not to (--no-nvram) or installing the fallback copy (--removable)
             ["grub-install", rest @ ..] if !rest.iter().any(|x| *x == "--no-nvram" || *x == "--removable") => {

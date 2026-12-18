@@ -3342,14 +3342,38 @@ FILES+=(/crypto_keyfile.bin)
     }
 }
 
-/// Secure Boot asked for by an OS on systemd-boot: not set up (YGG-455), said in one line, and nothing of sbctl runs.
+/// The new system's signed copy of systemd-boot (`.efi.signed`) is what bootctl copies whenever it is there (bootctl(1), "SIGNED
+/// .EFI FILES"), and what the installer copies onto a kept EFI partition: the program on the EFI partition is checked against it.
+/// A signed program there passes; the unsigned one a bootctl that did nothing left there does not.
 #[test]
-fn secure_boot_is_not_set_up_with_systemd_boot_yet() {
-    let (live, mut f) = on_systemd_boot("secure_boot = yes\n");
-    f.medium.push(("usr/bin/sbctl".into(), "#!/bin/sh\n".into()));
+fn systemd_boot_s_signed_copy_is_what_the_efi_partition_gets_and_is_checked_against() {
+    let signed = "MZ systemd-boot\nsigned by the OS's own keys\n";
+    let with_signed_copy = |f: &mut fake::Fake| f.medium.push((format!("{}.signed", fake::SYSTEMD_BOOT), signed.into()));
+    // an EFI partition made now: bootctl's copies, both signed
+    let (live, mut f) = on_systemd_boot("");
+    with_signed_copy(&mut f);
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
-    assert!(f.out.contains(&"INFO Secure Boot is not set up: not set up with systemd-boot yet".to_string()), "{:?}", f.out);
-    assert!(f.program_calls("sbctl").is_empty());
+    assert_eq!(live.read("boot/EFI/systemd/systemd-bootx64.efi"), signed);
+    assert_eq!(live.read("boot/EFI/BOOT/BOOTX64.EFI"), signed);
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+    // Windows' EFI partition, kept: the installer's copy, the signed one too
+    let (live, mut f) = on_systemd_boot("");
+    f.disks[0] = Disk::windows("/dev/vdz");
+    with_signed_copy(&mut f);
+    assert_eq!(live.run(&mut f, &[], &sd_beside_windows()), 0, "{:?}", f.out);
+    assert_eq!(live.read("efi/EFI/systemd/systemd-bootx64.efi"), signed);
+    assert_eq!(live.read("efi/EFI/Boot/bootx64.efi"), "MZ Windows Boot Manager", "Windows' fallback copy as it was");
+    // a bootctl that did nothing, over the unsigned program an earlier install left: the install stops
+    let (live, mut f) = on_systemd_boot("");
+    with_signed_copy(&mut f);
+    f.answers.push((vec!["bootctl".into()], String::new()));
+    f.medium.push(("boot/EFI/systemd/systemd-bootx64.efi".into(), "MZ systemd-boot\n".into()));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
+    assert_eq!(
+        f.out.last().unwrap(),
+        "ERROR systemd-boot is not on the EFI partition: EFI/systemd/systemd-bootx64.efi is missing there, or is not the new system's"
+    );
+    assert!(f.program_calls("useradd").is_empty() && f.program_calls("efibootmgr").is_empty());
 }
 
 /// boot_files_from_medium on systemd-boot's FAT /boot: the files are checked by their size and SHA-256.

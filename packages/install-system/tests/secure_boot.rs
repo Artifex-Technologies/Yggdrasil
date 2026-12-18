@@ -1,5 +1,5 @@
-//! Secure Boot's set-up in the install (YGG-296) on the made-up computer: what an OS that asks for it (`secure_boot = yes`)
-//! gets, why the others get nothing, and the first start's enrollment.
+//! Secure Boot's set-up in the install (YGG-296 on GRUB, YGG-455 on systemd-boot) on the made-up computer: what an OS that asks
+//! for it (`secure_boot = yes`) gets, why the others get nothing, and the first start's enrollment.
 
 mod fake;
 
@@ -371,6 +371,248 @@ fn nothing_of_the_set_up_happens_before_the_install_click() {
     assert!(f.calls[click..].iter().any(|(a, _)| a.iter().any(|x| x == "create-keys")), "the keys after the click");
 }
 
+// ------------------------------------------------ on systemd-boot (YGG-455)
+
+const SD_PROGRAM: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi";
+const SD_SIGNED_COPY: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed";
+const SD_MEMTEST: &str = "/boot/memtest86+/memtest86x64.efi";
+
+fn sd_verify_prefix(esp: &str) -> Vec<String> {
+    vec![format!("ESP_PATH={esp}"), "sbctl".into(), "verify".into(), "--json".into()]
+}
+
+/// An OS on systemd-boot that asks for Secure Boot, on a computer in setup mode, its image with sbctl and memtest, its presets
+/// making UKIs (fake::Fake::uki_presets), and sbctl's answer to the check (`esp`: where the EFI partition is): every file the
+/// install signs there, signed.
+fn sd_set_up(esp: &str, fallback: bool) -> (Live, fake::Fake) {
+    let (live, mut f) = set_up();
+    let conf = live.dir.path("share/integrations/example-installer.conf");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, text + "boot_loader = systemd-boot\n").unwrap();
+    f.uki_presets("example");
+    f.medium.push((SD_MEMTEST.trim_start_matches('/').into(), "MZ memtest86+\n".into()));
+    let (program, boot) = (format!("{esp}/EFI/systemd/systemd-bootx64.efi"), format!("{esp}/EFI/BOOT/BOOTX64.EFI"));
+    let mut files = vec![program.as_str()];
+    if fallback {
+        files.push(&boot);
+    }
+    files.extend([SD_SIGNED_COPY, "/boot/EFI/Linux/example-linux-lts.efi", "/boot/EFI/Linux/example-linux.efi", SD_MEMTEST]);
+    f.answers.clear();
+    f.answers.push((sd_verify_prefix(esp), signed(&files)));
+    (live, f)
+}
+
+/// The plan the window makes beside Windows for an OS on systemd-boot: Windows' EFI partition kept (at /efi), a new 1 GiB boot
+/// partition and / after it.
+fn sd_beside_windows() -> String {
+    fake::manual_plan(&[
+        (
+            "create",
+            r#"[{"id": "1", "start": 322122547200, "size": 1073741824, "kind": "xbootldr"},
+                {"id": "2", "start": 323196289024, "size": 161061273600, "kind": "linux"}]"#,
+        ),
+        (
+            "use",
+            r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": null}, {"part": "new:1", "mount": "/boot", "format": "vfat"},
+                {"part": "new:2", "mount": "/", "format": "btrfs"}]"#,
+        ),
+    ])
+}
+
+fn sbctl_signs(f: &fake::Fake) -> Vec<String> {
+    inside(f).into_iter().filter(|c| c.starts_with("sbctl sign")).collect()
+}
+
+/// On systemd-boot: systemd-boot's program and its fallback copy on the EFI partition signed where they are (`-s`), the new
+/// system's program signed to its `.efi.signed` copy (`-s -o`, which bootctl copies from then on), the unified kernel images
+/// signed without `-s` (mkinitcpio's hook signs every rebuild), memtest with `-s`, each once; never a /boot/vmlinuz-*. The check
+/// names the EFI partition where the layout put it, and the firmware is never handed an unsigned systemd-boot: the program on
+/// the EFI partition is the signed copy when the keys are armed. No TPM 2.0 is needed, and the marker names the loader and the
+/// EFI partition.
+#[test]
+fn on_systemd_boot_its_program_its_signed_copy_the_images_and_memtest_are_signed_never_a_kernel() {
+    use std::os::unix::fs::PermissionsExt;
+    let (live, mut f) = sd_set_up("/boot", true);
+    // systemd-boot checks each image by itself: no TPM needed
+    std::fs::remove_dir_all(live.dir.path("tpm")).unwrap();
+    f.watch.push(("systemctl".into(), secure_boot::MARKER.trim_start_matches('/').into()));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    let out = plain(&f.out);
+    let said: Vec<&String> = out.iter().filter(|l| l.starts_with("INFO Secure Boot")).collect();
+    assert_eq!(
+        said[1..],
+        [
+            "INFO Secure Boot is set up: its own keys and Microsoft's, systemd-boot, its unified kernel images and the other boot files signed, and the keys enrolled when the new system first starts",
+            "INFO Secure Boot: keys made and 6 boot files signed; the keys are enrolled when the new system first starts",
+        ],
+        "{said:?}"
+    );
+    assert_eq!(
+        sbctl_signs(&f),
+        [
+            "sbctl sign -s /boot/EFI/systemd/systemd-bootx64.efi",
+            "sbctl sign -s /boot/EFI/BOOT/BOOTX64.EFI",
+            &format!("sbctl sign -s -o {SD_SIGNED_COPY} {SD_PROGRAM}"),
+            "sbctl sign /boot/EFI/Linux/example-linux-lts.efi",
+            "sbctl sign /boot/EFI/Linux/example-linux.efi",
+            &format!("sbctl sign -s {SD_MEMTEST}"),
+        ]
+    );
+    let calls = inside(&f);
+    let verify = at(&calls, "ESP_PATH=/boot sbctl verify --json ");
+    assert_eq!(
+        calls[verify],
+        format!(
+            "ESP_PATH=/boot sbctl verify --json /boot/EFI/systemd/systemd-bootx64.efi /boot/EFI/BOOT/BOOTX64.EFI {SD_SIGNED_COPY} /boot/EFI/Linux/example-linux-lts.efi /boot/EFI/Linux/example-linux.efi {SD_MEMTEST}"
+        )
+    );
+    assert_eq!(calls.iter().filter(|c| c.contains("sbctl")).count(), 1 + 6 + 1, "keys, six signatures, one check: nothing else");
+    assert!(!calls.iter().any(|c| c.contains("sbctl") && c.contains("vmlinuz")), "{calls:?}");
+    assert!(!calls.iter().any(|c| c.contains("enroll-keys")), "the install never enrolls");
+    // in order: bootctl and the check of its program (step 7), the click, the firmware's entry, the keys and signatures, the OS's
+    // last checks, then the marker and the unit
+    let bootctl = at(&calls, "bootctl install");
+    let entry = calls.iter().position(|c| c.starts_with("efibootmgr -q -c")).unwrap();
+    let create = at(&calls, "sbctl create-keys");
+    let finish = at(&calls, "/usr/local/bin/example-install-finish");
+    let enable = at(&calls, &format!("systemctl enable {}", secure_boot::UNIT));
+    assert!(bootctl < entry && entry < create && verify < finish && finish < enable, "{calls:?}");
+    // what the firmware starts is signed: the program on the EFI partition, and its signed copy, which bootctl copies from now on,
+    // are each the program with one signature (two signings, each with its own signing time: the files need not be the same);
+    // the kernels are not signed
+    for p in ["boot/EFI/systemd/systemd-bootx64.efi", &SD_SIGNED_COPY[1..]] {
+        let signed = live.read(p);
+        assert!(signed.strip_prefix("MZ systemd-boot\n").is_some_and(|s| s.lines().count() == 1 && fake::is_signed(s)), "{p}: {signed:?}");
+    }
+    assert_eq!(live.read(SD_PROGRAM.trim_start_matches('/')), "MZ systemd-boot\n", "the package's own file as it was");
+    for p in ["boot/EFI/BOOT/BOOTX64.EFI", "boot/EFI/Linux/example-linux.efi", "boot/EFI/Linux/example-linux-lts.efi", &SD_MEMTEST[1..]] {
+        assert!(fake::is_signed(&live.read(p)), "{p}");
+    }
+    for k in ["boot/vmlinuz-linux", "boot/vmlinuz-linux-lts"] {
+        if std::path::Path::new(&format!("{}/{k}", live.target())).exists() {
+            assert!(!live.read(k).contains(fake::SIGNATURE), "{k}");
+        }
+    }
+    // the marker: the loader and the EFI partition, root only, there only when the unit is enabled
+    let marker = format!("{}{}", live.target(), secure_boot::MARKER);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "loader=systemd-boot\nesp=/boot\n");
+    assert_eq!(std::fs::metadata(&marker).unwrap().permissions().mode() & 0o777, 0o600);
+    let (last, earlier) = f.seen.split_last().unwrap();
+    assert_eq!(last.1.as_deref(), Some("loader=systemd-boot\nesp=/boot\n"));
+    assert!(earlier.iter().all(|(_, m)| m.is_none()), "{:?}", f.seen);
+    assert_eq!(out.last().unwrap(), "DONE");
+}
+
+/// Beside Windows: systemd-boot's program on Windows' EFI partition (at /efi) signed, no fallback copy (Windows' own is left as
+/// it is) and nothing of Windows' signed; the images on the boot partition; the check and the marker name /efi. Windows'
+/// fallback copy is there under the name the install looks for too, as FAT finds a name whatever its case (the scratch folder
+/// does not), so only the EFI partition's being kept keeps it from being signed.
+#[test]
+fn on_systemd_boot_beside_windows_nothing_of_windows_is_signed() {
+    let (live, mut f) = sd_set_up("/efi", false);
+    f.medium.retain(|(p, _)| !p.starts_with("boot/memtest86+"));
+    f.answers.clear();
+    f.answers.push((
+        sd_verify_prefix("/efi"),
+        signed(&[
+            "/efi/EFI/systemd/systemd-bootx64.efi",
+            SD_SIGNED_COPY,
+            "/boot/EFI/Linux/example-linux-lts.efi",
+            "/boot/EFI/Linux/example-linux.efi",
+        ]),
+    ));
+    f.disks[0] = fake::Disk::windows("/dev/vdz");
+    let windows_fallback = ("EFI/BOOT/BOOTX64.EFI".to_string(), "MZ Windows Boot Manager".to_string());
+    f.disks[0].parts[0].files.push(windows_fallback.clone());
+    assert_eq!(live.run(&mut f, &[], &sd_beside_windows()), 0, "{:?}", f.out);
+    assert_eq!(
+        sbctl_signs(&f),
+        [
+            "sbctl sign -s /efi/EFI/systemd/systemd-bootx64.efi",
+            &format!("sbctl sign -s -o {SD_SIGNED_COPY} {SD_PROGRAM}"),
+            "sbctl sign /boot/EFI/Linux/example-linux-lts.efi",
+            "sbctl sign /boot/EFI/Linux/example-linux.efi",
+        ]
+    );
+    assert!(inside(&f).iter().any(|c| c.starts_with("ESP_PATH=/efi sbctl verify --json /efi/EFI/systemd/systemd-bootx64.efi ")));
+    for (path, text) in fake::windows_esp_files().into_iter().chain([windows_fallback]) {
+        assert_eq!(live.read(&format!("efi/{path}")), text, "{path}");
+    }
+    assert!(fake::is_signed(&live.read("efi/EFI/systemd/systemd-bootx64.efi")));
+    assert_eq!(live.read(secure_boot::MARKER.trim_start_matches('/')), "loader=systemd-boot\nesp=/efi\n");
+    assert!(f.out.iter().any(|l| l.starts_with("INFO Secure Boot: keys made and 4 boot files signed")), "{:?}", f.out);
+}
+
+/// An EFI partition kept that already has a boot loader of before: a systemd-boot (another system's, or an earlier install's),
+/// or a GRUB in the OS's own folder, which systemd-boot never writes (an earlier install of the same OS on GRUB, whose system
+/// may still be there). Either is another system's boot loader, so Secure Boot is not set up there, and nothing of sbctl runs.
+#[test]
+fn on_systemd_boot_a_boot_loader_of_before_on_a_kept_efi_partition_leaves_it_unset() {
+    for (file, name) in [("EFI/systemd/systemd-bootx64.efi", "systemd"), ("EFI/Example/grubx64.efi", "Example")] {
+        let (live, mut f) = sd_set_up("/efi", false);
+        f.disks[0] = fake::Disk::windows("/dev/vdz");
+        f.disks[0].parts[0].files.push((file.into(), "MZ a boot loader of before".into()));
+        assert_eq!(live.run(&mut f, &[], &sd_beside_windows()), 0, "{file}: {:?}", f.out);
+        let reasons: Vec<&String> = f.out.iter().filter(|l| l.starts_with("INFO Secure Boot is not set up")).collect();
+        assert_eq!(
+            reasons,
+            [&format!("INFO Secure Boot is not set up: another system's boot loader is on the EFI partition ({name}) and may stop starting unless Microsoft signed it")],
+            "{file}"
+        );
+        assert!(!inside(&f).iter().any(|c| c.contains("sbctl") || c.contains(secure_boot::UNIT)), "{file}: {:?}", inside(&f));
+        assert!(!std::path::Path::new(&format!("{}{}", live.target(), secure_boot::MARKER)).exists(), "{file}");
+        assert_eq!(plain(&f.out).last().unwrap(), "DONE", "{file}");
+    }
+}
+
+/// On systemd-boot as on GRUB: a two-part plan runs nothing of sbctl and writes nothing to the firmware before the Install click;
+/// bootctl ran before it, without firmware variables, and the keys come after it.
+#[test]
+fn on_systemd_boot_nothing_of_the_set_up_happens_before_the_install_click() {
+    use install_system::pyjson::{Dict, Py};
+    let (live, mut f) = sd_set_up("/boot", true);
+    let before = f.nvram.clone();
+    let full = plan().dumps();
+    let mut first = Dict::default();
+    for (k, v) in install_system::pyjson::loads(&full, 20).unwrap().as_dict().unwrap().iter() {
+        if k != "user" && k != "hostname" {
+            first.insert(k.clone(), v.clone());
+        }
+    }
+    first.insert("stage".into(), Py::Str("disk".into()));
+    assert_eq!(live.run(&mut f, &[], &format!("{}\n{full}\n", Py::Dict(first).dumps())), 0, "{:?}", f.out);
+    let (click, at_ready) = f.at_ready.clone().expect("READY");
+    assert_eq!(at_ready, before, "nothing written to the firmware before the click");
+    let early: Vec<String> = f.calls[..click].iter().map(|(a, _)| a.join(" ")).collect();
+    assert!(!early.iter().any(|c| c.contains("sbctl") || c.contains("efibootmgr") || c.contains("enroll")), "{early:?}");
+    assert!(early.iter().any(|c| c.contains("bootctl install") && c.contains("--variables=no")), "{early:?}");
+    assert!(f.out.iter().any(|l| l.starts_with("INFO Secure Boot is set up: ")), "decided before the click: {:?}", f.out);
+    let late: Vec<String> = f.calls[click..].iter().map(|(a, _)| a.join(" ")).collect();
+    assert!(late.iter().any(|c| c.contains("sbctl create-keys")) && late.iter().any(|c| c.contains("sbctl sign -s -o")), "{late:?}");
+}
+
+/// A signing that fails on systemd-boot is one warning, as on GRUB: nothing armed, and the install finishes.
+#[test]
+fn on_systemd_boot_a_failed_signing_is_one_warning_and_nothing_armed() {
+    for (failing, file) in [
+        (vec!["sbctl", "sign", "-s", "-o"], SD_PROGRAM),
+        (vec!["sbctl", "sign", "/boot/EFI/Linux/example-linux.efi"], "/boot/EFI/Linux/example-linux.efi"),
+    ] {
+        let (live, mut f) = sd_set_up("/boot", true);
+        f.fail.push(failing.iter().map(|s| s.to_string()).collect());
+        assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{failing:?}: {:?}", f.out);
+        let warns: Vec<&String> = f.out.iter().filter(|l| l.starts_with("WARN")).collect();
+        assert_eq!(
+            warns,
+            [&format!("WARN Secure Boot is not set up: sbctl could not sign {file}: failed (made up); the system starts as before")],
+            "{failing:?}"
+        );
+        assert!(!std::path::Path::new(&format!("{}{}", live.target(), secure_boot::MARKER)).exists(), "{failing:?}");
+        assert!(!inside(&f).iter().any(|c| c.contains(secure_boot::UNIT)), "{failing:?}");
+        assert_eq!(plain(&f.out).last().unwrap(), "DONE", "{failing:?}");
+    }
+}
+
 /// The first start's enrollment: its one try, on the new system's own files.
 mod first_start {
     use super::*;
@@ -535,5 +777,129 @@ mod first_start {
         assert_eq!(secure_boot::enroll_main(&root, &live.host, &mut f), 1);
         assert!(f.calls.is_empty() && f.out[0].starts_with("ERROR"), "{:?}", f.out);
         assert!(marker(&root), "not tried, so the marker stays for root's try");
+    }
+}
+
+/// The first start's enrollment on systemd-boot: the marker names the loader and the EFI partition; no TPM is needed; every
+/// unified kernel image the menu may start is checked besides sbctl's list.
+mod first_start_on_systemd_boot {
+    use super::*;
+
+    const UKIS: [&str; 3] = ["/boot/EFI/Linux/example-linux-lts.efi", "/boot/EFI/Linux/example-linux.efi", "/boot/snapshots/3/linux.efi"];
+
+    /// The new system as the install left it on systemd-boot (the EFI partition at /boot), with a snapshot entry's image, on a
+    /// computer in setup mode without a TPM; sbctl's answer: everything signed.
+    fn enrolling() -> (Live, fake::Fake, String) {
+        let live = Live::new();
+        firmware(&live, Some(0), Some(1));
+        std::fs::remove_dir_all(live.dir.path("tpm")).unwrap();
+        let root = live.dir.path("newroot");
+        live.dir.write("newroot/var/lib/yggdrasil-install/secure-boot-pending", "loader=systemd-boot\nesp=/boot\n");
+        live.dir.write(
+            "newroot/var/lib/sbctl/files.json",
+            &format!(
+                r#"{{"/boot/EFI/systemd/systemd-bootx64.efi": {{"file": "/boot/EFI/systemd/systemd-bootx64.efi", "output_file": "/boot/EFI/systemd/systemd-bootx64.efi"}},
+                    "{SD_PROGRAM}": {{"file": "{SD_PROGRAM}", "output_file": "{SD_SIGNED_COPY}"}}}}"#
+            ),
+        );
+        for uki in UKIS {
+            live.dir.write(&format!("newroot{uki}"), "MZ an image\n");
+        }
+        let mut f = live.fake();
+        let mut all = vec!["/boot/EFI/systemd/systemd-bootx64.efi", SD_SIGNED_COPY];
+        all.extend(UKIS);
+        f.answers.push((["env", "ESP_PATH=/boot", "sbctl", "verify", "--json"].map(String::from).to_vec(), signed(&all)));
+        (live, f, root)
+    }
+
+    fn enrolled(f: &fake::Fake) -> Vec<String> {
+        f.calls.iter().map(|(a, _)| a.join(" ")).filter(|c| c.contains("enroll-keys")).collect()
+    }
+
+    fn marker(root: &str) -> bool {
+        std::path::Path::new(&format!("{root}{}", secure_boot::MARKER)).exists()
+    }
+
+    #[test]
+    fn it_checks_every_image_and_enrolls_without_a_tpm() {
+        let (live, mut f, root) = enrolling();
+        assert_eq!(secure_boot::enroll_main(&root, &live.host, &mut f), 0, "{:?}", f.out);
+        let verify = f.calls.iter().map(|(a, _)| a.join(" ")).find(|c| c.contains("verify")).unwrap();
+        assert_eq!(
+            verify,
+            format!("env ESP_PATH=/boot sbctl verify --json /boot/EFI/systemd/systemd-bootx64.efi {SD_SIGNED_COPY} {}", UKIS.join(" "))
+        );
+        assert_eq!(enrolled(&f), ["sbctl enroll-keys --microsoft --ignore-immutable --firmware-builtin=db,KEK"]);
+        assert!(!marker(&root));
+    }
+
+    /// An image the menu may start that sbctl does not report as signed, a main one or a snapshot entry's: no enrollment.
+    #[test]
+    fn an_unsigned_image_stops_it() {
+        for unsigned in [UKIS[1], UKIS[2]] {
+            let (live, mut f, root) = enrolling();
+            let mut rest = vec!["/boot/EFI/systemd/systemd-bootx64.efi", SD_SIGNED_COPY];
+            rest.extend(UKIS.iter().filter(|u| **u != unsigned));
+            f.answers.clear();
+            f.answers.push((["env", "ESP_PATH=/boot", "sbctl", "verify", "--json"].map(String::from).to_vec(), signed(&rest)));
+            assert_eq!(secure_boot::enroll_main(&root, &live.host, &mut f), 1, "{unsigned}");
+            assert_eq!(f.out, [format!("WARN Secure Boot keys not enrolled: not signed: {unsigned}")], "{unsigned}");
+            assert!(enrolled(&f).is_empty() && !marker(&root), "{unsigned}");
+        }
+    }
+
+    /// A marker that is not as the install writes it: nothing runs, and it is gone all the same (one try).
+    #[test]
+    fn a_marker_it_cannot_read_stops_it() {
+        for text in ["loader=systemd-boot\n", "loader=systemd-boot\nesp=/boot\nkeys=/tmp\n", "esp=/boot\n"] {
+            let (live, mut f, root) = enrolling();
+            live.dir.write("newroot/var/lib/yggdrasil-install/secure-boot-pending", text);
+            assert_eq!(secure_boot::enroll_main(&root, &live.host, &mut f), 1, "{text:?}");
+            assert_eq!(f.out, ["WARN Secure Boot keys not enrolled: the marker is not as the install writes it"], "{text:?}");
+            assert!(f.calls.is_empty() && !marker(&root), "{text:?}");
+        }
+    }
+
+    /// An empty marker is GRUB's. On a system that starts through systemd-boot (it has /etc/kernel/cmdline: docs/CONTRACTS.md)
+    /// it is not what the install wrote there (a write cut short, say), so nothing runs: read as GRUB's, only sbctl's list would be
+    /// checked, and an unsigned image never seen. With a TPM, and sbctl's list reported signed where GRUB's EFI partition would be.
+    #[test]
+    fn an_empty_marker_on_systemd_boot_stops_it() {
+        let (live, mut f, root) = enrolling();
+        live.dir.write("newroot/var/lib/yggdrasil-install/secure-boot-pending", "");
+        live.dir.write("newroot/etc/kernel/cmdline", "quiet root=UUID=1234 rootflags=subvol=@ rw\n");
+        live.dir.write("tpm/tpm0/tpm_version_major", "2\n");
+        f.answers.clear();
+        f.answers.push((
+            ["env", "ESP_PATH=/boot/efi", "sbctl", "verify", "--json"].map(String::from).to_vec(),
+            signed(&["/boot/EFI/systemd/systemd-bootx64.efi", SD_SIGNED_COPY]),
+        ));
+        assert_eq!(secure_boot::enroll_main(&root, &live.host, &mut f), 1, "{:?}", f.out);
+        assert_eq!(f.out, ["WARN Secure Boot keys not enrolled: the marker is not as the install writes it"]);
+        assert!(f.calls.is_empty() && !marker(&root), "{:?}", f.calls);
+    }
+
+    /// No unified kernel image in /boot/EFI/Linux, as when the boot partition is not mounted beside an EFI partition at /efi
+    /// (sbctl's list then names nothing on it): the images the menu starts cannot be checked, so nothing runs.
+    #[test]
+    fn no_image_to_check_stops_it() {
+        let (live, mut f, root) = enrolling();
+        live.dir.write("newroot/var/lib/yggdrasil-install/secure-boot-pending", "loader=systemd-boot\nesp=/efi\n");
+        live.dir.write(
+            "newroot/var/lib/sbctl/files.json",
+            &format!(
+                r#"{{"/efi/EFI/systemd/systemd-bootx64.efi": {{"file": "/efi/EFI/systemd/systemd-bootx64.efi", "output_file": "/efi/EFI/systemd/systemd-bootx64.efi"}},
+                    "{SD_PROGRAM}": {{"file": "{SD_PROGRAM}", "output_file": "{SD_SIGNED_COPY}"}}}}"#
+            ),
+        );
+        std::fs::remove_dir_all(format!("{root}/boot")).unwrap();
+        f.answers.clear();
+        f.answers.push((
+            ["env", "ESP_PATH=/efi", "sbctl", "verify", "--json"].map(String::from).to_vec(),
+            signed(&["/efi/EFI/systemd/systemd-bootx64.efi", SD_SIGNED_COPY]),
+        ));
+        assert_eq!(secure_boot::enroll_main(&root, &live.host, &mut f), 1, "{:?}", f.out);
+        assert_eq!(f.out, ["WARN Secure Boot keys not enrolled: no unified kernel image is in /boot/EFI/Linux"]);
+        assert!(f.calls.is_empty() && !marker(&root), "{:?}", f.calls);
     }
 }

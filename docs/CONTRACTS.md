@@ -29,19 +29,21 @@ the system image lacks (mkarchiso empties its /boot) are copied from the same pa
 update. Used by: Labyrinth OS's installer integration (`memtest86+-efi`, so GRUB's memory tester entry is there from the first
 start).
 
-The installer integration may say `secure_boot = yes`: where the computer is in setup mode and has a TPM 2.0, the install makes the
+The installer integration may say `secure_boot = yes`: where the computer is in setup mode (and, on GRUB, has a TPM 2.0), the install makes the
 keys with `sbctl` (the OS's image carries it, no sbctl keys in `/var/lib/sbctl/keys` and no sbctl configuration of its own, and there is no other
-system's boot loader on the EFI partition), builds GRUB with `--disable-shim-lock --modules=tpm` for each copy it writes (an EFI partition kept as it was gets one), signs GRUB's files, the kernels and memtest, and enrolls the keys, Microsoft's too, once at the installed system's first
-start ([INSTALLER.md](INSTALLER.md), "Secure Boot"). A program of the OS that installs GRUB again (a rescue) gives it the same two
-options whenever the system has sbctl keys, and signs what it writes. An older Yggdrasil ignores the key and installs as it did. Used
-by: Labyrinth OS's installer integration.
+system's boot loader on the EFI partition), signs everything the firmware starts, and enrolls the keys, Microsoft's too, once at the installed system's first
+start ([INSTALLER.md](INSTALLER.md), "Secure Boot"). On GRUB it builds GRUB with `--disable-shim-lock --modules=tpm` for each copy it
+writes (an EFI partition kept as it was gets one) and signs GRUB's files, the kernels and memtest. A program of the OS that installs
+GRUB again (a rescue) gives it the same two options whenever the system has sbctl keys, and signs what it writes. On systemd-boot it
+signs systemd-boot's program and the images ("systemd-boot installs", below, says what a program that repairs it keeps signed). An
+older Yggdrasil ignores the key and installs as it did. Used by: Labyrinth OS's installer integration.
 
 The installer integration may say `boot_loader = systemd-boot`: the install then starts the system through systemd-boot and
 unified kernel images, keeping the contract below ("systemd-boot installs"); any other value, or none, is GRUB, as before.
 An older Yggdrasil ignores the key and installs GRUB, so an OS that names it ships with a Yggdrasil that has it. On
 systemd-boot an encrypted disk needs start-up images built with systemd (the image's mkinitcpio.conf names the `systemd`
 hook; otherwise the plan is refused before anything changes), and what the OS's clean-up and drop-ins leave must keep the
-`systemd` and `sd-encrypt` hooks in every image ("systemd-boot installs", below). Secure Boot is not set up. Used by: no OS at present
+`systemd` and `sd-encrypt` hooks in every image ("systemd-boot installs", below). Used by: no OS at present
 (Labyrinth OS's and LykanOS's installer integrations name no boot loader, so both install GRUB).
 
 The recovery integration may say `rollback`, a program that takes `list`, a restore point's number and `undo`, and `boot_menu`,
@@ -79,6 +81,19 @@ What a system installed on systemd-boot looks like, for the programs that keep i
 - `loader/loader.conf` is on the EFI partition, the only place systemd-boot reads it: `/boot/loader/loader.conf`, or
   `/efi/loader/loader.conf` beside a boot partition. The installer writes `timeout 2`, `editor no` and `default <id>-*.efi`;
   the OS's finishing program may narrow `default` to one image.
+- Once the install has made sbctl's keys (`/var/lib/sbctl/keys`, for an OS with `secure_boot = yes`), nothing the firmware
+  starts may be unsigned. sbctl's list (`/var/lib/sbctl/files.json`) holds, each signed with `sbctl sign -s`, systemd-boot's
+  program on the EFI partition (`EFI/systemd/systemd-bootx64.efi`), the fallback copy `EFI/BOOT/BOOTX64.EFI` when the
+  installer formatted the EFI partition, memtest (`/boot/memtest86+/memtest86x64.efi`) when it is there, and
+  `/usr/lib/systemd/boot/efi/systemd-bootx64.efi` with its signed copy `systemd-bootx64.efi.signed` beside it as the output
+  (`sbctl sign -s -o`), which bootctl install and update copy whenever it is there. The unified kernel images are never in the
+  list: mkinitcpio's sbctl hook signs every image it builds, and the snapshot keeper signs its own with `sbctl sign -o`, never
+  `-s`. A `/boot/vmlinuz-*` is never signed. The installed system's first start checks, before it enrolls the keys, every file
+  in sbctl's list and every `.efi` file under `/boot/EFI/Linux` and `/boot/snapshots`, and enrolls nothing when
+  `/boot/EFI/Linux` has none. A program of the OS that repairs the boot files (a rescue) does it inside the installed system,
+  with its keys: `bootctl install` (or, on an EFI partition another system shares, the program copied as the installer copies
+  it, the `.efi.signed` file when there is one), `mkinitcpio -P`, then `sbctl sign-all` when the keys exist, and signs any
+  image it writes itself without `-s`.
 - A system starts through systemd-boot when `/etc/kernel/cmdline` exists; otherwise it is on GRUB.
 
 Used by: Labyrinth OS (its clean-up and finishing programs, its snapshot keeper, rollback and rescue) and Settings > Restore.
