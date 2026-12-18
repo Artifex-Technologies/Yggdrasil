@@ -20,6 +20,11 @@ Commands:
   gpuunlock bench --baseline  the same on the locked card at its default watts, kept as the baseline the unlock is judged by
                               (root; arming waits for it)
 
+The one-try entry is GRUB's. On a system that starts through systemd-boot (it has /etc/kernel/cmdline) the state is
+systemd-boot and arming is refused; nothing reads or writes GRUB's files there and grub-mkconfig is never run, even when the
+grub package left them behind. A state recorded before comes first (a result, or an arming an earlier version made there,
+which `disarm` cancels: its entry.cfg is removed without grub-mkconfig), and arm_blocker then says why arming is refused.
+
 How an attempt is followed: `arm` writes `armed`. A start through the one-try entry has the module's option in /proc/cmdline:
 early in that start `boot` turns `armed` into `trying` with this start's boot id. Once the desktop is up, `verify` reads the
 module's own result from the kernel log, checks the card, removes `trying` and takes the entry out of the menu. If the computer

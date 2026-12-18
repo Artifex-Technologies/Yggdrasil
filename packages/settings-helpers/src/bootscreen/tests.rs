@@ -1,6 +1,11 @@
 //! The Python script's tests (helpers/tests/test_bootscreen.py), carried over: GRUB's kernel options, the OS's own
 //! animation (its own tests, and the mkinitcpio drop-ins' with them, are in yggdrasil-conf), a picture decoded only from plain
-//! formats.
+//! formats. Then `set` on a made-up GRUB system and a made-up systemd-boot one (no program is run: a stand-in writes each one
+//! down), and what `ready` reads on systemd-boot.
+
+use std::cell::RefCell;
+use std::os::unix::fs::PermissionsExt;
+use std::rc::Rc;
 
 use super::*;
 use crate::testutil::TempDir;
@@ -12,6 +17,7 @@ fn paths(d: &TempDir) -> Paths {
         dropin: d.p("dropin.conf"),
         nvidia_dropin: d.p("nvidia.conf"),
         grub_default: d.p("grub"),
+        root: d.p("root"),
     }
 }
 
@@ -147,6 +153,7 @@ fn a_12_mp_photo_peak() {
         dropin: String::new(),
         nvidia_dropin: String::new(),
         grub_default: String::new(),
+        root: String::new(),
     };
     let hwm = || std::fs::read_to_string("/proc/self/status").unwrap().lines().find(|l| l.starts_with("VmHWM")).unwrap().to_string();
     std::fs::write("/proc/self/clear_refs", "5").unwrap();
@@ -175,4 +182,261 @@ fn the_shrink_matches_images_resize() {
         let worst = ours.as_raw().iter().zip(theirs.as_raw()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
         assert!(worst <= 1, "{w}x{h}: off by {worst}");
     }
+}
+
+// ---- set, on GRUB and on systemd-boot
+
+const GRUB: &str = "GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX_DEFAULT='quiet loglevel=3'\nGRUB_CMDLINE_LINUX=\"\"\n";
+/// What the installer writes to /etc/kernel/cmdline on systemd-boot (no "splash")
+const BASE: &str = "quiet root=UUID=3118e509 rootflags=subvol=@ rw\n";
+
+type Calls = Rc<RefCell<Vec<Vec<String>>>>;
+
+/// A stand-in for the system that runs nothing: each program is written down in `calls` and answers with exit code 0, or
+/// with 1 and "NAME failed" on standard error when its name is in `fail`.
+fn host(calls: &Calls, fail: &[&str]) -> Host {
+    let (calls, fail) = (calls.clone(), fail.iter().map(|f| f.to_string()).collect::<Vec<_>>());
+    Host {
+        run: Box::new(move |argv| {
+            calls.borrow_mut().push(argv.iter().map(|a| a.to_string()).collect());
+            Ok(if fail.iter().any(|f| f == argv[0]) {
+                py::Output { code: 1, stdout: String::new(), stderr: format!("{} failed\n", argv[0]) }
+            } else {
+                py::Output::default()
+            })
+        }),
+        is_root: true,
+    }
+}
+
+/// A made-up system for `set`: no branding (Plymouth's spinner is the animation), GRUB's settings without "splash" (on a
+/// systemd-boot system too: the grub package left them), and on systemd-boot the installer's kernel options file.
+fn world(d: &TempDir, systemd_boot: bool) -> Paths {
+    std::fs::create_dir_all(d.0.join("themes")).unwrap();
+    std::fs::create_dir_all(d.0.join("int")).unwrap();
+    std::fs::create_dir_all(d.0.join("root/etc")).unwrap();
+    std::fs::write(d.0.join("grub"), GRUB).unwrap();
+    if systemd_boot {
+        std::fs::create_dir_all(d.0.join("root/etc/kernel")).unwrap();
+        std::fs::write(d.0.join("root/etc/kernel/cmdline"), BASE).unwrap();
+    }
+    paths(d)
+}
+
+fn argv(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| w.to_string()).collect()
+}
+
+fn mode(path: &str) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+#[test]
+fn set_on_grub_is_what_it_was() {
+    let d = TempDir::new();
+    let p = world(&d, false);
+    let calls = Calls::default();
+    assert_eq!(
+        set(&p, &host(&calls, &[]), "animation", None).unwrap(),
+        Ok("boot screen: animation (spinner); shows from the next start".into())
+    );
+    let grub = std::fs::read_to_string(&p.grub_default).unwrap();
+    assert_eq!(grub, "GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX_DEFAULT='quiet loglevel=3 splash'\nGRUB_CMDLINE_LINUX=\"\"\n");
+    assert_eq!(std::fs::read_to_string(d.p("grub.before-bootscreen")).unwrap(), GRUB, "the old file kept");
+    assert_eq!(std::fs::read_to_string(&p.dropin).unwrap(), DROPIN_TEXT, "Plymouth in the start-up image");
+    assert!(!Path::new(&p.nvidia_dropin).exists(), "no NVIDIA driver loaded");
+    assert_eq!(
+        *calls.borrow(),
+        [
+            argv(&["grub-mkconfig", "-o", "/boot/grub/grub.cfg"]),
+            argv(&["plymouth-set-default-theme", "spinner"]),
+            argv(&["mkinitcpio", "-P"])
+        ]
+    );
+    assert!(!d.0.join("root/etc/cmdline.d").exists(), "no drop-in for the kernel's command line on GRUB");
+
+    // "splash" is there now: GRUB is left alone, the backup too
+    calls.borrow_mut().clear();
+    std::fs::write(d.p("grub.before-bootscreen"), "older\n").unwrap();
+    assert_eq!(
+        set(&p, &host(&calls, &[]), "messages", None).unwrap(),
+        Ok("boot screen: messages (details); shows from the next start".into())
+    );
+    assert_eq!(std::fs::read_to_string(&p.grub_default).unwrap(), grub);
+    assert_eq!(std::fs::read_to_string(d.p("grub.before-bootscreen")).unwrap(), "older\n");
+    assert_eq!(*calls.borrow(), [argv(&["plymouth-set-default-theme", "details"]), argv(&["mkinitcpio", "-P"])]);
+
+    // a change while a kept file is there: that file stays as it is (only the first change keeps one)
+    std::fs::write(&p.grub_default, GRUB).unwrap();
+    calls.borrow_mut().clear();
+    assert_eq!(
+        set(&p, &host(&calls, &[]), "animation", None).unwrap(),
+        Ok("boot screen: animation (spinner); shows from the next start".into())
+    );
+    assert_eq!(std::fs::read_to_string(&p.grub_default).unwrap(), grub);
+    assert_eq!(std::fs::read_to_string(d.p("grub.before-bootscreen")).unwrap(), "older\n", "kept once");
+    assert_eq!(
+        *calls.borrow(),
+        [
+            argv(&["grub-mkconfig", "-o", "/boot/grub/grub.cfg"]),
+            argv(&["plymouth-set-default-theme", "spinner"]),
+            argv(&["mkinitcpio", "-P"])
+        ]
+    );
+
+    // grub-mkconfig fails: GRUB's settings put back from the kept file, nothing else run
+    std::fs::write(&p.grub_default, GRUB).unwrap();
+    std::fs::remove_file(d.p("grub.before-bootscreen")).unwrap();
+    calls.borrow_mut().clear();
+    assert_eq!(
+        set(&p, &host(&calls, &["grub-mkconfig"]), "animation", None).unwrap(),
+        Err("GRUB could not be updated, nothing was changed: grub-mkconfig failed".into())
+    );
+    assert_eq!(std::fs::read_to_string(&p.grub_default).unwrap(), GRUB);
+    assert_eq!(*calls.borrow(), [argv(&["grub-mkconfig", "-o", "/boot/grub/grub.cfg"])]);
+
+    // mkinitcpio fails: the same message as before
+    calls.borrow_mut().clear();
+    assert_eq!(
+        set(&p, &host(&calls, &["mkinitcpio"]), "messages", None).unwrap(),
+        Err("the start-up image could not be rebuilt: mkinitcpio failed".into())
+    );
+
+    // not root: nothing is run
+    calls.borrow_mut().clear();
+    let mut h = host(&calls, &[]);
+    h.is_root = false;
+    assert_eq!(set(&p, &h, "animation", None).unwrap(), Err("bootscreen set needs root (Settings runs it with pkexec)".into()));
+    assert!(calls.borrow().is_empty());
+}
+
+#[test]
+fn set_on_systemd_boot_writes_the_drop_in_and_never_touches_grub() {
+    let d = TempDir::new();
+    let p = world(&d, true);
+    let picture = d.p("mine.png");
+    image::RgbImage::new(8, 8).save(&picture).unwrap();
+    let dropin = d.p("root/etc/cmdline.d/yggdrasil-bootscreen.conf");
+    // every choice adds "splash" on GRUB, and none takes it away: each one writes the drop-in here
+    for (what, arg, theme) in
+        [("animation", None, "spinner"), ("messages", None, "details"), ("picture", Some(picture.as_str()), "yggdrasil-picture")]
+    {
+        let calls = Calls::default();
+        let _ = std::fs::remove_file(&dropin);
+        assert_eq!(
+            set(&p, &host(&calls, &[]), what, arg).unwrap(),
+            Ok(format!("boot screen: {what} ({theme}); shows from the next start"))
+        );
+        assert_eq!(std::fs::read_to_string(&dropin).unwrap(), CMDLINE_TEXT, "{what}");
+        assert_eq!(mode(&dropin), 0o644, "{what}");
+        assert_eq!(mode(&d.p("root/etc/cmdline.d")), 0o755, "{what}");
+        assert_eq!(
+            *calls.borrow(),
+            [argv(&["plymouth-set-default-theme", theme]), argv(&["mkinitcpio", "-P"])],
+            "{what}: no grub-mkconfig"
+        );
+        assert_eq!(std::fs::read_to_string(&p.grub_default).unwrap(), GRUB, "{what}: the grub package's file is not touched");
+        assert!(!d.0.join("grub.before-bootscreen").exists(), "{what}");
+        assert_eq!(std::fs::read_to_string(&p.dropin).unwrap(), DROPIN_TEXT, "{what}: Plymouth in the start-up image");
+    }
+    assert_eq!(std::fs::read_to_string(d.p("root/etc/kernel/cmdline")).unwrap(), BASE, "the installer's file is not touched");
+    assert_eq!(std::fs::read_dir(d.p("root/etc/cmdline.d")).unwrap().count(), 1, "no temporary file left");
+    let mut want = CMDLINE_TEXT.lines().filter(|l| !l.starts_with('#'));
+    assert_eq!((want.next(), want.next()), (Some("splash"), None), "the drop-in adds exactly one word");
+}
+
+#[test]
+fn a_failed_rebuild_on_systemd_boot_keeps_the_drop_in() {
+    let d = TempDir::new();
+    let p = world(&d, true);
+    let calls = Calls::default();
+    assert_eq!(
+        set(&p, &host(&calls, &["mkinitcpio"]), "animation", None).unwrap(),
+        Err("the start-up image could not be rebuilt (the boot screen's kernel option stays in /etc/cmdline.d/yggdrasil-bootscreen.conf \
+             for the next build): mkinitcpio failed"
+            .into())
+    );
+    assert_eq!(std::fs::read_to_string(d.p("root/etc/cmdline.d/yggdrasil-bootscreen.conf")).unwrap(), CMDLINE_TEXT);
+    assert_eq!(*calls.borrow(), [argv(&["plymouth-set-default-theme", "spinner"]), argv(&["mkinitcpio", "-P"])]);
+    assert_eq!(std::fs::read_to_string(&p.grub_default).unwrap(), GRUB);
+}
+
+#[test]
+fn the_drop_in_is_never_written_through_a_link() {
+    let d = TempDir::new();
+    let p = world(&d, true);
+    let victim = d.p("victim");
+    std::fs::write(&victim, "mine\n").unwrap();
+    std::fs::create_dir_all(d.p("root/etc/cmdline.d")).unwrap();
+    std::fs::set_permissions(d.p("root/etc/cmdline.d"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    for name in ["yggdrasil-bootscreen.conf", ".yggdrasil-bootscreen.conf.tmp"] {
+        std::os::unix::fs::symlink(&victim, d.p(&format!("root/etc/cmdline.d/{name}"))).unwrap();
+    }
+    let calls = Calls::default();
+    assert!(set(&p, &host(&calls, &[]), "animation", None).unwrap().is_ok());
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "mine\n");
+    let dropin = d.p("root/etc/cmdline.d/yggdrasil-bootscreen.conf");
+    assert!(std::fs::symlink_metadata(&dropin).unwrap().file_type().is_file(), "the link is replaced by the file");
+    assert_eq!(std::fs::read_to_string(&dropin).unwrap(), CMDLINE_TEXT);
+    assert!(!d.0.join("root/etc/cmdline.d/.yggdrasil-bootscreen.conf.tmp").exists());
+    assert_eq!(mode(&d.p("root/etc/cmdline.d")), 0o700, "a folder that is there keeps its mode");
+}
+
+#[test]
+fn ready_on_systemd_boot_reads_what_the_next_images_are_built_with() {
+    let d = TempDir::new();
+    let p = world(&d, true);
+    std::fs::write(&p.dropin, DROPIN_TEXT).unwrap(); // Plymouth is in the start-up image
+    let put = |rel: &str, text: &str| {
+        let f = d.0.join("root").join(rel);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, text).unwrap();
+    };
+    let clear = || {
+        let _ = std::fs::remove_dir_all(d.p("root/etc/cmdline.d"));
+        std::fs::write(d.p("root/etc/kernel/cmdline"), BASE).unwrap();
+    };
+    std::fs::write(&p.grub_default, "GRUB_CMDLINE_LINUX_DEFAULT='quiet splash'\n").unwrap();
+    assert!(!ready(&p).unwrap(), "GRUB's settings are not what systemd-boot starts with");
+    put("etc/cmdline.d/yggdrasil-bootscreen.conf", CMDLINE_TEXT);
+    assert!(ready(&p).unwrap(), "Yggdrasil's drop-in");
+    for (rel, text, want) in [
+        ("etc/kernel/cmdline", "quiet splash rw\n", true),
+        ("etc/cmdline.d/labyrinth-x.conf", "loglevel=3\nsplash\n", true),
+        ("etc/cmdline.d/sub/deeper/x.conf", "splash", true),
+        // mkinitcpio keeps only lines that do not start with "#"
+        ("etc/cmdline.d/x.conf", "# splash\n", false),
+        ("etc/cmdline.d/x.conf", " # splash\n", true),
+        ("etc/kernel/cmdline", "#quiet splash\nrw\n", false),
+        // the word itself
+        ("etc/cmdline.d/x.conf", "splash=silent nosplash plymouth.splash\n", false),
+        ("etc/cmdline.d/x.conf", "quiet\tsplash\r\n", true),
+        // only *.conf files
+        ("etc/cmdline.d/x.conf.off", "splash\n", false),
+        ("etc/cmdline.d/x", "splash\n", false),
+    ] {
+        clear();
+        put(rel, text);
+        assert_eq!(ready(&p).unwrap(), want, "{rel}: {text:?}");
+    }
+    // links: to a file counts (find -xtype f), a folder through a link is not entered
+    clear();
+    put("elsewhere/a.conf", "splash\n");
+    std::fs::create_dir_all(d.p("root/etc/cmdline.d")).unwrap();
+    std::os::unix::fs::symlink(d.p("root/elsewhere"), d.p("root/etc/cmdline.d/linked")).unwrap();
+    assert!(!ready(&p).unwrap(), "a folder through a link");
+    std::os::unix::fs::symlink(d.p("root/elsewhere/a.conf"), d.p("root/etc/cmdline.d/b.conf")).unwrap();
+    assert!(ready(&p).unwrap(), "a link to a file");
+}
+
+#[test]
+fn ready_on_grub_reads_grubs_settings_only() {
+    let d = TempDir::new();
+    let p = world(&d, false);
+    std::fs::write(&p.dropin, DROPIN_TEXT).unwrap();
+    std::fs::create_dir_all(d.p("root/etc/cmdline.d")).unwrap();
+    std::fs::write(d.p("root/etc/cmdline.d/yggdrasil-bootscreen.conf"), CMDLINE_TEXT).unwrap();
+    assert!(!ready(&p).unwrap(), "a drop-in is not GRUB's settings");
+    std::fs::write(&p.grub_default, grub_splash(GRUB)).unwrap();
+    assert!(ready(&p).unwrap());
 }
