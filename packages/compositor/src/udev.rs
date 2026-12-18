@@ -1654,6 +1654,9 @@ fn device_changed(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode) {
     for o in added {
         if app.output_back(&o.name()) {
             eprintln!("yggdrasil-compositor: {} came back: kept as it was", o.name());
+            // it may be at another mode now (scan, when the one it had is no longer offered), which Smithay told XWayland as
+            // the screen's own: X11 programs are told the screens in their pixels again (xwayland.rs)
+            app.follow_scale();
             continue;
         }
         let scale = default_scale_of(&o);
