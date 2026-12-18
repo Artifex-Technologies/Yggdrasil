@@ -42,6 +42,11 @@ An older Yggdrasil ignores the key and installs GRUB, so an OS that names it shi
 systemd-boot an encrypted plan is refused before anything changes, and Secure Boot is not set up. Used by: no OS at present
 (Labyrinth OS's and LykanOS's installer integrations name no boot loader, so both install GRUB).
 
+The recovery integration may say `rollback`, a program that takes `list`, a restore point's number and `undo`, and `boot_menu`,
+in words, which restore points the boot menu of a system that starts through systemd-boot offers as older versions; Settings >
+Restore points then says how to use them ([INTEGRATIONS.md](INTEGRATIONS.md), "recovery"). An older Yggdrasil ignores both.
+Used by: no operating system at present (Labyrinth OS's file names only `undo_update`).
+
 ### systemd-boot installs
 
 What a system installed on systemd-boot looks like, for the programs that keep it starting afterwards
