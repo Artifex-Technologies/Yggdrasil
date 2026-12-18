@@ -282,6 +282,14 @@ pub struct Fake {
     pub at_ready: Option<(usize, Vec<String>)>,
 }
 
+/// systemd-boot's program in the new system.
+pub const SYSTEMD_BOOT: &str = "usr/lib/systemd/boot/efi/systemd-bootx64.efi";
+
+/// A partition's made-up PARTUUID (blkid -s PARTUUID).
+pub fn partuuid_of(dev: &str) -> String {
+    format!("PARTUUID-OF-{}", dev.replace('/', "_"))
+}
+
 /// How long each made-up program takes, and the copy.
 pub const TICK: u64 = 10;
 pub const COPY_MS: u64 = 15_000;
@@ -375,10 +383,27 @@ impl Fake {
         }
     }
 
-    /// A boot entry added as efibootmgr -c adds it (the next free number).
+    /// A boot entry added as efibootmgr -c adds it (the next free number), its partition by number and PARTUUID.
     fn add_boot_entry(&mut self, disk: &str, part: &str, label: &str, file: &str) {
         let n = self.nvram.len();
-        self.nvram.push(format!("Boot{n:04X}* {label}\tHD({part},GPT,{disk})/{file}"));
+        let partuuid = part.parse().map_or("?".into(), |n| partuuid_of(&part_name(disk, n)));
+        self.nvram.push(format!("Boot{n:04X}* {label}\tHD({part},GPT,{partuuid})/{file}"));
+    }
+
+    /// An image whose start-up presets make UKIs where systemd-boot's menu finds them (/boot/EFI/Linux/<id>-<kernel>.efi, as
+    /// an OS's clean-up writes them), their images in a folder of their own, and systemd-boot's program.
+    pub fn uki_presets(&mut self, id: &str) {
+        self.medium.retain(|(p, _)| !p.starts_with("etc/mkinitcpio.d/"));
+        for kernel in ["linux", "linux-lts"] {
+            self.medium.push((
+                format!("etc/mkinitcpio.d/{kernel}.preset"),
+                format!(
+                    "ALL_kver=\"/boot/vmlinuz-{kernel}\"\nPRESETS=('default')\ndefault_image=\"/var/lib/{id}/boot/initramfs-{kernel}.img\"\ndefault_uki=\"/boot/EFI/Linux/{id}-{kernel}.efi\"\n"
+                ),
+            ));
+        }
+        self.medium.push((format!("var/lib/{id}/boot/initramfs-linux.img"), "an older image\n".into()));
+        self.medium.push((SYSTEMD_BOOT.into(), "MZ systemd-boot\n".into()));
     }
 
     /// The `efibootmgr -c` calls (each adds a firmware boot entry).
@@ -573,7 +598,9 @@ impl Fake {
                 d.table = "gpt".into();
                 d.parts.clear();
                 if a.iter().any(|x| x == "--wipe-partitions") {
-                    let esp = GB / 512;
+                    // the EFI partition's size as the layout gives it (size=NGiB)
+                    let gib = stdin.unwrap_or("").split(['=', ',', '\n']).skip_while(|w| *w != "size").nth(1);
+                    let esp = gib.and_then(|g| g.strip_suffix("GiB")?.parse::<i128>().ok()).expect("the EFI partition's size") * GB / 512;
                     d.parts.push(Partition {
                         n: 1,
                         start: 2048,
@@ -704,6 +731,37 @@ impl Fake {
                 self.add_boot_entry(disk, part, label, file);
                 out(0, "", "")
             }
+            // mkinitcpio -p builds what the preset's PRESETS name: for `default`, its UKI where default_uki says (when it says)
+            ["mkinitcpio", "-p", preset] => {
+                let text = std::fs::read_to_string(format!("{}/etc/mkinitcpio.d/{preset}.preset", self.target)).unwrap_or_default();
+                let value = |key: &str| {
+                    text.lines().filter_map(|l| l.strip_prefix(key)?.strip_prefix('=')).next_back().map(|v| v.trim_matches('"'))
+                };
+                if let (true, Some(uki)) = (value("PRESETS").is_some_and(|p| p.contains("'default'")), value("default_uki")) {
+                    let p = format!("{}{uki}", self.target);
+                    std::fs::create_dir_all(Path::new(&p).parent().unwrap()).unwrap();
+                    std::fs::write(p, format!("MZ {preset}'s unified kernel image\n")).unwrap();
+                }
+                out(0, "", "")
+            }
+            // bootctl install puts the new system's systemd-boot on the EFI partition, its fallback copy too, and its marker and
+            // settings (in a chroot it says nothing when it cannot: --graceful)
+            ["bootctl", "install", esp, ..] => {
+                let esp = format!("{}{}", self.target, esp.strip_prefix("--esp-path=").unwrap_or(""));
+                if let Ok(program) = std::fs::read(format!("{}/{SYSTEMD_BOOT}", self.target)) {
+                    for (path, data) in [
+                        ("EFI/systemd/systemd-bootx64.efi", program.clone()),
+                        ("EFI/BOOT/BOOTX64.EFI", program),
+                        ("loader/entries.srel", b"type1\n".to_vec()),
+                        ("loader/loader.conf", b"#timeout 3\n#console-mode keep\n".to_vec()),
+                    ] {
+                        let p = format!("{esp}/{path}");
+                        std::fs::create_dir_all(Path::new(&p).parent().unwrap()).unwrap();
+                        std::fs::write(p, data).unwrap();
+                    }
+                }
+                out(0, "", "")
+            }
             // GRUB registers itself unless told not to (--no-nvram) or installing the fallback copy (--removable)
             ["grub-install", rest @ ..] if !rest.iter().any(|x| *x == "--no-nvram" || *x == "--removable") => {
                 let label = rest.iter().find_map(|x| x.strip_prefix("--bootloader-id=")).unwrap_or("grub");
@@ -815,6 +873,8 @@ impl System for Fake {
                 let dev = argv.last().unwrap().clone();
                 if argv[2] == "TYPE" {
                     out(0, &format!("{}\n", self.fs.get(&dev).cloned().unwrap_or_else(|| "ext4".into())), "")
+                } else if argv[2] == "PARTUUID" {
+                    out(0, &format!("{}\n", partuuid_of(&dev)), "")
                 } else {
                     out(0, &format!("UUID-OF-{}\n", dev.replace('/', "_")), "")
                 }

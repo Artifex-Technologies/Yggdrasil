@@ -15,7 +15,10 @@ Installed as `/usr/bin/yggdrasil-install-system` (package `yggdrasil-installer`)
   install taking them from there;
 - the files a package keeps in /boot that the system image lacks, copied from the live medium and checked against the
   package's record, for the packages the OS names (`boot_files_from_medium`);
-- Secure Boot set up for an OS that asks (`secure_boot = yes`): its own keys, a GRUB built for it, signed boot files, the keys enrolled once at the new
+- the boot loader the OS names (`boot_loader`): GRUB, or systemd-boot with unified kernel images, its command line in
+  `/etc/kernel/cmdline` and `/boot` on the EFI partition or on a boot partition (XBOOTLDR) beside it (docs/INSTALLER.md,
+  "On systemd-boot");
+- Secure Boot set up for an OS on GRUB that asks (`secure_boot = yes`): its own keys, a GRUB built for it, signed boot files, the keys enrolled once at the new
   system's first start by `--secure-boot-enroll` (docs/INSTALLER.md, "Secure Boot");
 - an optional part not chosen never removes a package of the OS's base system (the list the OS names in `base_packages`);
 - an encrypted disk's key slots: the key file's made first with luksFormat and the password's (Argon2id) added before the
@@ -33,7 +36,8 @@ docs/INSTALLER.md describes the plan, the steps and the contract with the window
 | `src/conf.rs` | the integration file and os-release, and the OS's values |
 | `src/disks.rs` | `--disks` and the check of the chosen disk (lsblk), free space |
 | `src/catalog.rs` | the browsers, optional parts and components lists |
-| `src/install.rs` | the steps |
+| `src/install.rs` | the steps, and where each partition is mounted for the OS's boot loader (`Layout`) |
+| `src/systemd_boot.rs` | for an OS on systemd-boot: `/etc/kernel/cmdline`, the presets' check, `bootctl install` or a kept EFI partition's files, loader.conf and the update unit (tests: the module's own and `tests/install.rs`) |
 | `src/prefetch.rs` | `--prefetch`, and the install's use of what it fetched (tests: `tests/prefetch.rs`) |
 | `src/timing.rs` | the install's clock: the milliseconds on the `STEP` lines and the timing record |
 | `src/boot_files.rs` | `boot_files_from_medium`: a package's files in /boot from the live medium, checked against its record (pacman's mtree) as `pacman -Qkk` checks them (tests: the module's own and `tests/install.rs`) |
@@ -41,7 +45,7 @@ docs/INSTALLER.md describes the plan, the steps and the contract with the window
 | `src/unattended.rs`, `units/yggdrasil-install-unattended.service` | `--unattended`, for virtual-machine tests only: the plan from a drive of its own (tests: `tests/unattended.rs`) |
 | `units/yggdrasil-secure-boot-enroll.service` | the installed system's one-time enrollment of the Secure Boot keys (`--secure-boot-enroll`), enabled by the install only when everything is signed |
 | `src/secure_boot.rs` | for an OS with `secure_boot = yes`: the decision (from Secure Boot's state, which is yggdrasil-conf's `secure_boot`, also said at the end of step 1), GRUB's options, the files to sign, sbctl's check and the first start's enrollment (`--secure-boot-enroll`; tests: the module's own and `tests/secure_boot.rs`) |
-| `src/esp.rs` | the EFI partition's room: the free space on a kept one's FAT (counted in its FAT, as root), checked against what the install writes there; the window checks the same |
+| `src/esp.rs` | the EFI partition's room: the free space on a kept one's FAT (counted in its FAT, as root), checked against what the install writes there, and the size of a partition that holds `/boot` on systemd-boot; the window checks the same |
 | `src/ntfs.rs` | Windows' NTFS partition: what it can give (ntfsresize --info, with 20 GB or a tenth kept free), whether Windows left it in use (its hibernation file and journal read as libntfs-3g reads them), `--probe`, and the shrink (tests: the module's own, `tests/install.rs`, and `tests/ntfs_images.rs` with the real ntfsprogs on image files) |
 | `src/lock.rs` | one install at a time: the lock it holds for its whole run, and the window's look at it (tests: the module's own and `tests/install.rs`) |
 | `src/sys.rs` | running programs, the clock, its output (to the journal once the window is gone); the tests put a made-up computer in its place |
@@ -84,7 +88,9 @@ cannot be closed, after a stop too. Tests: `the_install_mounts_in_a_namespace_of
   with exit code 1 and one line on standard error; inside the install it says `ERROR unexpected: ...` and unmounts.
 - Whole numbers beyond 10^30 are worked with as 10^30 (their text is kept for messages): no disk is that big.
 - The OS's own lists with a lone surrogate or more than 512 levels are read as no list.
-- Nothing in the tests runs a real disk tool: what partitioning, LUKS, file systems and GRUB do to a real disk is checked as
+- On systemd-boot the disk is not encrypted (an encrypted plan is refused before anything changes) and Secure Boot is not
+  set up.
+- Nothing in the tests runs a real disk tool: what partitioning, LUKS, file systems and the boot loader do to a real disk is checked as
   the exact commands, arguments and standard input; that they install a working system I check in a virtual machine
   (docs/INSTALLER.md).
 
@@ -103,7 +109,9 @@ runs four tests on them (without both variables they pass at once):
   `base_packages` list installed; fails if a base package is removed;
 - `an_os_s_settings_make_its_install`: its name, system image, target and encrypted system's name follow the integration
   file and the image's os-release; its `reserved_logins` and the live medium's own account (the image's sysusers.d) are
-  refused; an encrypted install writes GRUB's name and kernel options and gives the new account its `groups`;
+  refused; an install gives the new account its `groups` and starts the kernel with its `kernel_options`: on GRUB an
+  encrypted one, which writes GRUB's name and opens the disk under it, on systemd-boot (`boot_loader`) an unencrypted one,
+  whose `/etc/kernel/cmdline` starts with them and whose loader.conf names the OS's images;
 - `an_os_s_browsers_are_offered_and_chosen_as_listed`: every browser on its list is read, has packages or a Flathub app and
   a launcher; what choosing each one removes and installs; the plan's checks; an install with each one chosen sets it in the
   image's own mimeapps.list and dock and leaves the rest of them as they were;
