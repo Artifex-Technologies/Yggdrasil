@@ -2,8 +2,8 @@
 //! aside: powerlimit is packages/power-helpers'), and the grub.d fragment's checks, now `grub-entry`: identity matching, the
 //! support table, what blocks arming, the one-try boot entry, arming with every outside program faked, the attempt markers
 //! across starts, the module's own result, the heat watch and the power hold; on a system that starts through systemd-boot,
-//! arming refused and GRUB left alone. Nothing on the system is read or touched (a fake /sys, /proc and /etc, a temporary
-//! state folder, a fake runner).
+//! arming refused, a state recorded before shown first (an earlier version's arming cancelled) and GRUB left alone. Nothing
+//! on the system is read or touched (a fake /sys, /proc and /etc, a temporary state folder, a fake runner).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -807,36 +807,75 @@ fn on_systemd_boot_arming_is_refused_and_grub_left_alone() {
 }
 
 #[test]
-fn on_systemd_boot_grub_mkconfig_never_runs() {
-    // an entry and an arming that this helper never writes there: cancelling and the desktop's check leave GRUB alone
+fn on_systemd_boot_an_arming_from_before_is_shown_as_it_is_and_cancelled_without_grub() {
+    // what an earlier version left there (it armed whenever GRUB's menu was there): the arming, its entry, its power hold
     let t = on_systemd_boot();
     put(&t.state("entry.cfg"), GOOD_ENTRY);
     put(&t.state("armed"), r#"{"boot_id": "aaaa-1111"}"#);
     put(&t.state("power-hold"), "{}");
-    assert_eq!(t.g.cmd_disarm().unwrap(), 0);
-    assert!(!t.exists("armed") && !t.exists("power-hold"));
+    let s = t.status();
+    assert_eq!((&s["state"], &s["reason"]), (&json!("armed"), &json!(SYSTEMD_BOOT_ARMED_REASON)), "no entry to pick in a menu");
+    assert_eq!(s["arm_blocker"], json!(SYSTEMD_BOOT_REASON));
+    t.g.cmd_status(false).unwrap();
+    let out = t.g.captured.as_ref().unwrap().borrow().0.clone();
+    assert!(out.contains(&format!("State: armed. {SYSTEMD_BOOT_ARMED_REASON}\n")), "{out}");
+    assert!(!out.contains("in the boot menu at the next restart"), "{out}");
+    // a start that is not the attempt: nothing changes, as on GRUB
     t.g.cmd_verify().unwrap();
+    assert!(t.exists("armed") && t.exists("entry.cfg") && t.exists("power-hold"));
+    // cancelled: the arming, its entry and its power hold go; GRUB's files are left alone
+    assert_eq!(t.g.cmd_disarm().unwrap(), 0);
+    assert!(!t.exists("armed") && !t.exists("power-hold") && !t.exists("entry.cfg"));
+    assert!(t.ran("grub-mkconfig").is_empty());
+    assert_eq!(text(&t.g.grub_cfg), grub_base());
+    assert_eq!(text(&format!("{}/etc/default/grub", t.g.root)), "GRUB_TIMEOUT=0\n");
+    let s = t.status();
+    assert_eq!((&s["state"], &s["arm_blocker"]), (&json!("systemd-boot"), &Value::Null));
+}
+
+#[test]
+fn on_systemd_boot_boot_and_verify_never_run_grub_mkconfig() {
+    // the two services, enabled by an earlier version's arming there. An entry file alone goes at the desktop's check (the
+    // check's service starts while it is there)
+    let t = on_systemd_boot();
+    put(&t.state("entry.cfg"), GOOD_ENTRY);
+    t.g.cmd_verify().unwrap();
+    assert!(!t.exists("entry.cfg"));
+    // a start with the module's option on the command line while that arming is there: followed as on GRUB, and its entry
+    // file removed the same way
+    put(&t.state("entry.cfg"), GOOD_ENTRY);
+    put(&t.state("armed"), r#"{"boot_id": "aaaa-1111"}"#);
+    t.picked("bbbb-2222");
+    t.g.cmd_boot().unwrap();
+    assert!(t.exists("trying") && !t.exists("armed"));
+    let s = t.status();
+    assert_eq!((&s["state"], &s["reason"]), (&json!("armed"), &json!("This start is the attempt; it is checked once the desktop is up")));
+    assert_eq!(s["arm_blocker"], json!(SYSTEMD_BOOT_REASON));
+    t.g.cmd_verify().unwrap();
+    assert_eq!(t.status()["state"], "failed");
+    assert!(!t.exists("trying") && !t.exists("entry.cfg"));
     assert!(t.ran("grub-mkconfig").is_empty());
     assert_eq!(text(&t.g.grub_cfg), grub_base());
 }
 
 #[test]
-fn on_systemd_boot_an_attempt_from_the_command_line_is_followed_and_shown_as_it_is() {
+fn on_systemd_boot_a_recorded_result_is_shown_first() {
     let t = on_systemd_boot();
-    t.picked("bbbb-2222"); // the option put on the kernel's command line by hand
-    t.g.cmd_boot().unwrap();
-    assert_eq!(t.status()["state"], "armed", "this start is the attempt");
-    assert_eq!(t.reason(), "This start is the attempt; it is checked once the desktop is up");
-    t.g.cmd_verify().unwrap();
-    assert_eq!(t.status()["state"], "failed");
-    assert!(t.reason().contains("did not run at this start"));
-    assert!(!t.exists("trying"));
+    put(&t.state("state.json"), r#"{"state": "failed", "why": "The module did not run at this start"}"#);
+    let s = t.status();
+    assert_eq!((&s["state"], &s["reason"]), (&json!("failed"), &json!("The module did not run at this start")));
+    assert_eq!(s["arm_blocker"], json!(SYSTEMD_BOOT_REASON), "and why no other try can be armed here");
     assert_eq!(t.g.cmd_reenable().unwrap(), 0);
+    let s = t.status();
+    assert_eq!((&s["state"], &s["arm_blocker"]), (&json!("systemd-boot"), &Value::Null));
+    // an unlock checked at this start is shown; at the next start it is gone
+    put(&t.state("state.json"), r#"{"state": "unlocked", "boot_id": "aaaa-1111", "since": "x", "ratio": 2.0}"#);
+    let s = t.status();
+    assert_eq!((&s["state"], &s["arm_blocker"]), (&json!("unlocked"), &json!(SYSTEMD_BOOT_REASON)));
+    t.boot("bbbb-2222", "root=UUID=3118e509 rw quiet splash");
     assert_eq!(t.status()["state"], "systemd-boot");
-    put(&t.state("state.json"), r#"{"state": "unlocked", "boot_id": "bbbb-2222", "since": "x", "ratio": 2.0}"#);
-    assert_eq!(t.status()["state"], "unlocked", "an unlock checked at this start is shown");
+    assert_eq!(t.arm(), 2);
     assert!(t.ran("grub-mkconfig").is_empty());
-    assert_eq!(text(&t.g.grub_cfg), grub_base());
 }
 
 // ---------------------------------------------------------------- the benchmark

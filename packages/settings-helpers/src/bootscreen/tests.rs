@@ -266,6 +266,24 @@ fn set_on_grub_is_what_it_was() {
     assert_eq!(std::fs::read_to_string(d.p("grub.before-bootscreen")).unwrap(), "older\n");
     assert_eq!(*calls.borrow(), [argv(&["plymouth-set-default-theme", "details"]), argv(&["mkinitcpio", "-P"])]);
 
+    // a change while a kept file is there: that file stays as it is (only the first change keeps one)
+    std::fs::write(&p.grub_default, GRUB).unwrap();
+    calls.borrow_mut().clear();
+    assert_eq!(
+        set(&p, &host(&calls, &[]), "animation", None).unwrap(),
+        Ok("boot screen: animation (spinner); shows from the next start".into())
+    );
+    assert_eq!(std::fs::read_to_string(&p.grub_default).unwrap(), grub);
+    assert_eq!(std::fs::read_to_string(d.p("grub.before-bootscreen")).unwrap(), "older\n", "kept once");
+    assert_eq!(
+        *calls.borrow(),
+        [
+            argv(&["grub-mkconfig", "-o", "/boot/grub/grub.cfg"]),
+            argv(&["plymouth-set-default-theme", "spinner"]),
+            argv(&["mkinitcpio", "-P"])
+        ]
+    );
+
     // grub-mkconfig fails: GRUB's settings put back from the kept file, nothing else run
     std::fs::write(&p.grub_default, GRUB).unwrap();
     std::fs::remove_file(d.p("grub.before-bootscreen")).unwrap();

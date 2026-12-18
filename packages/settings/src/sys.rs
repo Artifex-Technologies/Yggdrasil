@@ -1248,7 +1248,9 @@ pub struct GpuUnlock {
     /// unsupported, supported, armed, unlocked, failed, throttled, secure-boot, systemd-boot or no-nvidia
     pub state: String,
     pub reason: String,
-    /// Why arming cannot start yet on a supported card (its boot program is not built, the boot menu cannot do one try here).
+    /// Why arming cannot start yet on a supported card (its boot program is not built, the boot menu cannot do one try here);
+    /// on a computer that starts through systemd-boot, with a state recorded before (a result, an earlier version's arming), why
+    /// arming is refused there.
     pub blocker: Option<String>,
     pub since: Option<String>,
     pub ratio: Option<f64>,
@@ -1273,10 +1275,25 @@ impl GpuUnlock {
             },
             "secure-boot" => ("Needs Secure Boot off: the unlock module is not signed.".into(), None),
             "systemd-boot" => ("This card matches a tested one, but the unlock's one-try start is not there yet on a computer that starts through systemd-boot: it is made for GRUB's boot menu.".into(), None),
-            "armed" => ("At the next restart, pick \"Labyrinth Linux, graphics card unlock (one try)\" in the boot menu; any other choice starts normally. If the screen stays black for more than a minute, hold the power button and start again: the computer starts normally and the unlock switches itself off.".into(), Some(("Cancel", "disarm"))),
+            "armed" => match &self.blocker {
+                None => ("At the next restart, pick \"Labyrinth Linux, graphics card unlock (one try)\" in the boot menu; any other choice starts normally. If the screen stays black for more than a minute, hold the power button and start again: the computer starts normally and the unlock switches itself off.".into(), Some(("Cancel", "disarm"))),
+                // on systemd-boot: the helper's reason (an arming an earlier version of the helper made there, or this start
+                // as the attempt), as there is no boot menu entry to pick
+                Some(_) => (format!("{}.", self.reason.trim_end_matches('.')), Some(("Cancel", "disarm"))),
+            },
             "unlocked" => (format!("Unlocked since {since}. {}. A restart or sleep locks it again.", self.reason), None),
             "throttled" => (format!("{}. A restart or sleep locks it again.", self.reason), None),
-            _ => (self.reason.clone(), Some(("Allow another try…", "reenable"))),
+            _ => match &self.blocker {
+                None => (self.reason.clone(), Some(("Allow another try…", "reenable"))),
+                // a failed attempt on systemd-boot: no other try can be armed there
+                Some(_) => (
+                    format!(
+                        "{}. Another try is not there yet on a computer that starts through systemd-boot: the one-try start is made for GRUB's boot menu.",
+                        self.reason.trim_end_matches('.')
+                    ),
+                    None,
+                ),
+            },
         }
     }
 }
@@ -2513,7 +2530,37 @@ mod limit_tests {
         assert_eq!(button, None);
         assert_eq!(state("supported").row().1, Some(("Add to the boot menu…", "confirm")));
         assert_eq!(state("failed").row(), ("r".into(), Some(("Allow another try…", "reenable"))));
+        assert_eq!(
+            state("armed").row(),
+            ("At the next restart, pick \"Labyrinth Linux, graphics card unlock (one try)\" in the boot menu; any other choice starts normally. If the screen stays black for more than a minute, hold the power button and start again: the computer starts normally and the unlock switches itself off.".into(), Some(("Cancel", "disarm")))
+        );
         assert_eq!(state("unlocked").row().0, "Unlocked since 09:12. r. A restart or sleep locks it again.");
+        // a state recorded before, on systemd-boot (the helper's arm_blocker says arming is refused there): an arming shows the
+        // helper's reason, never "pick … in the boot menu", and Cancel; a failed attempt says why no other try comes, and has
+        // no button
+        let on_sd = |s: &str, reason: &str| GpuUnlock {
+            state: s.into(),
+            reason: reason.into(),
+            blocker: Some("This computer starts through systemd-boot …".into()),
+            ..Default::default()
+        };
+        let earlier = "Armed earlier, but this computer starts through systemd-boot: its boot menu has no one-try entry to pick; cancelling ends the arming and its power hold";
+        assert_eq!(on_sd("armed", earlier).row(), (format!("{earlier}."), Some(("Cancel", "disarm"))));
+        assert_eq!(
+            on_sd("armed", "This start is the attempt; it is checked once the desktop is up").row().0,
+            "This start is the attempt; it is checked once the desktop is up."
+        );
+        let after =
+            "Another try is not there yet on a computer that starts through systemd-boot: the one-try start is made for GRUB's boot menu.";
+        assert_eq!(
+            on_sd("failed", "Wrong results: 3 of 4096 outputs differ").row(),
+            (format!("Wrong results: 3 of 4096 outputs differ. {after}"), None)
+        );
+        assert_eq!(
+            on_sd("failed", "The last attempt (x) did not reach the desktop. The unlock is off.").row().0,
+            format!("The last attempt (x) did not reach the desktop. The unlock is off. {after}")
+        );
+        assert_eq!(on_sd("unlocked", "r").row().1, None);
         let u = state("unlocked");
         assert_eq!((u.ratio, u.hold, u.since.as_deref()), (Some(2.0), true, Some("2026-10-27T09:12:00")));
         let blocked = parse_gpu_unlock(r#"{"state":"supported","reason":"r","arm_blocker":"not built"}"#).unwrap();

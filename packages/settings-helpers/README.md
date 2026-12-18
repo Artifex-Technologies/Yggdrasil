@@ -25,8 +25,10 @@ exists, GRUB otherwise ([CONTRACTS.md](../../docs/CONTRACTS.md), "systemd-boot i
 puts `splash` in Yggdrasil's own drop-in, `/etc/cmdline.d/yggdrasil-bootscreen.conf` (a comment line and the word, written
 whole, flushed to the disk, 0644; the folder made 0755 when missing), before `mkinitcpio -P` builds the unified kernel
 images with it, and `get` says `ready` only when `/etc/kernel/cmdline` or a `*.conf` under `/etc/cmdline.d` (the files
-mkinitcpio builds the images from) has `splash` on a line that is not a comment. `gpuunlock` shows the state `systemd-boot` there and refuses to arm. Neither opens a GRUB file nor
-runs grub-mkconfig on systemd-boot, even when the grub package left `/etc/default/grub` behind.
+mkinitcpio builds the images from) has `splash` on a line that is not a comment. `gpuunlock` shows the state
+`systemd-boot` there and refuses to arm; a state recorded before (a result, or an arming an earlier version made there)
+comes first, with `arm_blocker` giving the reason, and cancelling such an arming removes its entry.cfg. Neither helper
+opens a GRUB file nor runs grub-mkconfig on systemd-boot, even when the grub package left `/etc/default/grub` behind.
 
 `gpuunlock` runs as root. It runs no shell: every program by argv (modinfo, snapper, grub-mkconfig, systemctl, logger,
 nvidia-smi, journalctl, nvcc and the benchmark it builds), with no standard input. Every file in its state folder is
@@ -56,8 +58,8 @@ An unexpected failure stops a helper with exit code 1 and one line on standard e
 
 `cargo test`: each helper's commands on made-up worlds (stand-ins for the system tools, scratch files), among them hostile
 input for `account` (names, full names, passwords and caller ids built to slip past a check); `bootscreen set` on a GRUB
-system (the files, the kept copy and the programs run, as before) and on a systemd-boot one with the grub package's file
-present (that file untouched, no grub-mkconfig, the drop-in written for each choice and kept when the rebuild fails, never
-through a link), and what `get` counts as `splash` there; `gpuunlock` in every state, its blockers, arming and each way it
-is refused or put back (on systemd-boot too, with GRUB's files untouched), Ollama's port, and the grub.d fragment's shapes of
-entry.cfg.
+system (the files, the copy kept once and the programs run, as before) and on a systemd-boot one with the grub package's
+file present (that file untouched, no grub-mkconfig, the drop-in written for each choice and kept when the rebuild fails,
+never through a link), and what `get` counts as `splash` there; `gpuunlock` in every state, its blockers, arming and each
+way it is refused or put back (on systemd-boot too, with GRUB's files untouched: a result recorded before, an earlier
+version's arming shown and cancelled), Ollama's port, and the grub.d fragment's shapes of entry.cfg.

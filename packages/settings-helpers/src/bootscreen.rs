@@ -26,10 +26,12 @@ use crate::py::{self, Crash, R};
 pub const DOC: &str = include_str!("doc/bootscreen.txt");
 pub const PICTURE_THEME: &str = "yggdrasil-picture";
 pub const MESSAGES_THEME: &str = "details";
-/// The kernel options' drop-ins on systemd-boot, which mkinitcpio adds to /etc/kernel/cmdline when it builds the unified
-/// kernel images (docs/CONTRACTS.md, "systemd-boot installs"), and Yggdrasil's own: "splash".
+/// The folder of the kernel options' drop-ins on systemd-boot, which mkinitcpio adds to /etc/kernel/cmdline when it builds
+/// the unified kernel images (docs/CONTRACTS.md, "systemd-boot installs").
 const CMDLINE_D: &str = "/etc/cmdline.d";
+/// Yggdrasil's own drop-in there.
 pub const CMDLINE_DROPIN: &str = "/etc/cmdline.d/yggdrasil-bootscreen.conf";
+/// What Yggdrasil's drop-in holds: a comment line and "splash".
 pub const CMDLINE_TEXT: &str = "# Yggdrasil (Settings > Appearance > Boot screen): Plymouth shows the boot screen\nsplash\n";
 
 pub const PICTURE_SCRIPT: &str = r#"# Yggdrasil: your own picture in the middle of the screen while the computer starts (Settings > Appearance > Boot screen).

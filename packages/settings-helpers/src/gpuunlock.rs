@@ -10,7 +10,9 @@
 //!
 //! The one-try entry is GRUB's. On a system that starts through systemd-boot (`loader::systemd_boot`) the state is
 //! `systemd-boot` where it would be `supported` or `secure-boot`, arming is refused before anything is done, and no GRUB file
-//! is read or written and grub-mkconfig is never run, even when the grub package left its files behind.
+//! is read or written and grub-mkconfig is never run, even when the grub package left its files behind. A state recorded
+//! before (a result, or an arming an earlier version made there, shown with its own reason) comes first, with `arm_blocker`
+//! saying why arming is refused; cancelling such an arming removes the state folder's entry.cfg without grub-mkconfig.
 //!
 //! As root it runs no shell: every program by argv, with no standard input. Every file it writes in its state folder is
 //! written whole (a new file renamed over the old one) and never through a link. What it reads from the outside is checked
@@ -45,6 +47,9 @@ pub const PARAM: &str = "turing_unlock.targets=";
 /// The reason `status` gives with the state `systemd-boot`
 pub const SYSTEMD_BOOT_REASON: &str =
     "This computer starts through systemd-boot, and the one-try start is made for GRUB's boot menu only: arming is refused";
+/// The reason `status` gives with the state `armed` on systemd-boot, for an arming an earlier version made there
+pub const SYSTEMD_BOOT_ARMED_REASON: &str =
+    "Armed earlier, but this computer starts through systemd-boot: its boot menu has no one-try entry to pick; cancelling ends the arming and its power hold";
 const MODULE_FIRMWARE: &str = "/usr/lib/firmware/turing-unlock/610.43.03";
 const MODULE_DROPIN: &str = "/etc/mkinitcpio.conf.d/zz-turing-unlock.conf";
 const METHODS: &[&str] = &["turing-unlock-module"];
@@ -1041,14 +1046,18 @@ impl Gpu {
             let why = st.get("why").filter(|v| truthy(v)).cloned().unwrap_or_else(|| s("The last attempt failed"));
             return e("failed", why, Some(card), Some(entry));
         }
+        // on systemd-boot nothing can be armed, Secure Boot or not
+        let sd = loader::systemd_boot(&self.root);
         if Path::new(&self.sp("armed")).exists() {
+            if sd {
+                // armed by an earlier version: there is no entry to pick
+                return e("armed", s(SYSTEMD_BOOT_ARMED_REASON), Some(card), Some(entry));
+            }
             return e("armed", s(&format!("Pick \"{ENTRY_TITLE}\" in the boot menu at the next restart")), Some(card), Some(entry));
         }
         if Path::new(&self.sp("trying")).exists() {
             return e("armed", s("This start is the attempt; it is checked once the desktop is up"), Some(card), Some(entry));
         }
-        // on systemd-boot nothing can be armed, Secure Boot or not
-        let sd = loader::systemd_boot(&self.root);
         if !sd && self.secure_boot() {
             return e("secure-boot", s("Needs Secure Boot off: the unlock module is not signed"), Some(card), Some(entry));
         }
@@ -1068,7 +1077,15 @@ impl Gpu {
         let ev = self.evaluate();
         let st = read_json(&self.sp("state.json")).unwrap_or_default();
         let live = matches!(ev.state.as_str(), "unlocked" | "throttled");
-        let blocker = if ev.state == "supported" { self.arm_blocker()? } else { None };
+        // on systemd-boot a state recorded before (a result, an earlier version's arming) comes first, and arm_blocker says why
+        // arming is refused there; the state systemd-boot says it itself
+        let blocker = if ev.state == "supported" {
+            self.arm_blocker()?
+        } else if ev.entry.is_some() && ev.state != "systemd-boot" && loader::systemd_boot(&self.root) {
+            Some(SYSTEMD_BOOT_REASON.to_string())
+        } else {
+            None
+        };
         let mut m = Map::new();
         m.insert("gpu".into(), ev.card.as_ref().map(Card::to_value).unwrap_or(Value::Null));
         m.insert("secure_boot".into(), Value::Bool(self.secure_boot()));
@@ -1090,13 +1107,16 @@ impl Gpu {
         self.run(&["grub-mkconfig", "-o", &cfg], 300)
     }
 
-    /// Takes the one-try entry out of the menu, if it is there. Nothing on systemd-boot: there is no GRUB menu to take it out
-    /// of (and arming, which writes the entry, is refused there).
+    /// Takes the one-try entry out of the menu, if it is there. On systemd-boot only the state folder's entry.cfg goes (an
+    /// earlier version's arming left it; arming is refused there now): there is no GRUB menu to write again.
     fn remove_entry(&self) -> Result<(), StepErr> {
-        if loader::systemd_boot(&self.root) || !Path::new(&self.sp("entry.cfg")).exists() {
+        if !Path::new(&self.sp("entry.cfg")).exists() {
             return Ok(());
         }
         remove(&self.sp("entry.cfg"))?;
+        if loader::systemd_boot(&self.root) {
+            return Ok(());
+        }
         let (code, out) = self.grub_mkconfig()?;
         if code != 0 {
             self.log(&format!("grub-mkconfig after removing the entry failed: {}", py::last_chars(&out, 200)))?;

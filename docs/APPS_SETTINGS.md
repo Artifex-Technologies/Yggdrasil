@@ -933,8 +933,11 @@ About only when switched on, have no picture.
   - **On systemd-boot:** the one-try entry is GRUB's. On a system that starts through systemd-boot the row says so and has
     no button, and `gpuunlock` reports the state `systemd-boot` and refuses `arm` (exit code 2) before it takes a snapshot,
     with Secure Boot on or off. It reads and writes no GRUB file and never runs grub-mkconfig there, even when the grub
-    package left its files behind. An attempt started with the option typed on the kernel's command line is still followed,
-    and its result shown.
+    package left its files behind. A result already recorded (a failed attempt, or an unlock checked at this start) is
+    still shown first; a failed one says that another try is not offered on such a computer, and has no "Allow another
+    try…". An arming that an earlier version of the helper made there is shown as such (there is no entry to pick), with
+    Cancel, which removes it, its entry file and its power hold without grub-mkconfig. With any of these,
+    `gpuunlock status --json` gives the reason arming is refused as `arm_blocker`.
   - **Following an attempt:** `yggdrasil-gpu-unlock-boot.service` and `-verify.service` follow it. The attempt is known by
     the option in /proc/cmdline, the result by the module's kernel log, and the entry goes away after its one try. The helper is Rust (`packages/settings-helpers`, `gpuunlock`; the fragment calls `gpuunlock grub-entry`). Tests: `packages/settings-helpers/src/gpuunlock_tests.rs`. A debug build reads the status from
   `$YGGDRASIL_GPUUNLOCK_FIXTURE` (for screenshots of the other states).
