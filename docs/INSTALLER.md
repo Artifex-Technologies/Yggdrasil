@@ -265,7 +265,7 @@ the Disk page). Where the free space is known the window refuses too, with the s
 used only when it is at least 260 MB. An EFI partition formatted or made for the install needs 260 MB (FAT32 on a disk with
 4 KiB sectors needs 256 MiB and its FATs); the one Erase makes is 1 GiB, 2 GiB on systemd-boot, where it holds the start-up
 images too. On systemd-boot a kept EFI partition takes systemd-boot's program instead of GRUB's (157 KiB in systemd 262), its
-`loader/loader.conf` and `loader/entries.srel`, and from the first systemd-boot update on bootctl's backup of the program it
+`loader/loader.conf` and `loader/entries.srel`, and (from the first systemd-boot update on) bootctl's backup of the program it
 replaced (`EFI/systemd/systemd-boot-fallbackx64.efi`, as large: step 7), within the same 18 MB (the refusal then says "2 MB for
 the boot loader"); the start-up images go on a boot partition (`/boot`)
 beside it, which such a plan needs (the manual plan, below). The count was
@@ -1018,7 +1018,8 @@ bootctl adds its own entry for the backup ("Fallback" and the label) only when i
 may not at the install or in `systemd-boot-update.service` (`--variables=no`), and systemd-boot's menu lists nothing of
 `EFI/systemd`. After a key change (new keys enrolled, the old ones taken out of db, sbctl's list signed again) the backup keeps
 the old signature, so the firmware refuses it and the older program in it no longer starts; the next systemd-boot update copies
-the program then on the EFI partition, signed with the new keys, over it. Until then a plain `sbctl verify` lists it as not
+the program then on the EFI partition, signed with the new keys, over it (unless, as in step 7, the backup already holds the
+version the computer started with: then the first update after a restart does). Until then a plain `sbctl verify` lists it as not
 signed.
 
 *Keys and signatures,* at the end of step 9 after the Install click and the firmware's boot entry, and before the OS's `finish` program, so

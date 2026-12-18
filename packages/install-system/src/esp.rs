@@ -10,7 +10,7 @@
 //! grub-install could take in; `LOADER` rounds that up.
 //!
 //! With systemd-boot (systemd_boot.rs): its program (about 160 KiB) in `EFI/systemd/systemd-bootx64.efi`, the fallback copy
-//! only on an EFI partition made or formatted now, its settings in `loader/`, and from the first systemd-boot update on
+//! only on an EFI partition made or formatted now, its settings in `loader/`, and (from the first systemd-boot update on)
 //! bootctl's backup of the program it replaced (`EFI/systemd/systemd-boot-fallbackx64.efi`, as large), all within `LOADER`.
 //! /boot itself is FAT too and holds the unified kernel images (about 75 MB each: the current kernels and two older versions
 //! of each): it is the EFI partition when that is made or formatted for the install and the plan has no /boot (Erase makes it
