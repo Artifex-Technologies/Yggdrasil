@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use x11rb::connection::Connection;
+use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, ImageFormat, PropMode, WindowClass,
 };
@@ -371,8 +372,29 @@ fn x11_programs_are_told_the_pointers_theme_and_size() {
     assert!(r.lines().any(|l| l == "Xft.dpi:\t96"), "{r:?}");
 }
 
-/// The X screen's size and the Xft.dpi X11 programs are told, on a 1920x1200 screen at 125 %.
-fn x11_size_and_dpi(stretch: bool) -> ((u16, u16), String) {
+/// What X11 programs are told of the screen: the X screen's size, the resolutions RandR offers (a game picks from those: the
+/// first, preferred one, and the widest and tallest of them all) and Xft.dpi ("" while unset).
+type Told = ((u16, u16), (u16, u16), (u16, u16), String);
+
+/// A screen told as one size: the X screen, the preferred resolution and the largest one offered all `size`.
+fn told(size: (u16, u16), dpi: &str) -> Told {
+    (size, size, size, dpi.to_string())
+}
+
+fn x11_told(conn: &impl Connection, root: u32) -> Told {
+    let g = conn.get_geometry(root).unwrap().reply().unwrap();
+    let res = conn.randr_get_screen_resources_current(root).unwrap().reply().unwrap();
+    let output = conn.randr_get_output_info(res.outputs[0], res.config_timestamp).unwrap().reply().unwrap();
+    let preferred = res.modes.iter().find(|m| output.modes.first() == Some(&m.id)).map_or((0, 0), |m| (m.width, m.height));
+    let largest = (res.modes.iter().map(|m| m.width).max().unwrap_or(0), res.modes.iter().map(|m| m.height).max().unwrap_or(0));
+    let r = conn.get_property(false, root, AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING, 0, 1 << 16).unwrap().reply().unwrap();
+    let dpi = String::from_utf8_lossy(&r.value).lines().find_map(|l| l.strip_prefix("Xft.dpi:\t").map(str::to_string));
+    ((g.width, g.height), preferred, largest, dpi.unwrap_or_default())
+}
+
+/// What X11 programs are told on a 1920x1200 screen at 125 % once Xft.dpi is set, the X screen's size as their connection
+/// starts with it.
+fn x11_told_at_125(stretch: bool) -> Told {
     let (_comp, display) = with_xwayland_on(&["--output", "1920x1200@1.25"], |dir| {
         if stretch {
             std::fs::write(dir.join("home/.config/yggdrasil/xwayland.conf"), "stretch = true\n").unwrap();
@@ -380,15 +402,13 @@ fn x11_size_and_dpi(stretch: bool) -> ((u16, u16), String) {
     });
     let (conn, screen) = x11rb::connect(Some(&display)).expect("connect to XWayland");
     let root = &conn.setup().roots[screen];
-    let size = (root.width_in_pixels, root.height_in_pixels);
     let start = Instant::now();
     loop {
-        let r = conn.get_property(false, root.root, AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING, 0, 1 << 16).unwrap().reply().unwrap();
-        let text = String::from_utf8_lossy(&r.value).into_owned();
-        if let Some(dpi) = text.lines().find_map(|l| l.strip_prefix("Xft.dpi:\t")) {
-            return (size, dpi.to_string());
+        let (_, preferred, largest, dpi) = x11_told(&conn, root.root);
+        if !dpi.is_empty() {
+            return ((root.width_in_pixels, root.height_in_pixels), preferred, largest, dpi);
         }
-        assert!(start.elapsed() < Duration::from_secs(10), "no Xft.dpi in {text:?}");
+        assert!(start.elapsed() < Duration::from_secs(10), "no Xft.dpi");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -401,9 +421,70 @@ fn x11_programs_draw_at_the_screens_resolution_unless_stretched() {
     }
     let _l = limit(90, "X11 at the screen's resolution");
     // XWayland is told the screen in pixels and the DPI of 125 %: a game is offered 1920x1200, a GTK program keeps its size
-    assert_eq!(x11_size_and_dpi(false), ((1920, 1200), "120".to_string()));
-    // stretch = true in xwayland.conf: the old way, the scaled-down size stretched to the screen, the DPI of scale 1
-    assert_eq!(x11_size_and_dpi(true), ((1536, 960), "96".to_string()));
+    assert_eq!(x11_told_at_125(false), told((1920, 1200), "120"));
+    // stretch = true in xwayland.conf: the old way, the scaled-down size stretched to the screen and nothing larger offered
+    // to a game (Xwayland 26.1 offers the screen's own resolution too when told it), the DPI of scale 1
+    assert_eq!(x11_told_at_125(true), told((1536, 960), "96"));
+}
+
+/// The same while the compositor runs: stretched, the screen goes to 150 % and to 2560x1440; then xwayland.conf switches
+/// stretch off and on.
+#[test]
+fn x11_programs_follow_the_screens_scale_and_stretch_while_running() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(90, "X11 following the scale");
+    let conf = |dir: &std::path::Path, stretch: bool| {
+        std::fs::write(dir.join("home/.config/yggdrasil/xwayland.conf"), format!("stretch = {stretch}\n")).unwrap();
+    };
+    let (comp, display) = with_xwayland_on(&["--output", "1920x1200@1.25"], |dir| conf(dir, true));
+    let (conn, screen) = x11rb::connect(Some(&display)).expect("connect to XWayland");
+    let root = conn.setup().roots[screen].root;
+    // each X screen size X11 programs are told on the way (RRScreenChangeNotify)
+    conn.randr_select_input(root, x11rb::protocol::randr::NotifyMask::SCREEN_CHANGE).unwrap();
+    let sizes_told = || {
+        let mut sizes = vec![];
+        while let Some(e) = conn.poll_for_event().unwrap() {
+            if let x11rb::protocol::Event::RandrScreenChangeNotify(c) = e {
+                sizes.push((c.width, c.height));
+            }
+        }
+        sizes
+    };
+    let wait_for = |want: Told| {
+        let start = Instant::now();
+        loop {
+            let now = x11_told(&conn, root);
+            if now == want {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "waited for {want:?}; X11 programs are told {now:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait_for(told((1536, 960), "96"));
+    sizes_told();
+    // stretched at 150 %: the new scaled-down size, never the screen's own 1920x1200 on the way (XWayland is told the
+    // resolution with the new scale, so Xwayland 26.1 does not make the X screen that large for a moment)
+    comp.must("scale HEADLESS-1 1.5");
+    wait_for(told((1280, 800), "96"));
+    let on_the_way = sizes_told();
+    assert!(on_the_way.iter().all(|&(w, h)| w <= 1536 && h <= 960), "X11 programs were told the X screen is {on_the_way:?}");
+    // a mode that 150 % does not divide: 1706.67 is 1707, as Smithay rounds the screen's size it tells XWayland (Smithay tells
+    // XWayland the screen's own mode, then the compositor this one)
+    comp.must("resize HEADLESS-1 2560x1440");
+    wait_for(told((1707, 960), "96"));
+    // stretch off: the screen's own resolution, the DPI of 150 %
+    conf(&comp.dir, false);
+    wait_for(told((2560, 1440), "144"));
+    // the scale changed without stretch: X11 programs draw at the new scale (the DPI of 125 %)
+    comp.must("scale HEADLESS-1 1.25");
+    wait_for(told((2560, 1440), "120"));
+    // and stretch on again: the scaled-down size at 125 %
+    conf(&comp.dir, true);
+    wait_for(told((2048, 1152), "96"));
 }
 
 #[test]

@@ -13,10 +13,13 @@ use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions}
 use smithay::backend::renderer::PresentationMode;
 use smithay::desktop::Window;
 use smithay::input::pointer::{Focus, GrabStartData};
+use smithay::output::Output;
 use smithay::reexports::calloop::LoopHandle;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
+use smithay::reexports::wayland_server::protocol::wl_output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Scale, Transform, SERIAL_COUNTER};
+use smithay::reexports::wayland_server::Resource as _;
+use smithay::utils::{Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Scale, Size, Transform, SERIAL_COUNTER};
 use smithay::wayland::selection::data_device::{
     clear_data_device_selection, current_data_device_selection_userdata, request_data_device_client_selection, set_data_device_selection,
 };
@@ -232,6 +235,24 @@ pub fn x11_scale(scales: impl Iterator<Item = f64>, stretch: bool) -> f64 {
     scales.fold(1.0, f64::max)
 }
 
+/// `x11_scale` for screens of these scales (those that are on), with `stretch` as xwayland.conf says now.
+pub fn x11_scale_now(scales: impl Iterator<Item = f64>) -> f64 {
+    x11_scale(scales, parse_stretch(&std::fs::read_to_string(xwayland_conf_path()).unwrap_or_default()))
+}
+
+/// The resolution XWayland is told a screen has (its wl_output mode): the screen's own, unless X11 programs draw below the
+/// screen's scale (`stretch`); then the size they draw the screen at, the size XWayland is told the screen has in its pixels
+/// (xdg_output's, worked out as Smithay does, so the two are equal). Xwayland 26.1 makes the X screen as large as each screen's
+/// mode and offers that mode to games: told the screen's own, a 1920x1200 screen at 125 % stretched was a 1920x1200 X screen
+/// around a 1536x960 monitor, and a game was offered 1920x1200 and 2048x1152. Xwayland 24.1 does not use the mode's size.
+pub fn x11_mode(size: Size<i32, Physical>, scale: f64, client_scale: f64) -> Size<i32, Physical> {
+    if client_scale >= scale {
+        return size;
+    }
+    let drawn = |n: i32| (n as f64 / scale * client_scale).round() as i32;
+    (drawn(size.w), drawn(size.h)).into()
+}
+
 /// X resources with each of `set` (name, value) set, any earlier line of that name replaced.
 pub fn with_resources(old: &str, set: &[(&str, String)]) -> String {
     let named = |l: &str, n: &str| l.trim_start().strip_prefix(n).is_some_and(|r| r.starts_with(':'));
@@ -396,20 +417,44 @@ impl App {
             .unwrap_or(1.0)
     }
 
+    /// Tell XWayland a screen's resolution in its pixels at `scale` with X11 programs drawing at `client_scale` (`x11_mode`, as
+    /// the current mode on its wl_outputs of the screen) when that is not the screen's own, which Smithay tells every client,
+    /// or `always` (to take back one told before). XWayland takes it at its next `done`; with `done`, at once.
+    pub fn tell_x11_mode(&self, output: &Output, scale: f64, client_scale: f64, always: bool, done: bool) {
+        let (Some(client), Some(mode)) = (&self.xwayland_client, output.current_mode()) else { return };
+        let size = x11_mode(mode.size, scale, client_scale);
+        if size == mode.size && !always {
+            return;
+        }
+        for o in output.client_outputs(client) {
+            o.mode(wl_output::Mode::Current, size.w, size.h, mode.refresh);
+            if done && o.version() >= 2 {
+                o.done();
+            }
+        }
+    }
+
     /// Set the scale X11 programs draw at to the screens' (`x11_scale`): at XWayland's start, when the screens change and when
-    /// xwayland.conf does. XWayland is told the screens again (their size in its pixels), every X11 window its place and size
-    /// in those pixels, and the programs their DPI.
+    /// xwayland.conf does. XWayland is told the screens again (their size and resolution in its pixels), every X11 window its
+    /// place and size in those pixels, and the programs their DPI.
     pub fn follow_scale(&mut self) {
         let Some(client) = self.xwayland_client.clone() else { return };
         let Some(data) = client.get_data::<XWaylandClientData>() else { return };
-        let stretch = parse_stretch(&std::fs::read_to_string(xwayland_conf_path()).unwrap_or_default());
-        let want = x11_scale(self.heads.list.iter().filter(|h| h.enabled).map(|h| h.output.current_scale().fractional_scale()), stretch);
-        if data.compositor_state.client_scale() == want {
-            return;
+        let want = x11_scale_now(self.heads.list.iter().filter(|h| h.enabled).map(|h| h.output.current_scale().fractional_scale()));
+        let changed = data.compositor_state.client_scale() != want;
+        if changed {
+            data.compositor_state.set_client_scale(want);
         }
-        data.compositor_state.set_client_scale(want);
         for h in self.heads.list.iter().filter(|h| h.enabled) {
-            h.output.change_current_state(None, None, None, None);
+            // with a new scale the resolution goes first, so XWayland takes it with the screen's new size at the same `done`;
+            // else it is told again, as a screen's new mode has Smithay tell it the screen's own
+            self.tell_x11_mode(&h.output, h.output.current_scale().fractional_scale(), want, changed, !changed);
+            if changed {
+                h.output.change_current_state(None, None, None, None);
+            }
+        }
+        if !changed {
+            return;
         }
         // (a client-side shadow is counted in those pixels too: the window keeps its place and size, the X window is placed
         // around it)
@@ -1046,7 +1091,7 @@ impl RenderElement<GlesRenderer> for OpaqueElement {
 mod tests {
     #[test]
     fn x11_programs_draw_at_the_screens_resolution() {
-        use super::{parse_stretch, with_resources, x11_scale};
+        use super::{parse_stretch, with_resources, x11_mode, x11_scale};
         // the largest scale of the screens that are on; never below 1; 1 when xwayland.conf says stretch
         assert_eq!(x11_scale([1.25].into_iter(), false), 1.25);
         assert_eq!(x11_scale([1.0, 2.0].into_iter(), false), 2.0);
@@ -1056,6 +1101,15 @@ mod tests {
         assert!(parse_stretch("# old way\nstretch = true\n"));
         assert!(!parse_stretch("stretch = false\n# stretch = true\n"));
         assert!(!parse_stretch(""));
+        // the resolution XWayland is told: the screen's own, or with stretch the size X11 programs draw it at
+        let mode = |w: i32, h: i32| Size::<i32, Physical>::from((w, h));
+        assert_eq!(x11_mode(mode(1920, 1200), 1.25, 1.25), mode(1920, 1200));
+        assert_eq!(x11_mode(mode(1920, 1200), 1.25, 1.0), mode(1536, 960));
+        assert_eq!(x11_mode(mode(1920, 1080), 1.0, 2.0), mode(1920, 1080));
+        assert_eq!(x11_mode(mode(1920, 1080), 1.0, 1.0), mode(1920, 1080));
+        // rounded as Smithay rounds the size it tells XWayland (910.67 is 911)
+        assert_eq!(x11_mode(mode(1366, 768), 1.5, 1.0), mode(911, 512));
+        assert_eq!(x11_mode(mode(3840, 2160), 2.0, 1.0), mode(1920, 1080));
         // the programs' DPI, the other resources kept
         let dpi = |d: u32| [("Xft.dpi", d.to_string())];
         assert_eq!(with_resources("Xcursor.size:\t24\nXft.dpi:\t96\n", &dpi(120)), "Xcursor.size:\t24\nXft.dpi:\t120\n");

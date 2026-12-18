@@ -540,7 +540,14 @@ X11 programs are told the desktop's pointer theme and size (Xcursor.theme and Xc
 X11's scale, set again when the theme changes; `tests/x11.rs`). X11 programs draw at the screens' resolution (since
 2026-11-22): XWayland is told the screens in pixels and Xft.dpi to match, so on a 1920x1200 screen at 125 % a game is offered
 1920x1200 and a GTK program keeps its size; `stretch = true` in `~/.config/yggdrasil/xwayland.conf` keeps the old way (the
-scaled-down 1536x960 stretched, Xft.dpi 96); `tests/x11.rs` checks both. XWayland starts when the first X11 program connects
+scaled-down 1536x960 stretched, Xft.dpi 96, no larger resolution offered to a game). Xwayland 26.1 makes the X screen as large
+as each screen's mode and offers that mode to games, so with `stretch` XWayland is told the scaled-down size as the screen's
+mode as well (`xwayland::x11_mode`, on XWayland's wl_outputs only; with a new scale alone, before the screen's new size, so it
+takes both at once; a screen's new mode, or a screen turned on, still gives XWayland the screen's own for a moment, as Smithay
+tells every client that first); told the screen's own, Xwayland 26.1 made a 1920x1200 X screen around the 1536x960 one and
+offered 2048x1152 and 1920x1200 (YGG-478). `tests/x11.rs` checks both ways (the X screen, the resolution RandR prefers and
+the largest it offers, Xft.dpi; at the start and while the scale, the mode and `stretch` change); I ran it under Xwayland
+24.1.15 and 26.1.0. XWayland starts when the first X11 program connects
 : the X11 display is bound when the compositor starts, so DISPLAY is known at once (`DISPLAY=:n` is printed
 and given to the programs it starts), and nothing of XWayland runs until a program connects to it; then XWayland starts on
 those sockets and accepts the program once its window manager is ready, so even a window mapped at once is managed

@@ -4611,7 +4611,14 @@ impl App {
     }
 }
 
-impl OutputHandler for App {}
+impl OutputHandler for App {
+    /// XWayland binds a screen: it is told the screen's resolution in its pixels (xwayland.rs, `tell_x11_mode`).
+    fn output_bound(&mut self, output: Output, wl_output: WlOutput) {
+        if wl_output.client().is_some_and(|c| self.xwayland_client.as_ref() == Some(&c)) {
+            self.tell_x11_mode(&output, output.current_scale().fractional_scale(), self.x11_client_scale(), false, true);
+        }
+    }
+}
 
 impl XdgShellHandler for App {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
