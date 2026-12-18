@@ -42,7 +42,7 @@ fn firmware(live: &Live, secure: Option<u8>, setup: Option<u8>) {
 }
 
 fn verify_prefix() -> Vec<String> {
-    ["ESP_PATH=/boot/efi", "sbctl", "verify", "--json"].map(String::from).to_vec()
+    ["ESP_PATH=/boot/efi", "sbctl", "--disable-landlock", "verify", "--json"].map(String::from).to_vec()
 }
 
 fn signed(files: &[&str]) -> String {
@@ -100,7 +100,7 @@ fn an_os_that_asks_gets_keys_signed_files_and_a_grub_built_for_secure_boot() {
             "sbctl sign -s /boot/vmlinuz-linux",
         ]
     );
-    let verify = at(&calls, "ESP_PATH=/boot/efi sbctl verify --json ");
+    let verify = at(&calls, "ESP_PATH=/boot/efi sbctl --disable-landlock verify --json ");
     assert!(create < at(&calls, "sbctl sign") && calls.iter().rposition(|c| c.starts_with("sbctl sign")).unwrap() < verify);
     assert_eq!(calls.iter().filter(|c| c.contains("sbctl")).count(), 1 + 3 + 1, "keys, three signatures, one check: nothing else");
     assert!(!calls.iter().any(|c| c.contains("enroll-keys")), "the install never enrolls");
@@ -378,7 +378,7 @@ const SD_SIGNED_COPY: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi.sign
 const SD_MEMTEST: &str = "/boot/memtest86+/memtest86x64.efi";
 
 fn sd_verify_prefix(esp: &str) -> Vec<String> {
-    vec![format!("ESP_PATH={esp}"), "sbctl".into(), "verify".into(), "--json".into()]
+    vec![format!("ESP_PATH={esp}"), "sbctl".into(), "--disable-landlock".into(), "verify".into(), "--json".into()]
 }
 
 /// An OS on systemd-boot that asks for Secure Boot, on a computer in setup mode, its image with sbctl and memtest, its presets
@@ -459,11 +459,11 @@ fn on_systemd_boot_its_program_its_signed_copy_the_images_and_memtest_are_signed
         ]
     );
     let calls = inside(&f);
-    let verify = at(&calls, "ESP_PATH=/boot sbctl verify --json ");
+    let verify = at(&calls, "ESP_PATH=/boot sbctl --disable-landlock verify --json ");
     assert_eq!(
         calls[verify],
         format!(
-            "ESP_PATH=/boot sbctl verify --json /boot/EFI/systemd/systemd-bootx64.efi /boot/EFI/BOOT/BOOTX64.EFI {SD_SIGNED_COPY} /boot/EFI/Linux/example-linux-lts.efi /boot/EFI/Linux/example-linux.efi {SD_MEMTEST}"
+            "ESP_PATH=/boot sbctl --disable-landlock verify --json /boot/EFI/systemd/systemd-bootx64.efi /boot/EFI/BOOT/BOOTX64.EFI {SD_SIGNED_COPY} /boot/EFI/Linux/example-linux-lts.efi /boot/EFI/Linux/example-linux.efi {SD_MEMTEST}"
         )
     );
     assert_eq!(calls.iter().filter(|c| c.contains("sbctl")).count(), 1 + 6 + 1, "keys, six signatures, one check: nothing else");
@@ -521,6 +521,12 @@ fn on_systemd_boot_beside_windows_nothing_of_windows_is_signed() {
             "/boot/EFI/Linux/example-linux.efi",
         ]),
     ));
+    // sbctl 0.18 with its sandbox on (the check without --disable-landlock) reads only the EFI partition and its own list's
+    // files, so it leaves the images on the boot partition out of its JSON, as in a VM install beside Windows (YGG-483)
+    f.answers.push((
+        ["ESP_PATH=/efi", "sbctl", "verify", "--json"].map(String::from).to_vec(),
+        signed(&["/efi/EFI/systemd/systemd-bootx64.efi", SD_SIGNED_COPY]),
+    ));
     f.disks[0] = fake::Disk::windows("/dev/vdz");
     let windows_fallback = ("EFI/BOOT/BOOTX64.EFI".to_string(), "MZ Windows Boot Manager".to_string());
     f.disks[0].parts[0].files.push(windows_fallback.clone());
@@ -534,7 +540,9 @@ fn on_systemd_boot_beside_windows_nothing_of_windows_is_signed() {
             "sbctl sign /boot/EFI/Linux/example-linux.efi",
         ]
     );
-    assert!(inside(&f).iter().any(|c| c.starts_with("ESP_PATH=/efi sbctl verify --json /efi/EFI/systemd/systemd-bootx64.efi ")));
+    assert!(inside(&f)
+        .iter()
+        .any(|c| c.starts_with("ESP_PATH=/efi sbctl --disable-landlock verify --json /efi/EFI/systemd/systemd-bootx64.efi ")));
     for (path, text) in fake::windows_esp_files().into_iter().chain([windows_fallback]) {
         assert_eq!(live.read(&format!("efi/{path}")), text, "{path}");
     }
@@ -629,7 +637,7 @@ mod first_start {
         );
         let mut f = live.fake();
         f.answers.push((
-            ["env", "ESP_PATH=/boot/efi", "sbctl", "verify", "--json"].map(String::from).to_vec(),
+            ["env", "ESP_PATH=/boot/efi", "sbctl", "--disable-landlock", "verify", "--json"].map(String::from).to_vec(),
             signed(&["/boot/efi/EFI/Example/grubx64.efi", "/boot/vmlinuz-linux"]),
         ));
         (live, f, root)
@@ -710,7 +718,7 @@ mod first_start {
         let (live, mut f, root) = enrolling();
         f.answers.clear();
         f.answers.push((
-            ["env", "ESP_PATH=/boot/efi", "sbctl", "verify", "--json"].map(String::from).to_vec(),
+            ["env", "ESP_PATH=/boot/efi", "sbctl", "--disable-landlock", "verify", "--json"].map(String::from).to_vec(),
             signed(&["/boot/vmlinuz-linux"]),
         ));
         assert_eq!(secure_boot::enroll_main(&root, &live.host, &mut f), 1);
@@ -746,13 +754,14 @@ mod first_start {
         );
         f.answers.clear();
         f.answers.push((
-            ["env", "ESP_PATH=/boot/efi", "sbctl", "verify", "--json"].map(String::from).to_vec(),
+            ["env", "ESP_PATH=/boot/efi", "sbctl", "--disable-landlock", "verify", "--json"].map(String::from).to_vec(),
             signed(&["/boot/vmlinuz-linux", "/usr/lib/fwupd/efi/fwupdx64.efi.signed"]),
         ));
         assert_eq!(secure_boot::enroll_main(&root, &live.host, &mut f), 0, "{:?}", f.out);
         let verify = f.calls.iter().map(|(a, _)| a.join(" ")).find(|c| c.contains("verify")).unwrap();
         assert_eq!(
-            verify, "env ESP_PATH=/boot/efi sbctl verify --json /boot/vmlinuz-linux /usr/lib/fwupd/efi/fwupdx64.efi.signed",
+            verify,
+            "env ESP_PATH=/boot/efi sbctl --disable-landlock verify --json /boot/vmlinuz-linux /usr/lib/fwupd/efi/fwupdx64.efi.signed",
             "the output is named, never the unsigned input"
         );
         assert_eq!(enrolled(&f).len(), 1);
@@ -808,7 +817,8 @@ mod first_start_on_systemd_boot {
         let mut f = live.fake();
         let mut all = vec!["/boot/EFI/systemd/systemd-bootx64.efi", SD_SIGNED_COPY];
         all.extend(UKIS);
-        f.answers.push((["env", "ESP_PATH=/boot", "sbctl", "verify", "--json"].map(String::from).to_vec(), signed(&all)));
+        f.answers
+            .push((["env", "ESP_PATH=/boot", "sbctl", "--disable-landlock", "verify", "--json"].map(String::from).to_vec(), signed(&all)));
         (live, f, root)
     }
 
@@ -827,8 +837,39 @@ mod first_start_on_systemd_boot {
         let verify = f.calls.iter().map(|(a, _)| a.join(" ")).find(|c| c.contains("verify")).unwrap();
         assert_eq!(
             verify,
-            format!("env ESP_PATH=/boot sbctl verify --json /boot/EFI/systemd/systemd-bootx64.efi {SD_SIGNED_COPY} {}", UKIS.join(" "))
+            format!(
+                "env ESP_PATH=/boot sbctl --disable-landlock verify --json /boot/EFI/systemd/systemd-bootx64.efi {SD_SIGNED_COPY} {}",
+                UKIS.join(" ")
+            )
         );
+        assert_eq!(enrolled(&f), ["sbctl enroll-keys --microsoft --ignore-immutable --firmware-builtin=db,KEK"]);
+        assert!(!marker(&root));
+    }
+
+    /// Beside Windows (the EFI partition at /efi, the images on the boot partition at /boot): every image is checked, with sbctl's
+    /// sandbox off. With it on, sbctl 0.18 left them out of its JSON (its answer here to that form of the check, as in a VM
+    /// install, YGG-483), and the one try was spent without enrolling.
+    #[test]
+    fn beside_windows_the_images_on_the_boot_partition_are_checked_and_it_enrolls() {
+        let (live, mut f, root) = enrolling();
+        live.dir.write("newroot/var/lib/yggdrasil-install/secure-boot-pending", "loader=systemd-boot\nesp=/efi\n");
+        live.dir.write(
+            "newroot/var/lib/sbctl/files.json",
+            &format!(
+                r#"{{"/efi/EFI/systemd/systemd-bootx64.efi": {{"file": "/efi/EFI/systemd/systemd-bootx64.efi", "output_file": "/efi/EFI/systemd/systemd-bootx64.efi"}},
+                    "{SD_PROGRAM}": {{"file": "{SD_PROGRAM}", "output_file": "{SD_SIGNED_COPY}"}}}}"#
+            ),
+        );
+        let listed = ["/efi/EFI/systemd/systemd-bootx64.efi", SD_SIGNED_COPY];
+        let mut all = listed.to_vec();
+        all.extend(UKIS);
+        f.answers.clear();
+        f.answers.push((["env", "ESP_PATH=/efi", "sbctl", "verify", "--json"].map(String::from).to_vec(), signed(&listed)));
+        f.answers
+            .push((["env", "ESP_PATH=/efi", "sbctl", "--disable-landlock", "verify", "--json"].map(String::from).to_vec(), signed(&all)));
+        assert_eq!(secure_boot::enroll_main(&root, &live.host, &mut f), 0, "{:?}", f.out);
+        let verify = f.calls.iter().map(|(a, _)| a.join(" ")).find(|c| c.contains("verify")).unwrap();
+        assert_eq!(verify, format!("env ESP_PATH=/efi sbctl --disable-landlock verify --json {} {}", listed.join(" "), UKIS.join(" ")));
         assert_eq!(enrolled(&f), ["sbctl enroll-keys --microsoft --ignore-immutable --firmware-builtin=db,KEK"]);
         assert!(!marker(&root));
     }
@@ -841,7 +882,10 @@ mod first_start_on_systemd_boot {
             let mut rest = vec!["/boot/EFI/systemd/systemd-bootx64.efi", SD_SIGNED_COPY];
             rest.extend(UKIS.iter().filter(|u| **u != unsigned));
             f.answers.clear();
-            f.answers.push((["env", "ESP_PATH=/boot", "sbctl", "verify", "--json"].map(String::from).to_vec(), signed(&rest)));
+            f.answers.push((
+                ["env", "ESP_PATH=/boot", "sbctl", "--disable-landlock", "verify", "--json"].map(String::from).to_vec(),
+                signed(&rest),
+            ));
             assert_eq!(secure_boot::enroll_main(&root, &live.host, &mut f), 1, "{unsigned}");
             assert_eq!(f.out, [format!("WARN Secure Boot keys not enrolled: not signed: {unsigned}")], "{unsigned}");
             assert!(enrolled(&f).is_empty() && !marker(&root), "{unsigned}");
@@ -871,7 +915,7 @@ mod first_start_on_systemd_boot {
         live.dir.write("tpm/tpm0/tpm_version_major", "2\n");
         f.answers.clear();
         f.answers.push((
-            ["env", "ESP_PATH=/boot/efi", "sbctl", "verify", "--json"].map(String::from).to_vec(),
+            ["env", "ESP_PATH=/boot/efi", "sbctl", "--disable-landlock", "verify", "--json"].map(String::from).to_vec(),
             signed(&["/boot/EFI/systemd/systemd-bootx64.efi", SD_SIGNED_COPY]),
         ));
         assert_eq!(secure_boot::enroll_main(&root, &live.host, &mut f), 1, "{:?}", f.out);
@@ -895,7 +939,7 @@ mod first_start_on_systemd_boot {
         std::fs::remove_dir_all(format!("{root}/boot")).unwrap();
         f.answers.clear();
         f.answers.push((
-            ["env", "ESP_PATH=/efi", "sbctl", "verify", "--json"].map(String::from).to_vec(),
+            ["env", "ESP_PATH=/efi", "sbctl", "--disable-landlock", "verify", "--json"].map(String::from).to_vec(),
             signed(&["/efi/EFI/systemd/systemd-bootx64.efi", SD_SIGNED_COPY]),
         ));
         assert_eq!(secure_boot::enroll_main(&root, &live.host, &mut f), 1, "{:?}", f.out);
