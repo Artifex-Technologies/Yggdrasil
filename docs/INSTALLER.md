@@ -903,8 +903,9 @@ guess at a stolen disk's password then costs half a gibibyte of memory as well a
 which speeds PBKDF2 up many times over, gains little. GRUB (2.14 and later) runs Argon2 on one thread; measured in a VM on my
 PC (GRUB 2.16, KVM), it opened this slot in 3.5 s, a PBKDF2 slot calibrated to 2 s in 3.9 s, and cryptsetup's default
 Argon2id (four threads, 1 GiB) in 10.6 s. grub-install needs no `--modules` for it: it builds `luks2` into its image for a
-disk it finds encrypted, and `luks2` brings `argon2` (with `gcry_kdf` and `gcry_blake2`), so the recipe depends on GRUB 2.14
-or later. Memory: at the password prompt GRUB needs the slot's memory free in one piece below 4 GiB; a VM with 1 GiB of
+disk it finds encrypted, and `luks2` brings `argon2` (with `gcry_kdf` and `gcry_blake2`), so an OS on GRUB lists GRUB 2.14
+or later in its own image (grub-install runs inside the new system; the installer's recipe names grub only as optional, so a
+system on systemd-boot gets no GRUB). Memory: at the password prompt GRUB needs the slot's memory free in one piece below 4 GiB; a VM with 1 GiB of
 memory opened it in the same 3.5 s, the least I tested. The 512 MiB is a ceiling: cryptsetup lowers it on a computer with
 too little memory free while it installs. Systems installed by an earlier installer keep the PBKDF2 password slot they were
 made with: nothing changes an installed disk's slots.
