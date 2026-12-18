@@ -839,12 +839,12 @@ first start and Secure Boot on from the second; and beside a made-up Windows (it
 partition at `/boot`), encrypted and not, with Windows' files unchanged and its boot manager in systemd-boot's menu.
 
 Known limitations on systemd-boot: it has not run on real hardware, beside a real Windows (with BitLocker or without), or with
-a firmware that has keys of its own to enroll (OVMF has none, so only the enrollment's second try, without
-`--firmware-builtin`, ran). Secure Boot beside a boot partition has not been set up in a virtual machine with the check's
-`--disable-landlock` (YGG-483): before it, the installs there said `Secure Boot is not set up: not signed: ...` and set
-nothing up. A real systemd update (sbctl's hook signing the new `.efi.signed` copy, `systemd-boot-update.service` putting it on
-the EFI partition at the next start) has not run, only the update unit with a newer copy signed by hand; nor has a firmware
-(capsule) update through fwupd: OVMF has no capsule device.
+a firmware that has keys of its own to enroll (OVMF has none: the enrollment's first try, with `--firmware-builtin`, always
+failed there, and only the second, without it, enrolled). Secure Boot beside a boot partition has not been set up in a
+virtual machine with the check's `--disable-landlock` (YGG-483): before it, the installs there said
+`Secure Boot is not set up: not signed: ...` and set nothing up. A real systemd update (sbctl's hook signing the new
+`.efi.signed` copy, `systemd-boot-update.service` putting it on the EFI partition at the next start) has not run, only the
+update unit with a newer copy signed by hand; nor has a firmware (capsule) update through fwupd: OVMF has no capsule device.
 
 **Windows' partition shrunk** (YGG-309). With `shrink` in the plan, step 1 reads Windows' partition again as root before
 anything on the disk changes (`INFO checking Windows' partition /dev/nvme0n1p3 before shrinking it (ntfsresize --info)`: the
