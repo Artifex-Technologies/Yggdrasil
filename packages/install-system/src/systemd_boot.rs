@@ -3,9 +3,14 @@
 //! OS's own presets. $BOOT is /boot: the EFI partition itself, or a boot partition (XBOOTLDR) with the EFI partition at /efi
 //! (install.rs, `Layout`). What the installer does for it, beside what every install does:
 //!
+//! - step 1, for an encrypted disk: the medium's start-up images must be built with systemd (`medium_builds_with_systemd`);
+//! - step 3, for an encrypted disk: the password's key slot has cryptsetup's own threads and memory (GRUB's limits are for
+//!   GRUB), and the install key's slot opens the disk until the end of step 9 (install.rs, `encrypt`);
 //! - step 6: the command line every image carries, /etc/kernel/cmdline (`kernel_cmdline`), before anything can build an
-//!   image (the OS's clean-up may), so that no image is ever made with the live medium's own line;
-//! - step 7, before the images: the presets must make a UKI where loader.conf's default finds it (`uki_presets`); on an EFI
+//!   image (the OS's clean-up may), so that no image is ever made with the live medium's own line; for an encrypted disk
+//!   /etc/crypttab's line for it, which sd-encrypt copies into every image, and no key file (install.rs, `encryption_setup`);
+//! - step 7, before the images: the presets must make a UKI where loader.conf's default finds it (`uki_presets`); for an
+//!   encrypted disk every image they build must have the systemd and sd-encrypt hooks (`images_open_the_disk`); on an EFI
 //!   partition made or formatted now, `bootctl install` runs beside the image builds (`bootctl`);
 //! - step 7, after them: every preset made its UKI (`ukis_made`); on an EFI partition made or formatted now, the program
 //!   there checked, the menu's settings and systemd-boot's update unit (`loader_settings`);
@@ -13,7 +18,9 @@
 //!   install of the same OS left there goes, systemd-boot's program is copied there by hand (`kept_esp`: bootctl would also
 //!   replace the firmware's fallback copy, which is the other system's) and `loader_settings` follows. Nothing there changes
 //!   before the click, as another system may start from it. Then the firmware's boot entry (install.rs, `boot_entry`). There
-//!   is no GRUB menu to write, and Windows needs no entry of ours: systemd-boot lists Windows' boot manager by itself.
+//!   is no GRUB menu to write, and Windows needs no entry of ours: systemd-boot lists Windows' boot manager by itself;
+//! - the end of step 9, for an encrypted disk: the install key's slot is removed and the key forgotten, so the password's is
+//!   the disk's only slot (install.rs, `remove_install_key`).
 
 use std::io::Write;
 
@@ -32,11 +39,47 @@ pub const ENTRY_FILE: &str = "\\EFI\\systemd\\systemd-bootx64.efi";
 /// The unit that puts a newer systemd-boot on the EFI partition at the start after systemd was updated.
 pub const UPDATE_UNIT: &str = "systemd-boot-update.service";
 
+/// bash: `hooks FILE...` prints the hooks mkinitcpio takes from FILE..., read as one file as it reads mkinitcpio.conf and its
+/// drop-ins (sourced, then a HOOKS string made a list: /usr/bin/mkinitcpio and `arrayize_config`), on one line. What the
+/// files print while they are read, and what they set, stay in the function.
+const HOOKS_OF: &str = r#"hooks() (
+  unset HOOKS
+  . /dev/stdin < <(cat -- "$@" 2>/dev/null) >/dev/null 2>&1
+  [[ ${HOOKS@a} == *a* ]] || IFS=' ' read -r -a HOOKS <<<"$HOOKS"
+  echo "${HOOKS[*]}"
+)
+"#;
+
+/// bash, after `HOOKS_OF`: for each image every preset of the new system names (PRESETS), a line `<file>.preset TAB <image>
+/// TAB <hooks>`, with the settings mkinitcpio builds that image with: the preset's own configuration file (`<image>_config`,
+/// or `ALL_config`) alone, or else /etc/mkinitcpio.conf and then its drop-ins in /etc/mkinitcpio.conf.d, in mkinitcpio's
+/// order (`find ... | sort -zVu`). `$1` is the new system's root: empty inside it (the tests' made-up computer, which has no
+/// chroot, gives its folder).
+const PRESET_HOOKS: &str = r#"r=$1
+for preset in "$r"/etc/mkinitcpio.d/*.preset; do
+  (
+    . "$preset" >/dev/null 2>&1
+    for p in "${PRESETS[@]}"; do
+      c=${p}_config
+      c=${!c:-$ALL_config}
+      if [[ -n $c ]]; then
+        files=("$r$c")
+      else
+        mapfile -d '' files < <(LC_ALL=C.UTF-8 find "$r/etc/mkinitcpio.conf.d" -maxdepth 1 -xtype f -name '*.conf' -printf '%f\0' 2>/dev/null | LC_ALL=C.UTF-8 sort -zVu)
+        files=("$r/etc/mkinitcpio.conf" "${files[@]/#/$r/etc/mkinitcpio.conf.d/}")
+      fi
+      printf '%s\t%s\t%s\n' "${preset##*/}" "$p" "$(hooks "${files[@]}")"
+    done
+  )
+done
+"#;
+
 impl Ctx<'_> {
-    /// /etc/kernel/cmdline (one line, 0644): the OS's kernel options, where / is (its file system's UUID, and btrfs's @
-    /// subvolume) and `rw`. A word of the live medium's (archiso..., copytoram, copytoram=...) stops the install: every start
-    /// of the new system would look for the medium.
-    pub(crate) fn kernel_cmdline(&mut self, root: &str, btrfs: bool) -> R<()> {
+    /// /etc/kernel/cmdline (one line, 0644): the OS's kernel options, where / is (its file system's UUID, or on an encrypted
+    /// disk `root`, the mapper the start-up image opens it as from /etc/crypttab; and btrfs's @ subvolume) and `rw`. No
+    /// rd.luks words: /etc/crypttab names the disk. A word of the live medium's (archiso..., copytoram, copytoram=...) stops
+    /// the install: every start of the new system would look for the medium.
+    pub(crate) fn kernel_cmdline(&mut self, root: &str, btrfs: bool, encrypted: bool) -> R<()> {
         let live = |w: &&String| w.starts_with("archiso") || *w == "copytoram" || w.starts_with("copytoram=");
         if let Some(word) = self.os.kernel_options.iter().find(live) {
             return stop(format!(
@@ -44,7 +87,7 @@ impl Ctx<'_> {
             ));
         }
         let mut words = self.os.kernel_options.clone();
-        words.push(format!("root=UUID={}", self.uuid_of(root)?));
+        words.push(if encrypted { format!("root={root}") } else { format!("root=UUID={}", self.uuid_of(root)?) });
         if btrfs {
             words.push("rootflags=subvol=@".into());
         }
@@ -53,6 +96,50 @@ impl Ctx<'_> {
         py::makedirs(&py::dirname(&path))?;
         write_bytes(&path, format!("{}\n", words.join(" ")).as_bytes())?;
         py::chmod(&path, 0o644)
+    }
+
+    /// Step 1, an encrypted disk: whether the medium's mkinitcpio.conf (the live system's: the new system's is a copy of it)
+    /// names the systemd hook, as mkinitcpio reads it (`HOOKS_OF`, run by bash). Not its drop-ins: the live medium's own build
+    /// its image with busybox (archiso's), and the OS's clean-up removes them. Step 7 reads the new system's own settings
+    /// (`images_open_the_disk`).
+    pub(crate) fn medium_builds_with_systemd(&mut self) -> R<bool> {
+        let conf = self.host.mkinitcpio_conf.clone();
+        let r = self.run(&strings(&["bash", "-c", &format!("{HOOKS_OF}hooks \"$1\"\n"), "bash", &conf]), None, false)?;
+        Ok(r.code == 0 && r.stdout.split_whitespace().any(|w| w == "systemd"))
+    }
+
+    /// Step 7, an encrypted disk, before the images (`presets`: the new system's, by name): every image the presets build has
+    /// the systemd and sd-encrypt hooks, with which the image asks for the password (`PRESET_HOOKS`, run by bash inside the new
+    /// system, where mkinitcpio reads them: the OS's drop-ins may decide by what they find there). The OS's clean-up and its
+    /// drop-ins may have changed what step 1 read, and once the install key's slot is gone (step 9) an image without them
+    /// could open the disk no more. A preset's default image whose settings could not be read counts as one without them.
+    pub(crate) fn images_open_the_disk(&mut self, presets: &[String]) -> R<()> {
+        let r = self.inside(&strings(&["bash", "-c", &format!("{HOOKS_OF}{PRESET_HOOKS}"), "bash", ""]), None, false)?;
+        let read: Vec<Vec<&str>> = if r.code == 0 {
+            r.stdout.lines().map(|l| l.splitn(3, '\t').collect::<Vec<_>>()).filter(|l| l.len() == 3).collect()
+        } else {
+            vec![]
+        };
+        let mut wrong: Vec<String> = presets
+            .iter()
+            .map(|p| format!("{p}.preset"))
+            .filter(|name| !read.iter().any(|l| l[0] == name && l[1] == "default"))
+            .map(|name| format!("{name} (default): its settings could not be read"))
+            .collect();
+        for l in &read {
+            let hooks: Vec<&str> = l[2].split_whitespace().collect();
+            if !hooks.contains(&"systemd") || !hooks.contains(&"sd-encrypt") {
+                wrong.push(format!("{} ({}): HOOKS=({})", l[0], l[1], l[2]));
+            }
+        }
+        if wrong.is_empty() {
+            return Ok(());
+        }
+        wrong.sort();
+        stop(format!(
+            "the new system's start-up images would not open the encrypted disk, which needs the systemd and sd-encrypt hooks (its /etc/mkinitcpio.conf, the drop-ins in /etc/mkinitcpio.conf.d and its presets choose them): {}",
+            wrong.join("; ")
+        ))
     }
 
     /// Before the images are built: every preset of the new system (/etc/mkinitcpio.d/*.preset, which the OS's clean-up

@@ -81,7 +81,7 @@ disk that holds Windows, a sample account, made-up networks; nothing is installe
 
 It partitions (the
 whole disk: a 1 GiB EFI partition (2 GiB on systemd-boot) and the rest; or the partitions chosen by hand), encrypts / with LUKS2
-if asked (one password, typed in GRUB), makes btrfs with the subvolumes `@`, `@home`, `@cache`, `@log` (ext4 or XFS by hand),
+if asked (one password, typed in GRUB, or on systemd-boot at the start-up image's prompt), makes btrfs with the subvolumes `@`, `@home`, `@cache`, `@log` (ext4 or XFS by hand),
 copies the medium's system, sets up language, keyboard, time zone, the computer's name and the account (an administrator
 through sudo; root stays locked), switches on greetd, builds the start-up image and installs the boot loader: GRUB, or
 systemd-boot for an OS whose integration file names it ("On systemd-boot", below). The networks joined in the live session (NetworkManager's
@@ -647,16 +647,14 @@ yet.
   beside an EFI partition kept as it is ("an EFI partition kept as it is needs a boot partition (/boot) beside it for the
   start-up files"). `/boot/efi` still names the EFI partition in the plan; it is mounted at `/efi` beside a boot partition, and
   at `/boot` without one, when it then needs at least 1 GiB itself. On GRUB the plan's check refuses a `/boot` ("/boot
-  cannot have a partition of its own: this system starts from /boot inside /"). An encrypted plan on systemd-boot is refused
-  in step 1, before anything changes ("encryption with this boot loader (systemd-boot) is not ready: install without
-  encrypting the disk").
+  cannot have a partition of its own: this system starts from /boot inside /").
   The window offers `/boot (boot partition)` among the mount points only on systemd-boot. Tests:
   `a_boot_partition_only_with_systemd_boot_and_always_made_new` (plan.rs), `with_systemd_boot_the_boot_partition_needs_a_gigabyte`
   (install.rs), `a_boot_partition_or_an_efi_partition_holding_boot_needs_a_gigabyte` (esp.rs), `with_systemd_boot_a_boot_partition`
   (the window's partitions.rs).
 - What it refuses before it changes anything (exit code 2, one `ERROR` line): anything that is not a JSON object, a value of the
   wrong kind (it gets that value's message), a name, language or keyboard with a line break at the end, a password with a line
-  break in it (chpasswd reads one account per line; GRUB ends the disk's password at Enter), a time zone that is not a name under
+  break in it (chpasswd reads one account per line; the disk's password ends at Enter where it is typed at start-up), a time zone that is not a name under
   /usr/share/zoneinfo, and text that is not Unicode (a lone surrogate) or a plan nested deeper than 20 levels ("the plan is not
   JSON").
 - A two-part plan: the window sends a first line at the Disk page's confirmation, the plan so far (no `user`, `hostname`,
@@ -721,11 +719,12 @@ way (`step_one_says_secure_boots_state_and_installs_the_same_either_way`; each s
 partition (2 GiB on systemd-boot) and the rest for the system (then `udevadm settle`, and each partition it is about to use looked for every 50 ms,
 up to 10 s, until its device is the kernel's; no fixed wait), optionally LUKS2 (the partition's old contents discarded first with `blkdiscard`, where the drive supports it, since
 neither luksFormat nor mkfs's TRIM inside the encryption clears them; two key slots, made before the copy, as the next
-paragraph says; the key file waits in a root-only folder in `/run` until the new system has it), btrfs with `@`, `@home`, `@cache`, `@log`, copies the system from the
+paragraph says; the key file waits in a root-only folder in `/run` until the new system has it, on systemd-boot until its slot
+is removed at the end of step 9), btrfs with `@`, `@home`, `@cache`, `@log`, copies the system from the
 medium (`unsquashfs`), sets it up inside (the OS's `cleanup` program, language (built with `localedef` only when the image's
 `localedef --list-archive` lacks it, and then only that one; `/etc/locale.gen` still lists it), keyboard, time zone, name, the account in `wheel`
 with sudo; root stays locked; greetd as the login screen), builds the start-up images (`sd-encrypt` or `encrypt`, whichever the
-system's mkinitcpio uses; every kernel's at the same time, one `mkinitcpio -p` for each preset in `/etc/mkinitcpio.d`, each exit
+system's mkinitcpio uses; `sd-encrypt` on systemd-boot; every kernel's at the same time, one `mkinitcpio -p` for each preset in `/etc/mkinitcpio.d`, each exit
 code checked, `mkinitcpio -P` where there is no preset; first every kernel's `vmlinuz` is put back in `/boot` as its package has
 it), installs GRUB and the firmware's fallback copy of it while the images build (its settings written first, since grub-install
 reads `GRUB_ENABLE_CRYPTODISK`; its two calls one after the other, as they share `/boot/grub/x86_64-efi`; GRUB's own with
@@ -743,14 +742,40 @@ from the OS's own presets). `/boot` is where they live: the EFI partition itself
 image), or a boot partition (XBOOTLDR, FAT) with the EFI partition at `/efi` (beside Windows, or chosen by hand). Both are
 mounted with `umask=0077`. What differs from the steps above:
 
-- Step 6, right after fstab: `/etc/kernel/cmdline`, one line (0644): the OS's `kernel_options`, `root=UUID=<uuid>`,
+- Step 1, for an encrypted disk: the medium's `/etc/mkinitcpio.conf` must name the `systemd` hook, since `sd-encrypt` opens the
+  disk; otherwise the plan is refused before anything changes ("encryption with systemd-boot needs start-up images built with
+  systemd, and the medium's /etc/mkinitcpio.conf has no systemd hook: install without encrypting the disk"), also by
+  `--preflight`. bash reads the file as mkinitcpio does (it sources it), so a comment that names systemd, or a `HOOKS=` line
+  that a later one replaces, does not count, and an array over several lines or one grown with `HOOKS+=` does. Its drop-ins
+  are not read: the live medium's own build its image with busybox, and the OS's `cleanup` removes them; step 7 reads the new
+  system's.
+- Step 3, for an encrypted disk: the password's key slot is Argon2id calibrated to 2 s with cryptsetup's own threads and
+  memory (`--pbkdf argon2id --iter-time 2000`), since GRUB never reads it ("The encrypted disk's key slots", below).
+- Step 6, right after fstab: `/etc/kernel/cmdline`, one line (0644): the OS's `kernel_options`, `root=UUID=<uuid>` (on an
+  encrypted disk `root=/dev/mapper/<id>-root`, the name the disk is opened under, and no `rd.luks` words),
   `rootflags=subvol=@` on btrfs, and `rw`. It is there before anything can build an image (the OS's `cleanup` may), so no
   image ever carries the live medium's line, and a `kernel_options` word of the live medium's (`archiso...`, `copytoram`,
-  `copytoram=...`) stops the install. Only the installer writes this file (the contract in CONTRACTS.md, "systemd-boot installs").
+  `copytoram=...`) stops the install. Only the installer writes this file (the contract in CONTRACTS.md, "systemd-boot
+  installs").
+- Step 6, after the OS's `cleanup`, for an encrypted disk: `/etc/crypttab` (0600) is written anew, a comment line and the
+  disk's line `<id>-root UUID=<LUKS UUID> none x-initrd.attach` (whatever the image's file held goes). `sd-encrypt` copies
+  the lines marked `x-initrd.attach` into every start-up image, where systemd asks for the password (with `sd-vconsole`
+  among the hooks, as in mkinitcpio's own `mkinitcpio.conf`, in the keyboard layout chosen: the new system's
+  `vconsole.conf`). No key file goes into the new system, and the drop-in `/etc/mkinitcpio.conf.d/<id>-encrypt.conf` places
+  `sd-encrypt` before `resume` and `filesystems` without a `FILES` line.
 - Step 7, before any image: every `/etc/mkinitcpio.d/*.preset` sets `default_uki` to `/boot/EFI/Linux/<id>-<kernel>.efi`
   (`<id>` is os-release's `ID`), where loader.conf's default finds it, and the folder of its `default_image` is there
   (mkinitcpio refuses an image whose folder is missing); otherwise the install stops before any image is built ("the
   system's start-up presets make no unified kernel image: ..."). The installer never writes presets: the OS's `cleanup` does.
+- Step 7, before any image, for an encrypted disk, once `<id>-encrypt.conf` is written: every image the presets name
+  (`PRESETS`) must have the `systemd` and `sd-encrypt` hooks, as mkinitcpio would read them for it: the preset's own
+  configuration file (`<image>_config` or `ALL_config`) alone, or else `/etc/mkinitcpio.conf` and then the drop-ins in
+  `/etc/mkinitcpio.conf.d` in mkinitcpio's order. bash reads them inside the new system, where the OS's drop-ins may decide
+  by what they find. Otherwise the install stops there, with the install key's slot still on the disk ("the new system's
+  start-up images would not open the encrypted disk, which needs the systemd and sd-encrypt hooks (...): linux.preset
+  (default): HOOKS=(base udev ...)"): the OS's `cleanup` or a drop-in of its own (one that sets `HOOKS` after ours, or a
+  busybox list) may have changed what step 1 read, and once that slot is gone an image without them could not ask for the
+  password. A preset's default image whose settings could not be read counts as one without them.
 - Step 7, beside the image builds: on an EFI partition made or formatted now, `bootctl install --esp-path=ESP
   [--boot-path=/boot] --variables=no --random-seed=no --make-entry-directory=no` inside the new system (the firmware's entry
   waits for step 9). On one kept as it is nothing changes before the Install click, as another system may start from it
@@ -775,6 +800,11 @@ mounted with `umask=0077`. What differs from the steps above:
   firmware already lists that file on this EFI partition (its PARTUUID, read with blkid): another disk's systemd-boot does
   not count. There is no GRUB menu and no Windows script: systemd-boot lists Windows' boot manager by itself, and with it on
   the EFI partition one `INFO` line says Windows is in the boot menu (hold the space bar while the computer starts).
+- The end of step 9, for an encrypted disk, after the boot entry and Secure Boot's signatures and before the OS's `finish`
+  program: `cryptsetup luksRemoveKey --batch-mode --key-file <install key> <LUKS partition>` removes the install key's slot,
+  and the key is forgotten (`INFO the install's own key removed from the encrypted disk: only the password opens it`). The
+  password's slot is then the disk's only one. A failure stops the install ("the install's own key could not be removed from
+  the encrypted disk ..."); an install that stops earlier forgets the key too (its slot stays, and nothing has the key).
 - A package's files in /boot from the medium are checked by size and SHA-256 only: FAT keeps no owner, mode or time.
 - The window says nothing about the keyboard layout at a boot prompt: that note is GRUB's.
 
@@ -784,13 +814,20 @@ Tests on the made-up computer (`tests/install.rs`, the systemd-boot section): `w
 `only_an_entry_on_our_efi_partition_is_left_as_it_is`, `with_systemd_boot_beside_windows_a_boot_partition_and_windows_efi_partition_as_it_is`,
 `an_earlier_install_s_start_up_files_go_from_a_kept_efi_partition`, `an_existing_partition_formatted_as_boot_gets_xbootldrs_type`,
 `an_efi_partition_and_a_boot_partition_both_made_now`, `a_preset_that_builds_no_uki_stops_the_install`,
-`an_encrypted_systemd_boot_plan_is_refused_before_anything_changes`, `secure_boot_is_not_set_up_with_systemd_boot_yet` and
+`an_encrypted_disk_on_systemd_boot_opens_with_the_password_alone` (the exact cryptsetup calls, crypttab when the images are
+built, the key there while the boot entry is written and gone before the OS's last checks, no copy of it in the new system),
+`a_stopped_encrypted_systemd_boot_install_forgets_the_install_key`, `an_encrypted_disk_on_systemd_boot_needs_images_built_with_systemd`,
+`an_encrypted_disk_on_systemd_boot_beside_windows`, `the_medium_s_hooks_are_read_as_mkinitcpio_reads_them`,
+`an_encrypted_disk_on_systemd_boot_stops_before_images_that_would_not_open_it` (a drop-in after ours or before it, the new
+system's own mkinitcpio.conf, a preset with its own configuration file; an OS's conditional drop-ins pass),
+`grub_s_encrypt_drop_in_is_as_before` (GRUB's drop-in, word for word, for both hooks),
+`secure_boot_is_not_set_up_with_systemd_boot_yet` and
 `on_systemd_boot_a_packages_boot_files_are_checked_by_size_and_sha256`; `an_os_s_settings_make_its_install`, run with an OS's
-own files (install-system's README), installs it on the boot loader its integration file names.
+own files (install-system's README), installs it, encrypted, on the boot loader its integration file names.
 
-Known limitations on systemd-boot: the disk is not encrypted (an encrypted plan is refused in step 1, before anything
-changes: "encryption with this boot loader (systemd-boot) is not ready: install without encrypting the disk"), and Secure
-Boot is not set up (`INFO Secure Boot is not set up: not set up with systemd-boot yet`, for an OS with `secure_boot = yes`).
+Known limitations on systemd-boot: Secure Boot is not set up (`INFO Secure Boot is not set up: not set up with systemd-boot
+yet`, for an OS with `secure_boot = yes`), and an encrypted install has not been started in a virtual machine (its cryptsetup
+calls were run on an image file: "The encrypted disk's key slots", below).
 
 **Windows' partition shrunk** (YGG-309). With `shrink` in the plan, step 1 reads Windows' partition again as root before
 anything on the disk changes (`INFO checking Windows' partition /dev/nvme0n1p3 before shrinking it (ntfsresize --info)`: the
@@ -864,6 +901,16 @@ or later. Memory: at the password prompt GRUB needs the slot's memory free in on
 memory opened it in the same 3.5 s, the least I tested. The 512 MiB is a ceiling: cryptsetup lowers it on a computer with
 too little memory free while it installs. Systems installed by an earlier installer keep the PBKDF2 password slot they were
 made with: nothing changes an installed disk's slots.
+
+On systemd-boot GRUB never reads the disk: the start-up image opens it (`sd-encrypt`, from `/etc/crypttab`) with the password
+typed at its prompt. The key file's slot is made the same way, but the key never leaves the root-only folder in memory: it
+opens the disk during the install and its slot is removed at the end of step 9, so the password's slot is the only one. That
+slot has no GRUB limits: Argon2id calibrated to 2 s with cryptsetup's own threads and memory (`--pbkdf argon2id --iter-time
+2000`; up to four threads and 1 GiB). The sequence was run with cryptsetup 2.8.9 on a LUKS2 image file (`luksFormat` with
+a 4096-byte random key file and the arguments above, `luksAddKey` of a password with these, `luksRemoveKey --batch-mode
+--key-file KEY IMAGE`): `luksDump` then listed one key slot, slot 1, Argon2id with 1048576 KiB and four threads; `cryptsetup
+open --test-passphrase` opened it with the password, typed as a line or given whole, and refused the key file and a wrong
+password; a second `luksRemoveKey` with the key exited 2.
 
 **The image hook while the OS cleans up.** The OS's `cleanup` program may remove or install packages (Labyrinth removes the
 graphics drivers the computer does not need there). Each such pacman run would rebuild every start-up image through

@@ -39,7 +39,9 @@ by: Labyrinth OS's installer integration.
 The installer integration may say `boot_loader = systemd-boot`: the install then starts the system through systemd-boot and
 unified kernel images, keeping the contract below ("systemd-boot installs"); any other value, or none, is GRUB, as before.
 An older Yggdrasil ignores the key and installs GRUB, so an OS that names it ships with a Yggdrasil that has it. On
-systemd-boot an encrypted plan is refused before anything changes, and Secure Boot is not set up. Used by: no OS at present
+systemd-boot an encrypted disk needs start-up images built with systemd (the image's mkinitcpio.conf names the `systemd`
+hook; otherwise the plan is refused before anything changes), and what the OS's clean-up and drop-ins leave must keep the
+`systemd` and `sd-encrypt` hooks in every image ("systemd-boot installs", below). Secure Boot is not set up. Used by: no OS at present
 (Labyrinth OS's and LykanOS's installer integrations name no boot loader, so both install GRUB).
 
 ### systemd-boot installs
@@ -49,8 +51,18 @@ What a system installed on systemd-boot looks like, for the programs that keep i
 
 - `$BOOT` is `/boot`. The EFI partition is mounted at `/boot` when it holds the start-up images itself, or at `/efi` beside
   a boot partition (XBOOTLDR, FAT) at `/boot`.
-- `/etc/kernel/cmdline` is written only by the installer: the OS's kernel options, `root=UUID=...`, `rootflags=subvol=@` on
-  btrfs, `rw`. Anything else that adds words to the command line writes its own `/etc/cmdline.d/<owner>.conf`.
+- `/etc/kernel/cmdline` is written only by the installer: the OS's kernel options, `root=UUID=...`
+  (`root=/dev/mapper/<id>-root` on an encrypted disk), `rootflags=subvol=@` on btrfs, `rw`. Anything else that adds words to
+  the command line writes its own `/etc/cmdline.d/<owner>.conf`.
+- An encrypted / (LUKS2) is opened by the start-up image's `sd-encrypt` from `/etc/crypttab`'s line
+  `<id>-root UUID=<LUKS UUID> none x-initrd.attach` (sd-encrypt copies the lines marked `x-initrd.attach` into every image;
+  the installer writes the file anew, a comment line and that one), with the password typed at its prompt. That password's
+  key slot (Argon2id) is the disk's only one, and there is no key file, in the images or in /. So every image must have the
+  `systemd` and `sd-encrypt` hooks: the installer adds `sd-encrypt` with `/etc/mkinitcpio.conf.d/<id>-encrypt.conf` (before
+  `resume` and `filesystems`), and stops before the first build when an image's settings, as mkinitcpio reads them for each
+  preset, would lack either. The OS's own drop-ins keep both (a `HOOKS=` list of their own, read after the installer's,
+  would drop `sd-encrypt`), and a preset that names a configuration file of its own, with which mkinitcpio reads no
+  drop-in, lists both there.
 - The main unified kernel images are `/boot/EFI/Linux/<id>-<pkgbase>.efi` (`<id>` is os-release's `ID`), made by mkinitcpio
   from the OS's presets (`default_uki`), which the OS writes; the installer checks them before the first build, and that
   each made its image after it.

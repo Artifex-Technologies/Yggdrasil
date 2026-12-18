@@ -1474,9 +1474,9 @@ fn an_os_s_own_lists_never_take_its_base_system() {
 /// An OS's settings make its install (OsFiles): its name, system image, target and encrypted system's name follow its
 /// integration file and os-release (docs/INSTALLER.md); its reserved accounts and the live medium's own account (the person's
 /// account its sysusers.d makes, whose saved networks the install hands to the new account) are refused for the new account;
-/// and an install on the made-up computer starts the kernel with its options and gives the new account its groups: on GRUB
-/// an encrypted one, which names the boot menu after it and opens the disk under that name; on systemd-boot an unencrypted
-/// one, its options first on the line every start-up image carries.
+/// and an install on the made-up computer starts the kernel with its options and gives the new account its groups: an
+/// encrypted one, which on GRUB names the boot menu after it and opens the disk under that name, and on systemd-boot puts its
+/// options first on the line every start-up image carries, with / by that name, and the disk in /etc/crypttab under it.
 #[test]
 fn an_os_s_settings_make_its_install() {
     let Some(files) = OsFiles::from_env() else {
@@ -1539,13 +1539,19 @@ fn an_os_s_settings_make_its_install() {
             let cryptsetup = f.program_calls("cryptsetup");
             assert!(cryptsetup.iter().any(|(a, _)| a[1] == "open" && a.last() == Some(&os.mapper)), "{cryptsetup:?}");
         }
-        // systemd-boot (YGG-443): unencrypted until YGG-454; the presets its clean-up writes, made up here
+        // systemd-boot (YGG-443, YGG-454): the presets its clean-up writes, made up here
         install_system::conf::Loader::SystemdBoot => {
             f.uki_presets(&os.id);
-            assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+            assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 0, "{:?}", f.out);
             let cmdline = live.read("etc/kernel/cmdline");
             assert!(cmdline.starts_with(&(os.kernel_options.join(" ") + " ")), "{cmdline}");
+            assert!(cmdline.split(' ').any(|w| w == format!("root=/dev/mapper/{}", os.mapper)), "{cmdline}");
             assert!(cmdline.ends_with(" rw\n"), "{cmdline}");
+            let crypttab = live.read("etc/crypttab");
+            assert!(
+                crypttab.lines().any(|l| l.starts_with(&format!("{} UUID=", os.mapper)) && l.ends_with(" none x-initrd.attach")),
+                "{crypttab}"
+            );
             assert_eq!(live.read("boot/loader/loader.conf"), format!("timeout 2\neditor no\ndefault {}-*.efi\n", os.id));
         }
     }
@@ -3017,17 +3023,318 @@ fn a_preset_that_builds_no_uki_stops_the_install() {
     assert!(f.program_calls("useradd").is_empty() && f.nvram_writes().is_empty());
 }
 
-/// Encrypted installs on systemd-boot are not ready (YGG-454): refused before anything changes.
+// ------------------------------------------------ an encrypted disk on systemd-boot (YGG-454)
+
+/// A plan (JSON text) with the disk encrypted, its password DISK_PW.
+fn encrypted(full: &str) -> String {
+    let mut p = install_system::pyjson::loads(full, 20).unwrap();
+    if let install_system::pyjson::Py::Dict(d) = &mut p {
+        d.insert("encrypt".into(), install_system::pyjson::loads("true", 20).unwrap());
+        d.insert("encrypt_password".into(), install_system::pyjson::loads(&format!("\"{DISK_PW}\""), 20).unwrap());
+    }
+    p.dumps()
+}
+
+/// The install key's bytes, as the made-up computer makes them (System::random).
+const INSTALL_KEY: u8 = 0x5a;
+/// The install key's file as a watch reads it: from the new system's folder, beside which the live system's key folder is.
+const KEY_SEEN_FROM_TARGET: &str = "../keys/crypto_keyfile.bin";
+
+/// Every file of the new system that holds the install key's bytes.
+fn files_with_the_key(live: &Live) -> Vec<String> {
+    let key = vec![INSTALL_KEY; 4096];
+    let mut found = vec![];
+    let mut todo = vec![std::path::PathBuf::from(live.target())];
+    while let Some(p) = todo.pop() {
+        if p.is_dir() && !p.is_symlink() {
+            todo.extend(std::fs::read_dir(&p).unwrap().flatten().map(|e| e.path()));
+        } else if std::fs::read(&p).is_ok_and(|b| b.windows(key.len()).any(|w| w == key)) {
+            found.push(p.display().to_string());
+        }
+    }
+    found
+}
+
+/// An encrypted disk on systemd-boot: the install key's slot made first and the password's without GRUB's limits (cryptsetup's
+/// own threads and memory), /etc/crypttab's line for the disk in place when the images are built, the drop-in with sd-encrypt
+/// and no key file, / by its mapper on the command line. The key opens the disk until the end of step 9: its slot is removed
+/// after the Install click and the boot entry, before the OS's last checks, and the key is forgotten then; no copy of it is in
+/// the new system. GRUB's install of the same plan keeps its calls (`passwords_only_on_standard_input`).
 #[test]
-fn an_encrypted_systemd_boot_plan_is_refused_before_anything_changes() {
+fn an_encrypted_disk_on_systemd_boot_opens_with_the_password_alone() {
+    use std::os::unix::fs::PermissionsExt;
     let (live, mut f) = on_systemd_boot("");
-    let p = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
-    assert_eq!(live.run(&mut f, &[], &p), 1);
+    let key = format!("{}/crypto_keyfile.bin", live.host.keys);
+    f.watch.push(("mkinitcpio".into(), "etc/crypttab".into()));
+    for program in ["efibootmgr", "/usr/local/bin/example-install-finish"] {
+        f.watch.push((program.into(), KEY_SEEN_FROM_TARGET.into()));
+    }
+    let full = encrypted(&plan().dumps());
+    assert_eq!(live.run(&mut f, &[], &format!("{}\n{full}\n", first_part(&full))), 0, "{:?}", f.out);
+    let crypt: Vec<String> = f.program_calls("cryptsetup").iter().map(|(a, _)| a.join(" ")).collect();
     assert_eq!(
-        f.out.last().unwrap(),
-        "ERROR encryption with this boot loader (systemd-boot) is not ready: install without encrypting the disk"
+        crypt,
+        [
+            format!(
+                "cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --label Example-crypt --key-file {key} /dev/vdz2"
+            ),
+            format!("cryptsetup luksAddKey --batch-mode --pbkdf argon2id --iter-time 2000 --key-file {key} /dev/vdz2 -"),
+            format!("cryptsetup open --key-file {key} /dev/vdz2 example-root"),
+            format!("cryptsetup luksRemoveKey --batch-mode --key-file {key} /dev/vdz2"),
+            "cryptsetup close example-root".to_string(),
+        ]
     );
+    // the password only on the standard input of its own slot's luksAddKey, exactly
+    for (argv, stdin) in &f.calls {
+        assert!(!argv.iter().any(|a| a.contains(DISK_PW)), "{argv:?}");
+        if stdin.as_deref().is_some_and(|s| s.contains(DISK_PW)) {
+            assert_eq!((argv[1].as_str(), stdin.as_deref()), ("luksAddKey", Some(DISK_PW)));
+        }
+    }
+    // the key's slot goes after the click and the boot entry, before the OS's last checks
+    let (click, _) = f.at_ready.clone().expect("READY");
+    let at = |want: &dyn Fn(&[String]) -> bool| f.calls.iter().position(|(a, _)| want(a)).unwrap();
+    let entry = at(&|a| a.get(4).map(String::as_str) == Some("efibootmgr") && a.contains(&"-c".to_string()));
+    let removed = at(&|a| a[..2] == ["cryptsetup", "luksRemoveKey"]);
+    let finish = at(&|a| a.get(4).map(String::as_str) == Some("/usr/local/bin/example-install-finish"));
+    assert!(click < entry && entry < removed && removed < finish, "{click} {entry} {removed} {finish}");
+    // what the start-up images are built with, and when the key was there
+    let crypttab = "# Written by yggdrasil-install-system. <name> <device> <key file> <options>\nexample-root UUID=UUID-OF-_dev_vdz2 none x-initrd.attach\n";
+    let the_key = Some(String::from_utf8(vec![INSTALL_KEY; 4096]).unwrap());
+    let seen = |prog: &str| f.seen.iter().filter(|(p, _)| p == prog).map(|(_, s)| s.clone()).collect::<Vec<_>>();
+    assert_eq!(seen("mkinitcpio"), [Some(crypttab.to_string()), Some(crypttab.to_string())], "sd-encrypt copies its line");
+    assert_eq!(seen("efibootmgr"), [the_key.clone(), the_key], "the key while the boot entry is written");
+    assert_eq!(seen("/usr/local/bin/example-install-finish"), [None], "and gone before the last checks");
+    assert!(!std::path::Path::new(&live.host.keys).exists(), "the key is forgotten");
+    assert!(f.out.contains(&"INFO the install's own key removed from the encrypted disk: only the password opens it".to_string()));
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+    // the new system: crypttab (root's, as its package makes it), / by its mapper and no rd.luks words, sd-encrypt without a key
+    // file, and no copy of the key anywhere
+    assert_eq!(live.read("etc/crypttab"), crypttab);
+    let mode = std::fs::metadata(format!("{}/etc/crypttab", live.target())).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(live.read("etc/kernel/cmdline"), "quiet root=/dev/mapper/example-root rootflags=subvol=@ rw\n");
+    let dropin = live.read("etc/mkinitcpio.conf.d/example-encrypt.conf");
+    assert!(dropin.contains("\"sd-encrypt\" opens it") && dropin.contains("_ly+=(sd-encrypt)"), "{dropin}");
+    assert!(!dropin.contains("FILES") && !dropin.contains("crypto_keyfile"), "{dropin}");
+    assert!(!std::path::Path::new(&format!("{}/crypto_keyfile.bin", live.target())).exists());
+    assert_eq!(files_with_the_key(&live), Vec::<String>::new());
+    assert_eq!(f.random_calls, 1);
+    assert!(!live.read("etc/default/grub").contains("rd.luks"), "GRUB's settings as the image has them");
+}
+
+/// An encrypted install on systemd-boot that stops forgets the install key, wherever it stops: before the copy, at the account,
+/// at the boot entry (its slot still on the disk, the key gone with the live system's copy), and when the slot cannot be
+/// removed, which stops the install before the OS's last checks.
+#[test]
+fn a_stopped_encrypted_systemd_boot_install_forgets_the_install_key() {
+    for failing in [&["mkfs.btrfs"][..], &["useradd"], &["efibootmgr", "-q"], &["cryptsetup", "luksRemoveKey"]] {
+        let (live, mut f) = on_systemd_boot("");
+        f.fail.push(failing.iter().map(|s| s.to_string()).collect());
+        assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 1, "{failing:?}: {:?}", f.out);
+        assert!(f.program_calls("cryptsetup").iter().any(|(a, _)| a[1] == "open"), "{failing:?}: stopped after the disk was opened");
+        assert!(!std::path::Path::new(&live.host.keys).exists(), "{failing:?}: the key is forgotten");
+        assert!(f.program_calls("/usr/local/bin/example-install-finish").is_empty(), "{failing:?}");
+        assert_eq!(f.calls.last().unwrap().0, ["cryptsetup", "close", "example-root"], "{failing:?}");
+        let removals = f.program_calls("cryptsetup").iter().filter(|(a, _)| a[1] == "luksRemoveKey").count();
+        assert_eq!(removals, usize::from(failing[0] == "cryptsetup"), "{failing:?}");
+    }
+    let (live, mut f) = on_systemd_boot("");
+    f.fail.push(vec!["cryptsetup".into(), "luksRemoveKey".into()]);
+    assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 1);
+    assert!(
+        f.out.contains(&"ERROR the install's own key could not be removed from the encrypted disk /dev/vdz2: failed (made up)".to_string()),
+        "{:?}",
+        f.out
+    );
+}
+
+/// sd-encrypt needs start-up images built with systemd: an encrypted plan on systemd-boot whose medium's mkinitcpio.conf has
+/// no `systemd` hook is refused in step 1 (and by --preflight, before the window's disk question), before anything changes.
+/// Unencrypted, or on GRUB, the same medium installs.
+#[test]
+fn an_encrypted_disk_on_systemd_boot_needs_images_built_with_systemd() {
+    let busybox = "HOOKS=(base udev autodetect microcode modconf kms keyboard keymap consolefont block encrypt filesystems fsck)\n";
+    let refused = "ERROR encryption with systemd-boot needs start-up images built with systemd, and the medium's /etc/mkinitcpio.conf has no systemd hook: install without encrypting the disk";
+    let (live, mut f) = on_systemd_boot("");
+    live.dir.write("mkinitcpio.conf", busybox);
+    assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 1);
+    assert_eq!(f.out.last().unwrap(), refused);
     assert!(devices_touched(&f).is_empty(), "{:?}", f.calls);
+    assert!(!std::path::Path::new(&live.host.keys).exists());
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &["--preflight"], &first_part(&encrypted(&plan().dumps()))), 1);
+    assert_eq!(f.out, [refused]);
+    let mut f = live.fake();
+    f.uki_presets("example");
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "unencrypted: {:?}", f.out);
+    let live = Live::new();
+    live.dir.write("mkinitcpio.conf", busybox);
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 0, "GRUB: {:?}", f.out);
+}
+
+/// Beside Windows (the layout systemd-boot's boot partition is for), encrypted: / is the new partition after the boot partition,
+/// opened by its mapper; the install key's slot goes at the end of step 9, after systemd-boot reached Windows' EFI partition;
+/// nothing of the key is on the boot partition or on Windows' EFI partition.
+#[test]
+fn an_encrypted_disk_on_systemd_boot_beside_windows() {
+    let (live, mut f) = on_systemd_boot("");
+    f.disks[0] = Disk::windows("/dev/vdz");
+    f.watch.push(("efibootmgr".into(), "efi/EFI/systemd/systemd-bootx64.efi".into()));
+    assert_eq!(live.run(&mut f, &[], &encrypted(&sd_beside_windows())), 0, "{:?}", f.out);
+    let key = format!("{}/crypto_keyfile.bin", live.host.keys);
+    let crypt: Vec<String> = f.program_calls("cryptsetup").iter().map(|(a, _)| a.join(" ")).collect();
+    assert_eq!(crypt[1], format!("cryptsetup luksAddKey --batch-mode --pbkdf argon2id --iter-time 2000 --key-file {key} /dev/vdz5 -"));
+    assert_eq!(crypt[3], format!("cryptsetup luksRemoveKey --batch-mode --key-file {key} /dev/vdz5"));
+    assert_eq!(
+        live.read("etc/crypttab"),
+        "# Written by yggdrasil-install-system. <name> <device> <key file> <options>\nexample-root UUID=UUID-OF-_dev_vdz5 none x-initrd.attach\n"
+    );
+    assert_eq!(live.read("etc/kernel/cmdline"), "quiet root=/dev/mapper/example-root rootflags=subvol=@ rw\n");
+    assert!(
+        f.seen.iter().all(|(_, s)| s.as_deref() == Some("MZ systemd-boot\n")),
+        "systemd-boot on Windows' EFI partition first: {:?}",
+        f.seen
+    );
+    let entry = f.calls.iter().position(|(a, _)| a.get(4).map(String::as_str) == Some("efibootmgr") && a.contains(&"-c".to_string()));
+    let removed = f.calls.iter().position(|(a, _)| a[..2] == ["cryptsetup", "luksRemoveKey"]);
+    assert!(entry.unwrap() < removed.unwrap());
+    assert_eq!(files_with_the_key(&live), Vec::<String>::new());
+    assert!(!std::path::Path::new(&live.host.keys).exists());
+}
+
+/// Step 1 reads the medium's mkinitcpio.conf as mkinitcpio does (bash sources it): a comment that names systemd or an earlier
+/// HOOKS line that a later one replaces does not pass for systemd's, and an array over several lines, with tabs and quotes, or
+/// one that grows with `HOOKS+=` does.
+#[test]
+fn the_medium_s_hooks_are_read_as_mkinitcpio_reads_them() {
+    let refused = "ERROR encryption with systemd-boot needs start-up images built with systemd, and the medium's /etc/mkinitcpio.conf has no systemd hook: install without encrypting the disk";
+    for busybox in [
+        "HOOKS=(base udev autodetect modconf kms keyboard block filesystems fsck) # sd-encrypt needs systemd\n",
+        "HOOKS=(base systemd autodetect modconf kms keyboard block filesystems fsck)\nHOOKS=(base udev autodetect modconf kms keyboard block filesystems fsck)\n",
+    ] {
+        let (live, mut f) = on_systemd_boot("");
+        live.dir.write("mkinitcpio.conf", busybox);
+        assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 1, "{busybox}: {:?}", f.out);
+        assert_eq!(f.out.last().unwrap(), refused, "{busybox}");
+        assert!(devices_touched(&f).is_empty(), "{busybox}: {:?}", f.calls);
+    }
+    for systemd in [
+        "HOOKS=(\n  base\n\tsystemd\n  \"autodetect\" 'modconf'\n  block filesystems fsck\n)\n",
+        "HOOKS=(base)\nHOOKS+=(systemd autodetect modconf block filesystems fsck)\n",
+    ] {
+        // the image's own file is the medium's
+        let (live, mut f) = on_systemd_boot("");
+        live.dir.write("mkinitcpio.conf", systemd);
+        f.medium.retain(|(p, _)| p != "etc/mkinitcpio.conf");
+        f.medium.push(("etc/mkinitcpio.conf".into(), systemd.into()));
+        assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 0, "{systemd}: {:?}", f.out);
+    }
+}
+
+/// Before the images are built (step 7) the new system's own settings are read as mkinitcpio reads them for each preset
+/// (bash, inside the new system): its mkinitcpio.conf and the drop-ins in /etc/mkinitcpio.conf.d in mkinitcpio's order, ours
+/// included, or the preset's own configuration file, without them. An image without the systemd and sd-encrypt hooks could
+/// not ask for the password, so the install stops there, before any image is built and with the install key's slot still on
+/// the disk (and the key forgotten). An OS's drop-ins that keep both, conditions and all, pass.
+#[test]
+fn an_encrypted_disk_on_systemd_boot_stops_before_images_that_would_not_open_it() {
+    let busybox = "HOOKS=(base udev autodetect modconf kms keyboard keymap block filesystems fsck)\n";
+    let preset = "ALL_config=\"/etc/mkinitcpio.conf\"\nALL_kver=\"/boot/vmlinuz-linux\"\nPRESETS=('default')\ndefault_image=\"/var/lib/example/boot/initramfs-linux.img\"\ndefault_uki=\"/boot/EFI/Linux/example-linux.efi\"\n";
+    let plain_busybox = "base udev autodetect modconf kms keyboard keymap block filesystems fsck";
+    let busybox_with = "base udev autodetect modconf kms keyboard keymap block sd-encrypt filesystems fsck";
+    let without = "base systemd autodetect modconf kms keyboard sd-vconsole block filesystems fsck";
+    let later = format!("HOOKS=({without})\n");
+    // the file the new system gets, and each preset's hooks that the install names (linux-lts's first; None: it has both)
+    let cases: [(&str, &str, Option<&str>, &str); 5] = [
+        // a drop-in after ours: busybox, and no sd-encrypt either
+        ("etc/mkinitcpio.conf.d/zz-busybox.conf", busybox, Some(plain_busybox), plain_busybox),
+        // one before ours: sd-encrypt placed, in a busybox image
+        ("etc/mkinitcpio.conf.d/00-busybox.conf", busybox, Some(busybox_with), busybox_with),
+        // the new system's own mkinitcpio.conf (its clean-up changed it; the medium's still has systemd's)
+        ("etc/mkinitcpio.conf", busybox, Some(busybox_with), busybox_with),
+        // a later drop-in that sets every hook, sd-encrypt left out
+        ("etc/mkinitcpio.conf.d/zz-hooks.conf", &later, Some(without), without),
+        // a preset with its own configuration file: mkinitcpio reads no drop-in for it, ours neither
+        ("etc/mkinitcpio.d/linux.preset", preset, None, without),
+    ];
+    for (path, text, lts, linux) in cases {
+        let (live, mut f) = on_systemd_boot("");
+        f.medium.retain(|(p, _)| p != path);
+        f.medium.push((path.into(), text.into()));
+        assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 1, "{path}: {:?}", f.out);
+        let mut named: Vec<String> = lts.map(|h| format!("linux-lts.preset (default): HOOKS=({h})")).into_iter().collect();
+        named.push(format!("linux.preset (default): HOOKS=({linux})"));
+        assert_eq!(
+            f.out.last().unwrap(),
+            &format!(
+                "ERROR the new system's start-up images would not open the encrypted disk, which needs the systemd and sd-encrypt hooks (its /etc/mkinitcpio.conf, the drop-ins in /etc/mkinitcpio.conf.d and its presets choose them): {}",
+                named.join("; ")
+            ),
+            "{path}"
+        );
+        assert!(f.program_calls("mkinitcpio").is_empty(), "{path}: no image built");
+        assert!(!f.program_calls("cryptsetup").iter().any(|(a, _)| a[1] == "luksRemoveKey"), "{path}: the key's slot stays");
+        assert!(!std::path::Path::new(&live.host.keys).exists(), "{path}: the key is forgotten");
+        assert!(f.nvram_writes().is_empty(), "{path}");
+    }
+    // a preset whose PRESETS leaves out its default image: what was not read counts as an image that cannot open the disk
+    let (live, mut f) = on_systemd_boot("");
+    f.medium.retain(|(p, _)| p != "etc/mkinitcpio.d/linux.preset");
+    f.medium.push((
+        "etc/mkinitcpio.d/linux.preset".into(),
+        "ALL_kver=\"/boot/vmlinuz-linux\"\nPRESETS=('other')\nother_image=\"/var/lib/example/boot/other.img\"\ndefault_uki=\"/boot/EFI/Linux/example-linux.efi\"\n".into(),
+    ));
+    assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 1, "{:?}", f.out);
+    assert!(f.out.last().unwrap().ends_with(": linux.preset (default): its settings could not be read"), "{:?}", f.out);
+    assert!(f.program_calls("mkinitcpio").is_empty());
+    // an OS's drop-ins that add hooks, or replace one, only where the image is not the live medium's: both hooks stay
+    let (live, mut f) = on_systemd_boot("");
+    for (name, text) in [
+        ("example-firmware.conf", "[[ \" ${HOOKS[*]} \" == *\" archiso \"* || \" ${HOOKS[*]} \" == *\" example-firmware \"* ]] || HOOKS+=(example-firmware)\n"),
+        ("zz-example-kms.conf", "[[ \" ${HOOKS[*]} \" == *\" archiso \"* ]] || for _h in \"${!HOOKS[@]}\"; do [[ ${HOOKS[_h]} == kms ]] && HOOKS[_h]=example-kms; done; unset _h\n"),
+    ] {
+        f.medium.push((format!("etc/mkinitcpio.conf.d/{name}"), text.into()));
+    }
+    assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 0, "{:?}", f.out);
+    assert_eq!(f.program_calls("bash").len(), 2, "step 1's check on the medium, step 7's in the new system");
+    assert_eq!(f.program_calls("mkinitcpio").len(), 2);
+}
+
+/// GRUB's drop-in for an encrypted disk is as it was before systemd-boot could encrypt (YGG-454 changed the code that writes
+/// it): the hook its image is built with, and the key file inside the image (rd.luks.key and cryptkey name it there).
+#[test]
+fn grub_s_encrypt_drop_in_is_as_before() {
+    for (conf, hook) in [
+        (fake::MKINITCPIO_CONF, "sd-encrypt"),
+        ("HOOKS=(base udev autodetect microcode modconf kms keyboard keymap consolefont block filesystems fsck)\n", "encrypt"),
+    ] {
+        let live = Live::new();
+        let mut f = live.fake();
+        f.medium.retain(|(p, _)| p != "etc/mkinitcpio.conf");
+        f.medium.push(("etc/mkinitcpio.conf".into(), conf.into()));
+        assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 0, "{hook}: {:?}", f.out);
+        assert_eq!(
+            live.read("etc/mkinitcpio.conf.d/example-encrypt.conf"),
+            format!(
+                "# Written by yggdrasil-install-system: the system disk is encrypted. \"{hook}\" opens it (before resume and filesystems)
+# with the key file inside this image, so the password is asked once, by GRUB.
+if [[ \" ${{HOOKS[*]}} \" != *\" encrypt \"* && \" ${{HOOKS[*]}} \" != *\" sd-encrypt \"* ]]; then
+  _ly=()
+  for _h in \"${{HOOKS[@]}}\"; do
+    [[ $_h == resume || $_h == filesystems ]] && [[ \" ${{_ly[*]}} \" != *\" {hook} \"* ]] && _ly+=({hook})
+    _ly+=(\"$_h\")
+  done
+  HOOKS=(\"${{_ly[@]}}\")
+  unset _ly _h
+fi
+FILES+=(/crypto_keyfile.bin)
+"
+            )
+        );
+        assert!(f.program_calls("bash").is_empty(), "{hook}: GRUB reads no settings through bash");
+    }
 }
 
 /// Secure Boot asked for by an OS on systemd-boot: not set up (YGG-455), said in one line, and nothing of sbctl runs.

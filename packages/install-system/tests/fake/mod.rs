@@ -307,6 +307,9 @@ pub struct Mirror {
     pub avail: i128,
 }
 
+/// The medium's mkinitcpio.conf: its start-up images are built with systemd.
+pub const MKINITCPIO_CONF: &str = "HOOKS=(base systemd autodetect modconf kms keyboard sd-vconsole block filesystems fsck)\n";
+
 pub fn medium() -> Vec<(String, String)> {
     [
         ("etc/locale.gen", "#en_US.UTF-8 UTF-8\n#de_DE.UTF-8 UTF-8\n"),
@@ -314,7 +317,7 @@ pub fn medium() -> Vec<(String, String)> {
             "etc/default/grub",
             "GRUB_DEFAULT=saved\nGRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX_DEFAULT=\"loglevel=3 quiet\"\n#GRUB_ENABLE_CRYPTODISK=y\n",
         ),
-        ("etc/mkinitcpio.conf", "HOOKS=(base systemd autodetect modconf kms keyboard sd-vconsole block filesystems fsck)\n"),
+        ("etc/mkinitcpio.conf", MKINITCPIO_CONF),
         ("etc/xdg/mimeapps.list", "[Default Applications]\ntext/html=vivaldi-stable.desktop\n"),
         ("boot/initramfs-linux.img", "image\n"),
         ("boot/vmlinuz-linux", "the kernel\n"),
@@ -336,6 +339,12 @@ pub fn medium() -> Vec<(String, String)> {
 
 fn out(code: i32, stdout: &str, stderr: &str) -> Output {
     Output { code, stdout: stdout.into(), stderr: stderr.into() }
+}
+
+/// bash run for real: the install's own scripts that read mkinitcpio's settings as mkinitcpio does (on the made-up files).
+fn bash(args: &[&str]) -> Output {
+    let r = std::process::Command::new("bash").args(args).output().unwrap();
+    out(r.status.code().unwrap_or(-1), &String::from_utf8_lossy(&r.stdout), &String::from_utf8_lossy(&r.stderr))
 }
 
 impl Fake {
@@ -721,6 +730,8 @@ impl Fake {
                 self.installed.retain(|i| !rest.contains(&i.as_str()));
                 out(0, "", "")
             }
+            // a script that reads the new system's files under the root it is given (empty inside it): here, the target
+            ["bash", "-c", script, name, root] => bash(&["-c", script, name, &format!("{}{root}", self.target)]),
             ["localedef", "--list-archive"] => out(0, &self.archive.iter().map(|l| format!("{l}\n")).collect::<String>(), ""),
             ["efibootmgr"] => {
                 let order: Vec<&str> = self.nvram.iter().map(|e| &e[4..8]).collect();
@@ -899,6 +910,7 @@ impl System for Fake {
                 out(0, "", "")
             }
             "chroot" => self.inside(&argv[4..]),
+            "bash" => bash(&rest.iter().map(String::as_str).collect::<Vec<_>>()),
             // --prefetch: pacman -Q on the live system itself, its pacman (low priority), and the room left
             "pacman" => self.inside(argv),
             "nice" => self.mirror_pacman(argv),
@@ -1062,6 +1074,8 @@ impl Live {
         dir.write("tpm/tpm0/tpm_version_major", "2\n");
         dir.write("resolv.conf", "# made up\n");
         dir.write("medium/airootfs.sfs", "squashfs\n");
+        // the live system's mkinitcpio.conf, the medium's own (as in `medium()`)
+        dir.write("mkinitcpio.conf", MKINITCPIO_CONF);
         dir.write("meminfo", "MemTotal:       16000000 kB\nMemFree:         9000000 kB\nMemAvailable:   12000000 kB\n");
         // a real computer's firmware (an unattended install needs a virtual machine's)
         dir.write("dmi/sys_vendor", "Example Computers\n");
@@ -1099,6 +1113,7 @@ impl Live {
             cmdline: dir.path("cmdline"),
             pacman_gnupg: dir.path("gnupg"),
             keys: dir.path("keys"),
+            mkinitcpio_conf: dir.path("mkinitcpio.conf"),
             dmi: dir.path("dmi"),
             sys_block: dir.path("sys/block"),
             dev: dir.path("dev"),

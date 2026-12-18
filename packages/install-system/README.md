@@ -22,7 +22,9 @@ Installed as `/usr/bin/yggdrasil-install-system` (package `yggdrasil-installer`)
   system's first start by `--secure-boot-enroll` (docs/INSTALLER.md, "Secure Boot");
 - an optional part not chosen never removes a package of the OS's base system (the list the OS names in `base_packages`);
 - an encrypted disk's key slots: the key file's made first with luksFormat and the password's (Argon2id) added before the
-  copy (docs/INSTALLER.md, "The encrypted disk's key slots");
+  copy; on systemd-boot the key file never goes into the new system (`/etc/crypttab` names the disk for the start-up image)
+  and its slot is removed at the end of step 9, so the password's is the only one (docs/INSTALLER.md, "The encrypted disk's
+  key slots");
 - Windows' NTFS partition shrunk to make room beside it (a hand-made layout's `shrink`: ntfsresize's dry run, the file
   system, then the partition's end), refused with the reason when Windows is hibernated, kept its disk for a fast start, was
   not shut down properly or marked it to be checked.
@@ -88,8 +90,9 @@ cannot be closed, after a stop too. Tests: `the_install_mounts_in_a_namespace_of
   with exit code 1 and one line on standard error; inside the install it says `ERROR unexpected: ...` and unmounts.
 - Whole numbers beyond 10^30 are worked with as 10^30 (their text is kept for messages): no disk is that big.
 - The OS's own lists with a lone surrogate or more than 512 levels are read as no list.
-- On systemd-boot the disk is not encrypted (an encrypted plan is refused before anything changes) and Secure Boot is not
-  set up.
+- On systemd-boot Secure Boot is not set up, and an encrypted disk needs start-up images built with systemd and sd-encrypt:
+  refused before anything changes when the medium's mkinitcpio.conf has no systemd hook, and stopped before the first image
+  is built when the new system's settings (its drop-ins, its presets) leave either out.
 - Nothing in the tests runs a real disk tool: what partitioning, LUKS, file systems and the boot loader do to a real disk is checked as
   the exact commands, arguments and standard input; that they install a working system I check in a virtual machine
   (docs/INSTALLER.md).
@@ -109,9 +112,9 @@ runs four tests on them (without both variables they pass at once):
   `base_packages` list installed; fails if a base package is removed;
 - `an_os_s_settings_make_its_install`: its name, system image, target and encrypted system's name follow the integration
   file and the image's os-release; its `reserved_logins` and the live medium's own account (the image's sysusers.d) are
-  refused; an install gives the new account its `groups` and starts the kernel with its `kernel_options`: on GRUB an
-  encrypted one, which writes GRUB's name and opens the disk under it, on systemd-boot (`boot_loader`) an unencrypted one,
-  whose `/etc/kernel/cmdline` starts with them and whose loader.conf names the OS's images;
+  refused; an encrypted install gives the new account its `groups` and starts the kernel with its `kernel_options`: on GRUB
+  it writes GRUB's name and opens the disk under it, on systemd-boot (`boot_loader`) its `/etc/kernel/cmdline` starts with
+  them and names / by that name, its `/etc/crypttab` has the disk's line, and its loader.conf names the OS's images;
 - `an_os_s_browsers_are_offered_and_chosen_as_listed`: every browser on its list is read, has packages or a Flathub app and
   a launcher; what choosing each one removes and installs; the plan's checks; an install with each one chosen sets it in the
   image's own mimeapps.list and dock and leaves the rest of them as they were;

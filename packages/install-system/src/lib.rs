@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! {"disk": "/dev/nvme0n1", "mode": "erase",
-//!  "encrypt": true, "encrypt_password": "...",          (LUKS2; one password at start-up; refused on systemd-boot)
+//!  "encrypt": true, "encrypt_password": "...",          (LUKS2; one password at start-up, its key slot the only one on systemd-boot)
 //!  "user": {"name": "Full Name", "login": "me", "password": "..."},
 //!  "hostname": "my-pc", "timezone": "Europe/Berlin", "locale": "en_US.UTF-8", "keymap": "us", "keymap_variant": "",
 //!  "browsers": ["vivaldi", "librewolf"], "default_browser": "vivaldi",      (optional; ids from the OS's browser list)
