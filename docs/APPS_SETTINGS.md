@@ -481,6 +481,19 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     warning: shown, with "Install anyway". A guard without `scan` and `extract` (an older Heimdall): the page says installing
     needs a newer Heimdall privacy package and takes nothing. Without the guard there is no Add fonts at all.
 
+- **Appearance > Boot screen** (`boot_page` in `src/main.rs`; the helper `/usr/lib/yggdrasil/bootscreen`, `set` through
+  pkexec, in `packages/settings-helpers`): what shows while the computer starts and shuts down, through Plymouth: the
+  operating system's animation, the start-up messages as text, or a picture of my own. The first choice puts Plymouth in the
+  start-up image (a mkinitcpio drop-in) and `splash` on the kernel's command line: on GRUB in `/etc/default/grub` (the old
+  file kept as `/etc/default/grub.before-bootscreen`, then grub-mkconfig); on a system that starts through systemd-boot in
+  Yggdrasil's own drop-in, `/etc/cmdline.d/yggdrasil-bootscreen.conf`, which every choice writes and the rebuild
+  (`mkinitcpio -P`) puts in each unified kernel image ([CONTRACTS.md](CONTRACTS.md), "systemd-boot installs"). There GRUB's
+  files are not opened and grub-mkconfig is not run, even when the grub package left `/etc/default/grub` behind. When the
+  rebuild fails the drop-in stays for the next one, and the message says so. The page says "Not set up yet" until Plymouth is
+  in the start-up image and `splash` is in the kernel options the next start gets. Tests:
+  `packages/settings-helpers/src/bootscreen/tests.rs` (`set` on a made-up GRUB system and a made-up systemd-boot one, with a
+  stand-in that runs no program).
+
 - **Accessibility** (`src/accessibility.rs`, near the top of the sidebar; Appearance keeps a row to it): text and control
   size, high contrast, colour filters (greyscale, protanopia, deuteranopia, tritanopia: panel.conf's `color_filter`, which the
   compositor draws every screen through at once; a line says software drawing shows none), pointer size, zoom, reduce motion,
@@ -917,6 +930,14 @@ About only when switched on, have no picture.
   - **The one-try entry:** arming adds "Labyrinth Linux, graphics card unlock (one try)" to the boot menu. It is a copy of
     the first entry with the option, printed by `/etc/grub.d/41_gpu_unlock` only while armed. The owner picks it by hand at
     a restart; it is never the default.
+  - **On systemd-boot:** the one-try entry is GRUB's. On a system that starts through systemd-boot the row says so and has
+    no button, and `gpuunlock` reports the state `systemd-boot` and refuses `arm` (exit code 2) before it takes a snapshot,
+    with Secure Boot on or off. It reads and writes no GRUB file and never runs grub-mkconfig there, even when the grub
+    package left its files behind. A result already recorded (a failed attempt, or an unlock checked at this start) is
+    still shown first; a failed one says that another try is not offered on such a computer, and has no "Allow another
+    try…". An arming that an earlier version of the helper made there is shown as such (there is no entry to pick), with
+    Cancel, which removes it, its entry file and its power hold without grub-mkconfig. With any of these,
+    `gpuunlock status --json` gives the reason arming is refused as `arm_blocker`.
   - **Following an attempt:** `yggdrasil-gpu-unlock-boot.service` and `-verify.service` follow it. The attempt is known by
     the option in /proc/cmdline, the result by the module's kernel log, and the entry goes away after its one try. The helper is Rust (`packages/settings-helpers`, `gpuunlock`; the fragment calls `gpuunlock grub-entry`). Tests: `packages/settings-helpers/src/gpuunlock_tests.rs`. A debug build reads the status from
   `$YGGDRASIL_GPUUNLOCK_FIXTURE` (for screenshots of the other states).
@@ -964,3 +985,5 @@ The three pieces are Labyrinth OS's (`packages/tools`, `appnet_ask.rs`, in its r
   the page was built from fwupd's source and tested with fixtures.
 - The network kind ("This network is") is your choice only: Heimdall's suggestion is not shown, and a new network that cannot
   be classified is not asked about.
+- Graphics card unlock: it cannot be armed on a computer that starts through systemd-boot (its one-try start is an entry in
+  GRUB's boot menu).
