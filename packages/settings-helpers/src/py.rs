@@ -165,8 +165,8 @@ pub fn last_chars(s: &str, n: usize) -> String {
     s.chars().skip(count.saturating_sub(n)).collect()
 }
 
-/// Prints what a script's traceback would have ended with and gives its exit code.
+/// Prints the error the program stopped on, after its name, and gives its exit code (1, as the script's traceback did).
 pub fn crashed(prog: &str, c: &Crash) -> i32 {
-    eprintln!("{prog}: unexpected error (the Python script stopped here with a traceback): {}", c.0);
+    eprintln!("{prog}: unexpected error: {}", c.0);
     1
 }

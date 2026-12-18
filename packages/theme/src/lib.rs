@@ -127,7 +127,7 @@ pub fn main(argv: &[String]) -> i32 {
     match dispatch(argv) {
         Ok(c) => c,
         Err(files::Crash(m)) => {
-            eprintln!("ygg-theme: unexpected error (the Python script stopped here with a traceback): {m}");
+            eprintln!("ygg-theme: unexpected error: {m}");
             1
         }
     }

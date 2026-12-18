@@ -511,6 +511,19 @@ fn the_disks_it_offers() {
     assert!(f.out[0].starts_with("[{\"path\": \"/dev/vdz\", \"size\": 536870912000, \"model\": \"TEST DISK 0001\""), "{}", f.out[0]);
 }
 
+#[test]
+fn an_unexpected_error_outside_the_install_is_one_line_after_its_name() {
+    // it added "the Python script stopped here with a traceback" (YGG-487): there is no script
+    let live = Live::new();
+    let conf = live.dir.path("share/integrations/example-installer.conf");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, format!("{text}min_size_gb = \u{b2}\n")).unwrap();
+    let mut f = live.fake();
+    assert_eq!(live.run(&mut f, &["--disks"], ""), 1);
+    assert!(f.out.is_empty() && f.calls.is_empty(), "{:?} {:?}", f.out, f.calls);
+    assert_eq!(f.err, ["yggdrasil-install-system: unexpected error: invalid literal for int() with base 10: '\u{b2}'"]);
+}
+
 /// archiso's copytoram (by itself for an image under 4 GiB when memory allows): the image in /run/archiso/copytoram and the
 /// stick unmounted, so its path on the stick is gone (LAB-63).
 fn copied_into_memory() -> (Live, fake::Fake) {

@@ -107,7 +107,7 @@ fn traceback(sys: &mut dyn System, e: Fail) -> i32 {
     let m = match e {
         Fail::Stop(m) | Fail::Crash(m) => m,
     };
-    sys.err(&format!("{PROG}: unexpected error (the Python script stopped here with a traceback): {m}"));
+    sys.err(&format!("{PROG}: unexpected error: {m}"));
     1
 }
 

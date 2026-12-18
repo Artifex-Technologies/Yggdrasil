@@ -16,8 +16,9 @@ the compositor's process, so the program itself looks small. So the leak watch l
 
 ## How it decides
 
-A timer runs `yggdrasil-leakwatch sample` 10 minutes after login, then every 5 minutes. It takes about 12 ms, then exits:
-nothing stays in memory. History is kept for 26 hours in `~/.local/state/yggdrasil/leakwatch/state.json`.
+A timer runs `yggdrasil-leakwatch sample` 10 minutes after login, then every 5 minutes, in every person's account (not in
+system accounts such as the login screen's). It takes about 12 ms, then exits: nothing stays in memory. History is kept for
+26 hours in `~/.local/state/yggdrasil/leakwatch/state.json`.
 
 A program is followed once it uses 20 MB (8 MB for buffers left with the compositor). It is a suspect when, over at least 4 hours:
 
