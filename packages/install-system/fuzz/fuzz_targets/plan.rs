@@ -90,6 +90,7 @@ fuzz_target!(|data: &[u8]| {
         cmdline: "/nonexistent".into(),
         pacman_gnupg: "/nonexistent".into(),
         keys: "/nonexistent/keys".into(),
+        mkinitcpio_conf: "/nonexistent".into(),
         dmi: "/nonexistent".into(),
         sys_block: "/nonexistent".into(),
         dev: "/nonexistent".into(),

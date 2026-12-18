@@ -160,6 +160,7 @@ fn host(dir: &Path) -> Host {
         cmdline: at("cmdline"),
         pacman_gnupg: at("gnupg"),
         keys: at("keys"),
+        mkinitcpio_conf: at("mkinitcpio.conf"),
         dmi: at("dmi"),
         sys_block: at("sys-block"),
         dev: at("dev"),

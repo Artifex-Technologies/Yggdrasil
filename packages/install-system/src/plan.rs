@@ -228,7 +228,8 @@ pub fn check_plan(p: &Py, os: &Os, ask: &mut Ask) -> Option<String> {
     if p.at("encrypt").truthy() {
         match get(p, "encrypt_password", &empty).as_str() {
             Some(secret) if secret.chars().count() >= 8 => {
-                // typed in GRUB, where Enter ends it: one with a line break could never be typed
+                // typed at start-up (in GRUB, or at the start-up image's prompt on systemd-boot), where Enter ends it: one with a
+                // line break could never be typed
                 if secret.contains(['\r', '\n', '\0']) {
                     return Some("the encryption password may not contain a line break".into());
                 }

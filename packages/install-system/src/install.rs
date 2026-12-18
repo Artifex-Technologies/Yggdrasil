@@ -15,7 +15,8 @@ use crate::timing::{self, Timing};
 
 /// Steps 1 to 7 need only what the pages up to the Disk page chose, so a two-part plan runs them while the person answers
 /// the rest (`READY` between them); the account and the apps come in step 8. Step 7 also puts the boot loader on the EFI
-/// partition, while the images build (without its firmware boot entry); step 9 writes GRUB's menu and then that entry.
+/// partition, while the images build (without its firmware boot entry); step 9 writes GRUB's menu and then that entry (on
+/// systemd-boot an encrypted disk's install key slot is removed at its end).
 pub const STEPS: [&str; 10] = [
     "Checking the computer",
     "Preparing the disk",
@@ -66,8 +67,11 @@ pub struct Host {
     pub cmdline: String,
     /// the live system's package keyring (/etc/pacman.d/gnupg), which archiso's pacman-init.service makes at each start
     pub pacman_gnupg: String,
-    /// a root-only folder in memory that holds an encrypted disk's key file until the new system has it
+    /// a root-only folder in memory that holds an encrypted disk's install key: with GRUB until the new system has it (step
+    /// 6), with systemd-boot until its key slot is removed (the end of step 9); or until the install stops
     pub keys: String,
+    /// the live system's /etc/mkinitcpio.conf, the medium's own: whether its start-up images are built with systemd (step 1)
+    pub mkinitcpio_conf: String,
     /// the firmware's description of the computer (/sys/class/dmi/id), the block devices (/sys/block) and their nodes (/dev),
     /// for --unattended
     pub dmi: String,
@@ -101,6 +105,7 @@ impl Host {
             cmdline: "/proc/cmdline".into(),
             pacman_gnupg: "/etc/pacman.d/gnupg".into(),
             keys: "/run/yggdrasil-install-keys".into(),
+            mkinitcpio_conf: "/etc/mkinitcpio.conf".into(),
             dmi: "/sys/class/dmi/id".into(),
             sys_block: "/sys/block".into(),
             dev: "/dev".into(),
@@ -732,9 +737,13 @@ impl<'a> Ctx<'a> {
         if let Some(problem) = self.uefi_problem() {
             return stop(problem);
         }
-        // an encrypted / with systemd-boot needs its start-up image to open the disk without a key file (YGG-454)
-        if self.os.boot_loader == Loader::SystemdBoot && p.at("encrypt").truthy() {
-            return stop("encryption with this boot loader (systemd-boot) is not ready: install without encrypting the disk");
+        // an encrypted / on systemd-boot is opened by the start-up image's sd-encrypt, from /etc/crypttab and with no key file
+        // (YGG-454), which needs an image built with systemd: the medium's mkinitcpio.conf is the new system's (step 7 checks
+        // what the new system's settings make of it, `images_open_the_disk`)
+        if self.os.boot_loader == Loader::SystemdBoot && p.at("encrypt").truthy() && !self.medium_builds_with_systemd()? {
+            return stop(
+                "encryption with systemd-boot needs start-up images built with systemd, and the medium's /etc/mkinitcpio.conf has no systemd hook: install without encrypting the disk",
+            );
         }
         if !py::isfile(&self.os.sfs) {
             match ram_copy(&self.os.sfs, &self.host.copytoram).filter(|r| py::isfile(r)) {
@@ -918,15 +927,19 @@ impl<'a> Ctx<'a> {
         } else {
             self.say("INFO", "the drive does not discard: the partition's old contents stay under the encryption")?;
         }
-        // LUKS2, two key slots, the key file's first. Slot 0 opens with a random key file that the start-up image carries, so
-        // the password is typed once (in GRUB): 32768 random bits, so PBKDF2 at its minimum of 1000 rounds (made in 0.05 s,
-        // opened at once at every start; with the password slot first that unlock took 4 s). No guessing cost helps a key
-        // nobody can guess, and GRUB tries the typed password on slot 0 first, which fails in milliseconds; an Argon2id slot 0
-        // would add its whole cost in GRUB and again in the start-up image. Slot 1 is the password: Argon2id, so every guess
-        // at a stolen disk's password costs memory as well as time, calibrated by cryptsetup to 2 s while the processor is
-        // idle (before the copy), one thread and at most 512 MiB (cryptsetup lowers it where too little memory is free).
-        // GRUB (2.14 and later) runs Argon2 on one thread: measured in a VM on my PC (GRUB 2.16, KVM), this slot opened in
-        // 3.5 s, also with 1 GB of memory; PBKDF2 at 2 s in 3.9 s; cryptsetup's default Argon2id (four threads, 1 GiB) 10.6 s.
+        // LUKS2, two key slots, the key file's first. Slot 0 opens with a random key file: 32768 random bits, so PBKDF2 at its
+        // minimum of 1000 rounds (made in 0.05 s, opened at once). No guessing cost helps a key nobody can guess. Slot 1 is the
+        // password: Argon2id, so every guess at a stolen disk's password costs memory as well as time, calibrated by cryptsetup
+        // to 2 s while the processor is idle (before the copy).
+        // GRUB: the start-up image carries the key file, so the password is typed once (in GRUB; with the password slot first
+        // that unlock took 4 s). GRUB tries the typed password on slot 0 first, which fails in milliseconds; an Argon2id slot 0
+        // would add its whole cost in GRUB and again in the start-up image. The password's slot has one thread and at most
+        // 512 MiB (cryptsetup lowers it where too little memory is free). GRUB (2.14 and later) runs Argon2 on one thread:
+        // measured in a VM on my PC (GRUB 2.16, KVM), this slot opened in 3.5 s, also with 1 GB of memory; PBKDF2 at 2 s in
+        // 3.9 s; cryptsetup's default Argon2id (four threads, 1 GiB) 10.6 s.
+        // systemd-boot: only the start-up image asks for the password (sd-encrypt, from /etc/crypttab), so its slot has
+        // cryptsetup's own threads and memory (up to four and 1 GiB). The key file is the install's own: it opens the disk
+        // until the end of step 9, when its slot is removed (`remove_install_key`), and never goes into the new system.
         let key = self.new_key_file()?;
         let label = format!("{}-crypt", self.os.name.replace(' ', "_"));
         self.run(
@@ -949,27 +962,12 @@ impl<'a> Ctx<'a> {
             None,
             true,
         )?;
-        self.run(
-            &strings(&[
-                "cryptsetup",
-                "luksAddKey",
-                "--batch-mode",
-                "--pbkdf",
-                "argon2id",
-                "--pbkdf-parallel",
-                "1",
-                "--pbkdf-memory",
-                "524288",
-                "--iter-time",
-                "2000",
-                "--key-file",
-                &key,
-                dev,
-                "-",
-            ]),
-            Some(password),
-            true,
-        )?;
+        let mut add = strings(&["cryptsetup", "luksAddKey", "--batch-mode", "--pbkdf", "argon2id"]);
+        if self.os.boot_loader == Loader::Grub {
+            add.extend(strings(&["--pbkdf-parallel", "1", "--pbkdf-memory", "524288"]));
+        }
+        add.extend(strings(&["--iter-time", "2000", "--key-file", &key, dev, "-"]));
+        self.run(&add, Some(password), true)?;
         let mapper = self.os.mapper.clone();
         self.run(&strings(&["cryptsetup", "open", "--key-file", &key, dev, &mapper]), None, true)?;
         self.opened = true;
@@ -1576,29 +1574,69 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// The install key's path: an encrypted disk's key file, in a root-only folder in memory.
+    fn key_file(&self) -> String {
+        py::join(&self.host.keys, "crypto_keyfile.bin")
+    }
+
     /// An encrypted disk's key file, made before the disk: 4096 random bytes in a root-only folder in memory.
     fn new_key_file(&mut self) -> R<String> {
         py::makedirs(&self.host.keys)?;
         py::chmod(&self.host.keys, 0o700)?;
-        let key = py::join(&self.host.keys, "crypto_keyfile.bin");
+        let key = self.key_file();
         let bytes = self.sys.random(4096);
         std::fs::write(&key, bytes).map_err(|e| py::oserror(&e, &key))?;
         py::chmod(&key, 0o400)?;
         Ok(key)
     }
 
-    /// Encrypted system: the start-up image opens it with the key file (key slot 0), so the password is typed once (in GRUB).
-    /// The key moves into the new system, readable by no one (root reads it regardless).
-    fn encryption_setup(&mut self) -> R<()> {
-        let from = py::join(&self.host.keys, "crypto_keyfile.bin");
-        let key = self.t("/crypto_keyfile.bin");
-        std::fs::copy(&from, &key).map_err(|e| py::oserror(&e, &key))?;
-        py::chmod(&key, 0o000)?;
-        self.forget_key_file();
-        Ok(())
+    /// Encrypted system, step 6. GRUB: the start-up image opens it with the key file (key slot 0), so the password is typed
+    /// once (in GRUB); the key moves into the new system, readable by no one (root reads it regardless). systemd-boot: the
+    /// start-up image asks for the password itself, for the disk /etc/crypttab names (`luks`, by its LUKS UUID; sd-encrypt
+    /// copies the lines marked x-initrd.attach into every image); no key goes into the new system, and the install key stays
+    /// in memory until its slot is removed (`remove_install_key`).
+    fn encryption_setup(&mut self, luks: &str) -> R<()> {
+        match self.os.boot_loader {
+            Loader::Grub => {
+                let from = self.key_file();
+                let key = self.t("/crypto_keyfile.bin");
+                std::fs::copy(&from, &key).map_err(|e| py::oserror(&e, &key))?;
+                py::chmod(&key, 0o000)?;
+                self.forget_key_file();
+                Ok(())
+            }
+            Loader::SystemdBoot => {
+                let uuid = self.uuid_of(luks)?;
+                let line = format!("{} UUID={uuid} none x-initrd.attach", self.os.mapper);
+                let path = self.t("/etc/crypttab");
+                write_bytes(
+                    &path,
+                    format!("# Written by yggdrasil-install-system. <name> <device> <key file> <options>\n{line}\n").as_bytes(),
+                )?;
+                py::chmod(&path, 0o600)
+            }
+        }
     }
 
-    /// The live system's copy of the key file goes once the new system has it, or the install stopped.
+    /// systemd-boot, an encrypted disk, the end of step 9 (after the boot entry and Secure Boot's signatures): the install key's
+    /// slot removed (luksRemoveKey finds it by the key), so the password's is the disk's only one, and the key forgotten. A
+    /// failure stops the install, as a boot entry that cannot be written does: the disk would keep a slot nobody needs.
+    fn remove_install_key(&mut self, luks: &str) -> R<()> {
+        let key = self.key_file();
+        let r = self.run(&strings(&["cryptsetup", "luksRemoveKey", "--batch-mode", "--key-file", &key, luks]), None, false)?;
+        self.forget_key_file();
+        if r.code != 0 {
+            let said = if r.stderr.is_empty() { &r.stdout } else { &r.stderr };
+            return stop(format!(
+                "the install's own key could not be removed from the encrypted disk {luks}: {}",
+                tail_chars(pycompat::strip(said), 400)
+            ));
+        }
+        self.say("INFO", "the install's own key removed from the encrypted disk: only the password opens it")
+    }
+
+    /// The live system's copy of the key file goes once the new system has it (GRUB), once its slot is removed
+    /// (systemd-boot), or once the install stopped.
     fn forget_key_file(&mut self) {
         let _ = std::fs::remove_dir_all(&self.host.keys);
     }
@@ -1621,10 +1659,19 @@ impl<'a> Ctx<'a> {
         self.kernels_to_boot()?;
         py::makedirs(&self.t("/etc/mkinitcpio.conf.d"))?;
         if encrypted {
-            let hook = if self.systemd_initramfs()? { "sd-encrypt" } else { "encrypt" };
+            // GRUB: whichever the image is built with, and the key file inside it; systemd-boot: sd-encrypt (for an image built
+            // with systemd: step 1 and `images_open_the_disk` below), which asks for the password itself, and no key file
+            let (hook, how, files) = match self.os.boot_loader {
+                Loader::Grub => (
+                    if self.systemd_initramfs()? { "sd-encrypt" } else { "encrypt" },
+                    "with the key file inside this image, so the password is asked once, by GRUB.",
+                    "FILES+=(/crypto_keyfile.bin)\n",
+                ),
+                Loader::SystemdBoot => ("sd-encrypt", "as /etc/crypttab says, and asks for its password.", ""),
+            };
             let conf = format!(
                 "# Written by yggdrasil-install-system: the system disk is encrypted. \"{hook}\" opens it (before resume and filesystems)
-# with the key file inside this image, so the password is asked once, by GRUB.
+# {how}
 if [[ \" ${{HOOKS[*]}} \" != *\" encrypt \"* && \" ${{HOOKS[*]}} \" != *\" sd-encrypt \"* ]]; then
   _ly=()
   for _h in \"${{HOOKS[@]}}\"; do
@@ -1634,8 +1681,7 @@ if [[ \" ${{HOOKS[*]}} \" != *\" encrypt \"* && \" ${{HOOKS[*]}} \" != *\" sd-en
   HOOKS=(\"${{_ly[@]}}\")
   unset _ly _h
 fi
-FILES+=(/crypto_keyfile.bin)
-"
+{files}"
             );
             write_text(&self.t(&format!("/etc/mkinitcpio.conf.d/{}-encrypt.conf", self.os.id)), &conf)?;
         }
@@ -1648,6 +1694,11 @@ FILES+=(/crypto_keyfile.bin)
             Err(_) => vec![],
         };
         presets.sort();
+        // systemd-boot: nothing but the password opens the disk once the install key's slot is gone (step 9), so every image
+        // must be able to ask for it
+        if encrypted && self.os.boot_loader == Loader::SystemdBoot {
+            self.images_open_the_disk(&presets)?;
+        }
         let mut jobs: Vec<Vec<Vec<String>>> = if presets.is_empty() {
             // no preset to name: mkinitcpio's own -P, as before
             vec![vec![strings(&["mkinitcpio", "-P"])]]
@@ -1677,8 +1728,8 @@ FILES+=(/crypto_keyfile.bin)
                 checked(&self.inside_argv(argv), out.clone())?;
             }
         }
-        // the image holds the key: only root may read it (GRUB's images in /boot; systemd-boot's UKIs are on FAT, whose mode is
-        // fstab's)
+        // GRUB's image holds the key on an encrypted disk: only root may read it (in /boot); systemd-boot's UKIs hold no key, and
+        // are on FAT, whose mode is fstab's
         if self.os.boot_loader == Loader::Grub {
             let boot = self.t("/boot");
             for img in py::listdir(&boot)? {
@@ -1939,8 +1990,9 @@ FILES+=(/crypto_keyfile.bin)
     /// umount -R can never reach the live system's own mounts whatever happened to the bind (a second guard: in the install's
     /// own mount namespace nothing is shared); when that cannot be done nothing is unmounted here, and the new system's mounts
     /// go when the install ends, its mount namespace with them. Returns what stays behind until a restart, for a WARN line: an
-    /// encryption it opened and could not close.
+    /// encryption it opened and could not close. An install key still in memory (an install that stopped) is forgotten first.
     pub fn unmount_all(&mut self) -> R<Option<String>> {
+        self.forget_key_file();
         let target = self.os.target.clone();
         // first, so that a hard power-off right after the install loses nothing, whatever the rest manages
         if !self.mounted.is_empty() {
@@ -1951,14 +2003,12 @@ FILES+=(/crypto_keyfile.bin)
         let mapper = self.os.mapper.clone();
         let left_open = format!("the new system's encryption ({mapper}) stays open until the computer restarts");
         if self.bound && self.run(&strings(&["mount", "--make-rslave", &target]), None, false)?.code != 0 {
-            self.forget_key_file();
             return Ok(self.opened.then_some(left_open));
         }
         if self.run(&strings(&["umount", "-R", &target]), None, false)?.code != 0 {
             self.run(&strings(&["umount", "-R", "-l", &target]), None, false)?;
         }
         let closed = self.run(&strings(&["cryptsetup", "close", &mapper]), None, false)?.code == 0;
-        self.forget_key_file();
         Ok((self.opened && !closed).then_some(left_open))
     }
 
@@ -2019,11 +2069,11 @@ FILES+=(/crypto_keyfile.bin)
         // systemd-boot's command line, before anything in the new system can build a start-up image
         if self.os.boot_loader == Loader::SystemdBoot {
             let btrfs = plan.iter().any(|u| u.1 == "/" && u.2.as_deref() == Some("btrfs"));
-            self.kernel_cmdline(&arg(&root)?, btrfs)?;
+            self.kernel_cmdline(&arg(&root)?, btrfs, encrypted)?;
         }
         self.set_up_system(p)?;
         if encrypted {
-            self.encryption_setup()?;
+            self.encryption_setup(&arg(&root_part)?)?;
         }
         self.step(7)?;
         // the firmware's fallback copy only on an EFI partition made for this system (erased or formatted now)
@@ -2095,6 +2145,11 @@ FILES+=(/crypto_keyfile.bin)
         } else {
             None
         };
+        // systemd-boot: the install key's slot goes at the end of step 9, after the boot entry and the signatures and before the
+        // OS's last checks: from here on only the password opens the disk
+        if encrypted && self.os.boot_loader == Loader::SystemdBoot {
+            self.remove_install_key(&arg(&root_part)?)?;
+        }
         self.step(10)?;
         if let Some(finish) = self.os.finish.clone().filter(|f| py::exists(&self.t(f))) {
             let r = self.timed("the system's last checks", |me| me.inside(&[finish], None, false))?;
