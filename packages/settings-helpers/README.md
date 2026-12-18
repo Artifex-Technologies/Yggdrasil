@@ -20,6 +20,14 @@ execvp does); `gpuunlock`'s exact identities (device,
 board, VBIOS, driver series; no wildcards), its blockers (the module, its firmware, its start-up hook, a visible boot menu,
 a full locked baseline of this card), the one-try entry copied only from one plain Linux entry, and rule 8 for an unlock.
 
+Which boot loader the system starts through is told by one test, `src/loader.rs`: systemd-boot when `/etc/kernel/cmdline`
+exists, GRUB otherwise ([CONTRACTS.md](../../docs/CONTRACTS.md), "systemd-boot installs"). On systemd-boot `bootscreen set`
+puts `splash` in Yggdrasil's own drop-in, `/etc/cmdline.d/yggdrasil-bootscreen.conf` (a comment line and the word, written
+whole, flushed to the disk, 0644; the folder made 0755 when missing), before `mkinitcpio -P` builds the unified kernel
+images with it, and `get` says `ready` only when `/etc/kernel/cmdline` or a `*.conf` under `/etc/cmdline.d` (the files
+mkinitcpio builds the images from) has `splash` on a line that is not a comment. `gpuunlock` shows the state `systemd-boot` there and refuses to arm. Neither opens a GRUB file nor
+runs grub-mkconfig on systemd-boot, even when the grub package left `/etc/default/grub` behind.
+
 `gpuunlock` runs as root. It runs no shell: every program by argv (modinfo, snapper, grub-mkconfig, systemctl, logger,
 nvidia-smi, journalctl, nvcc and the benchmark it builds), with no standard input. Every file in its state folder is
 written whole (a new file renamed over the old one) and never through a link. The grub.d fragment stays a few lines of sh
@@ -32,7 +40,8 @@ An unexpected failure stops a helper with exit code 1 and one line on standard e
 
 - `account`: a name with a final newline is refused at once (exit code 2). The tools it runs get no standard input.
 - `bootscreen`: your own picture is decoded and scaled here (one output row at a time with a Catmull-Rom filter, `shrink` in
-  `src/bootscreen.rs`, so only the photo and the result are in memory).
+  `src/bootscreen.rs`, so only the photo and the result are in memory). The systemd-boot drop-in is new (the script knew GRUB
+  only); when the rebuild after it fails, the drop-in stays and the message says so.
 - Text a tool prints that is not UTF-8 (lspci, vulkaninfo, loginctl, and gpuunlock's programs) is read with the bad bytes
   replaced.
 - `gpuunlock`:
@@ -46,5 +55,9 @@ An unexpected failure stops a helper with exit code 1 and one line on standard e
 ## Tests
 
 `cargo test`: each helper's commands on made-up worlds (stand-ins for the system tools, scratch files), among them hostile
-input for `account` (names, full names, passwords and caller ids built to slip past a check); `gpuunlock` in every state,
-its blockers, arming and each way it is refused or put back, Ollama's port, and the grub.d fragment's shapes of entry.cfg.
+input for `account` (names, full names, passwords and caller ids built to slip past a check); `bootscreen set` on a GRUB
+system (the files, the kept copy and the programs run, as before) and on a systemd-boot one with the grub package's file
+present (that file untouched, no grub-mkconfig, the drop-in written for each choice and kept when the rebuild fails, never
+through a link), and what `get` counts as `splash` there; `gpuunlock` in every state, its blockers, arming and each way it
+is refused or put back (on systemd-boot too, with GRUB's files untouched), Ollama's port, and the grub.d fragment's shapes of
+entry.cfg.

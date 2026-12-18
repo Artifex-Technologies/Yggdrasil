@@ -3,21 +3,34 @@
 //! switches Plymouth on the first time (a mkinitcpio drop-in, NVIDIA's modules early, "splash" in GRUB's kernel options with
 //! the old file kept) and picks the theme, then rebuilds the start-up image.
 //!
+//! New here: on a system that starts through systemd-boot (`loader::systemd_boot`), "splash" goes in a drop-in of
+//! Yggdrasil's own, /etc/cmdline.d/yggdrasil-bootscreen.conf, which the rebuild (`mkinitcpio -P`) puts in every unified
+//! kernel image's command line; GRUB's files are not opened there and grub-mkconfig is not run, even when the grub package
+//! left an /etc/default/grub behind. On GRUB everything is as the script did it.
+//!
 //! "Your own picture" is decoded here (PNG, JPEG and WebP only, as the script let Pillow decode; never anything handed to
 //! another program) instead of by Pillow, so its pixels can differ a little from what Pillow made (the scaling filter and
 //! the PNG encoder are not Pillow's); its size is worked out by Pillow's thumbnail() rule.
 
 use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use pycompat::json::{self, Map, Value};
 use yggdrasil_conf::bootscreen::{DROPIN_TEXT, NVIDIA_DROPIN_TEXT};
 
+use crate::loader;
 use crate::py::{self, Crash, R};
 
 pub const DOC: &str = include_str!("doc/bootscreen.txt");
 pub const PICTURE_THEME: &str = "yggdrasil-picture";
 pub const MESSAGES_THEME: &str = "details";
+/// The kernel options' drop-ins on systemd-boot, which mkinitcpio adds to /etc/kernel/cmdline when it builds the unified
+/// kernel images (docs/CONTRACTS.md, "systemd-boot installs"), and Yggdrasil's own: "splash".
+const CMDLINE_D: &str = "/etc/cmdline.d";
+pub const CMDLINE_DROPIN: &str = "/etc/cmdline.d/yggdrasil-bootscreen.conf";
+pub const CMDLINE_TEXT: &str = "# Yggdrasil (Settings > Appearance > Boot screen): Plymouth shows the boot screen\nsplash\n";
 
 pub const PICTURE_SCRIPT: &str = r#"# Yggdrasil: your own picture in the middle of the screen while the computer starts (Settings > Appearance > Boot screen).
 Window.SetBackgroundTopColor(0, 0, 0);
@@ -34,13 +47,16 @@ s.SetX(Math.Int((W - pic.GetWidth()) / 2));
 s.SetY(Math.Int((H - pic.GetHeight()) / 2));
 "#;
 
-/// The paths, each from its environment variable as the script took them.
+/// The paths, each from its environment variable as the script took them, and `root`.
 pub struct Paths {
     pub themes: String,
     pub integrations: String,
     pub dropin: String,
     pub nvidia_dropin: String,
     pub grub_default: String,
+    /// A folder standing in for / for the boot loader's files (/etc/kernel/cmdline, /etc/cmdline.d) and /sys/module, put in
+    /// front of each path as it is: "" on the system, a test's folder in the tests
+    pub root: String,
 }
 
 impl Paths {
@@ -51,6 +67,7 @@ impl Paths {
             dropin: py::env_or("BOOTSCREEN_DROPIN", "/etc/mkinitcpio.conf.d/yggdrasil-plymouth.conf"),
             nvidia_dropin: py::env_or("BOOTSCREEN_NVIDIA_DROPIN", "/etc/mkinitcpio.conf.d/yggdrasil-plymouth-nvidia.conf"),
             grub_default: py::env_or("BOOTSCREEN_GRUB", "/etc/default/grub"),
+            root: String::new(),
         }
     }
 }
@@ -129,14 +146,41 @@ fn cmdline_splash() -> R<bool> {
     Ok(pycompat::split(&read_must("/proc/cmdline")?).contains(&"splash"))
 }
 
+/// Whether the kernel options the next unified kernel images are built with have "splash", on a system that starts through
+/// systemd-boot: /etc/kernel/cmdline or a `*.conf` file under /etc/cmdline.d has the word on a line that is not a comment. The
+/// files are the ones mkinitcpio takes (`find -xtype f -name '*.conf'`: in subfolders too, a link to a file counts, a link to
+/// a folder is not entered), and so are the lines (those that do not start with "#"); a file that cannot be read is passed
+/// over. Only the word itself counts, not `splash=...`.
+fn systemd_boot_splash(root: &str) -> bool {
+    fn names_splash(path: &Path) -> bool {
+        let blank = |c: &u8| matches!(c, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r');
+        fs::read(path)
+            .map(|b| b.split(|&c| c == b'\n').filter(|l| l.first() != Some(&b'#')).any(|l| l.split(blank).any(|w| w == b"splash")))
+            .unwrap_or(false)
+    }
+    fn any_conf(dir: &Path) -> bool {
+        let Ok(entries) = fs::read_dir(dir) else { return false };
+        entries.flatten().any(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => any_conf(&e.path()),
+            Ok(_) => e.file_name().as_encoded_bytes().ends_with(b".conf") && e.path().is_file() && names_splash(&e.path()),
+            Err(_) => false,
+        })
+    }
+    names_splash(Path::new(&format!("{root}{}", loader::CMDLINE))) || any_conf(Path::new(&format!("{root}{CMDLINE_D}")))
+}
+
 /// Plymouth is set up: in the start-up image, and "splash" in the kernel options (GRUB's settings; the running kernel only has
-/// it from the next start).
+/// it from the next start). On systemd-boot the kernel options are the ones the next images are built with
+/// (`systemd_boot_splash`, under `p.root`); GRUB's settings are not read there.
 pub fn ready(p: &Paths) -> R<bool> {
     let hooked = exists(&p.dropin) || {
         let conf = read_must("/etc/mkinitcpio.conf")?;
         let after = conf.splitn(2, "HOOKS=").last().unwrap_or("");
         after.split('\n').next().unwrap_or("").contains("plymouth")
     };
+    if loader::systemd_boot(&p.root) {
+        return Ok(hooked && systemd_boot_splash(&p.root));
+    }
     let splash = match fs::read(&p.grub_default) {
         Ok(b) => {
             let grub = String::from_utf8(b)
@@ -158,7 +202,8 @@ fn get(p: &Paths) -> R<i32> {
     let theme = current_theme()?;
     let mut m = Map::new();
     m.insert("ready".into(), ready(p)?.into());
-    m.insert("grub".into(), exists(&p.grub_default).into());
+    // whether the system starts through GRUB: not on systemd-boot, even with an /etc/default/grub the grub package left
+    m.insert("grub".into(), (!loader::systemd_boot(&p.root) && exists(&p.grub_default)).into());
     m.insert("theme".into(), theme.clone().into());
     m.insert("choice".into(), choice_of(&theme).into());
     m.insert("animation".into(), os_theme(p)?.into());
@@ -313,6 +358,67 @@ fn exit_msg(msg: &str) -> R<i32> {
     Ok(1)
 }
 
+/// subprocess.run(argv, capture_output=True, text=True), as `py::run` does it
+type Runner = Box<dyn Fn(&[&str]) -> R<py::Output>>;
+
+/// How `set` meets the system: the programs it runs and whether it runs as root. `Host::system()` is the real one; the tests
+/// make one that writes the programs down and answers for them.
+struct Host {
+    run: Runner,
+    is_root: bool,
+}
+
+impl Host {
+    fn system() -> Host {
+        // SAFETY: geteuid cannot fail
+        Host { run: Box::new(|argv| py::run(argv, None)), is_root: unsafe { libc::geteuid() } == 0 }
+    }
+}
+
+/// Writes `text` to `path` whole: a new file beside it (named so that mkinitcpio passes it over, and never opened through a
+/// link: a link or file left at that name is removed first), 0644 whatever the umask, flushed to the disk and renamed over
+/// the name (a link there is replaced, not followed); then the folder is flushed too.
+fn write_synced(path: &Path, text: &str) -> io::Result<()> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file's path"));
+    };
+    let tmp = dir.join(format!(".{}.tmp", name.to_string_lossy()));
+    match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(text.as_bytes())?;
+            f.set_permissions(fs::Permissions::from_mode(0o644))?;
+            f.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written?;
+    fs::File::open(dir)?.sync_all()
+}
+
+/// "splash" for the kernel on systemd-boot: Yggdrasil's drop-in under `root`, its folder made (0755) when it is missing.
+fn write_cmdline_dropin(root: &str) -> Result<(), String> {
+    let dir = format!("{root}{CMDLINE_D}");
+    match fs::DirBuilder::new().mode(0o755).create(&dir) {
+        // 0755 whatever the umask
+        Ok(()) => fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).map_err(|e| py::oserror(&e, Some(&dir)))?,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(py::oserror(&e, Some(&dir))),
+    }
+    let path = format!("{root}{CMDLINE_DROPIN}");
+    write_synced(Path::new(&path), CMDLINE_TEXT).map_err(|e| py::oserror(&e, Some(&path)))
+}
+
 fn makedirs_for(path: &str) -> R<()> {
     let d = py::dirname(path);
     fs::create_dir_all(&d).map_err(|e| Crash(py::oserror(&e, Some(&d))))
@@ -341,9 +447,10 @@ fn tail_of(r: &py::Output, n: usize) -> String {
     py::last_chars(pycompat::strip(t), n)
 }
 
-fn set(p: &Paths, what: &str, arg: Option<&str>) -> R<i32> {
-    if unsafe { libc::geteuid() } != 0 {
-        return exit_msg("bootscreen set needs root (Settings runs it with pkexec)");
+/// `set`: Ok(Ok(the line for standard output, exit code 0)) or Ok(Err(the message for standard error, exit code 1)).
+fn set(p: &Paths, h: &Host, what: &str, arg: Option<&str>) -> R<Result<String, String>> {
+    if !h.is_root {
+        return Ok(Err("bootscreen set needs root (Settings runs it with pkexec)".into()));
     }
     // the script worked out the OS's own animation whatever was asked for
     let os = os_theme(p)?;
@@ -351,16 +458,16 @@ fn set(p: &Paths, what: &str, arg: Option<&str>) -> R<i32> {
         "animation" => os,
         "messages" => MESSAGES_THEME.to_string(),
         "picture" => PICTURE_THEME.to_string(),
-        _ => return exit_msg("set animation | messages | picture FILE"),
+        _ => return Ok(Err("set animation | messages | picture FILE".into())),
     };
     if what == "picture" {
         match arg {
             Some(a) if !a.is_empty() && Path::new(a).is_file() => make_picture_theme(p, a)?,
-            _ => return exit_msg("the picture was not found"),
+            _ => return Ok(Err("the picture was not found".into())),
         }
     }
     // NVIDIA: its driver in the start-up image too (the boot screen is drawn through it from the start)
-    if isdir("/sys/module/nvidia") && !exists(&p.nvidia_dropin) {
+    if isdir(&format!("{}/sys/module/nvidia", p.root)) && !exists(&p.nvidia_dropin) {
         makedirs_for(&p.nvidia_dropin)?;
         write_file(&p.nvidia_dropin, NVIDIA_DROPIN_TEXT)?;
     }
@@ -369,9 +476,17 @@ fn set(p: &Paths, what: &str, arg: Option<&str>) -> R<i32> {
         makedirs_for(&p.dropin)?;
         write_file(&p.dropin, DROPIN_TEXT)?;
     }
-    // "splash" on the kernel's command line (GRUB)
+    // "splash" on the kernel's command line. On systemd-boot: Yggdrasil's drop-in, which the rebuild below puts in every
+    // image; every choice writes it, as every choice adds the word on GRUB, and none takes it away
+    let sd = loader::systemd_boot(&p.root);
+    if sd {
+        if let Err(e) = write_cmdline_dropin(&p.root) {
+            return Ok(Err(format!("the boot screen's kernel option could not be written: {e}")));
+        }
+    }
+    // on GRUB: in GRUB's settings, the old file kept
     let g = &p.grub_default;
-    if exists(g) {
+    if !sd && exists(g) {
         let old = read_must(g)?;
         let new = grub_splash(&old);
         if new != old {
@@ -380,26 +495,29 @@ fn set(p: &Paths, what: &str, arg: Option<&str>) -> R<i32> {
                 copy2(g, &kept)?;
             }
             write_file(g, &new)?;
-            let r = py::run(&["grub-mkconfig", "-o", "/boot/grub/grub.cfg"], None)?;
+            let r = (h.run)(&["grub-mkconfig", "-o", "/boot/grub/grub.cfg"])?;
             if r.code != 0 {
                 copy2(&kept, g)?;
-                return exit_msg(&format!(
+                return Ok(Err(format!(
                     "GRUB could not be updated, nothing was changed: {}",
                     py::last_chars(pycompat::strip(&r.stderr), 300)
-                ));
+                )));
             }
         }
     }
-    let r = py::run(&["plymouth-set-default-theme", theme.as_str()], None)?;
+    let r = (h.run)(&["plymouth-set-default-theme", theme.as_str()])?;
     if r.code != 0 {
-        return exit_msg(&format!("Plymouth did not take the theme: {}", tail_of(&r, 300)));
+        return Ok(Err(format!("Plymouth did not take the theme: {}", tail_of(&r, 300))));
     }
-    let r = py::run(&["mkinitcpio", "-P"], None)?;
+    let r = (h.run)(&["mkinitcpio", "-P"])?;
     if r.code != 0 {
-        return exit_msg(&format!("the start-up image could not be rebuilt: {}", tail_of(&r, 400)));
+        // on systemd-boot the drop-in stays: it is what was asked for, and the next build takes it (a kernel update, or
+        // setting the boot screen again)
+        let kept =
+            if sd { format!(" (the boot screen's kernel option stays in {CMDLINE_DROPIN} for the next build)") } else { String::new() };
+        return Ok(Err(format!("the start-up image could not be rebuilt{kept}: {}", tail_of(&r, 400))));
     }
-    println!("boot screen: {what} ({theme}); shows from the next start");
-    Ok(0)
+    Ok(Ok(format!("boot screen: {what} ({theme}); shows from the next start")))
 }
 
 fn dispatch(argv: &[String]) -> R<i32> {
@@ -407,7 +525,13 @@ fn dispatch(argv: &[String]) -> R<i32> {
     let p = Paths::get();
     match a.first().map(String::as_str) {
         Some("get") => get(&p),
-        Some("set") if a.len() >= 2 => set(&p, &a[1], a.get(2).map(String::as_str)),
+        Some("set") if a.len() >= 2 => match set(&p, &Host::system(), &a[1], a.get(2).map(String::as_str))? {
+            Ok(done) => {
+                println!("{done}");
+                Ok(0)
+            }
+            Err(why) => exit_msg(&why),
+        },
         _ => exit_msg(DOC),
     }
 }

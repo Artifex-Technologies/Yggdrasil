@@ -8,6 +8,10 @@
 //! armed, after the checks the shell fragment made with grep (one entry of ours, one kernel line ending in the option for one
 //! PCI address, nothing that opens another entry), and prints nothing otherwise. It always ends with exit code 0.
 //!
+//! The one-try entry is GRUB's. On a system that starts through systemd-boot (`loader::systemd_boot`) the state is
+//! `systemd-boot` where it would be `supported` or `secure-boot`, arming is refused before anything is done, and no GRUB file
+//! is read or written and grub-mkconfig is never run, even when the grub package left its files behind.
+//!
 //! As root it runs no shell: every program by argv, with no standard input. Every file it writes in its state folder is
 //! written whole (a new file renamed over the old one) and never through a link. What it reads from the outside is checked
 //! as the script checked it; the few places where it is stricter are said in the README.
@@ -26,6 +30,7 @@ use pycompat::json::{self, Value};
 
 type Map = json::Map<String, Value>;
 
+use crate::loader;
 use crate::py::{self, Crash, R};
 
 pub const DOC: &str = include_str!("doc/gpuunlock.txt");
@@ -37,6 +42,9 @@ pub const GRUB_DEFAULT: &str = "/etc/default/grub";
 pub const ENTRY_ID: &str = "yggdrasil-gpu-unlock";
 pub const ENTRY_TITLE: &str = "Labyrinth Linux, graphics card unlock (one try)";
 pub const PARAM: &str = "turing_unlock.targets=";
+/// The reason `status` gives with the state `systemd-boot`
+pub const SYSTEMD_BOOT_REASON: &str =
+    "This computer starts through systemd-boot, and the one-try start is made for GRUB's boot menu only: arming is refused";
 const MODULE_FIRMWARE: &str = "/usr/lib/firmware/turing-unlock/610.43.03";
 const MODULE_DROPIN: &str = "/etc/mkinitcpio.conf.d/zz-turing-unlock.conf";
 const METHODS: &[&str] = &["turing-unlock-module"];
@@ -1039,7 +1047,9 @@ impl Gpu {
         if Path::new(&self.sp("trying")).exists() {
             return e("armed", s("This start is the attempt; it is checked once the desktop is up"), Some(card), Some(entry));
         }
-        if self.secure_boot() {
+        // on systemd-boot nothing can be armed, Secure Boot or not
+        let sd = loader::systemd_boot(&self.root);
+        if !sd && self.secure_boot() {
             return e("secure-boot", s("Needs Secure Boot off: the unlock module is not signed"), Some(card), Some(entry));
         }
         if let Some(live @ ("unlocked" | "throttled")) = state {
@@ -1047,6 +1057,9 @@ impl Gpu {
                 let why = st.get("why").filter(|v| truthy(v)).cloned().unwrap_or_else(|| s(""));
                 return e(live, why, Some(card), Some(entry));
             }
+        }
+        if sd {
+            return e("systemd-boot", s(SYSTEMD_BOOT_REASON), Some(card), Some(entry));
         }
         e("supported", s("This card matches a tested one"), Some(card), Some(entry))
     }
@@ -1077,9 +1090,10 @@ impl Gpu {
         self.run(&["grub-mkconfig", "-o", &cfg], 300)
     }
 
-    /// Takes the one-try entry out of the menu, if it is there.
+    /// Takes the one-try entry out of the menu, if it is there. Nothing on systemd-boot: there is no GRUB menu to take it out
+    /// of (and arming, which writes the entry, is refused there).
     fn remove_entry(&self) -> Result<(), StepErr> {
-        if !Path::new(&self.sp("entry.cfg")).exists() {
+        if loader::systemd_boot(&self.root) || !Path::new(&self.sp("entry.cfg")).exists() {
             return Ok(());
         }
         remove(&self.sp("entry.cfg"))?;
@@ -1204,6 +1218,9 @@ impl Gpu {
         let ev = self.evaluate();
         if ev.state == "secure-boot" {
             return Ok(self.refuse(&json::py_str(&ev.reason), 2));
+        }
+        if ev.state == "systemd-boot" {
+            return Ok(self.refuse(&format!("not armed: {}", json::py_str(&ev.reason)), 2));
         }
         if ev.state != "supported" {
             return Ok(self.refuse(&format!("not armed: the state is {} ({})", ev.state, json::py_str(&ev.reason)), 2));

@@ -60,7 +60,10 @@ What a system installed on systemd-boot looks like, for the programs that keep i
   a boot partition (XBOOTLDR, FAT) at `/boot`.
 - `/etc/kernel/cmdline` is written only by the installer: the OS's kernel options, `root=UUID=...`
   (`root=/dev/mapper/<id>-root` on an encrypted disk), `rootflags=subvol=@` on btrfs, `rw`. Anything else that adds words to
-  the command line writes its own `/etc/cmdline.d/<owner>.conf`.
+  the command line writes its own `/etc/cmdline.d/<owner>.conf` and rebuilds the images (`mkinitcpio -P`), which take
+  `/etc/kernel/cmdline` and every `*.conf` under `/etc/cmdline.d` together; a drop-in can add words, never take one away.
+  Yggdrasil's own is `/etc/cmdline.d/yggdrasil-bootscreen.conf` (a comment line and `splash`), written by Settings >
+  Appearance > Boot screen for each choice; GRUB's files are not opened on such a system.
 - An encrypted / (LUKS2) is opened by the start-up image's `sd-encrypt` from `/etc/crypttab`'s line
   `<id>-root UUID=<LUKS UUID> none x-initrd.attach` (sd-encrypt copies the lines marked `x-initrd.attach` into every image;
   the installer writes the file anew, a comment line and that one), with the password typed at its prompt. That password's
@@ -96,7 +99,8 @@ What a system installed on systemd-boot looks like, for the programs that keep i
   image it writes itself without `-s`.
 - A system starts through systemd-boot when `/etc/kernel/cmdline` exists; otherwise it is on GRUB.
 
-Used by: Labyrinth OS (its clean-up and finishing programs, its snapshot keeper, rollback and rescue) and Settings > Restore.
+Used by: Labyrinth OS (its clean-up and finishing programs, its snapshot keeper, rollback and rescue), Settings > Restore,
+Settings > Appearance > Boot screen and the graphics card unlock (which is not armed on such a system).
 
 ### The operating system's catalog file (`catalog` in a `packages` integration file)
 

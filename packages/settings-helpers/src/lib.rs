@@ -16,6 +16,8 @@
 //!
 //! Where a script would have stopped with a traceback (exit code 1), the Rust one stops too, with exit code 1 and a line on
 //! standard error. The few places where one is stricter than its script are said in its module.
+//!
+//! `loader` tells bootscreen and gpuunlock which boot loader the system starts through.
 
 pub mod account;
 pub mod autozone;
@@ -25,6 +27,7 @@ pub mod fontconf;
 pub mod gamefix;
 pub mod gpurun;
 pub mod gpuunlock;
+pub mod loader;
 pub mod py;
 
 #[cfg(test)]

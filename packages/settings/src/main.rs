@@ -3732,18 +3732,7 @@ impl App {
                     }
                 });
                 if let Some(u) = p.unlock.as_ref().filter(|u| u.offered()) {
-                    let since = u.since.as_deref().and_then(|t| t.get(11..16)).unwrap_or("this start");
-                    let (sub, button): (String, Option<(&str, &'static str)>) = match u.state.as_str() {
-                        "supported" => match &u.blocker {
-                            None => ("This card matches tested ones, but the unlock has not been run on this computer. Experimental.".into(), Some(("Add to the boot menu…", "confirm"))),
-                            Some(b) => (format!("This card matches a tested one. Not available yet: {b}."), None),
-                        },
-                        "secure-boot" => ("Needs Secure Boot off: the unlock module is not signed.".into(), None),
-                        "armed" => ("At the next restart, pick \"Labyrinth Linux, graphics card unlock (one try)\" in the boot menu; any other choice starts normally. If the screen stays black for more than a minute, hold the power button and start again: the computer starts normally and the unlock switches itself off.".into(), Some(("Cancel", "disarm"))),
-                        "unlocked" => (format!("Unlocked since {since}. {}. A restart or sleep locks it again.", u.reason), None),
-                        "throttled" => (format!("{}. A restart or sleep locks it again.", u.reason), None),
-                        _ => (u.reason.clone(), Some(("Allow another try…", "reenable"))),
-                    };
+                    let (sub, button) = u.row();
                     ui::row(ui, pal, false, "Tensor-rate unlock", Some(&sub), |ui| {
                         if let Some((label, what)) = button {
                             if ui::quiet(ui, pal, label).clicked() {

@@ -1,8 +1,9 @@
 //! gpuunlock without a GPU, carried over from the Python script's tests (helpers/tests/test_gpuunlock.py, the PowerHold ones
 //! aside: powerlimit is packages/power-helpers'), and the grub.d fragment's checks, now `grub-entry`: identity matching, the
 //! support table, what blocks arming, the one-try boot entry, arming with every outside program faked, the attempt markers
-//! across starts, the module's own result, the heat watch and the power hold. Nothing on the system is read or touched (a
-//! fake /sys, /proc and /etc, a temporary state folder, a fake runner).
+//! across starts, the module's own result, the heat watch and the power hold; on a system that starts through systemd-boot,
+//! arming refused and GRUB left alone. Nothing on the system is read or touched (a fake /sys, /proc and /etc, a temporary
+//! state folder, a fake runner).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -25,7 +26,8 @@ const FIRST: &str = "menuentry 'Labyrinth Linux' --class labyrinth --class gnu-l
 const UNLOCKED_LOG: &str = "turing_unlock: entry: plm=0xffffff8f ss0=0x2300000 ss1=0x6 wpr2=0x0:0x1ffffe00 boot=0x0\n\
 turing_unlock: unlock result: ss0=0x88888888 ss1=0x8 readout=0x0 (want ss0=0x88888888 ss1=0x8 readout=0)\n\
 turing_unlock: TU102 FEAT UNLOCKED\npci 0000:01:00.0: turing_unlock: unlocked\n";
-const STATES: &[&str] = &["unsupported", "supported", "armed", "unlocked", "failed", "throttled", "secure-boot", "no-nvidia"];
+const STATES: &[&str] =
+    &["unsupported", "supported", "armed", "unlocked", "failed", "throttled", "secure-boot", "systemd-boot", "no-nvidia"];
 const PMON_HEAD: &str = "# gpu         pid   type     sm    mem    enc    dec    jpg    ofa    command \n\
 # Idx           #    C/G      %      %      %      %      %      %    name \n";
 const PMON_IDLE: &str = "    0       1672     G      -      -      -      -      -      -    Hyprland       \n\
@@ -439,6 +441,9 @@ fn status_json_has_the_same_shape_in_every_state() {
     put(&t.state("state.json"), r#"{"state": "failed", "why": "x"}"#);
     check(); // failed
     fs::remove_file(t.state("state.json")).unwrap();
+    t.root("etc/kernel/cmdline", "root=UUID=3118e509 rw\n");
+    check(); // systemd-boot
+    fs::remove_file(format!("{}/etc/kernel/cmdline", t.g.root)).unwrap();
     t.root(&efivar("SecureBoot"), var_bytes(&[1]));
     check(); // secure-boot
     t.card(&ASUS, OPEN, true);
@@ -761,6 +766,77 @@ fn release_waits_for_a_pending_attempt() {
     assert!(t.exists("power-hold"));
     t.g.cmd_disarm().unwrap();
     assert_eq!(t.g.cmd_release().unwrap(), 0, "no hold: said, not an error");
+}
+
+// ---------------------------------------------------------------- systemd-boot
+
+/// A system installed on systemd-boot (the installer's /etc/kernel/cmdline), with the grub package's files left there: a
+/// boot menu, and settings whose menu is hidden (a blocker on GRUB).
+fn on_systemd_boot() -> T {
+    let t = T::new();
+    t.root("etc/kernel/cmdline", "quiet root=UUID=3118e509 rootflags=subvol=@ rw\n");
+    t.root("etc/default/grub", "GRUB_TIMEOUT=0\n");
+    t
+}
+
+#[test]
+fn on_systemd_boot_arming_is_refused_and_grub_left_alone() {
+    let t = on_systemd_boot();
+    let s = t.status();
+    assert_eq!((&s["state"], &s["reason"]), (&json!("systemd-boot"), &json!(SYSTEMD_BOOT_REASON)));
+    assert_eq!(s["arm_blocker"], Value::Null, "nothing from GRUB's settings (their hidden menu)");
+    assert_eq!(t.arm(), 2);
+    assert_eq!(t.g.captured.as_ref().unwrap().borrow().1, format!("gpuunlock: not armed: {SYSTEMD_BOOT_REASON}\n"));
+    assert!(t.written().is_empty(), "nothing armed, no power hold");
+    for program in ["snapper", "grub-mkconfig", "systemctl", "modinfo", "nvidia-smi"] {
+        assert!(t.ran(program).is_empty(), "{program}: refused before anything was done");
+    }
+    assert_eq!(text(&t.g.grub_cfg), grub_base(), "GRUB's menu is not touched");
+    assert_eq!(text(&format!("{}/etc/default/grub", t.g.root)), "GRUB_TIMEOUT=0\n");
+    t.g.cmd_status(false).unwrap();
+    let out = t.g.captured.as_ref().unwrap().borrow().0.clone();
+    assert!(out.contains(&format!("State: systemd-boot. {SYSTEMD_BOOT_REASON}\n")), "{out}");
+    assert!(!out.contains("Cannot arm"), "{out}");
+    // Secure Boot on (a Labyrinth OS install's default): the same state, never "Needs Secure Boot off", which switching it off
+    // would not make true
+    t.root(&efivar("SecureBoot"), var_bytes(&[1]));
+    let s = t.status();
+    assert_eq!((&s["state"], &s["secure_boot"]), (&json!("systemd-boot"), &json!(true)));
+    assert_eq!(t.arm(), 2);
+    assert!(t.written().is_empty());
+}
+
+#[test]
+fn on_systemd_boot_grub_mkconfig_never_runs() {
+    // an entry and an arming that this helper never writes there: cancelling and the desktop's check leave GRUB alone
+    let t = on_systemd_boot();
+    put(&t.state("entry.cfg"), GOOD_ENTRY);
+    put(&t.state("armed"), r#"{"boot_id": "aaaa-1111"}"#);
+    put(&t.state("power-hold"), "{}");
+    assert_eq!(t.g.cmd_disarm().unwrap(), 0);
+    assert!(!t.exists("armed") && !t.exists("power-hold"));
+    t.g.cmd_verify().unwrap();
+    assert!(t.ran("grub-mkconfig").is_empty());
+    assert_eq!(text(&t.g.grub_cfg), grub_base());
+}
+
+#[test]
+fn on_systemd_boot_an_attempt_from_the_command_line_is_followed_and_shown_as_it_is() {
+    let t = on_systemd_boot();
+    t.picked("bbbb-2222"); // the option put on the kernel's command line by hand
+    t.g.cmd_boot().unwrap();
+    assert_eq!(t.status()["state"], "armed", "this start is the attempt");
+    assert_eq!(t.reason(), "This start is the attempt; it is checked once the desktop is up");
+    t.g.cmd_verify().unwrap();
+    assert_eq!(t.status()["state"], "failed");
+    assert!(t.reason().contains("did not run at this start"));
+    assert!(!t.exists("trying"));
+    assert_eq!(t.g.cmd_reenable().unwrap(), 0);
+    assert_eq!(t.status()["state"], "systemd-boot");
+    put(&t.state("state.json"), r#"{"state": "unlocked", "boot_id": "bbbb-2222", "since": "x", "ratio": 2.0}"#);
+    assert_eq!(t.status()["state"], "unlocked", "an unlock checked at this start is shown");
+    assert!(t.ran("grub-mkconfig").is_empty());
+    assert_eq!(text(&t.g.grub_cfg), grub_base());
 }
 
 // ---------------------------------------------------------------- the benchmark
