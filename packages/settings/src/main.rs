@@ -4786,7 +4786,8 @@ impl App {
                 });
                 ui.add_space(8.0);
                 ui::group(ui, pal, Some("Going back to one"), |ui| {
-                    ui::row(ui, pal, true, "From the boot menu", Some("Restart, choose \"Arch Linux snapshots\" in the boot menu, pick the restore point and start it. If it is what you want, make it permanent with: sudo snapper rollback"), |_| {});
+                    let (title, how) = restore::going_back(restore::loader(), restore::recovery());
+                    ui::row(ui, pal, true, title, Some(&how), |_| {});
                 });
                 if make {
                     self.change(ctx, || restore::create("Restore point made in Settings"));

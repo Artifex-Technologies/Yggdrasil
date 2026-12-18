@@ -358,6 +358,11 @@ command is run with pkexec (the administrator's password, as for any change to t
 say what it will do and ask before it does it. How the update is undone is the operating system's business (a snapshot of
 the whole system, older packages); Yggdrasil only starts the command. Without such a file the entry is not in the menu.
 
+Settings > Restore points uses the same file to say how to go back to a restore point: it names Safe Mode's entry and the
+program of `undo_update` (by its file name), and on a system that starts from GRUB how to use that program in a terminal, as
+root through `run0`: `list` shows the restore points' numbers, a number makes that one the system from the next restart on,
+and `undo` reverses it. Without such a file the page names neither.
+
 ### `settings-page` (an OS page in Settings)
 
 ```
