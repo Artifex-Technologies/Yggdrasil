@@ -265,8 +265,9 @@ the Disk page). Where the free space is known the window refuses too, with the s
 used only when it is at least 260 MB. An EFI partition formatted or made for the install needs 260 MB (FAT32 on a disk with
 4 KiB sectors needs 256 MiB and its FATs); the one Erase makes is 1 GiB, 2 GiB on systemd-boot, where it holds the start-up
 images too. On systemd-boot a kept EFI partition takes systemd-boot's program instead of GRUB's (157 KiB in systemd 262), its
-`loader/loader.conf` and `loader/entries.srel`, within the same 18 MB (the refusal then says "2 MB for the boot loader"); the
-start-up images go on a boot partition (`/boot`)
+`loader/loader.conf` and `loader/entries.srel`, and from the first systemd-boot update on bootctl's backup of the program it
+replaced (`EFI/systemd/systemd-boot-fallbackx64.efi`, as large: step 7), within the same 18 MB (the refusal then says "2 MB for
+the boot loader"); the start-up images go on a boot partition (`/boot`)
 beside it, which such a plan needs (the manual plan, below). The count was
 checked against mkfs.fat and mtools: on a 100 MiB FAT32 with 1 KiB clusters and about 36 MB of Windows-like files (255 files
 and folders) it read 66,432,000 bytes free, as `mdir` and `fsck.fat -n` did; with 46 MiB of firmware updates added, 18,196,480
@@ -789,7 +790,10 @@ mounted with `umask=0077`. What differs from the steps above:
   (`/boot/loader/loader.conf`, or `/efi/loader/loader.conf` beside a boot partition: systemd-boot reads it only there) gets
   `timeout 2`, `editor no` and `default <id>-*.efi`;
   `systemd-boot-update.service` is enabled, so a newer systemd-boot reaches the EFI partition after systemd is updated (a
-  `WARN` when it cannot be).
+  `WARN` when it cannot be). That update first copies the program it replaces to `EFI/systemd/systemd-boot-fallbackx64.efi`,
+  on this EFI partition and on one kept as it is (step 9) alike, unless that copy already holds the version the computer
+  started with (systemd 262.2's `bootctl update`, src/bootctl/bootctl-install.c `copy_one_file`; bootctl(1) does not say it,
+  and `bootctl install` never writes it): a file of the system's that no boot entry starts ("Secure Boot", below).
 - Step 9, after the Install click, on an EFI partition kept as it is: no bootctl runs, since it would also replace the
   firmware's fallback copy (`EFI/BOOT/BOOTX64.EFI`), which is the other system's. What an earlier install of the same OS left
   there goes first: `EFI/Linux/<id>-*.efi`, and the snapshot entries `loader/entries/snapshot-*.conf` whose `sort-key` starts
@@ -1005,6 +1009,17 @@ start. Signed then (`systemd_boot_files` in src/secure_boot.rs, in this order):
 A `/boot/vmlinuz-*` is never signed: a signed kernel would start with any start-up image and command line, while a unified
 kernel image holds all three under one signature. The images of an OS's snapshot entries under `/boot/snapshots` are the OS's
 to sign, with `sbctl sign -o` and never `-s` (CONTRACTS.md, "systemd-boot installs").
+
+bootctl's backup of the program it replaced, `EFI/systemd/systemd-boot-fallbackx64.efi` (step 7), is neither signed by the
+install nor in sbctl's list, and need not be. It is a copy of the program that was on the EFI partition, which is in the list,
+so it carries the signature that program had; it is not there at the install (the first systemd-boot update writes it), so
+`sbctl sign -s` could not list it then; and nothing starts it: the firmware's boot entry names `EFI/systemd/systemd-bootx64.efi`,
+bootctl adds its own entry for the backup ("Fallback" and the label) only when it may write the firmware's variables, which it
+may not at the install or in `systemd-boot-update.service` (`--variables=no`), and systemd-boot's menu lists nothing of
+`EFI/systemd`. After a key change (new keys enrolled, the old ones taken out of db, sbctl's list signed again) the backup keeps
+the old signature, so the firmware refuses it and the older program in it no longer starts; the next systemd-boot update copies
+the program then on the EFI partition, signed with the new keys, over it. Until then a plain `sbctl verify` lists it as not
+signed.
 
 *Keys and signatures,* at the end of step 9 after the Install click and the firmware's boot entry, and before the OS's `finish` program, so
 the "fresh install" snapshot it takes holds them: `sbctl create-keys`, then on GRUB one `sbctl sign -s FILE` for GRUB's own file in its folder on the
