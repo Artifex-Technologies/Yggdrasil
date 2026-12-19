@@ -469,10 +469,13 @@ struct State {
     ticks: [Option<calloop::RegistrationToken>; TICKS.len()],
     /// The timer for the next moment something waits for (a held key's repeat, the dock's window list, ...), and that moment.
     deadline: Option<(calloop::RegistrationToken, Instant)>,
-    /// The bar's clock (a wall-clock timer), and how it is armed: every second or every minute, and the moment of Focus it also
-    /// wakes for (its end, or the countdown's next minute while the notification centre shows it). None: arm it again.
+    /// The bar's clock (a wall-clock timer), and how it is armed: every second or every minute, and the moment it fires (the first
+    /// minute or second after `clock_shown`, or a moment of Focus before it: its end, or the countdown's next minute while the
+    /// notification centre shows it). None: arm it again.
     clock: Option<clock::Clock>,
-    clock_armed: Option<(bool, Option<i64>)>,
+    clock_armed: Option<(bool, i64)>,
+    /// The second (since 1970) the time on screen was read at (`read_clock`).
+    clock_shown: i64,
     handle: Option<calloop::LoopHandle<'static, State>>,
     /// Snap Assist's window tiles on its surface, and the zone they are in.
     assist_hits: Vec<(zones::Rect4, usize)>,
@@ -641,37 +644,6 @@ struct State {
 
 // ------------------------------------------------------------------ small helpers
 
-fn strftime_now(fmt: &std::ffi::CStr) -> String {
-    unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        // tzset: glibc keeps the zone it first read; this notices a new /etc/localtime (the time zone changed)
-        unsafe extern "C" {
-            fn tzset();
-        }
-        tzset();
-        libc::localtime_r(&t, &mut tm);
-        let mut buf = [0u8; 64];
-        let n = libc::strftime(buf.as_mut_ptr() as *mut libc::c_char, buf.len(), fmt.as_ptr(), &tm);
-        String::from_utf8_lossy(&buf[..n]).to_string()
-    }
-}
-
-/// Today as (year, month, day).
-fn today_ymd() -> (i32, u32, u32) {
-    unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        // tzset: glibc keeps the zone it first read; this notices a new /etc/localtime (the time zone changed)
-        unsafe extern "C" {
-            fn tzset();
-        }
-        tzset();
-        libc::localtime_r(&t, &mut tm);
-        (tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32)
-    }
-}
-
 /// The signed-in user's full name (or login) for the start menu.
 fn user_name() -> String {
     unsafe {
@@ -687,21 +659,6 @@ fn user_name() -> String {
             first
         }
     }
-}
-
-/// The time for the bar: 24 hours ("16:41"), or 12 with AM/PM.
-fn clock_text(h24: bool) -> String {
-    strftime_now(if h24 { c"%H:%M" } else { c"%-I:%M %p" })
-}
-
-/// The time for the calendar: 24 hours with seconds ("16:41:23"), or 12 with AM/PM.
-fn secs_text(h24: bool) -> String {
-    strftime_now(if h24 { c"%H:%M:%S" } else { c"%-I:%M %p" })
-}
-
-/// The date with the day of the week: "Sun 19 Dec".
-fn date_text() -> String {
-    strftime_now(c"%a %-d %b")
 }
 
 /// The screens from the compositor (sizes in logical pixels) and the tiling setting. Which one is the main one is the panel's own
@@ -2607,8 +2564,7 @@ impl State {
                 // an end of Do not disturb that has passed, or that Settings' switch left behind, goes
                 self.expire_dnd();
                 self.model.notifs.dnd = self.model.conf.notify_dnd;
-                self.model.clock = clock_text(self.model.conf.clock_24h);
-                self.model.clock_secs = secs_text(self.model.conf.clock_24h);
+                self.read_clock(); // 24 or 12 hours
                 self.dirty = true;
             }
             // Agora pinned or unpinned an app
@@ -6140,6 +6096,8 @@ fn main() {
     let (viz_tx, viz_rx) = calloop::channel::channel::<()>();
     let main_choice = yggdrasil_conf::display::load();
     hand_main_display_to_login_screen(main_choice.as_ref());
+    let shown_at = clock::now();
+    let shown = clock::Shown::at(shown_at, PanelConf::load().clock_24h);
     let mut state = State {
         qh: qh.clone(),
         conn: conn.clone(),
@@ -6153,10 +6111,10 @@ fn main() {
             apps: apps::load_all(),
             pinned: apps::pinned(),
             wins: vec![],
-            clock: clock_text(PanelConf::load().clock_24h),
-            clock_secs: secs_text(PanelConf::load().clock_24h),
-            date: date_text(),
-            today: today_ymd(),
+            clock: shown.clock,
+            clock_secs: shown.secs,
+            date: shown.date,
+            today: shown.today,
             user: user_name(),
             hibernate: shell::can_hibernate(),
             conf: PanelConf::load(),
@@ -6214,6 +6172,7 @@ fn main() {
         deadline: None,
         clock: None,
         clock_armed: None,
+        clock_shown: shown_at,
         handle: None,
         assist_hits: vec![],
         assist_area: (0.0, 0.0, 0.0, 0.0),
@@ -6910,23 +6869,51 @@ impl State {
             self.deadline = token.map(|t| (t, d));
         }
         let secs = self.needs_seconds();
-        let focus = self.focus_wake(notify::now_secs());
-        if self.clock_armed != Some((secs, focus)) {
-            if secs && matches!(self.clock_armed, Some((false, _))) {
-                // seconds from now on (the calendar opened): the time shown must be this second's, not the minute's
-                self.clock_tick();
-            }
-            if let Some(c) = &self.clock {
-                c.arm(secs, focus);
-            }
-            self.clock_armed = Some((secs, focus));
+        if secs && matches!(self.clock_armed, Some((false, _))) {
+            // seconds from now on (the calendar opened): the time shown must be this second's, not the minute's
+            self.clock_tick();
         }
+        // the first minute (or second) after the time on screen, from the wall clock each time: one that passed while this pass
+        // ran fires at once
+        let at = clock::next_wake(self.clock_shown, secs, self.focus_wake(notify::now_secs()));
+        if self.clock_armed != Some((secs, at)) {
+            if let Some(c) = &self.clock {
+                c.arm(at);
+            }
+            self.clock_armed = Some((secs, at));
+        }
+    }
+
+    /// The wall clock read once (the timer's own clock, `clock::now`), and the bar's time and date and the calendar's seconds
+    /// made from that reading; `clock_shown` keeps it, for the timer to fire at the first minute after it. Whether the bar's time
+    /// or date changed, and whether the seconds did.
+    fn read_clock(&mut self) -> (bool, bool) {
+        let t = clock::now();
+        let shown = clock::Shown::at(t, self.model.conf.clock_24h);
+        self.clock_shown = t;
+        self.model.now_secs = t;
+        let bar = shown.clock != self.model.clock || shown.date != self.model.date || shown.today != self.model.today;
+        let secs = shown.secs != self.model.clock_secs;
+        self.model.clock = shown.clock;
+        self.model.clock_secs = shown.secs;
+        self.model.date = shown.date;
+        self.model.today = shown.today;
+        (bar, secs)
     }
 
     /// The clock's tick (each minute, or each second while something shows seconds): the time and date, and what counts seconds.
     fn clock_tick(&mut self) {
-        // first: it notices a new time zone (glibc keeps the one it read first), which the times below then use
-        let today = today_ymd();
+        // first: the time (a new time zone noticed with it: glibc keeps the one it read first), which what follows then uses
+        let (bar, secs) = self.read_clock();
+        if bar {
+            self.dirty = true;
+        }
+        // the calendar shows seconds: redraw it each second while it is open
+        if secs
+            && matches!(self.popup, Some(Popup { kind: PopupKind::Calendar { .. }, .. }) | Some(Popup { kind: PopupKind::Fylgja(_), .. }))
+        {
+            self.dirty = true;
+        }
         self.tick_confirm();
         // Focus: Do not disturb ends when its time has come; the notification centre's countdown is drawn again
         self.expire_dnd();
@@ -6936,8 +6923,7 @@ impl State {
         if self.identify_until.is_some_and(|t| Instant::now() >= t) {
             self.close_identify();
         }
-        // add-on countdowns tick by themselves
-        self.model.now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        // add-on countdowns tick by themselves (`model.now_secs`, read with the time)
         if self.model.addons.iter().any(|a| a.until.is_some() && a.text.contains("{countdown}")) {
             self.dirty = true;
         }
@@ -6948,22 +6934,6 @@ impl State {
             if let Some(at) = at.filter(|at| *at <= self.model.now_secs && self.addon_refreshed != Some(*at)) {
                 self.addon_refreshed = Some(at);
                 self.addons_now.ask();
-            }
-        }
-        let h24 = self.model.conf.clock_24h;
-        let now = clock_text(h24);
-        if now != self.model.clock || today != self.model.today {
-            self.model.clock = now;
-            self.model.date = date_text();
-            self.model.today = today;
-            self.dirty = true;
-        }
-        // The calendar shows seconds: redraw it each second while it is open.
-        let secs = secs_text(h24);
-        if secs != self.model.clock_secs {
-            self.model.clock_secs = secs;
-            if matches!(self.popup, Some(Popup { kind: PopupKind::Calendar { .. }, .. }) | Some(Popup { kind: PopupKind::Fylgja(_), .. })) {
-                self.dirty = true;
             }
         }
         // a question being recorded: the seconds, and a recording that stopped by itself (no microphone)
