@@ -500,7 +500,9 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   start gets. My picture shows in the middle of a black screen, and Plymouth's password prompt for an encrypted disk (one
   `*` per typed key) or a question shows under it, with one message at a time at the bottom of the screen, in white with a
   black edge so it reads on the picture as well. Setting the picture writes that theme; a picture set before keeps the
-  theme it was set with, which drew no prompt, until I set the picture again. Tests:
+  theme it was set with, which drew no prompt, until I set the picture again or press "Apply again" (the choice in use once
+  more, the start-up image rebuilt), which the picture has too now: it keeps the picture and writes the theme around it
+  anew (`bootscreen set picture` with no file). Tests:
   `packages/settings-helpers/src/bootscreen/tests.rs` (`set` on a made-up GRUB system and a made-up systemd-boot one, with a
   stand-in that runs no program; the drop-in's exact words for each choice and for each switch) and `script_tests.rs` beside
   it (the picture theme's script, read as Plymouth's scanner reads it).

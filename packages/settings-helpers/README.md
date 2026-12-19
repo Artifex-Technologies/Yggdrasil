@@ -6,7 +6,7 @@ relies on.
 | Helper | Installed as | For | Root |
 | --- | --- | --- | --- |
 | `account` | `/usr/lib/yggdrasil/account` | Settings > Users: list, groups, add, admin, remove, name, password, login, sudo, group | through pkexec (`list`, `groups`: no) |
-| `bootscreen` | `/usr/lib/yggdrasil/bootscreen` | Appearance > Boot screen: get, set animation / messages / picture FILE | `set` through pkexec |
+| `bootscreen` | `/usr/lib/yggdrasil/bootscreen` | Appearance > Boot screen: get, set animation / messages / picture [FILE] | `set` through pkexec |
 | `fontconf` | `/usr/lib/yggdrasil/fontconf` | Appearance > Fonts: `set SANS MONO`, the computer's font (the login screen's) | through pkexec |
 | `game-fix` | `/usr/lib/yggdrasil/game-fix` | Games > Game fixes: list [--json], apply, undo | no |
 | `gpu-run` | `/usr/bin/yggdrasil-gpu-run` | Games: a program on a chosen graphics card (a Steam launch option) | no |
@@ -60,7 +60,9 @@ An unexpected failure stops a helper with exit code 1 and one line on standard e
   per typed key and a cursor) show under the picture, and one message at a time at the bottom of the screen, in white with a
   black edge so they read on the picture too where a large one leaves no room under it. What they draw is kept under
   `global.`: a name first set inside one of those functions is the call's own and goes when it returns, its sprites off the
-  screen with it. A system whose picture was set before keeps the old script until the picture is set again.
+  screen with it. A system whose picture was set before keeps the old script until the picture is set again: `set picture`
+  with no file (Settings' "Apply again") keeps the picture.png there and writes this version's script and theme file around
+  it; with no picture set before it says "the picture was not found", as a missing file does.
 - Text a tool prints that is not UTF-8 (lspci, vulkaninfo, loginctl, and gpuunlock's programs) is read with the bad bytes
   replaced.
 - `gpuunlock`:

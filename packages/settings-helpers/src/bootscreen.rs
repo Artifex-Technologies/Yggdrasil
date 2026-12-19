@@ -427,9 +427,14 @@ pub fn make_picture_theme(p: &Paths, src: &str) -> R<()> {
     };
     let out = py::join(&d, "picture.png");
     img.save_with_format(&out, image::ImageFormat::Png).map_err(|e| Crash(format!("OSError: {e}")))?;
-    let script = py::join(&d, &format!("{PICTURE_THEME}.script"));
+    write_picture_theme(&d)
+}
+
+/// The picture theme's script and theme file in its folder `d`, around the picture.png there.
+fn write_picture_theme(d: &str) -> R<()> {
+    let script = py::join(d, &format!("{PICTURE_THEME}.script"));
     fs::write(&script, PICTURE_SCRIPT).map_err(|e| Crash(py::oserror(&e, Some(&script))))?;
-    let theme = py::join(&d, &format!("{PICTURE_THEME}.plymouth"));
+    let theme = py::join(d, &format!("{PICTURE_THEME}.plymouth"));
     let text = format!(
         "[Plymouth Theme]\nName=Your picture\nDescription=Your own picture while the computer starts\nModuleName=script\n\n[script]\nImageDir={d}\nScriptFile={d}/{PICTURE_THEME}.script\n"
     );
@@ -545,11 +550,14 @@ fn set(p: &Paths, h: &Host, what: &str, arg: Option<&str>) -> R<Result<String, S
         "animation" => (os, CMDLINE_TEXT_GRAPHICAL),
         "messages" => (MESSAGES_THEME.to_string(), CMDLINE_TEXT_MESSAGES),
         "picture" => (PICTURE_THEME.to_string(), CMDLINE_TEXT_GRAPHICAL),
-        _ => return Ok(Err("set animation | messages | picture FILE".into())),
+        _ => return Ok(Err("set animation | messages | picture [FILE]".into())),
     };
     if what == "picture" {
+        let d = py::join(&p.themes, PICTURE_THEME);
         match arg {
             Some(a) if !a.is_empty() && Path::new(a).is_file() => make_picture_theme(p, a)?,
+            // no picture named (Settings' "Apply again"): the one set before stays, and this version's script goes around it
+            None if Path::new(&py::join(&d, "picture.png")).is_file() => write_picture_theme(&d)?,
             _ => return Ok(Err("the picture was not found".into())),
         }
     }
