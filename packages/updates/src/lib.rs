@@ -110,7 +110,8 @@ pub fn parse_download(text: &str) -> Vec<(String, String, u64)> {
 }
 
 /// Fills each update's size and repository from `parse_download`'s list, and returns the bytes to download in all (a new
-/// dependency the update pulls in counts too).
+/// dependency the update pulls in counts too). The sizes are a mirror's word, which can claim any size: the sum stops at the
+/// most a u64 holds instead of overflowing.
 pub fn add_sizes(updates: &mut [Update], download: &[(String, String, u64)]) -> u64 {
     for u in updates.iter_mut() {
         if let Some((_, r, s)) = download.iter().find(|(n, ..)| *n == u.name) {
@@ -118,7 +119,7 @@ pub fn add_sizes(updates: &mut [Update], download: &[(String, String, u64)]) -> 
             u.repo = r.clone();
         }
     }
-    download.iter().map(|(.., s)| s).sum()
+    download.iter().fold(0, |sum, (.., s)| sum.saturating_add(*s))
 }
 
 /// pacman.conf for the private copy: no signature checks, and the lists downloaded as the user. Without root the keyring cannot
@@ -485,6 +486,8 @@ mod tests {
         assert_eq!((u[0].size, u[0].repo.as_str()), (152_000_000, "core"));
         assert_eq!((u[2].size, u[2].repo.as_str()), (0, ""), "not in the list");
         assert!(parse_download("").is_empty());
+        let huge = parse_download(&format!("linux core {}\nmesa extra {}\n", u64::MAX - 1, u64::MAX - 2));
+        assert_eq!(add_sizes(&mut u, &huge), u64::MAX, "a mirror's huge sizes add up to the most there can be, no overflow");
     }
 
     /// A folder of the test's own, empty.
