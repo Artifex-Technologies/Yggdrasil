@@ -497,8 +497,13 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   the grub package left `/etc/default/grub` behind; on GRUB itself only `splash` is added, as no systemd-stub puts a console
   on the kernel's command line there. When the rebuild fails the drop-in stays for the next one, and the message says so.
   The page says "Not set up yet" until Plymouth is in the start-up image and `splash` is in the kernel options the next
-  start gets. Tests: `packages/settings-helpers/src/bootscreen/tests.rs` (`set` on a made-up GRUB system and a made-up
-  systemd-boot one, with a stand-in that runs no program; the drop-in's exact words for each choice and for each switch).
+  start gets. My picture shows in the middle of a black screen, and Plymouth's password prompt for an encrypted disk (one
+  `*` per typed key) or a question shows under it, with one message at a time at the bottom of the screen, in white with a
+  black edge so it reads on the picture as well. Setting the picture writes that theme; a picture set before keeps the
+  theme it was set with, which drew no prompt, until I set the picture again. Tests:
+  `packages/settings-helpers/src/bootscreen/tests.rs` (`set` on a made-up GRUB system and a made-up systemd-boot one, with a
+  stand-in that runs no program; the drop-in's exact words for each choice and for each switch) and `script_tests.rs` beside
+  it (the picture theme's script, read as Plymouth's scanner reads it).
 
 - **Accessibility** (`src/accessibility.rs`, near the top of the sidebar; Appearance keeps a row to it): text and control
   size, high contrast, colour filters (greyscale, protanopia, deuteranopia, tritanopia: panel.conf's `color_filter`, which the

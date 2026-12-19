@@ -15,3 +15,8 @@ systemd-stub puts it on the kernel's command line and Plymouth would show its te
 screen only (its password prompt too), and the messages keep the text view on the serial console as well. The start-up image is
 rebuilt (mkinitcpio -P), which takes a minute; on systemd-boot that puts the drop-in's words in each unified kernel image, and
 if the rebuild fails the drop-in stays for the next one.
+
+The picture's theme also shows what Plymouth asks and says: an encrypted disk's password prompt (one * per typed key, and a
+cursor) or a question under the picture, and one message at a time at the bottom of the screen, in white with a black edge.
+"set picture" writes that theme: a picture set by an earlier version keeps that version's theme, which showed no prompt,
+until the picture is set again.

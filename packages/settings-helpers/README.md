@@ -53,7 +53,14 @@ An unexpected failure stops a helper with exit code 1 and one line on standard e
 - `account`: a name with a final newline is refused at once (exit code 2). The tools it runs get no standard input.
 - `bootscreen`: your own picture is decoded and scaled here (one output row at a time with a Catmull-Rom filter, `shrink` in
   `src/bootscreen.rs`, so only the photo and the result are in memory). The systemd-boot drop-in is new (the script knew GRUB
-  only); when the rebuild after it fails, the drop-in stays and the message says so.
+  only); when the rebuild after it fails, the drop-in stays and the message says so. The picture theme's script
+  (`PICTURE_SCRIPT`) is new too: the one the Python script wrote drew the picture and handed Plymouth no function for a
+  password, a question or a message, and Plymouth's script plugin draws those only through such functions, so an encrypted
+  disk asked for its password over the picture with no prompt on the screen. Now the prompt and the answer so far (one `*`
+  per typed key and a cursor) show under the picture, and one message at a time at the bottom of the screen, in white with a
+  black edge so they read on the picture too where a large one leaves no room under it. What they draw is kept under
+  `global.`: a name first set inside one of those functions is the call's own and goes when it returns, its sprites off the
+  screen with it. A system whose picture was set before keeps the old script until the picture is set again.
 - Text a tool prints that is not UTF-8 (lspci, vulkaninfo, loginctl, and gpuunlock's programs) is read with the bad bytes
   replaced.
 - `gpuunlock`:
@@ -71,6 +78,10 @@ input for `account` (names, full names, passwords and caller ids built to slip p
 system (the files, the copy kept once and the programs run, as before) and on a systemd-boot one with the grub package's
 file present (that file untouched, no grub-mkconfig, the drop-in's exact words for each choice, rewritten by every switch
 between them, left as it was when Plymouth refuses the theme and kept when the rebuild fails, never written through a link),
-and what `get` counts as `splash` there; `gpuunlock` in every state, its blockers, arming and each
-way it is refused or put back (on systemd-boot too, with GRUB's files untouched: a result recorded before, an earlier
-version's arming shown and cancelled), Ollama's port, and the grub.d fragment's shapes of entry.cfg.
+and what `get` counts as `splash` there; the picture theme's script read as Plymouth's scanner reads it
+(`src/bootscreen/script_tests.rs`: a function for each prompt and message, no sprite kept only by the call that made it, no
+name of the top level set inside a function, one `*` per typed key, the prompt gone once Plymouth goes back to normal, one
+message at a time and only the hidden one taken away), its checker tried on small scripts first; `gpuunlock` in every
+state, its blockers, arming and each way it is refused or put back (on systemd-boot too, with GRUB's files untouched: a
+result recorded before, an earlier version's arming shown and cancelled), Ollama's port, and the grub.d fragment's shapes
+of entry.cfg.

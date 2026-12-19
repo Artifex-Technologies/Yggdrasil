@@ -9,6 +9,9 @@
 //! `CMDLINE_TEXT_GRAPHICAL`). GRUB's files are not opened there and grub-mkconfig is not run, even when the grub package
 //! left an /etc/default/grub behind. On GRUB everything is as the script did it.
 //!
+//! New as well: the picture's theme shows Plymouth's password prompt, questions and messages over the picture
+//! (`PICTURE_SCRIPT`); the script's theme showed the picture only, also while an encrypted disk waited for its password.
+//!
 //! "Your own picture" is decoded here (PNG, JPEG and WebP only, as the script let Pillow decode; never anything handed to
 //! another program) instead of by Pillow, so its pixels can differ a little from what Pillow made (the scaling filter and
 //! the PNG encoder are not Pillow's); its size is worked out by Pillow's thumbnail() rule.
@@ -44,6 +47,11 @@ pub const CMDLINE_TEXT_GRAPHICAL: &str = "# Yggdrasil (Settings > Appearance > B
      # plymouth.ignore-serial-consoles: the animation or picture, not the text view, also when the firmware has a serial console\n\
      splash plymouth.ignore-serial-consoles\n";
 
+/// The picture theme's script: the picture in the middle of a black screen, then what Plymouth asks and tells while it shows.
+/// Plymouth's script plugin draws a password prompt, a question or a message only through the functions a theme hands it
+/// (Plymouth.SetDisplayPasswordFunction and the others: src/plugins/splash/script/plugin.c, display_password and the
+/// functions after it); a theme that hands it none shows the picture and no prompt, also while an encrypted disk waits for
+/// its password. Tests: `bootscreen/script_tests.rs` reads it as Plymouth's scanner does.
 pub const PICTURE_SCRIPT: &str = r#"# Yggdrasil: your own picture in the middle of the screen while the computer starts (Settings > Appearance > Boot screen).
 Window.SetBackgroundTopColor(0, 0, 0);
 Window.SetBackgroundBottomColor(0, 0, 0);
@@ -57,6 +65,71 @@ pic = pic.Scale(Math.Int(pic.GetWidth() * scale), Math.Int(pic.GetHeight() * sca
 s = Sprite(pic);
 s.SetX(Math.Int((W - pic.GetWidth()) / 2));
 s.SetY(Math.Int((H - pic.GetHeight()) / 2));
+
+# ---- a password (an encrypted disk) or a question under the picture, and Plymouth's messages at the bottom of the screen:
+# Plymouth's script plugin draws none of them itself, only through the functions handed to it below.
+# A name first set inside a function belongs to that call: Plymouth's script engine looks a name up in the call's own names,
+# then in `this`, then in the globals, and makes a new name of the call's own when none has it. The call's names go when it
+# returns, and a sprite nothing holds any more leaves the screen. So what must stay on the screen after a callback returns
+# is kept under `global.`, in names of its own (`s` above is the picture), and no function sets a name of the top level.
+# The prompt goes under the picture, but never so low that the answer and a message have no room under it.
+ask_y = Math.Int((H + pic.GetHeight()) / 2) + 20;
+if (ask_y > H - 100) ask_y = H - 100;
+
+# a line of white text with a black edge (four black copies of it, a pixel off each corner): it reads on the black around
+# the picture, and on the picture where a large one leaves no room under it
+fun text_line (text, y) {
+  white = Image.Text(text, 1, 1, 1);
+  black = Image.Text(text, 0, 0, 0);
+  x = Math.Int((W - white.GetWidth()) / 2);
+  for (i = 0; i < 4; i++) {
+    line.edge[i] = Sprite(black);
+    line.edge[i].SetPosition(x + (i % 2) * 2 - 1, y + Math.Int(i / 2) * 2 - 1, 20);
+  }
+  line.text = Sprite(white);
+  line.text.SetPosition(x, y, 21);
+  return line;
+}
+
+# the prompt, and the answer so far with a cursor after it; each call replaces the last one's lines
+fun ask_question (prompt, entry) {
+  if (prompt)
+    global.question = text_line(prompt, ask_y);
+  else
+    global.question = NULL;
+  global.answer = text_line(entry + "_", ask_y + 30);
+}
+Plymouth.SetDisplayQuestionFunction(ask_question);
+
+# a password shows one bullet per typed key, never the keys
+fun ask_password (prompt, bullets) {
+  stars = "";
+  for (i = 0; i < bullets; i++)
+    stars += "*";
+  ask_question(prompt, stars);
+}
+Plymouth.SetDisplayPasswordFunction(ask_password);
+
+fun normal () {
+  global.question = NULL;
+  global.answer = NULL;
+}
+Plymouth.SetDisplayNormalFunction(normal);
+
+# one message at a time: a new one replaces the last, and it goes when Plymouth hides it
+fun message (text) {
+  global.message_text = text;
+  global.message_line = text_line(text, H - 40);
+}
+Plymouth.SetDisplayMessageFunction(message);
+
+fun hide_message (text) {
+  if (global.message_text == text) {
+    global.message_text = NULL;
+    global.message_line = NULL;
+  }
+}
+Plymouth.SetHideMessageFunction(hide_message);
 "#;
 
 /// The paths, each from its environment variable as the script took them, and `root`.
@@ -560,5 +633,7 @@ pub fn main(argv: &[String]) -> i32 {
     }
 }
 
+#[cfg(test)]
+mod script_tests;
 #[cfg(test)]
 mod tests;
