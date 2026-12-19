@@ -700,10 +700,11 @@ impl<'a> Ctx<'a> {
     /// The new system's pacman before its first download (Labyrinth LAB-64). The image has neither package lists (mkarchiso
     /// removes them) nor a keyring (archiso makes one at each start), so `pacman -S` found nothing and its `-Syu` fallback
     /// planned a full upgrade that then failed its signature checks. The lists: the live system's (an OS puts its build's
-    /// lists there; Labyrinth copies them in at start), each with its time (copy_list), and only for the install's own
-    /// downloads: forget_copied_lists takes them out again at the end of step 8, unless the `pacman -Syu` fallback worked
-    /// (YGG-494). The keyring: the live system's once its pacman-init.service has finished (made at this start, on this
-    /// computer); else one made in the new system now.
+    /// lists there; Labyrinth copies them in at start), each with its time (yggdrasil_updates::copy_list: a copy dated now
+    /// would keep the `pacman -Syu` fallback from fetching any), and only for the install's own downloads: forget_copied_lists
+    /// takes them out again at the end of step 8, unless the `pacman -Syu` fallback worked (YGG-494). The keyring: the live
+    /// system's once its pacman-init.service has finished (made at this start, on this computer); else one made in the new
+    /// system now.
     fn ready_pacman(&mut self) -> R<()> {
         let sync = self.t("/var/lib/pacman/sync");
         let host_sync = py::join(&self.host.pacman_db, "sync");
@@ -713,7 +714,7 @@ impl<'a> Ctx<'a> {
             for f in py::listdir(&host_sync)? {
                 if f.ends_with(".db") || f.ends_with(".db.sig") {
                     let to = py::join(&sync, &f);
-                    copy_list(&py::join(&host_sync, &f), &to).map_err(|e| py::oserror(&e, &f))?;
+                    yggdrasil_updates::copy_list(py::join(&host_sync, &f), &to).map_err(|e| py::oserror(&e, &f))?;
                     self.copied_lists.push(to);
                 }
             }
@@ -2435,13 +2436,6 @@ fn shrink_problem(partname: &str, size: i128, q: Option<&crate::disks::Part>, d:
         ));
     }
     None
-}
-
-/// A package list copied with its modification time. pacman's `-Sy` fetches a list only when the mirror's is newer than the
-/// file's time (If-Modified-Since), so a copy dated now would keep the `pacman -Syu` fallback from fetching any.
-fn copy_list(from: &str, to: &str) -> std::io::Result<()> {
-    std::fs::copy(from, to)?;
-    std::fs::File::options().write(true).open(to)?.set_modified(std::fs::metadata(from)?.modified()?)
 }
 
 /// A keyring folder copied with its modes (gnupg's private-keys-v1.d is 700, its keys 600): folders and files only, never the

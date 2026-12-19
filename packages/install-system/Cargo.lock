@@ -381,6 +381,7 @@ dependencies = [
  "sha2",
  "yggdrasil-conf",
  "yggdrasil-pycompat",
+ "yggdrasil-updates",
 ]
 
 [[package]]
@@ -390,6 +391,10 @@ dependencies = [
  "libc",
  "serde_json",
 ]
+
+[[package]]
+name = "yggdrasil-updates"
+version = "0.1.0"
 
 [[package]]
 name = "zlib-rs"

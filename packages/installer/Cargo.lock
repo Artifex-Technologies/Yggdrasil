@@ -4330,6 +4330,7 @@ dependencies = [
  "sha2",
  "yggdrasil-conf",
  "yggdrasil-pycompat",
+ "yggdrasil-updates",
 ]
 
 [[package]]
@@ -4388,6 +4389,10 @@ dependencies = [
  "yggdrasil-conf",
  "yggdrasil-wm",
 ]
+
+[[package]]
+name = "yggdrasil-updates"
+version = "0.1.0"
 
 [[package]]
 name = "yggdrasil-wm"

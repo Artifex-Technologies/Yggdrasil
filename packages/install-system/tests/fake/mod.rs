@@ -232,13 +232,18 @@ pub fn set_time(path: &str, time: std::time::SystemTime) {
     std::fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
 }
 
-/// The sync half of a `pacman -Sy` (or `-Syu`) in the new system (given its folder) against the made-up mirrors: each of the
-/// mirrors' lists comes when the new system has none or an older one (pacman asks for it with its file's time,
-/// If-Modified-Since), downloaded into a folder of its own and renamed into place with the mirror's time, as pacman does. A list
-/// the mirror has no newer one of stays as it is ("is up to date"). The fake's `pacman -Sy` does this and works (a test without
-/// the network fails it with `fail`); a test whose `-Syu` fails after it synced runs this `during` it.
+/// The sync half of a `pacman -Sy` (or `-Syu`) in the new system (given its folder) against the made-up mirrors (fetch_lists).
+/// The fake's `pacman -Sy` does this and works (a test without the network fails it with `fail`); a test whose `-Syu` fails
+/// after it synced runs this `during` it.
 pub fn sync_lists(target: &str) {
-    let sync = format!("{target}/var/lib/pacman/sync");
+    fetch_lists(&format!("{target}/var/lib/pacman/sync"));
+}
+
+/// A `pacman -Sy` into the sync folder `sync` against the made-up mirrors: each of the mirrors' lists comes when the folder has
+/// none or an older one (pacman asks for it with its file's time, If-Modified-Since), downloaded into a folder of its own and
+/// renamed into place with the mirror's time, as pacman does. A list the mirror has no newer one of stays as it is ("is up to
+/// date").
+fn fetch_lists(sync: &str) {
     let download = format!("{sync}/download-made-up");
     std::fs::create_dir_all(&download).unwrap();
     for (name, text) in MIRROR_LISTS {
@@ -355,7 +360,7 @@ pub struct Mirror {
     pub offline: bool,
     /// the medium's package lists name versions the mirrors no longer have (a download with them fails)
     pub medium_old: bool,
-    /// fresh lists were fetched (pacman -Sy, into the private database)
+    /// fresh lists were fetched (pacman -Sy, into the private database: only where its lists are older than the mirrors')
     pub synced: bool,
     /// free bytes where the packages go
     pub avail: i128,
@@ -497,7 +502,11 @@ impl Fake {
                 if self.mirror.offline {
                     return out(1, "", "error: failed to synchronize all databases\n");
                 }
-                self.mirror.synced = true;
+                // fresh lists only for a private database whose lists are older than the mirrors' (copies dated now would be
+                // "up to date", and pacman's -Sy works all the same)
+                let sync = format!("{}/sync", opt("--dbpath"));
+                fetch_lists(&sync);
+                self.mirror.synced = std::fs::read_to_string(format!("{sync}/core.db")).is_ok_and(|t| t == MIRROR_LISTS[0].1);
                 out(0, "", "")
             }
             "-Swdd" => {
