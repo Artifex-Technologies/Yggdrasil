@@ -13,7 +13,7 @@
 //!   so the page shows the last answer at once. An answer given while another update check was still running (busy) is
 //!   shown but not kept, so the next opening checks again. Only Settings reads or writes the file, and it is not in the
 //!   cache, which a sandboxed app can be given (Flatpak's xdg-cache). It is written whole beside its place and renamed in,
-//!   never through a link left at its name, and read back only when it is 64 KiB at most, an update line kept only when its
+//!   never through a link left at its name, and read back only when it is 1 MiB at most, an update line kept only when its
 //!   name and versions hold nothing a package's never have (as `pacman -Qu`'s).
 //! - **Installing** is Agora's (its Updates page: one administrator password, its progress and cancel); Settings runs no package
 //!   command itself.
@@ -179,8 +179,10 @@ fn kept_path(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     Some(yggdrasil_updates::state_folder(env)?.join("system-updates"))
 }
 
-/// The most of a kept answer read back: a few lines, then one of about 50 bytes for each update (over a thousand).
-const KEPT_MAX: u64 = 64 * 1024;
+/// The most of a kept answer read back: a few lines, then one of about 50 to 70 bytes for each update. A mass rebuild of a
+/// large install is well over a thousand, and an answer over this is never read back (the page would say "Not checked yet"
+/// and check on every opening), so it allows some fifteen thousand.
+const KEPT_MAX: u64 = 1024 * 1024;
 
 /// The answer kept at `path`, read back (parse_kept) when it is KEPT_MAX bytes at most; None when there is none, or a
 /// longer one (then the page checks again).
@@ -378,20 +380,31 @@ mod tests {
         assert_eq!((s.checked, s.updates[0].size, s.updates[0].repo.as_str()), (5, 10, "core"));
     }
 
-    /// An answer is read back only when it is 64 KiB at most (YGG-496): a longer one is not used, and the page checks again.
+    /// An answer is read back only when it is 1 MiB at most (YGG-496): a longer one is not used, and the page checks again.
+    /// The answer to a mass rebuild of a large install (here two thousand updates, some 140 kB) is read back.
     #[test]
-    fn a_kept_answer_is_read_back_up_to_64_kib() {
+    fn a_kept_answer_is_read_back_up_to_1_mib() {
         let d = scratch("long");
         let path = d.join("system-updates");
         let mut text = "checked 1763400000\n".to_string();
         text.push_str(&"#".repeat(KEPT_MAX as usize - text.len() - 1));
         text.push('\n');
         std::fs::write(&path, &text).unwrap();
-        assert_eq!(read_kept(&path).map(|s| s.checked), Some(1_763_400_000), "64 KiB");
+        assert_eq!(read_kept(&path).map(|s| s.checked), Some(1_763_400_000), "1 MiB");
         text.push('\n');
         std::fs::write(&path, &text).unwrap();
         assert_eq!(read_kept(&path), None, "a byte more");
         assert_eq!(read_kept(&d.join("missing")), None);
+        let rebuilt = |i: u32| {
+            let mut u = up(&format!("lib32-rebuilt-{i}"), "1:25.2.6-1", "1:25.3.0-1");
+            (u.size, u.repo) = (152_000_000, "cachyos-extra-v3".into());
+            u
+        };
+        let rebuild = State { checked: 1_763_400_000, updates: (0..2_000).map(rebuilt).collect(), ..State::default() };
+        keep(&path, &rebuild).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > 100_000, "some 140 kB");
+        // compared whole, but not printed whole when it fails
+        assert!(read_kept(&path).is_some_and(|back| back == rebuild), "a mass rebuild");
         let _ = std::fs::remove_dir_all(&d);
     }
 

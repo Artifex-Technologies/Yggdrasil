@@ -51,7 +51,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   timer). The last answer is kept in `~/.local/state/yggdrasil/system-updates` (`$XDG_STATE_HOME` when that is an absolute
   path), so the page shows it at once. Only Settings reads or writes it, and it is not in the cache, which a sandboxed app can
   be given (Flatpak's xdg-cache). It is written whole beside it and renamed in, never through a link left there, and read back
-  only when it is 64 KiB at most, an update line only when its name and versions hold nothing but what package names and
+  only when it is 1 MiB at most, an update line only when its name and versions hold nothing but what package names and
   versions are made of. **More options**:
   - **Available Updates** (the count): every update with old -> new version, size ("downloaded" when pacman's cache has it)
     and repository, grouped Kernel, Drivers and firmware, System (the core repositories), Apps and libraries; "Update in
