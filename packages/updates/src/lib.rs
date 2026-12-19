@@ -4,18 +4,24 @@
 //! The repositories are asked afresh without root, as checkupdates does: a private pacman database is refreshed with
 //! `fakeroot pacman -Sy --dbpath` and `pacman -Qu` reads it. It is kept between checks, on disk in the user's cache
 //! (`$XDG_CACHE_HOME/yggdrasil/updates/db`, else `~/.cache/yggdrasil/updates/db`; not in memory, which a small machine needs
-//! for other things). Before each check the system's package lists come in with their times (copy_list) where the private one
-//! is missing or older, the system having synced since; a newer private one, fetched by an earlier check, stays. pacman asks a
-//! mirror for a list only when the mirror's is newer than the file (If-Modified-Since), so a check downloads only the lists
-//! that changed since the newest one at hand; one soon after another mostly downloads none. One check runs at a time (Agora's
-//! and Settings' may start together): the others wait for the lock beside the database. pacman's own databases in
-//! /var/lib/pacman are never written, so a terminal's `pacman -Syu` sees nothing changed and their db.lck is never taken.
-//! Without the private database (no cache folder, or the lock not had in time) a check reads pacman's own as they are.
+//! for other things). Before each check the system's package lists come in with their times (as copy_list copies them) where
+//! the private one is missing or older, the system having synced since; a newer private one, fetched by an earlier check,
+//! stays. pacman asks a mirror for a list only when the mirror's is newer than the file (If-Modified-Since), so a check
+//! downloads only the lists that changed since the newest one at hand; one soon after another mostly downloads none. A list
+//! (and the private pacman.conf) is written whole beside its place and renamed in, so a check killed during a copy leaves the
+//! older list, never a part of one dated now, which pacman would keep until the mirror changed. A link found in the folder is
+//! replaced, never followed: anything that can write the user's cache could otherwise have a check write or remove files where
+//! the link leads. One check runs at a time (Agora's and Settings' may start together): the others wait for the lock beside
+//! the database. pacman's own databases in /var/lib/pacman are never written, so a terminal's `pacman -Syu` sees nothing
+//! changed and their db.lck is never taken. Without the private database (no cache folder, or the lock not had in time) a
+//! check reads pacman's own as they are.
 
 pub mod history;
 pub mod pause;
 
+use std::ffi::OsString;
 use std::fs::{File, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -96,14 +102,52 @@ pub fn unsigned_conf(conf: &str) -> String {
         .join("\n")
 }
 
-/// A package list (or its signature) copied with its modification time. pacman's `-Sy` asks a mirror for a list only when the
-/// mirror's is newer than the file (If-Modified-Since), so a copy dated now would hear "up to date" from every mirror and keep
-/// what the original's last sync had. The time is set through a read-only handle (its owner may set it): a read-only list's
-/// copy is read-only too. Shared with the installer (the new system's lists, and --prefetch's private database).
+/// A package list (or its signature) copied with its modification time, into `to` (written over when it is there). pacman's
+/// `-Sy` asks a mirror for a list only when the mirror's is newer than the file (If-Modified-Since), so a copy dated now would
+/// hear "up to date" from every mirror and keep what the original's last sync had. Shared with the installer (the new system's
+/// lists, and --prefetch's private database).
 pub fn copy_list(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {
-    let (from, to) = (from.as_ref(), to.as_ref());
-    std::fs::copy(from, to)?;
-    std::fs::File::open(to)?.set_modified(std::fs::metadata(from)?.modified()?)
+    copy_into(from.as_ref(), File::create(to)?)
+}
+
+/// copy_list into the file `to`, opened for writing: the list's bytes, then its time and mode (a read-only list's copy is
+/// read-only too), both set through that handle. The time and mode are the ones of the list as opened, so a list replaced
+/// during the copy (pacman's own `-Sy` renames a new one in) cannot give its time to the old one's bytes.
+fn copy_into(from: &Path, mut to: File) -> std::io::Result<()> {
+    let mut list = File::open(from)?;
+    let meta = list.metadata()?;
+    std::io::copy(&mut list, &mut to)?;
+    to.set_modified(meta.modified()?)?;
+    to.set_permissions(meta.permissions())
+}
+
+/// `path` replaced whole: `write` fills a new file beside it (`NAME.part`), which is then renamed over it. A write cut short
+/// (the check killed, a full disk) leaves the old file as it was, never a part of a list dated now, which pacman would keep
+/// until the mirror changed. The new file is made with create_new, which never opens through a link left at its name, and the
+/// rename puts it in the place of a link at `path` without following it.
+fn replace(path: &Path, write: impl FnOnce(File) -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    // one a killed check left, or a link: the link goes, never what it leads to
+    let _ = std::fs::remove_file(&part);
+    let done = File::options().write(true).create_new(true).open(&part).and_then(write).and_then(|()| std::fs::rename(&part, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
+}
+
+/// `dir` a real folder: made when it is missing, and a link (or a file) found in its place is removed first, so nothing is
+/// written to or removed from where a link left there leads. The folders above it are taken as they are (a cache moved to
+/// another disk with a link still works). False when it cannot be made.
+fn own_dir(dir: &Path) -> bool {
+    let real = || std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+    if !real() {
+        let _ = std::fs::remove_file(dir);
+        let _ = std::fs::create_dir(dir);
+    }
+    real()
 }
 
 /// pacman's own database: its package lists (`sync`) and the installed packages (`local`).
@@ -124,9 +168,14 @@ fn private_folder() -> Option<PathBuf> {
 
 /// The checks' lock, the file `lock` in `folder`, taken within `wait` (looked at five times a second): a check waits for the
 /// one running, as pacman refuses to sync a database another pacman is syncing (its db.lck). None when it is not had in time
-/// or the file cannot be opened. The kernel lets go of it when every holder has ended, however it ended.
+/// or the file cannot be opened. The kernel lets go of it when every holder has ended, however it ended. A link found there is
+/// removed first: opened, it would make (or lock) the file it leads to.
 fn lock(folder: &Path, wait: Duration) -> Option<File> {
-    let file = File::options().read(true).write(true).create(true).truncate(false).open(folder.join("lock")).ok()?;
+    let path = folder.join("lock");
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let file = File::options().read(true).write(true).create(true).truncate(false).open(path).ok()?;
     let until = Instant::now() + wait;
     loop {
         match file.try_lock() {
@@ -144,51 +193,67 @@ fn held_by_child(lock: &File) -> Stdio {
     lock.try_clone().map(Stdio::from).unwrap_or_else(|_| Stdio::null())
 }
 
-/// The private database `db` in `folder` made ready for a check, under the lock: the lists of pacman's own database `system`
-/// brought into `db/sync` (bring_lists), `db/local` a link to its installed packages (read only), and a `db/db.lck` removed.
-/// pacman leaves that file behind when it is killed, and refuses every later sync while it is there; no other check runs while
-/// the lock is held and a check's pacman holds the lock until it ends (held_by_child), so here it can only be such a leftover.
-/// None when the database cannot be made.
-fn ready_db(folder: &Path, system: &Path) -> Option<PathBuf> {
+/// The private database `db` in `folder` (a real folder, see check_repos) made ready for a check, under the lock: `db` and
+/// `db/sync` real folders (own_dir), `db/local` a link to the installed packages of pacman's own database `system` (read only),
+/// `db/pacman.conf` the private `conf` (replace), the system's lists brought into `db/sync` (bring_lists), and a `db/db.lck`
+/// removed. pacman leaves that file behind when it is killed, and refuses every later sync while it is there; no other check
+/// runs while the lock is held and a check's pacman holds the lock until it ends (held_by_child), so here it can only be such a
+/// leftover. None when the database cannot be made.
+fn ready_db(folder: &Path, system: &Path, conf: &str) -> Option<PathBuf> {
     let db = folder.join("db");
-    std::fs::create_dir_all(db.join("sync")).ok()?;
+    if !own_dir(&db) || !own_dir(&db.join("sync")) {
+        return None;
+    }
     let (local, installed) = (db.join("local"), system.join("local"));
     if std::fs::read_link(&local).ok().as_deref() != Some(installed.as_path()) {
         let _ = std::fs::remove_file(&local);
         std::os::unix::fs::symlink(&installed, &local).ok()?;
     }
+    replace(&db.join("pacman.conf"), |mut f| f.write_all(conf.as_bytes())).ok()?;
     let _ = std::fs::remove_file(db.join("db.lck"));
-    bring_lists(&system.join("sync"), &db.join("sync"));
+    bring_lists(&system.join("sync"), &db.join("sync"), &repos(conf));
     Some(db)
 }
 
-/// The system's package lists (each `REPO.db` in pacman's sync folder `from`) brought into the private sync folder `to`: a list
-/// the private folder lacks or has an older copy of (the system synced since) is copied with its time (copy_list); a newer
-/// private copy, fetched by an earlier check, stays, so pacman downloads it again only when a mirror has a newer one. Anything
-/// else in `to` is removed: the list of a repository the system no longer has, a download folder a killed pacman left. The
-/// signatures and the `.files` lists are not brought (the private pacman.conf checks no signatures; only `pacman -F` reads the
-/// `.files` lists). Nothing changes when `from` cannot be read.
-fn bring_lists(from: &Path, to: &Path) {
+/// The repositories a pacman.conf names: its sections, but `[options]` (a `#` starts a comment, as for pacman).
+fn repos(conf: &str) -> Vec<String> {
+    conf.lines()
+        .filter_map(|l| l.split('#').next()?.trim().strip_prefix('[')?.strip_suffix(']'))
+        .filter(|s| *s != "options")
+        .map(str::to_string)
+        .collect()
+}
+
+/// The system's package lists (each `REPO.db` in pacman's sync folder `from`) brought into the private sync folder `to`. First
+/// everything in `to` but a list goes: the list of a repository the system no longer has, a copy a killed check left
+/// (`REPO.db.part`), a download folder a killed pacman left, and anything named as a list that is not a file (a link is
+/// removed, never followed). The lists of the private pacman.conf's repositories (`repos`) stay too: one the system has never
+/// synced would otherwise be fetched whole by every check. Then a list the private folder lacks or has an older copy of (the
+/// system synced since) is copied with its time (copy_into) and renamed over it once whole (replace: a copy that fails leaves
+/// the older one); a newer private copy, fetched by an earlier check, stays, so pacman downloads it again only when a mirror
+/// has a newer one. The signatures and the `.files` lists are not brought (the private pacman.conf checks no signatures; only
+/// `pacman -F` reads the `.files` lists). Nothing changes when `from` cannot be read.
+fn bring_lists(from: &Path, to: &Path, repos: &[String]) {
     let Ok(rd) = std::fs::read_dir(from) else { return };
-    let lists: Vec<_> =
+    let lists: Vec<OsString> =
         rd.flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().ends_with(".db") && from.join(n).is_file()).collect();
+    let keep = |n: &OsString| lists.contains(n) || repos.iter().any(|r| *n == OsString::from(format!("{r}.db")));
+    if let Ok(rd) = std::fs::read_dir(to) {
+        for e in rd.flatten() {
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_file() && keep(&e.file_name()) {
+                continue;
+            }
+            let _ = if kind.is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
+        }
+    }
     for name in &lists {
         let (system, own) = (from.join(name), to.join(name));
         let Ok(time) = std::fs::metadata(&system).and_then(|m| m.modified()) else { continue };
-        if std::fs::metadata(&own).and_then(|m| m.modified()).is_ok_and(|t| t >= time) {
+        if std::fs::symlink_metadata(&own).is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t >= time)) {
             continue;
         }
-        // removed first: a read-only copy cannot be written over; a copy cut short goes too, or its time (now) would keep it
-        let _ = std::fs::remove_file(&own);
-        if copy_list(&system, &own).is_err() {
-            let _ = std::fs::remove_file(&own);
-        }
-    }
-    if let Ok(rd) = std::fs::read_dir(to) {
-        for e in rd.flatten().filter(|e| !lists.contains(&e.file_name())) {
-            let _ =
-                if e.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
-        }
+        let _ = replace(&own, |f| copy_into(&system, f));
     }
 }
 
@@ -200,13 +265,14 @@ fn output(cmd: &str, args: &[&str]) -> String {
 /// Without the private database (no cache folder to write, or another check held the lock longer than LOCK_WAIT) it reads
 /// pacman's own databases as they are, and `refreshed` is false.
 pub fn check_repos(size: bool) -> Check {
-    let folder = private_folder().filter(|f| std::fs::create_dir_all(f).is_ok());
-    let private = folder.as_deref().and_then(|f| Some((lock(f, LOCK_WAIT)?, ready_db(f, Path::new(SYSTEM_DB))?)));
+    let folder = private_folder().filter(|f| f.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()) && own_dir(f));
+    let private = folder.as_deref().and_then(|f| {
+        let conf = unsigned_conf(&std::fs::read_to_string("/etc/pacman.conf").unwrap_or_default());
+        Some((lock(f, LOCK_WAIT)?, ready_db(f, Path::new(SYSTEM_DB), &conf)?))
+    });
     let mut check = Check::default();
     if let Some((lock, db)) = private {
-        let conf_path = db.join("pacman.conf");
-        let _ = std::fs::write(&conf_path, unsigned_conf(&std::fs::read_to_string("/etc/pacman.conf").unwrap_or_default()));
-        let (db, cf) = (db.to_string_lossy().into_owned(), conf_path.to_string_lossy().into_owned());
+        let (cf, db) = (db.join("pacman.conf").to_string_lossy().into_owned(), db.to_string_lossy().into_owned());
         check.refreshed = Command::new("fakeroot")
             .args(["--", "pacman", "-Sy", "--config", &cf, "--dbpath", &db, "--logfile", "/dev/null"])
             .stdin(held_by_child(&lock))
@@ -281,10 +347,14 @@ mod tests {
     /// The private lists are kept between checks (YGG-496): one an earlier check fetched stays while the system's is older, so
     /// pacman asks the mirrors with its time and downloads it again only when they have a newer one (a fresh copy for every
     /// check downloaded every list newer than the system's at every check). A list the system synced since comes in with its
-    /// time (a copy dated now would hear "up to date" from every mirror), and so does one the private folder lacks; one of the
-    /// same time stays as it is. A removed repository's list and a download folder a killed pacman left go; signatures and the
-    /// `.files` lists are not brought. The read-only lists catch a copy that sets the time through a write handle, or writes over
-    /// a read-only copy, only when the test runs without root (CI's container runs it as root, so there it proves less).
+    /// time and mode (a copy dated now would hear "up to date" from every mirror), and so does one the private folder lacks;
+    /// one of the same time stays as it is. A copy that fails (a list that cannot be read) leaves the older private one as it
+    /// was, and a copy a killed check left (`core.db.part`, dated after the list) goes: a copy is renamed in only once whole,
+    /// or a part of a list with a fresh time would be kept until the mirror changed. A removed repository's list, a folder
+    /// named as a list and a download folder a killed pacman left go; a repository the private pacman.conf names keeps its list
+    /// though the system never synced it (or every check would fetch it whole); signatures and the `.files` lists are not
+    /// brought. The read-only lists catch a copy that writes over a read-only copy, and the unreadable one a copy that removes
+    /// the older list first, only when the test runs without root (CI's container runs it as root, so there it proves less).
     #[test]
     fn the_private_lists_are_kept_and_brought_up_to_the_systems() {
         let d = folder("lists");
@@ -295,34 +365,56 @@ mod tests {
         list(&system.join("extra.db"), "the system's extra", 2_000);
         mode(&system.join("extra.db"), 0o444);
         list(&system.join("multilib.db"), "the system's multilib", 3_000);
+        list(&system.join("locked.db"), "the system's locked", 4_000);
+        mode(&system.join("locked.db"), 0o000);
+        let root = File::open(system.join("locked.db")).is_ok();
         list(&system.join("extra.db.sig"), "a signature", 2_000);
         list(&system.join("extra.files"), "the files list", 2_000);
         list(&own.join("core.db"), "core, fetched by an earlier check", 1_500);
+        list(&own.join("core.db.part"), "core, cut sh", 9_000);
         list(&own.join("extra.db"), "an older extra", 500);
         mode(&own.join("extra.db"), 0o444);
+        list(&own.join("locked.db"), "an older locked", 400);
         list(&own.join("gone.db"), "a removed repository's", 900);
-        bring_lists(&system, &own);
+        std::fs::create_dir_all(own.join("multilib.db/inside")).unwrap();
+        list(&own.join("added.db"), "a repository only pacman.conf names", 800);
+        bring_lists(&system, &own, &["core".to_string(), "added".to_string()]);
+        let locked = if root { ("the system's locked", 4_000) } else { ("an older locked", 400) };
         let kept = [
+            ("added.db", "a repository only pacman.conf names", 800),
             ("core.db", "core, fetched by an earlier check", 1_500),
             ("extra.db", "the system's extra", 2_000),
+            ("locked.db", locked.0, locked.1),
             ("multilib.db", "the system's multilib", 3_000),
         ];
         for (name, text, secs) in kept {
             assert_eq!(std::fs::read_to_string(own.join(name)).unwrap(), text, "{name}");
             assert_eq!(std::fs::metadata(own.join(name)).unwrap().modified().unwrap(), at(secs), "{name}'s time");
         }
-        assert_eq!(names(&own), ["core.db", "extra.db", "multilib.db"]);
+        let extra = std::fs::metadata(own.join("extra.db")).unwrap().permissions();
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&extra) & 0o777, 0o444, "the list's mode");
+        assert_eq!(names(&own), ["added.db", "core.db", "extra.db", "locked.db", "multilib.db"]);
         list(&own.join("multilib.db"), "multilib, fetched by an earlier check", 3_000);
-        bring_lists(&system, &own);
+        bring_lists(&system, &own, &[]);
         assert_eq!(std::fs::read_to_string(own.join("multilib.db")).unwrap(), "multilib, fetched by an earlier check", "the same time");
-        bring_lists(&d.join("missing"), &own);
-        assert_eq!(names(&own), ["core.db", "extra.db", "multilib.db"], "a system folder that cannot be read changes nothing");
+        assert_eq!(names(&own), ["core.db", "extra.db", "locked.db", "multilib.db"], "neither the system's nor pacman.conf's");
+        bring_lists(&d.join("missing"), &own, &[]);
+        assert_eq!(names(&own), ["core.db", "extra.db", "locked.db", "multilib.db"], "a system folder that cannot be read changes nothing");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The repositories of a pacman.conf, whose lists the private sync folder keeps.
+    #[test]
+    fn the_confs_repositories_are_read() {
+        let conf = "[options]\nSigLevel = Never\n[core]\nInclude = x\n#[multilib]\n  [extra] # the big one\n[cachyos-v3]\n";
+        assert_eq!(repos(conf), ["core", "extra", "cachyos-v3"]);
+        assert!(repos("").is_empty());
     }
 
     /// The private database made ready under the lock (YGG-496): a db.lck a killed pacman left is removed (pacman refuses every
     /// sync while it is there, so one check killed at the wrong moment would stop every later one), `local` links to the
-    /// system's installed packages (made again when it leads elsewhere), and the system's lists are in.
+    /// system's installed packages (made again when it leads elsewhere), the private pacman.conf is written, and the system's
+    /// lists are in.
     #[test]
     fn a_killed_pacmans_db_lck_is_cleared() {
         let d = folder("ready");
@@ -333,16 +425,84 @@ mod tests {
         std::fs::create_dir_all(own.join("db")).unwrap();
         std::fs::write(own.join("db/db.lck"), "").unwrap();
         mode(&own.join("db/db.lck"), 0o000);
+        std::fs::write(own.join("db/pacman.conf"), "an earlier check's").unwrap();
         let _held = lock(&own, Duration::ZERO).unwrap();
-        let db = ready_db(&own, &system).unwrap();
+        let db = ready_db(&own, &system, "[options]\nSigLevel = Never\n[core]").unwrap();
         assert_eq!(db, own.join("db"));
         assert!(std::fs::symlink_metadata(db.join("db.lck")).is_err(), "the leftover db.lck is gone");
         assert_eq!(std::fs::read_link(db.join("local")).unwrap(), system.join("local"));
+        assert_eq!(std::fs::read_to_string(db.join("pacman.conf")).unwrap(), "[options]\nSigLevel = Never\n[core]");
         assert_eq!(std::fs::metadata(db.join("sync/core.db")).unwrap().modified().unwrap(), at(1_000));
         std::fs::remove_file(db.join("local")).unwrap();
         std::os::unix::fs::symlink(d.join("elsewhere"), db.join("local")).unwrap();
-        assert_eq!(ready_db(&own, &system).as_ref(), Some(&db));
+        assert_eq!(ready_db(&own, &system, "").as_ref(), Some(&db));
         assert_eq!(std::fs::read_link(db.join("local")).unwrap(), system.join("local"));
+        assert_eq!(names(&db), ["local", "pacman.conf", "sync"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The private folder is kept in the user's cache, which other programs of the user can write: a link left in it must not
+    /// make a check write or remove files where it leads (YGG-496). `db/sync` (or `db`) leading to another folder would have
+    /// that folder's files removed and the lists written there, a `pacman.conf` link the file it leads to written over, a
+    /// dangling `lock` link its target made, a list or a `.part` link the file it leads to written. Each link is replaced (the
+    /// folder itself too, own_dir), and what it leads to stays as it was.
+    #[test]
+    fn links_in_the_private_folder_are_never_followed() {
+        let d = folder("links");
+        let (system, own, elsewhere, rc) = (d.join("system"), d.join("own"), d.join("documents"), d.join("bashrc"));
+        std::fs::create_dir_all(system.join("sync")).unwrap();
+        std::fs::create_dir_all(system.join("local")).unwrap();
+        list(&system.join("sync/core.db"), "the system's core", 1_000);
+        list(&system.join("sync/extra.db"), "the system's extra", 1_000);
+        std::fs::create_dir_all(elsewhere.join("photos")).unwrap();
+        std::fs::write(elsewhere.join("photos/beach.jpg"), "a photo").unwrap();
+        std::fs::write(elsewhere.join("notes.txt"), "notes").unwrap();
+        std::fs::write(&rc, "mine").unwrap();
+        let link = |to: &Path, at: &Path| std::os::unix::fs::symlink(to, at).unwrap();
+        let untouched = || {
+            assert_eq!(names(&elsewhere), ["notes.txt", "photos"]);
+            assert_eq!(std::fs::read_to_string(elsewhere.join("photos/beach.jpg")).unwrap(), "a photo");
+            assert_eq!(std::fs::read_to_string(&rc).unwrap(), "mine");
+        };
+        let real = |p: &Path| std::fs::symlink_metadata(p).unwrap().file_type();
+
+        link(&elsewhere, &own);
+        assert!(own_dir(&own));
+        assert!(real(&own).is_dir());
+        untouched();
+
+        std::fs::create_dir(own.join("db")).unwrap();
+        link(&elsewhere, &own.join("db/sync"));
+        link(&rc, &own.join("db/pacman.conf"));
+        link(&d.join("made-by-a-link"), &own.join("lock"));
+        let held = lock(&own, Duration::ZERO).unwrap();
+        assert!(real(&own.join("lock")).is_file() && !d.join("made-by-a-link").exists(), "the lock's link");
+        let db = ready_db(&own, &system, "[core]").unwrap();
+        untouched();
+        assert!(real(&db.join("sync")).is_dir() && real(&db.join("pacman.conf")).is_file());
+        assert_eq!(std::fs::read_to_string(db.join("pacman.conf")).unwrap(), "[core]");
+        assert_eq!(names(&db.join("sync")), ["core.db", "extra.db"]);
+
+        list(&system.join("sync/core.db"), "the system's core, synced since", 2_000);
+        std::fs::remove_file(db.join("sync/core.db")).unwrap();
+        link(&rc, &db.join("sync/core.db"));
+        link(&rc, &db.join("sync/core.db.part"));
+        link(&rc, &db.join("sync/extra.db.part"));
+        link(&rc, &db.join("pacman.conf.part"));
+        link(&elsewhere, &db.join("sync/gone.db"));
+        assert!(ready_db(&own, &system, "[core]").is_some());
+        untouched();
+        assert!(real(&db.join("sync/core.db")).is_file());
+        assert_eq!(std::fs::read_to_string(db.join("sync/core.db")).unwrap(), "the system's core, synced since");
+        assert_eq!(names(&db.join("sync")), ["core.db", "extra.db"]);
+        assert!(real(&db.join("pacman.conf")).is_file() && !db.join("pacman.conf.part").exists());
+
+        std::fs::remove_dir_all(own.join("db")).unwrap();
+        link(&elsewhere, &own.join("db"));
+        assert!(ready_db(&own, &system, "[core]").is_some());
+        untouched();
+        assert!(real(&own.join("db")).is_dir());
+        drop(held);
         let _ = std::fs::remove_dir_all(&d);
     }
 

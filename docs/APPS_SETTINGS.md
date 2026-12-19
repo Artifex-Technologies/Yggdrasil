@@ -35,9 +35,9 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   for a list newer than its file, so copies dated now would find every list "up to date" and show only what the system's
   last sync knew), and a list an earlier check fetched stays, so a check downloads only the lists the mirrors changed since.
   One check runs at a time, Agora's or Settings'; one that waits over two minutes for the other shows what pacman's own
-  databases know, marked as when the servers do not answer. The page checks when it opens if the last check is over 15 minutes old (and updates are not
-  paused), and on the button; never in the background (there is no timer). The last answer is kept in
-  `~/.cache/yggdrasil/system-updates`, so the page shows it at once. **More options**:
+  databases know, marked as when the servers do not answer. The page checks when it opens if the last check is over 15
+  minutes old (and updates are not paused), and on the button; never in the background (there is no timer). The last answer
+  is kept in `~/.cache/yggdrasil/system-updates`, so the page shows it at once. **More options**:
   - **Available Updates** (the count): every update with old -> new version, size ("downloaded" when pacman's cache has it)
     and repository, grouped Kernel, Drivers and firmware, System (the core repositories), Apps and libraries; "Update in
     Agora" opens Agora's Updates, which installs them (one administrator password, its progress and cancel). Settings runs no
