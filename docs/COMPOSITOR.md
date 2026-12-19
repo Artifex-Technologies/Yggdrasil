@@ -187,7 +187,8 @@ frames in an animation) run in CI's `compositor-headless` job and in `tests/apps
 
 **The system's keyboard, the screens' settings and window places** (items 3 and 5 of the README's list; details in
 [packages/compositor/README.md](../packages/compositor/README.md)). The keyboard layout is the system's, from the file the
-installer and localectl write (`/etc/X11/xorg.conf.d/00-keyboard.conf`, then `/etc/vconsole.conf`), taken again when it changes.
+installer and localectl write (`/etc/X11/xorg.conf.d/00-keyboard.conf`, then `/etc/vconsole.conf`; `yggdrasil_conf::keyboard`,
+which the login screen's start reads too), taken again when it changes.
 The screens follow Settings > Displays' `~/.config/yggdrasil/monitors.lua` (modes, scales, places, screens off), and the standard wlr-output-management protocol lists and changes them; headless, screens are plugged in and out while it
 runs, and the windows on a screen that goes move to the first one. Windows come back where a program's last one closed (the
 session's `window-places` file), windows opening on a screen set to tile

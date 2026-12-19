@@ -1171,7 +1171,7 @@ impl App {
         // the key repeat from Settings > Peripherals (input.rs)
         let input_conf = yggdrasil_wm::input::InputConf::load();
         let (rate, delay) = crate::input::repeat(&input_conf);
-        let (keyboard, kb_layout) = match seat.add_keyboard(system_kb.xkb(), delay, rate) {
+        let (keyboard, kb_layout) = match seat.add_keyboard(crate::keymap::xkb(&system_kb), delay, rate) {
             Ok(k) => (k, Some((system_kb.layout.clone(), system_kb.variant.clone()))),
             Err(e) => {
                 eprintln!(
@@ -2600,7 +2600,7 @@ impl App {
             let l = crate::keymap::system();
             let kb = self.keyboard.clone();
             self.keymap_configured();
-            match self.keeping_locks(|app| kb.set_xkb_config(app, l.xkb())) {
+            match self.keeping_locks(|app| kb.set_xkb_config(app, crate::keymap::xkb(&l))) {
                 Ok(()) => self.kb_layout = Some((l.layout, l.variant)),
                 Err(e) => eprintln!("yggdrasil-compositor: the system's keyboard layout {l:?} could not be loaded ({e:?})"),
             }

@@ -203,8 +203,9 @@ after the list):
      profile question's cards, a full screen game drawn opaque on the GPU, and the pointer itself. `tests/look.rs`
      (`the_magnifier_draws_the_screen_larger_about_the_pointer`) and `tests/tools.rs` (through yggdrasil-wm).
 3. **Input and outputs from the system's settings**:
-   - **The keyboard layout** (`src/keymap.rs`) from `/etc/X11/xorg.conf.d/00-keyboard.conf` (`XkbLayout`, `XkbVariant`,
-     `XkbOptions`; US when there is none), and when that file is missing from `/etc/vconsole.conf`'s
+   - **The keyboard layout** (`src/keymap.rs`, read with `yggdrasil_conf::keyboard`, as the login screen's is:
+     [LOGIN_SCREEN.md](../../docs/LOGIN_SCREEN.md), "Keyboard layout") from `/etc/X11/xorg.conf.d/00-keyboard.conf`
+     (`XkbLayout`, `XkbVariant`, `XkbOptions`; US when there is none), and when that file is missing from `/etc/vconsole.conf`'s
      `XKBLAYOUT`/`XKBVARIANT`/`XKBOPTIONS` (the installer writes both alike). Taken again when either file changes; a layout
      set from outside (the installer's try-out) stays until then. A layout xkb cannot load falls back to xkb's default, with
      a line in the log.

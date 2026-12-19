@@ -230,6 +230,16 @@ code is its notification's. `yggdrasil-session.target` (the session's start) bin
 Used by: Labyrinth OS's live medium (`labyrinth-live-screen-reader.service`: after its boot entry with speech the live
 session runs the switch by itself, so Orca reads the installer).
 
+### The login screen's start (`/usr/lib/yggdrasil/greeter-cage`)
+
+What an operating system's greetd config runs for the login screen (package `yggdrasil-lock`,
+`packages/lock/src/greeter_cage.rs`): it takes no arguments, reads the system's keyboard layout
+(`/etc/X11/xorg.conf.d/00-keyboard.conf`, else `/etc/vconsole.conf`, else US) into `XKB_DEFAULT_LAYOUT`, `XKB_DEFAULT_VARIANT`
+and `XKB_DEFAULT_OPTIONS`, and becomes `cage -s -- /usr/bin/yggdrasil-greeter` (cage from PATH), so its exit status is
+cage's (127 when there is no cage). Any wrapper around it (clearing the console) stays the operating system's
+([LOGIN_SCREEN.md](LOGIN_SCREEN.md), "Keyboard layout").
+Used by: Labyrinth OS and LykanOS (`/etc/greetd/config.toml`, and the live medium's `live.toml`).
+
 ## Used by Yggdrasil (provided elsewhere)
 
 | Contract | Provider | Used here by |
