@@ -173,7 +173,8 @@ mod tests {
     /// The private copy of the sync folder keeps each list's time (YGG-496): pacman's `-Sy` asks a mirror for a list only when
     /// it is newer than the file (If-Modified-Since), so copies dated now heard "up to date" from every mirror and the check saw
     /// only what the system's own last sync had seen. Every entry is copied as before, a signature (read-only here) too; a folder
-    /// is left out.
+    /// is left out. The read-only signature catches a copy_list that sets the time through a write handle only when the test runs
+    /// without root: root opens a read-only file for writing anyway (CI's container runs this as root, so there it proves less).
     #[test]
     fn the_private_copy_keeps_each_lists_time() {
         let dir = std::env::temp_dir().join(format!("yggdrasil-updates-test-{}", std::process::id()));
