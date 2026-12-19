@@ -4,13 +4,14 @@
 //! `yggdrasil_updates::pause`, which Agora honours too), Update history (every package transaction from pacman's log) and App
 //! Updates (Agora's Updates), and Help with updates.
 //!
-//! - **Check**: Agora's own checker (packages/updates, shared): a private copy of pacman's sync databases is refreshed without
-//!   root, as checkupdates does, so pacman's own databases are never written or locked and a terminal's `pacman -Syu` works as
-//!   before. It runs when the page opens if the last check is more than 15 minutes old and updates are not paused, and on
-//!   "Check for updates"; never in the background, never on a timer.
+//! - **Check**: Agora's own checker (packages/updates, shared): a private pacman database in the session's runtime folder is
+//!   refreshed without root, as checkupdates does, so pacman's own databases are never written or locked and a terminal's
+//!   `pacman -Syu` works as before. It runs when the page opens if the last check is more than 15 minutes old and updates are
+//!   not paused, and on "Check for updates"; never in the background, never on a timer.
 //! - **Kept** between openings in `$XDG_CACHE_HOME/yggdrasil/system-updates` (a few lines: "checked SECONDS", "download BYTES",
 //!   "offline" when the servers did not answer, "busy" when another update check was still running, then one "name old -> new
-//!   SIZE REPO" per update), so the page shows the last answer at once.
+//!   SIZE REPO" per update), so the page shows the last answer at once. It is written whole beside its place and renamed in,
+//!   never through a link left at its name (another program can write the cache).
 //! - **Installing** is Agora's (its Updates page: one administrator password, its progress and cancel); Settings runs no package
 //!   command itself.
 //! - **Validated before installing**: Sarina (an optional component) is to try updates in a Limbo guest first (her
@@ -23,6 +24,8 @@
 //!
 //! A made-up system (fixture) answers from its `run` entries "pacman -Qu", "pacman -Sup --print-format %n %r %s" and "cat
 //! /var/log/pacman.log", and keeps nothing.
+
+use std::io::Write;
 
 use yggdrasil_updates::history::{self, Transaction};
 use yggdrasil_updates::{add_sizes, parse_download, parse_updates, Update};
@@ -198,12 +201,19 @@ pub fn check() -> State {
     let (checked, offline) = (yggdrasil_updates::pause::now(), !c.refreshed);
     let s = State { checked, updates: c.updates, download: c.download, offline, busy: c.busy, validation };
     if let Some(p) = cache_path() {
-        if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(p, cache_text(&s));
+        let _ = keep(&p, &s);
     }
     s
+}
+
+/// The answer `s` kept at `path` (cache_path): written whole beside it and renamed in (yggdrasil_updates::write_whole), never
+/// through a link left at its name. The user's cache is not the user's alone (a sandboxed app can be given it), and a link
+/// there to a file of the user's (~/.bashrc) would have that file written over.
+fn keep(path: &std::path::Path, s: &State) -> std::io::Result<()> {
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    yggdrasil_updates::write_whole(path, |mut f| f.write_all(cache_text(s).as_bytes()))
 }
 
 /// Update History: the newest transactions in pacman's log (on a thread of its own: the log can be a few megabytes).
@@ -327,6 +337,28 @@ mod tests {
         assert_eq!(parse_cache(""), State::default());
         let odd = parse_cache("checked soon\ndownload -5\nnoise\nzlib 1.3-1 -> 1.3.1-1\n");
         assert_eq!((odd.checked, odd.download, odd.updates.len()), (0, 0, 1));
+    }
+
+    /// The answer is kept whole, never written through a link left at its name (YGG-496): another program that can write the
+    /// cache (a sandboxed app given it) could put a link there to a file of the user's, which would be written over. The link
+    /// (and one at the `.part` beside it) is replaced, and its file stays as it was.
+    #[test]
+    fn the_kept_answer_is_never_written_through_a_link() {
+        let d = std::env::temp_dir().join(format!("settings-sysupdate-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (path, rc) = (d.join("yggdrasil/system-updates"), d.join("bashrc"));
+        std::fs::create_dir_all(d.join("yggdrasil")).unwrap();
+        std::fs::write(&rc, "mine").unwrap();
+        std::os::unix::fs::symlink(&rc, &path).unwrap();
+        std::os::unix::fs::symlink(&rc, d.join("yggdrasil/system-updates.part")).unwrap();
+        let s = State { checked: 1_763_400_000, updates: vec![up("mesa", "1:25.2-1", "1:25.3-1")], ..State::default() };
+        keep(&path, &s).unwrap();
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_file(), "the link replaced");
+        assert_eq!(parse_cache(&std::fs::read_to_string(&path).unwrap()), s);
+        assert_eq!(std::fs::read_to_string(&rc).unwrap(), "mine", "the link's file");
+        let left: Vec<_> = std::fs::read_dir(d.join("yggdrasil")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["system-updates"], "no .part behind");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

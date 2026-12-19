@@ -30,4 +30,5 @@ option. See the doc comment in `src/lib.rs`.
 
 `copy_list` (a package list copied with its time: pacman asks a mirror only for a list newer than its file) is the installer's.
 It writes the whole list beside its place, flushes it and renames it in (`write_whole`), so a copy that fails partway (a full
-disk) leaves the older list as it was.
+disk) leaves the older list as it was. Settings writes its saved answer in the cache the same way, never through a link left at
+its name.

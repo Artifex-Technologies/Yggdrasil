@@ -170,8 +170,9 @@ fn part_of(path: &Path) -> PathBuf {
 /// empty one) dated as a whole one, which pacman would keep until the mirror changed; without the flush a power cut could do
 /// that, as ext4 and btrfs write a file renamed to a new name later than the rename. The new file is made with create_new,
 /// which never opens through a link left at its name, and the rename puts it in the place of a link at `path` without
-/// following it. copy_list writes so, and so is the private pacman.conf written.
-fn write_whole(path: &Path, write: impl FnOnce(&File) -> std::io::Result<()>) -> std::io::Result<()> {
+/// following it. copy_list writes so, and so are the private pacman.conf and Settings' saved answer written (the latter in
+/// the user's cache, where another program of the user can leave a link).
+pub fn write_whole(path: &Path, write: impl FnOnce(&File) -> std::io::Result<()>) -> std::io::Result<()> {
     let part = part_of(path);
     // one a killed write left, or a link: the link goes, never what it leads to
     let _ = std::fs::remove_file(&part);
