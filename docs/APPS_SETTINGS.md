@@ -36,13 +36,17 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   "up to date" and show only what the system's last sync knew), and a list an earlier check fetched after it stays, so a
   check downloads only the lists the mirrors changed since. Which was written last decides, not the lists' dates, so a
   system synced back to an older list (a lagging mirror, the archive) is followed. Its folders are held open while a check
-  works in them, so a link put there by another program never leads the check's writes or removals elsewhere. One check
-  runs at a time, Agora's or Settings'; one that waits over two minutes for the other shows what the other has at hand,
-  marked "(another update check was still running)". One that cannot use the private copy otherwise (no cache folder, a
-  write that fails, as on a full disk) shows what pacman's own databases know, never a private copy left as it was, marked
-  as when the servers do not answer. Both give the download sizes. The page checks when it opens if the last check is over
-  15 minutes old (and updates are not paused), and on the button; never in the background (there is no timer). The last
-  answer is kept in `~/.cache/yggdrasil/system-updates`, so the page shows it at once. **More options**:
+  works in them, so a link put there by another program never leads the check's own reads, writes or removals elsewhere;
+  pacman itself is given the folder by its path. The copy of pacman.conf, which names the command pacman downloads with,
+  is never in the cache: each check writes its own in a folder of the session's runtime folder (`$XDG_RUNTIME_DIR`), which
+  a sandboxed app cannot reach, and removes it when it ends. So another program that can write the cache can make a check
+  show wrong updates, but never make it run anything. One check runs at a time, Agora's or Settings'; one that waits over
+  two minutes for the other shows what the other has at hand, marked "(another update check was still running)". One that
+  cannot use the private copy otherwise (no runtime or cache folder, a write that fails, as on a full disk) shows what
+  pacman's own databases know, never a private copy left as it was, marked as when the servers do not answer. Both give the
+  download sizes. The page checks when it opens if the last check is over 15 minutes old (and updates are not paused), and
+  on the button; never in the background (there is no timer). The last answer is kept in
+  `~/.cache/yggdrasil/system-updates`, so the page shows it at once. **More options**:
   - **Available Updates** (the count): every update with old -> new version, size ("downloaded" when pacman's cache has it)
     and repository, grouped Kernel, Drivers and firmware, System (the core repositories), Apps and libraries; "Update in
     Agora" opens Agora's Updates, which installs them (one administrator password, its progress and cancel). Settings runs no

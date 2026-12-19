@@ -10,26 +10,31 @@
 //! to an older list (a mirror that lags, a rollback to the archive), a private copy of a newer one would otherwise stay and
 //! the check would list updates the system's mirror does not have. pacman asks a mirror for a list only when the mirror's is
 //! newer than the file (If-Modified-Since), so a check downloads only the lists the mirrors changed since the ones at hand;
-//! one soon after another mostly downloads none. A list (and the private pacman.conf) is written whole beside its place,
-//! flushed to the disk and renamed in, so a check killed during a copy, or a power cut, leaves the older list, never a part
-//! of one dated as a whole one, which pacman would keep until the mirror changed.
+//! one soon after another mostly downloads none. A list is written whole beside its place, flushed to the disk and renamed
+//! in, so a check killed during a copy, or a power cut, leaves the older list, never a part of one dated as a whole one,
+//! which pacman would keep until the mirror changed.
 //!
-//! Other programs of the user can write the cache, so each folder of the private database is opened once and held (Dir), and
-//! every read, write and removal of the check's own in it goes through the open folder: a folder renamed or swapped for a
-//! link meanwhile cannot lead them anywhere else. A link or a file in the place of `updates`, `db` or `db/sync` is removed and
-//! a real folder made; `yggdrasil`, which Yggdrasil's other apps share, is only made when it is missing, and when it is not a
-//! real folder there is no private database. pacman itself is given the database by its path (it cannot be given an open
-//! folder), so a race won there can at most have it read another pacman.conf and write a mirror's package lists, under
-//! pacman's own file names, in another folder.
+//! Other programs of the user can write the cache (a sandboxed app given it too), so each folder of the private database is
+//! opened once and held (Dir), and every read, write and removal of the check's own in it goes through the open folder: a
+//! folder renamed or swapped for a link meanwhile cannot lead them anywhere else. A link or a file in the place of `updates`,
+//! `db` or `db/sync` is removed and a real folder made; `yggdrasil`, which Yggdrasil's other apps share, is only made when it
+//! is missing, and when it is not a real folder there is no private database. pacman itself is given the database by its
+//! path. What the cache holds is only package lists and the link to the installed packages, so a program that can write it
+//! can still make a check show wrong updates (hide some, or invent some), and, by swapping a folder while pacman runs, have
+//! pacman write a mirror's package lists, under pacman's own file names (and its download folder), in another folder. It
+//! cannot make a check run anything: the private pacman.conf, which names the command that downloads (XferCommand), is never
+//! in the cache but in a folder of the check's own in the session's runtime folder (ConfDir), which a sandboxed program
+//! cannot reach; without `$XDG_RUNTIME_DIR` there is no private database.
 //!
 //! One check runs at a time (Agora's and Settings' may start together): the others wait for the lock beside the database.
 //! pacman's own databases in /var/lib/pacman are never written, so a terminal's `pacman -Syu` sees nothing changed and their
 //! db.lck is never taken. A check that does not have the lock within two minutes reads the private database as the other
 //! check has it, by its path (its folders were held moments before, as the lock beside them was looked at), refreshes
-//! nothing and says so (Check::busy). Every other way the private database cannot be used (no cache folder, `yggdrasil` not a
-//! real folder, a folder that cannot be held, no /proc, a write that fails, as on a full disk or quota) has the check read
-//! pacman's own databases, never a private copy as it was left: one reached through a link (a `yggdrasil` folder moved and
-//! linked back) is never refreshed, and would show what it knew then. Either way the download sizes are asked.
+//! nothing and says so (Check::busy). Every other way the private database cannot be used (no runtime or cache folder,
+//! `yggdrasil` not a real folder, a folder that cannot be held, no /proc, a write that fails, as on a full disk or quota) has
+//! the check read pacman's own databases, never a private copy as it was left: one reached through a link (a `yggdrasil`
+//! folder moved and linked back) is never refreshed, and would show what it knew then. Either way the download sizes are
+//! asked.
 
 pub mod history;
 pub mod pause;
@@ -39,9 +44,10 @@ use std::fs::{File, TryLockError};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// One package that can be updated.
@@ -236,6 +242,60 @@ fn cache_home() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()).map(|h| h.join(".cache")))
 }
 
+/// The session's runtime folder: `$XDG_RUNTIME_DIR` when it is absolute. None without it, and then there is no private
+/// database (ConfDir).
+fn runtime_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
+/// How many names ConfDir::new tries before it gives up.
+const CONF_TRIES: usize = 5;
+
+/// The checks this process has started, counted for their ConfDir names.
+static CHECKS: AtomicU64 = AtomicU64::new(0);
+
+/// A folder of one check's own in the session's runtime folder, holding the private pacman.conf, removed when it is dropped
+/// (however the check ends). pacman.conf names commands pacman runs (XferCommand downloads every file, the package lists too),
+/// so it is never kept in the user's cache, which other programs of the user can write, sandboxed ones too (a Flatpak app
+/// given the cache): the runtime folder is the session's own, which a sandboxed program cannot reach. The folder is
+/// `yggdrasil-updates-PID-N`, the process and a count of its checks (CHECKS), so two checks never share one; it is made new
+/// (create_dir, mode 0700), and a name that is taken (a leftover of an earlier process with the same number) is never used:
+/// the next is tried, and after CONF_TRIES there is none (nor a private database). The conf in it is made with create_new.
+struct ConfDir(PathBuf);
+
+impl ConfDir {
+    /// The folder made in the runtime folder `runtime`, with the private pacman.conf `conf` in it; None when it cannot be made.
+    fn new(runtime: &Path, conf: &str) -> Option<ConfDir> {
+        for _ in 0..CONF_TRIES {
+            let n = CHECKS.fetch_add(1, Ordering::Relaxed);
+            let path = runtime.join(format!("yggdrasil-updates-{}-{n}", std::process::id()));
+            match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => {
+                    // removed again (dropped) when the conf cannot be written
+                    let dir = ConfDir(path);
+                    let mut file = File::options().write(true).create_new(true).open(dir.conf()).ok()?;
+                    file.write_all(conf.as_bytes()).ok()?;
+                    return Some(dir);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
+    /// The private pacman.conf, by its path (for pacman).
+    fn conf(&self) -> PathBuf {
+        self.0.join("pacman.conf")
+    }
+}
+
+impl Drop for ConfDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The private database for one check (private_db).
 enum Private {
     /// Made ready under the lock, which is held until this is dropped: the check refreshes it, then reads it.
@@ -249,12 +309,12 @@ enum Private {
 /// held the lock all that time. `cache` is made when it is missing and followed when it is a link (a cache moved to another
 /// disk); `yggdrasil`, shared with Yggdrasil's other apps, is made when it is missing but never replaced; `updates` is the
 /// check's own (Dir::folder). None when any of it fails: the check reads pacman's own databases.
-fn private_db(cache: &Path, system: &Path, conf: &str, wait: Duration) -> Option<Private> {
+fn private_db(cache: &Path, system: &Path, wait: Duration) -> Option<Private> {
     std::fs::create_dir_all(cache).ok()?;
     let updates = Dir::open(cache, true)?.folder("yggdrasil", false)?.folder("updates", true)?;
     let private = lock(&updates, wait)?;
     if matches!(private, Private::Ready(_)) {
-        ready_db(&updates, system, conf)?;
+        ready_db(&updates, system)?;
     }
     Some(private)
 }
@@ -295,12 +355,13 @@ fn held_by_child(lock: &File) -> Stdio {
 
 /// The private database `db` in the held folder `updates` made ready for a check, under the lock, all of it through held
 /// folders: `db` and `db/sync` held (Dir::folder), `db/local` a link to the installed packages of pacman's own database
-/// `system` (read only), `db/pacman.conf` the private `conf` (replace), the system's lists brought into `db/sync`
-/// (bring_lists), and a `db/db.lck` removed. pacman leaves that file behind when it is killed, and refuses every later sync
-/// while it is there; no other check runs while the lock is held and a check's pacman holds the lock until it ends
-/// (held_by_child), so here it can only be such a leftover. None when the database cannot be made or a list cannot be
-/// written in (a full disk): then it would know less than the system's lists.
-fn ready_db(updates: &Dir, system: &Path, conf: &str) -> Option<()> {
+/// `system` (read only), the system's lists brought into `db/sync` (bring_lists), and a `db/db.lck` removed. pacman leaves
+/// that file behind when it is killed, and refuses every later sync while it is there; no other check runs while the lock is
+/// held and a check's pacman holds the lock until it ends (held_by_child), so here it can only be such a leftover. None when
+/// the database cannot be made or a list cannot be written in (a full disk): then it would know less than the system's lists.
+/// The private pacman.conf is not here but in the runtime folder (ConfDir); a `db/pacman.conf` an earlier check left is never
+/// read.
+fn ready_db(updates: &Dir, system: &Path) -> Option<()> {
     let db = updates.folder("db", true)?;
     let sync = db.folder("sync", true)?;
     let installed = system.join("local");
@@ -308,7 +369,6 @@ fn ready_db(updates: &Dir, system: &Path, conf: &str) -> Option<()> {
         let _ = std::fs::remove_file(db.at("local"));
         std::os::unix::fs::symlink(&installed, db.at("local")).ok()?;
     }
-    replace(&db, "pacman.conf", |mut f| f.write_all(conf.as_bytes())).ok()?;
     let _ = std::fs::remove_file(db.at("db.lck"));
     bring_lists(&system.join("sync"), &sync).ok()
 }
@@ -389,27 +449,56 @@ fn bring_list(
 /// database it reads pacman's own databases (see the module's doc). Either way `refreshed` is false.
 pub fn check_repos(size: bool) -> Check {
     let conf = unsigned_conf(&std::fs::read_to_string("/etc/pacman.conf").unwrap_or_default());
-    check(cache_home().as_deref(), Path::new(SYSTEM_DB), &conf, LOCK_WAIT, "pacman", size)
+    let (cache, runtime) = (cache_home(), runtime_home());
+    let setup = Setup {
+        cache: cache.as_deref(),
+        runtime: runtime.as_deref(),
+        system: Path::new(SYSTEM_DB),
+        conf: &conf,
+        wait: LOCK_WAIT,
+        fakeroot: "fakeroot",
+        pacman: "pacman",
+    };
+    check(&setup, size)
 }
 
-/// check_repos with the user's cache folder `cache`, pacman's own database `system`, the private pacman.conf `conf`, the
-/// longest wait for another check and the `pacman` to run (a refresh runs it under fakeroot): a test gives its own. The private
-/// database is refreshed (`-Sy`) only when it was made ready under the lock; while another check holds the lock it is read as
-/// that one has it, without the lock, as `-Qu` and `-Sup` take no db.lck.
-fn check(cache: Option<&Path>, system: &Path, conf: &str, wait: Duration, pacman: &str, size: bool) -> Check {
-    let private = cache.and_then(|c| Some((c, private_db(c, system, conf, wait)?)));
-    // the private database by its path (pacman cannot be given a held folder), else none: pacman's own
-    let on_db: Vec<OsString> = match &private {
-        Some((cache, _)) => {
-            let db = cache.join(PRIVATE_DB);
-            vec!["--config".into(), db.join("pacman.conf").into(), "--dbpath".into(), db.into()]
+/// What a check works with: check_repos gives the user's folders, the system's database and the real programs; a test gives
+/// its own folders and stand-ins.
+#[derive(Clone, Copy)]
+struct Setup<'a> {
+    /// The user's cache folder, which holds the private database (cache_home).
+    cache: Option<&'a Path>,
+    /// The session's runtime folder, where each check writes its private pacman.conf (runtime_home, ConfDir).
+    runtime: Option<&'a Path>,
+    /// pacman's own database (SYSTEM_DB).
+    system: &'a Path,
+    /// The private pacman.conf (unsigned_conf).
+    conf: &'a str,
+    /// The longest wait for another check (LOCK_WAIT).
+    wait: Duration,
+    /// The programs run: `pacman`, under `fakeroot` for the refresh.
+    fakeroot: &'a str,
+    pacman: &'a str,
+}
+
+/// check_repos with what `s` gives. The private pacman.conf is written first, in a folder of the check's own in the runtime
+/// folder (ConfDir), removed when the check ends; without it there is no private database. The private database is
+/// refreshed (`-Sy`) only when it was made ready under the lock; while another check holds the lock it is read as that one
+/// has it, without the lock, as `-Qu` and `-Sup` take no db.lck.
+fn check(s: &Setup, size: bool) -> Check {
+    let conf = s.runtime.and_then(|r| ConfDir::new(r, s.conf));
+    let private = conf.as_ref().and(s.cache).and_then(|c| Some((c, private_db(c, s.system, s.wait)?)));
+    // the check's own conf and the private database, by their paths; else none: pacman's own
+    let on_db: Vec<OsString> = match (&conf, &private) {
+        (Some(conf), Some((cache, _))) => {
+            vec!["--config".into(), conf.conf().into(), "--dbpath".into(), cache.join(PRIVATE_DB).into()]
         }
-        None => Vec::new(),
+        _ => Vec::new(),
     };
     let refreshed = match &private {
-        Some((_, Private::Ready(lock))) => Command::new("fakeroot")
+        Some((_, Private::Ready(lock))) => Command::new(s.fakeroot)
             .arg("--")
-            .arg(pacman)
+            .arg(s.pacman)
             .args(["-Sy", "--logfile", "/dev/null"])
             .args(&on_db)
             .stdin(held_by_child(lock))
@@ -421,7 +510,7 @@ fn check(cache: Option<&Path>, system: &Path, conf: &str, wait: Duration, pacman
     };
     let busy = matches!(private, Some((_, Private::Busy)));
     let ask = |what: &[&str]| {
-        let out = Command::new(pacman).args(what).args(&on_db).stderr(Stdio::null()).output();
+        let out = Command::new(s.pacman).args(what).args(&on_db).stderr(Stdio::null()).output();
         out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
     };
     let mut updates = parse_updates(&ask(&["-Qu"]), false);
@@ -652,8 +741,8 @@ mod tests {
 
     /// The private database made ready under the lock (YGG-496): a db.lck a killed pacman left is removed (pacman refuses every
     /// sync while it is there, so one check killed at the wrong moment would stop every later one), `local` links to the
-    /// system's installed packages (made again when it leads elsewhere), the private pacman.conf is written, and the system's
-    /// lists are in.
+    /// system's installed packages (made again when it leads elsewhere), and the system's lists are in. A pacman.conf an
+    /// earlier check left there is neither written nor read (the private one is in the runtime folder).
     #[test]
     fn a_killed_pacmans_db_lck_is_cleared() {
         let d = folder("ready");
@@ -667,15 +756,15 @@ mod tests {
         std::fs::write(own.join("db/pacman.conf"), "an earlier check's").unwrap();
         let updates = held(&own);
         let _held = lock(&updates, Duration::ZERO).unwrap();
-        assert!(ready_db(&updates, &system, "[options]\nSigLevel = Never\n[core]").is_some());
+        assert!(ready_db(&updates, &system).is_some());
         let db = own.join("db");
         assert!(std::fs::symlink_metadata(db.join("db.lck")).is_err(), "the leftover db.lck is gone");
         assert_eq!(std::fs::read_link(db.join("local")).unwrap(), system.join("local"));
-        assert_eq!(std::fs::read_to_string(db.join("pacman.conf")).unwrap(), "[options]\nSigLevel = Never\n[core]");
+        assert_eq!(std::fs::read_to_string(db.join("pacman.conf")).unwrap(), "an earlier check's");
         assert_eq!(std::fs::metadata(db.join("sync/core.db")).unwrap().modified().unwrap(), at(1_000));
         std::fs::remove_file(db.join("local")).unwrap();
         std::os::unix::fs::symlink(d.join("elsewhere"), db.join("local")).unwrap();
-        assert!(ready_db(&updates, &system, "").is_some());
+        assert!(ready_db(&updates, &system).is_some());
         assert_eq!(std::fs::read_link(db.join("local")).unwrap(), system.join("local"));
         assert_eq!(names(&db), ["local", "pacman.conf", "sync"]);
         let _ = std::fs::remove_dir_all(&d);
@@ -684,10 +773,10 @@ mod tests {
     /// The private folder is kept in the user's cache, which other programs of the user can write: a link left in it must not
     /// make a check write or remove files where it leads (YGG-496). `yggdrasil` is shared with other apps: a link there is left
     /// as it is, and there is no private database. `updates`, `db` or `db/sync` leading to another folder would have the lists
-    /// written there and that folder's `.part` files and `download-` folders removed, a `pacman.conf` link the file it leads to
-    /// written over, a dangling `lock` link its target made, a list, `.part` or `download-` link the file it leads to written
-    /// or removed. Each of those links is replaced or removed, a link of another name is left alone, and what any of them
-    /// leads to stays as it was.
+    /// written there and that folder's `.part` files and `download-` folders removed, a dangling `lock` link its target made,
+    /// a list, `.part` or `download-` link the file it leads to written or removed. Each of those links is replaced or
+    /// removed, a link of another name is left alone (`pacman.conf` too: the private one is in the runtime folder, and none in
+    /// the cache is written or read), and what any of them leads to stays as it was.
     #[test]
     fn links_in_the_private_folder_are_never_followed() {
         let d = folder("links");
@@ -716,7 +805,7 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&rc).unwrap(), "mine");
         };
         let real = |p: &Path| std::fs::symlink_metadata(p).unwrap().file_type();
-        let ready = || private_db(&cache, &system, "[core]", Duration::ZERO);
+        let ready = || private_db(&cache, &system, Duration::ZERO);
 
         link(&elsewhere, &yggdrasil);
         assert!(ready().is_none(), "no private database");
@@ -733,15 +822,14 @@ mod tests {
 
         std::fs::remove_dir_all(db.join("sync")).unwrap();
         link(&elsewhere, &db.join("sync"));
-        std::fs::remove_file(db.join("pacman.conf")).unwrap();
         link(&rc, &db.join("pacman.conf"));
         std::fs::remove_file(updates.join("lock")).unwrap();
         link(&d.join("made-by-a-link"), &updates.join("lock"));
         drop(ready().unwrap());
         untouched();
         assert!(real(&updates.join("lock")).is_file() && !d.join("made-by-a-link").exists(), "the lock's link");
-        assert!(real(&db.join("sync")).is_dir() && real(&db.join("pacman.conf")).is_file());
-        assert_eq!(std::fs::read_to_string(db.join("pacman.conf")).unwrap(), "[core]");
+        assert!(real(&db.join("sync")).is_dir());
+        assert!(real(&db.join("pacman.conf")).is_symlink(), "left alone, never written through");
         assert_eq!(names(&db.join("sync")), ["core.db", "extra.db"]);
 
         list(&system.join("sync/core.db"), "the system's core, synced since", 2_000);
@@ -749,7 +837,6 @@ mod tests {
         link(&rc, &db.join("sync/core.db"));
         link(&rc, &db.join("sync/core.db.part"));
         link(&rc, &db.join("sync/extra.db.part"));
-        link(&rc, &db.join("pacman.conf.part"));
         link(&elsewhere, &db.join("sync/download-AbC123"));
         link(&elsewhere, &db.join("sync/gone.db"));
         drop(ready().unwrap());
@@ -758,7 +845,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(db.join("sync/core.db")).unwrap(), "the system's core, synced since");
         assert_eq!(names(&db.join("sync")), ["core.db", "extra.db", "gone.db"]);
         assert!(real(&db.join("sync/gone.db")).is_symlink(), "left alone");
-        assert!(real(&db.join("pacman.conf")).is_file() && !db.join("pacman.conf.part").exists());
 
         std::fs::remove_dir_all(&db).unwrap();
         link(&elsewhere, &db);
@@ -857,65 +943,201 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// A stand-in pacman: it writes down how it was run in `ran` beside it (a line each, the path given with --config shown as
+    /// CONF) and, in `confs`, that path and the text of the conf it leads to (lines joined with "|"); it answers `-Qu` and
+    /// `-Sup` with one update, and fails `-Sy` while a file `fail` is beside it.
+    const PACMAN: &str = r#"#!/bin/sh
+d=$(dirname "$0")
+conf= prev= args=
+for a in "$@"; do
+    [ "$prev" = --config ] && conf=$a && a=CONF
+    args="$args $a" prev=$a
+done
+echo "${args# }" >> "$d/ran"
+[ -z "$conf" ] || printf '%s %s\n' "$conf" "$(tr '\n' '|' < "$conf")" >> "$d/confs"
+case "$1" in
+-Sy) [ ! -e "$d/fail" ] ;;
+-Qu) echo 'krita 5.3.4-1 -> 5.3.5-1' ;;
+-Sup) echo 'krita extra 1234' ;;
+esac
+"#;
+
+    /// A stand-in fakeroot: it writes "fakeroot" in `ran` beside it and runs what follows its `--`.
+    const FAKEROOT: &str = "#!/bin/sh\necho fakeroot >> \"$(dirname \"$0\")/ran\"\nshift\nexec \"$@\"\n";
+
+    /// The stand-ins FAKEROOT and PACMAN made in the folder `bin`, by their paths. Each is written by another program, so no
+    /// thread here holds it open for writing (ETXTBSY when it is run).
+    fn stand_ins(bin: &Path) -> (String, String) {
+        std::fs::create_dir_all(bin).unwrap();
+        let make = |name: &str, script: &str| {
+            let (text, path) = (bin.join(format!("{name}.txt")), bin.join(name));
+            std::fs::write(&text, script).unwrap();
+            assert!(Command::new("install").args(["-m", "755"]).arg(&text).arg(&path).status().unwrap().success());
+            path.to_str().unwrap().to_string()
+        };
+        (make("fakeroot", FAKEROOT), make("pacman", PACMAN))
+    }
+
+    /// The lines the stand-ins wrote in the file `name` in `bin` since it was last taken.
+    fn taken(bin: &Path, name: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(bin.join(name)).unwrap_or_default();
+        let _ = std::fs::remove_file(bin.join(name));
+        text.lines().map(str::to_string).collect()
+    }
+
+    /// The private pacman.conf is the check's own, in the runtime folder, never in the cache (YGG-496): it names the command
+    /// that downloads (XferCommand), and other programs of the user, sandboxed ones too, can write the cache. Each check writes
+    /// it in a new folder of its own in the runtime folder, gives that path to every pacman it runs (the refresh under
+    /// fakeroot, -Qu and -Sup), and removes the folder when it ends, also when the refresh fails; a pacman.conf planted in the
+    /// cache's database is never handed to pacman, and two checks never share a folder.
+    #[test]
+    fn the_private_conf_is_the_checks_own_in_the_runtime_folder() {
+        let d = folder("conf");
+        let (system, cache, run, bin) = (d.join("system"), d.join("cache"), d.join("run"), d.join("bin"));
+        let db = cache.join(PRIVATE_DB);
+        for f in [system.join("sync"), system.join("local"), db.clone(), run.clone()] {
+            std::fs::create_dir_all(f).unwrap();
+        }
+        let planted = "[options]\nXferCommand = /planted %u %o\n[core]";
+        std::fs::write(db.join("pacman.conf"), planted).unwrap();
+        let (fakeroot, pacman) = stand_ins(&bin);
+        let conf = unsigned_conf("[options]\nSigLevel = Required\nDownloadUser = alpm\n[core]\nInclude = /etc/pacman.d/x");
+        let setup = Setup {
+            cache: Some(&cache),
+            runtime: Some(&run),
+            system: &system,
+            conf: &conf,
+            wait: Duration::ZERO,
+            fakeroot: &fakeroot,
+            pacman: &pacman,
+        };
+        let on = format!("--config CONF --dbpath {}", db.display());
+        let ran = [
+            "fakeroot".to_string(),
+            format!("-Sy --logfile /dev/null {on}"),
+            format!("-Qu {on}"),
+            format!("-Sup --print-format %n %r %s {on}"),
+        ];
+        let mut folders = Vec::new();
+        for refreshes in [true, false] {
+            if !refreshes {
+                std::fs::write(bin.join("fail"), "").unwrap();
+            }
+            let c = check(&setup, true);
+            assert_eq!((c.refreshed, c.busy, c.download), (refreshes, false, 1_234));
+            assert_eq!(taken(&bin, "ran"), ran);
+            let confs = taken(&bin, "confs");
+            assert!(confs.len() == 3 && confs.iter().all(|c| *c == confs[0]), "one conf, given to every pacman: {confs:?}");
+            let (path, text) = confs[0].split_once(' ').unwrap();
+            assert_eq!(text, conf.replace('\n', "|"), "the private conf");
+            let path = Path::new(path);
+            assert!(path.starts_with(&run) && !path.starts_with(&cache), "in the runtime folder: {path:?}");
+            let folder = path.parent().unwrap();
+            let name = folder.file_name().unwrap().to_str().unwrap();
+            assert!(name.starts_with(&format!("yggdrasil-updates-{}-", std::process::id())), "{name}");
+            assert_eq!(names(&run), Vec::<String>::new(), "the folder is gone once the check ended");
+            folders.push(folder.to_path_buf());
+        }
+        assert_ne!(folders[0], folders[1], "a folder of each check's own");
+        assert_eq!(std::fs::read_to_string(db.join("pacman.conf")).unwrap(), planted, "the planted conf, left as it was");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Two checks at once never share a conf folder (YGG-496), and a folder found at a name (a leftover of an earlier process
+    /// with the same number) is never used, nor what is in it touched: the next name is tried. The folder is the user's alone
+    /// (0700), with the conf in it, and goes when it is dropped.
+    #[test]
+    fn two_checks_never_share_a_conf_folder() {
+        let run = folder("run");
+        let next = CHECKS.load(Ordering::Relaxed);
+        for n in next..next + 2 {
+            let left = run.join(format!("yggdrasil-updates-{}-{n}", std::process::id()));
+            std::fs::create_dir(&left).unwrap();
+            std::fs::write(left.join("pacman.conf"), "a leftover").unwrap();
+        }
+        let (one, two) = (ConfDir::new(&run, "one").unwrap(), ConfDir::new(&run, "two").unwrap());
+        assert_ne!(one.0, two.0);
+        assert_eq!(std::fs::read_to_string(one.conf()).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(two.conf()).unwrap(), "two");
+        let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&one.0).unwrap().permissions()) & 0o777;
+        assert_eq!(mode, 0o700, "the user's alone");
+        drop((one, two));
+        assert_eq!(names(&run).len(), 2, "only the leftovers stay");
+        for name in names(&run) {
+            assert_eq!(std::fs::read_to_string(run.join(name).join("pacman.conf")).unwrap(), "a leftover");
+        }
+        let _ = std::fs::remove_dir_all(&run);
+    }
+
     /// Only a check that does not have the lock in time reads the private database as it is (YGG-496): another check holds
     /// the lock and refreshes that database, so this one shows what that one has at hand and says so (`busy`). Every other way
-    /// the private database cannot be used has it read pacman's own, never a private copy as it was left: `yggdrasil` not a
-    /// folder, a list that cannot be written in (here a folder in the place of its `.part`, as a full disk would fail the
-    /// copy: the private lists would know less than the system's), or `yggdrasil` moved and linked back (the private database
-    /// there is never refreshed, and an earlier check's was read before). Both ask the download sizes: before, the fallback
-    /// asked none, and Settings showed every update as already downloaded. Neither is refreshed, and what stands in the way is
-    /// left as it is. A stand-in pacman writes down how it was run.
+    /// the private database cannot be used has it read pacman's own, never a private copy as it was left: no runtime folder
+    /// (and then the cache is not touched), `yggdrasil` not a folder, a list that cannot be written in (here a folder in the
+    /// place of its `.part`, as a full disk would fail the copy: the private lists would know less than the system's), or
+    /// `yggdrasil` moved and linked back (the private database there is never refreshed, and an earlier check's was read
+    /// before). Both ask the download sizes: before, the fallback asked none, and Settings showed every update as already
+    /// downloaded. Neither is refreshed, and what stands in the way is left as it is.
     #[test]
     fn only_a_check_that_waited_out_another_reads_the_private_database_as_it_is() {
         let d = folder("fallback");
-        let (system, cache, bin) = (d.join("system"), d.join("cache"), d.join("bin"));
+        let (system, cache, run, bin) = (d.join("system"), d.join("cache"), d.join("run"), d.join("bin"));
         std::fs::create_dir_all(system.join("sync")).unwrap();
         std::fs::create_dir_all(system.join("local")).unwrap();
-        std::fs::create_dir_all(&bin).unwrap();
-        let script = "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/ran\"\ncase \"$1\" in\n\
-                      -Qu) echo 'krita 5.3.4-1 -> 5.3.5-1' ;;\n-Sup) echo 'krita extra 1234' ;;\nesac\n";
-        std::fs::write(bin.join("pacman.txt"), script).unwrap();
-        // written by another program, so no thread here holds it open for writing (ETXTBSY when it is run)
-        let pacman = bin.join("pacman");
-        assert!(Command::new("install").args(["-m", "755"]).arg(bin.join("pacman.txt")).arg(&pacman).status().unwrap().success());
+        std::fs::create_dir_all(&run).unwrap();
+        let (fakeroot, pacman) = stand_ins(&bin);
+        let setup = Setup {
+            cache: Some(&cache),
+            runtime: Some(&run),
+            system: &system,
+            conf: "[core]",
+            wait: Duration::ZERO,
+            fakeroot: &fakeroot,
+            pacman: &pacman,
+        };
         // whether the check said it was busy, and how pacman was run
-        let read = |cache: Option<&Path>| {
-            let c = check(cache, &system, "[core]", Duration::ZERO, pacman.to_str().unwrap(), true);
+        let read = |setup: Setup| {
+            let c = check(&setup, true);
             assert!(!c.refreshed);
             assert_eq!(c.download, 1_234);
             assert_eq!(c.updates.len(), 1);
             assert_eq!((c.updates[0].name.as_str(), c.updates[0].size, c.updates[0].repo.as_str()), ("krita", 1_234, "extra"));
-            let ran = std::fs::read_to_string(bin.join("ran")).unwrap();
-            std::fs::remove_file(bin.join("ran")).unwrap();
-            (c.busy, ran)
+            assert_eq!(names(&run), Vec::<String>::new(), "no conf folder left");
+            (c.busy, taken(&bin, "ran"))
         };
-        let own = (false, "-Qu\n-Sup --print-format %n %r %s\n".to_string());
+        let own = (false, vec!["-Qu".to_string(), "-Sup --print-format %n %r %s".to_string()]);
 
-        assert_eq!(read(None), own, "no cache folder: pacman's own");
+        assert_eq!(read(Setup { cache: None, ..setup }), own, "no cache folder: pacman's own");
+        assert_eq!(read(Setup { runtime: None, ..setup }), own, "no runtime folder: pacman's own");
+        let missing = d.join("missing");
+        assert_eq!(read(Setup { runtime: Some(&missing), ..setup }), own, "a runtime folder that is missing: pacman's own");
+        assert!(std::fs::symlink_metadata(&cache).is_err(), "without a runtime folder the cache is not touched");
 
         std::fs::create_dir_all(&cache).unwrap();
         std::fs::write(cache.join("yggdrasil"), "another app's").unwrap();
-        assert_eq!(read(Some(&cache)), own, "yggdrasil not a folder: pacman's own");
+        assert_eq!(read(setup), own, "yggdrasil not a folder: pacman's own");
         assert_eq!(std::fs::read_to_string(cache.join("yggdrasil")).unwrap(), "another app's");
         std::fs::remove_file(cache.join("yggdrasil")).unwrap();
 
-        let other = private_db(&cache, &system, "[core]", Duration::ZERO).unwrap();
+        let other = private_db(&cache, &system, Duration::ZERO).unwrap();
         assert!(matches!(other, Private::Ready(_)));
-        let db = cache.join(PRIVATE_DB);
-        let on = format!("--config {} --dbpath {}", db.join("pacman.conf").display(), db.display());
-        let private = (true, format!("-Qu {on}\n-Sup --print-format %n %r %s {on}\n"));
-        assert_eq!(read(Some(&cache)), private, "another check holds the lock: its private database");
+        let on = format!("--config CONF --dbpath {}", cache.join(PRIVATE_DB).display());
+        let private = (true, vec![format!("-Qu {on}"), format!("-Sup --print-format %n %r %s {on}")]);
+        assert_eq!(read(setup), private, "another check holds the lock: its private database");
+        let confs = taken(&bin, "confs");
+        let own_conf = |c: &String| c.starts_with(run.to_str().unwrap());
+        assert!(confs.len() == 2 && confs.iter().all(own_conf), "with the check's own conf: {confs:?}");
         drop(other);
 
+        let db = cache.join(PRIVATE_DB);
         list(&system.join("sync/core.db"), "the system's core", 1_000);
         std::fs::create_dir_all(db.join("sync/core.db.part/in-the-way")).unwrap();
-        assert_eq!(read(Some(&cache)), own, "a list that cannot be written in: pacman's own");
+        assert_eq!(read(setup), own, "a list that cannot be written in: pacman's own");
         assert!(db.join("sync/core.db.part/in-the-way").is_dir());
         std::fs::remove_dir_all(db.join("sync/core.db.part")).unwrap();
 
         std::fs::rename(cache.join("yggdrasil"), d.join("moved")).unwrap();
         std::os::unix::fs::symlink(d.join("moved"), cache.join("yggdrasil")).unwrap();
-        assert_eq!(read(Some(&cache)), own, "yggdrasil moved and linked back: pacman's own, not the copy there");
+        assert_eq!(read(setup), own, "yggdrasil moved and linked back: pacman's own, not the copy there");
         assert!(std::fs::symlink_metadata(cache.join("yggdrasil")).unwrap().file_type().is_symlink());
         let _ = std::fs::remove_dir_all(&d);
     }
