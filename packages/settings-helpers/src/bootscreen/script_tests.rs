@@ -6,7 +6,8 @@
 //! kept under `global.`, returned, or handed to such a name. `this.` keeps nothing either: Plymouth calls a callback with no
 //! object, so a member set there goes with the call (script.c, script_state_init_sub). And a function that sets a name the
 //! top level set (`s`, the picture's sprite; a function's own name) sets the global one, so the picture's functions set
-//! none. Labyrinth's rain theme has the same rule in its own test.
+//! none. Labyrinth's rain theme has the same rule in its own test. Nor does a function set without `global.` a name a
+//! function keeps under it: once that global exists, the bare name is it.
 //!
 //! The script is read here as Plymouth's scanner reads it (script-scan.c): comments (`#`, `//`, nested `/* */`) and strings
 //! are not code. The checker is tried on small scripts first, so the theme's tests cannot pass by reading nothing.
@@ -348,6 +349,27 @@ impl Script {
         out
     }
 
+    /// Each name a function keeps under `global.` that a function sets without it (a parameter of the same name is the
+    /// call's own). Once the global exists the bare name is it, so from then on such a function writes into what was kept.
+    fn kept_globals_set_bare(&self) -> Vec<(String, String)> {
+        let kept: BTreeSet<String> = self
+            .functions
+            .values()
+            .flat_map(|f| assignments(&f.body))
+            .filter(|a| a.prefix.as_deref() == Some("global"))
+            .map(|a| a.first)
+            .collect();
+        let mut out = Vec::new();
+        for (name, f) in &self.functions {
+            for a in assignments(&f.body) {
+                if a.prefix.is_none() && kept.contains(&a.first) && !f.params.contains(&a.first) {
+                    out.push((name.clone(), a.first));
+                }
+            }
+        }
+        out
+    }
+
     /// `name` and the script's functions it calls, through any depth.
     fn reach(&self, name: &str, seen: &mut BTreeSet<String>) {
         let Some(f) = self.functions.get(name) else { return };
@@ -447,6 +469,16 @@ fn a_function_that_sets_a_top_level_name_is_found() {
 }
 
 #[test]
+fn a_function_that_sets_a_name_kept_under_global_without_it_is_found() {
+    // the line maker's own hash named as the place a callback keeps a line in: once that place is set, it is that place
+    let s = Script::new(
+        "fun line (t) { answer.text = Sprite(Image.Text(t)); return answer; }\nfun ask (p, b) { global.answer = line(p); }\n\
+         fun f (answer) { answer = 1; }\nfun g () { local.answer = 2; }",
+    );
+    assert_eq!(s.kept_globals_set_bare(), pairs(&[("line", "answer")]), "a parameter and an explicit local. are not");
+}
+
+#[test]
 fn the_checker_reads_callbacks_and_what_they_keep_and_clear() {
     let s = Script::new(
         "fun line (t) { return Sprite(Image.Text(t)); }\nfun ask (p, b) { global.q = line(p); }\nPlymouth.SetDisplayPasswordFunction(ask);\n\
@@ -520,6 +552,13 @@ fn the_picture_themes_functions_set_no_name_of_the_top_level() {
             assert!(!s.top_names.contains(&a.first), "{} is a name of the top level", a.place());
         }
     }
+}
+
+#[test]
+fn the_picture_themes_functions_set_what_they_keep_under_global_only_through_it() {
+    // text_line's own hash named `answer` would be global.answer once that is set: the prompt's line would be written into
+    // the answer's, and the prompt would leave the screen at the first key
+    assert_eq!(written().kept_globals_set_bare(), pairs(&[]));
 }
 
 #[test]

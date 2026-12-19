@@ -82,8 +82,8 @@ file present (that file untouched, no grub-mkconfig, the drop-in's exact words f
 between them, left as it was when Plymouth refuses the theme and kept when the rebuild fails, never written through a link),
 and what `get` counts as `splash` there; the picture theme's script read as Plymouth's scanner reads it
 (`src/bootscreen/script_tests.rs`: a function for each prompt and message, no sprite kept only by the call that made it, no
-name of the top level set inside a function, one `*` per typed key, the prompt gone once Plymouth goes back to normal, one
-message at a time and only the hidden one taken away), its checker tried on small scripts first; `gpuunlock` in every
-state, its blockers, arming and each way it is refused or put back (on systemd-boot too, with GRUB's files untouched: a
-result recorded before, an earlier version's arming shown and cancelled), Ollama's port, and the grub.d fragment's shapes
-of entry.cfg.
+name of the top level, nor one kept under `global.`, set inside a function without `global.`, one `*` per typed key, the
+prompt gone once Plymouth goes back to normal, one message at a time and only the hidden one taken away), its checker tried
+on small scripts first; `gpuunlock` in every state, its blockers, arming and each way it is refused or put back (on
+systemd-boot too, with GRUB's files untouched: a result recorded before, an earlier version's arming shown and cancelled),
+Ollama's port, and the grub.d fragment's shapes of entry.cfg.
