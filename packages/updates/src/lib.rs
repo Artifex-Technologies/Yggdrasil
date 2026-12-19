@@ -3,12 +3,14 @@
 //!
 //! The repositories are asked afresh without root, as checkupdates does: a private pacman database is refreshed with
 //! `fakeroot pacman -Sy --dbpath` and `pacman -Qu` reads it. It is kept between checks in the session's runtime folder,
-//! `$XDG_RUNTIME_DIR/yggdrasil-updates` (only when that is an absolute path; without it there is no private database and
-//! pacman's own is read), as checkupdates keeps its own in a temporary folder until the next boot. The runtime folder is the
-//! user's alone (0700), in memory (tmpfs) and removed at logout, and a sandboxed program (a Flatpak app) cannot reach it
-//! unless it was given this very folder: only the user's own programs outside a sandbox can touch the private database, and
-//! those can do anything the user can anyway. It holds the checks' `lock`, the private `pacman.conf` (unsigned_conf, written
-//! whole by each check) and `db`: `db/local`, a link to the installed packages, and `db/sync`, the package lists.
+//! `$XDG_RUNTIME_DIR/yggdrasil-updates`, as checkupdates keeps its own in a temporary folder until the next boot: only when
+//! `$XDG_RUNTIME_DIR` is an absolute path to a real folder (not a link) that is the user's alone (theirs, with no group or
+//! other permission bits: 0700, as logind makes it), and never for root (su or sudo -E can hand root a user's runtime
+//! folder); otherwise there is no private database and pacman's own is read. The runtime folder is in memory (tmpfs) and
+//! removed at logout, and a sandboxed program (a Flatpak app) cannot reach it unless it was given this very folder: only the
+//! user's own programs outside a sandbox can touch the private database, and those can do anything the user can anyway. It
+//! holds the checks' `lock`, the private `pacman.conf` (unsigned_conf, written whole by each check) and `db`: `db/local`, a
+//! link to the installed packages, and `db/sync`, the package lists.
 //!
 //! So that it takes little memory, a private list the system's own is up to date for is a link to the system's list
 //! (`/var/lib/pacman/sync/REPO.db`), not a copy. pacman asks a mirror for a list only when the mirror's is newer than the
@@ -25,9 +27,10 @@
 //! One check runs at a time (Agora's and Settings' may start together): the others wait for the lock. pacman's own
 //! databases in /var/lib/pacman are never written, so a terminal's `pacman -Syu` sees nothing changed and their db.lck is
 //! never taken. A check that does not have the lock within two minutes reads the private database as the other check has
-//! it, refreshes nothing and says so (Check::busy). Every other way the private database cannot be used (no runtime folder,
-//! a `yggdrasil-updates` folder of another user's, a list that cannot be linked in, as in a full runtime folder) has the
-//! check read pacman's own databases; a link or a file in the place of `yggdrasil-updates` is removed and the folder made.
+//! it, refreshes nothing and says so (Check::busy). Every other way the private database cannot be used (no runtime folder
+//! of the user's alone, root, a `yggdrasil-updates` folder of another user's, a list that cannot be linked in, as in a full
+//! runtime folder) has the check read pacman's own databases; a link or a file in the place of `yggdrasil-updates` is
+//! removed and the folder made.
 //! Either way the download sizes are asked.
 
 pub mod history;
@@ -219,10 +222,24 @@ const PRIVATE: &str = "yggdrasil-updates";
 /// without a refresh (Check::busy).
 const LOCK_WAIT: Duration = Duration::from_secs(120);
 
-/// The session's runtime folder: `$XDG_RUNTIME_DIR` when it is absolute. None without it, and then there is no private
-/// database.
-fn runtime_home() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute())
+/// The session's runtime folder, for the private database of the user `uid`: `$XDG_RUNTIME_DIR` when it is that user's
+/// alone (users_alone). None otherwise, and then there is no private database: pacman's own databases are read.
+fn runtime_home(uid: u32) -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| users_alone(p, uid))
+}
+
+/// Whether `path` is a folder of the user `uid`'s alone: an absolute path to a real folder (symlink_metadata, not a link to
+/// one) that is the user's, with no group or other permission bits (private_to), as logind makes the runtime folder (0700).
+fn users_alone(path: &Path, uid: u32) -> bool {
+    let alone = |m: std::fs::Metadata| m.is_dir() && private_to(m.uid(), m.mode(), uid);
+    path.is_absolute() && std::fs::symlink_metadata(path).is_ok_and(alone)
+}
+
+/// Whether a folder of the user `owner` with the mode `mode` is the user `uid`'s alone: theirs, with no group or other
+/// permission bits. Never for root (uid 0): a program run as root with a user's runtime folder (su, sudo -E) must not make
+/// or use a folder there.
+fn private_to(owner: u32, mode: u32, uid: u32) -> bool {
+    uid != 0 && owner == uid && mode & 0o077 == 0
 }
 
 /// The user this program runs as: its effective user id, from /proc/self/status. None without /proc (then there is no
@@ -366,7 +383,7 @@ fn bring_lists(from: &Path, to: &Path) -> std::io::Result<()> {
 /// database it reads pacman's own databases (see the module's doc). Either way `refreshed` is false.
 pub fn check_repos(size: bool) -> Check {
     let conf = unsigned_conf(&std::fs::read_to_string("/etc/pacman.conf").unwrap_or_default());
-    let runtime = runtime_home();
+    let runtime = uid().and_then(runtime_home);
     let setup = Setup {
         runtime: runtime.as_deref(),
         system: Path::new(SYSTEM_DB),
@@ -764,6 +781,38 @@ mod tests {
 
         assert!(own_folder(&private, uid().unwrap() + 1).is_none(), "another user's");
         assert!(real(&private).is_dir(), "left as it is");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The private database is kept only in a runtime folder of the user's alone (YGG-496): an absolute path to a real folder
+    /// that is the user's, with no group or other permission bits. A relative path (here one that leads to such a folder), a
+    /// link to one, a file, a missing folder, another user's folder (a stand-in user), one its group or others may enter, and
+    /// any folder at all for root (su or sudo -E hand root a user's runtime folder) leave the check with pacman's own.
+    #[test]
+    fn the_private_database_is_kept_only_in_a_runtime_folder_of_the_users_alone() {
+        let d = folder("runtime");
+        let (run, me) = (d.join("run"), uid().unwrap());
+        std::fs::create_dir(&run).unwrap();
+        mode(&run, 0o700);
+        // the tests may run as root (CI's container), for whom no folder will do
+        assert_eq!(users_alone(&run, me), me != 0, "the user's alone");
+        let up: PathBuf = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect();
+        let relative = up.join(run.strip_prefix("/").unwrap());
+        assert!(relative.is_relative() && relative.is_dir());
+        assert!(!users_alone(&relative, me), "a relative path");
+        link(&run, &d.join("link"));
+        assert!(!users_alone(&d.join("link"), me), "a link to it");
+        std::fs::write(d.join("file"), "").unwrap();
+        mode(&d.join("file"), 0o600);
+        assert!(!users_alone(&d.join("file"), me), "a file");
+        assert!(!users_alone(&d.join("missing"), me), "missing");
+        assert!(!users_alone(&run, me + 1), "another user's");
+        for others in [0o750, 0o710, 0o705, 0o701, 0o770, 0o777] {
+            mode(&run, others);
+            assert!(!users_alone(&run, me), "{others:o}");
+        }
+        assert!(private_to(1_000, 0o700, 1_000), "the user's alone");
+        assert!(!private_to(0, 0o700, 0), "never for root, not even root's own");
         let _ = std::fs::remove_dir_all(&d);
     }
 

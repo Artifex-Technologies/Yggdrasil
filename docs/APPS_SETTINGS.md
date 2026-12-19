@@ -32,20 +32,21 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   private pacman database with `fakeroot pacman -Sy --dbpath`, as checkupdates does, and asks `pacman -Sup` for each package's
   download size and repository. The private database is kept between checks in the session's runtime folder
   (`$XDG_RUNTIME_DIR/yggdrasil-updates`: in memory, the user's alone, removed at logout; a sandboxed app cannot reach it unless
-  it is given that very folder). Each of its package lists that the system's own is up to date for is a link to the system's
-  list, so it takes no memory: pacman asks a mirror only for a list newer than its file, which for a link is the system list's
-  time, and writes a newer one beside the link and renames it over it (the system's list is never written). Only those newer
-  lists take memory, and the next check keeps them, so it downloads only what the mirrors changed since. A system list is linked
-  in again where the private one was written before it (the system synced since); which was written last decides, not the lists'
-  dates, so a system synced back to an older list (a lagging mirror, the archive) is followed. The private pacman.conf is
-  written whole by each check. One check runs at a time, Agora's or Settings'; one that waits over two minutes for the other
-  shows what the other has at hand, marked "(another update check was still running)". One that cannot use the private database
-  otherwise (no runtime folder, a list that cannot be linked in) shows what pacman's own databases know, marked as when the
-  servers do not answer. Both give the download sizes. An update line whose name or versions hold anything but what package
-  names and versions are made of is dropped. The page checks when it opens if the last check is over 15 minutes old (and updates
-  are not paused), and on the button; never in the background (there is no timer). The last answer is kept in
-  `~/.cache/yggdrasil/system-updates` (written whole beside it and renamed in, never through a link left there), so the page
-  shows it at once. **More options**:
+  it is given that very folder), only when that runtime folder is a real folder (not a link) of the user's with no group or
+  other permission bits, and never by root (su or sudo -E can hand root a user's runtime folder). Each of its package lists that
+  the system's own is up to date for is a link to the system's list, so it takes no memory: pacman asks a mirror only for a list
+  newer than its file, which for a link is the system list's time, and writes a newer one beside the link and renames it over it
+  (the system's list is never written). Only those newer lists take memory, and the next check keeps them, so it downloads only
+  what the mirrors changed since. A system list is linked in again where the private one was written before it (the system
+  synced since); which was written last decides, not the lists' dates, so a system synced back to an older list (a lagging
+  mirror, the archive) is followed. The private pacman.conf is written whole by each check. One check runs at a time, Agora's or
+  Settings'; one that waits over two minutes for the other shows what the other has at hand, marked "(another update check was
+  still running)". One that cannot use the private database otherwise (no runtime folder of the user's alone, root, a list that
+  cannot be linked in) shows what pacman's own databases know, marked as when the servers do not answer. Both give the download
+  sizes. An update line whose name or versions hold anything but what package names and versions are made of is dropped. The
+  page checks when it opens if the last check is over 15 minutes old (and updates are not paused), and on the button; never in
+  the background (there is no timer). The last answer is kept in `~/.cache/yggdrasil/system-updates` (written whole beside it
+  and renamed in, never through a link left there), so the page shows it at once. **More options**:
   - **Available Updates** (the count): every update with old -> new version, size ("downloaded" when pacman's cache has it)
     and repository, grouped Kernel, Drivers and firmware, System (the core repositories), Apps and libraries; "Update in
     Agora" opens Agora's Updates, which installs them (one administrator password, its progress and cancel). Settings runs no

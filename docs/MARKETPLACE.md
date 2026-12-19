@@ -127,7 +127,8 @@ The Marketplace is shared by Labyrinth OS and LykanOS (the Artifex ecosystem; [L
 The Updates page does not trust pacman's local database, which is only as fresh as the last `pacman -Sy`. It looks for itself,
 in the background and again every half hour while the window is open: the repositories through a private pacman database (like
 `checkupdates`; kept between checks in the session's runtime folder, `$XDG_RUNTIME_DIR/yggdrasil-updates`, in memory and the
-user's alone, and shared with Settings > General > Software Update; each of its lists that the system's own is up to date for is
+user's alone (used only when that runtime folder is a real folder of the user's with no group or other permission bits, never
+by root), and shared with Settings > General > Software Update; each of its lists that the system's own is up to date for is
 a link to the system's list, as pacman asks a mirror only for a list newer than its file, which for a link is the system list's
 time, so only the lists the mirrors changed since the system synced are downloaded, and only those take memory; one check at a
 time, and one that waits over two minutes for the other reads the private database as the other has it, without a refresh, while
