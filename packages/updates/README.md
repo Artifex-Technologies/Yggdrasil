@@ -19,7 +19,7 @@ Each private list the system's own is up to date for is a link to the system's l
 takes no memory. pacman asks a mirror only for a list newer than its file, which for a link is the system list's time, so a
 check downloads only the lists the mirrors changed since the system synced; pacman writes such a list beside the link and
 renames it over it, and the system's list is never written. Only those newer lists take memory, and the next check keeps them:
-in logind's runtime folder a list a mirror serves stays in memory until the system syncs after it or the user logs out (pacman
+in logind's runtime folder a list a mirror serves stays in memory until a check after the system's next sync, or logout (pacman
 downloads a list of 128 MiB at most). Before each check, under the lock, a system list is linked in where the private one is
 missing, is neither a link to it nor a file, or is a file written before the system's list (the system synced since) or dated
 over ten minutes after now. Which was written last is told by the change times, not by the lists' dates, so a system synced

@@ -38,20 +38,20 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   that the system's own is up to date for is a link to the system's list, so it takes no memory: pacman asks a mirror only for
   a list newer than its file, which for a link is the system list's time, and writes a newer one beside the link and renames
   it over it (the system's list is never written). Only those newer lists take memory, and the next check keeps them, so it
-  downloads only what the mirrors changed since; in logind's runtime folder each stays in memory until the system syncs after
-  it or the user logs out (pacman downloads a list of 128 MiB at most). A system list is linked in again where the private one
-  was written before it (the system synced since) or is dated over ten minutes ahead; which was written last decides, not the
-  lists' dates, so a system synced back to an older list (a lagging mirror, the archive) is followed, and only a date to come
-  counts (pacman asks the mirrors with a list's date, so a mirror that answered once with a date to come would have every later
-  check hear "not modified").
+  downloads only what the mirrors changed since; in logind's runtime folder each stays in memory until a check after the
+  system's next sync, or logout (pacman downloads a list of 128 MiB at most). A system list is linked in again where the private
+  one was written before it (the system synced since) or is dated over ten minutes ahead; which was written last decides, not
+  the lists' dates, so a system synced back to an older list (a lagging mirror, the archive) is followed, and only a date to
+  come counts (pacman asks the mirrors with a list's date, so a mirror that answered once with a date to come would have every
+  later check hear "not modified").
   The private pacman.conf is written whole by each check. One check runs at a time, Agora's or Settings'; one that waits over
   two minutes for the other shows what the other has at hand, marked "(another update check was still running)", and Settings
-  does not keep that answer: the next opening shows the answer kept before, and checks when that one is missing or over 15
-  minutes old. One that cannot use the private database otherwise (no runtime folder of the user's alone, root, a list that
-  cannot be linked in) shows what pacman's own databases know, marked as when the servers do not answer. Both give the
-  download sizes. An update line whose name or versions hold anything but what package names and versions are made of is
-  dropped. The page checks when it opens if the last check is over 15 minutes old (and updates are not paused), and on the
-  button; never in the background (there is no timer). The last answer is kept in
+  does not keep that answer: the next opening shows the answer kept before, and checks as it would for that one (missing or
+  over 15 minutes old, and updates not paused). One that cannot use the private database otherwise (no runtime folder of the
+  user's alone, root, a list that cannot be linked in) shows what pacman's own databases know, marked as when the servers do not
+  answer. Both give the download sizes. An update line whose name or versions hold anything but what package names and versions
+  are made of is dropped. The page checks when it opens if the last check is over 15 minutes old (and updates are not paused),
+  and on the button; never in the background (there is no timer). The last answer is kept in
   `~/.local/state/yggdrasil/system-updates` (`$XDG_STATE_HOME` when that is an absolute path), so the page shows it at once.
   Only Settings reads or writes it, and it is not in the cache, which a sandboxed app can be given (Flatpak's xdg-cache). It
   is written whole beside it and renamed in, never through a link left there, and read back only when it is 1 MiB at most,

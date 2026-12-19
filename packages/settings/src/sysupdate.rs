@@ -11,13 +11,13 @@
 //! - **Kept** between openings in `$XDG_STATE_HOME/yggdrasil/system-updates` (`~/.local/state`; a few lines: "checked
 //!   SECONDS", "download BYTES", "offline" when the servers did not answer, then one "name old -> new SIZE REPO" per update),
 //!   so the page shows the last answer at once. An answer given while another update check was still running (busy) is
-//!   shown but not kept: the next opening shows the answer kept before, and checks when that one is missing or over 15
-//!   minutes old. Only Settings reads or writes the file, and it is not in the cache, which a sandboxed app can be given
-//!   (Flatpak's xdg-cache). It is written whole beside its place and renamed in, never through a link left at its name, and
-//!   read back only when it is 1 MiB at most, an update line kept only when its name and versions hold nothing a package's
-//!   never have (as `pacman -Qu`'s).
-//! - **Installing** is Agora's (its Updates page: one administrator password, its progress and cancel); Settings runs no package
-//!   command itself.
+//!   shown but not kept: the next opening shows the answer kept before, and checks as it would for that one (missing
+//!   or over 15 minutes old, and updates not paused). Only Settings reads or writes the file, and it is not in the cache, which
+//!   a sandboxed app can be given (Flatpak's xdg-cache). It is written whole beside its place and renamed in, never through a
+//!   link left at its name, and read back only when it is 1 MiB at most, an update line kept only when its name and versions
+//!   hold nothing a package's never have (as `pacman -Qu`'s).
+//! - **Installing** is Agora's (its Updates page: one administrator password, its progress and cancel); Settings runs no
+//!   package command itself.
 //! - **Validated before installing**: Sarina (an optional component) is to try updates in a Limbo guest first (her
 //!   limbo-validate, with a profile I write). The hook is `validation`: the assistant's integration may name a file
 //!   (`update_verdict`) whose first line is "approved" or "held", followed by the "name old -> new" lines it tried. A verdict
@@ -226,8 +226,8 @@ pub fn check() -> State {
 /// The answer `s` kept at `path` (kept_path): written whole beside it and renamed in (yggdrasil_updates::write_whole), never
 /// through a link left at its name, which would have a file of the user's (~/.bashrc) written over. A busy answer is not
 /// kept, and the one kept before stays: it is what another check had at hand in the middle of its own, and kept, the page
-/// would show it for STALE_SECS. The next opening shows the one kept before, and checks when that one is missing or over
-/// STALE_SECS old.
+/// would show it for STALE_SECS. The next opening shows the one kept before, and checks as it would for that one (missing or
+/// over STALE_SECS old, and updates not paused).
 fn keep(path: &Path, s: &State) -> std::io::Result<()> {
     if s.busy {
         return Ok(());
@@ -412,7 +412,8 @@ mod tests {
 
     /// A busy answer (another check held the lock past its wait, so this one showed what that one had at hand) is shown but
     /// not kept (YGG-496): kept, the page would show that answer from the middle of another check for 15 minutes. The answer
-    /// kept before stays as it was, so the next opening shows it, and checks when it is missing or over 15 minutes old.
+    /// kept before stays as it was, so the next opening shows it, and checks as it would for it (missing or over 15 minutes
+    /// old, and updates not paused).
     #[test]
     fn a_busy_answer_is_not_kept() {
         let d = scratch("busy");

@@ -20,8 +20,8 @@
 //! changed since the system synced. pacman writes such a list beside the link (`REPO.db.part`) and renames it over the link;
 //! the system's list is never written. Only those lists, newer than the system's, take memory, and they are kept, so a check
 //! soon after another mostly downloads none. In logind's runtime folder a list a mirror serves stays in memory until the
-//! system syncs after it or the user logs out (pacman downloads a list of 128 MiB at most). Before each check, under the
-//! lock, a system list is linked in where the private one is missing, is neither a link to it nor a file (a link elsewhere,
+//! first check after the system's next sync, or logout (pacman downloads a list of 128 MiB at most). Before each check, under
+//! the lock, a system list is linked in where the private one is missing, is neither a link to it nor a file (a link elsewhere,
 //! a folder), or is a file written before the system's list (the system synced since) or dated over ten minutes after now
 //! (FUTURE_SLACK); a file written after it (an earlier check fetched it) stays. Which was written last decides (the change
 //! times), not the lists' own times, the mirrors' dates: after the system synced to an older list (a mirror that lags, a
