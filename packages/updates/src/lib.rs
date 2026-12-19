@@ -6,26 +6,29 @@
 //! `$XDG_RUNTIME_DIR/yggdrasil-updates`, as checkupdates keeps its own in a temporary folder until the next boot: only when
 //! `$XDG_RUNTIME_DIR` is an absolute path to a real folder (not a link) that is the user's alone (theirs, with no group or
 //! other permission bits: 0700, as logind makes it), and never for root (su or sudo -E can hand root a user's runtime
-//! folder); otherwise there is no private database and pacman's own is read. The runtime folder is in memory (tmpfs) and
-//! removed at logout, and a sandboxed program (a Flatpak app) cannot reach it unless it was given this very folder: only the
-//! user's own programs outside a sandbox can touch the private database, and those can do anything the user can anyway. It
-//! holds the checks' `lock`, the private `pacman.conf` (unsigned_conf, written whole by each check) and `db`: `db/local`, a
-//! link to the installed packages, and `db/sync`, the package lists.
+//! folder); otherwise there is no private database and pacman's own is read. The check asks no more of the folder than that.
+//! logind's runtime folder (`/run/user/UID`) is also in memory (tmpfs) and removed at logout, and a sandboxed program (a
+//! Flatpak app) cannot reach it unless it was given this very folder: there only the user's own programs outside a sandbox
+//! can touch the private database, and those can do anything the user can anyway. A session that points `$XDG_RUNTIME_DIR`
+//! somewhere else gets what that folder gives. `yggdrasil-updates` holds the checks' `lock`, the private `pacman.conf`
+//! (unsigned_conf, written whole by each check) and `db`: `db/local`, a link to the installed packages, and `db/sync`, the
+//! package lists.
 //!
 //! So that it takes little memory, a private list the system's own is up to date for is a link to the system's list
 //! (`/var/lib/pacman/sync/REPO.db`), not a copy. pacman asks a mirror for a list only when the mirror's is newer than the
 //! file (If-Modified-Since), and for a link that is the system list's time, so a check downloads only the lists the mirrors
 //! changed since the system synced. pacman writes such a list beside the link (`REPO.db.part`) and renames it over the link;
 //! the system's list is never written. Only those lists, newer than the system's, take memory, and they are kept, so a check
-//! soon after another mostly downloads none. Before each check, under the lock, a system list is linked in where the private
-//! one is missing, is neither a link to it nor a file (a link elsewhere, a folder), or is a file written before the system's
-//! list (the system synced since) or dated over ten minutes after now (FUTURE_SLACK); a file written after it (an earlier
-//! check fetched it) stays. Which was written last decides (the change times), not the lists' own times, the mirrors'
-//! dates: after the system synced to an older list (a mirror that lags, a rollback to the archive), a newer private list
-//! would otherwise stay, and the check would list updates the system's mirror does not have. Only a date to come counts:
-//! pacman dates a list it fetches by the mirror's Last-Modified and asks with that date, so a mirror that answered once with
-//! a date to come (a bad one, or a man in the middle) would otherwise have every mirror answer "not modified", and every
-//! check say it refreshed, until the system synced.
+//! soon after another mostly downloads none. In logind's runtime folder a list a mirror serves stays in memory until the
+//! system syncs after it or the user logs out (pacman downloads a list of 128 MiB at most). Before each check, under the
+//! lock, a system list is linked in where the private one is missing, is neither a link to it nor a file (a link elsewhere,
+//! a folder), or is a file written before the system's list (the system synced since) or dated over ten minutes after now
+//! (FUTURE_SLACK); a file written after it (an earlier check fetched it) stays. Which was written last decides (the change
+//! times), not the lists' own times, the mirrors' dates: after the system synced to an older list (a mirror that lags, a
+//! rollback to the archive), a newer private list would otherwise stay, and the check would list updates the system's
+//! mirror does not have. Only a date to come counts: pacman dates a list it fetches by the mirror's Last-Modified and asks
+//! with that date, so a mirror that answered once with a date to come (a bad one, or a man in the middle) would otherwise
+//! have every mirror answer "not modified", and every check say it refreshed, until the system synced.
 //!
 //! One check runs at a time (Agora's and Settings' may start together): the others wait for the lock, a file that is only
 //! made when it is missing, never removed then (a link in its place is), so two checks that start together lock the one

@@ -31,16 +31,19 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   databases: it is Agora's checker, moved into `packages/updates` (yggdrasil-updates) so both use one, which refreshes a
   private pacman database with `fakeroot pacman -Sy --dbpath`, as checkupdates does, and asks `pacman -Sup` for each package's
   download size and repository. The private database is kept between checks in the session's runtime folder
-  (`$XDG_RUNTIME_DIR/yggdrasil-updates`: in memory, the user's alone, removed at logout; a sandboxed app cannot reach it unless
-  it is given that very folder), only when that runtime folder is a real folder (not a link) of the user's with no group or
-  other permission bits, and never by root (su or sudo -E can hand root a user's runtime folder). Each of its package lists that
-  the system's own is up to date for is a link to the system's list, so it takes no memory: pacman asks a mirror only for a list
-  newer than its file, which for a link is the system list's time, and writes a newer one beside the link and renames it over it
-  (the system's list is never written). Only those newer lists take memory, and the next check keeps them, so it downloads only
-  what the mirrors changed since. A system list is linked in again where the private one was written before it (the system
-  synced since) or is dated over ten minutes ahead; which was written last decides, not the lists' dates, so a system synced
-  back to an older list (a lagging mirror, the archive) is followed, and only a date to come counts (pacman asks the mirrors
-  with a list's date, so a mirror that answered once with a date to come would have every later check hear "not modified").
+  (`$XDG_RUNTIME_DIR/yggdrasil-updates`), only when that runtime folder is a real folder (not a link) of the user's with no
+  group or other permission bits, and never by root (su or sudo -E can hand root a user's runtime folder). logind's runtime
+  folder (`/run/user/UID`) is also in memory and removed at logout, and a sandboxed app cannot reach it unless it is given
+  that very folder; a session that points `$XDG_RUNTIME_DIR` elsewhere gets what that folder gives. Each private package list
+  that the system's own is up to date for is a link to the system's list, so it takes no memory: pacman asks a mirror only for
+  a list newer than its file, which for a link is the system list's time, and writes a newer one beside the link and renames
+  it over it (the system's list is never written). Only those newer lists take memory, and the next check keeps them, so it
+  downloads only what the mirrors changed since; in logind's runtime folder each stays in memory until the system syncs after
+  it or the user logs out (pacman downloads a list of 128 MiB at most). A system list is linked in again where the private one
+  was written before it (the system synced since) or is dated over ten minutes ahead; which was written last decides, not the
+  lists' dates, so a system synced back to an older list (a lagging mirror, the archive) is followed, and only a date to come
+  counts (pacman asks the mirrors with a list's date, so a mirror that answered once with a date to come would have every later
+  check hear "not modified").
   The private pacman.conf is written whole by each check. One check runs at a time, Agora's or Settings'; one that waits over
   two minutes for the other shows what the other has at hand, marked "(another update check was still running)", and Settings
   does not keep that answer: the next opening shows the answer kept before, and checks when that one is missing or over 15

@@ -126,17 +126,17 @@ The Marketplace is shared by Labyrinth OS and LykanOS (the Artifex ecosystem; [L
 ## Updates
 The Updates page does not trust pacman's local database, which is only as fresh as the last `pacman -Sy`. It looks for itself,
 in the background and again every half hour while the window is open: the repositories through a private pacman database (like
-`checkupdates`; kept between checks in the session's runtime folder, `$XDG_RUNTIME_DIR/yggdrasil-updates`, in memory and the
-user's alone (used only when that runtime folder is a real folder of the user's with no group or other permission bits, never
-by root), and shared with Settings > General > Software Update; each of its lists that the system's own is up to date for is
-a link to the system's list, as pacman asks a mirror only for a list newer than its file, which for a link is the system list's
-time, so only the lists the mirrors changed since the system synced are downloaded, and only those take memory; one check at a
-time, and one that waits over two minutes for the other reads the private database as the other has it, without a refresh, while
-one that cannot use it otherwise reads pacman's own databases; refreshed under `fakeroot` with a copy of pacman.conf, written
-whole by each check, that does not check signatures, because without root the keyring cannot be read, and leaves out
-`DownloadUser`, as pacman cannot switch to that user without root; the list is only names and versions, a line holding anything
-else is dropped, and the update itself still checks everything), and the AUR with `yay -Qua`. **The system's own builds** (the
-`local_builds` list in its catalog and the folders in the integration's `own_builds`, on Labyrinth
+`checkupdates`; kept between checks in the session's runtime folder, `$XDG_RUNTIME_DIR/yggdrasil-updates`, the user's alone
+(used only when that runtime folder is a real folder of the user's with no group or other permission bits, never by root; in
+memory when it is logind's, `/run/user/UID`), and shared with Settings > General > Software Update; each of its lists that the
+system's own is up to date for is a link to the system's list, as pacman asks a mirror only for a list newer than its file,
+which for a link is the system list's time, so only the lists the mirrors changed since the system synced are downloaded, and
+only those take memory; one check at a time, and one that waits over two minutes for the other reads the private database as the
+other has it, without a refresh, while one that cannot use it otherwise reads pacman's own databases; refreshed under `fakeroot`
+with a copy of pacman.conf, written whole by each check, that does not check signatures, because without root the keyring cannot
+be read, and leaves out `DownloadUser`, as pacman cannot switch to that user without root; the list is only names and versions,
+a line holding anything else is dropped, and the update itself still checks everything), and the AUR with `yay -Qua`. **The
+system's own builds** (the `local_builds` list in its catalog and the folders in the integration's `own_builds`, on Labyrinth
 `/usr/share/labyrinth/pkgbuilds`: Sarina, Heimdall, Limbo, the WhiteSur themes ...) are left out, because the AUR has unrelated
 packages with the same names (a different `heimdall-git`, a different WhiteSur version). "Update all" is one run of
 `yay -Syu --noconfirm --sudo /usr/lib/agora/sudo --ignore <those>`: yay's root steps go through
