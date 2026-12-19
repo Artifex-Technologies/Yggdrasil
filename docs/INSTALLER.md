@@ -595,17 +595,19 @@ yet.
   `pacman -Syu` fallback runs only when the mirrors have moved on; it fetches each list the mirrors have a newer one of
   (pacman asks with the file's time, so the copies keep the live system's: dated at the copy, every list would be "up to
   date"). The lists are for the install's own downloads only (YGG-494): at the end of step 8, after the optional parts (the
-  install's last pacman) and before the OS's last checks (whose snapshot would keep them), the lists it copied go again,
-  each only while it is still the copy:
-  `INFO package lists: the medium's removed again (the new system fetches its own)`. So the installed system has none, as a
-  system that never fetched its own. When the fallback fetched any of them anew, the new system has synced, and all stay:
-  `INFO package lists: the new system's own, fetched during the install`. A list that cannot be removed is a `WARN` that
-  says to run `sudo pacman -Syu` once, never a stop. What this leaves in the installed system is a contract
+  install's last pacman) and before the OS's last checks (whose snapshot would keep them), the lists at the places it copied
+  them to go again, whether the fallback replaced some of them or not:
+  `INFO package lists: removed again (the new system fetches its own)`. So the installed system has none, as a system that
+  never fetched its own. They stay only when the fallback worked: then the new system has synced and its packages are up to
+  date with its lists: `INFO package lists: the new system's own, fetched during the install`. A fallback that fetched lists
+  and then failed (a conflict, a download, a signature from a key newer than the medium's keyring) leaves packages as old as
+  the medium beside them, and `pacman -S` from such lists would be a partial upgrade. A list that cannot be removed is a
+  `WARN` that says to run `sudo pacman -Syu` once, never a stop. What this leaves in the installed system is a contract
   ([CONTRACTS.md](CONTRACTS.md), "The new system's package lists"). Tests:
-  `a_download_gets_the_package_lists_and_the_live_keyring`, `the_lists_a_pacman_syu_fallback_fetched_stay`,
-  `no_internet_never_stops_the_install`, `package_lists_that_cannot_be_removed_are_a_warning`. With nothing to download, the
-  new system's pacman stays as the image has it, without lists (its keyring is made at its first start;
-  `nothing_to_download_leaves_pacman_as_the_image_has_it`).
+  `a_download_gets_the_package_lists_and_the_live_keyring`, `the_lists_of_a_pacman_syu_fallback_that_worked_stay`,
+  `the_lists_of_a_pacman_syu_fallback_that_failed_go`, `no_internet_never_stops_the_install`,
+  `package_lists_that_cannot_be_removed_are_a_warning`. With nothing to download, the new system's pacman stays as the image
+  has it, without lists (its keyring is made at its first start; `nothing_to_download_leaves_pacman_as_the_image_has_it`).
 - `COMMAND --disks` prints the disks it could install onto, as JSON: `[{"path", "size", "model", "removable", "transport",
   "big_enough", "table", "partitions": [{"path", "number", "start", "size", "fstype", "label", "efi", "mounted", "fs_free",
   "ntfs"}], "free": [{"start", "size"}]}]` (bytes; `fs_free`: the free bytes on a FAT file system, null for others and where the

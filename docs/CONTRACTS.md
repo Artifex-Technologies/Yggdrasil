@@ -110,11 +110,12 @@ Settings > Appearance > Boot screen and the graphics card unlock (which is not a
 What pacman's `/var/lib/pacman/sync` holds in a system the installer made ([INSTALLER.md](INSTALLER.md), "The contract with
 the OS's program"): no package lists (`*.db`, `*.db.sig`) unless the new system's own pacman fetched them, or the OS's image
 carries lists of its own (mkarchiso's images carry none). The live system's lists, which the install copies in for its own
-downloads (a chosen browser the medium lacks), go again at the end of step 8, before the OS's `finish` program runs; they stay
-only when the install's `pacman -Syu` fallback fetched lists anew, and then the new system has synced. Nothing else in the
-folder is touched. So an OS's programs may read "no lists" as "this system never fetched its lists" and update the whole
-system first (`pacman -Syu`) rather than install from lists as old as the medium. When the install cannot remove them, its
-log has a `WARN` line saying so.
+downloads (a chosen browser the medium lacks), go again at the end of step 8, before the OS's `finish` program runs, also
+where a `pacman -Syu` that failed replaced some of them. They stay only when the install's `pacman -Syu` fallback worked: then
+the new system has synced and its packages are up to date with its lists. Nothing else in the folder is touched. So an OS's
+programs may read "no lists" as "this system never fetched its lists" and update the whole system first (`pacman -Syu`)
+rather than install from lists as old as the medium. When the install cannot remove them, its log has a `WARN` line saying
+so.
 
 Used by: Labyrinth OS's labyrinth-apps (`never_synced`), through which go the optional parts labyrinth-first-components
 installs at the first login and the component installs of Agora and the device offers.

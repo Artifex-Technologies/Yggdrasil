@@ -821,7 +821,7 @@ fn sync_folder(live: &Live) -> Vec<(String, String)> {
     found
 }
 
-const LISTS_REMOVED: &str = "INFO package lists: the medium's removed again (the new system fetches its own)";
+const LISTS_REMOVED: &str = "INFO package lists: removed again (the new system fetches its own)";
 
 /// A browser the medium lacks (LAB-64): the new system's pacman gets the medium's package lists and the live system's keyring
 /// (modes kept, never the agent's socket) before it downloads, so `pacman -S` alone installs it. The lists go again after the
@@ -863,10 +863,10 @@ fn a_download_gets_the_package_lists_and_the_live_keyring() {
 
 /// The medium's lists older than the mirrors (`pacman -S` fails): the `pacman -Syu` fallback fetches the new system's own,
 /// as the copies keep the times of the live system's lists, the medium's build (a copy dated now would be newer than every
-/// mirror's list, and pacman would find each "up to date"). Then the new system has synced, and its lists stay: the one it
-/// fetched and the one the mirrors had nothing newer of (YGG-494).
+/// mirror's list, and pacman would find each "up to date"). It worked, so the new system has synced and is up to date, and its
+/// lists stay: the one it fetched and the one the mirrors had nothing newer of (YGG-494).
 #[test]
-fn the_lists_a_pacman_syu_fallback_fetched_stay() {
+fn the_lists_of_a_pacman_syu_fallback_that_worked_stay() {
     let live = Live::new();
     fake::set_time(&live.dir.path("pacman/sync/extra.db"), fake::mirror_lists_time());
     let mut f = live.fake();
@@ -884,8 +884,36 @@ fn the_lists_a_pacman_syu_fallback_fetched_stay() {
     assert!(!f.out.iter().any(|l| l.starts_with("WARN")), "{:?}", f.out);
 }
 
-/// A list that cannot be removed (made up: by then the folder of lists is a file, so they cannot even be looked at) is one
-/// warning that says what to do, never a reason to stop.
+/// A `pacman -Syu` fallback that fetched lists and then failed (a conflict, a download, a signature from a key newer than the
+/// medium's keyring): the new system's packages are as old as the medium, and `pacman -S` from those lists would be a partial
+/// upgrade, so the lists at the copies' places go, the one it fetched and the one it found up to date alike (YGG-494).
+#[test]
+fn the_lists_of_a_pacman_syu_fallback_that_failed_go() {
+    let live = Live::new();
+    fake::set_time(&live.dir.path("pacman/sync/extra.db"), fake::mirror_lists_time());
+    let mut f = live.fake();
+    f.installed = vec!["vivaldi".into()];
+    f.fail.push(vec!["pacman".into(), "-S".into()]);
+    f.fail.push(vec!["pacman".into(), "-Syu".into()]);
+    f.during.push((vec!["pacman".into(), "-Syu".into()], fake::sync_lists));
+    f.watch.push(("pacman".into(), "var/lib/pacman/sync/core.db".into()));
+    let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\""), ("extras", "[]")]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let pacman: Vec<&[String]> = f.program_calls("pacman").iter().map(|(a, _)| &a[5..]).collect();
+    let syu = pacman.iter().position(|a| a[0] == "-Syu").unwrap_or_else(|| panic!("{pacman:?}"));
+    // the install's pacman after the failed -Syu saw the list it fetched
+    let seen: Vec<Option<&str>> = f.seen.iter().filter(|(p, _)| p == "pacman").map(|(_, s)| s.as_deref()).collect();
+    assert!(seen.len() > syu + 1, "{pacman:?}");
+    assert_eq!(seen.last(), Some(&Some("the mirror's core list")), "{pacman:?}");
+    assert!(f.out.contains(&"WARN could not install firefox (no internet?); Agora can install them later".to_string()), "{:?}", f.out);
+    assert_eq!(sync_folder(&live), []);
+    assert!(f.out.contains(&LISTS_REMOVED.to_string()), "{:?}", f.out);
+    assert!(!f.out.iter().any(|l| l.contains("the new system's own")), "{:?}", f.out);
+    assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+}
+
+/// A list that cannot be removed (made up: by then the folder of lists is a file) is one warning that says what to do, never a
+/// reason to stop.
 #[test]
 fn package_lists_that_cannot_be_removed_are_a_warning() {
     let live = Live::new();
@@ -901,7 +929,7 @@ fn package_lists_that_cannot_be_removed_are_a_warning() {
     let warns: Vec<&String> = f.out.iter().filter(|l| l.starts_with("WARN")).collect();
     assert_eq!(warns.len(), 1, "{:?}", f.out);
     assert!(
-        warns[0].starts_with("WARN the medium's package lists could not all be removed from the new system (")
+        warns[0].starts_with("WARN the package lists the install copied in could not all be removed from the new system (")
             && warns[0].ends_with("): update it once (sudo pacman -Syu) before installing anything"),
         "{warns:?}"
     );
@@ -936,8 +964,8 @@ fn nothing_to_download_leaves_pacman_as_the_image_has_it() {
 
 /// No internet at all (every download fails): the install still finishes from the medium alone. A browser that is not on it is
 /// left for Agora with a warning; device software that is not on it waits in the first-login list for the new user, who gets it
-/// once online (Labyrinth's labyrinth-first-components, Yggdrasil's yggdrasil-device-offers). The `pacman -Syu` fallback fetched
-/// no lists, so the medium's go again (YGG-494).
+/// once online (Labyrinth's labyrinth-first-components, Yggdrasil's yggdrasil-device-offers). The `pacman -Syu` fallback failed,
+/// so the medium's lists go again (YGG-494).
 #[test]
 fn no_internet_never_stops_the_install() {
     let live = Live::new();

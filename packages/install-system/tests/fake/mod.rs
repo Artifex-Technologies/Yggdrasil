@@ -232,6 +232,28 @@ pub fn set_time(path: &str, time: std::time::SystemTime) {
     std::fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
 }
 
+/// The sync half of a `pacman -Sy` (or `-Syu`) in the new system (given its folder) against the made-up mirrors: each of the
+/// mirrors' lists comes when the new system has none or an older one (pacman asks for it with its file's time,
+/// If-Modified-Since), downloaded into a folder of its own and renamed into place with the mirror's time, as pacman does. A list
+/// the mirror has no newer one of stays as it is ("is up to date"). The fake's `pacman -Sy` does this and works (a test without
+/// the network fails it with `fail`); a test whose `-Syu` fails after it synced runs this `during` it.
+pub fn sync_lists(target: &str) {
+    let sync = format!("{target}/var/lib/pacman/sync");
+    let download = format!("{sync}/download-made-up");
+    std::fs::create_dir_all(&download).unwrap();
+    for (name, text) in MIRROR_LISTS {
+        let path = format!("{sync}/{name}");
+        if std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t >= mirror_lists_time()) {
+            continue;
+        }
+        let part = format!("{download}/{name}");
+        std::fs::write(&part, text).unwrap();
+        set_time(&part, mirror_lists_time());
+        std::fs::rename(&part, &path).unwrap();
+    }
+    std::fs::remove_dir(&download).unwrap();
+}
+
 /// A test's change to the new system, given its folder.
 pub type Change = fn(&str);
 
@@ -763,7 +785,10 @@ impl Fake {
                 self.installed.retain(|i| !rest.contains(&i.as_str()));
                 out(0, "", "")
             }
-            ["pacman", op, ..] if op.starts_with("-S") && op.contains('y') => self.sync_lists(),
+            ["pacman", op, ..] if op.starts_with("-S") && op.contains('y') => {
+                sync_lists(&self.target);
+                out(0, "", "")
+            }
             // a script that reads the new system's files under the root it is given (empty inside it): here, the target
             ["bash", "-c", script, name, root] => bash(&["-c", script, name, &format!("{}{root}", self.target)]),
             ["localedef", "--list-archive"] => out(0, &self.archive.iter().map(|l| format!("{l}\n")).collect::<String>(), ""),
@@ -854,28 +879,6 @@ impl Fake {
             }
             _ => out(0, "", ""),
         }
-    }
-
-    /// `pacman -Sy` (or `-Syu`) in the new system against the made-up mirrors (a test without the network fails it with
-    /// `fail`): each of the mirrors' lists comes when the new system has none or an older one (pacman asks for it with its
-    /// file's time, If-Modified-Since), downloaded into a folder of its own and renamed into place with the mirror's time, as
-    /// pacman does. A list the mirror has no newer one of stays as it is ("is up to date").
-    fn sync_lists(&self) -> Output {
-        let sync = format!("{}/var/lib/pacman/sync", self.target);
-        let download = format!("{sync}/download-made-up");
-        std::fs::create_dir_all(&download).unwrap();
-        for (name, text) in MIRROR_LISTS {
-            let path = format!("{sync}/{name}");
-            if std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t >= mirror_lists_time()) {
-                continue;
-            }
-            let part = format!("{download}/{name}");
-            std::fs::write(&part, text).unwrap();
-            set_time(&part, mirror_lists_time());
-            std::fs::rename(&part, &path).unwrap();
-        }
-        std::fs::remove_dir(&download).unwrap();
-        out(0, "", "")
     }
 
     /// The calls of one program (by name, or the program run inside the new system).
