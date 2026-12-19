@@ -25,12 +25,13 @@
 //! One check runs at a time (Agora's and Settings' may start together): the others wait for the lock beside the database.
 //! pacman's own databases in /var/lib/pacman are never written, so a terminal's `pacman -Syu` sees nothing changed and their
 //! db.lck is never taken. Without the private database (no cache folder, `yggdrasil` not a real folder, a folder that cannot
-//! be held, or the lock not had in time) a check reads pacman's own as they are.
+//! be held, or the lock not had in time) a check reads an earlier check's private database as it is, else pacman's own, and
+//! refreshes neither (both still give the download sizes).
 
 pub mod history;
 pub mod pause;
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, TryLockError};
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -320,37 +321,57 @@ fn bring_lists(from: &Path, to: &Dir) {
     }
 }
 
-fn output(cmd: &str, args: &[&str]) -> String {
-    Command::new(cmd).args(args).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+/// An earlier check's private database at `db`, as it left it: its pacman.conf a file and `local` the link to the installed
+/// packages of pacman's own database `system`, both looked at without following a link.
+fn earlier(db: &Path, system: &Path) -> bool {
+    std::fs::symlink_metadata(db.join("pacman.conf")).is_ok_and(|m| m.is_file())
+        && std::fs::read_link(db.join("local")).is_ok_and(|l| l == system.join("local"))
 }
 
 /// Asks the repositories what can be updated (needs the network; a few seconds), with the download size when `size` is set.
-/// Without the private database (see the module's doc) it reads pacman's own databases as they are, and `refreshed` is false.
+/// Without the private database (see the module's doc) it reads an earlier check's as it is, else pacman's own databases, and
+/// `refreshed` is false.
 pub fn check_repos(size: bool) -> Check {
-    let private = cache_home().and_then(|cache| {
-        let conf = unsigned_conf(&std::fs::read_to_string("/etc/pacman.conf").unwrap_or_default());
-        Some((private_db(&cache, Path::new(SYSTEM_DB), &conf, LOCK_WAIT)?, cache.join(PRIVATE_DB)))
-    });
-    let mut check = Check::default();
-    if let Some((lock, db)) = private {
-        let (cf, db) = (db.join("pacman.conf").to_string_lossy().into_owned(), db.to_string_lossy().into_owned());
-        check.refreshed = Command::new("fakeroot")
-            .args(["--", "pacman", "-Sy", "--config", &cf, "--dbpath", &db, "--logfile", "/dev/null"])
-            .stdin(held_by_child(&lock))
+    let conf = unsigned_conf(&std::fs::read_to_string("/etc/pacman.conf").unwrap_or_default());
+    check(cache_home().as_deref(), Path::new(SYSTEM_DB), &conf, LOCK_WAIT, "pacman", size)
+}
+
+/// check_repos with the user's cache folder `cache`, pacman's own database `system`, the private pacman.conf `conf`, the
+/// longest wait for another check and the `pacman` to run (a refresh runs it under fakeroot): a test gives its own. The private
+/// database is refreshed (`-Sy`) only when it was made ready under the lock; an earlier check's is read as it is, without the
+/// lock, as `-Qu` and `-Sup` take no db.lck.
+fn check(cache: Option<&Path>, system: &Path, conf: &str, wait: Duration, pacman: &str, size: bool) -> Check {
+    let lock = cache.and_then(|c| private_db(c, system, conf, wait));
+    let db = cache.map(|c| c.join(PRIVATE_DB)).filter(|db| lock.is_some() || earlier(db, system));
+    // the private database by its path (pacman cannot be given a held folder), else none: pacman's own
+    let on_db: Vec<OsString> = match &db {
+        Some(db) => vec!["--config".into(), db.join("pacman.conf").into(), "--dbpath".into(), db.into()],
+        None => Vec::new(),
+    };
+    let refreshed = lock.as_ref().is_some_and(|lock| {
+        Command::new("fakeroot")
+            .arg("--")
+            .arg(pacman)
+            .args(["-Sy", "--logfile", "/dev/null"])
+            .args(&on_db)
+            .stdin(held_by_child(lock))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .is_ok_and(|s| s.success());
-        check.updates = parse_updates(&output("pacman", &["-Qu", "--config", &cf, "--dbpath", &db]), false);
-        if size && !check.updates.is_empty() {
-            let d = parse_download(&output("pacman", &["-Sup", "--print-format", "%n %r %s", "--config", &cf, "--dbpath", &db]));
-            check.download = add_sizes(&mut check.updates, &d);
-        }
+            .is_ok_and(|s| s.success())
+    });
+    let ask = |what: &[&str]| {
+        let out = Command::new(pacman).args(what).args(&on_db).stderr(Stdio::null()).output();
+        out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    };
+    let mut updates = parse_updates(&ask(&["-Qu"]), false);
+    let download = if size && !updates.is_empty() {
+        add_sizes(&mut updates, &parse_download(&ask(&["-Sup", "--print-format", "%n %r %s"])))
     } else {
-        check.updates = parse_updates(&output("pacman", &["-Qu"]), false);
-    }
-    check.updates.sort_by(|a, b| a.name.cmp(&b.name));
-    check
+        0
+    };
+    updates.sort_by(|a, b| a.name.cmp(&b.name));
+    Check { updates, download, refreshed }
 }
 
 #[cfg(test)]
@@ -714,6 +735,53 @@ mod tests {
         assert!(lock(&held(&d), Duration::ZERO).is_none(), "held while it runs");
         pacman.wait().unwrap();
         assert!(lock(&held(&d), Duration::ZERO).is_some(), "free once it ended");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Without the private database a check reads an earlier check's as it is, else pacman's own, and asks the download sizes
+    /// either way (YGG-496): before, the fallback asked none, and Settings showed every update as already downloaded. Neither
+    /// is refreshed, and what stands in the way is left as it is. A stand-in pacman writes down how it was run.
+    #[test]
+    fn without_the_private_database_an_earlier_one_or_pacmans_own_is_read_with_sizes() {
+        let d = folder("fallback");
+        let (system, cache, bin) = (d.join("system"), d.join("cache"), d.join("bin"));
+        std::fs::create_dir_all(system.join("sync")).unwrap();
+        std::fs::create_dir_all(system.join("local")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/ran\"\ncase \"$1\" in\n\
+                      -Qu) echo 'krita 5.3.4-1 -> 5.3.5-1' ;;\n-Sup) echo 'krita extra 1234' ;;\nesac\n";
+        std::fs::write(bin.join("pacman.txt"), script).unwrap();
+        // written by another program, so no thread here holds it open for writing (ETXTBSY when it is run)
+        let pacman = bin.join("pacman");
+        assert!(Command::new("install").args(["-m", "755"]).arg(bin.join("pacman.txt")).arg(&pacman).status().unwrap().success());
+        let read = |cache: Option<&Path>| {
+            let c = check(cache, &system, "[core]", Duration::ZERO, pacman.to_str().unwrap(), true);
+            assert!(!c.refreshed);
+            assert_eq!(c.download, 1_234);
+            assert_eq!(c.updates.len(), 1);
+            assert_eq!((c.updates[0].name.as_str(), c.updates[0].size, c.updates[0].repo.as_str()), ("krita", 1_234, "extra"));
+            let ran = std::fs::read_to_string(bin.join("ran")).unwrap();
+            std::fs::remove_file(bin.join("ran")).unwrap();
+            ran
+        };
+        let own = "-Qu\n-Sup --print-format %n %r %s\n";
+
+        assert_eq!(read(None), own, "no cache folder: pacman's own");
+
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("yggdrasil"), "another app's").unwrap();
+        assert_eq!(read(Some(&cache)), own, "yggdrasil not a folder: pacman's own");
+        assert_eq!(std::fs::read_to_string(cache.join("yggdrasil")).unwrap(), "another app's");
+        std::fs::remove_file(cache.join("yggdrasil")).unwrap();
+
+        let held = private_db(&cache, &system, "[core]", Duration::ZERO).unwrap();
+        let db = cache.join(PRIVATE_DB);
+        let on = format!("--config {} --dbpath {}", db.join("pacman.conf").display(), db.display());
+        assert_eq!(read(Some(&cache)), format!("-Qu {on}\n-Sup --print-format %n %r %s {on}\n"), "another check holds the lock");
+        std::fs::remove_file(db.join("pacman.conf")).unwrap();
+        std::os::unix::fs::symlink(d.join("elsewhere.conf"), db.join("pacman.conf")).unwrap();
+        assert_eq!(read(Some(&cache)), own, "no earlier database (its pacman.conf a link): pacman's own");
+        drop(held);
         let _ = std::fs::remove_dir_all(&d);
     }
 
