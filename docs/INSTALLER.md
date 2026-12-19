@@ -836,7 +836,7 @@ the `.efi.signed` file and pass the check; the unsigned program a bootctl that d
 `an_os_s_settings_make_its_install`, run with an OS's own files (install-system's README), installs it, encrypted, on the boot
 loader its integration file names.
 
-Tested in a QEMU/OVMF virtual machine with a Labyrinth OS test image of 2026-12-18, the firmware in setup mode: Erase,
+Tested in a QEMU/OVMF virtual machine with two Labyrinth OS test images of 2026-12-18, the firmware in setup mode: Erase,
 unencrypted (with a TPM and without) and encrypted (one password prompt, the start-up image's, in the keyboard layout chosen;
 the password's slot the disk's only one; no key file in any image), each with Secure Boot set up, its keys enrolled at the
 first start and Secure Boot on from the second; and beside a made-up Windows (its EFI partition kept at `/efi`, a boot
@@ -844,9 +844,7 @@ partition at `/boot`), encrypted and not, with Windows' files unchanged and its 
 
 Known limitations on systemd-boot: it has not run on real hardware, beside a real Windows (with BitLocker or without), or with
 a firmware that has keys of its own to enroll (OVMF has none: the enrollment's first try, with `--firmware-builtin`, always
-failed there, and only the second, without it, enrolled). Secure Boot beside a boot partition has not been set up in a
-virtual machine with the check's `--disable-landlock` (YGG-483): before it, the installs there said
-`Secure Boot is not set up: not signed: ...` and enrolled nothing. A real systemd update (sbctl's hook signing the new
+failed there, and only the second, without it, enrolled). A real systemd update (sbctl's hook signing the new
 `.efi.signed` copy, `systemd-boot-update.service` putting it on the EFI partition at the next start) has not run, only the
 update unit with a newer copy signed by hand; nor has a firmware (capsule) update through fwupd: OVMF has no capsule device.
 
