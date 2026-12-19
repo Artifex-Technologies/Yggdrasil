@@ -74,16 +74,14 @@ pub struct Check {
 }
 
 /// `pacman -Qu` (and `yay -Qua`) lines: "name old -> new", anything after them ignored ("[ignored]"); other lines are skipped,
-/// and so is a line whose name or versions hold anything a package's name and versions never have (package_word; a name
-/// starting with `-` or `.`), so what a package list says can never bring shell syntax, a path or an option to the pages and
-/// the files that show the updates.
+/// and so is a line whose name or versions hold anything a package's name and versions never have (plain_update), so what a
+/// package list says can never bring shell syntax, a path or an option to the pages and the files that show the updates.
 pub fn parse_updates(text: &str, aur: bool) -> Vec<Update> {
     text.lines()
         .filter_map(|l| {
             let mut it = l.split_whitespace();
             let (name, old, arrow, new) = (it.next()?, it.next()?, it.next()?, it.next()?);
-            let plain = [name, old, new].into_iter().all(package_word) && !name.starts_with(['-', '.']);
-            (arrow == "->" && plain).then(|| Update {
+            (arrow == "->" && plain_update(name, old, new)).then(|| Update {
                 name: name.to_string(),
                 old: old.to_string(),
                 new: new.to_string(),
@@ -93,6 +91,12 @@ pub fn parse_updates(text: &str, aur: bool) -> Vec<Update> {
             })
         })
         .collect()
+}
+
+/// Whether an update's name and versions hold only what a package's name and versions are made of (package_word), the name
+/// not starting with `-` or `.`. parse_updates keeps only such lines, and Settings reads its kept answer back so.
+pub fn plain_update(name: &str, old: &str, new: &str) -> bool {
+    [name, old, new].into_iter().all(package_word) && !name.starts_with(['-', '.'])
 }
 
 /// Only what pacman's package names and versions are made of: ASCII letters and digits, and `@ . _ + - ~ :` (a version's
@@ -123,6 +127,15 @@ pub fn add_sizes(updates: &mut [Update], download: &[(String, String, u64)]) -> 
         }
     }
     download.iter().fold(0, |sum, (.., s)| sum.saturating_add(*s))
+}
+
+/// The user's folder for what the update pages keep (Pause updates' end, Settings' kept answer), from the environment `env`
+/// (std::env::var_os in use): `yggdrasil` in `$XDG_STATE_HOME`, else in `$HOME/.local/state`, each only when it is an
+/// absolute path (the XDG base directory spec ignores a relative one); None without either.
+pub fn state_folder(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let absolute = |var| env(var).map(PathBuf::from).filter(|p| p.is_absolute());
+    let base = absolute("XDG_STATE_HOME").or_else(|| Some(absolute("HOME")?.join(".local/state")))?;
+    Some(base.join("yggdrasil"))
 }
 
 /// pacman.conf for the private copy: no signature checks, and the lists downloaded as the user. Without root the keyring cannot
@@ -174,8 +187,7 @@ fn part_of(path: &Path) -> PathBuf {
 /// empty one) dated as a whole one, which pacman would keep until the mirror changed; without the flush a power cut could do
 /// that, as ext4 and btrfs write a file renamed to a new name later than the rename. The new file is made with create_new,
 /// which never opens through a link left at its name, and the rename puts it in the place of a link at `path` without
-/// following it. copy_list writes so, and so are the private pacman.conf and Settings' saved answer written (the latter in
-/// the user's cache, where another program of the user can leave a link).
+/// following it. copy_list writes so, and so are the private pacman.conf and Settings' kept answer written.
 pub fn write_whole(path: &Path, write: impl FnOnce(&File) -> std::io::Result<()>) -> std::io::Result<()> {
     let part = part_of(path);
     // one a killed write left, or a link: the link goes, never what it leads to
@@ -505,6 +517,25 @@ mod tests {
         assert!(parse_download("").is_empty());
         let huge = parse_download(&format!("linux core {}\nmesa extra {}\n", u64::MAX - 1, u64::MAX - 2));
         assert_eq!(add_sizes(&mut u, &huge), u64::MAX, "a mirror's huge sizes add up to the most there can be, no overflow");
+    }
+
+    /// What the update pages keep is in `$XDG_STATE_HOME/yggdrasil`, else `~/.local/state/yggdrasil` (YGG-496), each only
+    /// when it is an absolute path: a relative one would be taken from wherever the program was started.
+    #[test]
+    fn the_state_folder_is_xdg_state_home_or_local_state() {
+        let env = |state: Option<&'static str>, home: Option<&'static str>| {
+            move |var: &str| match var {
+                "XDG_STATE_HOME" => state.map(OsString::from),
+                "HOME" => home.map(OsString::from),
+                _ => Some(OsString::from("/elsewhere")),
+            }
+        };
+        let at = |p: &str| Some(PathBuf::from(p));
+        assert_eq!(state_folder(env(Some("/state"), Some("/home/u"))), at("/state/yggdrasil"));
+        assert_eq!(state_folder(env(None, Some("/home/u"))), at("/home/u/.local/state/yggdrasil"));
+        assert_eq!(state_folder(env(Some("state"), Some("/home/u"))), at("/home/u/.local/state/yggdrasil"), "relative");
+        assert_eq!(state_folder(env(None, Some("home/u"))), None, "relative");
+        assert_eq!(state_folder(env(None, None)), None);
     }
 
     /// A folder of the test's own, empty.

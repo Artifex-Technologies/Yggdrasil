@@ -8,10 +8,12 @@
 //!   refreshed without root, as checkupdates does, so pacman's own databases are never written or locked and a terminal's
 //!   `pacman -Syu` works as before. It runs when the page opens if the last check is more than 15 minutes old and updates are
 //!   not paused, and on "Check for updates"; never in the background, never on a timer.
-//! - **Kept** between openings in `$XDG_CACHE_HOME/yggdrasil/system-updates` (a few lines: "checked SECONDS", "download BYTES",
-//!   "offline" when the servers did not answer, "busy" when another update check was still running, then one "name old -> new
-//!   SIZE REPO" per update), so the page shows the last answer at once. It is written whole beside its place and renamed in,
-//!   never through a link left at its name (another program can write the cache).
+//! - **Kept** between openings in `$XDG_STATE_HOME/yggdrasil/system-updates` (`~/.local/state`; a few lines: "checked
+//!   SECONDS", "download BYTES", "offline" when the servers did not answer, "busy" when another update check was still
+//!   running, then one "name old -> new SIZE REPO" per update), so the page shows the last answer at once. Only Settings
+//!   reads or writes it, and it is not in the cache, which a sandboxed app can be given (Flatpak's xdg-cache). It is written
+//!   whole beside its place and renamed in, never through a link left at its name, and read back only when it is 64 KiB at
+//!   most, an update line kept only when its name and versions hold nothing a package's never have (as `pacman -Qu`'s).
 //! - **Installing** is Agora's (its Updates page: one administrator password, its progress and cancel); Settings runs no package
 //!   command itself.
 //! - **Validated before installing**: Sarina (an optional component) is to try updates in a Limbo guest first (her
@@ -25,7 +27,9 @@
 //! A made-up system (fixture) answers from its `run` entries "pacman -Qu", "pacman -Sup --print-format %n %r %s" and "cat
 //! /var/log/pacman.log", and keeps nothing.
 
-use std::io::Write;
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 
 use yggdrasil_updates::history::{self, Transaction};
 use yggdrasil_updates::{add_sizes, parse_download, parse_updates, Update};
@@ -65,9 +69,10 @@ pub struct State {
 }
 
 impl State {
-    /// Whether the page should ask again on opening.
+    /// Whether the page should ask again on opening: never checked, over STALE_SECS ago, or later than now (a clock set back).
+    /// Saturating, as the time is read back from a file.
     pub fn stale(&self, now: i64) -> bool {
-        self.checked == 0 || now - self.checked > STALE_SECS || now < self.checked
+        self.checked == 0 || now.saturating_sub(self.checked) > STALE_SECS || now < self.checked
     }
 }
 
@@ -130,7 +135,8 @@ fn validation_from(i: Option<&yggdrasil_conf::integrations::Integration>, update
     }
 }
 
-/// The kept answer, as `cache_text` writes it. Lines it does not know are skipped.
+/// The kept answer, as `cache_text` writes it. Lines it does not know are skipped, and so is an update line whose name or
+/// versions hold anything a package's never have (yggdrasil_updates::plain_update, the rule `pacman -Qu`'s lines are read by).
 pub fn parse_cache(text: &str) -> State {
     let mut s = State::default();
     for l in text.lines() {
@@ -140,7 +146,7 @@ pub fn parse_cache(text: &str) -> State {
             ["download", b] => s.download = b.parse().unwrap_or(0),
             ["offline"] => s.offline = true,
             ["busy"] => s.busy = true,
-            [name, old, "->", new, rest @ ..] => s.updates.push(Update {
+            [name, old, "->", new, rest @ ..] if yggdrasil_updates::plain_update(name, old, new) => s.updates.push(Update {
                 name: name.to_string(),
                 old: old.to_string(),
                 new: new.to_string(),
@@ -169,11 +175,22 @@ pub fn cache_text(s: &State) -> String {
     t
 }
 
-fn cache_path() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?;
-    Some(base.join("yggdrasil/system-updates"))
+/// Where the answer is kept, from the environment `env` (std::env::var_os in use): `system-updates` in the user's state
+/// folder (yggdrasil_updates::state_folder), which only Settings reads and writes. Not in the cache: a sandboxed app can be
+/// given the user's cache (Flatpak's xdg-cache), and could leave an answer there that stops the page from checking.
+fn kept_path(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    Some(yggdrasil_updates::state_folder(env)?.join("system-updates"))
+}
+
+/// The most of a kept answer read back: a few lines, then one of about 50 bytes for each update (over a thousand).
+const KEPT_MAX: u64 = 64 * 1024;
+
+/// The answer kept at `path`, read back (parse_cache) when it is KEPT_MAX bytes at most; None when there is none, or a
+/// longer one (then the page checks again).
+fn read_kept(path: &Path) -> Option<State> {
+    let mut text = String::new();
+    std::fs::File::open(path).ok()?.take(KEPT_MAX + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= KEPT_MAX).then(|| parse_cache(&text))
 }
 
 /// The last answer kept (quick: one small file). A made-up system has none, so the page checks.
@@ -181,7 +198,7 @@ pub fn cached() -> State {
     let mut s = if crate::fixture::get().is_some() {
         State::default()
     } else {
-        cache_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_cache(&t)).unwrap_or_default()
+        kept_path(|var| std::env::var_os(var)).and_then(|p| read_kept(&p)).unwrap_or_default()
     };
     s.validation = validation(&s.updates);
     s
@@ -200,16 +217,15 @@ pub fn check() -> State {
     let validation = validation(&c.updates);
     let (checked, offline) = (yggdrasil_updates::pause::now(), !c.refreshed);
     let s = State { checked, updates: c.updates, download: c.download, offline, busy: c.busy, validation };
-    if let Some(p) = cache_path() {
+    if let Some(p) = kept_path(|var| std::env::var_os(var)) {
         let _ = keep(&p, &s);
     }
     s
 }
 
-/// The answer `s` kept at `path` (cache_path): written whole beside it and renamed in (yggdrasil_updates::write_whole), never
-/// through a link left at its name. The user's cache is not the user's alone (a sandboxed app can be given it), and a link
-/// there to a file of the user's (~/.bashrc) would have that file written over.
-fn keep(path: &std::path::Path, s: &State) -> std::io::Result<()> {
+/// The answer `s` kept at `path` (kept_path): written whole beside it and renamed in (yggdrasil_updates::write_whole), never
+/// through a link left at its name, which would have a file of the user's (~/.bashrc) written over.
+fn keep(path: &Path, s: &State) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -316,6 +332,19 @@ mod tests {
         Update { name: name.into(), old: old.into(), new: new.into(), aur: false, size: 0, repo: String::new() }
     }
 
+    /// A folder of the test's own, empty.
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("settings-sysupdate-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// The environment `vars` (name and value), as std::env::var_os reads it.
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |var| vars.iter().find(|(name, _)| *name == var).map(|(_, value)| OsString::from(value))
+    }
+
     #[test]
     fn the_kept_answer_reads_back() {
         let mut k = up("linux", "6.17.1-1", "6.17.2-1");
@@ -339,24 +368,66 @@ mod tests {
         assert_eq!((odd.checked, odd.download, odd.updates.len()), (0, 0, 1));
     }
 
-    /// The answer is kept whole, never written through a link left at its name (YGG-496): another program that can write the
-    /// cache (a sandboxed app given it) could put a link there to a file of the user's, which would be written over. The link
-    /// (and one at the `.part` beside it) is replaced, and its file stays as it was.
+    /// An update line read back holds only names and versions (YGG-496), by the rule `pacman -Qu`'s lines are read by: one
+    /// with shell syntax, a path or an option is dropped, and takes no other line with it.
+    #[test]
+    fn a_kept_answer_holds_only_names_and_versions() {
+        let s = parse_cache(
+            "checked 5\nevil$(reboot) 1 -> 2 0 core\nmesa 1 -> 2;sh 0 extra\n../../.bashrc 1 -> 2\n-rf 1 -> 2\n\
+             zlib 1.3-1 -> 1.3.1-1 10 core\nevil 1`id` -> 2\n",
+        );
+        assert_eq!(s.updates.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["zlib"]);
+        assert_eq!((s.checked, s.updates[0].size, s.updates[0].repo.as_str()), (5, 10, "core"));
+    }
+
+    /// An answer is read back only when it is 64 KiB at most (YGG-496): a longer one is not used, and the page checks again.
+    #[test]
+    fn a_kept_answer_is_read_back_up_to_64_kib() {
+        let d = scratch("long");
+        let path = d.join("system-updates");
+        let mut text = "checked 1763400000\n".to_string();
+        text.push_str(&"#".repeat(KEPT_MAX as usize - text.len() - 1));
+        text.push('\n');
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(read_kept(&path).map(|s| s.checked), Some(1_763_400_000), "64 KiB");
+        text.push('\n');
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(read_kept(&path), None, "a byte more");
+        assert_eq!(read_kept(&d.join("missing")), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The answer is kept in the user's state folder (YGG-496), which only Settings reads and writes: not in the cache, which
+    /// a sandboxed app can be given (Flatpak's xdg-cache) and leave an answer in that stops the page from checking.
+    /// `$XDG_STATE_HOME` only when it is an absolute path, else `~/.local/state`.
+    #[test]
+    fn the_answer_is_kept_in_the_state_folder() {
+        let all = [("XDG_STATE_HOME", "/state"), ("XDG_CACHE_HOME", "/cache"), ("HOME", "/home/u")];
+        assert_eq!(kept_path(env(&all)), Some(PathBuf::from("/state/yggdrasil/system-updates")));
+        let relative = [("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "/cache"), ("HOME", "/home/u")];
+        assert_eq!(kept_path(env(&relative)), Some(PathBuf::from("/home/u/.local/state/yggdrasil/system-updates")));
+        assert_eq!(kept_path(env(&[("XDG_CACHE_HOME", "/cache")])), None);
+    }
+
+    /// The answer is kept whole, never written through a link left at its name (YGG-496): a link there to a file of the
+    /// user's would have that file written over. The link (and one at the `.part` beside it) is replaced, and its file stays
+    /// as it was.
     #[test]
     fn the_kept_answer_is_never_written_through_a_link() {
-        let d = std::env::temp_dir().join(format!("settings-sysupdate-keep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        let (path, rc) = (d.join("yggdrasil/system-updates"), d.join("bashrc"));
-        std::fs::create_dir_all(d.join("yggdrasil")).unwrap();
+        let d = scratch("keep");
+        let state = d.join("state");
+        let path = kept_path(env(&[("XDG_STATE_HOME", state.to_str().unwrap())])).unwrap();
+        let rc = d.join("bashrc");
+        std::fs::create_dir_all(state.join("yggdrasil")).unwrap();
         std::fs::write(&rc, "mine").unwrap();
         std::os::unix::fs::symlink(&rc, &path).unwrap();
-        std::os::unix::fs::symlink(&rc, d.join("yggdrasil/system-updates.part")).unwrap();
+        std::os::unix::fs::symlink(&rc, state.join("yggdrasil/system-updates.part")).unwrap();
         let s = State { checked: 1_763_400_000, updates: vec![up("mesa", "1:25.2-1", "1:25.3-1")], ..State::default() };
         keep(&path, &s).unwrap();
         assert!(std::fs::symlink_metadata(&path).unwrap().is_file(), "the link replaced");
-        assert_eq!(parse_cache(&std::fs::read_to_string(&path).unwrap()), s);
+        assert_eq!(read_kept(&path), Some(s));
         assert_eq!(std::fs::read_to_string(&rc).unwrap(), "mine", "the link's file");
-        let left: Vec<_> = std::fs::read_dir(d.join("yggdrasil")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let left: Vec<_> = std::fs::read_dir(state.join("yggdrasil")).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, ["system-updates"], "no .part behind");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -368,6 +439,8 @@ mod tests {
         assert!(!s(1_000_000).stale(1_000_000 + 60));
         assert!(s(1_000_000).stale(1_000_000 + STALE_SECS + 1));
         assert!(s(1_000_000).stale(999_000), "a clock set back");
+        assert!(s(i64::MIN).stale(1_000_000), "a time no check gives, read back: no overflow");
+        assert!(s(i64::MAX).stale(1_000_000));
     }
 
     #[test]
