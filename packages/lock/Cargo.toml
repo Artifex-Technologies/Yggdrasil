@@ -18,6 +18,11 @@ path = "src/greeter.rs"
 name = "yggdrasil-greeter-display"
 path = "src/greeter_display.rs"
 
+# starts the login screen in cage with the system's keyboard layout (greetd's command: /usr/lib/yggdrasil/greeter-cage)
+[[bin]]
+name = "yggdrasil-greeter-cage"
+path = "src/greeter_cage.rs"
+
 [[bin]]
 name = "yggdrasil-splash"
 path = "src/splash.rs"

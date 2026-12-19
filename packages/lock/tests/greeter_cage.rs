@@ -1,0 +1,64 @@
+//! greeter-cage (src/greeter_cage.rs) with a stand-in `cage` alone on its PATH: a script that only prints its arguments and
+//! the XKB_* variables it was given, so neither the real cage nor the greeter can start. greeter-cage becomes cage with the
+//! login screen's command line and this machine's layout as yggdrasil_conf::keyboard reads it from /etc (US on a machine
+//! without a keyboard file), and inherited XKB_* variables are replaced or taken out.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+
+use yggdrasil_conf::keyboard::{self, Layout};
+
+/// What the stand-in prints for `l`: its arguments, then the three variables (`-` for one that is not set).
+fn printed(l: &Layout) -> String {
+    let or_unset = |s: &str| if s.is_empty() { "-".to_string() } else { s.to_string() };
+    format!(
+        "-s\n--\n/usr/bin/yggdrasil-greeter\nXKB_DEFAULT_LAYOUT={}\nXKB_DEFAULT_VARIANT={}\nXKB_DEFAULT_OPTIONS={}\n",
+        l.layout,
+        or_unset(&l.variant),
+        or_unset(&l.options)
+    )
+}
+
+#[test]
+fn greeter_cage_starts_cage_with_the_greeter_and_the_systems_layout() {
+    let dir = std::env::temp_dir().join(format!("ygg-greeter-cage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stand_in = dir.join("cage");
+    // builtins only: the PATH holds nothing but this folder
+    std::fs::write(
+        &stand_in,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\"\nprintf 'XKB_DEFAULT_LAYOUT=%s\\nXKB_DEFAULT_VARIANT=%s\\nXKB_DEFAULT_OPTIONS=%s\\n' \
+         \"${XKB_DEFAULT_LAYOUT--}\" \"${XKB_DEFAULT_VARIANT--}\" \"${XKB_DEFAULT_OPTIONS--}\"\nexit 7\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_yggdrasil-greeter-cage"))
+        .env_clear()
+        .env("PATH", &dir)
+        .env("XKB_DEFAULT_LAYOUT", "inherited")
+        .env("XKB_DEFAULT_VARIANT", "inherited")
+        .env("XKB_DEFAULT_OPTIONS", "inherited:x")
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(7), "exec: cage's own exit status; stderr: {}", String::from_utf8_lossy(&out.stderr));
+    // the system's layout, or US when xkb cannot build it (greeter-cage says so on stderr)
+    let system = keyboard::system(Path::new("/etc"));
+    let want = if text.contains(&format!("XKB_DEFAULT_LAYOUT={}\n", system.layout)) { system } else { Layout::us() };
+    assert_eq!(text, printed(&want), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn without_cage_on_path_it_ends_as_a_shell_would() {
+    let dir = std::env::temp_dir().join(format!("ygg-greeter-cage-none-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_yggdrasil-greeter-cage")).env_clear().env("PATH", &dir).output().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(out.status.code(), Some(127));
+    assert!(out.stdout.is_empty());
+}

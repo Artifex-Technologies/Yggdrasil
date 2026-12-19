@@ -21,6 +21,7 @@ pub mod fonts;
 pub mod greeter;
 pub mod integrations;
 pub mod keep_running;
+pub mod keyboard;
 pub mod lighting;
 pub mod nightlight;
 pub mod notifyrules;

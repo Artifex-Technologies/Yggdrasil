@@ -2,7 +2,8 @@
 
 greetd starts `yggdrasil-greeter` in cage, and the session it starts is the login entry "Yggdrasil"
 (`/usr/bin/yggdrasil-compositor-session`: the desktop on its own compositor). The operating system ships greetd's settings
-(Labyrinth OS: `/etc/greetd/config.toml`, which starts `cage -s -- yggdrasil-greeter` as the `greeter` user).
+(Labyrinth OS and LykanOS: `/etc/greetd/config.toml`, which runs `/usr/lib/yggdrasil/greeter-cage` as the `greeter` user; that
+starts `cage -s -- /usr/bin/yggdrasil-greeter` with the system's keyboard layout, below).
 
 `yggdrasil-greeter` (built from `packages/lock`, next to the lock screen) draws the login screen with the same designs as the lock
 screen (Split by default). It talks to **greetd**, which runs PAM and starts the session; the greeter only passes along what was typed.
@@ -19,6 +20,31 @@ screen (Split by default). It talks to **greetd**, which runs PAM and starts the
   `XDG_CURRENT_DESKTOP` and `XDG_SESSION_DESKTOP` from `DesktopNames`), as SDDM does.
 - Accounts listed: user ids 1000 and up with a real shell.
 - A second question from PAM (a changed-password prompt, a second factor) is refused with a message; use a terminal for those.
+
+## Keyboard layout (YGG-493)
+
+The login screen types with the system's keyboard layout, the one the installer sets up and Settings > Peripherals > Keyboard
+changes (`localectl set-x11-keymap`): `/etc/X11/xorg.conf.d/00-keyboard.conf` (`XkbLayout`, `XkbVariant`, `XkbOptions`), else
+the `XKBLAYOUT`, `XKBVARIANT` and `XKBOPTIONS` lines of `/etc/vconsole.conf`, else US. The desktop's compositor reads the same
+files, and the installer gives the disk prompt and the text consoles the same layout, so a password is typed the same way at
+each of them.
+
+- **Where it comes from:** cage owns the keyboard and builds its keymap from libxkbcommon's `XKB_DEFAULT_LAYOUT`,
+  `XKB_DEFAULT_VARIANT` and `XKB_DEFAULT_OPTIONS` (US without them), and the greeter types with the keymap cage sends it.
+  `/usr/lib/yggdrasil/greeter-cage` (`packages/lock/src/greeter_cage.rs`, package yggdrasil-lock) reads the two files with
+  the compositor's own reader (`yggdrasil_conf::keyboard`), sets the layout and, when there are some, the variant and the
+  options (one of these inherited from the greeter's environment is taken out), and becomes `cage -s --
+  /usr/bin/yggdrasil-greeter` (exec: greetd sees cage's exit status).
+- **When:** at each start of the login screen. A layout changed in Settings reaches it the next time greetd starts it
+  (after signing out, or at the next start of the computer); the desktop takes it at once.
+- **A layout xkb cannot build** would leave cage with no keyboard at all, so greeter-cage tries it first and gives cage US
+  instead (with a line on its standard error), as the compositor falls back to xkb's default. Anything in the files that is
+  not an xkb name (letters, digits and `_-,:+()`) is dropped before that.
+- Tests: `yggdrasil-conf`'s `keyboard.rs` (the installer's and localectl's lines, which file wins, what is dropped),
+  `greeter_cage.rs` (the layout as the three variables, a layout xkb cannot build) and `tests/greeter_cage.rs`: greeter-cage
+  with a stand-in `cage` alone on its PATH, a script that prints its arguments and the XKB variables (never the real cage or
+  the greeter): the login screen's command line, this machine's layout from /etc, inherited variables replaced or taken
+  out, and cage's exit status passed on.
 
 ## Num Lock at the login screen
 

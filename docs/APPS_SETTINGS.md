@@ -622,7 +622,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     state it was left in; `numlock` in `~/.config/yggdrasil/input.conf`, taken when the desktop starts: the compositor sets the
     lock and every keyboard's light, also one plugged in later, and Remember keeps the state in the file `numlock` of the
     account's state folder each time the key changes it), the layout and its variant (the system's, for every account and
-    the sign-in screen: `localectl set-x11-keymap`, which asks for the password, then the running session at once), and
+    the sign-in screen from its next start: `localectl set-x11-keymap`, which asks for the password, then the running session
+    at once), and
     "Keyboard and mouse lights off while dimmed", moved here from Power (the same `lights_off` in
     `~/.config/yggdrasil/idle.conf`). Below them Shortcuts, Spelling and languages, and the Color Picker, as before.
   - **Lighting**: the colour and effect of keyboard and mouse lights, which took the lighting rows off each
