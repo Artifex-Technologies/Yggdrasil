@@ -2,14 +2,15 @@
 //! checker, so both say the same).
 //!
 //! The repositories are asked afresh without root: a private copy of pacman's sync databases is made in the session's runtime
-//! folder (`$XDG_RUNTIME_DIR/yggdrasil-updates-PID`, removed afterwards), refreshed there with `fakeroot pacman -Sy --dbpath`
-//! (as checkupdates does), and `pacman -Qu` reads it. pacman's own databases in /var/lib/pacman are never written, so a
-//! terminal's `pacman -Syu` sees nothing changed and nothing is ever locked.
+//! folder (`$XDG_RUNTIME_DIR/yggdrasil-updates-PID`, removed afterwards), each list with its time (copy_list: pacman asks a
+//! mirror only for a list newer than its file), refreshed there with `fakeroot pacman -Sy --dbpath` (as checkupdates does), and
+//! `pacman -Qu` reads it. pacman's own databases in /var/lib/pacman are never written, so a terminal's `pacman -Syu` sees
+//! nothing changed and nothing is ever locked.
 
 pub mod history;
 pub mod pause;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// One package that can be updated.
@@ -87,6 +88,26 @@ pub fn unsigned_conf(conf: &str) -> String {
         .join("\n")
 }
 
+/// A package list (or its signature) copied with its modification time. pacman's `-Sy` asks a mirror for a list only when the
+/// mirror's is newer than the file (If-Modified-Since), so a copy dated now would hear "up to date" from every mirror and keep
+/// what the original's last sync had. The time is set through a read-only handle (its owner may set it): a read-only list's
+/// copy is read-only too. Shared with the installer (the new system's lists, and --prefetch's private database).
+pub fn copy_list(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {
+    let (from, to) = (from.as_ref(), to.as_ref());
+    std::fs::copy(from, to)?;
+    std::fs::File::open(to)?.set_modified(std::fs::metadata(from)?.modified()?)
+}
+
+/// Every entry of pacman's sync folder `from` (the lists, their signatures and anything else) copied into `to`, each with its
+/// time (copy_list); one that cannot be copied (a download folder pacman left) is left out.
+fn copy_sync(from: &Path, to: &Path) {
+    if let Ok(rd) = std::fs::read_dir(from) {
+        for e in rd.flatten() {
+            let _ = copy_list(e.path(), to.join(e.file_name()));
+        }
+    }
+}
+
 fn output(cmd: &str, args: &[&str]) -> String {
     Command::new(cmd).args(args).stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
 }
@@ -101,11 +122,7 @@ pub fn check_repos(size: bool) -> Check {
         std::fs::create_dir_all(tmp.join("sync")).is_ok() && std::os::unix::fs::symlink("/var/lib/pacman/local", tmp.join("local")).is_ok();
     let mut check = Check::default();
     if made {
-        if let Ok(rd) = std::fs::read_dir("/var/lib/pacman/sync") {
-            for e in rd.flatten() {
-                let _ = std::fs::copy(e.path(), tmp.join("sync").join(e.file_name()));
-            }
-        }
+        copy_sync(Path::new("/var/lib/pacman/sync"), &tmp.join("sync"));
         let db = tmp.to_string_lossy().into_owned();
         let conf_path = tmp.join("pacman.conf");
         let _ = std::fs::write(&conf_path, unsigned_conf(&std::fs::read_to_string("/etc/pacman.conf").unwrap_or_default()));
@@ -151,6 +168,33 @@ mod tests {
         assert_eq!((u[0].size, u[0].repo.as_str()), (152_000_000, "core"));
         assert_eq!((u[2].size, u[2].repo.as_str()), (0, ""), "not in the list");
         assert!(parse_download("").is_empty());
+    }
+
+    /// The private copy of the sync folder keeps each list's time (YGG-496): pacman's `-Sy` asks a mirror for a list only when
+    /// it is newer than the file (If-Modified-Since), so copies dated now heard "up to date" from every mirror and the check saw
+    /// only what the system's own last sync had seen. Every entry is copied as before, a signature (read-only here) too; a folder
+    /// is left out.
+    #[test]
+    fn the_private_copy_keeps_each_lists_time() {
+        let dir = std::env::temp_dir().join(format!("yggdrasil-updates-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (sync, copy) = (dir.join("sync"), dir.join("copy"));
+        std::fs::create_dir_all(sync.join("download-left")).unwrap();
+        std::fs::create_dir_all(&copy).unwrap();
+        let time = |s: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        let lists = [("core.db", 1_795_687_200), ("extra.db", 1_795_690_800), ("extra.db.sig", 1_795_690_801)];
+        for (name, t) in lists {
+            std::fs::write(sync.join(name), name).unwrap();
+            std::fs::File::options().write(true).open(sync.join(name)).unwrap().set_modified(time(t)).unwrap();
+        }
+        std::fs::set_permissions(sync.join("extra.db.sig"), std::os::unix::fs::PermissionsExt::from_mode(0o444)).unwrap();
+        copy_sync(&sync, &copy);
+        for (name, t) in lists {
+            assert_eq!(std::fs::read_to_string(copy.join(name)).unwrap(), name);
+            assert_eq!(std::fs::metadata(copy.join(name)).unwrap().modified().unwrap(), time(t), "{name} keeps its time");
+        }
+        assert!(!copy.join("download-left").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

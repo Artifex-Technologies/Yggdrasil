@@ -30,9 +30,11 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   (12- or 24-hour as the panel's clock), and Check for updates. Checking needs no root and never touches pacman's own
   databases: it is Agora's checker, moved into `packages/updates` (yggdrasil-updates) so both use one, which refreshes a
   private copy of the sync databases in the session's runtime folder with `fakeroot pacman -Sy --dbpath`, as checkupdates
-  does, and asks `pacman -Sup` for each package's download size and repository. The page checks when it opens if the last
-  check is over 15 minutes old (and updates are not paused), and on the button; never in the background (there is no timer).
-  The last answer is kept in `~/.cache/yggdrasil/system-updates`, so the page shows it at once. **More options**:
+  does (each list copied with its time: pacman asks a mirror only for a list newer than its file, so copies dated now would
+  find every list "up to date" and show only what the system's last sync knew), and asks `pacman -Sup` for each package's
+  download size and repository. The page checks when it opens if the last check is over 15 minutes old (and updates are not
+  paused), and on the button; never in the background (there is no timer). The last answer is kept in
+  `~/.cache/yggdrasil/system-updates`, so the page shows it at once. **More options**:
   - **Available Updates** (the count): every update with old -> new version, size ("downloaded" when pacman's cache has it)
     and repository, grouped Kernel, Drivers and firmware, System (the core repositories), Apps and libraries; "Update in
     Agora" opens Agora's Updates, which installs them (one administrator password, its progress and cancel). Settings runs no

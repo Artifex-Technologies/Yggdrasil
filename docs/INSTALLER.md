@@ -540,11 +540,12 @@ yet.
 - `COMMAND --prefetch` (as root, when the integration says `prefetch = yes`) fetches beforehand what the install will
   download for the choices on the first line of its standard input, and stops when standard input is closed. The Rust
   program: the chosen browsers' packages the medium lacks and the repository packages of the chosen optional parts it lacks
-  (with their dependencies), first with the medium's package lists (copied into a private database), as the install's own
-  `pacman -S` would get them; when the mirrors have moved on, with fresh lists (in the private database only) and the updates,
-  as its `pacman -Syu` fallback would. One package at a time (`pacman -Swdd`), one download at a time (its own pacman.conf
-  with `ParallelDownloads = 1`), under `nice -n 19 ionice -c 3`, into `/run/yggdrasil-install/prefetch/pkg` (memory on the
-  live medium), and only when the packages fit with 256 MB to spare. The live system's own package database is never
+  (with their dependencies), first with the medium's package lists (copied into a private database, each with its time), as
+  the install's own `pacman -S` would get them; when the mirrors have moved on, with fresh lists (in the private database
+  only: pacman asks with each copy's time, so it fetches every list the mirrors have a newer one of) and the updates, as its
+  `pacman -Syu` fallback would. One package at a time (`pacman -Swdd`), one download at a time (its own pacman.conf with
+  `ParallelDownloads = 1`), under `nice -n 19 ionice -c 3`, into `/run/yggdrasil-install/prefetch/pkg` (memory on the live
+  medium), and only when the packages fit with 256 MB to spare. The live system's own package database is never
   written (the private one links its installed list read only), and nothing is installed. It says `PREFETCH done total` as
   each package is in, `DONE`, `STOPPED`, or `WARN`/`ERROR` with why (exit code 3: not done, the install downloads as usual).
   The window keeps what it writes on standard output and standard error in the installer's log (`prefetch: ...`, `prefetch
