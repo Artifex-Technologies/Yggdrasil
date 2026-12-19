@@ -10,3 +10,6 @@ name = "yggdrasil_updates"
 path = "src/lib.rs"
 
 [dependencies]
+# O_DIRECTORY, O_NOFOLLOW and ELOOP, to hold the private database's folders open (already in the tree of every crate that
+# uses this one)
+libc = "0.2"

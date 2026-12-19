@@ -4417,6 +4417,9 @@ dependencies = [
 [[package]]
 name = "yggdrasil-updates"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "yggdrasil-wm"
