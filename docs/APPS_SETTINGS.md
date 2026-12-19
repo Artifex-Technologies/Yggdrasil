@@ -29,10 +29,13 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   shield when the assistant approved them), "You're up to date" or "6 updates available" with "Last checked: Today, 21:20"
   (12- or 24-hour as the panel's clock), and Check for updates. Checking needs no root and never touches pacman's own
   databases: it is Agora's checker, moved into `packages/updates` (yggdrasil-updates) so both use one, which refreshes a
-  private copy of the sync databases in the session's runtime folder with `fakeroot pacman -Sy --dbpath`, as checkupdates
-  does (each list copied with its time: pacman asks a mirror only for a list newer than its file, so copies dated now would
-  find every list "up to date" and show only what the system's last sync knew), and asks `pacman -Sup` for each package's
-  download size and repository. The page checks when it opens if the last check is over 15 minutes old (and updates are not
+  private copy of the sync databases with `fakeroot pacman -Sy --dbpath`, as checkupdates does, and asks `pacman -Sup` for
+  each package's download size and repository. The private copy is kept between checks in `~/.cache/yggdrasil/updates/db`
+  (on disk): the system's lists come in with their times only where its own are missing or older (pacman asks a mirror only
+  for a list newer than its file, so copies dated now would find every list "up to date" and show only what the system's
+  last sync knew), and a list an earlier check fetched stays, so a check downloads only the lists the mirrors changed since.
+  One check runs at a time, Agora's or Settings'; one that waits over two minutes for the other shows what pacman's own
+  databases know, marked as when the servers do not answer. The page checks when it opens if the last check is over 15 minutes old (and updates are not
   paused), and on the button; never in the background (there is no timer). The last answer is kept in
   `~/.cache/yggdrasil/system-updates`, so the page shows it at once. **More options**:
   - **Available Updates** (the count): every update with old -> new version, size ("downloaded" when pacman's cache has it)

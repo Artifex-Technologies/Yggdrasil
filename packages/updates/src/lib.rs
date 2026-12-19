@@ -1,17 +1,24 @@
 //! What the package repositories can update right now, for Agora's Updates and Settings > General > Software Update (one
 //! checker, so both say the same).
 //!
-//! The repositories are asked afresh without root: a private copy of pacman's sync databases is made in the session's runtime
-//! folder (`$XDG_RUNTIME_DIR/yggdrasil-updates-PID`, removed afterwards), each list with its time (copy_list: pacman asks a
-//! mirror only for a list newer than its file), refreshed there with `fakeroot pacman -Sy --dbpath` (as checkupdates does), and
-//! `pacman -Qu` reads it. pacman's own databases in /var/lib/pacman are never written, so a terminal's `pacman -Syu` sees
-//! nothing changed and nothing is ever locked.
+//! The repositories are asked afresh without root, as checkupdates does: a private pacman database is refreshed with
+//! `fakeroot pacman -Sy --dbpath` and `pacman -Qu` reads it. It is kept between checks, on disk in the user's cache
+//! (`$XDG_CACHE_HOME/yggdrasil/updates/db`, else `~/.cache/yggdrasil/updates/db`; not in memory, which a small machine needs
+//! for other things). Before each check the system's package lists come in with their times (copy_list) where the private one
+//! is missing or older, the system having synced since; a newer private one, fetched by an earlier check, stays. pacman asks a
+//! mirror for a list only when the mirror's is newer than the file (If-Modified-Since), so a check downloads only the lists
+//! that changed since the newest one at hand; one soon after another mostly downloads none. One check runs at a time (Agora's
+//! and Settings' may start together): the others wait for the lock beside the database. pacman's own databases in
+//! /var/lib/pacman are never written, so a terminal's `pacman -Syu` sees nothing changed and their db.lck is never taken.
+//! Without the private database (no cache folder, or the lock not had in time) a check reads pacman's own as they are.
 
 pub mod history;
 pub mod pause;
 
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// One package that can be updated.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,7 +40,8 @@ pub struct Check {
     pub updates: Vec<Update>,
     /// Bytes still to download for them (what pacman's cache already holds counts nothing); 0 when not asked for.
     pub download: u64,
-    /// The update servers answered. When they did not, `updates` is what the last refresh of pacman's own databases knew.
+    /// The update servers answered. When they did not, `updates` is what the newest lists at hand knew: an earlier check's, or
+    /// pacman's own databases' last refresh.
     pub refreshed: bool,
 }
 
@@ -98,12 +106,88 @@ pub fn copy_list(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Resul
     std::fs::File::open(to)?.set_modified(std::fs::metadata(from)?.modified()?)
 }
 
-/// Every entry of pacman's sync folder `from` (the lists, their signatures and anything else) copied into `to`, each with its
-/// time (copy_list); one that cannot be copied (a download folder pacman left) is left out.
-fn copy_sync(from: &Path, to: &Path) {
-    if let Ok(rd) = std::fs::read_dir(from) {
-        for e in rd.flatten() {
-            let _ = copy_list(e.path(), to.join(e.file_name()));
+/// pacman's own database: its package lists (`sync`) and the installed packages (`local`).
+const SYSTEM_DB: &str = "/var/lib/pacman";
+
+/// How long a check waits for one already running (Agora's and Settings' at once) before it gives up: a failed refresh.
+const LOCK_WAIT: Duration = Duration::from_secs(120);
+
+/// The private database's folder: `yggdrasil/updates` in the user's cache (`$XDG_CACHE_HOME` when it is absolute, else
+/// `~/.cache`). None without a home.
+fn private_folder() -> Option<PathBuf> {
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()).map(|h| h.join(".cache")))?;
+    Some(cache.join("yggdrasil/updates"))
+}
+
+/// The checks' lock, the file `lock` in `folder`, taken within `wait` (looked at five times a second): a check waits for the
+/// one running, as pacman refuses to sync a database another pacman is syncing (its db.lck). None when it is not had in time
+/// or the file cannot be opened. The kernel lets go of it when every holder has ended, however it ended.
+fn lock(folder: &Path, wait: Duration) -> Option<File> {
+    let file = File::options().read(true).write(true).create(true).truncate(false).open(folder.join("lock")).ok()?;
+    let until = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(200)),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// The lock handed to a child as its standard input (it reads nothing there): the lock stays held until the child has ended,
+/// even when the program that started it ends first. A check's `pacman -Sy` runs so, so a later check waits for it instead of
+/// clearing the db.lck it still holds (ready_db).
+fn held_by_child(lock: &File) -> Stdio {
+    lock.try_clone().map(Stdio::from).unwrap_or_else(|_| Stdio::null())
+}
+
+/// The private database `db` in `folder` made ready for a check, under the lock: the lists of pacman's own database `system`
+/// brought into `db/sync` (bring_lists), `db/local` a link to its installed packages (read only), and a `db/db.lck` removed.
+/// pacman leaves that file behind when it is killed, and refuses every later sync while it is there; no other check runs while
+/// the lock is held and a check's pacman holds the lock until it ends (held_by_child), so here it can only be such a leftover.
+/// None when the database cannot be made.
+fn ready_db(folder: &Path, system: &Path) -> Option<PathBuf> {
+    let db = folder.join("db");
+    std::fs::create_dir_all(db.join("sync")).ok()?;
+    let (local, installed) = (db.join("local"), system.join("local"));
+    if std::fs::read_link(&local).ok().as_deref() != Some(installed.as_path()) {
+        let _ = std::fs::remove_file(&local);
+        std::os::unix::fs::symlink(&installed, &local).ok()?;
+    }
+    let _ = std::fs::remove_file(db.join("db.lck"));
+    bring_lists(&system.join("sync"), &db.join("sync"));
+    Some(db)
+}
+
+/// The system's package lists (each `REPO.db` in pacman's sync folder `from`) brought into the private sync folder `to`: a list
+/// the private folder lacks or has an older copy of (the system synced since) is copied with its time (copy_list); a newer
+/// private copy, fetched by an earlier check, stays, so pacman downloads it again only when a mirror has a newer one. Anything
+/// else in `to` is removed: the list of a repository the system no longer has, a download folder a killed pacman left. The
+/// signatures and the `.files` lists are not brought (the private pacman.conf checks no signatures; only `pacman -F` reads the
+/// `.files` lists). Nothing changes when `from` cannot be read.
+fn bring_lists(from: &Path, to: &Path) {
+    let Ok(rd) = std::fs::read_dir(from) else { return };
+    let lists: Vec<_> =
+        rd.flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().ends_with(".db") && from.join(n).is_file()).collect();
+    for name in &lists {
+        let (system, own) = (from.join(name), to.join(name));
+        let Ok(time) = std::fs::metadata(&system).and_then(|m| m.modified()) else { continue };
+        if std::fs::metadata(&own).and_then(|m| m.modified()).is_ok_and(|t| t >= time) {
+            continue;
+        }
+        // removed first: a read-only copy cannot be written over; a copy cut short goes too, or its time (now) would keep it
+        let _ = std::fs::remove_file(&own);
+        if copy_list(&system, &own).is_err() {
+            let _ = std::fs::remove_file(&own);
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(to) {
+        for e in rd.flatten().filter(|e| !lists.contains(&e.file_name())) {
+            let _ =
+                if e.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
         }
     }
 }
@@ -113,22 +197,19 @@ fn output(cmd: &str, args: &[&str]) -> String {
 }
 
 /// Asks the repositories what can be updated (needs the network; a few seconds), with the download size when `size` is set.
-/// Without a private copy (no runtime folder to write) it reads pacman's own databases as they are.
+/// Without the private database (no cache folder to write, or another check held the lock longer than LOCK_WAIT) it reads
+/// pacman's own databases as they are, and `refreshed` is false.
 pub fn check_repos(size: bool) -> Check {
-    let run_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
-    let tmp = run_dir.join(format!("yggdrasil-updates-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let made =
-        std::fs::create_dir_all(tmp.join("sync")).is_ok() && std::os::unix::fs::symlink("/var/lib/pacman/local", tmp.join("local")).is_ok();
+    let folder = private_folder().filter(|f| std::fs::create_dir_all(f).is_ok());
+    let private = folder.as_deref().and_then(|f| Some((lock(f, LOCK_WAIT)?, ready_db(f, Path::new(SYSTEM_DB))?)));
     let mut check = Check::default();
-    if made {
-        copy_sync(Path::new("/var/lib/pacman/sync"), &tmp.join("sync"));
-        let db = tmp.to_string_lossy().into_owned();
-        let conf_path = tmp.join("pacman.conf");
+    if let Some((lock, db)) = private {
+        let conf_path = db.join("pacman.conf");
         let _ = std::fs::write(&conf_path, unsigned_conf(&std::fs::read_to_string("/etc/pacman.conf").unwrap_or_default()));
-        let cf = conf_path.to_string_lossy().into_owned();
+        let (db, cf) = (db.to_string_lossy().into_owned(), conf_path.to_string_lossy().into_owned());
         check.refreshed = Command::new("fakeroot")
             .args(["--", "pacman", "-Sy", "--config", &cf, "--dbpath", &db, "--logfile", "/dev/null"])
+            .stdin(held_by_child(&lock))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -141,7 +222,6 @@ pub fn check_repos(size: bool) -> Check {
     } else {
         check.updates = parse_updates(&output("pacman", &["-Qu"]), false);
     }
-    let _ = std::fs::remove_dir_all(&tmp);
     check.updates.sort_by(|a, b| a.name.cmp(&b.name));
     check
 }
@@ -170,32 +250,152 @@ mod tests {
         assert!(parse_download("").is_empty());
     }
 
-    /// The private copy of the sync folder keeps each list's time (YGG-496): pacman's `-Sy` asks a mirror for a list only when
-    /// it is newer than the file (If-Modified-Since), so copies dated now heard "up to date" from every mirror and the check saw
-    /// only what the system's own last sync had seen. Every entry is copied as before, a signature (read-only here) too; a folder
-    /// is left out. The read-only signature catches a copy_list that sets the time through a write handle only when the test runs
-    /// without root: root opens a read-only file for writing anyway (CI's container runs this as root, so there it proves less).
+    /// A folder of the test's own, empty.
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("yggdrasil-updates-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn at(secs: u64) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    /// A package list with `text` in it, dated `secs`.
+    fn list(path: &Path, text: &str, secs: u64) {
+        std::fs::write(path, text).unwrap();
+        File::options().write(true).open(path).unwrap().set_modified(at(secs)).unwrap();
+    }
+
+    fn mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut n: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        n.sort();
+        n
+    }
+
+    /// The private lists are kept between checks (YGG-496): one an earlier check fetched stays while the system's is older, so
+    /// pacman asks the mirrors with its time and downloads it again only when they have a newer one (a fresh copy for every
+    /// check downloaded every list newer than the system's at every check). A list the system synced since comes in with its
+    /// time (a copy dated now would hear "up to date" from every mirror), and so does one the private folder lacks; one of the
+    /// same time stays as it is. A removed repository's list and a download folder a killed pacman left go; signatures and the
+    /// `.files` lists are not brought. The read-only lists catch a copy that sets the time through a write handle, or writes over
+    /// a read-only copy, only when the test runs without root (CI's container runs it as root, so there it proves less).
     #[test]
-    fn the_private_copy_keeps_each_lists_time() {
-        let dir = std::env::temp_dir().join(format!("yggdrasil-updates-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let (sync, copy) = (dir.join("sync"), dir.join("copy"));
-        std::fs::create_dir_all(sync.join("download-left")).unwrap();
-        std::fs::create_dir_all(&copy).unwrap();
-        let time = |s: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
-        let lists = [("core.db", 1_795_687_200), ("extra.db", 1_795_690_800), ("extra.db.sig", 1_795_690_801)];
-        for (name, t) in lists {
-            std::fs::write(sync.join(name), name).unwrap();
-            std::fs::File::options().write(true).open(sync.join(name)).unwrap().set_modified(time(t)).unwrap();
+    fn the_private_lists_are_kept_and_brought_up_to_the_systems() {
+        let d = folder("lists");
+        let (system, own) = (d.join("system"), d.join("own"));
+        std::fs::create_dir_all(system.join("download-left")).unwrap();
+        std::fs::create_dir_all(own.join("download-XyZ12a")).unwrap();
+        list(&system.join("core.db"), "the system's core", 1_000);
+        list(&system.join("extra.db"), "the system's extra", 2_000);
+        mode(&system.join("extra.db"), 0o444);
+        list(&system.join("multilib.db"), "the system's multilib", 3_000);
+        list(&system.join("extra.db.sig"), "a signature", 2_000);
+        list(&system.join("extra.files"), "the files list", 2_000);
+        list(&own.join("core.db"), "core, fetched by an earlier check", 1_500);
+        list(&own.join("extra.db"), "an older extra", 500);
+        mode(&own.join("extra.db"), 0o444);
+        list(&own.join("gone.db"), "a removed repository's", 900);
+        bring_lists(&system, &own);
+        let kept = [
+            ("core.db", "core, fetched by an earlier check", 1_500),
+            ("extra.db", "the system's extra", 2_000),
+            ("multilib.db", "the system's multilib", 3_000),
+        ];
+        for (name, text, secs) in kept {
+            assert_eq!(std::fs::read_to_string(own.join(name)).unwrap(), text, "{name}");
+            assert_eq!(std::fs::metadata(own.join(name)).unwrap().modified().unwrap(), at(secs), "{name}'s time");
         }
-        std::fs::set_permissions(sync.join("extra.db.sig"), std::os::unix::fs::PermissionsExt::from_mode(0o444)).unwrap();
-        copy_sync(&sync, &copy);
-        for (name, t) in lists {
-            assert_eq!(std::fs::read_to_string(copy.join(name)).unwrap(), name);
-            assert_eq!(std::fs::metadata(copy.join(name)).unwrap().modified().unwrap(), time(t), "{name} keeps its time");
+        assert_eq!(names(&own), ["core.db", "extra.db", "multilib.db"]);
+        list(&own.join("multilib.db"), "multilib, fetched by an earlier check", 3_000);
+        bring_lists(&system, &own);
+        assert_eq!(std::fs::read_to_string(own.join("multilib.db")).unwrap(), "multilib, fetched by an earlier check", "the same time");
+        bring_lists(&d.join("missing"), &own);
+        assert_eq!(names(&own), ["core.db", "extra.db", "multilib.db"], "a system folder that cannot be read changes nothing");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The private database made ready under the lock (YGG-496): a db.lck a killed pacman left is removed (pacman refuses every
+    /// sync while it is there, so one check killed at the wrong moment would stop every later one), `local` links to the
+    /// system's installed packages (made again when it leads elsewhere), and the system's lists are in.
+    #[test]
+    fn a_killed_pacmans_db_lck_is_cleared() {
+        let d = folder("ready");
+        let (system, own) = (d.join("system"), d.join("own"));
+        std::fs::create_dir_all(system.join("sync")).unwrap();
+        std::fs::create_dir_all(system.join("local")).unwrap();
+        list(&system.join("sync/core.db"), "the system's core", 1_000);
+        std::fs::create_dir_all(own.join("db")).unwrap();
+        std::fs::write(own.join("db/db.lck"), "").unwrap();
+        mode(&own.join("db/db.lck"), 0o000);
+        let _held = lock(&own, Duration::ZERO).unwrap();
+        let db = ready_db(&own, &system).unwrap();
+        assert_eq!(db, own.join("db"));
+        assert!(std::fs::symlink_metadata(db.join("db.lck")).is_err(), "the leftover db.lck is gone");
+        assert_eq!(std::fs::read_link(db.join("local")).unwrap(), system.join("local"));
+        assert_eq!(std::fs::metadata(db.join("sync/core.db")).unwrap().modified().unwrap(), at(1_000));
+        std::fs::remove_file(db.join("local")).unwrap();
+        std::os::unix::fs::symlink(d.join("elsewhere"), db.join("local")).unwrap();
+        assert_eq!(ready_db(&own, &system).as_ref(), Some(&db));
+        assert_eq!(std::fs::read_link(db.join("local")).unwrap(), system.join("local"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// One check at a time (YGG-496): Agora's and Settings' together would sync the one private database at once, and pacman
+    /// refuses a sync while another holds its db.lck. A second check waits and has the lock as soon as the first lets go; one that
+    /// cannot have it in time gives up instead of hanging; several at once never overlap.
+    #[test]
+    fn one_check_at_a_time() {
+        let d = folder("lock");
+        let first = lock(&d, Duration::ZERO).unwrap();
+        let t = Instant::now();
+        assert!(lock(&d, Duration::from_millis(500)).is_none(), "not while the first holds it");
+        let waited = t.elapsed();
+        assert!(waited >= Duration::from_millis(500) && waited < Duration::from_secs(5), "waited its time, then gave up: {waited:?}");
+        let waiting = std::thread::spawn({
+            let d = d.clone();
+            move || lock(&d, Duration::from_secs(30)).is_some()
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        drop(first);
+        assert!(waiting.join().unwrap(), "had once the first let go");
+        let inside = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let checks: Vec<_> = (0..3)
+            .map(|_| {
+                let (d, inside) = (d.clone(), inside.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..3 {
+                        let _held = lock(&d, Duration::from_secs(30)).unwrap();
+                        assert!(!inside.swap(true, std::sync::atomic::Ordering::SeqCst), "two checks at once");
+                        std::thread::sleep(Duration::from_millis(20));
+                        inside.store(false, std::sync::atomic::Ordering::SeqCst);
+                    }
+                })
+            })
+            .collect();
+        for c in checks {
+            c.join().unwrap();
         }
-        assert!(!copy.join("download-left").exists());
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A check's pacman holds the lock until it ends, also when the program that started it ended first (Agora closed during a
+    /// check): a later check waits for it instead of taking its db.lck for a leftover. `sleep` stands in for pacman.
+    #[test]
+    fn a_checks_pacman_holds_the_lock_until_it_ends() {
+        let d = folder("child");
+        let held = lock(&d, Duration::ZERO).unwrap();
+        let mut pacman = Command::new("sleep").arg("2").stdin(held_by_child(&held)).spawn().unwrap();
+        drop(held);
+        assert!(lock(&d, Duration::ZERO).is_none(), "held while it runs");
+        pacman.wait().unwrap();
+        assert!(lock(&d, Duration::ZERO).is_some(), "free once it ended");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
