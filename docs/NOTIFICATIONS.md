@@ -37,6 +37,12 @@ Only one program can own the name `org.freedesktop.Notifications`. What decides 
   autostart and the crash recovery look after, never a second one beside them. dbus-broker passes the escaped name to systemd as
   written (checked with a test unit). Its `Exec=labyrinth-notify-activate` stays for a D-Bus daemon without systemd
   activation: it starts the panel if it is not running and waits until the panel owns the name.
+- That unit starts only inside a graphical session: its drop-in has `Requisite=graphical-session.target`. When a notification
+  is sent while I am signed in on a text console alone (a tty), D-Bus's start of the panel is refused before the panel runs and
+  no unit is left failed (before, the panel started there with no display, ended, and its restarts left the unit failed). In
+  Safe Mode, which stops the graphical session's target, a notification no longer starts the installed panel beside Safe Mode's
+  own. `packages/panel/tests/units.rs` asks systemd's own test mode: started alone, as D-Bus starts it, the unit needs an active
+  graphical session; started with the session, it starts with it.
 - The panel also asks to replace an owner that allows it and retries every 10 s.
 - Tested on my machine: with the panel killed, `notify-send` started the panel through D-Bus and the notification landed.
 
@@ -73,6 +79,8 @@ GetCapabilities, which is how such an app knows it may.
 - A reply is typed on the pop-up only: the kept list (Fylgja's section, the pane and the Windows-style notification centre)
   shows no reply field, as it shows no buttons either.
 - Heimdall's alerts can show twice when Heimdall replays its session's alerts after a restart.
+- A notification sent while I am signed in on a text console alone (no desktop session) is neither shown nor kept: the panel,
+  which keeps them, runs only in a graphical session.
 
 ## The Windows-style layout's notification centre
 The taskbar's date and time button carries a bell with the unread count; it, and Super+N, open the notification centre beside
