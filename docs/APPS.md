@@ -35,15 +35,17 @@ marked "Look-alike name": [MARKETPLACE.md](MARKETPLACE.md).
 
 Plain text in tabs, laid out like Windows 11's Notepad. Every tab is kept on disk as it is typed, so closing never asks to save
 and the tabs come back after a restart or a crash. Markdown files open formatted (headings, lists, tables, pictures, code), and
-Ctrl + E switches a tab to its source and back: [packages/notes](../packages/notes/README.md).
+Ctrl + E switches a tab to its source and back. It is Saga, which has its own repository:
+[Artifex-Technologies/Saga](https://github.com/Artifex-Technologies/Saga) (the keys: its
+[docs/KEYS.md](https://github.com/Artifex-Technologies/Saga/blob/main/docs/KEYS.md)).
 
-![Notes](../assets/screenshots/notes.png)
+![Notes](https://github.com/Artifex-Technologies/Saga/raw/main/docs/screenshots/notes.png)
 
 A Markdown file formatted, and the same file as its source after Ctrl + E:
 
-![Notes: a Markdown file formatted](../assets/screenshots/notes-markdown.png)
+![Notes: a Markdown file formatted](https://github.com/Artifex-Technologies/Saga/raw/main/docs/screenshots/notes-markdown.png)
 
-![Notes: the same file as Markdown source](../assets/screenshots/notes-markdown-source.png)
+![Notes: the same file as Markdown source](https://github.com/Artifex-Technologies/Saga/raw/main/docs/screenshots/notes-markdown-source.png)
 
 ## Calculator
 
