@@ -29,23 +29,20 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   shield when the assistant approved them), "You're up to date" or "6 updates available" with "Last checked: Today, 21:20"
   (12- or 24-hour as the panel's clock), and Check for updates. Checking needs no root and never touches pacman's own
   databases: it is Agora's checker, moved into `packages/updates` (yggdrasil-updates) so both use one, which refreshes a
-  private copy of the sync databases with `fakeroot pacman -Sy --dbpath`, as checkupdates does, and asks `pacman -Sup` for
-  each package's download size and repository. The private copy is kept between checks in `~/.cache/yggdrasil/updates/db`
-  (on disk): a system list comes in with its time where the copy's own is missing or was written before it, the system
-  having synced since (pacman asks a mirror only for a list newer than its file, so copies dated now would find every list
-  "up to date" and show only what the system's last sync knew), and a list an earlier check fetched after it stays, so a
-  check downloads only the lists the mirrors changed since. Which was written last decides, not the lists' dates, so a
-  system synced back to an older list (a lagging mirror, the archive) is followed. Its folders are held open while a check
-  works in them, so a link put there by another program never leads the check's own reads, writes or removals elsewhere;
-  pacman itself is given the folder by its path. The copy of pacman.conf, which names the command pacman downloads with,
-  is never in the cache: each check writes its own in a folder of the session's runtime folder (`$XDG_RUNTIME_DIR`), which
-  a sandboxed app cannot reach, and removes it when it ends. So another program that can write the cache can make a check
-  show wrong updates, but never make it run anything. One check runs at a time, Agora's or Settings'; one that waits over
-  two minutes for the other shows what the other has at hand, marked "(another update check was still running)". One that
-  cannot use the private copy otherwise (no runtime or cache folder, a write that fails, as on a full disk) shows what
-  pacman's own databases know, never a private copy left as it was, marked as when the servers do not answer. Both give the
-  download sizes. The page checks when it opens if the last check is over 15 minutes old (and updates are not paused), and
-  on the button; never in the background (there is no timer). The last answer is kept in
+  private pacman database with `fakeroot pacman -Sy --dbpath`, as checkupdates does, and asks `pacman -Sup` for each package's
+  download size and repository. The private database is kept between checks in the session's runtime folder
+  (`$XDG_RUNTIME_DIR/yggdrasil-updates`: in memory, the user's alone, removed at logout; a sandboxed app cannot reach it unless
+  it is given that very folder). Each of its package lists that the system's own is up to date for is a link to the system's
+  list, so it takes no memory: pacman asks a mirror only for a list newer than its file, which for a link is the system list's
+  time, and writes a newer one beside the link and renames it over it (the system's list is never written). Only those newer
+  lists take memory, and the next check keeps them, so it downloads only what the mirrors changed since. A system list is linked
+  in again where the private one was written before it (the system synced since); which was written last decides, not the lists'
+  dates, so a system synced back to an older list (a lagging mirror, the archive) is followed. The private pacman.conf is
+  written whole by each check. One check runs at a time, Agora's or Settings'; one that waits over two minutes for the other
+  shows what the other has at hand, marked "(another update check was still running)". One that cannot use the private database
+  otherwise (no runtime folder, a list that cannot be linked in) shows what pacman's own databases know, marked as when the
+  servers do not answer. Both give the download sizes. The page checks when it opens if the last check is over 15 minutes old
+  (and updates are not paused), and on the button; never in the background (there is no timer). The last answer is kept in
   `~/.cache/yggdrasil/system-updates`, so the page shows it at once. **More options**:
   - **Available Updates** (the count): every update with old -> new version, size ("downloaded" when pacman's cache has it)
     and repository, grouped Kernel, Drivers and firmware, System (the core repositories), Apps and libraries; "Update in
