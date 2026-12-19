@@ -127,17 +127,17 @@ The Marketplace is shared by Labyrinth OS and LykanOS (the Artifex ecosystem; [L
 The Updates page does not trust pacman's local database, which is only as fresh as the last `pacman -Sy`. It looks for itself,
 in the background and again every half hour while the window is open: the repositories through a private copy of the sync
 databases (like `checkupdates`; kept between checks in `~/.cache/yggdrasil/updates/db`, on disk, shared with Settings >
-General > Software Update, one check at a time, and one that waits over two minutes for the other reads the last private copy as
-it is, without a refresh; the system's lists come in with their times only where the copy's are missing or were written before
-them, because pacman asks a mirror only for a list newer than its file: copies dated now would be "up to date" everywhere, and a
-list an earlier check fetched afterwards is not downloaded again until a mirror has a newer one; refreshed under `fakeroot` with
-a copy of pacman.conf that does not check signatures, because without root the keyring cannot be read, and leaves out
-`DownloadUser`, as pacman cannot switch to that user without root; the list is only names and versions, the update itself still
-checks everything), and the AUR with `yay -Qua`. **The system's own builds** (the `local_builds` list in its catalog and the
-folders in the integration's `own_builds`, on Labyrinth `/usr/share/labyrinth/pkgbuilds`: Sarina, Heimdall, Limbo, the WhiteSur
-themes ...) are left out, because the AUR has unrelated packages with the same names (a different `heimdall-git`, a different
-WhiteSur version). "Update all" is one run of `yay -Syu --noconfirm --sudo /usr/lib/agora/sudo --ignore <those>`: yay's root
-steps go through
+General > Software Update, one check at a time, and one that waits over two minutes for the other reads the private copy as the
+other has it, without a refresh, while one that cannot use it otherwise reads pacman's own databases; the system's lists come in
+with their times only where the copy's are missing or were written before them, because pacman asks a mirror only for a list
+newer than its file: copies dated now would be "up to date" everywhere, and a list an earlier check fetched afterwards is not
+downloaded again until a mirror has a newer one; refreshed under `fakeroot` with a copy of pacman.conf that does not check
+signatures, because without root the keyring cannot be read, and leaves out `DownloadUser`, as pacman cannot switch to that user
+without root; the list is only names and versions, the update itself still checks everything), and the AUR with
+`yay -Qua`. **The system's own builds** (the `local_builds` list in its catalog and the folders in the integration's
+`own_builds`, on Labyrinth `/usr/share/labyrinth/pkgbuilds`: Sarina, Heimdall, Limbo, the WhiteSur themes ...) are left out,
+because the AUR has unrelated packages with the same names (a different `heimdall-git`, a different WhiteSur version). "Update
+all" is one run of `yay -Syu --noconfirm --sudo /usr/lib/agora/sudo --ignore <those>`: yay's root steps go through
 `pkg-root`, which turns yay's refresh (`pacman -S -y`) into a full repository upgrade (a refresh alone would leave the system half
 updated), then installs the AUR builds (`pacman -U`, package files only, `--config /etc/pacman.conf` only). Because one process asks
 for every step, the password box asks once: the polkit action `org.yggdrasil.agora.packages` (`auth_admin_keep`, for

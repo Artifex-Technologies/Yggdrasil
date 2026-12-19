@@ -37,11 +37,12 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   check downloads only the lists the mirrors changed since. Which was written last decides, not the lists' dates, so a
   system synced back to an older list (a lagging mirror, the archive) is followed. Its folders are held open while a check
   works in them, so a link put there by another program never leads the check's writes or removals elsewhere. One check
-  runs at a time, Agora's or Settings'; one that waits over two minutes for the other (or finds no usable private copy)
-  shows what the last private copy, else pacman's own databases, know, with the download sizes, marked as when the servers
-  do not answer. The page checks when it opens if the last check is over 15 minutes old (and updates are not paused), and
-  on the button; never in the background (there is no timer). The last answer is kept in
-  `~/.cache/yggdrasil/system-updates`, so the page shows it at once. **More options**:
+  runs at a time, Agora's or Settings'; one that waits over two minutes for the other shows what the other has at hand,
+  marked "(another update check was still running)". One that cannot use the private copy otherwise (no cache folder, a
+  write that fails, as on a full disk) shows what pacman's own databases know, never a private copy left as it was, marked
+  as when the servers do not answer. Both give the download sizes. The page checks when it opens if the last check is over
+  15 minutes old (and updates are not paused), and on the button; never in the background (there is no timer). The last
+  answer is kept in `~/.cache/yggdrasil/system-updates`, so the page shows it at once. **More options**:
   - **Available Updates** (the count): every update with old -> new version, size ("downloaded" when pacman's cache has it)
     and repository, grouped Kernel, Drivers and firmware, System (the core repositories), Apps and libraries; "Update in
     Agora" opens Agora's Updates, which installs them (one administrator password, its progress and cancel). Settings runs no

@@ -9,8 +9,8 @@
 //!   before. It runs when the page opens if the last check is more than 15 minutes old and updates are not paused, and on
 //!   "Check for updates"; never in the background, never on a timer.
 //! - **Kept** between openings in `$XDG_CACHE_HOME/yggdrasil/system-updates` (a few lines: "checked SECONDS", "download BYTES",
-//!   "offline" when the servers did not answer, then one "name old -> new SIZE REPO" per update), so the page shows the last
-//!   answer at once.
+//!   "offline" when the servers did not answer, "busy" when another update check was still running, then one "name old -> new
+//!   SIZE REPO" per update), so the page shows the last answer at once.
 //! - **Installing** is Agora's (its Updates page: one administrator password, its progress and cancel); Settings runs no package
 //!   command itself.
 //! - **Validated before installing**: Sarina (an optional component) is to try updates in a Limbo guest first (her
@@ -54,6 +54,9 @@ pub struct State {
     pub download: u64,
     /// The update servers did not answer that time: the list is what pacman last knew.
     pub offline: bool,
+    /// Another update check (Agora's, or another window's) was still running, so this one showed what that one had at hand,
+    /// without asking the servers (`offline` too).
+    pub busy: bool,
     /// Read when the page opens or checks, not kept.
     pub validation: Validation,
 }
@@ -133,6 +136,7 @@ pub fn parse_cache(text: &str) -> State {
             ["checked", t] => s.checked = t.parse().unwrap_or(0),
             ["download", b] => s.download = b.parse().unwrap_or(0),
             ["offline"] => s.offline = true,
+            ["busy"] => s.busy = true,
             [name, old, "->", new, rest @ ..] => s.updates.push(Update {
                 name: name.to_string(),
                 old: old.to_string(),
@@ -151,6 +155,9 @@ pub fn cache_text(s: &State) -> String {
     let mut t = format!("checked {}\ndownload {}\n", s.checked, s.download);
     if s.offline {
         t.push_str("offline\n");
+    }
+    if s.busy {
+        t.push_str("busy\n");
     }
     for u in &s.updates {
         t.push_str(format!("{} {} -> {} {} {}", u.name, u.old, u.new, u.size, u.repo).trim_end());
@@ -184,11 +191,12 @@ pub fn check() -> State {
         let d = parse_download(&crate::sys::run("pacman", &["-Sup", "--print-format", "%n %r %s"]).unwrap_or_default());
         let download = add_sizes(&mut updates, &d);
         let validation = validation(&updates);
-        return State { checked: yggdrasil_updates::pause::now(), updates, download, offline: false, validation };
+        return State { checked: yggdrasil_updates::pause::now(), updates, download, offline: false, busy: false, validation };
     }
     let c = yggdrasil_updates::check_repos(true);
     let validation = validation(&c.updates);
-    let s = State { checked: yggdrasil_updates::pause::now(), updates: c.updates, download: c.download, offline: !c.refreshed, validation };
+    let (checked, offline) = (yggdrasil_updates::pause::now(), !c.refreshed);
+    let s = State { checked, updates: c.updates, download: c.download, offline, busy: c.busy, validation };
     if let Some(p) = cache_path() {
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
@@ -219,13 +227,16 @@ pub fn headline(s: &State, checking: bool) -> String {
     }
 }
 
-/// The line under it: "Last checked: Today, 2:14 PM" (and when the servers did not answer).
+/// The line under it: "Last checked: Today, 2:14 PM" (and when another check was still running, or the servers did not
+/// answer).
 pub fn last_checked(s: &State, now: i64, clock_24h: bool) -> String {
     if s.checked == 0 {
         return "Last checked: never".into();
     }
     let when = checked_at(s.checked, now, clock_24h);
-    if s.offline {
+    if s.busy {
+        format!("Last checked: {when} (another update check was still running)")
+    } else if s.offline {
         format!("Last checked: {when} (the update servers did not answer)")
     } else {
         format!("Last checked: {when}")
@@ -305,9 +316,14 @@ mod tests {
             updates: vec![k, up("mesa", "1:25.2-1", "1:25.3-1")],
             download: 182_000_000,
             offline: true,
+            busy: false,
             validation: Validation::Hidden,
         };
         assert_eq!(parse_cache(&cache_text(&s)), s);
+        assert!(!cache_text(&s).contains("busy"));
+        let busy = State { busy: true, ..s.clone() };
+        assert!(cache_text(&busy).lines().any(|l| l == "busy"), "a line of its own");
+        assert_eq!(parse_cache(&cache_text(&busy)), busy);
         assert_eq!(parse_cache(""), State::default());
         let odd = parse_cache("checked soon\ndownload -5\nnoise\nzlib 1.3-1 -> 1.3.1-1\n");
         assert_eq!((odd.checked, odd.download, odd.updates.len()), (0, 0, 1));
@@ -335,6 +351,8 @@ mod tests {
         assert_eq!(headline(&s, false), "2 updates available");
         s.offline = true;
         assert!(last_checked(&s, s.checked + 60, true).ends_with("(the update servers did not answer)"));
+        s.busy = true;
+        assert!(last_checked(&s, s.checked + 60, true).ends_with("(another update check was still running)"));
         assert!(
             checked_at(s.checked, s.checked + 86_400, true).starts_with("Yesterday, ")
                 || checked_at(s.checked, s.checked + 86_400, true).starts_with("Today, ")

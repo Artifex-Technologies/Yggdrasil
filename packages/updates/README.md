@@ -16,9 +16,11 @@ kept, and the next check brings it in). Before that, what a killed check or pacm
 Each folder of the private database is opened once and held, and the check's own reads, writes and removals in it go
 through the open folder, so a folder another program swaps for a link never leads them elsewhere; `yggdrasil` is shared
 with the other apps and never replaced (when it is not a real folder, there is no private database). pacman itself is given
-the database by its path. One check runs at a time (the lock `~/.cache/yggdrasil/updates/lock`). Without the private
-database, or when the lock is not had within two minutes, a check reads an earlier check's private database as it is, else
-pacman's own, both with the download sizes, and says the refresh failed. See the doc comment in `src/lib.rs`.
+the database by its path. One check runs at a time (the lock `~/.cache/yggdrasil/updates/lock`). A check that does not have
+the lock within two minutes reads the private database as the other check has it and says so (`busy`). Every other way the
+private database cannot be used (no cache folder, `yggdrasil` not a real folder, a write that fails, as on a full disk) has a
+check read pacman's own databases, never a private copy left as it was. Both ask the download sizes, and both say the refresh
+failed. See the doc comment in `src/lib.rs`.
 
 `copy_list` (a package list copied with its time: pacman asks a mirror only for a list newer than its file) is shared with the
 installer. It too writes the whole list beside its place, flushes it and renames it in, so a copy that fails partway (a full
