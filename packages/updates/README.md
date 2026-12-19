@@ -9,7 +9,8 @@ the user's alone (0700) and removed at logout, and a sandboxed app cannot reach 
 `$XDG_RUNTIME_DIR` there is no private database and pacman's own is read. The folder holds the checks' `lock`, the private
 `pacman.conf` (no signature checks and no `DownloadUser`, written whole by each check) and `db`: `db/local`, a link to the
 installed packages, and `db/sync`, the package lists. A link or a file in the place of `yggdrasil-updates`, `db` or `db/sync` is
-removed and the folder made; a folder of another user's is never used.
+removed and the folder made; a folder of another user's is never used. A link in the place of the lock is removed; a missing
+lock is only made, so two checks that start together never both run.
 
 Each private list the system's own is up to date for is a link to the system's list (`/var/lib/pacman/sync/REPO.db`), so it
 takes no memory. pacman asks a mirror only for a list newer than its file, which for a link is the system list's time, so a

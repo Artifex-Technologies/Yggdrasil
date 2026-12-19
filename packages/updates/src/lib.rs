@@ -267,10 +267,12 @@ fn private_db(private: &Path, system: &Path, conf: &str, wait: Duration) -> Opti
 /// The checks' lock, the file `path`, taken within `wait` (looked at five times a second): a check waits for the one running,
 /// as pacman refuses to sync a database another pacman is syncing (its db.lck). Ready with the lock, Busy when it is not had
 /// in time, None when the file cannot be opened or locked. The kernel lets go of it when every holder has ended, however it
-/// ended. A link (or anything else but a file) in its place is removed first, so the lock is never made or taken through a
-/// link.
+/// ended. A link (or anything else there that is not a file) in its place is removed first, so the lock is never made or
+/// taken through a link; a missing one is only made. Were a missing one removed too, two checks starting together on a
+/// session's first check could both run: one makes the file and locks it, the other removes it, makes a new one and locks
+/// that.
 fn lock(path: &Path, wait: Duration) -> Option<Private> {
-    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
         let _ = std::fs::remove_file(path);
     }
     let file = File::options().read(true).write(true).create(true).truncate(false).open(path).ok()?;
@@ -820,6 +822,56 @@ mod tests {
         for c in checks {
             c.join().unwrap();
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Checks that start together on a session's first check, when there is no lock file yet, never both have the lock
+    /// (YGG-496): before, each removed whatever was not a file at the lock's name, a missing one too, so one could remove the
+    /// file another had just made and locked, make a new one and lock that, and both ran at once on the one database. Here
+    /// four checks start at once in a fresh folder, round after round, and each that has the lock counts itself in until all
+    /// four have tried.
+    #[test]
+    fn checks_starting_together_never_both_have_the_lock() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::{Arc, Barrier};
+        const CHECKS: usize = 4;
+        const ROUNDS: usize = 1_000;
+        let d = folder("together");
+        for round in 0..ROUNDS {
+            std::fs::create_dir(d.join(round.to_string())).unwrap();
+        }
+        let (start, tried) = (Arc::new(Barrier::new(CHECKS)), Arc::new(Barrier::new(CHECKS)));
+        // how many have the lock now, the most that ever had it at once, and how many had it in all
+        let (now, most, had) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let checks: Vec<_> = (0..CHECKS)
+            .map(|_| {
+                let (d, start, tried) = (d.clone(), start.clone(), tried.clone());
+                let (now, most, had) = (now.clone(), most.clone(), had.clone());
+                std::thread::spawn(move || {
+                    for round in 0..ROUNDS {
+                        let path = d.join(round.to_string()).join("lock");
+                        start.wait();
+                        // held until all have tried
+                        let taken = lock(&path, Duration::ZERO);
+                        let held = matches!(taken, Some(Private::Ready(_)));
+                        if held {
+                            most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+                            had.fetch_add(1, SeqCst);
+                        }
+                        tried.wait();
+                        if held {
+                            now.fetch_sub(1, SeqCst);
+                        }
+                        drop(taken);
+                    }
+                })
+            })
+            .collect();
+        for c in checks {
+            c.join().unwrap();
+        }
+        assert_eq!(most.load(SeqCst), 1, "never two checks at once");
+        assert_eq!(had.load(SeqCst), ROUNDS, "one check each round");
         let _ = std::fs::remove_dir_all(&d);
     }
 
