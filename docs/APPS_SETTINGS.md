@@ -31,13 +31,17 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   databases: it is Agora's checker, moved into `packages/updates` (yggdrasil-updates) so both use one, which refreshes a
   private copy of the sync databases with `fakeroot pacman -Sy --dbpath`, as checkupdates does, and asks `pacman -Sup` for
   each package's download size and repository. The private copy is kept between checks in `~/.cache/yggdrasil/updates/db`
-  (on disk): the system's lists come in with their times only where its own are missing or older (pacman asks a mirror only
-  for a list newer than its file, so copies dated now would find every list "up to date" and show only what the system's
-  last sync knew), and a list an earlier check fetched stays, so a check downloads only the lists the mirrors changed since.
-  One check runs at a time, Agora's or Settings'; one that waits over two minutes for the other shows what pacman's own
-  databases know, marked as when the servers do not answer. The page checks when it opens if the last check is over 15
-  minutes old (and updates are not paused), and on the button; never in the background (there is no timer). The last answer
-  is kept in `~/.cache/yggdrasil/system-updates`, so the page shows it at once. **More options**:
+  (on disk): a system list comes in with its time where the copy's own is missing or was written before it, the system
+  having synced since (pacman asks a mirror only for a list newer than its file, so copies dated now would find every list
+  "up to date" and show only what the system's last sync knew), and a list an earlier check fetched after it stays, so a
+  check downloads only the lists the mirrors changed since. Which was written last decides, not the lists' dates, so a
+  system synced back to an older list (a lagging mirror, the archive) is followed. Its folders are held open while a check
+  works in them, so a link put there by another program never leads the check's writes or removals elsewhere. One check
+  runs at a time, Agora's or Settings'; one that waits over two minutes for the other (or finds no usable private copy)
+  shows what the last private copy, else pacman's own databases, know, with the download sizes, marked as when the servers
+  do not answer. The page checks when it opens if the last check is over 15 minutes old (and updates are not paused), and
+  on the button; never in the background (there is no timer). The last answer is kept in
+  `~/.cache/yggdrasil/system-updates`, so the page shows it at once. **More options**:
   - **Available Updates** (the count): every update with old -> new version, size ("downloaded" when pacman's cache has it)
     and repository, grouped Kernel, Drivers and firmware, System (the core repositories), Apps and libraries; "Update in
     Agora" opens Agora's Updates, which installs them (one administrator password, its progress and cancel). Settings runs no
