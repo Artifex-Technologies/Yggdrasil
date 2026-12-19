@@ -708,9 +708,10 @@ impl Found {
     }
 }
 
-/// What can be updated right now: the repositories asked afresh through the shared checker (packages/updates: a private copy of the
-/// sync databases refreshed without root, like checkupdates does), the AUR through yay; the operating system's own builds and anything
-/// that would go backwards are left out, and what a full update would hold back is listed apart. Needs the network.
+/// What can be updated right now: the repositories asked afresh through the shared checker (packages/updates: a private
+/// database refreshed without root, like checkupdates does, kept in the runtime folder, the lists the system is up to date for
+/// linked to the system's own), the AUR through yay; the operating system's own builds and anything that would go backwards
+/// are left out, and what a full update would hold back is listed apart. Needs the network.
 pub fn check_updates() -> Found {
     let mut out = yggdrasil_updates::check_repos(false).updates;
     let skip = local_builds();

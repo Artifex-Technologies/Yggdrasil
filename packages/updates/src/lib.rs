@@ -141,10 +141,11 @@ pub fn state_folder(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     Some(base.join("yggdrasil"))
 }
 
-/// pacman.conf for the private copy: no signature checks, and the lists downloaded as the user. Without root the keyring cannot
-/// be read, so repositories that require signed databases (CachyOS's) would fail; this only lists names and versions, and the
-/// real update still checks everything. `DownloadUser` (Arch's pacman.conf has `DownloadUser = alpm` since pacman 7.0) has
-/// pacman switch to that user to download, which the check's `fakeroot pacman -Sy` cannot do: every refresh would fail.
+/// pacman.conf for the private database (kept in the runtime folder, the lists the system is up to date for linked to the
+/// system's own): no signature checks, and the lists downloaded as the user. Without root the keyring cannot be read, so
+/// repositories that require signed databases (CachyOS's) would fail; this only lists names and versions, and the real update
+/// still checks everything. `DownloadUser` (Arch's pacman.conf has `DownloadUser = alpm` since pacman 7.0) has pacman switch
+/// to that user to download, which the check's `fakeroot pacman -Sy` cannot do: every refresh would fail.
 pub fn unsigned_conf(conf: &str) -> String {
     conf.lines()
         .filter(|l| {
