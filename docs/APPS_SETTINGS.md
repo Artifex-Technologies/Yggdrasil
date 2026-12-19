@@ -38,10 +38,12 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   newer than its file, which for a link is the system list's time, and writes a newer one beside the link and renames it over it
   (the system's list is never written). Only those newer lists take memory, and the next check keeps them, so it downloads only
   what the mirrors changed since. A system list is linked in again where the private one was written before it (the system
-  synced since); which was written last decides, not the lists' dates, so a system synced back to an older list (a lagging
-  mirror, the archive) is followed. The private pacman.conf is written whole by each check. One check runs at a time, Agora's or
-  Settings'; one that waits over two minutes for the other shows what the other has at hand, marked "(another update check was
-  still running)", and Settings does not keep that answer, so the page checks again when it is next opened. One that cannot use
+  synced since) or is dated over ten minutes ahead; which was written last decides, not the lists' dates, so a system synced
+  back to an older list (a lagging mirror, the archive) is followed, and only a date to come counts (pacman asks the mirrors
+  with a list's date, so a mirror that answered once with a date to come would have every later check hear "not modified").
+  The private pacman.conf is written whole by each check. One check runs at a time, Agora's or Settings'; one that waits over
+  two minutes for the other shows what the other has at hand, marked "(another update check was still running)", and Settings
+  does not keep that answer, so the page checks again when it is next opened. One that cannot use
   the private database otherwise (no runtime folder of the user's alone, root, a list that cannot be linked in) shows what
   pacman's own databases know, marked as when the servers do not answer. Both give the download sizes. An update line whose name
   or versions hold anything but what package names and versions are made of is dropped. The page checks when it opens if the

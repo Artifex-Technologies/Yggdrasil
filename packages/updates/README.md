@@ -19,10 +19,12 @@ takes no memory. pacman asks a mirror only for a list newer than its file, which
 check downloads only the lists the mirrors changed since the system synced; pacman writes such a list beside the link and
 renames it over it, and the system's list is never written. Only those newer lists take memory, and the next check keeps them.
 Before each check, under the lock, a system list is linked in where the private one is missing, is neither a link to it nor a
-file, or is a file written before the system's list (the system synced since). Which was written last is told by the change
-times, not by the lists' dates, so a system synced back to an older list (a lagging mirror, the archive) is followed. What a
-killed check or pacman left goes (`.part` files and pacman's `download-*` folders in the sync folder, a `db.lck`), and nothing
-else.
+file, or is a file written before the system's list (the system synced since) or dated over ten minutes after now. Which was
+written last is told by the change times, not by the lists' dates, so a system synced back to an older list (a lagging mirror,
+the archive) is followed. Only a date to come counts: pacman asks the mirrors with a list's date (the mirror's Last-Modified),
+so a mirror that answered once with a date to come (a bad one, or a man in the middle) would otherwise have every later check
+hear "not modified" until the system synced. What a killed check or pacman left goes (`.part` files and pacman's `download-*`
+folders in the sync folder, a `db.lck`), and nothing else.
 
 One check runs at a time (the lock, which a check's pacman holds until it ends). A check that does not have the lock within two
 minutes reads the private database as the other check has it and says so (`busy`). Every other way the private database cannot

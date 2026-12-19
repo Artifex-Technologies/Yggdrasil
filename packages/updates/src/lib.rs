@@ -19,10 +19,13 @@
 //! the system's list is never written. Only those lists, newer than the system's, take memory, and they are kept, so a check
 //! soon after another mostly downloads none. Before each check, under the lock, a system list is linked in where the private
 //! one is missing, is neither a link to it nor a file (a link elsewhere, a folder), or is a file written before the system's
-//! list (the system synced since); a file written after it (an earlier check fetched it) stays. Which was written last
-//! decides (the change times), not the lists' own times, the mirrors' dates: after the system synced to an older list (a
-//! mirror that lags, a rollback to the archive), a newer private list would otherwise stay, and the check would list
-//! updates the system's mirror does not have.
+//! list (the system synced since) or dated over ten minutes after now (FUTURE_SLACK); a file written after it (an earlier
+//! check fetched it) stays. Which was written last decides (the change times), not the lists' own times, the mirrors'
+//! dates: after the system synced to an older list (a mirror that lags, a rollback to the archive), a newer private list
+//! would otherwise stay, and the check would list updates the system's mirror does not have. Only a date to come counts:
+//! pacman dates a list it fetches by the mirror's Last-Modified and asks with that date, so a mirror that answered once with
+//! a date to come (a bad one, or a man in the middle) would otherwise have every mirror answer "not modified", and every
+//! check say it refreshed, until the system synced.
 //!
 //! One check runs at a time (Agora's and Settings' may start together): the others wait for the lock, a file that is only
 //! made when it is missing, never removed then (a link in its place is), so two checks that start together lock the one
@@ -43,7 +46,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// One package that can be updated.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,6 +237,10 @@ const PRIVATE: &str = "yggdrasil-updates";
 /// without a refresh (Check::busy).
 const LOCK_WAIT: Duration = Duration::from_secs(120);
 
+/// How far after now a list an earlier check fetched may be dated and still be kept (bring_lists): enough for a mirror whose
+/// clock is a few minutes ahead. One dated later still gives way to the link to the system's list.
+const FUTURE_SLACK: Duration = Duration::from_secs(10 * 60);
+
 /// The session's runtime folder, for the private database of the user `uid`: `$XDG_RUNTIME_DIR` when it is that user's
 /// alone (users_alone). None otherwise, and then there is no private database: pacman's own databases are read.
 fn runtime_home(uid: u32) -> Option<PathBuf> {
@@ -351,13 +358,16 @@ fn ready_db(private: &Path, system: &Path, conf: &str, uid: u32) -> Option<()> {
 /// (`download-*`). Anything else stays: the list of a repository no longer configured is harmless, as pacman reads only the
 /// configured ones, and one only the private pacman.conf names keeps the list its `-Sy` fetched. Then each system list is
 /// linked in (link_in) unless the private one is a link to it already, or a file written after it (an earlier check's
-/// `-Sy` fetched a newer list, which pacman downloads again only when a mirror has a newer one still). Which was written
-/// last is told by the change times (ctime, which no program can set: pacman's rename sets the system list's as it syncs,
-/// the private pacman's download the private one's), not by the modification times, the mirrors' dates: after the system
-/// synced to an older list (a mirror that lags, a rollback to the archive), a newer private list would stay, its `-Sy`
-/// would hear "not modified", and the check would list updates the system's mirror does not have. The signatures and the
-/// `.files` lists are not linked (the private pacman.conf checks no signatures; only `pacman -F` reads the `.files` lists).
-/// Nothing is brought when `from` cannot be read. An error is a list that could not be linked in.
+/// `-Sy` fetched a newer list, which pacman downloads again only when a mirror has a newer one still) and dated no later
+/// than FUTURE_SLACK after now. Which was written last is told by the change times (ctime, which no program can set:
+/// pacman's rename sets the system list's as it syncs, the private pacman's download the private one's), not by the
+/// modification times, the mirrors' dates: after the system synced to an older list (a mirror that lags, a rollback to the
+/// archive), a newer private list would stay, its `-Sy` would hear "not modified", and the check would list updates the
+/// system's mirror does not have. pacman dates a list it fetches by the mirror's Last-Modified and asks the mirrors with
+/// that date: a list dated to come (a bad mirror, or a man in the middle, answering once with such a date) would otherwise
+/// hear "not modified" from every mirror until the system synced after it, and every check would say it refreshed. The
+/// signatures and the `.files` lists are not linked (the private pacman.conf checks no signatures; only `pacman -F` reads
+/// the `.files` lists). Nothing is brought when `from` cannot be read. An error is a list that could not be linked in.
 fn bring_lists(from: &Path, to: &Path) -> std::io::Result<()> {
     if let Ok(rd) = std::fs::read_dir(to) {
         for e in rd.flatten() {
@@ -372,6 +382,8 @@ fn bring_lists(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     let Ok(rd) = std::fs::read_dir(from) else { return Ok(()) };
     let written = |m: &std::fs::Metadata| (m.ctime(), m.ctime_nsec());
+    // the latest date a kept list may have
+    let latest = SystemTime::now() + FUTURE_SLACK;
     for name in rd.flatten().map(|e| e.file_name()).filter(|n| n.as_bytes().ends_with(b".db")) {
         let (list, at) = (from.join(&name), to.join(&name));
         let Ok(system) = std::fs::metadata(&list) else { continue };
@@ -380,7 +392,7 @@ fn bring_lists(from: &Path, to: &Path) -> std::io::Result<()> {
         }
         let up_to_date = match std::fs::symlink_metadata(&at) {
             Ok(own) if own.is_symlink() => std::fs::read_link(&at).is_ok_and(|target| target == list),
-            Ok(own) => own.is_file() && written(&own) >= written(&system),
+            Ok(own) => own.is_file() && written(&own) >= written(&system) && own.modified().is_ok_and(|t| t <= latest),
             Err(_) => false,
         };
         if !up_to_date {
@@ -711,6 +723,37 @@ mod tests {
         assert_eq!(linked(&sync, "core.db"), Some(system.join("core.db")), "the system synced after it");
         assert_eq!(text(&system.join("core.db")), "the system's core, synced since to an older list");
         assert_eq!(names(&sync), ["core.db", "extra.db"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A fetched list dated over ten minutes after now (FUTURE_SLACK) gives way to the link, though it was written after the
+    /// system's (YGG-496): pacman asks the mirrors with its date, so a mirror that answered once with a date to come would have
+    /// every later `-Sy` hear "not modified" until the system synced. One dated now stays, and so does one five minutes ahead
+    /// (a mirror's clock).
+    #[test]
+    fn a_fetched_list_dated_to_come_gives_way_to_the_link() {
+        let d = folder("future");
+        let (system, sync) = (d.join("system"), d.join("own"));
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::create_dir_all(&sync).unwrap();
+        let lists = ["core.db", "extra.db", "multilib.db"];
+        for name in lists {
+            list(&system.join(name), &format!("the system's {name}"), 1_000);
+        }
+        later();
+        let now = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        list(&sync.join("core.db"), "a mirror's core, dated to come", now + 11 * 60);
+        list(&sync.join("extra.db"), "a mirror's extra, dated now", now);
+        list(&sync.join("multilib.db"), "a mirror's multilib, a few minutes ahead", now + 5 * 60);
+        for name in lists {
+            assert!(written(&system.join(name)) < written(&sync.join(name)), "the file system's clock moved on");
+        }
+        bring_lists(&system, &sync).unwrap();
+        assert_eq!(linked(&sync, "core.db"), Some(system.join("core.db")), "dated to come");
+        assert_eq!(text(&sync.join("core.db")), "the system's core.db");
+        assert_eq!((linked(&sync, "extra.db"), text(&sync.join("extra.db"))), (None, "a mirror's extra, dated now".into()));
+        assert_eq!(linked(&sync, "multilib.db"), None, "a few minutes ahead: kept");
+        assert_eq!(text(&sync.join("multilib.db")), "a mirror's multilib, a few minutes ahead");
         let _ = std::fs::remove_dir_all(&d);
     }
 
