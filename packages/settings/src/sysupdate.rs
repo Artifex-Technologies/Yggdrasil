@@ -136,9 +136,9 @@ fn validation_from(i: Option<&yggdrasil_conf::integrations::Integration>, update
     }
 }
 
-/// The kept answer, as `cache_text` writes it. Lines it does not know are skipped, and so is an update line whose name or
+/// The kept answer, as `kept_text` writes it. Lines it does not know are skipped, and so is an update line whose name or
 /// versions hold anything a package's never have (yggdrasil_updates::plain_update, the rule `pacman -Qu`'s lines are read by).
-pub fn parse_cache(text: &str) -> State {
+pub fn parse_kept(text: &str) -> State {
     let mut s = State::default();
     for l in text.lines() {
         let w: Vec<&str> = l.split_whitespace().collect();
@@ -160,7 +160,7 @@ pub fn parse_cache(text: &str) -> State {
     s
 }
 
-pub fn cache_text(s: &State) -> String {
+pub fn kept_text(s: &State) -> String {
     let mut t = format!("checked {}\ndownload {}\n", s.checked, s.download);
     if s.offline {
         t.push_str("offline\n");
@@ -182,16 +182,16 @@ fn kept_path(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 /// The most of a kept answer read back: a few lines, then one of about 50 bytes for each update (over a thousand).
 const KEPT_MAX: u64 = 64 * 1024;
 
-/// The answer kept at `path`, read back (parse_cache) when it is KEPT_MAX bytes at most; None when there is none, or a
+/// The answer kept at `path`, read back (parse_kept) when it is KEPT_MAX bytes at most; None when there is none, or a
 /// longer one (then the page checks again).
 fn read_kept(path: &Path) -> Option<State> {
     let mut text = String::new();
     std::fs::File::open(path).ok()?.take(KEPT_MAX + 1).read_to_string(&mut text).ok()?;
-    (text.len() as u64 <= KEPT_MAX).then(|| parse_cache(&text))
+    (text.len() as u64 <= KEPT_MAX).then(|| parse_kept(&text))
 }
 
 /// The last answer kept (quick: one small file). A made-up system has none, so the page checks.
-pub fn cached() -> State {
+pub fn kept() -> State {
     let mut s = if crate::fixture::get().is_some() {
         State::default()
     } else {
@@ -231,7 +231,7 @@ fn keep(path: &Path, s: &State) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    yggdrasil_updates::write_whole(path, |mut f| f.write_all(cache_text(s).as_bytes()))
+    yggdrasil_updates::write_whole(path, |mut f| f.write_all(kept_text(s).as_bytes()))
 }
 
 /// Update History: the newest transactions in pacman's log (on a thread of its own: the log can be a few megabytes).
@@ -360,9 +360,9 @@ mod tests {
             busy: false,
             validation: Validation::Hidden,
         };
-        assert_eq!(parse_cache(&cache_text(&s)), s);
-        assert_eq!(parse_cache(""), State::default());
-        let odd = parse_cache("checked soon\ndownload -5\nnoise\nzlib 1.3-1 -> 1.3.1-1\n");
+        assert_eq!(parse_kept(&kept_text(&s)), s);
+        assert_eq!(parse_kept(""), State::default());
+        let odd = parse_kept("checked soon\ndownload -5\nnoise\nzlib 1.3-1 -> 1.3.1-1\n");
         assert_eq!((odd.checked, odd.download, odd.updates.len()), (0, 0, 1));
     }
 
@@ -370,7 +370,7 @@ mod tests {
     /// with shell syntax, a path or an option is dropped, and takes no other line with it.
     #[test]
     fn a_kept_answer_holds_only_names_and_versions() {
-        let s = parse_cache(
+        let s = parse_kept(
             "checked 5\nevil$(reboot) 1 -> 2 0 core\nmesa 1 -> 2;sh 0 extra\n../../.bashrc 1 -> 2\n-rf 1 -> 2\n\
              zlib 1.3-1 -> 1.3.1-1 10 core\nevil 1`id` -> 2\n",
         );

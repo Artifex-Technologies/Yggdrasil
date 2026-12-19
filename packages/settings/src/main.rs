@@ -1975,7 +1975,7 @@ fn read_page(page: Page, tx: &Sender<Msg>) -> Vec<Msg> {
         Page::Restore => Msg::Restore(restore::load()),
         Page::DateTime => Msg::Time(sys::time()),
         Page::Storage => Msg::Storage(general::storage()),
-        Page::SoftwareUpdate => Msg::SysUpdates(sysupdate::cached(), true),
+        Page::SoftwareUpdate => Msg::SysUpdates(sysupdate::kept(), true),
         Page::Battery => Msg::Battery(battery::load()),
         Page::Vpn => Msg::Vpn(vpn::load()),
         Page::Accessibility => Msg::Access(accessibility::load()),
