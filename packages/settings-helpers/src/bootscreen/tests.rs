@@ -442,6 +442,44 @@ fn a_refused_theme_on_systemd_boot_leaves_the_drop_in_alone() {
     assert!(!ready(&p).unwrap());
 }
 
+/// `set picture` with no file (Settings' "Apply again" with the picture): the picture set before stays as it is, and this
+/// version's script and theme file are written around it (YGG-492: a picture set before the prompts were drawn gets them this
+/// way); with no picture set before it is refused, as a missing file is, and nothing is run.
+#[test]
+fn the_picture_again_keeps_the_picture_and_writes_this_versions_script() {
+    let d = TempDir::new();
+    let p = world(&d, true);
+    let calls = Calls::default();
+    let refused = Err("the picture was not found".to_string());
+    assert_eq!(set(&p, &host(&calls, &[]), "picture", None).unwrap(), refused, "no picture set before");
+    assert!(calls.borrow().is_empty());
+    let picture = d.p("mine.png");
+    image::RgbImage::from_pixel(8, 8, image::Rgb([200, 30, 30])).save(&picture).unwrap();
+    assert!(set(&p, &host(&calls, &[]), "picture", Some(&picture)).unwrap().is_ok());
+    let dir = d.0.join("themes/yggdrasil-picture");
+    let png = std::fs::read(dir.join("picture.png")).unwrap();
+    let theme = std::fs::read_to_string(dir.join("yggdrasil-picture.plymouth")).unwrap();
+    // what an earlier version left: the picture alone, and its file no longer where it was
+    std::fs::write(dir.join("yggdrasil-picture.script"), "s = Sprite(Image(\"picture.png\"));\n").unwrap();
+    std::fs::remove_file(dir.join("yggdrasil-picture.plymouth")).unwrap();
+    std::fs::remove_file(&picture).unwrap();
+    std::fs::remove_file(d.p("root/etc/cmdline.d/yggdrasil-bootscreen.conf")).unwrap();
+    calls.borrow_mut().clear();
+    assert_eq!(
+        set(&p, &host(&calls, &[]), "picture", None).unwrap(),
+        Ok("boot screen: picture (yggdrasil-picture); shows from the next start".into())
+    );
+    assert_eq!(std::fs::read(dir.join("picture.png")).unwrap(), png, "the picture as it was");
+    assert_eq!(std::fs::read_to_string(dir.join("yggdrasil-picture.script")).unwrap(), PICTURE_SCRIPT);
+    assert_eq!(std::fs::read_to_string(dir.join("yggdrasil-picture.plymouth")).unwrap(), theme);
+    assert_eq!(*calls.borrow(), [argv(&["plymouth-set-default-theme", "yggdrasil-picture"]), argv(&["mkinitcpio", "-P"])]);
+    assert_eq!(std::fs::read_to_string(d.p("root/etc/cmdline.d/yggdrasil-bootscreen.conf")).unwrap(), WANT_GRAPHICAL);
+    // an empty name is a missing file, not "no file"
+    calls.borrow_mut().clear();
+    assert_eq!(set(&p, &host(&calls, &[]), "picture", Some("")).unwrap(), refused);
+    assert!(calls.borrow().is_empty());
+}
+
 #[test]
 fn a_failed_rebuild_on_systemd_boot_keeps_the_drop_in() {
     let d = TempDir::new();
