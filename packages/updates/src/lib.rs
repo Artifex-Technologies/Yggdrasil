@@ -481,13 +481,13 @@ struct Setup<'a> {
     pacman: &'a str,
 }
 
-/// check_repos with what `s` gives. The private pacman.conf is written first, in a folder of the check's own in the runtime
+/// check_repos with what `setup` gives. The private pacman.conf is written first, in a folder of the check's own in the runtime
 /// folder (ConfDir), removed when the check ends; without it there is no private database. The private database is
 /// refreshed (`-Sy`) only when it was made ready under the lock; while another check holds the lock it is read as that one
 /// has it, without the lock, as `-Qu` and `-Sup` take no db.lck.
-fn check(s: &Setup, size: bool) -> Check {
-    let conf = s.runtime.and_then(|r| ConfDir::new(r, s.conf));
-    let private = conf.as_ref().and(s.cache).and_then(|c| Some((c, private_db(c, s.system, s.wait)?)));
+fn check(setup: &Setup, size: bool) -> Check {
+    let conf = setup.runtime.and_then(|r| ConfDir::new(r, setup.conf));
+    let private = conf.as_ref().and(setup.cache).and_then(|c| Some((c, private_db(c, setup.system, setup.wait)?)));
     // the check's own conf and the private database, by their paths; else none: pacman's own
     let on_db: Vec<OsString> = match (&conf, &private) {
         (Some(conf), Some((cache, _))) => {
@@ -496,9 +496,9 @@ fn check(s: &Setup, size: bool) -> Check {
         _ => Vec::new(),
     };
     let refreshed = match &private {
-        Some((_, Private::Ready(lock))) => Command::new(s.fakeroot)
+        Some((_, Private::Ready(lock))) => Command::new(setup.fakeroot)
             .arg("--")
-            .arg(s.pacman)
+            .arg(setup.pacman)
             .args(["-Sy", "--logfile", "/dev/null"])
             .args(&on_db)
             .stdin(held_by_child(lock))
@@ -510,7 +510,7 @@ fn check(s: &Setup, size: bool) -> Check {
     };
     let busy = matches!(private, Some((_, Private::Busy)));
     let ask = |what: &[&str]| {
-        let out = Command::new(s.pacman).args(what).args(&on_db).stderr(Stdio::null()).output();
+        let out = Command::new(setup.pacman).args(what).args(&on_db).stderr(Stdio::null()).output();
         out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
     };
     let mut updates = parse_updates(&ask(&["-Qu"]), false);
