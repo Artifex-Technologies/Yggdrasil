@@ -122,14 +122,14 @@ pub fn unsigned_conf(conf: &str) -> String {
         .join("\n")
 }
 
-/// A package list (or its signature) copied with its modification time, into `to` (written over when it is there). pacman's
-/// `-Sy` asks a mirror for a list only when the mirror's is newer than the file (If-Modified-Since), so a copy dated now would
-/// hear "up to date" from every mirror and keep what the original's last sync had. The list is opened before `to` is made or
-/// emptied, so a list that cannot be read leaves `to` as it was, not an empty file dated now (which --prefetch would keep for
-/// the whole boot). Shared with the installer (the new system's lists, and --prefetch's private database).
+/// A package list (or its signature) copied with its modification time into `to`, which is replaced whole (write_whole).
+/// pacman's `-Sy` asks a mirror for a list only when the mirror's is newer than the file (If-Modified-Since), so a copy dated
+/// now would hear "up to date" from every mirror and keep what the original's last sync had. A list that cannot be read, or a
+/// copy that fails partway (a full disk), leaves `to` as it was, never an empty or partial file dated now (which --prefetch
+/// would keep for the whole boot). Shared with the installer (the new system's lists, and --prefetch's private database).
 pub fn copy_list(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {
     let list = File::open(from)?;
-    copy_into(&list, &File::create(to)?)
+    write_whole(to.as_ref(), |f| copy_into(&list, f))
 }
 
 /// The open list `list` copied into the file `to`, opened for writing: its bytes, then its time and mode (a read-only list's
@@ -142,32 +142,39 @@ fn copy_into(mut list: &File, mut to: &File) -> std::io::Result<()> {
     to.set_permissions(meta.permissions())
 }
 
-/// The entry `name` of the held folder `dir` replaced whole: `write` fills a new file beside it (`NAME.part`), which is
-/// flushed to the disk and then renamed over it. A write cut short (the check killed, a full disk, a power cut) leaves the old
-/// file as it was, never a part of a list (or an empty one) dated as a whole one, which pacman would keep until the mirror
-/// changed; without the flush a power cut could do that, as ext4 and btrfs write a file renamed to a new name later than the
-/// rename. The new file is made with create_new, which never opens through a link left at its name, and the rename puts it
-/// in the place of a link at `name` without following it; a folder there is removed first (remove_dir_all follows no link
-/// either), as a rename cannot replace one.
-fn replace(dir: &Dir, name: impl AsRef<OsStr>, write: impl FnOnce(&File) -> std::io::Result<()>) -> std::io::Result<()> {
-    let mut part = name.as_ref().to_owned();
+/// The file `path` replaced whole: `write` fills a new file beside it (`NAME.part`, one a killed write left removed first),
+/// which is flushed to the disk and then renamed over it. A write cut short (the program killed, a full disk, a power cut)
+/// leaves the old file as it was and no part of it in its place (a failed one is removed), never a part of a list (or an
+/// empty one) dated as a whole one, which pacman would keep until the mirror changed; without the flush a power cut could do
+/// that, as ext4 and btrfs write a file renamed to a new name later than the rename. The new file is made with create_new,
+/// which never opens through a link left at its name, and the rename puts it in the place of a link at `path` without
+/// following it.
+fn write_whole(path: &Path, write: impl FnOnce(&File) -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut part = path.as_os_str().to_owned();
     part.push(".part");
-    let (part, path) = (dir.at(&part), dir.at(name.as_ref()));
-    // one a killed check left, or a link: the link goes, never what it leads to
+    let part = PathBuf::from(part);
+    // one a killed write left, or a link: the link goes, never what it leads to
     let _ = std::fs::remove_file(&part);
-    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
-        let _ = std::fs::remove_dir_all(&path);
-    }
     let done = File::options()
         .write(true)
         .create_new(true)
         .open(&part)
         .and_then(|f| write(&f).and_then(|()| f.sync_all()))
-        .and_then(|()| std::fs::rename(&part, &path));
+        .and_then(|()| std::fs::rename(&part, path));
     if done.is_err() {
         let _ = std::fs::remove_file(&part);
     }
     done
+}
+
+/// The entry `name` of the held folder `dir` replaced whole (write_whole). A folder there is removed first (remove_dir_all
+/// follows no link either), as a rename cannot replace one.
+fn replace(dir: &Dir, name: impl AsRef<OsStr>, write: impl FnOnce(&File) -> std::io::Result<()>) -> std::io::Result<()> {
+    let path = dir.at(name.as_ref());
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+        let _ = std::fs::remove_dir_all(&path);
+    }
+    write_whole(&path, write)
 }
 
 /// A folder held open. Its entries are reached through `/proc/self/fd/N/NAME`, which the kernel resolves through the open
@@ -431,24 +438,39 @@ mod tests {
         n
     }
 
-    /// copy_list (the installer's copy) gives the copy the list's bytes, time and mode, and opens the list before it makes or
-    /// empties the copy: a list that cannot be opened leaves no copy (an empty one dated now would hear "up to date" from every
-    /// mirror, and --prefetch would keep it for the whole boot) and an older copy as it was.
+    /// copy_list (the installer's copy) gives the copy the list's bytes, time and mode, and replaces the copy whole: a list
+    /// that cannot be opened leaves no copy (an empty one dated now would hear "up to date" from every mirror, and --prefetch
+    /// would keep it for the whole boot) and an older copy as it was; so does a copy that fails partway (YGG-496: a full disk
+    /// on the live medium's /run; here a "list" that opens but cannot be read, a folder), and it leaves no `.part` behind. A
+    /// `.part` a killed copy left goes first; a link there is removed, never followed. A read-only copy is replaced too.
     #[test]
     fn copy_list_copies_a_list_with_its_time_or_leaves_the_copy_as_it_was() {
         let d = folder("copy");
         list(&d.join("core.db"), "the system's core", 1_000);
         mode(&d.join("core.db"), 0o444);
+        std::fs::write(d.join("mine"), "mine").unwrap();
+        std::os::unix::fs::symlink(d.join("mine"), d.join("copy.db.part")).unwrap();
         copy_list(d.join("core.db"), d.join("copy.db")).unwrap();
         assert_eq!(std::fs::read_to_string(d.join("copy.db")).unwrap(), "the system's core");
         let copy = std::fs::metadata(d.join("copy.db")).unwrap();
         assert_eq!((copy.modified().unwrap(), std::os::unix::fs::PermissionsExt::mode(&copy.permissions()) & 0o777), (at(1_000), 0o444));
+        assert_eq!(std::fs::read_to_string(d.join("mine")).unwrap(), "mine", "the leftover link's file");
+        list(&d.join("synced.db"), "synced since", 2_000);
+        copy_list(d.join("synced.db"), d.join("copy.db")).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("copy.db")).unwrap(), "synced since", "over a read-only copy");
         assert!(copy_list(d.join("missing.db"), d.join("new.db")).is_err());
         assert!(std::fs::symlink_metadata(d.join("new.db")).is_err(), "no copy of a list that cannot be opened");
         list(&d.join("older.db"), "an older copy", 500);
+        let older = || {
+            assert_eq!(std::fs::read_to_string(d.join("older.db")).unwrap(), "an older copy");
+            assert_eq!(std::fs::metadata(d.join("older.db")).unwrap().modified().unwrap(), at(500));
+        };
         assert!(copy_list(d.join("missing.db"), d.join("older.db")).is_err());
-        assert_eq!(std::fs::read_to_string(d.join("older.db")).unwrap(), "an older copy");
-        assert_eq!(std::fs::metadata(d.join("older.db")).unwrap().modified().unwrap(), at(500));
+        older();
+        std::fs::create_dir(d.join("unreadable.db")).unwrap();
+        assert!(copy_list(d.join("unreadable.db"), d.join("older.db")).is_err(), "opened, but cannot be read");
+        older();
+        assert_eq!(names(&d), ["copy.db", "core.db", "mine", "older.db", "synced.db", "unreadable.db"], "no .part behind");
         let _ = std::fs::remove_dir_all(&d);
     }
 

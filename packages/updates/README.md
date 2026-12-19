@@ -20,4 +20,5 @@ database, or when the lock is not had within two minutes, a check reads an earli
 pacman's own, both with the download sizes, and says the refresh failed. See the doc comment in `src/lib.rs`.
 
 `copy_list` (a package list copied with its time: pacman asks a mirror only for a list newer than its file) is shared with the
-installer.
+installer. It too writes the whole list beside its place, flushes it and renames it in, so a copy that fails partway (a full
+disk) leaves the older list as it was.
