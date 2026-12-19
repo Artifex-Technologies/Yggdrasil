@@ -24,7 +24,9 @@ else.
 One check runs at a time (the lock, which a check's pacman holds until it ends). A check that does not have the lock within two
 minutes reads the private database as the other check has it and says so (`busy`). Every other way the private database cannot
 be used (no runtime folder, a list that cannot be linked in) has a check read pacman's own databases. Both ask the download
-sizes, and both say the refresh failed. See the doc comment in `src/lib.rs`.
+sizes, and both say the refresh failed. An update line whose name or versions hold anything but what package names and versions
+are made of (ASCII letters, digits and `@ . _ + - ~ :`) is dropped, so update text never carries shell syntax, a path or an
+option. See the doc comment in `src/lib.rs`.
 
 `copy_list` (a package list copied with its time: pacman asks a mirror only for a list newer than its file) is the installer's.
 It writes the whole list beside its place, flushes it and renames it in (`write_whole`), so a copy that fails partway (a full

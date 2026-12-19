@@ -133,12 +133,12 @@ time, so only the lists the mirrors changed since the system synced are download
 time, and one that waits over two minutes for the other reads the private database as the other has it, without a refresh, while
 one that cannot use it otherwise reads pacman's own databases; refreshed under `fakeroot` with a copy of pacman.conf, written
 whole by each check, that does not check signatures, because without root the keyring cannot be read, and leaves out
-`DownloadUser`, as pacman cannot switch to that user without root; the list is only names and versions, the update itself still
-checks everything), and the AUR with `yay -Qua`. **The system's own builds** (the `local_builds` list in its catalog and the
-folders in the integration's `own_builds`, on Labyrinth `/usr/share/labyrinth/pkgbuilds`: Sarina, Heimdall, Limbo, the WhiteSur
-themes ...) are left out, because the AUR has unrelated packages with the same names (a different `heimdall-git`, a different
-WhiteSur version). "Update all" is one run of `yay -Syu --noconfirm --sudo /usr/lib/agora/sudo --ignore <those>`: yay's root
-steps go through
+`DownloadUser`, as pacman cannot switch to that user without root; the list is only names and versions, a line holding anything
+else is dropped, and the update itself still checks everything), and the AUR with `yay -Qua`. **The system's own builds** (the
+`local_builds` list in its catalog and the folders in the integration's `own_builds`, on Labyrinth
+`/usr/share/labyrinth/pkgbuilds`: Sarina, Heimdall, Limbo, the WhiteSur themes ...) are left out, because the AUR has unrelated
+packages with the same names (a different `heimdall-git`, a different WhiteSur version). "Update all" is one run of
+`yay -Syu --noconfirm --sudo /usr/lib/agora/sudo --ignore <those>`: yay's root steps go through
 `pkg-root`, which turns yay's refresh (`pacman -S -y`) into a full repository upgrade (a refresh alone would leave the system half
 updated), then installs the AUR builds (`pacman -U`, package files only, `--config /etc/pacman.conf` only). Because one process asks
 for every step, the password box asks once: the polkit action `org.yggdrasil.agora.packages` (`auth_admin_keep`, for

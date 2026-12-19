@@ -70,13 +70,17 @@ pub struct Check {
     pub busy: bool,
 }
 
-/// `pacman -Qu` (and `yay -Qua`) lines: "name old -> new", anything after them ignored ("[ignored]"); other lines are skipped.
+/// `pacman -Qu` (and `yay -Qua`) lines: "name old -> new", anything after them ignored ("[ignored]"); other lines are skipped,
+/// and so is a line whose name or versions hold anything a package's name and versions never have (package_word; a name
+/// starting with `-` or `.`), so what a package list says can never bring shell syntax, a path or an option to the pages and
+/// the files that show the updates.
 pub fn parse_updates(text: &str, aur: bool) -> Vec<Update> {
     text.lines()
         .filter_map(|l| {
             let mut it = l.split_whitespace();
             let (name, old, arrow, new) = (it.next()?, it.next()?, it.next()?, it.next()?);
-            (arrow == "->").then(|| Update {
+            let plain = [name, old, new].into_iter().all(package_word) && !name.starts_with(['-', '.']);
+            (arrow == "->" && plain).then(|| Update {
                 name: name.to_string(),
                 old: old.to_string(),
                 new: new.to_string(),
@@ -86,6 +90,12 @@ pub fn parse_updates(text: &str, aur: bool) -> Vec<Update> {
             })
         })
         .collect()
+}
+
+/// Only what pacman's package names and versions are made of: ASCII letters and digits, and `@ . _ + - ~ :` (a version's
+/// epoch is `N:`).
+fn package_word(w: &str) -> bool {
+    w.chars().all(|c| c.is_ascii_alphanumeric() || "@._+-~:".contains(c))
 }
 
 /// One package of `pacman -Sup --print-format '%n %r %s'`: its name, repository and bytes to download (0 for a package already
@@ -432,6 +442,35 @@ mod tests {
         assert_eq!((u[0].name.as_str(), u[0].old.as_str(), u[0].new.as_str(), u[0].aur), ("krita", "5.3.4-1", "5.3.5-1", false));
         assert_eq!(u[1].new, "7.1-1");
         assert!(parse_updates("a 1 -> 2", true)[0].aur);
+    }
+
+    /// A line whose name or versions hold anything a package's never have is dropped (YGG-496): the package lists come from the
+    /// mirrors (and the private ones could be planted), and what they say ends up on the pages and in Settings' saved answer,
+    /// so it can never bring shell syntax, a path or an option. Names and versions as pacman makes them stay (an epoch, `+`,
+    /// `@`, `~`, `_`), and a dropped line takes no other with it.
+    #[test]
+    fn update_text_is_only_names_and_versions() {
+        let good = "lib32-gcc-libs 15.1.1+r7-1 -> 15.2.0+r1-1\nmesa 1:25.2.6-1 -> 1:25.3.0~rc1-1\n\
+                    node@22 22.1_0-1 -> 22.2_0-1\n";
+        assert_eq!(parse_updates(good, false).len(), 3);
+        for bad in [
+            "evil$(reboot) 1 -> 2",
+            "evil 1 -> 2;reboot",
+            "evil 1`id` -> 2",
+            "evil 1 -> 2|sh",
+            "evil 1 -> 2>x",
+            "evil&reboot 1 -> 2",
+            "evil 'x' -> 2",
+            "evil 1 -> \"2\"",
+            "../../.bashrc 1 -> 2",
+            "-rf 1 -> 2",
+            ".hidden 1 -> 2",
+            "\u{e9}vil 1 -> 2",
+        ] {
+            assert!(parse_updates(bad, true).is_empty(), "{bad}");
+        }
+        let u = parse_updates("krita 5-1 -> 6-1\nevil$(reboot) 1 -> 2\nbash 5.3-1 -> 5.3-2\n", false);
+        assert_eq!(u.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["krita", "bash"]);
     }
 
     #[test]

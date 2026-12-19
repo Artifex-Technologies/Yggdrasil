@@ -41,8 +41,9 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   written whole by each check. One check runs at a time, Agora's or Settings'; one that waits over two minutes for the other
   shows what the other has at hand, marked "(another update check was still running)". One that cannot use the private database
   otherwise (no runtime folder, a list that cannot be linked in) shows what pacman's own databases know, marked as when the
-  servers do not answer. Both give the download sizes. The page checks when it opens if the last check is over 15 minutes old
-  (and updates are not paused), and on the button; never in the background (there is no timer). The last answer is kept in
+  servers do not answer. Both give the download sizes. An update line whose name or versions hold anything but what package
+  names and versions are made of is dropped. The page checks when it opens if the last check is over 15 minutes old (and updates
+  are not paused), and on the button; never in the background (there is no timer). The last answer is kept in
   `~/.cache/yggdrasil/system-updates`, so the page shows it at once. **More options**:
   - **Available Updates** (the count): every update with old -> new version, size ("downloaded" when pacman's cache has it)
     and repository, grouped Kernel, Drivers and firmware, System (the core repositories), Apps and libraries; "Update in
