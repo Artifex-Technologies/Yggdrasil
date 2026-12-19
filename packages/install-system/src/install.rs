@@ -700,10 +700,11 @@ impl<'a> Ctx<'a> {
     /// The new system's pacman before its first download (Labyrinth LAB-64). The image has neither package lists (mkarchiso
     /// removes them) nor a keyring (archiso makes one at each start), so `pacman -S` found nothing and its `-Syu` fallback
     /// planned a full upgrade that then failed its signature checks. The lists: the live system's (an OS puts its build's
-    /// lists there; Labyrinth copies them in at start), each with its time (yggdrasil_updates::copy_list: a copy dated now would
-    /// keep the `pacman -Syu` fallback from fetching any), and only for the install's own downloads: forget_copied_lists takes
-    /// them out again at the end of step 8, unless the `pacman -Syu` fallback worked (YGG-494). The keyring: the live system's
-    /// once its pacman-init.service has finished (made at this start, on this computer); else one made in the new system now.
+    /// lists there; Labyrinth copies them in at start), each with its time (yggdrasil_updates::copy_list: a copy dated now
+    /// would keep the `pacman -Syu` fallback from fetching any), and only for the install's own downloads: forget_copied_lists
+    /// takes them out again at the end of step 8, unless the `pacman -Syu` fallback worked (YGG-494). The keyring: the live
+    /// system's once its pacman-init.service has finished (made at this start, on this computer); else one made in the new
+    /// system now.
     fn ready_pacman(&mut self) -> R<()> {
         let sync = self.t("/var/lib/pacman/sync");
         let host_sync = py::join(&self.host.pacman_db, "sync");

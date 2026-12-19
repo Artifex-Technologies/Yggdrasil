@@ -55,8 +55,8 @@ fn the_chosen_packages_one_at_a_time_into_its_own_folder() {
 }
 
 /// The `-Sy` fetches the lists the mirrors have newer ones of because the private database's copies keep the times of the
-/// medium's lists (YGG-496): copies dated now would be newer than every mirror's list, each "up to date", and the fallback would
-/// work out nothing.
+/// medium's lists (YGG-496): copies dated now would be newer than every mirror's list, each "up to date", and the fallback
+/// would work out nothing.
 #[test]
 fn when_the_mirrors_moved_on_fresh_lists_and_the_updates() {
     let live = Live::new();
