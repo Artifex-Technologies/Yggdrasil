@@ -168,7 +168,7 @@ A file's tags are its `user.xdg.tags` extended attribute, names separated by com
 other file managers read and write too. On a disk without extended attributes they are kept in `fallback.json` by the file's
 full path; the known tags and their colours are in `tags.json`; every change takes the `.lock` there first (flock). Both go
 through `packages/tags`; format and rules: [packages/tags/README.md](../packages/tags/README.md).
-Used by: Notes.
+Used by: Saga (Notes; its own repository, by git URL pinned to a commit).
 
 ### The `yggdrasil-ui` crate (a git dependency)
 
@@ -180,7 +180,7 @@ eframe/egui 0.38, so a program moving its pin to a commit with 0.38 moves to efr
 `packages/yggdrasil-ui/Cargo.toml`). `fonts::install` and every reload of the fonts set the context's font providers to
 yggdrasil-ui's own (Chinese, Japanese, Korean and Arabic from the installed Noto fonts, looked up only when such a letter is
 drawn), in place of eframe's.
-Used by: Icarus (`crates/icarus-app`), and every egui app here.
+Used by: Icarus (`crates/icarus-app`), Saga (Notes, its own repository), and every egui app here.
 
 ### The compositor's headless mode and control socket (`yggdrasil-compositor --headless`)
 

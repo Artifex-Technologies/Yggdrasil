@@ -61,11 +61,6 @@ declare -A ACTIONS=(
     [events-security]="tap 1100 395; wait 2"
     [minos-privacy-menu]="pointer 900 322; click right; wait 3"
     [calculator]="type 1299*12"
-    [notes]="key ctrl+t; type Call the garage about the brakes; key return; type Thursday or Friday morning; key ctrl+t; type Shopping; key return; type milk, flour, lemons; key return; type olive oil, oat milk; key ctrl+h; type milk; tap 630 296; type almond milk"
-    [notes-light]="key ctrl+t; type Call the garage about the brakes; key return; type Thursday or Friday morning; key ctrl+t; type Shopping; key return; type milk, flour, lemons; key return; type olive oil, oat milk; key ctrl+h; type milk; tap 630 296; type almond milk"
-    [notes-markdown]="wait 2"
-    [notes-markdown-source]="key ctrl+e; wait 2"
-    [notes-undo]="key ctrl+t; type Call the garage about the brakes; key ctrl+t; type Shopping; key ctrl+t; type Draft for the neighbours; key ctrl+w"
     [settings-software-update-available]="tap 816 425; wait 2"
     [settings-software-update-history]="tap 806 567; wait 3; tap 795 300; wait 2"
     [settings-network-heimdall]="tap 1435 364; wait 4; scroll 200; wait 1; scroll 200; wait 1; scroll 200; wait 1; scroll 150; wait 2"
@@ -174,11 +169,6 @@ shots() {
     shot sarina                         desktop app yggdrasil-sarina --demo
     shot marketplace                    desktop app agora
     shot calculator                     desktop app yggdrasil-calculator
-    shot notes                          desktop app yggdrasil-notes /home/example/Documents/Recipes.md
-    shot notes-light                    desktop app yggdrasil-notes /home/example/Documents/Recipes.md
-    shot notes-undo                     desktop app yggdrasil-notes /home/example/Documents/Recipes.md
-    shot notes-markdown                 desktop app yggdrasil-notes "/home/example/Documents/Trip plan.md"
-    shot notes-markdown-source          desktop app yggdrasil-notes "/home/example/Documents/Trip plan.md"
     shot installer-welcome              desktop app yggdrasil-installer --demo welcome
     shot installer-appearance           desktop app yggdrasil-installer --demo appearance
     shot installer-network              desktop app yggdrasil-installer --demo network
@@ -233,7 +223,7 @@ outside() {
     fi
     if [ $build = 1 ]; then
         local p features
-        for p in compositor panel settings minos taskmanager events market calculator notes installer lock agent-usage sarina liki; do
+        for p in compositor panel settings minos taskmanager events market calculator installer lock agent-usage sarina liki; do
             # Sarina's window has its stand-in host (--demo) only with the demo feature
             if [ "$p" = sarina ]; then features=(--features demo); else features=(); fi
             (cd "$repo/packages/$p" && cargo build --locked "${features[@]}")
@@ -405,8 +395,6 @@ EOF
         app)
             local prog=$1
             shift
-            # Notes brings back the tabs it had: each of its pictures starts with none
-            [ "$prog" != yggdrasil-notes ] || rm -rf "$HOME/.local/state/yggdrasil/notes"
             local lib=()
             [ "$prog" != yggdrasil-taskmanager ] || lib=(LD_LIBRARY_PATH="$work/lib")
             env "${lib[@]}" "$target/debug/$prog" "$@" > "$work/$name.log" 2>&1 &
