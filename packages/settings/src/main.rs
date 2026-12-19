@@ -2170,13 +2170,13 @@ impl App {
             "A change shows from the next start. Press Escape while it shows to see the messages."
         };
         ui.label(RichText::new(note).color(pal.dim));
-        // the same choice once more: brings a newer Settings' boot set-up into the start-up image (e.g. NVIDIA's early start)
+        // the same choice once more: brings a newer Settings' boot set-up into the start-up image (e.g. NVIDIA's early start,
+        // the picture theme's password prompt); the picture is the one set before (4: `set picture` with no file)
         if ready
             && !busy
-            && idx != 2
             && ui::quiet(ui, pal, "Apply again").on_hover_text("Rebuild the start-up image with this choice (about a minute)").clicked()
         {
-            pick = Some(idx);
+            pick = Some(if idx == 2 { 4 } else { idx });
         }
         if let Some(k) = pick {
             let args: Vec<String> = match k {
@@ -2186,6 +2186,7 @@ impl App {
                     self.status = "Type the path of a picture first, then Use this picture".into();
                     vec![]
                 }
+                4 => vec!["picture".into()],
                 _ => vec!["picture".into(), self.boot_pic.trim().to_string()],
             };
             if !args.is_empty() {
