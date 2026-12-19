@@ -5,7 +5,8 @@
 //!
 //! New here: on a system that starts through systemd-boot (`loader::systemd_boot`), "splash" goes in a drop-in of
 //! Yggdrasil's own, /etc/cmdline.d/yggdrasil-bootscreen.conf, which the rebuild (`mkinitcpio -P`) puts in every unified
-//! kernel image's command line; GRUB's files are not opened there and grub-mkconfig is not run, even when the grub package
+//! kernel image's command line; for the animation and the picture "plymouth.ignore-serial-consoles" goes with it (see
+//! `CMDLINE_TEXT_GRAPHICAL`). GRUB's files are not opened there and grub-mkconfig is not run, even when the grub package
 //! left an /etc/default/grub behind. On GRUB everything is as the script did it.
 //!
 //! "Your own picture" is decoded here (PNG, JPEG and WebP only, as the script let Pillow decode; never anything handed to
@@ -31,8 +32,17 @@ pub const MESSAGES_THEME: &str = "details";
 const CMDLINE_D: &str = "/etc/cmdline.d";
 /// Yggdrasil's own drop-in there.
 pub const CMDLINE_DROPIN: &str = "/etc/cmdline.d/yggdrasil-bootscreen.conf";
-/// What Yggdrasil's drop-in holds: a comment line and "splash".
-pub const CMDLINE_TEXT: &str = "# Yggdrasil (Settings > Appearance > Boot screen): Plymouth shows the boot screen\nsplash\n";
+/// What Yggdrasil's drop-in holds for the messages: a comment line and "splash". Plymouth's text view, on the screen and on
+/// every serial console the kernel writes to.
+pub const CMDLINE_TEXT_MESSAGES: &str = "# Yggdrasil (Settings > Appearance > Boot screen): Plymouth shows the boot screen\nsplash\n";
+/// What it holds for the animation and the picture: "plymouth.ignore-serial-consoles" as well. When the firmware has a serial
+/// console (a BMC's or Intel AMT's console redirection, a virtual machine's serial port) and the command line has no
+/// `console=`, systemd-stub adds `console=uart,... console=tty0`, and plymouthd forces its text view as soon as one of the
+/// kernel's consoles is a serial one; with this word it manages only the screen, so the chosen animation or picture shows
+/// there (and Plymouth's prompts, an encrypted disk's password among them, show on the screen only).
+pub const CMDLINE_TEXT_GRAPHICAL: &str = "# Yggdrasil (Settings > Appearance > Boot screen): Plymouth shows the boot screen\n\
+     # plymouth.ignore-serial-consoles: the animation or picture, not the text view, also when the firmware has a serial console\n\
+     splash plymouth.ignore-serial-consoles\n";
 
 pub const PICTURE_SCRIPT: &str = r#"# Yggdrasil: your own picture in the middle of the screen while the computer starts (Settings > Appearance > Boot screen).
 Window.SetBackgroundTopColor(0, 0, 0);
@@ -408,8 +418,9 @@ fn write_synced(path: &Path, text: &str) -> io::Result<()> {
     fs::File::open(dir)?.sync_all()
 }
 
-/// "splash" for the kernel on systemd-boot: Yggdrasil's drop-in under `root`, its folder made (0755) when it is missing.
-fn write_cmdline_dropin(root: &str) -> Result<(), String> {
+/// The kernel's words for the boot screen on systemd-boot: Yggdrasil's drop-in under `root`, holding `text` (one of the
+/// `CMDLINE_TEXT_*`) in place of whatever it held, its folder made (0755) when it is missing.
+fn write_cmdline_dropin(root: &str, text: &str) -> Result<(), String> {
     let dir = format!("{root}{CMDLINE_D}");
     match fs::DirBuilder::new().mode(0o755).create(&dir) {
         // 0755 whatever the umask
@@ -418,7 +429,7 @@ fn write_cmdline_dropin(root: &str) -> Result<(), String> {
         Err(e) => return Err(py::oserror(&e, Some(&dir))),
     }
     let path = format!("{root}{CMDLINE_DROPIN}");
-    write_synced(Path::new(&path), CMDLINE_TEXT).map_err(|e| py::oserror(&e, Some(&path)))
+    write_synced(Path::new(&path), text).map_err(|e| py::oserror(&e, Some(&path)))
 }
 
 fn makedirs_for(path: &str) -> R<()> {
@@ -456,10 +467,11 @@ fn set(p: &Paths, h: &Host, what: &str, arg: Option<&str>) -> R<Result<String, S
     }
     // the script worked out the OS's own animation whatever was asked for
     let os = os_theme(p)?;
-    let theme = match what {
-        "animation" => os,
-        "messages" => MESSAGES_THEME.to_string(),
-        "picture" => PICTURE_THEME.to_string(),
+    // the theme, and the words of Yggdrasil's kernel-options drop-in on systemd-boot
+    let (theme, cmdline_text) = match what {
+        "animation" => (os, CMDLINE_TEXT_GRAPHICAL),
+        "messages" => (MESSAGES_THEME.to_string(), CMDLINE_TEXT_MESSAGES),
+        "picture" => (PICTURE_THEME.to_string(), CMDLINE_TEXT_GRAPHICAL),
         _ => return Ok(Err("set animation | messages | picture FILE".into())),
     };
     if what == "picture" {
@@ -478,15 +490,9 @@ fn set(p: &Paths, h: &Host, what: &str, arg: Option<&str>) -> R<Result<String, S
         makedirs_for(&p.dropin)?;
         write_file(&p.dropin, DROPIN_TEXT)?;
     }
-    // "splash" on the kernel's command line. On systemd-boot: Yggdrasil's drop-in, which the rebuild below puts in every
-    // image; every choice writes it, as every choice adds the word on GRUB, and none takes it away
+    // "splash" on the kernel's command line: on GRUB in GRUB's settings, the old file kept; on systemd-boot in Yggdrasil's
+    // drop-in, below
     let sd = loader::systemd_boot(&p.root);
-    if sd {
-        if let Err(e) = write_cmdline_dropin(&p.root) {
-            return Ok(Err(format!("the boot screen's kernel option could not be written: {e}")));
-        }
-    }
-    // on GRUB: in GRUB's settings, the old file kept
     let g = &p.grub_default;
     if !sd && exists(g) {
         let old = read_must(g)?;
@@ -510,6 +516,15 @@ fn set(p: &Paths, h: &Host, what: &str, arg: Option<&str>) -> R<Result<String, S
     let r = (h.run)(&["plymouth-set-default-theme", theme.as_str()])?;
     if r.code != 0 {
         return Ok(Err(format!("Plymouth did not take the theme: {}", tail_of(&r, 300))));
+    }
+    // On systemd-boot: Yggdrasil's drop-in, which the rebuild below puts in every image. Every choice writes "splash", as
+    // every choice adds it on GRUB, and none takes it away; the animation and the picture add plymouth.ignore-serial-consoles
+    // and the messages do not, so a switch rewrites the file. Written only once Plymouth has taken the theme: a theme it
+    // refuses leaves the file as it was, with the words of the theme Plymouth keeps
+    if sd {
+        if let Err(e) = write_cmdline_dropin(&p.root, cmdline_text) {
+            return Ok(Err(format!("the boot screen's kernel option could not be written: {e}")));
+        }
     }
     let r = (h.run)(&["mkinitcpio", "-P"])?;
     if r.code != 0 {
