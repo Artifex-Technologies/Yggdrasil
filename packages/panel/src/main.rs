@@ -6130,7 +6130,7 @@ fn main() {
             notifs: notify::Store::load(notify::state_path()),
             tray: vec![],
             addons: vec![],
-            now_secs: 0,
+            now_secs: shown_at,
             hang: None,
         },
         a11y: None,
@@ -6871,6 +6871,11 @@ impl State {
         let secs = self.needs_seconds();
         if secs && matches!(self.clock_armed, Some((false, _))) {
             // seconds from now on (the calendar opened): the time shown must be this second's, not the minute's
+            self.clock_tick();
+        }
+        if clock::now() < self.clock_shown {
+            // the clock was set back after the time on screen was read and before the timer was armed for it (at the start, or in
+            // this pass), which the timer does not notice: read it again, or it would wait as long as the clock went back
             self.clock_tick();
         }
         // the first minute (or second) after the time on screen, from the wall clock each time: one that passed while this pass
