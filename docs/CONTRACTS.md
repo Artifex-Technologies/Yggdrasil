@@ -62,8 +62,10 @@ What a system installed on systemd-boot looks like, for the programs that keep i
   (`root=/dev/mapper/<id>-root` on an encrypted disk), `rootflags=subvol=@` on btrfs, `rw`. Anything else that adds words to
   the command line writes its own `/etc/cmdline.d/<owner>.conf` and rebuilds the images (`mkinitcpio -P`), which take
   `/etc/kernel/cmdline` and every `*.conf` under `/etc/cmdline.d` together; a drop-in can add words, never take one away.
-  Yggdrasil's own is `/etc/cmdline.d/yggdrasil-bootscreen.conf` (a comment line and `splash`), written by Settings >
-  Appearance > Boot screen for each choice; GRUB's files are not opened on such a system.
+  Yggdrasil's own is `/etc/cmdline.d/yggdrasil-bootscreen.conf` (comment lines and `splash`; for the animation and the
+  picture `plymouth.ignore-serial-consoles` too, so that they show when the firmware has a serial console), written by
+  Settings > Appearance > Boot screen for each choice and rewritten by a switch; GRUB's files are not opened on such a
+  system.
 - An encrypted / (LUKS2) is opened by the start-up image's `sd-encrypt` from `/etc/crypttab`'s line
   `<id>-root UUID=<LUKS UUID> none x-initrd.attach` (sd-encrypt copies the lines marked `x-initrd.attach` into every image;
   the installer writes the file anew, a comment line and that one), with the password typed at its prompt. That password's

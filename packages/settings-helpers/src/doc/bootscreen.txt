@@ -6,8 +6,12 @@ bootscreen: what shows while the computer starts and shuts down (Settings > Appe
   bootscreen set picture FILE          your own picture, in the middle of a black screen
   (set needs root: Settings runs it with pkexec)
 
-The first "set" also switches Plymouth on: a mkinitcpio drop-in adds its hook after kms (or udev), and on GRUB "splash" is added
-to the kernel options (the old /etc/default/grub is kept as /etc/default/grub.before-bootscreen). On a system that starts through
-systemd-boot (it has /etc/kernel/cmdline), every "set" writes "splash" to /etc/cmdline.d/yggdrasil-bootscreen.conf instead,
-and GRUB's files are left alone. The start-up image is rebuilt (mkinitcpio -P), which takes a minute; on systemd-boot that
-puts the drop-in's word in each unified kernel image, and if the rebuild fails the drop-in stays for the next one.
+The first "set" also switches Plymouth on: a mkinitcpio drop-in adds its hook after kms (or udev), and on GRUB "splash" is
+added to the kernel options (the old /etc/default/grub is kept as /etc/default/grub.before-bootscreen). On a system that starts
+through systemd-boot (it has /etc/kernel/cmdline), every "set" whose theme Plymouth takes writes
+/etc/cmdline.d/yggdrasil-bootscreen.conf instead, and GRUB's files are left alone. It holds "splash" for the messages, and
+"splash plymouth.ignore-serial-consoles" for the animation and the picture: when the firmware has a serial console,
+systemd-stub puts it on the kernel's command line and Plymouth would show its text view; with that word Plymouth draws on the
+screen only (its password prompt too), and the messages keep the text view on the serial console as well. The start-up image is
+rebuilt (mkinitcpio -P), which takes a minute; on systemd-boot that puts the drop-in's words in each unified kernel image, and
+if the rebuild fails the drop-in stays for the next one.

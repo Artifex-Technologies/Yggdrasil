@@ -487,12 +487,18 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   start-up image (a mkinitcpio drop-in) and `splash` on the kernel's command line: on GRUB in `/etc/default/grub` (the old
   file kept as `/etc/default/grub.before-bootscreen`, then grub-mkconfig); on a system that starts through systemd-boot in
   Yggdrasil's own drop-in, `/etc/cmdline.d/yggdrasil-bootscreen.conf`, which every choice writes and the rebuild
-  (`mkinitcpio -P`) puts in each unified kernel image ([CONTRACTS.md](CONTRACTS.md), "systemd-boot installs"). There GRUB's
-  files are not opened and grub-mkconfig is not run, even when the grub package left `/etc/default/grub` behind. When the
-  rebuild fails the drop-in stays for the next one, and the message says so. The page says "Not set up yet" until Plymouth is
-  in the start-up image and `splash` is in the kernel options the next start gets. Tests:
-  `packages/settings-helpers/src/bootscreen/tests.rs` (`set` on a made-up GRUB system and a made-up systemd-boot one, with a
-  stand-in that runs no program).
+  (`mkinitcpio -P`) puts in each unified kernel image ([CONTRACTS.md](CONTRACTS.md), "systemd-boot installs"). The animation
+  and the picture put `plymouth.ignore-serial-consoles` there beside `splash`: on a computer whose firmware has a serial
+  console (a BMC's or Intel AMT's console redirection, a virtual machine's serial port) systemd-stub puts that console on the
+  kernel's command line, and Plymouth would show its text view instead of what I picked. With the word Plymouth draws on the
+  screen only, its password prompt for an encrypted disk too. The messages leave it out, so the text view also reaches the
+  serial console: the choice for a computer I work through its serial console. A switch between them rewrites the drop-in,
+  once Plymouth has taken the new theme. On such a system GRUB's files are not opened and grub-mkconfig is not run, even when
+  the grub package left `/etc/default/grub` behind; on GRUB itself only `splash` is added, as no systemd-stub puts a console
+  on the kernel's command line there. When the rebuild fails the drop-in stays for the next one, and the message says so.
+  The page says "Not set up yet" until Plymouth is in the start-up image and `splash` is in the kernel options the next
+  start gets. Tests: `packages/settings-helpers/src/bootscreen/tests.rs` (`set` on a made-up GRUB system and a made-up
+  systemd-boot one, with a stand-in that runs no program; the drop-in's exact words for each choice and for each switch).
 
 - **Accessibility** (`src/accessibility.rs`, near the top of the sidebar; Appearance keeps a row to it): text and control
   size, high contrast, colour filters (greyscale, protanopia, deuteranopia, tritanopia: panel.conf's `color_filter`, which the

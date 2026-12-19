@@ -241,6 +241,8 @@ fn set_on_grub_is_what_it_was() {
         Ok("boot screen: animation (spinner); shows from the next start".into())
     );
     let grub = std::fs::read_to_string(&p.grub_default).unwrap();
+    // "splash" only, for the animation too: the firmware's serial console (systemd-stub's console=) does not reach a kernel
+    // GRUB starts, so plymouth.ignore-serial-consoles is the systemd-boot drop-in's alone
     assert_eq!(grub, "GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX_DEFAULT='quiet loglevel=3 splash'\nGRUB_CMDLINE_LINUX=\"\"\n");
     assert_eq!(std::fs::read_to_string(d.p("grub.before-bootscreen")).unwrap(), GRUB, "the old file kept");
     assert_eq!(std::fs::read_to_string(&p.dropin).unwrap(), DROPIN_TEXT, "Plymouth in the start-up image");
@@ -310,6 +312,29 @@ fn set_on_grub_is_what_it_was() {
     assert!(calls.borrow().is_empty());
 }
 
+/// The drop-in's words as mkinitcpio puts them on the command line (`grep -ha -- '^[^#]' FILES | tr -s '\n' ' '`): the lines
+/// that do not start with "#", split at blanks.
+fn kernel_words(text: &str) -> Vec<&str> {
+    text.lines().filter(|l| !l.starts_with('#')).flat_map(|l| l.split_ascii_whitespace()).collect()
+}
+
+/// The drop-in for the messages, spelled out here and not taken from the code's constant, so that a change to the words
+/// fails a test.
+const WANT_MESSAGES: &str = "# Yggdrasil (Settings > Appearance > Boot screen): Plymouth shows the boot screen\nsplash\n";
+/// The drop-in for the animation and the picture, spelled out the same way.
+const WANT_GRAPHICAL: &str = "# Yggdrasil (Settings > Appearance > Boot screen): Plymouth shows the boot screen\n\
+     # plymouth.ignore-serial-consoles: the animation or picture, not the text view, also when the firmware has a serial console\n\
+     splash plymouth.ignore-serial-consoles\n";
+
+#[test]
+fn the_drop_ins_words_for_each_choice() {
+    assert_eq!(CMDLINE_TEXT_MESSAGES, WANT_MESSAGES);
+    assert_eq!(CMDLINE_TEXT_GRAPHICAL, WANT_GRAPHICAL);
+    assert_eq!(kernel_words(WANT_MESSAGES), ["splash"], "the messages: the text view, on serial consoles too");
+    // Plymouth's own spelling (src/daemon/plymouthd.c, create_devices: ply_kernel_command_line_has_argument), a word of its own
+    assert_eq!(kernel_words(WANT_GRAPHICAL), ["splash", "plymouth.ignore-serial-consoles"], "the animation and the picture");
+}
+
 #[test]
 fn set_on_systemd_boot_writes_the_drop_in_and_never_touches_grub() {
     let d = TempDir::new();
@@ -317,17 +342,20 @@ fn set_on_systemd_boot_writes_the_drop_in_and_never_touches_grub() {
     let picture = d.p("mine.png");
     image::RgbImage::new(8, 8).save(&picture).unwrap();
     let dropin = d.p("root/etc/cmdline.d/yggdrasil-bootscreen.conf");
-    // every choice adds "splash" on GRUB, and none takes it away: each one writes the drop-in here
-    for (what, arg, theme) in
-        [("animation", None, "spinner"), ("messages", None, "details"), ("picture", Some(picture.as_str()), "yggdrasil-picture")]
-    {
+    // every choice adds "splash" on GRUB, and none takes it away: each one writes the drop-in here, the animation and the
+    // picture with plymouth.ignore-serial-consoles
+    for (what, arg, theme, want) in [
+        ("animation", None, "spinner", WANT_GRAPHICAL),
+        ("messages", None, "details", WANT_MESSAGES),
+        ("picture", Some(picture.as_str()), "yggdrasil-picture", WANT_GRAPHICAL),
+    ] {
         let calls = Calls::default();
         let _ = std::fs::remove_file(&dropin);
         assert_eq!(
             set(&p, &host(&calls, &[]), what, arg).unwrap(),
             Ok(format!("boot screen: {what} ({theme}); shows from the next start"))
         );
-        assert_eq!(std::fs::read_to_string(&dropin).unwrap(), CMDLINE_TEXT, "{what}");
+        assert_eq!(std::fs::read_to_string(&dropin).unwrap(), want, "{what}");
         assert_eq!(mode(&dropin), 0o644, "{what}");
         assert_eq!(mode(&d.p("root/etc/cmdline.d")), 0o755, "{what}");
         assert_eq!(
@@ -341,24 +369,95 @@ fn set_on_systemd_boot_writes_the_drop_in_and_never_touches_grub() {
     }
     assert_eq!(std::fs::read_to_string(d.p("root/etc/kernel/cmdline")).unwrap(), BASE, "the installer's file is not touched");
     assert_eq!(std::fs::read_dir(d.p("root/etc/cmdline.d")).unwrap().count(), 1, "no temporary file left");
-    let mut want = CMDLINE_TEXT.lines().filter(|l| !l.starts_with('#'));
-    assert_eq!((want.next(), want.next()), (Some("splash"), None), "the drop-in adds exactly one word");
+}
+
+/// A switch rewrites the drop-in with the new choice's words: plymouth.ignore-serial-consoles comes with the animation and
+/// the picture and goes with the messages, whatever came before (a drop-in an earlier version wrote, with "splash" only,
+/// among them), and the file is whole each time, the word never twice.
+#[test]
+fn a_switch_on_systemd_boot_rewrites_the_drop_in() {
+    let d = TempDir::new();
+    let p = world(&d, true);
+    let picture = d.p("mine.png");
+    image::RgbImage::new(8, 8).save(&picture).unwrap();
+    let dropin = d.p("root/etc/cmdline.d/yggdrasil-bootscreen.conf");
+    let arg = |what: &str| if what == "picture" { Some(picture.clone()) } else { None };
+    let want = |what: &str| if what == "messages" { WANT_MESSAGES } else { WANT_GRAPHICAL };
+    // every ordered pair of different choices, from a drop-in the first one wrote
+    for from in ["animation", "messages", "picture"] {
+        for to in ["animation", "messages", "picture"] {
+            if from == to {
+                continue;
+            }
+            let calls = Calls::default();
+            assert!(set(&p, &host(&calls, &[]), from, arg(from).as_deref()).unwrap().is_ok(), "{from}");
+            assert_eq!(std::fs::read_to_string(&dropin).unwrap(), want(from), "{from}");
+            assert!(set(&p, &host(&calls, &[]), to, arg(to).as_deref()).unwrap().is_ok(), "{from} to {to}");
+            assert_eq!(std::fs::read_to_string(&dropin).unwrap(), want(to), "{from} to {to}");
+            assert_eq!(std::fs::read_dir(d.p("root/etc/cmdline.d")).unwrap().count(), 1, "{from} to {to}: no temporary file left");
+        }
+    }
+    // a drop-in from before the choices had words of their own ("splash" only): the animation and the picture add the word
+    for what in ["animation", "picture"] {
+        std::fs::write(&dropin, WANT_MESSAGES).unwrap();
+        assert!(set(&p, &host(&Calls::default(), &[]), what, arg(what).as_deref()).unwrap().is_ok(), "{what}");
+        assert_eq!(std::fs::read_to_string(&dropin).unwrap(), WANT_GRAPHICAL, "{what} over an older drop-in");
+    }
+    // the same choice again (Settings' "Apply again"): the same file
+    for what in ["animation", "messages", "picture"] {
+        for _ in 0..2 {
+            assert!(set(&p, &host(&Calls::default(), &[]), what, arg(what).as_deref()).unwrap().is_ok(), "{what}");
+        }
+        assert_eq!(std::fs::read_to_string(&dropin).unwrap(), want(what), "{what} twice");
+    }
+    // the boot screen reads as set up after each of them: "splash" is a word of its own in both texts
+    std::fs::write(&p.dropin, DROPIN_TEXT).unwrap();
+    for text in [WANT_MESSAGES, WANT_GRAPHICAL] {
+        std::fs::write(&dropin, text).unwrap();
+        assert!(ready(&p).unwrap(), "{text:?}");
+    }
+}
+
+/// A theme Plymouth refuses leaves the drop-in as it was: its words stay those of the theme Plymouth keeps, and the
+/// rebuild does not run.
+#[test]
+fn a_refused_theme_on_systemd_boot_leaves_the_drop_in_alone() {
+    let d = TempDir::new();
+    let p = world(&d, true);
+    let dropin = d.p("root/etc/cmdline.d/yggdrasil-bootscreen.conf");
+    for (before, what, kept) in [("messages", "animation", WANT_MESSAGES), ("animation", "messages", WANT_GRAPHICAL)] {
+        assert!(set(&p, &host(&Calls::default(), &[]), before, None).unwrap().is_ok(), "{before}");
+        let calls = Calls::default();
+        assert_eq!(
+            set(&p, &host(&calls, &["plymouth-set-default-theme"]), what, None).unwrap(),
+            Err("Plymouth did not take the theme: plymouth-set-default-theme failed".into())
+        );
+        assert_eq!(std::fs::read_to_string(&dropin).unwrap(), kept, "{before}, then {what} refused");
+        assert_eq!(calls.borrow().len(), 1, "{before}, then {what} refused: no rebuild");
+    }
+    // the first choice refused: no drop-in at all, so the boot screen does not read as set up
+    std::fs::remove_dir_all(d.p("root/etc/cmdline.d")).unwrap();
+    assert!(set(&p, &host(&Calls::default(), &["plymouth-set-default-theme"]), "animation", None).unwrap().is_err());
+    assert!(!d.0.join("root/etc/cmdline.d/yggdrasil-bootscreen.conf").exists());
+    assert!(!ready(&p).unwrap());
 }
 
 #[test]
 fn a_failed_rebuild_on_systemd_boot_keeps_the_drop_in() {
     let d = TempDir::new();
     let p = world(&d, true);
-    let calls = Calls::default();
-    assert_eq!(
-        set(&p, &host(&calls, &["mkinitcpio"]), "animation", None).unwrap(),
-        Err("the start-up image could not be rebuilt (the boot screen's kernel option stays in /etc/cmdline.d/yggdrasil-bootscreen.conf \
-             for the next build): mkinitcpio failed"
-            .into())
-    );
-    assert_eq!(std::fs::read_to_string(d.p("root/etc/cmdline.d/yggdrasil-bootscreen.conf")).unwrap(), CMDLINE_TEXT);
-    assert_eq!(*calls.borrow(), [argv(&["plymouth-set-default-theme", "spinner"]), argv(&["mkinitcpio", "-P"])]);
-    assert_eq!(std::fs::read_to_string(&p.grub_default).unwrap(), GRUB);
+    for (what, want, theme) in [("animation", WANT_GRAPHICAL, "spinner"), ("messages", WANT_MESSAGES, "details")] {
+        let calls = Calls::default();
+        assert_eq!(
+            set(&p, &host(&calls, &["mkinitcpio"]), what, None).unwrap(),
+            Err("the start-up image could not be rebuilt (the boot screen's kernel option stays in /etc/cmdline.d/yggdrasil-bootscreen.conf \
+                 for the next build): mkinitcpio failed"
+                .into())
+        );
+        assert_eq!(std::fs::read_to_string(d.p("root/etc/cmdline.d/yggdrasil-bootscreen.conf")).unwrap(), want, "{what}");
+        assert_eq!(*calls.borrow(), [argv(&["plymouth-set-default-theme", theme]), argv(&["mkinitcpio", "-P"])]);
+        assert_eq!(std::fs::read_to_string(&p.grub_default).unwrap(), GRUB);
+    }
 }
 
 #[test]
@@ -377,7 +476,7 @@ fn the_drop_in_is_never_written_through_a_link() {
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "mine\n");
     let dropin = d.p("root/etc/cmdline.d/yggdrasil-bootscreen.conf");
     assert!(std::fs::symlink_metadata(&dropin).unwrap().file_type().is_file(), "the link is replaced by the file");
-    assert_eq!(std::fs::read_to_string(&dropin).unwrap(), CMDLINE_TEXT);
+    assert_eq!(std::fs::read_to_string(&dropin).unwrap(), WANT_GRAPHICAL);
     assert!(!d.0.join("root/etc/cmdline.d/.yggdrasil-bootscreen.conf.tmp").exists());
     assert_eq!(mode(&d.p("root/etc/cmdline.d")), 0o700, "a folder that is there keeps its mode");
 }
@@ -398,8 +497,10 @@ fn ready_on_systemd_boot_reads_what_the_next_images_are_built_with() {
     };
     std::fs::write(&p.grub_default, "GRUB_CMDLINE_LINUX_DEFAULT='quiet splash'\n").unwrap();
     assert!(!ready(&p).unwrap(), "GRUB's settings are not what systemd-boot starts with");
-    put("etc/cmdline.d/yggdrasil-bootscreen.conf", CMDLINE_TEXT);
-    assert!(ready(&p).unwrap(), "Yggdrasil's drop-in");
+    for text in [WANT_MESSAGES, WANT_GRAPHICAL] {
+        put("etc/cmdline.d/yggdrasil-bootscreen.conf", text);
+        assert!(ready(&p).unwrap(), "Yggdrasil's drop-in: {text:?}");
+    }
     for (rel, text, want) in [
         ("etc/kernel/cmdline", "quiet splash rw\n", true),
         ("etc/cmdline.d/labyrinth-x.conf", "loglevel=3\nsplash\n", true),
@@ -435,7 +536,7 @@ fn ready_on_grub_reads_grubs_settings_only() {
     let p = world(&d, false);
     std::fs::write(&p.dropin, DROPIN_TEXT).unwrap();
     std::fs::create_dir_all(d.p("root/etc/cmdline.d")).unwrap();
-    std::fs::write(d.p("root/etc/cmdline.d/yggdrasil-bootscreen.conf"), CMDLINE_TEXT).unwrap();
+    std::fs::write(d.p("root/etc/cmdline.d/yggdrasil-bootscreen.conf"), WANT_GRAPHICAL).unwrap();
     assert!(!ready(&p).unwrap(), "a drop-in is not GRUB's settings");
     std::fs::write(&p.grub_default, grub_splash(GRUB)).unwrap();
     assert!(ready(&p).unwrap());
