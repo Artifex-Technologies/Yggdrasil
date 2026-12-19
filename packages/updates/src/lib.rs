@@ -107,11 +107,16 @@ pub fn add_sizes(updates: &mut [Update], download: &[(String, String, u64)]) -> 
     download.iter().map(|(.., s)| s).sum()
 }
 
-/// pacman.conf for the private copy: no signature checks. Without root the keyring cannot be read, so repositories that require
-/// signed databases (CachyOS's) would fail; this only lists names and versions, and the real update still checks everything.
+/// pacman.conf for the private copy: no signature checks, and the lists downloaded as the user. Without root the keyring cannot
+/// be read, so repositories that require signed databases (CachyOS's) would fail; this only lists names and versions, and the
+/// real update still checks everything. `DownloadUser` (Arch's pacman.conf has `DownloadUser = alpm` since pacman 7.0) has
+/// pacman switch to that user to download, which the check's `fakeroot pacman -Sy` cannot do: every refresh would fail.
 pub fn unsigned_conf(conf: &str) -> String {
     conf.lines()
-        .filter(|l| !l.trim_start().starts_with("SigLevel") && !l.trim_start().starts_with("LocalFileSigLevel"))
+        .filter(|l| {
+            let key = l.split('=').next().unwrap_or_default().trim();
+            !["SigLevel", "LocalFileSigLevel", "DownloadUser"].contains(&key)
+        })
         .map(|l| if l.trim() == "[options]" { "[options]\nSigLevel = Never".to_string() } else { l.to_string() })
         .collect::<Vec<_>>()
         .join("\n")
@@ -785,11 +790,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The private pacman.conf checks no signatures and downloads as the user (YGG-496): with Arch's `DownloadUser = alpm`
+    /// (pacman 7.0 on) the check's `fakeroot pacman -Sy` fails ("switching to sandbox user 'alpm' failed"). An indented or
+    /// spaceless line goes too; a commented one is left, as pacman reads none.
     #[test]
     fn the_private_conf_checks_no_signatures() {
         let c = unsigned_conf(
-            "[options]\nSigLevel = Required DatabaseOptional\nLocalFileSigLevel = Optional\n[core]\n  SigLevel = Required\nInclude = x",
+            "[options]\nSigLevel = Required DatabaseOptional\nLocalFileSigLevel = Optional\nDownloadUser = alpm\n\
+             #DownloadUser = alpm\n[core]\n  SigLevel = Required\n\tDownloadUser=alpm\nInclude = x",
         );
-        assert_eq!(c, "[options]\nSigLevel = Never\n[core]\nInclude = x");
+        assert_eq!(c, "[options]\nSigLevel = Never\n#DownloadUser = alpm\n[core]\nInclude = x");
     }
 }
