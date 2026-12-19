@@ -256,7 +256,10 @@ Smithay's example one (anvil), which draws every refresh.
 - **Releasing runs the program's commit at once**, so it never happens with a backend's state borrowed or a layer map locked:
   the hardware backend releases between its screens' draws, after it has let its state go.
 
-`tests/timing.rs` holds the headless tests, the timing case of `tests/hostile.rs` the hostile ones. The switch
+`tests/timing.rs` holds the headless tests, the timing case of `tests/hostile.rs` the hostile ones. Its ignored
+`presented_on_the_hardware_backend` runs in the test machine (`tests/drm-vm.sh`, booted in 2d) against the compositor on
+the hardware backend: a commit's feedback carries the page flip's refresh (13 333 688 ns at 75 Hz), the kernel's sequence and
+the vsync and hardware clock and completion flags (0x7), on 2026-12-19. The switch
 `YGGDRASIL_COMPOSITOR_FIFO=0` and where to set it are in the compositor's README (item 15).
 
 ## Tearing for full screen games
