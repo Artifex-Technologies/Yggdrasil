@@ -24,14 +24,14 @@
 //! mirror that lags, a rollback to the archive), a newer private list would otherwise stay, and the check would list
 //! updates the system's mirror does not have.
 //!
-//! One check runs at a time (Agora's and Settings' may start together): the others wait for the lock. pacman's own
-//! databases in /var/lib/pacman are never written, so a terminal's `pacman -Syu` sees nothing changed and their db.lck is
-//! never taken. A check that does not have the lock within two minutes reads the private database as the other check has
-//! it, refreshes nothing and says so (Check::busy). Every other way the private database cannot be used (no runtime folder
-//! of the user's alone, root, a `yggdrasil-updates` folder of another user's, a list that cannot be linked in, as in a full
-//! runtime folder) has the check read pacman's own databases; a link or a file in the place of `yggdrasil-updates` is
-//! removed and the folder made.
-//! Either way the download sizes are asked.
+//! One check runs at a time (Agora's and Settings' may start together): the others wait for the lock, a file that is only
+//! made when it is missing, never removed then (a link in its place is), so two checks that start together lock the one
+//! file. pacman's own databases in /var/lib/pacman are never written, so a terminal's `pacman -Syu` sees nothing changed and
+//! their db.lck is never taken. A check that does not have the lock within two minutes reads the private database as the
+//! other check has it, refreshes nothing and says so (Check::busy). Every other way the private database cannot be used (no
+//! runtime folder of the user's alone, root, a `yggdrasil-updates` folder of another user's, a list that cannot be linked
+//! in, as in a full runtime folder) has the check read pacman's own databases; a link or a file in the place of
+//! `yggdrasil-updates` is removed and the folder made. Either way the download sizes are asked.
 
 pub mod history;
 pub mod pause;
