@@ -9,7 +9,8 @@ system list comes in, with its time, where the private one is missing or was wri
 one an earlier check fetched after it stays, so pacman downloads only the lists the mirrors changed since. Which was written
 last is told by the lists' change times, not by their dates, so a system synced back to an older list (a lagging mirror, the
 archive) is followed. Each list is written whole beside its place, flushed and renamed in, so a check killed during a copy
-leaves the older list. Before that, what a killed check or pacman left in the sync folder goes (`.part` files and pacman's
+leaves the older list; a list the system's pacman renames in during the copy is copied again (one that keeps changing is not
+kept, and the next check brings it in). Before that, what a killed check or pacman left in the sync folder goes (`.part` files and pacman's
 `download-*` folders), and nothing else.
 
 Each folder of the private database is opened once and held, and the check's own reads, writes and removals in it go

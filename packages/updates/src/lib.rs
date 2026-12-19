@@ -300,15 +300,16 @@ fn ready_db(updates: &Dir, system: &Path, conf: &str) -> Option<()> {
 /// (`download-*`). Anything else stays; the list of a repository no longer configured is harmless, as pacman reads only the
 /// configured ones. Then a system list comes in where the private one is missing (or is something other than a file: a link
 /// or a folder is replaced, a link never followed) or was written before it, the system having synced since: it is copied
-/// with its time (copy_into) and renamed in once whole (replace: a copy that fails leaves the older one). A private list
+/// with its time (bring_list) and renamed in once whole (replace: a copy that fails leaves the older one). A private list
 /// written after the system's stays (an earlier check fetched it), so pacman downloads it again only when a mirror has a
 /// newer one. Which was written last is told by the change times (ctime, which no program can set: pacman's rename sets the
 /// system list's as it syncs, a copy or the private pacman's download the private one's), not by the modification times,
 /// the mirrors' dates: after the system synced to an older list (a mirror that lags, a rollback to the archive), a private
 /// copy of a newer one would stay, its `-Sy` would hear "not modified", and the check would list updates the system's mirror
 /// does not have. The system list's change time, time and mode are those of the list as opened, so a list renamed in during
-/// the copy cannot give its times to another's bytes. The signatures and the `.files` lists are not brought (the private
-/// pacman.conf checks no signatures; only `pacman -F` reads the `.files` lists). No list comes in when `from` cannot be read.
+/// the copy cannot give its times to another's bytes, and such a list is copied again (bring_list). The signatures and the
+/// `.files` lists are not brought (the private pacman.conf checks no signatures; only `pacman -F` reads the `.files` lists). No
+/// list comes in when `from` cannot be read.
 fn bring_lists(from: &Path, to: &Dir) {
     if let Ok(rd) = std::fs::read_dir(to.path()) {
         for e in rd.flatten() {
@@ -329,8 +330,39 @@ fn bring_lists(from: &Path, to: &Dir) {
         {
             continue;
         }
-        let _ = replace(to, &name, |f| copy_into(&list, f));
+        let _ = bring_list(from, &name, list, to, copy_into);
     }
+}
+
+/// How many times bring_list copies a system list that keeps being replaced.
+const COPIES: usize = 3;
+
+/// The system list `name` in pacman's sync folder `from`, opened (`list`), copied with `copy` (copy_into; a test's own) into
+/// the held folder `to` (replace), and copied again when the system's pacman renamed a new list in (or wrote this one) during
+/// the copy: the private copy would hold the old list's bytes, written after the new one, and every later check would keep it
+/// (bring_lists). Once the copy is in, the list as opened is compared with the one at `from` now: the same file (device and
+/// inode), not changed since (change time). After COPIES copies of a list that keeps changing (or one that cannot be opened
+/// again), the private copy is removed, so the next check brings the list in. An error is a copy that failed.
+fn bring_list(
+    from: &Path,
+    name: &OsStr,
+    mut list: File,
+    to: &Dir,
+    copy: impl Fn(&File, &File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let path = from.join(name);
+    let seen = |m: &std::fs::Metadata| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec());
+    for _ in 0..COPIES {
+        let opened = seen(&list.metadata()?);
+        replace(to, name, |f| copy(&list, f))?;
+        if std::fs::metadata(&path).is_ok_and(|now| seen(&now) == opened) {
+            return Ok(());
+        }
+        let Ok(again) = File::open(&path) else { break };
+        list = again;
+    }
+    let _ = std::fs::remove_file(to.at(name));
+    Ok(())
 }
 
 /// An earlier check's private database at `db`, as it left it: its pacman.conf a file and `local` the link to the installed
@@ -563,6 +595,42 @@ mod tests {
         holds(&[("testing.db", "the system's testing, synced since to an older one", 4_500)]);
         bring_lists(&d.join("missing"), &held(&own));
         assert_eq!(names(&own), all, "a system folder that cannot be read");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A system list renamed in while its copy is made (the system's pacman syncing at that moment) is copied again (YGG-496):
+    /// the copy of the old list, written after the new one, would be kept by every later check. A list that keeps changing is
+    /// not kept, so the next check brings it in. The stand-in for copy_into renames a new list in during its first `swaps`
+    /// copies.
+    #[test]
+    fn a_list_replaced_during_its_copy_is_copied_again() {
+        let d = folder("swap");
+        let (system, own) = (d.join("system"), d.join("own"));
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        let bring = |swaps: u64| {
+            list(&system.join("core.db"), "the system's core", 1_000);
+            let copies = std::cell::Cell::new(0);
+            let copy = |from: &File, to: &File| {
+                copy_into(from, to)?;
+                copies.set(copies.get() + 1);
+                if copies.get() <= swaps {
+                    list(&system.join("new"), &format!("synced {}", copies.get()), 1_000 + copies.get());
+                    std::fs::rename(system.join("new"), system.join("core.db"))?;
+                }
+                Ok(())
+            };
+            let opened = File::open(system.join("core.db")).unwrap();
+            bring_list(&system, OsStr::new("core.db"), opened, &held(&own), copy).unwrap();
+            copies.get()
+        };
+        assert_eq!(bring(0), 1, "copied once");
+        assert_eq!(std::fs::read_to_string(own.join("core.db")).unwrap(), "the system's core");
+        assert_eq!(bring(1), 2, "copied again");
+        assert_eq!(std::fs::read_to_string(own.join("core.db")).unwrap(), "synced 1");
+        assert_eq!(std::fs::metadata(own.join("core.db")).unwrap().modified().unwrap(), at(1_001));
+        assert_eq!(bring(COPIES as u64), COPIES as u64, "copied COPIES times");
+        assert_eq!(names(&own), Vec::<String>::new(), "a list that kept changing is not kept, and no .part is left");
         let _ = std::fs::remove_dir_all(&d);
     }
 
