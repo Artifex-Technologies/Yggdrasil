@@ -215,6 +215,48 @@ pub fn windows_esp_files() -> Vec<(String, String)> {
 /// The made-up stick's UUID (an ISO's is its build time).
 pub const STICK_UUID: &str = "2026-11-26-10-00-00-00";
 
+/// The time of the live system's package lists (the medium's build, as the stick's UUID says: 2026-11-26 10:00 UTC), and of
+/// the made-up mirrors' lists (2026-12-01), which are newer.
+pub fn medium_lists_time() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_795_687_200)
+}
+pub fn mirror_lists_time() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_083_200)
+}
+
+/// The made-up mirrors' package lists, which a `pacman -Sy` in the new system fetches.
+pub const MIRROR_LISTS: [(&str, &str); 2] = [("core.db", "the mirror's core list"), ("extra.db", "the mirror's extra list")];
+
+/// A file given this modification time.
+pub fn set_time(path: &str, time: std::time::SystemTime) {
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+}
+
+/// The sync half of a `pacman -Sy` (or `-Syu`) in the new system (given its folder) against the made-up mirrors: each of the
+/// mirrors' lists comes when the new system has none or an older one (pacman asks for it with its file's time,
+/// If-Modified-Since), downloaded into a folder of its own and renamed into place with the mirror's time, as pacman does. A list
+/// the mirror has no newer one of stays as it is ("is up to date"). The fake's `pacman -Sy` does this and works (a test without
+/// the network fails it with `fail`); a test whose `-Syu` fails after it synced runs this `during` it.
+pub fn sync_lists(target: &str) {
+    let sync = format!("{target}/var/lib/pacman/sync");
+    let download = format!("{sync}/download-made-up");
+    std::fs::create_dir_all(&download).unwrap();
+    for (name, text) in MIRROR_LISTS {
+        let path = format!("{sync}/{name}");
+        if std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t >= mirror_lists_time()) {
+            continue;
+        }
+        let part = format!("{download}/{name}");
+        std::fs::write(&part, text).unwrap();
+        set_time(&part, mirror_lists_time());
+        std::fs::rename(&part, &path).unwrap();
+    }
+    std::fs::remove_dir(&download).unwrap();
+}
+
+/// A test's change to the new system, given its folder.
+pub type Change = fn(&str);
+
 /// The made-up computer.
 pub struct Fake {
     pub calls: Vec<(Vec<String>, Option<String>)>,
@@ -258,6 +300,8 @@ pub struct Fake {
     pub together: Vec<Vec<Vec<Vec<String>>>>,
     /// a look into the new system while a program runs in it: (program, path in the new system)
     pub watch: Vec<(String, String)>,
+    /// a change to the new system while a program runs in it: (the program's argv prefix, the change)
+    pub during: Vec<(Vec<String>, Change)>,
     /// grub-install leaves its file on the EFI partition (GRUB's own, or the fallback copy for --removable), as the real one does
     pub grub_files: bool,
     /// what was seen then: (program, the path's link target or text, None when it was not there)
@@ -387,6 +431,7 @@ impl Fake {
             virt: "none".into(),
             together: vec![],
             watch: vec![],
+            during: vec![],
             seen: vec![],
             answers: vec![],
             grub_files: false,
@@ -740,6 +785,10 @@ impl Fake {
                 self.installed.retain(|i| !rest.contains(&i.as_str()));
                 out(0, "", "")
             }
+            ["pacman", op, ..] if op.starts_with("-S") && op.contains('y') => {
+                sync_lists(&self.target);
+                out(0, "", "")
+            }
             // a script that reads the new system's files under the root it is given (empty inside it): here, the target
             ["bash", "-c", script, name, root] => bash(&["-c", script, name, &format!("{}{root}", self.target)]),
             ["localedef", "--list-archive"] => out(0, &self.archive.iter().map(|l| format!("{l}\n")).collect::<String>(), ""),
@@ -857,6 +906,11 @@ impl System for Fake {
                 let p = format!("{}/{path}", self.target);
                 let seen = std::fs::read_link(&p).map(|l| l.to_string_lossy().into_owned()).or_else(|_| std::fs::read_to_string(&p)).ok();
                 self.seen.push((prog.clone(), seen));
+            }
+        }
+        for (prefix, change) in &self.during {
+            if argv[0] == "chroot" && own.starts_with(prefix) {
+                change(&self.target);
             }
         }
         if failing || self.fail.iter().any(|f| own.starts_with(f)) {
@@ -1110,6 +1164,10 @@ impl Live {
         dir.write("pacman/local/ALPM_DB_VERSION", "9\n");
         dir.write("pacman/sync/core.db", "the medium's core list");
         dir.write("pacman/sync/extra.db", "the medium's extra list");
+        // as old as the medium (they were fetched for its build)
+        for list in ["core.db", "extra.db"] {
+            set_time(&dir.path(&format!("pacman/sync/{list}")), medium_lists_time());
+        }
         // the live system's keyring (archiso's pacman-init.service at each start)
         dir.write("gnupg/pubring.gpg", "the live keys");
         dir.write("gnupg/trustdb.gpg", "the live trust");

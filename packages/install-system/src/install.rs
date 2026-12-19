@@ -167,6 +167,11 @@ pub struct Ctx<'a> {
     /// A two-part plan's standard input closed before the rest of the plan came (the window was closed, YGG-268): set by the
     /// thread that reads the rest, and the install stops before its next step instead of going on unseen until READY.
     pub hung_up: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Where ready_pacman copied package lists into the new system: forget_copied_lists takes them out again.
+    copied_lists: Vec<String>,
+    /// The new system's own `pacman -Syu` (set_up_browsers' fallback) worked: its package lists are its own, and its packages
+    /// are up to date with them.
+    synced: bool,
 }
 
 /// The install's log inside the new system: the lines the program said, up to the timing record.
@@ -489,7 +494,20 @@ impl<'a> Ctx<'a> {
     pub fn new(os: Os, host: Host, sys: &'a mut dyn System) -> Ctx<'a> {
         let timing = Timing::new(sys.clock());
         let layout = Layout::of(os.boot_loader, false);
-        Ctx { os, host, sys, layout, bound: false, opened: false, mounted: vec![], timing, said: Default::default(), hung_up: None }
+        Ctx {
+            os,
+            host,
+            sys,
+            layout,
+            bound: false,
+            opened: false,
+            mounted: vec![],
+            timing,
+            said: Default::default(),
+            hung_up: None,
+            copied_lists: vec![],
+            synced: false,
+        }
     }
 
     /// print(f"{kind} {text}".rstrip(), flush=True)
@@ -682,8 +700,10 @@ impl<'a> Ctx<'a> {
     /// The new system's pacman before its first download (Labyrinth LAB-64). The image has neither package lists (mkarchiso
     /// removes them) nor a keyring (archiso makes one at each start), so `pacman -S` found nothing and its `-Syu` fallback
     /// planned a full upgrade that then failed its signature checks. The lists: the live system's (an OS puts its build's
-    /// lists there; Labyrinth copies them in at start). The keyring: the live system's once its pacman-init.service has
-    /// finished (made at this start, on this computer); else one made in the new system now.
+    /// lists there; Labyrinth copies them in at start), each with its time (copy_list), and only for the install's own
+    /// downloads: forget_copied_lists takes them out again at the end of step 8, unless the `pacman -Syu` fallback worked
+    /// (YGG-494). The keyring: the live system's once its pacman-init.service has finished (made at this start, on this
+    /// computer); else one made in the new system now.
     fn ready_pacman(&mut self) -> R<()> {
         let sync = self.t("/var/lib/pacman/sync");
         let host_sync = py::join(&self.host.pacman_db, "sync");
@@ -692,7 +712,9 @@ impl<'a> Ctx<'a> {
             py::makedirs(&sync)?;
             for f in py::listdir(&host_sync)? {
                 if f.ends_with(".db") || f.ends_with(".db.sig") {
-                    std::fs::copy(py::join(&host_sync, &f), py::join(&sync, &f)).map_err(|e| py::oserror(&e, &f))?;
+                    let to = py::join(&sync, &f);
+                    copy_list(&py::join(&host_sync, &f), &to).map_err(|e| py::oserror(&e, &f))?;
+                    self.copied_lists.push(to);
                 }
             }
             self.say("INFO", "package lists: the medium's")?;
@@ -719,6 +741,44 @@ impl<'a> Ctx<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The package lists ready_pacman copied in, out of the new system again once the install's own pacman is done with them
+    /// (YGG-494): an OS's programs may read "no lists" as "this system never fetched its lists" and then update the whole
+    /// system first (docs/CONTRACTS.md, "The new system's package lists"; Labyrinth's labyrinth-apps), while with the
+    /// medium's lists there they would install versions as old as the medium, which fail once the mirrors have moved on. When
+    /// the `pacman -Syu` fallback worked, the new system has synced and is up to date with its lists, and they stay. Else
+    /// they go, whether pacman replaced some of them or not: a `-Syu` that fetched lists and then failed (a conflict, a
+    /// download, a signature from a key newer than the medium's keyring) leaves packages as old as the medium beside them,
+    /// and `pacman -S` from such lists is a partial upgrade. Only the files at the paths copied, and nothing else in the
+    /// folder. Never a reason to stop.
+    fn forget_copied_lists(&mut self) -> R<()> {
+        let copied = std::mem::take(&mut self.copied_lists);
+        if copied.is_empty() {
+            return Ok(());
+        }
+        if self.synced {
+            return self.say("INFO", "package lists: the new system's own, fetched during the install");
+        }
+        let mut failed = None;
+        for path in &copied {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    failed.get_or_insert(e);
+                }
+                _ => {}
+            }
+        }
+        match failed {
+            None => self.say("INFO", "package lists: removed again (the new system fetches its own)"),
+            Some(e) => self.say(
+                "WARN",
+                &format!(
+                    "the package lists the install copied in could not all be removed from the new system ({}): update it once (sudo pacman -Syu) before installing anything",
+                    why(&e)
+                ),
+            ),
+        }
     }
 
     // ------------------------------------------------------------ the steps
@@ -1438,10 +1498,13 @@ impl<'a> Ctx<'a> {
                     argv.extend(missing.iter().cloned());
                     let mut code = me.inside(&argv, None, false)?.code;
                     if code != 0 {
-                        // the medium's package lists may be older than the mirrors: bring the system up to date with them
+                        // the medium's package lists may be older than the mirrors: bring the system up to date with them.
+                        // Only when this worked are the lists the new system's own (forget_copied_lists): pacman writes the
+                        // lists it fetched before the upgrade, which can still fail
                         let mut argv = strings(&["pacman", "-Syu", "--needed", "--noconfirm"]);
                         argv.extend(missing.iter().cloned());
                         code = me.inside(&argv, None, false)?.code;
+                        me.synced = code == 0;
                     }
                     if code != 0 {
                         me.say("WARN", &format!("could not install {} (no internet?); Agora can install them later", missing.join(", ")))?;
@@ -2136,6 +2199,9 @@ fi
         self.use_prefetched()?;
         self.timed("browsers", |me| me.set_up_browsers(p))?;
         self.timed("optional parts", |me| me.set_up_extras(p))?;
+        // the install's own pacman is done: the package lists it copied go before the OS's last checks, whose snapshot of the
+        // new system (Labyrinth's fresh-install snapshot) would keep them
+        self.forget_copied_lists()?;
         self.step(9)?;
         // the files mkarchiso left out of the image's /boot, before the menu that names them is written (boot_files.rs)
         if !self.os.boot_files_from_medium.is_empty() {
@@ -2369,6 +2435,13 @@ fn shrink_problem(partname: &str, size: i128, q: Option<&crate::disks::Part>, d:
         ));
     }
     None
+}
+
+/// A package list copied with its modification time. pacman's `-Sy` fetches a list only when the mirror's is newer than the
+/// file's time (If-Modified-Since), so a copy dated now would keep the `pacman -Syu` fallback from fetching any.
+fn copy_list(from: &str, to: &str) -> std::io::Result<()> {
+    std::fs::copy(from, to)?;
+    std::fs::File::options().write(true).open(to)?.set_modified(std::fs::metadata(from)?.modified()?)
 }
 
 /// A keyring folder copied with its modes (gnupg's private-keys-v1.d is 700, its keys 600): folders and files only, never the
