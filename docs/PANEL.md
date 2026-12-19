@@ -29,7 +29,9 @@ once in its log and looks every 4 s instead.
 
 No timer ticks, no program is started, nothing is looked at. The panel's short timers run only during what they are for (a
 held key, the dock's peek over a full-screen window, a drag to the notch, the dock's window list) and are dropped when it ends;
-the clock wakes on the minute (every second only while seconds show); the desktops, network and Bluetooth are read again when
+the clock wakes on the minute (every second only while seconds show), on a wall-clock timer armed each time for the first
+minute after the time shown, and reads the time from that timer's own clock (`packages/panel/src/clock.rs`: time(2) reads a
+coarser copy a kernel tick behind it, which kept the bar a minute late); the desktops, network and Bluetooth are read again when
 the compositor or NetworkManager and BlueZ signal a change; the add-ons, the volume and the brightness wait for theirs.
 Measured headless (the compositor's `--headless`, a private D-Bus, voluntary context switches from /proc): all its threads
 wake about 200 times a minute (about 100 with the screen-reader support off).
