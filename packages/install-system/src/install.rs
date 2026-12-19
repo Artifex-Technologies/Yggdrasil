@@ -167,6 +167,18 @@ pub struct Ctx<'a> {
     /// A two-part plan's standard input closed before the rest of the plan came (the window was closed, YGG-268): set by the
     /// thread that reads the rest, and the install stops before its next step instead of going on unseen until READY.
     pub hung_up: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// The package lists ready_pacman copied into the new system, each as the copy was made: forget_copied_lists takes them
+    /// out again.
+    copied_lists: Vec<(String, FileId)>,
+}
+
+/// A file as it is at one moment: its device, inode, size and modification time (seconds, nanoseconds). pacman puts a
+/// package list it fetches in place by renaming a new file over the old one, so a list it fetched is another file.
+type FileId = (u64, u64, u64, i64, i64);
+
+fn file_id(m: &std::fs::Metadata) -> FileId {
+    use std::os::unix::fs::MetadataExt;
+    (m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec())
 }
 
 /// The install's log inside the new system: the lines the program said, up to the timing record.
@@ -489,7 +501,19 @@ impl<'a> Ctx<'a> {
     pub fn new(os: Os, host: Host, sys: &'a mut dyn System) -> Ctx<'a> {
         let timing = Timing::new(sys.clock());
         let layout = Layout::of(os.boot_loader, false);
-        Ctx { os, host, sys, layout, bound: false, opened: false, mounted: vec![], timing, said: Default::default(), hung_up: None }
+        Ctx {
+            os,
+            host,
+            sys,
+            layout,
+            bound: false,
+            opened: false,
+            mounted: vec![],
+            timing,
+            said: Default::default(),
+            hung_up: None,
+            copied_lists: vec![],
+        }
     }
 
     /// print(f"{kind} {text}".rstrip(), flush=True)
@@ -682,8 +706,9 @@ impl<'a> Ctx<'a> {
     /// The new system's pacman before its first download (Labyrinth LAB-64). The image has neither package lists (mkarchiso
     /// removes them) nor a keyring (archiso makes one at each start), so `pacman -S` found nothing and its `-Syu` fallback
     /// planned a full upgrade that then failed its signature checks. The lists: the live system's (an OS puts its build's
-    /// lists there; Labyrinth copies them in at start). The keyring: the live system's once its pacman-init.service has
-    /// finished (made at this start, on this computer); else one made in the new system now.
+    /// lists there; Labyrinth copies them in at start), each with its time (copy_list), and only for the install's own
+    /// downloads: forget_copied_lists takes them out again at the end of step 8 (YGG-494). The keyring: the live system's
+    /// once its pacman-init.service has finished (made at this start, on this computer); else one made in the new system now.
     fn ready_pacman(&mut self) -> R<()> {
         let sync = self.t("/var/lib/pacman/sync");
         let host_sync = py::join(&self.host.pacman_db, "sync");
@@ -692,7 +717,9 @@ impl<'a> Ctx<'a> {
             py::makedirs(&sync)?;
             for f in py::listdir(&host_sync)? {
                 if f.ends_with(".db") || f.ends_with(".db.sig") {
-                    std::fs::copy(py::join(&host_sync, &f), py::join(&sync, &f)).map_err(|e| py::oserror(&e, &f))?;
+                    let to = py::join(&sync, &f);
+                    let copy = copy_list(&py::join(&host_sync, &f), &to).map_err(|e| py::oserror(&e, &f))?;
+                    self.copied_lists.push((to, copy));
                 }
             }
             self.say("INFO", "package lists: the medium's")?;
@@ -719,6 +746,45 @@ impl<'a> Ctx<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The package lists ready_pacman copied in, out of the new system again once the install's own pacman is done with them
+    /// (YGG-494): an OS's programs may read "no lists" as "this system never fetched its lists" and then update the whole
+    /// system first (docs/CONTRACTS.md, "The new system's package lists"; Labyrinth's labyrinth-apps), while with the
+    /// medium's lists there they would install versions as old as the medium, which fail once the mirrors have moved on. When
+    /// the `pacman -Syu` fallback fetched any of them anew, the new system has synced (the others it found up to date) and
+    /// all stay; when it could not (no internet), they are still the copies and go. Only the files copied, each only while
+    /// it is still the copy, and nothing else in the folder. Never a reason to stop.
+    fn forget_copied_lists(&mut self) -> R<()> {
+        let copied = std::mem::take(&mut self.copied_lists);
+        if copied.is_empty() {
+            return Ok(());
+        }
+        let now = |path: &str| std::fs::symlink_metadata(path).map(|m| file_id(&m));
+        if copied.iter().any(|(path, copy)| now(path).is_ok_and(|id| id != *copy)) {
+            return self.say("INFO", "package lists: the new system's own, fetched during the install");
+        }
+        let mut failed = None;
+        for (path, copy) in &copied {
+            let removed = match now(path) {
+                Ok(id) if id == *copy => std::fs::remove_file(path),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+            if let Err(e) = removed {
+                failed.get_or_insert(e);
+            }
+        }
+        match failed {
+            None => self.say("INFO", "package lists: the medium's removed again (the new system fetches its own)"),
+            Some(e) => self.say(
+                "WARN",
+                &format!(
+                    "the medium's package lists could not all be removed from the new system ({}): update it once (sudo pacman -Syu) before installing anything",
+                    why(&e)
+                ),
+            ),
+        }
     }
 
     // ------------------------------------------------------------ the steps
@@ -2136,6 +2202,9 @@ fi
         self.use_prefetched()?;
         self.timed("browsers", |me| me.set_up_browsers(p))?;
         self.timed("optional parts", |me| me.set_up_extras(p))?;
+        // the install's own pacman is done: the package lists it copied go before the OS's last checks, whose snapshot of the
+        // new system (Labyrinth's fresh-install snapshot) would keep them
+        self.forget_copied_lists()?;
         self.step(9)?;
         // the files mkarchiso left out of the image's /boot, before the menu that names them is written (boot_files.rs)
         if !self.os.boot_files_from_medium.is_empty() {
@@ -2369,6 +2438,16 @@ fn shrink_problem(partname: &str, size: i128, q: Option<&crate::disks::Part>, d:
         ));
     }
     None
+}
+
+/// A package list copied with its modification time, and the copy as it then is. pacman's `-Sy` fetches a list only when the
+/// mirror's is newer than the file's time (If-Modified-Since), so a copy dated now would keep the `pacman -Syu` fallback from
+/// fetching any.
+fn copy_list(from: &str, to: &str) -> std::io::Result<FileId> {
+    std::fs::copy(from, to)?;
+    let copy = std::fs::File::options().write(true).open(to)?;
+    copy.set_modified(std::fs::metadata(from)?.modified()?)?;
+    Ok(file_id(&copy.metadata()?))
 }
 
 /// A keyring folder copied with its modes (gnupg's private-keys-v1.d is 700, its keys 600): folders and files only, never the

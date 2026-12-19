@@ -588,11 +588,24 @@ yet.
   `a_disk_check_answers_only_for_the_disk_and_page_it_was_asked_for`.
 - Before the install's first download (a chosen browser the medium lacks), the new system's pacman gets the live system's
   package lists (`/var/lib/pacman/sync`, where an OS puts the lists its image was built from; mkarchiso removes them from the
-  image) unless it has its own, and the live system's keyring (`/etc/pacman.d/gnupg`, folders and files with their modes,
-  never the agent's sockets) once archiso's `pacman-init.service` is active, as it is minutes after the live start. Without
-  it, a keyring is made in the new system (`pacman-key --init`, `--populate`). So `pacman -S` installs the browser from the
-  medium's lists, with every signature checked, and the `pacman -Syu` fallback runs only when the mirrors have moved on.
-  With nothing to download, the new system's pacman stays as the image has it (its keyring is made at its first start).
+  image; the `.db` and `.db.sig` files, each with its time) unless it has its own, and the live system's keyring
+  (`/etc/pacman.d/gnupg`, folders and files with their modes, never the agent's sockets) once archiso's `pacman-init.service`
+  is active, as it is minutes after the live start. Without it, a keyring is made in the new system (`pacman-key --init`,
+  `--populate`). So `pacman -S` installs the browser from the medium's lists, with every signature checked, and the
+  `pacman -Syu` fallback runs only when the mirrors have moved on; it fetches each list the mirrors have a newer one of
+  (pacman asks with the file's time, so the copies keep the live system's: dated at the copy, every list would be "up to
+  date"). The lists are for the install's own downloads only (YGG-494): at the end of step 8, after the optional parts (the
+  install's last pacman) and before the OS's last checks (whose snapshot would keep them), the lists it copied go again,
+  each only while it is still the copy:
+  `INFO package lists: the medium's removed again (the new system fetches its own)`. So the installed system has none, as a
+  system that never fetched its own. When the fallback fetched any of them anew, the new system has synced, and all stay:
+  `INFO package lists: the new system's own, fetched during the install`. A list that cannot be removed is a `WARN` that
+  says to run `sudo pacman -Syu` once, never a stop. What this leaves in the installed system is a contract
+  ([CONTRACTS.md](CONTRACTS.md), "The new system's package lists"). Tests:
+  `a_download_gets_the_package_lists_and_the_live_keyring`, `the_lists_a_pacman_syu_fallback_fetched_stay`,
+  `no_internet_never_stops_the_install`, `package_lists_that_cannot_be_removed_are_a_warning`. With nothing to download, the
+  new system's pacman stays as the image has it, without lists (its keyring is made at its first start;
+  `nothing_to_download_leaves_pacman_as_the_image_has_it`).
 - `COMMAND --disks` prints the disks it could install onto, as JSON: `[{"path", "size", "model", "removable", "transport",
   "big_enough", "table", "partitions": [{"path", "number", "start", "size", "fstype", "label", "efi", "mounted", "fs_free",
   "ntfs"}], "free": [{"start", "size"}]}]` (bytes; `fs_free`: the free bytes on a FAT file system, null for others and where the
