@@ -1,7 +1,10 @@
 //! greeter-cage (src/greeter_cage.rs) with a stand-in `cage` alone on its PATH: a script that only prints its arguments and
-//! the XKB_* variables it was given, so neither the real cage nor the greeter can start. greeter-cage becomes cage with the
-//! login screen's command line and this machine's layout as yggdrasil_conf::keyboard reads it from /etc (US on a machine
-//! without a keyboard file), and inherited XKB_* variables are replaced or taken out.
+//! the XKB_* variables it was given, so neither the real cage nor the greeter can start. greeter-cage becomes cage (exec: its
+//! exit status is cage's) with the login screen's command line and this machine's layout as yggdrasil_conf::keyboard reads it
+//! from /etc, or US when greeter-cage's standard error says xkb cannot build that layout, and inherited XKB_* variables are
+//! replaced or taken out. The layout expected comes from /etc and that line, never from what cage was given, so on a machine
+//! set up with a layout other than US a greeter-cage that ignores /etc fails here; on one set up with US, or with neither
+//! keyboard file, US is expected and such a greeter-cage cannot be told apart.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -44,12 +47,14 @@ fn greeter_cage_starts_cage_with_the_greeter_and_the_systems_layout() {
         .output()
         .unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(7), "exec: cage's own exit status; stderr: {}", String::from_utf8_lossy(&out.stderr));
-    // the system's layout, or US when xkb cannot build it (greeter-cage says so on stderr)
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(7), "exec: cage's own exit status; stderr: {stderr}");
+    // the system's layout, or US when xkb cannot build it: greeter-cage's line for that (src/greeter_cage.rs, main) names the
+    // layout it read, so only a greeter-cage that read /etc can print it
     let system = keyboard::system(Path::new("/etc"));
-    let want = if text.contains(&format!("XKB_DEFAULT_LAYOUT={}\n", system.layout)) { system } else { Layout::us() };
-    assert_eq!(text, printed(&want), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let fallback = format!("greeter-cage: xkb cannot build the system's keyboard layout {system:?}; the login screen types with US\n");
+    let want = if stderr.contains(&fallback) { Layout::us() } else { system };
+    assert_eq!(String::from_utf8_lossy(&out.stdout), printed(&want), "stderr: {stderr}");
 }
 
 #[test]

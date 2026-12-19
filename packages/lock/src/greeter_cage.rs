@@ -46,6 +46,7 @@ fn loads(l: &Layout) -> bool {
 fn main() {
     let mut l = keyboard::system(Path::new("/etc"));
     if !loads(&l) {
+        // tests/greeter_cage.rs expects US from this line (with the layout read from /etc), and the system's layout without it
         eprintln!("greeter-cage: xkb cannot build the system's keyboard layout {l:?}; the login screen types with US");
         l = Layout::us();
     }

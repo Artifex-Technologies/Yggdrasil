@@ -43,8 +43,10 @@ each of them.
 - Tests: `yggdrasil-conf`'s `keyboard.rs` (the installer's and localectl's lines, which file wins, what is dropped),
   `greeter_cage.rs` (the layout as the three variables, a layout xkb cannot build) and `tests/greeter_cage.rs`: greeter-cage
   with a stand-in `cage` alone on its PATH, a script that prints its arguments and the XKB variables (never the real cage or
-  the greeter): the login screen's command line, this machine's layout from /etc, inherited variables replaced or taken
-  out, and cage's exit status passed on.
+  the greeter): the login screen's command line, this machine's layout from /etc (US only when greeter-cage's standard error
+  says xkb cannot build it), inherited variables replaced or taken out, and cage's exit status passed on. The layout it
+  expects comes from /etc and that line, never from what cage was given, so a greeter-cage that ignores /etc fails it on a
+  machine set up with a layout other than US; on one set up with US it cannot tell such a greeter-cage apart.
 
 ## Num Lock at the login screen
 
