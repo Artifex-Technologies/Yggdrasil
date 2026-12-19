@@ -37,6 +37,8 @@ jobs:
           export YGGDRASIL_TEST_NICE_LIMIT_REQUIRED=1
           # and install-system's NTFS shrink with the real ntfsprogs, on image files (packages/install-system/tests/ntfs_images.rs)
           export YGGDRASIL_TEST_NTFS_REQUIRED=1
+          # and the panel's unit as systemd's own test mode reads it (packages/panel/tests/units.rs: systemd is in the container)
+          export YGGDRASIL_TEST_SYSTEMD_REQUIRED=1
           # RustSec's advisory database, fetched once for every crate's audit, tried three times: each audit fetching its own
           # made about 40 fetches a run, and one DNS failure failed the job (YGG-471)
           db="$HOME/.cargo/advisory-db"
