@@ -19,7 +19,7 @@ Every package builds into the one shared `target/` at the top (`.cargo/config.to
 Run one test by name (`cargo test --quiet --lib NAME`) rather than a whole crate when that is all a change touches. The
 compositor is the heaviest crate; build it only when it changed.
 
-CI (`.github/workflows/checks.yml`, an Arch container, every push): for every crate `cargo fmt --check`, `cargo clippy
+CI (`.github/workflows/checks.yml`, an Arch container, every pull request and `main` after each merge): for every crate `cargo fmt --check`, `cargo clippy
 --all-targets -- -D warnings`, `cargo test` and `cargo audit` (the ignored advisories are listed with their reason in the
 workflow); the panel's leak stress test on headless sway and on the own compositor; Yggdrasil's programs on the headless
 compositor; the login screen in cage on three screens; the package recipes parsed. After a push, watch
