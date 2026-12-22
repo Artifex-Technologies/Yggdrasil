@@ -475,6 +475,13 @@ impl Net {
         self.scroll_to_form = 2;
     }
 
+    /// `--demo error-network-password-refused`: this network's form, its password just refused.
+    pub fn demo_refused(&mut self, ssid: &str) {
+        self.open(Request::new(ssid, ""));
+        self.fields.given = true;
+        self.message = Some((false, REFUSED.into()));
+    }
+
     /// Join what the form says (an open network: `Request::new(name, "")`). The password leaves this page with the join and is
     /// not kept; the form stays open (empty password) to try again when it did not work.
     pub fn join(&mut self, ctx: &egui::Context, r: Request) {

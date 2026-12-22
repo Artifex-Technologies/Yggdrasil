@@ -976,7 +976,7 @@ fn demo_disks() -> Vec<Disk> {
 }
 
 impl App {
-    /// `--demo welcome|network|network-hidden|error-network-password-refused|keyboard|timezone|disk|disk-beside|disk-beside-full|disk-beside-shrink|disk-beside-shrink-ask|disk-beside-refused|disk-manual|disk-manual-full|disk-erase|disk-bitlocker|disk-bitlocker-erase|disk-none|account|error-account-passwords-differ|browsers|summary|summary-beside|summary-beside-shrink|summary-battery|summary-started|installing|done|failed|close`:
+    /// `--demo welcome|network|network-hidden|error-network-password-refused|keyboard|timezone|disk|disk-beside|disk-beside-full|disk-beside-shrink|disk-beside-shrink-ask|disk-beside-refused|disk-manual|disk-manual-full|disk-erase|disk-erase-battery|disk-bitlocker|disk-bitlocker-erase|disk-none|account|error-account-passwords-differ|browsers|summary|summary-beside|summary-beside-shrink|summary-battery|summary-started|installing|done|failed|close`:
     /// a page filled with sample choices, for screenshots (`disk-bitlocker`: the sample Windows encrypted with BitLocker; `disk-none`: no disk found; `-full`:
     /// Windows takes all of the sample disk but 5 GB, too little to install beside it; `-shrink`: the same disk, its Windows read
     /// as root (180 GB used) and shrunk to give 325 GB, `-ask` with the question before the disk work; `-refused`: the same,
@@ -987,7 +987,7 @@ impl App {
     fn demo(&mut self, what: &str) {
         self.demo = true;
         self.power_root = None;
-        self.on_battery = what == "summary-battery";
+        self.on_battery = matches!(what, "disk-erase-battery" | "summary-battery");
         self.net = network::Net::new(network::DEMO);
         self.prefetch = prefetch::Prefetch::new(None, prefetch::start_with_pkexec, self.install_log.clone());
         self.net.snap = Some(network::demo_snapshot());
@@ -1004,8 +1004,7 @@ impl App {
         }
         if what == "error-network-password-refused" {
             // the network did not take the password: its form is still open, to try another
-            self.net.form = Some(yggdrasil_netjoin::join::Request::new("Example-5G", ""));
-            self.net.message = Some((false, yggdrasil_netjoin::join::REFUSED.into()));
+            self.net.demo_refused("Example-5G");
         }
         self.disks = demo_disks();
         if what.starts_with("disk-bitlocker") {
@@ -1086,6 +1085,7 @@ impl App {
             | "disk-manual"
             | "disk-manual-full"
             | "disk-erase"
+            | "disk-erase-battery"
             | "disk-bitlocker"
             | "disk-bitlocker-erase"
             | "disk-none" => Page::Disk,
@@ -1096,7 +1096,7 @@ impl App {
             _ => Page::Welcome,
         };
         // the Disk page's question before the disk work starts
-        self.confirm_erase = what == "disk-erase" || what == "disk-bitlocker-erase" || what == "disk-beside-shrink-ask";
+        self.confirm_erase = matches!(what, "disk-erase" | "disk-erase-battery" | "disk-bitlocker-erase" | "disk-beside-shrink-ask");
         // the Summary is only reached once the Disk page is confirmed: the disk part is running or done
         if self.page == Page::Summary {
             self.started = true;
@@ -1513,8 +1513,9 @@ impl App {
         self.drop_disk_check();
     }
 
-    /// On the Summary: whether the computer runs on its battery (YGG-282), read again after `every`, so the note goes once the
-    /// charger is plugged in. (The look at the network draws the page again as often.)
+    /// On the Summary and in the question before the disk work: whether the computer runs on its battery (YGG-282, YGG-505), read
+    /// again after `every`, so the note goes once the charger is plugged in. (The look at the network draws the page again as
+    /// often.)
     fn watch_power(&mut self, every: std::time::Duration) {
         let Some(root) = &self.power_root else { return };
         if self.power_read.is_none_or(|t| t.elapsed() >= every) {
@@ -2110,11 +2111,21 @@ impl App {
             ui.add_space(6.0);
             ui.add(egui::Label::new(RichText::new(&what).color(pal.text)).wrap());
             ui.add_space(8.0);
-            ui.add(egui::Label::new(RichText::new(&body).color(pal.amber)).wrap());
-            if bitlocker {
-                ui.add_space(8.0);
-                bitlocker_note(ui, pal);
-            }
+            // in a scope: the note on the battery comes and goes, and must not take the keyboard away from the buttons (egui
+            // tells them apart by their place among the others)
+            ui.scope(|ui| {
+                ui.add(egui::Label::new(RichText::new(&body).color(pal.amber)).wrap());
+                if bitlocker {
+                    ui.add_space(8.0);
+                    // (its note is long: the dialog is wider for it)
+                    ui.set_max_width(640.0);
+                    bitlocker_note(ui, pal);
+                }
+                if self.on_battery {
+                    ui.add_space(8.0);
+                    note_panel(ui, pal, BATTERY_NOTE);
+                }
+            });
             ui.add_space(14.0);
             // right-aligned, Cancel on the left and added first (Tab order is the order widgets are added): the row's width
             // from the last frame (the two buttons' smallest widths before that)
@@ -2601,7 +2612,8 @@ const BITLOCKER_NOTE: &str = "Windows on this computer is encrypted with BitLock
      The key is on your Microsoft account's recovery-key page (aka.ms/myrecoverykey), or in Windows: search for Manage BitLocker \
      and choose Back up your recovery key.";
 
-/// The Summary's note on a laptop without its charger (YGG-282): a warning, never a reason to wait.
+/// The note on a laptop without its charger, on the Summary (YGG-282) and in the question before the disk work (YGG-505): a
+/// warning, never a reason to wait.
 const BATTERY_NOTE: &str = "This computer is running on its battery. Plug in the charger before you go on: if the battery runs out \
      before the install is finished, the new system is not complete and may not start.";
 
@@ -2625,7 +2637,7 @@ fn bitlocker_note(ui: &mut egui::Ui, pal: &Palette) {
 /// A note in amber on a panel of its own (the BitLocker note, how to make room in Windows, the note on the battery).
 fn note_panel(ui: &mut egui::Ui, pal: &Palette, text: &str) {
     egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
-        ui.set_max_width(620.0);
+        ui.set_max_width(ui.available_width().min(620.0));
         ui.add(egui::Label::new(RichText::new(text).color(pal.amber)).wrap());
     });
 }
@@ -2841,7 +2853,7 @@ impl eframe::App for App {
             Page::Welcome if self.net.snap.is_none() => self.net.tick(&ctx, std::time::Duration::from_secs(3600)),
             _ => self.net.watch(&ctx, std::time::Duration::from_secs(4)),
         }
-        if self.page == Page::Summary {
+        if self.page == Page::Summary || self.confirm_erase {
             self.watch_power(std::time::Duration::from_secs(4));
         }
         // after a join opened from a later page: back there
@@ -3986,11 +3998,12 @@ mod tests {
         }
     }
 
-    /// The Summary's note to plug in (YGG-282): shown with a battery and no charger plugged in, gone at the next look once it is,
-    /// and nothing on a desktop, a laptop on its charger or a computer whose only battery is a wireless mouse's. Install never
-    /// waits on it. The computers are made-up folders; `--demo summary-battery` shows the note and reads nothing.
+    /// The note to plug in, on the Summary (YGG-282) and in the question before the disk work (YGG-505): shown with a battery and
+    /// no charger plugged in, gone at the next look once it is, and nothing on a desktop, a laptop on its charger or a computer
+    /// whose only battery is a wireless mouse's. Neither button waits on it. The computers are made-up folders; `--demo
+    /// summary-battery` and `disk-erase-battery` show the note and read nothing.
     #[test]
-    fn the_summary_says_to_plug_in_a_laptop_on_its_battery() {
+    fn a_laptop_on_its_battery_is_told_to_plug_in() {
         let note = |app: &mut App| window_says(app).iter().any(|t| t == BATTERY_NOTE);
         let root = std::env::temp_dir().join(format!("yggdrasil-installer-power-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -4002,40 +4015,99 @@ mod tests {
             }
         };
         let battery = [("type", "Battery"), ("scope", "System"), ("status", "Discharging")];
-        put("laptop", "AC", &[("type", "Mains"), ("online", "0")]);
         put("laptop", "BAT0", &battery);
         put("plugged-in", "AC", &[("type", "Mains"), ("online", "1")]);
         put("plugged-in", "BAT0", &[("type", "Battery"), ("status", "Charging")]);
         put("mouse", "hidpp_battery_0", &[("type", "Battery"), ("scope", "Device"), ("status", "Discharging")]);
         std::fs::create_dir_all(root.join("desktop")).unwrap();
-        // the Summary as an install shows it: the sample one, the computer read from the folder
-        let summary = |computer: &str| {
-            let mut app = App::new();
-            app.demo("summary");
-            app.power_root = Some(root.join(computer));
-            app
-        };
-        for (computer, shown) in [("laptop", true), ("plugged-in", false), ("mouse", false), ("desktop", false)] {
-            let mut app = summary(computer);
-            assert_eq!(note(&mut app), shown, "{computer}");
-            assert!(page_enabled(&mut app, "Install"), "{computer}: Install does not wait");
+        for (page, button) in [("summary", "Install"), ("disk-erase", "Erase and start copying")] {
+            put("laptop", "AC", &[("type", "Mains"), ("online", "0")]);
+            // the page as an install shows it: the sample one, the computer read from the folder
+            let shown_on = |computer: &str| {
+                let mut app = App::new();
+                app.demo(page);
+                app.power_root = Some(root.join(computer));
+                app
+            };
+            for (computer, shown) in [("laptop", true), ("plugged-in", false), ("mouse", false), ("desktop", false)] {
+                let mut app = shown_on(computer);
+                assert_eq!(note(&mut app), shown, "{page}, {computer}");
+                assert!(page_enabled(&mut app, button), "{page}, {computer}: {button} does not wait");
+            }
+            // the charger plugged in while the page is open: seen at the next look
+            let mut app = shown_on("laptop");
+            assert!(note(&mut app));
+            put("laptop", "AC", &[("online", "1")]);
+            app.power_read = Some(std::time::Instant::now());
+            assert!(note(&mut app), "{page}: not read again at every frame");
+            app.power_read = app.power_read.and_then(|t| t.checked_sub(std::time::Duration::from_secs(5)));
+            assert!(!note(&mut app), "{page}: plugged in: the note goes");
         }
-        // the charger plugged in while the page is open: seen at the next look
-        let mut app = summary("laptop");
-        assert!(note(&mut app));
-        put("laptop", "AC", &[("online", "1")]);
-        app.power_read = Some(std::time::Instant::now());
-        assert!(note(&mut app), "not read again at every frame");
-        app.power_read = app.power_read.and_then(|t| t.checked_sub(std::time::Duration::from_secs(5)));
-        assert!(!note(&mut app), "plugged in: the note goes");
         std::fs::remove_dir_all(&root).unwrap();
 
-        for (demo, shown) in [("summary-battery", true), ("summary", false)] {
+        for (demo, page, shown) in [
+            ("summary-battery", Page::Summary, true),
+            ("summary", Page::Summary, false),
+            ("disk-erase-battery", Page::Disk, true),
+            ("disk-erase", Page::Disk, false),
+        ] {
             let mut app = App::new();
             app.demo(demo);
-            assert_eq!(app.page, Page::Summary);
+            assert_eq!(app.page, page);
             assert_eq!(note(&mut app), shown, "{demo}");
             assert!(app.power_read.is_none(), "{demo} reads nothing of this computer");
+        }
+    }
+
+    /// The question before the disk work with the note to plug in (YGG-505), at its longest (beside Windows, without and with
+    /// BitLocker): the note is all it adds, the dialog is as wide as without it and still in the window at 1100 by 620, and the
+    /// keyboard stays on its button as the note goes.
+    #[test]
+    fn the_battery_note_fits_in_the_question_and_leaves_the_keyboard_alone() {
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 620.0));
+        let pal = theme::palette(true);
+        for demo in ["disk-erase", "disk-bitlocker-erase"] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = App::new();
+            app.demo(demo);
+            app.choose_way(Way::Beside);
+            app.boot_loader = Loader::SystemdBoot;
+            // from the question's title to its last button, and the button that has the keyboard
+            let question = |app: &mut App, first: Vec<egui::Event>| {
+                let mut tree = None;
+                for events in [first, vec![], vec![]] {
+                    let input = egui::RawInput { screen_rect: Some(window), events, ..Default::default() };
+                    let mut out = ctx.run_ui(input, |ui| app.erase_question(ui.ctx(), &pal));
+                    out.textures_delta.clear();
+                    tree = out.platform_output.accesskit_update;
+                }
+                let tree = tree.expect("AccessKit is on");
+                let bounds = |text: &str| {
+                    let named = |n: &egui::accesskit::Node| n.value().or(n.label()).is_some_and(|t| t.starts_with(text));
+                    tree.nodes.iter().filter(|(_, n)| named(n)).find_map(|(_, n)| n.bounds()).unwrap_or_else(|| panic!("{text}"))
+                };
+                let (title, last) = (bounds("Install beside Windows on"), bounds("Install and start copying"));
+                let place =
+                    egui::Rect::from_min_max(egui::pos2(title.x0 as f32, title.y0 as f32), egui::pos2(last.x1 as f32, last.y1 as f32));
+                let focus = tree.nodes.iter().find(|(id, _)| *id == tree.focus).and_then(|(_, n)| n.label().map(str::to_string));
+                (place, focus)
+            };
+            app.on_battery = true;
+            question(&mut app, vec![]);
+            let (with, focus) = question(&mut app, vec![key(egui::Key::Tab)]);
+            assert!(window.shrink(20.0).contains_rect(with), "{demo}: {with:?}");
+            assert_eq!(focus.as_deref(), Some("Cancel"), "{demo}");
+            app.on_battery = false;
+            let (without, focus) = question(&mut app, vec![]);
+            assert_eq!(focus.as_deref(), Some("Cancel"), "{demo}: still there as the note goes");
+            assert!((with.width() - without.width()).abs() < 3.0, "{demo}: {with:?}, {without:?} without the note");
+
+            let plain = question_says(&mut app);
+            app.on_battery = true;
+            let said = question_says(&mut app);
+            assert!(said.iter().any(|t| t == BATTERY_NOTE), "{demo}");
+            assert!(plain.iter().all(|t| said.contains(t)), "{demo}: the rest is the same, line for line: {said:?}");
         }
     }
 
@@ -4955,7 +5027,7 @@ mod tests {
         let checked = |n: &Node| n.toggled() == Some(Toggled::True);
         let selected = |n: &Node| n.is_selected() == Some(true);
         type Chosen = (Role, &'static str, fn(&Node) -> bool);
-        let chosen: [(&str, usize, Option<Chosen>); 25] = [
+        let chosen: [(&str, usize, Option<Chosen>); 26] = [
             ("welcome", 1, Some((Role::ListBoxOption, "English (United States)   (en_US.UTF-8)", selected))),
             ("appearance", 2, Some((Role::RadioButton, "macOS-style", checked))),
             ("network", 3, None),
@@ -4966,6 +5038,7 @@ mod tests {
             ("disk", 6, Some((Role::RadioButton, "Sample NVMe 1TB, 1.0 TB", checked))),
             ("disk-manual", 6, Some((Role::ListBoxOption, "New partition, 530 GB", selected))),
             ("disk-erase", 6, Some((Role::RadioButton, "Erase the disk", checked))),
+            ("disk-erase-battery", 6, Some((Role::RadioButton, "Erase the disk", checked))),
             ("disk-beside", 6, Some((Role::RadioButton, "Install beside Windows", checked))),
             ("disk-beside-full", 6, Some((Role::RadioButton, "Install beside Windows", checked))),
             ("disk-manual-full", 6, Some((Role::RadioButton, "Choose partitions", checked))),

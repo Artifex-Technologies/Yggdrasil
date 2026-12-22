@@ -84,9 +84,12 @@ scroll bar shows all the time, beside the content, not only under the pointer; B
     (`the_sample_install_pages_are_what_a_real_install_shows` compares each with a stand-in program writing the same lines).
     On a laptop running on its battery a note above the choices says to plug in the charger first; Install does not wait on it,
     and the note goes within a few seconds of plugging in. It shows with a battery of the computer's own and no charger online in
-    `/sys/class/power_supply` (`device_offers::on_battery`, read every 4 seconds while the page shows), so never on a desktop, on a
-    laptop on its charger (by its own plug or USB-C), or for a wireless mouse's battery. `--demo summary-battery` shows it;
-    tests: `the_summary_says_to_plug_in_a_laptop_on_its_battery`, `on_battery_means_a_battery_of_its_own_and_no_charger`.
+    `/sys/class/power_supply` (`device_offers::on_battery`, read every 4 seconds while it can show), so never on a desktop, on a
+    laptop on its charger (by its own plug or USB-C), or for a wireless mouse's battery. The Disk page's question before the disk
+    work shows the same note, as the disk is changed from there on; it waits on nothing either. `--demo summary-battery` and
+    `disk-erase-battery` show it; tests: `a_laptop_on_its_battery_is_told_to_plug_in`,
+    `the_battery_note_fits_in_the_question_and_leaves_the_keyboard_alone`,
+    `on_battery_means_a_battery_of_its_own_and_no_charger`.
 
     ![The installer's Summary page, installing beside Windows](../assets/screenshots/installer-summary-beside.png)
 
@@ -137,7 +140,7 @@ integration file and
 | `components` | what each optional part installs and switches on | |
 | `first_login` | where chosen parts the medium lacks are written down (`{"user", "components"}`) for the OS's own first-login program | they are left for Agora |
 | `base_packages` | the OS's base system: one package name a line, `#` comments (Labyrinth's `packages.base`). A part not chosen never takes one of these away, even when its component names it | a part not chosen takes all of its packages that no chosen part needs |
-| `secure_boot` | `yes`: the install sets Secure Boot up where the computer allows it: its own keys (sbctl) with Microsoft's kept, everything the firmware starts signed (on GRUB a GRUB built for it, GRUB, the kernels and memtest; on systemd-boot its program, the unified kernel images and memtest), the keys enrolled at the new system's first start ("Secure Boot", below). The OS's image carries sbctl and no sbctl keys (`/var/lib/sbctl/keys`) | nothing of it: no sbctl program runs, the boot loader is installed as above and the log says nothing |
+| `secure_boot` | `yes`: the install sets Secure Boot up where the computer allows it: its own keys (sbctl) with Microsoft's kept, everything the firmware starts signed (on GRUB a GRUB built for it, GRUB, the kernels and memtest; on systemd-boot its program, the unified kernel images and memtest), the keys enrolled at the new system's first start ("Secure Boot", below). The OS's image carries sbctl and no sbctl keys (`/var/lib/sbctl/keys`) | nothing of it, and the same with any other value, such as `no`: no sbctl program runs, the boot loader is installed as above and neither the window nor the log says anything of a set-up |
 | `boot_files_from_medium` | packages (names, space between) whose files in /boot the system image lacks and the install medium carries at the same path: copied from the medium and checked against the package's record (below) | such a package stays without its /boot files until its next update |
 
 Paths are absolute, without `..`.
@@ -564,8 +567,9 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
 
 Nothing of this is built while no screen reader listens (egui builds no tree then). Proof: `tests/a11y/installer_a11y.sh`
 (CI, the `compositor-headless` job) runs each `--demo` page (welcome, appearance, network, network-hidden,
-error-network-password-refused, keyboard, timezone, disk, disk-manual, disk-erase, disk-beside, disk-beside-full, disk-beside-shrink, disk-beside-shrink-ask, disk-beside-refused,
-disk-manual-full, account, error-account-passwords-differ, browsers, extras, summary, summary-beside, summary-beside-shrink, summary-battery,
+error-network-password-refused, keyboard, timezone, disk, disk-manual, disk-erase, disk-erase-battery, disk-beside,
+disk-beside-full, disk-beside-shrink, disk-beside-shrink-ask, disk-beside-refused, disk-manual-full, account,
+error-account-passwords-differ, browsers, extras, summary, summary-beside, summary-beside-shrink, summary-battery,
 summary-started, installing, done, failed, close, already-running) on Yggdrasil's compositor in its headless mode with an
 accessibility bus of its own, reads the tree over AT-SPI as Orca does (`walk_atspi.py --states`) and checks that no entry,
 password field, combo box, dialog or control is without a name and no node is "unknown", that "Step N of 10" is there with
@@ -574,8 +578,9 @@ browser and optional part are checked or selected, that a greyed-out Next says w
 does and the `-full` pages show how to make room in Windows, that the shrink's slider has its name, value and range (`walk_atspi.py
 --states` prints `value=N range=MIN..MAX` for a slider) and a refused Windows says why, that the second password
 that is not the same and a refused Wi-Fi password say so in their description and on the page, and a hidden network's name once
-it was left empty, not before; and that a reader's click on Firefox
-checks it, on Erase the disk chooses it and lets Next go on, and on the second window's Show it is answered: 268 checks,
+it was left empty, not before; that the note to plug in the charger is on the Summary and in the question before the disk work
+on a battery only; and that a reader's click on Firefox
+checks it, on Erase the disk chooses it and lets Next go on, and on the second window's Show it is answered: 277 checks,
 about a minute. The tree before this change had
 the Wi-Fi rows, the font cards, the time zones and the map as unnamed "unknown" nodes, every field as `entry ""`, nothing
 checked or selected and no step; the test fails with one name, one state, the step or Next's reason taken out. The same in the
