@@ -329,13 +329,13 @@ pub struct PanelConf {
     pub notify_toasts: bool,
     /// The Notification Center is a pane on the right edge (opened with the calendar) instead of a section of Fylgja.
     pub notify_pane: bool,
-    /// Do not disturb: no pop-ups (critical ones still show); everything is still kept in the list.
+    /// Do not disturb: no pop-ups (critical ones and questions still show); everything is still kept in the list.
     pub notify_dnd: bool,
     /// When Do not disturb ends by itself, in seconds since 1970 (Focus, in the Windows-style layout's notification centre);
     /// 0: it stays on until turned off. Kept here so a Focus outlasts a restart of the panel; it counts only while `notify_dnd`
     /// is on, and turning Do not disturb on or off by hand clears it (`set_dnd`).
     pub notify_dnd_until: u64,
-    /// A short sound with each pop-up (none while Do not disturb or quiet hours keep it from popping up).
+    /// A short sound with each pop-up (none while Do not disturb, quiet hours or a full-screen window keep it from popping up).
     pub notify_sound: bool,
     /// Yggdrasil draws the wallpaper itself; the picture's path is in ~/.config/yggdrasil/wallpaper.
     pub own_wallpaper: bool,

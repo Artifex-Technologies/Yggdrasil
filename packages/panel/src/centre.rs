@@ -364,9 +364,11 @@ fn clock_of(min: u32, h24: bool) -> String {
 /// The note's words: what holds the pop-ups back, and until when.
 pub fn note_words(n: &Note, h24: bool) -> (String, String) {
     match n {
-        Note::Dnd => ("Do not disturb is on".into(), "Only critical notifications pop up".into()),
-        Note::Focus(end) => ("Do not disturb is on".into(), format!("Focus until {}: only critical ones pop up", time_of(*end, h24))),
-        Note::Quiet(to) => ("Quiet hours are on".into(), format!("Until {}: only critical ones pop up", clock_of(*to, h24))),
+        Note::Dnd => ("Do not disturb is on".into(), "Only critical ones and questions pop up".into()),
+        Note::Focus(end) => {
+            ("Do not disturb is on".into(), format!("Focus until {}: critical ones and questions pop up", time_of(*end, h24)))
+        }
+        Note::Quiet(to) => ("Quiet hours are on".into(), format!("Until {}: critical ones and questions pop up", clock_of(*to, h24))),
     }
 }
 
@@ -709,7 +711,7 @@ pub fn reader_words(a: &CAct, m: &Model, now: u64) -> Option<(String, String)> {
         CAct::N(NAct::ClearAll) => ("Clear all notifications".into(), String::new()),
         CAct::N(NAct::ToggleDnd) => (
             format!("Do not disturb, {}", if m.conf.notify_dnd { "on" } else { "off" }),
-            "Only critical notifications pop up while on".into(),
+            "Only critical ones and questions pop up while on".into(),
         ),
         CAct::N(NAct::Scroll(_)) => return None,
         CAct::Settings => ("Notification settings".into(), "Opens Settings".into()),
@@ -748,6 +750,7 @@ mod tests {
             link: String::new(),
             image: String::new(),
             sound: String::new(),
+            asks: false,
             reply: String::new(),
         }
     }
@@ -833,8 +836,8 @@ mod tests {
         rules.quiet = true;
         assert_eq!(note(&m, &rules, now, 23 * 60), Some(Note::Quiet(7 * 60)), "22:00 to 07:00");
         assert_eq!(note(&m, &rules, now, 12 * 60), None);
-        assert_eq!(note_words(&Note::Quiet(7 * 60), true).1, "Until 07:00: only critical ones pop up");
-        assert_eq!(note_words(&Note::Quiet(19 * 60 + 5), false).1, "Until 7:05 PM: only critical ones pop up");
+        assert_eq!(note_words(&Note::Quiet(7 * 60), true).1, "Until 07:00: critical ones and questions pop up");
+        assert_eq!(note_words(&Note::Quiet(19 * 60 + 5), false).1, "Until 7:05 PM: critical ones and questions pop up");
         assert_eq!(clock_of(0, false), "12:00 AM");
         assert_eq!(clock_of(12 * 60 + 30, false), "12:30 PM");
     }
