@@ -331,7 +331,8 @@ fn an_x11_window_moves_only_with_a_press_on_itself() {
     conn.map_window(win).unwrap();
     conn.flush().unwrap();
     comp.wait(10, "the X11 window managed", |c| c.window("X11moved").is_some());
-    comp.must(&format!("place {} 50 100 300 200", id_of(&comp, "X11moved")));
+    // XWayland names the window's surface after its map request, so the first tries may find none
+    comp.wait(10, "the X11 window placed", |c| c.ctl(&format!("place {} 50 100 300 200", id_of(c, "X11moved"))).is_ok());
     // drawn: only then has XWayland made its surface, so the pointer can be in it
     comp.wait(10, "the X11 window drawn where it was placed", |c| {
         c.screenshot("HEADLESS-1").count((70, 120, 50, 50), (0, 255, 0)) == 50 * 50
@@ -627,7 +628,8 @@ fn a_maximized_x11_window_dragged_goes_back_to_its_size() {
     conn.map_window(win).unwrap();
     conn.flush().unwrap();
     comp.wait(10, "the X11 window managed", |c| c.window("X11max").is_some());
-    comp.must(&format!("place {} 100 100 400 300", id_of(&comp, "X11max")));
+    // its surface may still be missing, as above
+    comp.wait(10, "the X11 window placed", |c| c.ctl(&format!("place {} 100 100 400 300", id_of(c, "X11max"))).is_ok());
     let tell = |kind: u32, data: [u32; 5]| {
         let event = ClientMessageEvent::new(32, win, kind, data);
         conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event).unwrap();
