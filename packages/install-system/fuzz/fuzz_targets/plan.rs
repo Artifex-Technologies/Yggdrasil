@@ -22,7 +22,7 @@ impl System for Nothing {
     fn together(&mut self, jobs: &[Vec<Vec<String>>]) -> R<Vec<Job>> {
         Ok(jobs.iter().map(|job| Job { outputs: job.iter().take(1).map(|argv| self.run(argv, None).unwrap()).collect(), ms: 0 }).collect())
     }
-    fn stream(&mut self, _argv: &[String], _line: &mut dyn FnMut(&str) -> R<Option<String>>) -> R<(i32, String)> {
+    fn stream(&mut self, _argv: &[String], _quiet_ms: Option<u64>, _line: &mut dyn FnMut(Option<&str>) -> R<Option<String>>) -> R<(i32, String)> {
         self.calls += 1;
         Ok((1, String::new()))
     }
