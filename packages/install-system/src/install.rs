@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use crate::catalog::{self, texts};
 use crate::conf::{Loader, Os, GIB};
 use crate::disks::{arg, free_space, get, index, iterate, part, to_int, Disk};
+use crate::failure;
 use crate::plan::{BOOT_ROLE, ESP_ROLE, MIB};
 use crate::progress::{Progress, QUIET_MS};
 use crate::py::{self, read_text, tail_chars, write_text, Fail, R};
@@ -1521,6 +1522,21 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// A program that failed in step 8 without stopping the install (YGG-507): its exit code and its own last lines for the log,
+    /// as `SAID` lines, which the window keeps in its log and shows nowhere.
+    fn log_failure(&mut self, program: &str, r: &Output) -> R<()> {
+        self.say("SAID", &format!("{program} failed (exit code {})", r.code))?;
+        for line in failure::last_lines(r) {
+            self.say("SAID", &format!("{program}: {line}"))?;
+        }
+        Ok(())
+    }
+
+    /// The person's one sentence about it: what is known, and that the install left it for later.
+    fn not_installed(&mut self, what: &str, why: failure::Why, program: &str) -> R<()> {
+        self.say("WARN", &format!("could not install {what}: {}; you can try again from Agora", why.sentence(program)))
+    }
+
     /// The browsers chosen in the installer: the others that came on the medium are removed, the rest installed (from the
     /// repositories, or Flathub; both need the internet, and a browser that cannot be had is left for Agora: never a reason to
     /// stop the install), and the default one opens web links and sits in the dock.
@@ -1555,24 +1571,26 @@ impl<'a> Ctx<'a> {
                     me.ready_pacman()?;
                     let mut argv = strings(&["pacman", "-S", "--needed", "--noconfirm"]);
                     argv.extend(missing.iter().cloned());
-                    let mut code = me.inside(&argv, None, false)?.code;
-                    if code != 0 {
+                    let r = me.inside(&argv, None, false)?;
+                    if r.code != 0 {
+                        me.log_failure("pacman -S", &r)?;
                         // the medium's package lists may be older than the mirrors: bring the system up to date with them.
                         // Only when this worked are the lists the new system's own (forget_copied_lists): pacman writes the
                         // lists it fetched before the upgrade, which can still fail
                         let mut argv = strings(&["pacman", "-Syu", "--needed", "--noconfirm"]);
                         argv.extend(missing.iter().cloned());
-                        code = me.inside(&argv, None, false)?.code;
-                        me.synced = code == 0;
-                    }
-                    if code != 0 {
-                        me.say("WARN", &format!("could not install {} (no internet?); Agora can install them later", missing.join(", ")))?;
+                        let r = me.inside(&argv, None, false)?;
+                        me.synced = r.code == 0;
+                        if r.code != 0 {
+                            me.log_failure("pacman -Syu", &r)?;
+                            me.not_installed(&missing.join(", "), failure::pacman(&r.stderr), "pacman")?;
+                        }
                     }
                 }
                 for (i, app) in flat.iter().enumerate() {
                     me.stretch(until(downloads - flat.len() + i + 1), "getting ready to download")?;
                     me.say("INFO", &format!("installing {app} from Flathub"))?;
-                    me.inside(
+                    let added = me.inside(
                         &strings(&[
                             "flatpak",
                             "remote-add",
@@ -1584,10 +1602,16 @@ impl<'a> Ctx<'a> {
                         None,
                         false,
                     )?;
-                    if me.inside(&strings(&["flatpak", "install", "--system", "-y", "--noninteractive", "flathub", app]), None, false)?.code
-                        != 0
-                    {
-                        me.say("WARN", &format!("could not install {app} from Flathub (no internet?); Agora can install it later"))?;
+                    if added.code != 0 {
+                        me.log_failure("flatpak remote-add", &added)?;
+                    }
+                    let r =
+                        me.inside(&strings(&["flatpak", "install", "--system", "-y", "--noninteractive", "flathub", app]), None, false)?;
+                    if r.code != 0 {
+                        me.log_failure("flatpak install", &r)?;
+                        // without the remote the install only says that it is not there
+                        let first = if added.code != 0 && failure::no_remote(&r.stderr) { &added } else { &r };
+                        me.not_installed(&format!("{app} from Flathub"), failure::flatpak(&first.stderr), "flatpak")?;
                     }
                 }
                 Ok(())

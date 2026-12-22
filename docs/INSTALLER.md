@@ -746,7 +746,8 @@ yet.
 - It reports one line each, and the window shows them: `STEP n N ms text` (step n of N started, ms milliseconds after the
   program did; the window also reads `STEP n N text` from a program that does not time its steps), `PROGRESS n P text`
   (P percent of step n is done, and what it is doing: "Step 8's progress" below), `INFO text`, `WARN text`
-  (shown as a note, the install goes on), `ERROR text` (it stopped), `READY` (a two-part plan's first part is done),
+  (shown as a note, the install goes on), `SAID program: line` (for the log only: "A failed download in step 8" below),
+  `ERROR text` (it stopped), `READY` (a two-part plan's first part is done),
   `TIMING {...}` (the timing record below; not shown), `DONE ms` (the milliseconds since it started). The window keeps every
   line, and what the program writes on standard error, as the install's log (above).
 - `COMMAND --check` (with the plan on stdin) checks the plan without changing anything.
@@ -1197,6 +1198,34 @@ translate those lines, so the programs read line by line (this step's, and the c
 Tests: `step_8_moves_at_least_every_ten_seconds` (the made-up computer, with a failed `-S`, the fallback, 25 minutes without a line
 and an app from Flathub), `a_failure_in_step_8_keeps_its_words`, the module's own, `a_followed_programs_silences_are_told` (src/sys.rs)
 and `the_bar_moves_with_the_program` (the window).
+
+**A failed download in step 8.** A browser that cannot be installed never stops the install: it is one `WARN` line, `could not
+install firefox: WHY; you can try again from Agora`. WHY is what pacman or flatpak said (YGG-507, src/failure.rs), never a guess:
+
+| WHY | When |
+|---|---|
+| there is not enough free space on the disk | pacman's check of the free space, flatpak's, or the system's "No space left on device" |
+| it could not be written to the disk | pacman could not write a download or unpack a file, and does not say why (a full disk, when it fetches its lists) |
+| the signature check failed | a signature that is wrong, missing, or from a key the keyring lacks or does not trust, on a package, a list or an app |
+| some packages conflict with each other | pacman's conflicting dependencies |
+| a package's files conflict with files already there or another package's | pacman's conflicting files |
+| the download server NAME could not be reached (or: the download servers A, B, C and N more) | every failed download that pacman or flatpak reports is of a server that could not be looked up or connected to, or that never answered |
+| the download failed | any other failed download: a server's answer such as 404, one cut off or too slow, a server that went silent once connected; flatpak's timeouts too, as it has the same words for each |
+| pacman (or flatpak) stopped with an error (see the installer's log) | anything else |
+
+The servers that were not reached are named, and nothing is said about the internet: pacman does not say on standard error that another
+server answered, so its words cannot show that none did. When a server redirects to one that is not reached, pacman names that one,
+but flatpak, and pacman when it never answers, name only the first.
+
+When `pacman -S` and the `pacman -Syu` fallback both failed, WHY is the fallback's. When Flathub could not be added, `flatpak install`
+only says that the remote is not there, so WHY is what `flatpak remote-add` said. Each of these runs that fails also leaves its own
+last lines in the log, a failed `pacman -S` whose fallback then worked too: `SAID pacman -Syu failed (exit code 1)`, then `SAID pacman -Syu:
+LINE` for each, eight at most (the last error among them), a line of more than 400 characters without its middle. They are what it
+wrote on standard error, and pacman's lines on standard output that name the packages in conflict or the damaged file. A name, password
+or query in an address is left out, as every account can read the log. The window shows no `SAID` line; its log has them.
+The words are those of pacman 7.1.0 and flatpak 1.18.6, tried on throwaway roots with made-up repositories. Tests: the module's own,
+`a_failed_pacman_says_why_and_the_log_has_its_words`, `a_failed_flatpak_says_why_and_the_log_has_its_words` and
+`no_internet_never_stops_the_install` (the made-up computer).
 
 **When the window is gone.** Standard output is the window's pipe. When the window is killed during the install, a line the
 program writes there fails (EPIPE; Rust ignores SIGPIPE, so the program is not killed by it). That is not an error of the
