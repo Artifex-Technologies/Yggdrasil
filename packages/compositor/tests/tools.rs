@@ -234,6 +234,61 @@ fn a_tiled_window_is_floated_where_it_is_put() {
     assert!(info.has("floating") && info.rect() == (100, 100, 600, 400), "{info:?}");
 }
 
+/// YGG-500: one of our programs, dragged by a finger, asks for its window to follow it (`finger-move`): as for a program's own
+/// request, a maximized window goes back to its earlier size under the finger, and follows it until it lifts. Refused with no
+/// finger down on the window, and for a full screen one.
+#[test]
+fn a_window_follows_the_finger_on_it_until_it_lifts() {
+    let _l = limit(60, "finger-move");
+    let comp = Compositor::start(&["--size", "1000x600"]);
+    let mut c = comp.connect();
+    let a = c.window("test.a", "A");
+    c.draw(&a, (400, 300), BLUE);
+    let d = desk(&comp);
+    let id = d.active_window().unwrap().id;
+    d.place(&id, (100, 100, 400, 300));
+    let mut other = comp.connect();
+    let b = other.window("test.b", "B");
+    other.draw(&b, (100, 100), GREEN);
+    let b_id = d.active_window().unwrap().id;
+    d.place(&b_id, (850, 450, 100, 100));
+    assert!(!d.move_with_finger(&id), "no finger is down");
+    comp.must("touch-down 0 900 500");
+    assert!(!d.move_with_finger(&id), "the finger is on another program's window");
+    comp.must("touch-up 0");
+
+    // floating: as far as the finger has gone since it touched
+    comp.must("touch-down 0 200 110");
+    comp.must("touch-move 0 210 115");
+    assert!(d.move_with_finger("active"));
+    comp.must("touch-move 0 250 150");
+    assert_eq!(comp.window("test.a").unwrap().rect(), (150, 140, 400, 300));
+    comp.must("touch-up 0");
+    assert!(!d.move_with_finger(&id), "the finger has lifted");
+    comp.must("touch-down 0 300 200");
+    comp.must("touch-move 0 400 300");
+    assert_eq!(comp.window("test.a").unwrap().rect(), (150, 140, 400, 300), "the next finger is the program's again");
+    comp.must("touch-up 0");
+
+    // maximized: its earlier size, the finger still 70 % along it and 12 pixels down
+    comp.must("key super+Up");
+    assert_eq!(settle(&comp, &mut c, &a, "test.a", BLUE).rect(), maximized_in((0, 0, 1000, 600)));
+    comp.must("touch-down 0 696 21");
+    assert!(d.move_with_finger("active"));
+    comp.must("touch-move 0 750 200");
+    let info = settle(&comp, &mut c, &a, "test.a", BLUE);
+    assert_eq!(info.rect(), (470, 188, 400, 300));
+    assert!(!info.has("maximized"), "{info:?}");
+    comp.must("touch-up 0");
+
+    c.roundtrip();
+    a.toplevel.set_fullscreen(None);
+    settle(&comp, &mut c, &a, "test.a", BLUE);
+    comp.must("touch-down 0 500 300");
+    assert!(!d.move_with_finger("active"), "a full screen window stays");
+    comp.must("touch-up 0");
+}
+
 #[test]
 fn a_window_title_cannot_add_lines_to_the_answers() {
     let _l = limit(30, "titles");

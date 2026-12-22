@@ -34,9 +34,9 @@
 //! made when it is missing, never removed then (a link in its place is), so two checks that start together lock the one
 //! file. pacman's own databases in /var/lib/pacman are never written, so a terminal's `pacman -Syu` sees nothing changed and
 //! their db.lck is never taken. A check that does not have the lock within two minutes reads the private database as the
-//! other check has it, refreshes nothing and says so (Check::busy). Every other way the private database cannot be used (no
+//! other check has it, refreshes nothing and says so (Asked::Busy). Every other way the private database cannot be used (no
 //! runtime folder of the user's alone, root, a `yggdrasil-updates` folder of another user's, a list that cannot be linked
-//! in, as in a full runtime folder) has the check read pacman's own databases; a link or a file in the place of
+//! in, as in a full runtime folder) has the check read pacman's own databases and say that (Asked::Not); a link or a file in the place of
 //! `yggdrasil-updates` is removed and the folder made. Either way the download sizes are asked.
 
 pub mod history;
@@ -65,18 +65,45 @@ pub struct Update {
     pub repo: String,
 }
 
+/// Whether a check asked the update servers, and why its list is not theirs when it is not (YGG-497).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Asked {
+    /// They answered: the list is theirs.
+    #[default]
+    Answered,
+    /// They were asked and one did not give its list (no network, a mirror down); lists others gave are in.
+    NoAnswer,
+    /// The refresh failed before or beside that (no repository set up, a full runtime folder): not said to be the servers.
+    Failed,
+    /// Another check held the lock past LOCK_WAIT, so this one read what that check had at hand.
+    Busy,
+    /// They were not asked: there is no private database to refresh (see the module's doc), or fakeroot did not start.
+    Not,
+}
+
+impl Asked {
+    /// What a page says of a list that is not the servers' own; None when it is.
+    pub fn note(self) -> Option<&'static str> {
+        match self {
+            Asked::Answered => None,
+            Asked::NoAnswer => Some("an update server did not answer"),
+            Asked::Failed => Some("the package lists could not be refreshed"),
+            Asked::Busy => Some("another update check was still running"),
+            Asked::Not => Some("the package lists are from the system's last sync, the update servers were not asked"),
+        }
+    }
+}
+
 /// What one check of the repositories found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Check {
     pub updates: Vec<Update>,
     /// Bytes still to download for them (what pacman's cache already holds counts nothing); 0 when not asked for.
     pub download: u64,
-    /// The update servers answered. When they did not, `updates` is what the newest lists at hand knew: the private
+    /// Whether the update servers answered. When they did not, `updates` is what the newest lists at hand knew: the private
     /// database's (the system's lists, or those an earlier check fetched after them), or, without it, pacman's own databases'
     /// last refresh.
-    pub refreshed: bool,
-    /// Another check held the lock past LOCK_WAIT, so this one read what that check had at hand; `refreshed` is false.
-    pub busy: bool,
+    pub asked: Asked,
 }
 
 /// `pacman -Qu` (and `yay -Qua`) lines: "name old -> new", anything after them ignored ("[ignored]"); other lines are skipped,
@@ -238,7 +265,7 @@ const SYSTEM_DB: &str = "/var/lib/pacman";
 const PRIVATE: &str = "yggdrasil-updates";
 
 /// How long a check waits for one already running (Agora's and Settings' at once) before it reads what that one has at hand,
-/// without a refresh (Check::busy).
+/// without a refresh (Asked::Busy).
 const LOCK_WAIT: Duration = Duration::from_secs(120);
 
 /// How far after now a list an earlier check fetched may be dated and still be kept (bring_lists): enough for a mirror whose
@@ -407,8 +434,8 @@ fn bring_lists(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Asks the repositories what can be updated (needs the network; a few seconds), with the download size when `size` is set.
-/// While another check runs past LOCK_WAIT it reads the private database as that one has it (`busy`); without the private
-/// database it reads pacman's own databases (see the module's doc). Either way `refreshed` is false.
+/// While another check runs past LOCK_WAIT it reads the private database as that one has it (Asked::Busy); without the
+/// private database it reads pacman's own databases (Asked::Not; see the module's doc).
 pub fn check_repos(size: bool) -> Check {
     let conf = unsigned_conf(&std::fs::read_to_string("/etc/pacman.conf").unwrap_or_default());
     let runtime = uid().and_then(runtime_home);
@@ -440,6 +467,12 @@ struct Setup<'a> {
     pacman: &'a str,
 }
 
+/// Whether a failed `pacman -Sy` (its messages untranslated) failed at a server: "error: failed retrieving file 'core.db' from
+/// HOST : ...". A bad pacman.conf, no server set up or a folder that cannot be written says other things, and no server is asked.
+fn refused_by_server(stderr: &str) -> bool {
+    stderr.lines().any(|l| l.contains("failed retrieving file"))
+}
+
 /// check_repos with what `setup` gives. The private database (`yggdrasil-updates` in the runtime folder) is refreshed
 /// (`-Sy`) only when it was made ready under the lock; while another check holds the lock it is read as that one has it,
 /// without the lock, as `-Qu` and `-Sup` take no db.lck. pacman is given the private pacman.conf and database by their paths.
@@ -451,20 +484,27 @@ fn check(setup: &Setup, size: bool) -> Check {
         Some((_, p)) => vec!["--config".into(), p.join("pacman.conf").into(), "--dbpath".into(), p.join("db").into()],
         None => Vec::new(),
     };
-    let refreshed = match &private {
-        Some((Private::Ready(lock), _)) => Command::new(setup.fakeroot)
+    let asked = match &private {
+        Some((Private::Ready(lock), _)) => match Command::new(setup.fakeroot)
             .arg("--")
             .arg(setup.pacman)
             .args(["-Sy", "--logfile", "/dev/null"])
             .args(&on_db)
+            // pacman's own words, for refused_by_server
+            .env("LC_ALL", "C")
             .stdin(held_by_child(lock))
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success()),
-        _ => false,
+            .stderr(Stdio::piped())
+            .output()
+        {
+            Ok(o) if o.status.success() => Asked::Answered,
+            Ok(o) if refused_by_server(&String::from_utf8_lossy(&o.stderr)) => Asked::NoAnswer,
+            Ok(_) => Asked::Failed,
+            Err(_) => Asked::Not,
+        },
+        Some((Private::Busy, _)) => Asked::Busy,
+        None => Asked::Not,
     };
-    let busy = matches!(private, Some((Private::Busy, _)));
     let ask = |what: &[&str]| {
         let out = Command::new(setup.pacman).args(what).args(&on_db).stderr(Stdio::null()).output();
         out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
@@ -476,7 +516,7 @@ fn check(setup: &Setup, size: bool) -> Check {
         0
     };
     updates.sort_by(|a, b| a.name.cmp(&b.name));
-    Check { updates, download, refreshed, busy }
+    Check { updates, download, asked }
 }
 
 #[cfg(test)]
@@ -1020,8 +1060,8 @@ mod tests {
     }
 
     /// A stand-in pacman: it writes down how it was run in `ran` beside it (a line each) and, in `confs`, the text of the conf
-    /// given with --config (its lines joined with "|"); it answers `-Qu` and `-Sup` with one update, and fails `-Sy` while a
-    /// file `fail` is beside it.
+    /// given with --config (its lines joined with "|"); it answers `-Qu` and `-Sup` with one update, and fails `-Sy` with
+    /// the text of the file `fail` while there is one beside it.
     const PACMAN: &str = r#"#!/bin/sh
 d=$(dirname "$0")
 conf= prev=
@@ -1032,7 +1072,7 @@ done
 echo "$*" >> "$d/ran"
 [ -z "$conf" ] || { tr '\n' '|' < "$conf"; echo; } >> "$d/confs"
 case "$1" in
--Sy) [ ! -e "$d/fail" ] ;;
+-Sy) [ ! -e "$d/fail" ] || { cat "$d/fail" >&2; exit 1; } ;;
 -Qu) echo 'krita 5.3.4-1 -> 5.3.5-1' ;;
 -Sup) echo 'krita extra 1234' ;;
 esac
@@ -1084,26 +1124,35 @@ esac
             format!("-Qu {on}"),
             format!("-Sup --print-format %n %r %s {on}"),
         ];
-        for refreshes in [true, false] {
-            if !refreshes {
-                std::fs::write(bin.join("fail"), "").unwrap();
+        // pacman 7.1.0's own words: only the first is a server's doing (YGG-497)
+        let dead = "error: failed retrieving file 'core.db' from mirror.example : Could not resolve host: mirror.example\n\
+                    error: failed to synchronize all databases (failed to retrieve some files)\n";
+        let none = "error: no usable package repositories configured.\n";
+        let full = "error: could not open file /run/x/core.db.part: No space left on device\n";
+        let ways = [(None, Asked::Answered), (Some(dead), Asked::NoAnswer), (Some(none), Asked::Failed), (Some(full), Asked::Failed)];
+        for (fails, asked) in ways {
+            if let Some(words) = fails {
+                std::fs::write(bin.join("fail"), words).unwrap();
             }
             let c = check(&setup, true);
-            assert_eq!((c.refreshed, c.busy, c.download), (refreshes, false, 1_234));
+            assert_eq!((c.asked, c.download), (asked, 1_234), "{fails:?}");
             assert_eq!(taken(&bin, "ran"), ran);
             assert_eq!(taken(&bin, "confs"), vec![conf.replace('\n', "|"); 3], "the private conf, given to every pacman");
             assert_eq!(linked(&private.join("db/sync"), "core.db"), Some(system.join("sync/core.db")));
         }
+        // no fakeroot to start: nobody was asked, so the servers are not blamed (YGG-497)
+        let c = check(&Setup { fakeroot: "/nowhere/fakeroot", ..setup }, true);
+        assert_eq!((c.asked, c.updates.len()), (Asked::Not, 1));
         let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Only a check that does not have the lock in time reads the private database as it is (YGG-496): another check holds
     /// the lock and refreshes that database, so this one shows what that one has at hand, with the same private pacman.conf,
-    /// and says so (`busy`). Every other way the private database cannot be used has it read pacman's own: no runtime folder
+    /// and says so (Asked::Busy). Every other way the private database cannot be used has it read pacman's own: no runtime folder
     /// (then nothing is made), a runtime folder that is missing, a list that cannot be linked in (here a folder in the place
     /// of its `.part`, as a full runtime folder would fail it: the private lists would know less than the system's). Both ask
-    /// the download sizes: before, the fallback asked none, and Settings showed every update as already downloaded. Neither is
-    /// refreshed.
+    /// the download sizes: before, the fallback asked none, and Settings showed every update as already downloaded. Neither
+    /// asked the servers, and each says why (YGG-497).
     #[test]
     fn only_a_check_that_waited_out_another_reads_the_private_database_as_it_is() {
         let d = folder("fallback");
@@ -1113,16 +1162,15 @@ esac
         let (fakeroot, pacman) = stand_ins(&bin);
         let (runtime, wait) = (Some(run.as_path()), FREE);
         let setup = Setup { runtime, system: &system, conf: "[core]", wait, fakeroot: &fakeroot, pacman: &pacman };
-        // whether the check said it was busy, and how pacman was run
+        // why the check did not ask the servers, and how pacman was run
         let read = |setup: Setup| {
             let c = check(&setup, true);
-            assert!(!c.refreshed);
             assert_eq!(c.download, 1_234);
             assert_eq!(c.updates.len(), 1);
             assert_eq!((c.updates[0].name.as_str(), c.updates[0].size, c.updates[0].repo.as_str()), ("krita", 1_234, "extra"));
-            (c.busy, taken(&bin, "ran"))
+            (c.asked, taken(&bin, "ran"))
         };
-        let own = (false, vec!["-Qu".to_string(), "-Sup --print-format %n %r %s".to_string()]);
+        let own = (Asked::Not, vec!["-Qu".to_string(), "-Sup --print-format %n %r %s".to_string()]);
 
         assert_eq!(read(Setup { runtime: None, ..setup }), own, "no runtime folder: pacman's own");
         assert_eq!(read(setup), own, "a runtime folder that is missing: pacman's own");
@@ -1132,7 +1180,7 @@ esac
         let other = private_db(&private, &system, "[core]", FREE).unwrap();
         assert!(matches!(other, Private::Ready(_)));
         let on = format!("--config {} --dbpath {}", private.join("pacman.conf").display(), private.join("db").display());
-        let busy = (true, vec![format!("-Qu {on}"), format!("-Sup --print-format %n %r %s {on}")]);
+        let busy = (Asked::Busy, vec![format!("-Qu {on}"), format!("-Sup --print-format %n %r %s {on}")]);
         assert_eq!(read(Setup { wait: Duration::ZERO, ..setup }), busy, "another check holds the lock: its private database");
         assert_eq!(taken(&bin, "confs"), ["[core]", "[core]"], "with the private conf");
         drop(other);
