@@ -3720,7 +3720,7 @@ impl App {
                 });
                 // a laptop: the mode for each power source, set when it is plugged in or unplugged (the battery watcher); a
                 // mode chosen above holds until the next plug or unplug
-                if p.battery.is_some() && p.on_mains.is_some() {
+                if p.battery.is_some() {
                     let mut ids: Vec<String> = vec!["keep".into()];
                     ids.extend(p.profiles.iter().cloned());
                     let mut words: Vec<String> = vec!["Don't change".into()];
@@ -4035,11 +4035,10 @@ impl App {
             } else {
                 battery = mode.clone();
             }
-            // set at once when it is the power source in use now
-            let now = (p.on_mains == Some(mains) && mode != "keep").then_some(mode);
             self.change(ctx, move || {
                 sys::write_power_conf(&plugged, &battery)?;
-                match now {
+                // set at once when it is the power source in use now
+                match sys::mode_now(std::path::Path::new("/"), mains, &mode) {
                     Some(m) => sys::set_profile(&m),
                     None => Ok(()),
                 }

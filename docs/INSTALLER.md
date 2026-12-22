@@ -76,7 +76,7 @@ disk that holds Windows, a sample account, made-up networks; nothing is installe
     Save the log. `--demo summary` shows the page in that state; test: `the_summary_marks_the_rows_the_disk_step_fixed`.
     On a laptop running on its battery a note above the choices says to plug in the charger first; Install does not wait on it,
     and the note goes within a few seconds of plugging in. It shows with a battery of the computer's own and no charger online in
-    `/sys/class/power_supply` (`device_offers::on_battery`, read every 4 seconds while the page shows), so never on a desktop, on a
+    `/sys/class/power_supply` (`yggdrasil_conf::power_supply`, read every 4 seconds while the page shows), so never on a desktop, on a
     laptop on its charger (by its own plug or USB-C), or for a wireless mouse's battery. `--demo summary-battery` shows it;
     tests: `the_summary_says_to_plug_in_a_laptop_on_its_battery`, `on_battery_means_a_battery_of_its_own_and_no_charger`.
 

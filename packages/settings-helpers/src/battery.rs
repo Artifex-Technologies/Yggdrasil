@@ -15,6 +15,7 @@
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use yggdrasil_conf::power_supply::plugged_in;
 
 pub const SAVED_LIMIT: &str = "/etc/yggdrasil/charge-limit";
 /// The choices the drop-down and Settings offer.
@@ -319,21 +320,6 @@ impl Low {
     }
 }
 
-/// Whether the computer runs on mains power now (a power_supply of type Mains that is online); None without one.
-pub fn on_mains(root: &Path) -> Option<bool> {
-    let dirs = std::fs::read_dir(root).ok()?;
-    let mut seen = false;
-    for d in dirs.flatten().map(|e| e.path()) {
-        if read(&d, "type").as_deref() == Some("Mains") {
-            seen = true;
-            if read(&d, "online").as_deref() == Some("1") {
-                return Some(true);
-            }
-        }
-    }
-    seen.then_some(false)
-}
-
 /// The power mode for a power source, from power.conf (`plugged_in`, `on_battery`): Performance plugged in and Balanced on
 /// battery unless set otherwise; None for `keep` (leave it as it is).
 pub fn mode_for(conf: &str, mains: bool) -> Option<String> {
@@ -356,6 +342,16 @@ fn power_conf() -> String {
         .unwrap_or_default()
 }
 
+/// Plugged in or unplugged since `last` (and at the first look): the power mode power.conf gives for that source, if any. A
+/// computer whose power source cannot be told keeps the mode it has.
+fn source_mode(root: &Path, conf: &str, last: &mut Option<bool>) -> Option<String> {
+    let now = plugged_in(root)?;
+    if last.replace(now) == Some(now) {
+        return None;
+    }
+    mode_for(conf, now)
+}
+
 fn set_profile(p: &str) -> bool {
     out("busctl", &["--system", "set-property", PPD[0], PPD[1], PPD[2], "ActiveProfile", "s", p]).is_some()
 }
@@ -369,13 +365,8 @@ fn watch() -> i32 {
         return 0;
     }
     loop {
-        // plugged in or unplugged (and once at login): the power mode for that source
-        let now_mains = on_mains(Path::new("/sys/class/power_supply"));
-        if now_mains.is_some() && now_mains != mains {
-            if let Some(mode) = now_mains.and_then(|m| mode_for(&power_conf(), m)) {
-                set_profile(&mode);
-            }
-            mains = now_mains;
+        if let Some(mode) = source_mode(Path::new("/"), &power_conf(), &mut mains) {
+            set_profile(&mode);
         }
         write_view(&mut last);
         if let Some(b) = system_battery() {
@@ -659,19 +650,37 @@ mod tests {
         assert_eq!(mode_for("plugged_in = balanced\non_battery = power-saver\n", false).as_deref(), Some("power-saver"));
         assert_eq!(mode_for("plugged_in = keep\n", true), None);
         assert_eq!(mode_for("on_battery = turbo\n", false), None, "not a mode");
-        let root = std::env::temp_dir().join(format!("ygg-ac-{}", std::process::id()));
+    }
+
+    /// The watcher sets a mode when the power source changes, and only then: a laptop charged by USB-C, whose mains supply is
+    /// listed but unused (YGG-506).
+    #[test]
+    fn a_usb_c_charger_plugged_in_or_pulled_out_changes_the_mode() {
+        let root = std::env::temp_dir().join(format!("ygg-usbc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        bat(&root.join("AC"), &[("type", "Mains"), ("online", "1")]);
-        bat(&root.join("BAT0"), &[("type", "Battery")]);
-        assert_eq!(on_mains(&root), Some(true));
-        bat(&root.join("AC"), &[("online", "0")]);
-        assert_eq!(on_mains(&root), Some(false));
+        let supplies = root.join("sys/class/power_supply");
+        let mut last = None;
+        let mut look = || source_mode(&root, "", &mut last);
+        assert_eq!(look(), None, "no battery, nothing to tell");
+        bat(&supplies.join("AC"), &[("type", "Mains"), ("online", "0")]);
+        bat(&supplies.join("ucsi-source-psy-1"), &[("type", "USB"), ("scope", "System"), ("online", "1")]);
+        bat(&supplies.join("BAT0"), &[("type", "Battery"), ("status", "Not charging")]);
+        assert_eq!(look().as_deref(), Some("performance"), "at login");
+        assert_eq!(look(), None, "nothing changed");
+        bat(&supplies.join("ucsi-source-psy-1"), &[("online", "0")]);
+        assert_eq!(look().as_deref(), Some("balanced"));
+        assert_eq!(look(), None);
         std::fs::remove_dir_all(&root).unwrap();
-        let desk = std::env::temp_dir().join(format!("ygg-noac-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&desk);
-        bat(&desk.join("BAT0"), &[("type", "Battery")]);
-        assert_eq!(on_mains(&desk), None, "no mains supply listed");
-        std::fs::remove_dir_all(&desk).unwrap();
+    }
+
+    #[test]
+    fn a_power_source_that_cannot_be_told_changes_nothing() {
+        let root = std::env::temp_dir().join(format!("ygg-nosource-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        bat(&root.join("sys/class/power_supply/BAT0"), &[("type", "Battery"), ("status", "Full")]);
+        let mut last = Some(true);
+        assert_eq!((source_mode(&root, "", &mut last), last), (None, Some(true)), "no charger listed: the last known source is kept");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

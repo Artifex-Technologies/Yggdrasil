@@ -1452,7 +1452,7 @@ impl App {
     fn watch_power(&mut self, every: std::time::Duration) {
         let Some(root) = &self.power_root else { return };
         if self.power_read.is_none_or(|t| t.elapsed() >= every) {
-            self.on_battery = device_offers::on_battery(root);
+            self.on_battery = yggdrasil_conf::power_supply::on_battery(root);
             self.power_read = Some(std::time::Instant::now());
         }
     }
