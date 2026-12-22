@@ -503,6 +503,45 @@ fn on_systemd_boot_its_program_its_signed_copy_the_images_and_memtest_are_signed
     assert_eq!(out.last().unwrap(), "DONE");
 }
 
+/// The OS's one line decides it (YGG-509), on the same computer, one that allows the set-up in every way: `secure_boot = yes`
+/// sets it up; `no`, and no line at all, install the same system as each other with no sbctl program run, nothing signed, no
+/// keys, no marker, no unit, and nothing said of a set-up, only the firmware's state that every install says.
+#[test]
+fn on_systemd_boot_the_os_s_one_line_decides_it() {
+    let install = |line: &str| {
+        let (live, mut f) = sd_set_up("/boot", true);
+        let conf = live.dir.path("share/integrations/example-installer.conf");
+        let text = std::fs::read_to_string(&conf).unwrap();
+        assert_eq!(text.matches("secure_boot = yes\n").count(), 1, "{text}");
+        std::fs::write(&conf, text.replace("secure_boot = yes\n", line)).unwrap();
+        assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{line:?}: {:?}", f.out);
+        let out = plain(&f.out);
+        assert_eq!(out.last().unwrap(), "DONE");
+        let said: Vec<String> = out.iter().filter(|l| l.contains("Secure Boot") || l.contains("sbctl")).cloned().collect();
+        // the programs and their arguments, with the scratch folder's name taken out
+        let ran: Vec<String> = f.calls.iter().map(|(a, _)| a.join(" ").replace(&live.dir.path(""), "LIVE/")).collect();
+        let signed = ["boot/EFI/systemd/systemd-bootx64.efi", "boot/EFI/BOOT/BOOTX64.EFI", "boot/EFI/Linux/example-linux.efi"]
+            .map(|p| live.read(p).contains(fake::SIGNATURE));
+        let there = [&SD_SIGNED_COPY[1..], secure_boot::MARKER.trim_start_matches('/')]
+            .map(|p| std::path::Path::new(&format!("{}/{p}", live.target())).exists());
+        (said, ran, signed, there)
+    };
+    let state = "INFO Secure Boot is in setup mode (no keys enrolled, so nothing is checked at start-up)";
+    let of_it = |ran: &[String]| ran.iter().filter(|c| c.contains("sbctl") || c.contains(secure_boot::UNIT)).count();
+
+    let (said, ran, signed, there) = install("secure_boot = yes\n");
+    assert_eq!((said[0].as_str(), said.len()), (state, 4), "the state, the decision, the signatures, the step's time: {said:?}");
+    assert_eq!(of_it(&ran), 1 + 6 + 1 + 1, "keys, six signatures, the check, the unit: {ran:?}");
+    assert_eq!((signed, there), ([true; 3], [true; 2]));
+
+    let off = install("secure_boot = no\n");
+    let (said, ran, signed, there) = &off;
+    assert_eq!(said, &[state]);
+    assert_eq!(of_it(ran), 0, "{ran:?}");
+    assert_eq!((*signed, *there), ([false; 3], [false; 2]));
+    assert_eq!(off, install(""), "`no` is the same as no line");
+}
+
 /// Beside Windows: systemd-boot's program on Windows' EFI partition (at /efi) signed, no fallback copy (Windows' own is left as
 /// it is) and nothing of Windows' signed; the images on the boot partition; the check and the marker name /efi. Windows'
 /// fallback copy is there under the name the install looks for too, as FAT finds a name whatever its case (the scratch folder
