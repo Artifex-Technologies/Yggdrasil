@@ -71,6 +71,39 @@ impl Status {
     }
 }
 
+/// What the steps of a removal take away, by name: an app's add-ons, then the app (`catalog::removal`). Empty for any other
+/// job.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Names {
+    /// what each step still to end removes
+    pub left: Vec<Vec<String>>,
+    /// what the steps that ended well removed, also in the run before a Retry
+    pub gone: Vec<String>,
+}
+
+impl Names {
+    /// The step that ran ended well: what it removes is gone.
+    fn step_done(&mut self) {
+        if !self.left.is_empty() {
+            self.gone.extend(self.left.remove(0));
+        }
+    }
+
+    /// Whether some of it is gone and some is not.
+    pub fn partly(&self) -> bool {
+        !self.gone.is_empty() && !self.left.is_empty()
+    }
+}
+
+/// Names in a sentence ("Tarot, Ciphers and Hardware bench"), and whether they are several.
+pub fn listed(names: &[String]) -> (String, bool) {
+    match names {
+        [] => (String::new(), false),
+        [one] => (one.clone(), false),
+        [first @ .., last] => (format!("{} and {last}", first.join(", ")), true),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Job {
     /// The entry's id (or "*update*").
@@ -85,6 +118,8 @@ pub struct Job {
     /// Which of its steps it is on (from 0), and how many it has: each is an equal share of the bar.
     pub step: usize,
     pub steps: usize,
+    /// What a removal in several steps removed, and what it did not yet (YGG-407).
+    pub names: Names,
     pub status: Status,
     /// Progress of the downloading part and of the installing part (pacman does them one after the other).
     pub dl: Option<f32>,
@@ -355,15 +390,16 @@ pub fn command(e: &Entry, op: Op) -> Option<Step> {
 }
 
 /// The commands that remove several things in the order given (`catalog::removal`: an app's installed add-ons, then the
-/// app), one job's steps; None when one of them cannot be removed here. Every root step is one of the pacman calls the root
-/// helper already accepts (`pacman -Rs`), or the component command's own.
-pub fn remove_steps(order: &[Source]) -> Option<Vec<Step>> {
+/// app), one job's steps, with the names of what each removes; None when one of them cannot be removed here. Every root step
+/// is one of the pacman calls the root helper already accepts (`pacman -Rs`), or the component command's own.
+pub fn remove_steps(order: &[(Source, Vec<String>)]) -> Option<(Vec<Step>, Names)> {
     remove_steps_with(order, crate::catalog::component_command())
 }
 
-fn remove_steps_with(order: &[Source], component: Option<Vec<String>>) -> Option<Vec<Step>> {
-    let steps: Option<Vec<Step>> = order.iter().map(|s| source_command(s, Op::Remove, component.clone())).collect();
-    steps.filter(|s| !s.is_empty())
+fn remove_steps_with(order: &[(Source, Vec<String>)], component: Option<Vec<String>>) -> Option<(Vec<Step>, Names)> {
+    let steps: Option<Vec<Step>> = order.iter().map(|(s, _)| source_command(s, Op::Remove, component.clone())).collect();
+    let names = Names { left: order.iter().map(|(_, names)| names.clone()).collect(), gone: vec![] };
+    steps.filter(|s| !s.is_empty()).map(|s| (s, names))
 }
 
 /// The command for one source; `component` is the operating system's component command, if it has one.
@@ -690,6 +726,7 @@ pub fn queued(id: &str, title: &str, op: Op) -> Shared {
         frac: None,
         step: 0,
         steps: 1,
+        names: Names::default(),
         status: Status::Queued,
         dl: None,
         inst: None,
@@ -767,9 +804,13 @@ pub fn run(
                 Ok(c) => c,
                 Err(e) => {
                     *own::CURRENT.lock().unwrap() = None;
-                    j.lock().unwrap().status = Status::Failed(format!("could not start {prog}: {e}"));
+                    let status = {
+                        let mut g = j.lock().unwrap();
+                        g.status = g.failed(format!("could not start {prog}: {e}"));
+                        g.status.clone()
+                    };
                     repaint();
-                    done(Status::Failed(e.to_string()));
+                    done(status);
                     return;
                 }
             };
@@ -799,6 +840,7 @@ pub fn run(
             if code != Some(0) {
                 break;
             }
+            g.names.step_done();
             // it ended well: the job is on the next one from here, whatever happens before that one starts (`Job::rest`)
             if n + 1 < steps.len() {
                 g.next_step();
@@ -816,12 +858,13 @@ pub fn run(
             }
             Status::Cancelled
         } else {
+            let g = j.lock().unwrap();
             match code {
                 Some(0) => Status::Done,
                 // pkexec: 126 = the password box was dismissed or the password was wrong, 127 = not authorised
-                Some(126) | Some(127) => Status::Failed("Cancelled: administrator rights were not given".into()),
-                Some(c) => Status::Failed(format!("it stopped with an error (code {c})")),
-                None => Status::Failed("it was stopped".into()),
+                Some(126) | Some(127) => g.failed("Cancelled: administrator rights were not given".into()),
+                Some(c) => g.failed(format!("it stopped with an error (code {c})")),
+                None => g.failed("it was stopped".into()),
             }
         };
         let _ = std::fs::remove_file(&cancel_file);
@@ -833,7 +876,7 @@ pub fn run(
                     g.frac = Some(1.0);
                     g.phase = "Done".into();
                 }
-                Status::Cancelled => g.phase = format!("Cancelled; {}", g.op.cancelled()),
+                Status::Cancelled => g.phase = format!("Cancelled; {}", g.cancelled()),
                 _ => {}
             }
         }
@@ -901,6 +944,33 @@ impl Job {
     /// to remove again, and pacman would end the job at "target not found".
     pub fn rest<'a>(&self, steps: &'a [Step]) -> &'a [Step] {
         &steps[self.step.min(steps.len().saturating_sub(1))..]
+    }
+
+    /// What a Retry of this job runs (`rest`) and still has to name: what went before it stopped stays said.
+    pub fn again(&self, steps: &[Step]) -> (Vec<Step>, Names) {
+        (self.rest(steps).to_vec(), self.names.clone())
+    }
+
+    /// The end of a job that failed because of `why`: with some of a removal done, also what is gone and what is still there.
+    fn failed(&self, why: String) -> Status {
+        if !self.names.partly() {
+            return Status::Failed(why);
+        }
+        let (gone, many) = listed(&self.names.gone);
+        let (left, more) = listed(&self.names.left.concat());
+        let (were, are) = (if many { "were" } else { "was" }, if more { "are" } else { "is" });
+        Status::Failed(format!("{why}. {gone} {were} removed; {left} {are} still installed."))
+    }
+
+    /// What this job leaves when it is cancelled, in words; with some of a removal done, by name. The step it was stopped in
+    /// may have got anywhere, so what it removes is not said to be still there.
+    pub fn cancelled(&self) -> String {
+        if !self.names.partly() {
+            return self.op.cancelled().into();
+        }
+        let (gone, many) = listed(&self.names.gone);
+        let (were, stay) = if many { ("were", "stay") } else { ("was", "stays") };
+        format!("{gone} {were} removed and {stay} removed, the removal of {} was stopped", listed(&self.names.left.concat()).0)
     }
 
     /// The next step begins: what was read of the one before (its downloads, its counts) is not the new one's.
@@ -1074,6 +1144,7 @@ mod tests {
             frac: None,
             step: 0,
             steps: 1,
+            names: Names::default(),
             status: Status::Running,
             dl: None,
             inst: None,
@@ -1405,6 +1476,76 @@ mod tests {
         assert_eq!(j.rest(&steps), &steps[1..]);
     }
 
+    /// YGG-407: an app and its add-ons removed in two steps, the second failing: the end says what is gone and what is still
+    /// there, by name, also when the rest is run again (Retry) and fails there; a first step that fails left everything.
+    #[test]
+    fn a_removal_that_fails_part_way_names_what_is_gone_and_what_is_not() {
+        let step = |code: u8| -> Step { ("sh".into(), vec!["-c".into(), format!("exit {code}")]) };
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let names = |addons: &[&str]| Names { left: vec![v(addons), v(&["Sarina"])], gone: vec![] };
+        let ends = |steps: Vec<Step>, names: Names| {
+            let job = queued("partly", "Sarina and its add-ons", Op::Remove);
+            job.lock().unwrap().names = names;
+            let (tx, rx) = std::sync::mpsc::channel();
+            run(
+                job.clone(),
+                steps,
+                Undo::default(),
+                || {},
+                move |s| {
+                    let _ = tx.send(s);
+                },
+            );
+            let told = rx.recv_timeout(Duration::from_secs(5)).expect("the job ends");
+            let j = wait(&job);
+            assert_eq!(told, j.status, "the desktop is told what the card says");
+            j
+        };
+        let failed = |why: &str| Status::Failed(why.into());
+        let j = ends(vec![step(0), step(3)], names(&["Tarot", "Ciphers"]));
+        let text = "it stopped with an error (code 3). Tarot and Ciphers were removed; Sarina is still installed.";
+        assert_eq!(j.status, failed(text));
+        assert!(j.names.partly());
+        // run again from the step it stopped at: what went before is still said
+        let (rest, names_again) = j.again(&[step(0), step(126)]);
+        assert_eq!(rest, [step(126)]);
+        let j = ends(rest, names_again);
+        let text = "Cancelled: administrator rights were not given. Tarot and Ciphers were removed; Sarina is still installed.";
+        assert_eq!(j.status, failed(text));
+        let j = ends(vec![step(0)], j.names);
+        assert_eq!(j.status, Status::Done);
+        assert!(!j.names.partly());
+        // a command that is not there
+        let j = ends(vec![step(0), ("/nowhere/os-apps".into(), vec![])], names(&["Tarot"]));
+        let Status::Failed(why) = &j.status else { panic!("{:?}", j.status) };
+        assert!(why.starts_with("could not start /nowhere/os-apps"), "{why}");
+        assert!(why.ends_with(". Tarot was removed; Sarina is still installed."), "{why}");
+        // nothing is gone: the words of any job
+        let j = ends(vec![step(3), step(0)], names(&["Tarot"]));
+        assert_eq!(j.status, failed("it stopped with an error (code 3)"));
+        assert!(!j.names.partly());
+    }
+
+    /// YGG-407: a cancel after the add-ons went names them, and the app whose removal was stopped.
+    #[test]
+    fn a_removal_cancelled_part_way_names_what_is_gone() {
+        let job = queued("partly-stop", "Sarina and its add-ons", Op::Remove);
+        job.lock().unwrap().names = Names { left: vec![vec!["Tarot".into()], vec!["Sarina".into()]], gone: vec![] };
+        let steps =
+            vec![("sh".into(), vec!["-c".into(), "exit 0".into()]), ("sh".into(), vec!["-c".into(), "echo second; exec sleep 30".into()])];
+        let seen = job.clone();
+        let cancel_once_heard = move || {
+            let heard = seen.lock().unwrap().log.iter().any(|l| l == "second");
+            if heard {
+                request_cancel(&seen);
+            }
+        };
+        run(job.clone(), steps, Undo::default(), cancel_once_heard, |_| {});
+        let j = wait(&job);
+        assert_eq!(j.status, Status::Cancelled);
+        assert_eq!(j.phase, "Cancelled; Tarot was removed and stays removed, the removal of Sarina was stopped");
+    }
+
     /// YGG-402: a cancel stops the step that runs and starts no further one, and a cancelled removal does not say that
     /// anything was put back: what the steps before it removed stays removed.
     #[test]
@@ -1491,9 +1632,15 @@ mod tests {
     #[test]
     fn an_apps_add_ons_are_removed_before_it() {
         let os = Some(vec!["/usr/bin/os-apps".to_string()]);
-        let order = [Source::Pacman(vec!["sarina-tarot-git".into(), "sarina-extra".into()]), Source::Component("sarina".into())];
-        let steps = remove_steps_with(&order, os.clone()).unwrap();
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let order = [
+            (Source::Pacman(v(&["sarina-tarot-git", "sarina-extra"])), v(&["Tarot", "Extra"])),
+            (Source::Component("sarina".into()), v(&["Sarina"])),
+        ];
+        let (steps, names) = remove_steps_with(&order, os.clone()).unwrap();
         assert_eq!(steps.len(), 2);
+        // each step with the names of what it removes (YGG-407)
+        assert_eq!((&names.left, names.gone.len()), (&vec![v(&["Tarot", "Extra"]), v(&["Sarina"])], 0));
         assert_eq!(steps[0].0, "pkexec");
         assert_eq!(steps[0].1.join(" "), format!("{ROOT_HELPER} {CANCEL} pacman -Rs --noconfirm sarina-tarot-git sarina-extra"));
         assert_eq!(steps[1], under_broker(["/usr/bin/os-apps", "remove", "sarina"].map(String::from).to_vec()));
@@ -1506,9 +1653,9 @@ mod tests {
         // an operating system without a component command cannot remove a component: no job at all, not half of one
         assert_eq!(remove_steps_with(&order, None), None);
         assert_eq!(remove_steps_with(&[], os.clone()), None);
-        assert_eq!(remove_steps_with(&[Source::Plugin { repo: "https://example.org/x".into() }], os.clone()), None);
+        assert_eq!(remove_steps_with(&[(Source::Plugin { repo: "https://example.org/x".into() }, vec![])], os.clone()), None);
         // an app from the repositories: one call, the add-on's package named first
-        let one = remove_steps_with(&[Source::Pacman(vec!["krita-brushes".into(), "krita".into()])], os).unwrap();
+        let (one, _) = remove_steps_with(&[(Source::Pacman(v(&["krita-brushes", "krita"])), v(&["Brushes", "Krita"]))], os).unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].1.join(" "), format!("{ROOT_HELPER} {CANCEL} pacman -Rs --noconfirm krita-brushes krita"));
     }

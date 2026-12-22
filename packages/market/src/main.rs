@@ -318,8 +318,11 @@ impl App {
                     if self.retry.remove(&id) {
                         if let Some((name, op, steps, undo)) = self.last_cmd.get(&id).cloned() {
                             // from the step it stopped at: the ones before it ended well (an app's add-ons are gone)
-                            let steps = self.job_snapshot(&id).map(|j| j.rest(&steps).to_vec()).unwrap_or(steps);
-                            self.start_job(ctx, &id, &name, op, steps, undo);
+                            let (steps, names) = match self.job_snapshot(&id) {
+                                Some(j) => j.again(&steps),
+                                None => (steps, install::Names::default()),
+                            };
+                            self.start_job(ctx, &id, &name, op, steps, undo, names);
                         }
                     }
                     // the next waiting package operation's turn
@@ -573,7 +576,7 @@ impl App {
                         }
                     }
                 }
-                self.start_job(ctx, &e.id, &e.name, op, vec![step], undo);
+                self.start_job(ctx, &e.id, &e.name, op, vec![step], undo, install::Names::default());
                 return;
             }
         }
@@ -597,9 +600,9 @@ impl App {
         let order = catalog::removal(&e, &theirs, &self.installed);
         let reviewed = e.reviewed && theirs.iter().all(|a| a.reviewed);
         let title = format!("{} and its add-ons", e.name);
-        let steps = if reviewed { install::remove_steps(&order) } else { None };
-        if let Some(steps) = steps {
-            self.start_job(ctx, &e.id, &title, install::Op::Remove, steps, install::Undo::default());
+        let job = if reviewed { install::remove_steps(&order) } else { None };
+        if let Some((steps, names)) = job {
+            self.start_job(ctx, &e.id, &title, install::Op::Remove, steps, install::Undo::default(), names);
         } else if let Some(script) = catalog::remove_script_all(&order) {
             self.busy.insert(e.id.clone());
             run_in_terminal(script, e.id.clone(), self.tx.clone(), ctx.clone());
@@ -654,14 +657,33 @@ impl App {
             addon_of: String::new(),
         };
         if let Some(step) = install::command(&dummy, install::Op::UpdateAll) {
-            self.start_job(ctx, "*update*", "All updates", install::Op::UpdateAll, vec![step], install::Undo::default());
+            self.start_job(
+                ctx,
+                "*update*",
+                "All updates",
+                install::Op::UpdateAll,
+                vec![step],
+                install::Undo::default(),
+                install::Names::default(),
+            );
         }
     }
 
-    fn start_job(&mut self, ctx: &egui::Context, id: &str, name: &str, op: install::Op, steps: Vec<install::Step>, undo: install::Undo) {
+    #[allow(clippy::too_many_arguments)]
+    fn start_job(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+        name: &str,
+        op: install::Op,
+        steps: Vec<install::Step>,
+        undo: install::Undo,
+        names: install::Names,
+    ) {
         self.last_cmd.insert(id.to_string(), (name.to_string(), op, steps.clone(), undo.clone()));
         // one package operation at a time: a new one waits its turn (the package database has one lock)
         let job = install::queued(id, name, op);
+        job.lock().unwrap().names = names;
         let pending = install::Pending { job: job.clone(), steps, undo };
         if self.queue.must_wait(&self.jobs) {
             self.queue.push(pending);
@@ -686,6 +708,7 @@ impl App {
             (g.id.clone(), g.title.clone(), g.op)
         };
         let (tx, ctx_a, ctx_b) = (self.tx.clone(), ctx.clone(), ctx.clone());
+        let ended = p.job.clone();
         install::run(
             p.job,
             p.steps,
@@ -696,7 +719,7 @@ impl App {
                 let text = match &status {
                     install::Status::Done => format!("{name} {}", op.done()),
                     install::Status::Failed(why) => format!("{name}: {why}"),
-                    install::Status::Cancelled => format!("{name}: cancelled, {}", op.cancelled()),
+                    install::Status::Cancelled => format!("{name}: cancelled, {}", ended.lock().unwrap().cancelled()),
                     install::Status::Running | install::Status::Queued => String::new(),
                 };
                 // only a finished install goes in the history: not a cancelled or failed one, and not a removal or an update
@@ -722,14 +745,7 @@ impl App {
         egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let head = match &j.status {
-                    install::Status::Queued => format!("{}: waiting its turn", j.title),
-                    install::Status::Running => format!("{} {}", j.op.verb(), j.title),
-                    install::Status::Done => format!("{} {}", j.title, j.op.done()),
-                    install::Status::Failed(_) => format!("{} could not be {}", j.title, j.op.done()),
-                    install::Status::Cancelled => format!("{} was cancelled", j.title),
-                };
-                ui.label(RichText::new(head).strong());
+                ui.label(RichText::new(card_head(j)).strong());
                 let stalled = j.stalled(Instant::now());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // a stalled step: run it again (it is cancelled, what it had is removed, and it starts anew)
@@ -2210,6 +2226,19 @@ impl eframe::App for App {
 /// An entry's last job: its name, what it did, the commands it ran, what a cancel removes.
 type LastCmd = (String, install::Op, Vec<install::Step>, install::Undo);
 
+/// The first line of a job's card.
+fn card_head(j: &install::Job) -> String {
+    match &j.status {
+        install::Status::Queued => format!("{}: waiting its turn", j.title),
+        install::Status::Running => format!("{} {}", j.op.verb(), j.title),
+        install::Status::Done => format!("{} {}", j.title, j.op.done()),
+        // some of it is gone: the line below says what (YGG-407)
+        install::Status::Failed(_) if j.names.partly() => format!("{} were only partly removed", j.title),
+        install::Status::Failed(_) => format!("{} could not be {}", j.title, j.op.done()),
+        install::Status::Cancelled => format!("{} was cancelled", j.title),
+    }
+}
+
 /// What a stalled step's card says: how long it has printed nothing, and what can be done.
 fn stalled_text(quiet: std::time::Duration, op: install::Op) -> String {
     let min = quiet.as_secs() / 60;
@@ -2223,12 +2252,11 @@ fn stalled_text(quiet: std::time::Duration, op: install::Op) -> String {
 
 /// What the question before removing an app with installed add-ons says: their names, and the order.
 fn remove_words(name: &str, addons: &[String]) -> String {
-    let list = match addons {
-        [] => return format!("{name} will be removed."),
-        [one] => one.clone(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    };
-    let (n, they) = if addons.len() == 1 { ("an add-on", "It is") } else { ("add-ons", "They are") };
+    if addons.is_empty() {
+        return format!("{name} will be removed.");
+    }
+    let (list, several) = install::listed(addons);
+    let (n, they) = if several { ("add-ons", "They are") } else { ("an add-on", "It is") };
     format!("{name} has {n} installed: {list}. {they} removed first, then {name}.")
 }
 
@@ -2381,6 +2409,19 @@ mod tests {
             "Sarina has add-ons installed: Tarot, Ciphers and Hardware bench. They are removed first, then Sarina."
         );
         assert_eq!(super::remove_words("Krita", &[]), "Krita will be removed.");
+    }
+
+    /// YGG-407: the card of a removal that took the add-ons and not the app does not say that the add-ons could not be removed.
+    #[test]
+    fn a_partly_done_removals_card_says_so() {
+        use super::install::{queued, Names, Op, Status};
+        let job = queued("card-head", "Sarina and its add-ons", Op::Remove);
+        let mut j = job.lock().unwrap();
+        j.status = Status::Failed("it stopped with an error (code 3)".into());
+        j.names = Names { left: vec![vec!["Tarot".into()], vec!["Sarina".into()]], gone: vec![] };
+        assert_eq!(super::card_head(&j), "Sarina and its add-ons could not be removed", "nothing is gone");
+        j.names = Names { left: vec![vec!["Sarina".into()]], gone: vec!["Tarot".into()] };
+        assert_eq!(super::card_head(&j), "Sarina and its add-ons were only partly removed");
     }
 
     #[test]
