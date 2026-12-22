@@ -4,9 +4,11 @@
 # nothing is drawn on a screen, and everything runs in a sandbox (bubblewrap) that cannot see the desktop's runtime folder, its
 # session or system bus, your home, the network or any device.
 #
-#   scripts/screenshots.sh [--no-build] [--out DIR] [--only REGEX] [--list]
+#   scripts/screenshots.sh [--no-build] [--from CHECKOUT] [--out DIR] [--only REGEX] [--list]
 #
 #   --no-build     use what is already built in target/ (debug builds: Settings reads its fixtures only in a debug build)
+#   --from CHECKOUT  the pictures of an app that has a repository of its own (Saga, Apollo), from its checkout: the list in its
+#                  tests/screenshots/shots.sh (below) in place of this one's, into its docs/screenshots
 #   --out DIR      where the pictures go (default assets/screenshots)
 #   --only REGEX   only the pictures whose name matches (e.g. 'settings-power' or '^settings-')
 #   --list         the pictures it makes, and stop
@@ -19,6 +21,11 @@
 # GeForce RTX 2080 Ti, made-up numbers through stand-ins for nvidia-smi and NVML, tests/screenshots/nvml); Settings' pages get theirs from its fixtures (packages/settings/tests/fixtures: system.json, laptop.json,
 # wifi.json, peripherals.json, displays-single.json). Two sandboxes are made, a
 # desktop computer and a laptop (a battery, no fan controller). The icons are Liki, made in the sandbox by this build's liki-build.
+#
+# An app's own tests/screenshots/shots.sh is bash, read by this script after its own list: it defines shots() (`shot NAME desktop
+# app PROGRAM [ARGS...]`, the program from the checkout's target/debug) and sets ACTIONS=(...); a before_app() in it runs in the
+# sandbox before each app starts (clear its state, export what it reads). The files in its tests/screenshots/home are put into the
+# account's home folder; the checkout is /run/ygg/app in the sandbox ($APP).
 #
 # YGG_SHOT_FONTS=DIR adds the font files in DIR (the account's own fonts inside), for the Font pages' pictures on a computer
 # that does not have the fonts to choose from installed (Labyrinth's font packages, unpacked).
@@ -45,7 +52,8 @@ SIZE=1920x1080
 #   lock                             the lock screen (its test-auth build)
 #   term                             Ghostty, Labyrinth OS's terminal (the system's /usr/bin/ghostty), with Labyrinth's look and
 #                                    bash (tests/screenshots/ghostty); fastfetch shows a made-up system (tests/screenshots/fastfetch)
-# and what to do in the window before the picture, ";" between the steps: `tap X Y` (a click there), `wait S` (seconds) or any
+# and what to do in the window before the picture, ";" between the steps: `tap X Y` (a click there), `wait S` (seconds), `window X Y
+# W H` (the app's window there, at that size), `draw X Y X Y...` (the button held from the first point through the others) or any
 # compositor control command (`yggdrasil-compositor ctl`, e.g. `type TEXT`); `agents-demo` writes the Agents item's made-up agents
 declare -A ACTIONS=(
     [settings-cooling-curves]="tap 1408 273"
@@ -213,23 +221,35 @@ shots() {
 
 # ------------------------------------------------------------------ the outside: build, then one sandbox per machine
 outside() {
-    local build=1 out=$repo/assets/screenshots only='' list=0
+    local build=1 out='' only='' list=0 from=''
     while [ $# -gt 0 ]; do
         case "$1" in
         --no-build) build=0 ;;
+        --from) from=$(cd "$2" && pwd); shift ;;
         --out) out=$(mkdir -p "$2" && cd "$2" && pwd); shift ;;
         --only) only=$2; shift ;;
         --list) list=1 ;;
-        *) sed -n '2,21p' "$0"; exit 2 ;;
+        *) sed -n '2,23p' "$0"; exit 2 ;;
         esac
         shift
     done
+    if [ -n "$from" ]; then
+        # shellcheck source=/dev/null # the app's own list
+        . "$from/tests/screenshots/shots.sh"
+        [ -n "$out" ] || { out=$from/docs/screenshots; mkdir -p "$out"; }
+    fi
+    [ -n "$out" ] || out=$repo/assets/screenshots
     if [ $list = 1 ]; then
         shot() { [[ $1 =~ ${only:-.} ]] && echo "$1.png"; return 0; }
         shots
         exit 0
     fi
-    if [ $build = 1 ]; then
+    if [ $build = 1 ] && [ -n "$from" ]; then
+        # the app, and what every picture is taken with
+        (cd "$from" && cargo build --locked --target-dir target)
+        local p
+        for p in compositor panel liki; do (cd "$repo/packages/$p" && cargo build --locked); done
+    elif [ $build = 1 ]; then
         local p features
         for p in compositor panel settings minos taskmanager events market calculator installer lock agent-usage sarina liki; do
             # Sarina's window has its stand-in host (--demo) only with the demo feature
@@ -246,9 +266,9 @@ outside() {
         shot() { [[ $1 =~ ${only:-.} ]] && [ "$2" = "$machine" ] && echo "$1"; return 0; }
         [ -n "$(shots)" ] || continue
         if [ "${CI:-}" = true ]; then
-            OUT=$out ONLY=$only "$0" --inside "$machine"
+            OUT=$out ONLY=$only APP=$from "$0" --inside "$machine"
         else
-            sandbox "$machine" "$out" "$only"
+            sandbox "$machine" "$out" "$only" "$from"
         fi
     done
     # the compositor writes quick, large PNGs: the same pixels again, smaller (about half), when Pillow is there
@@ -262,7 +282,7 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").save(f, optimize=True)' $(sh
 # folder nor its buses are there); the repository at /run/ygg/src and the output folder at /run/ygg/out; no network, no input
 # devices, no batteries; a made-up processor, memory, host name and accounts; the stand-ins over the programs the apps run directly
 sandbox() {
-    local machine=$1 out=$2 only=$3
+    local machine=$1 out=$2 only=$3 from=$4
     command -v bwrap >/dev/null || { echo "screenshots: needs bwrap (the bubblewrap package)" >&2; exit 2; }
     local args=(
         --die-with-parent --new-session --unshare-all --hostname example-pc --clearenv
@@ -274,6 +294,7 @@ sandbox() {
     )
     local d
     [ -n "${YGG_SHOT_FONTS:-}" ] && args+=(--ro-bind "$YGG_SHOT_FONTS" /run/ygg/fonts)
+    [ -n "$from" ] && args+=(--ro-bind "$from" /run/ygg/app --setenv APP /run/ygg/app)
     for d in /var/tmp /media /mnt /srv /var/lib/AccountsService /sys/class/input; do [ -d "$d" ] && args+=(--tmpfs "$d"); done
     # this repository's own bar items for the pictures (the Agents item), beside the system's
     [ -d /usr/share/yggdrasil/integrations ] && args+=(--overlay-src /usr/share/yggdrasil/integrations --overlay-src "$data/integrations"
@@ -313,6 +334,11 @@ inside() {
     mkdir -p "$HOME" "$work/run" "$work/bin" "$work/input"
     chmod 0700 "$work/run"
     cp -r "$data/home/." "$HOME/"
+    if [ -n "${APP:-}" ]; then
+        # shellcheck source=/dev/null # the app's own list
+        . "$APP/tests/screenshots/shots.sh"
+        if [ -d "$APP/tests/screenshots/home" ]; then cp -r "$APP/tests/screenshots/home/." "$HOME/"; fi
+    fi
     # extra fonts for the Font pages (YGG_SHOT_FONTS outside)
     if [ -d /run/ygg/fonts ]; then mkdir -p "$HOME/.local/share/fonts" && cp -r /run/ygg/fonts/. "$HOME/.local/share/fonts/"; fi
     # the operating system's wallpaper as the chosen one (the lock screen draws only a chosen wallpaper)
@@ -403,9 +429,11 @@ EOF
         app)
             local prog=$1
             shift
+            if [ -n "${APP:-}" ]; then prog=$APP/target/debug/$prog; else prog=$target/debug/$prog; fi
+            if declare -F before_app > /dev/null; then before_app; fi
             local lib=()
-            [ "$prog" != yggdrasil-taskmanager ] || lib=(LD_LIBRARY_PATH="$work/lib")
-            env "${lib[@]}" "$target/debug/$prog" "$@" > "$work/$name.log" 2>&1 &
+            [ "${prog##*/}" != yggdrasil-taskmanager ] || lib=(LD_LIBRARY_PATH="$work/lib")
+            env "${lib[@]}" "$prog" "$@" > "$work/$name.log" 2>&1 &
             app=$! ;;
         panel)
             case "$1" in
@@ -477,6 +505,8 @@ EOF
             case "${1:-}" in
             '') ;;
             wait) pause "$2" ;;
+            window) ctl place "$(ctl clients | head -1 | cut -f1)" "$2" "$3" "$4" "$5" > /dev/null ;;
+            draw) shift && draw "$@" ;;
             agents-demo) agents_demo ;;
             # the pointer is put near and moved there by the virtual mouse (a program sees it arrive), then clicked
             tap) ctl pointer $(($2 - 14)) $(($3 - 10)) > /dev/null && ctl pointer-move 14 10 > /dev/null && pause 0.3 && ctl click > /dev/null ;;
@@ -522,6 +552,19 @@ EOF
 }
 
 ctl() { "$target/debug/yggdrasil-compositor" ctl "$@"; }
+# a line drawn by hand: the virtual mouse's button held from the first point through the others (the last bit of each way is a
+# step of the mouse itself, which a program sees as motion)
+draw() {
+    ctl pointer "$1" "$2" > /dev/null
+    ctl press > /dev/null
+    shift 2
+    while [ $# -gt 1 ]; do
+        ctl pointer $(($1 - 1)) "$2" > /dev/null
+        ctl pointer-move 1 0 > /dev/null
+        shift 2
+    done
+    ctl release > /dev/null
+}
 # sleep without starting a program (a `sleep` would show in Fylgja's top apps and the Task Manager)
 pause() { read -rt "$1" <> <(:) || true; }
 panel_call() { /usr/bin/busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.yggdrasil.Panel /Panel org.yggdrasil.Panel "$@" > /dev/null; }
