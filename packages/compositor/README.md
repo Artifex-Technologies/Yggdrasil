@@ -83,7 +83,8 @@ the test's own without service activation, and an empty folder in place of /dev/
 reads the computer's mice). The lock is only ever the `--features test-auth` build, in `target/test-auth`; a build
 that would check the password with PAM is refused. `tests/apps-podman.sh` builds everything (and draws Yggdrasil's cursor theme
 with ygg-cursors into `target/test-cursors`) and runs the test files in a rootless podman container with no devices and no
-network; `YGGDRASIL_TEST_SHOTS=FOLDER` keeps the panel's screenshot of the dock's window list there to look at.
+network, from an image it makes at the first run and again when its list of packages changes;
+`YGGDRASIL_TEST_SHOTS=FOLDER` keeps the panel's screenshot of the dock's window list there to look at.
 
 Found by these tests and fixed: the lock screen's debug build ended right after locking at 1280x720 (its panel edge sat on a
 fractional pixel and tripped tiny-skia's anti-aliasing); the compositor let a second locker take over a running lock; the keyboard
