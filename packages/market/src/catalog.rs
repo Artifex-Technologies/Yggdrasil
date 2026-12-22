@@ -690,13 +690,15 @@ fn newer(new: &str, old: &str) -> bool {
 pub struct Found {
     pub updates: Vec<Update>,
     pub held: Vec<Update>,
+    /// Whether the repositories' servers answered, and why not (YGG-497).
+    pub asked: yggdrasil_updates::Asked,
 }
 
 impl Found {
     /// Splits a list by the names a full update ignores.
     pub fn split(list: Vec<Update>, ignore: &[String]) -> Found {
         let (held, updates) = list.into_iter().partition(|u| u.aur && ignore.contains(&u.name));
-        Found { updates, held }
+        Found { updates, held, asked: Default::default() }
     }
 
     /// A held package that may update from the AUR from now on (remembered by the caller): it joins the updates.
@@ -713,7 +715,7 @@ impl Found {
 /// linked to the system's own), the AUR through yay; the operating system's own builds and anything that would go backwards
 /// are left out, and what a full update would hold back is listed apart. Needs the network.
 pub fn check_updates() -> Found {
-    let mut out = yggdrasil_updates::check_repos(false).updates;
+    let yggdrasil_updates::Check { updates: mut out, asked, .. } = yggdrasil_updates::check_repos(false);
     let skip = local_builds();
     for u in yggdrasil_updates::parse_updates(&run("yay", &["-Qua"]), true) {
         if !skip.contains(&u.name) && newer(&u.new, &u.old) && !out.iter().any(|x| x.name == u.name) {
@@ -721,7 +723,7 @@ pub fn check_updates() -> Found {
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    Found::split(out, &aur_ignore(&foreign_packages(), &aur_allowed(), &skip))
+    Found { asked, ..Found::split(out, &aur_ignore(&foreign_packages(), &aur_allowed(), &skip)) }
 }
 
 /// Distinct sub-categories of a category among the listed entries (`listed`), sorted.
