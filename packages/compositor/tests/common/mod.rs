@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use wayland_client::backend::ObjectId;
+use wayland_client::backend::{protocol::ProtocolError, ObjectId};
 use wayland_client::globals::{registry_queue_init, GlobalList, GlobalListContents};
 use wayland_client::protocol::{
     wl_buffer::WlBuffer, wl_callback, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_keyboard, wl_keyboard::WlKeyboard,
@@ -720,6 +720,25 @@ impl Client {
         while !done(&self.state) {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             self.roundtrip();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The protocol error this client is ended with (5 s at most). Nothing is written while it waits (YGG-467): the compositor
+    /// closes the connection after the error, and a request written then (a roundtrip's sync) fails before the error is read.
+    /// The reads never wait by themselves (blocking_dispatch would, for ever, when no error comes).
+    pub fn protocol_error(&mut self, what: &str) -> ProtocolError {
+        let _ = self.conn.flush();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(e) = self.conn.protocol_error() {
+                return e;
+            }
+            assert!(Instant::now() < deadline, "no protocol error for {what}");
+            if let Some(guard) = self.conn.prepare_read() {
+                let _ = guard.read();
+            }
+            let _ = self.queue.dispatch_pending(&mut self.state);
             std::thread::sleep(Duration::from_millis(10));
         }
     }

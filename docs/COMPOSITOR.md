@@ -138,7 +138,7 @@ socket now also makes input inside the compositor (`key`, `type`, `pointer`, `cl
 yggdrasil-shot work) and wlr-output-power (yggdrasil-idle's screens off). Windows now open centred in the room the bar and the dock
 leave free and keep clear of them (`placement.rs`); a panel that asks for
 the keyboard exclusively (the start menu) gets it at once and gives it back; a second locker is refused while the first runs; the media keys' shortcuts work on the lock screen, no others.
-`tests/behaviour.rs` (14 tests, own small clients) and `tests/apps.rs` (the panel, Settings drawn in software, the lock screen's
+`tests/behaviour.rs` (own small clients) and `tests/apps.rs` (the panel, Settings drawn in software, the lock screen's
 test-auth build on two outputs) run in CI's `compositor-headless` job, and on a desktop through `tests/apps-podman.sh` in a
 container with no devices and no network. One test there is for a program of another
 repository, the Argus app (argus-app against its fake Flipper on a socket): skipped unless its programs are named, even in CI;
@@ -669,7 +669,7 @@ drop on them does nothing (`tests/dnd.rs`). Known limitation: during an accepted
 (at most the 10 s), any X11 program that asks is given the data too, since X11 cannot tell it from the target.
 
 **Our Smithay fork** (github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit in
-packages/compositor/Cargo.toml): Smithay's main branch (followed; at 96e0fa26, merged in)
+packages/compositor/Cargo.toml): Smithay's main branch (followed; at 907cdaa7, merged in)
 with twenty-two commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
 but one that only formats a line. Among them, they bind the X11 sockets apart from
 starting XWayland (XWayland on the first X11 program, above); fix two X11 window manager bugs (close, and the events dropped
