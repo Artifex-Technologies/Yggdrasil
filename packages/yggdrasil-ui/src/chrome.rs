@@ -96,11 +96,8 @@ pub fn drag_area(ui: &mut egui::Ui, width: f32) {
 fn drag(ctx: &egui::Context, resp: &egui::Response) {
     if resp.drag_started_by(egui::PointerButton::Primary) {
         if ctx.input(|i| i.any_touches()) {
-            // a finger: the compositor will not move a window for a touch, so it is moved from here (touchmove.rs)
-            if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
-                let z = ctx.zoom_factor() as f64;
-                crate::touchmove::begin(crate::touchmove::Kind::Move, (p.x as f64 * z, p.y as f64 * z));
-            }
+            // a finger: winit asks for a move with the pointer's press only (touchmove.rs)
+            crate::touchmove::move_window();
         } else {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
@@ -331,7 +328,11 @@ fn minimize(ctx: &egui::Context) {
 pub fn resize_edges(ctx: &egui::Context) {
     let touch = ctx.input(|i| i.any_touches());
     let zoom = ctx.zoom_factor() as f64;
-    // a finger's move or resize under way (touchmove.rs): follow the finger until it lifts
+    // a finger's resize under way (touchmove.rs): follow the finger until it lifts. A press now is another finger's: the first
+    // one lifted since the last picture (a slow one), and is not down any more though a finger is
+    if crate::touchmove::active() && ctx.input(|i| i.pointer.primary_pressed()) {
+        crate::touchmove::end();
+    }
     if crate::touchmove::active() {
         match ctx.input(|i| i.pointer.interact_pos()).filter(|_| touch && ctx.input(|i| i.pointer.primary_down())) {
             Some(p) => {
@@ -368,7 +369,7 @@ pub fn resize_edges(ctx: &egui::Context) {
         if ctx.input(|i| i.pointer.primary_pressed()) {
             if touch {
                 crate::touchmove::begin(
-                    crate::touchmove::Kind::Resize { left: l, right: r, top: t, bottom: b },
+                    crate::touchmove::Edges { left: l, right: r, top: t, bottom: b },
                     (pos.x as f64 * zoom, pos.y as f64 * zoom),
                 );
             } else {

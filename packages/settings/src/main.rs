@@ -4511,10 +4511,11 @@ impl App {
         };
         if sudo {
             let Some(l) = self.sudo_log.clone() else { return loading(ui) };
-            let failed: Vec<_> = l.iter().filter(|e| e.failed).cloned().collect();
-            show(ui, "Failed attempts (last 30 days)", &failed, "No failed sudo attempts");
+            let (failed, ran): (Vec<_>, Vec<_>) = l.into_iter().partition(|e| e.failed);
+            show(ui, "Failed attempts (last 30 days)", &failed, "No failed attempts recorded");
+            ui::footnote(ui, pal, security::SUDO_LOG_LIMITS);
             ui.add_space(8.0);
-            show(ui, "Everything sudo ran (last 30 days)", &l, "Nothing recorded");
+            show(ui, "Everything sudo ran (last 30 days)", &ran, "Nothing recorded");
         } else {
             let Some((ok, bad)) = self.logins.clone() else { return loading(ui) };
             show(ui, "Failed attempts (last 30 days)", &bad, "No failed attempts");
