@@ -3,13 +3,14 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use common::*;
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, ImageFormat, PropMode, WindowClass,
+    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, ImageFormat, PropMode, Rectangle, WindowClass,
 };
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -1933,4 +1934,108 @@ fn an_activation_request_from_the_program_with_the_keyboard_is_granted() {
     ask(b.win, 0);
     comp.wait(10, "Two has the keyboard, as asked", |c| c.focus().contains("Two"));
     drop((a, b, other));
+}
+
+/// Sets it when dropped.
+struct Over<'a>(&'a AtomicBool);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// YGG-480: a game that picked a smaller resolution than the screen's (RandR, which XWayland emulates by stretching a window of
+/// that size at the screen's corner), its window then made another size, many times: XWayland stays, and so does every X11
+/// program. The window manager resized the frame around the window before the window: while the frame was already smaller than
+/// the resolution and the window was not, XWayland showed that much of the smaller picture, a protocol error that disconnects it.
+#[test]
+fn xwayland_stays_when_a_window_of_a_picked_resolution_is_resized() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(120, "windows of a picked resolution");
+    // with XWayland's own messages in the log: they name the protocol error
+    let (comp, display) = with_xwayland_env(&["--size", "2560x1440"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let game = open_x11(
+        &display,
+        Ask { class: b"game\0Game\0", rgb: 0xff0000, size: (1280, 720), states: &[], kind: None, parent: None, pid: None },
+    );
+    let conn = &game.conn;
+    // no window decorations, as games ask (Motif: flags MWM_HINTS_DECORATIONS, decorations 0): all of the window is its picture
+    let motif = conn.intern_atom(false, b"_MOTIF_WM_HINTS").unwrap().reply().unwrap().atom;
+    conn.change_property32(PropMode::REPLACE, game.win, motif, motif, &[2, 0, 0, 0, 0]).unwrap().check().unwrap();
+    comp.wait(10, "the game's window", |c| c.window("Game").is_some());
+    let id = client_of(&comp, "Game");
+    // the game picks 1920x1080
+    let root = conn.setup().roots[0].root;
+    let res = conn.randr_get_screen_resources_current(root).unwrap().reply().unwrap();
+    let mode = res.modes.iter().find(|m| (m.width, m.height) == (1920, 1080)).expect("1920x1080 offered").id;
+    let rotation = x11rb::protocol::randr::Rotation::ROTATE0;
+    conn.randr_set_crtc_config(res.crtcs[0], 0, res.config_timestamp, 0, 0, mode, rotation, &res.outputs).unwrap().reply().unwrap();
+    let xwayland = xwayland_of(&comp).expect("an Xwayland");
+    let place = |x: i32, y: i32, w: i32, h: i32| {
+        comp.must(&format!("place {id} {x} {y} {w} {h}"));
+    };
+    place(0, 0, 1920, 1080);
+    // stretched to the whole screen: XWayland emulates the resolution, so what follows is tried with it
+    let stretched = |c: &Compositor| c.screenshot("HEADLESS-1").count((2500, 1400, 20, 20), (255, 0, 0)) == 400;
+    comp.wait(10, "the window stretched to the screen", stretched);
+    // XWayland as on a loaded machine: other programs keep it busy, drawing, and it has the processor only for moments. It then
+    // stops between two requests of one program (the window manager's too) and shows the windows as they are at that moment.
+    let busy: Vec<_> = (0..2)
+        .map(|_| {
+            let (conn, screen) = x11rb::connect(Some(&display)).expect("connect to XWayland");
+            let screen = conn.setup().roots[screen].clone();
+            let (pixmap, gc) = (conn.generate_id().unwrap(), conn.generate_id().unwrap());
+            conn.create_pixmap(screen.root_depth, pixmap, screen.root, 1000, 1000).unwrap();
+            conn.create_gc(gc, pixmap, &Default::default()).unwrap();
+            (conn, pixmap, gc)
+        })
+        .collect();
+    let over = AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        // (also when the test fails: the threads end, XWayland left running)
+        let _end = Over(&over);
+        for (conn, pixmap, gc) in &busy {
+            threads.spawn(|| {
+                let all = Rectangle { x: 0, y: 0, width: 1000, height: 1000 };
+                while !over.load(Ordering::Relaxed) {
+                    for _ in 0..4 {
+                        let _ = conn.poly_fill_rectangle(*pixmap, *gc, &[all]);
+                    }
+                    if conn.get_input_focus().ok().and_then(|c| c.reply().ok()).is_none() {
+                        return;
+                    }
+                }
+            });
+        }
+        threads.spawn(|| {
+            let pid = xwayland as i32;
+            // SAFETY: signals to the test's own XWayland, until it is gone
+            while !over.load(Ordering::Relaxed) && unsafe { libc::kill(pid, libc::SIGSTOP) } == 0 {
+                // longer than the X server lets one program go on (5 ms)
+                std::thread::sleep(Duration::from_millis(6));
+                unsafe { libc::kill(pid, libc::SIGCONT) };
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        // made smaller, made narrower and taller, and moved to the corner as it is made smaller
+        let places =
+            [(0, 0, 1880, 1040), (0, 0, 1920, 1080), (0, 0, 1880, 1200), (60, 60, 1920, 1080), (0, 0, 1880, 1040), (0, 0, 1920, 1080)];
+        for round in 0..25 {
+            for (x, y, w, h) in places {
+                place(x, y, w, h);
+                // a frame's time and more: XWayland shows its windows once the compositor has drawn the last picture
+                std::thread::sleep(Duration::from_millis(20));
+                assert!(
+                    xwayland_of(&comp) == Some(xwayland) && conn.get_input_focus().unwrap().reply().is_ok(),
+                    "XWayland was disconnected in round {round}, by the window placed at {x},{y} {w}x{h}: {}",
+                    comp.log_tail(5)
+                );
+            }
+        }
+    });
+    comp.wait(10, "the window stretched to the screen still", stretched);
 }

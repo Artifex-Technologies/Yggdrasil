@@ -144,7 +144,7 @@ was); below) → Your account (name,
 account name made from it, computer's name, password twice) → Browsers (only when the OS offers a list: choose one or more,
 and which is the default; none is allowed, with a note that Agora has them) → the optional parts (only when the OS offers some,
 e.g. Labyrinth's AI and security: Sarina, Heimdall) → Summary (the choices; Install finishes from step 8) → Installing
-(progress, notes, errors; Save the log once it stopped) → Done (Restart now, Save the log; below). Next stays greyed out with the reason beside it until a page is complete (to a screen reader, the reason is Next's description;
+(progress, what is being done, notes, errors; Save the log once it stopped) → Done (Restart now, Save the log; below). Next stays greyed out with the reason beside it until a page is complete (to a screen reader, the reason is Next's description;
 "Screen readers" below).
 
 ### Disk
@@ -712,7 +712,8 @@ yet.
   `the_first_part_alone_stops_after_the_copy_and_unmounts`). Without `"stage"`, the plan is the whole of standard input, as before, and the same ten steps run
   in one go.
 - It reports one line each, and the window shows them: `STEP n N ms text` (step n of N started, ms milliseconds after the
-  program did; the window also reads `STEP n N text` from a program that does not time its steps), `INFO text`, `WARN text`
+  program did; the window also reads `STEP n N text` from a program that does not time its steps), `PROGRESS n P text`
+  (P percent of step n is done, and what it is doing: "Step 8's progress" below), `INFO text`, `WARN text`
   (shown as a note, the install goes on), `ERROR text` (it stopped), `READY` (a two-part plan's first part is done),
   `TIMING {...}` (the timing record below; not shown), `DONE ms` (the milliseconds since it started). The window keeps every
   line, and what the program writes on standard error, as the install's log (above).
@@ -1143,6 +1144,28 @@ own as soon as the window sends it, so `waiting_ms` is the time from `READY` unt
 to 7 is in it). With a whole plan the program starts at the Install click and both totals are the same. The unmount after
 the record (about a second) is only in `DONE`'s milliseconds.
 
+**Step 8's progress.** Step 8 downloads what the medium lacks (`pacman -S`, the `pacman -Syu` fallback, Flathub), which can
+take many minutes. The program follows every program it runs in that step, line by line, and says `PROGRESS 8 P text`: P percent
+of the step (four decimals) is done, and what is being done (YGG-280, src/progress.rs). A line comes with each package
+(`PROGRESS 8 71.2000 installing firefox (3 of 12)`), and while a program prints nothing, one every four seconds: "downloading
+firefox-146.0-1-x86_64 (download 1, 1 package in all), still working (1 min 20 s)". The first one, `PROGRESS 8 0.0000`, comes just
+before the step's `STEP` line. The window's bar gives each step an equal tenth and fills step 8's with P; a step without
+`PROGRESS` lines counts as half done, as before.
+
+What P is made of: the account is the first 5 % of the step, removing the browsers not chosen goes up to 15 %, the downloads up to 85 %
+(the packages together, then each app from Flathub, an equal part each) and the optional parts the rest. With its output in a
+pipe pacman (7.1.0) prints no percentages or sizes, only how many packages there are, each download's start (not its end) and
+each package and hook as it comes to it; `flatpak install --noninteractive` (1.18.6) prints only each part's start. So of the
+downloads begun only those that can no longer be under way count (all but the last eight), and flatpak's parts, whose number is not
+said, each take less of the bar than the one before. In a silence the bar goes on, ever more slowly, towards what the next line can
+say but never as far: that is not a measure of the download, and the text says since when nothing was heard. P never goes back and
+never reaches the end of its part. Packages that have to be removed one at a time share what is left of theirs. Both programs
+translate those lines, so the programs read line by line (this step's, and the copy's `unsquashfs` in step 5) run with
+`LC_ALL=C.UTF-8`.
+Tests: `step_8_moves_at_least_every_ten_seconds` (the made-up computer, with a failed `-S`, the fallback, 25 minutes without a line
+and an app from Flathub), `a_failure_in_step_8_keeps_its_words`, the module's own, `a_followed_programs_silences_are_told` (src/sys.rs)
+and `the_bar_moves_with_the_program` (the window).
+
 **When the window is gone.** Standard output is the window's pipe. When the window is killed during the install, a line the
 program writes there fails (EPIPE; Rust ignores SIGPIPE, so the program is not killed by it). That is not an error of the
 install (YGG-298): the first failure is noted, and that line and every later one go to the journal instead (`journalctl -t
@@ -1155,8 +1178,8 @@ from the middle of step 4: the new system unmounted, its encryption closed, noth
 `a_closed_standard_output_is_not_an_error` (the program itself, its standard output closed).
 
 **The log.** Right after the timing record, the program writes `/var/log/installer.log` into the new system (0644, root's):
-every line it said, one each, up to and with the `TIMING` line, without the copy's progress (`INFO copied N%`), the last 5000
-at most. No password is in it: the plan's passwords only go to chpasswd's and cryptsetup's standard input, and the program
+every line it said, one each, up to and with the `TIMING` line, without the copy's progress (`INFO copied N%`) and step 8's (`PROGRESS`),
+the last 5000 at most. No password is in it: the plan's passwords only go to chpasswd's and cryptsetup's standard input, and the program
 never says them. When it cannot be written, a `WARN` line says so and the install goes on. Tested on the made-up computer
 (`passwords_only_on_standard_input`: the file holds exactly what the program printed up to `TIMING`, without the progress, is
 0644, and no file in the new system holds a password).
