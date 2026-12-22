@@ -26,6 +26,7 @@ mod devices;
 mod finder;
 mod folders;
 mod fylgja;
+mod lowspace;
 mod notify;
 mod osd;
 mod paint;
@@ -534,6 +535,8 @@ struct State {
     centre_max: usize,
     centre_keep: centre::Keep,
     toasts: Vec<u32>,
+    /// Pop-ups not drawn yet: their time starts when they are.
+    toasts_new: Vec<u32>,
     /// The reply field of a pop-up (a notification that takes a typed reply) once it was clicked: what is typed, and whether
     /// typing goes there (the pop-up has the keyboard only then).
     reply: Option<notify::Reply>,
@@ -1133,7 +1136,7 @@ impl State {
         if ready.is_empty() || self.outputs.values().any(|o| !o.ready) && self.surfs.is_empty() && ready.len() < self.outputs.len() {
             return;
         }
-        // typing into a pop-up ends with its surface; the text stays in the field
+        // typing into a pop-up ends with its surface (or the new pop-up would wait for it for good); the text stays in the field
         self.reply_leave();
         for s in self.surfs.drain(..) {
             s.destroy();
@@ -1185,7 +1188,8 @@ impl State {
         if self.confirm.is_some() {
             self.add_confirm_surface();
         }
-        // the pop-ups still up went with the other surfaces: a question asked over a game is there when I leave the game (YGG-320)
+        // the pop-ups still up went with the other surfaces (a question asked over a game is there when I leave the game, YGG-320),
+        // and one can have come before the first screen was known, at sign-in
         self.sync_toasts();
         self.built_for = Some(self.layout.clone());
     }
@@ -2836,11 +2840,7 @@ impl State {
                     while self.toasts.len() > 3 {
                         self.toasts.remove(0);
                     }
-                    let (tx, secs) = (self.toast_hide_tx.clone(), if urgency == 2 { 14 } else { 7 });
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_secs(secs));
-                        let _ = tx.send(id);
-                    });
+                    self.toasts_new.push(id);
                     self.sync_toasts();
                 }
                 self.dirty = true;
@@ -4507,6 +4507,15 @@ impl State {
             Kind::Toast => {
                 let list: Vec<notify::Notif> = self.toasts.iter().filter_map(|id| self.model.notifs.get(*id).cloned()).collect();
                 let hits = notify::paint_toasts(&mut pix, s, &list, hover, self.reply.as_ref(), &self.assets.fonts, &mut self.assets.icons);
+                // their time starts now, not when they came: at sign-in drawing the desktop can take longer than they stay
+                for id in std::mem::take(&mut self.toasts_new) {
+                    let Some(n) = list.iter().find(|n| n.id == id) else { continue };
+                    let (tx, secs) = (self.toast_hide_tx.clone(), if n.urgency == 2 { 14 } else { 7 });
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(secs));
+                        let _ = tx.send(id);
+                    });
+                }
                 // only the cards take clicks: the rest of this surface is see-through, for whatever is under it
                 let region = self.compositor.create_region(&self.qh, ());
                 for h in &hits {
@@ -4881,6 +4890,8 @@ impl State {
                 }
             }
             Action::ToastOpen(id) => self.open_notification(id),
+            // one of the panel's own: no app hears of its button, which opens what a click on it opens
+            Action::ToastButton(id, _) if self.model.notifs.get(id).is_some_and(|n| !n.link.is_empty()) => self.open_notification(id),
             Action::ToastButton(id, i) => {
                 if let Some(n) = self.model.notifs.get(id).cloned() {
                     if let Some((key, _)) = notify::toast_actions(&n).get(i) {
@@ -6228,6 +6239,7 @@ fn main() {
         centre_max: 0,
         centre_keep: centre::Keep::default(),
         toasts: vec![],
+        toasts_new: vec![],
         reply: None,
         tray_hits: vec![],
         tray_tx: None,
@@ -6384,7 +6396,7 @@ fn main() {
     state.model.notifs.dnd = state.model.conf.notify_dnd;
     notify::spawn_server(note_tx.clone());
     notify::spawn_security_alerts(note_tx.clone());
-    notify::spawn_disk_watch(note_tx.clone());
+    lowspace::spawn(note_tx.clone());
     devices::spawn(note_tx);
     event_loop
         .handle()
