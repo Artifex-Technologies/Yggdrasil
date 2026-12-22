@@ -953,12 +953,13 @@ fn demo_disks() -> Vec<Disk> {
 }
 
 impl App {
-    /// `--demo welcome|network|network-hidden|keyboard|timezone|disk|disk-beside|disk-beside-full|disk-beside-shrink|disk-beside-shrink-ask|disk-beside-refused|disk-manual|disk-manual-full|disk-erase|disk-bitlocker|disk-bitlocker-erase|disk-none|account|error-account-passwords-differ|browsers|summary|summary-beside|summary-beside-shrink|summary-battery|close`:
+    /// `--demo welcome|network|network-hidden|keyboard|timezone|disk|disk-beside|disk-beside-full|disk-beside-shrink|disk-beside-shrink-ask|disk-beside-refused|disk-manual|disk-manual-full|disk-erase|disk-bitlocker|disk-bitlocker-erase|disk-none|account|error-account-passwords-differ|browsers|summary|summary-beside|summary-beside-shrink|summary-battery|summary-started|installing|done|failed|close`:
     /// a page filled with sample choices, for screenshots (`disk-bitlocker`: the sample Windows encrypted with BitLocker; `disk-none`: no disk found; `-full`:
     /// Windows takes all of the sample disk but 5 GB, too little to install beside it; `-shrink`: the same disk, its Windows read
     /// as root (180 GB used) and shrunk to give 325 GB, `-ask` with the question before the disk work; `-refused`: the same,
-    /// Windows hibernated; `summary-battery`: a laptop without its charger; `close`: the question when the window is closed while
-    /// the system is copied). Made-up networks too: NetworkManager is never asked and nothing is joined.
+    /// Windows hibernated; `summary-battery`: a laptop without its charger; `summary-started`, `installing`, `done`, `failed`: the
+    /// install under way, `demo_reports`; `close`: the question when the window is closed while the system is copied). Made-up
+    /// networks too: NetworkManager is never asked and nothing is joined.
     /// (`--demo already-running` is the second window's, `main`.)
     fn demo(&mut self, what: &str) {
         self.demo = true;
@@ -1061,7 +1062,9 @@ impl App {
             | "disk-bitlocker-erase"
             | "disk-none" => Page::Disk,
             "account" | "error-account-passwords-differ" => Page::Account,
-            "summary" | "summary-beside" | "summary-beside-shrink" | "summary-battery" => Page::Summary,
+            "summary" | "summary-beside" | "summary-beside-shrink" | "summary-battery" | "summary-started" => Page::Summary,
+            // `done` and `failed` leave it as an install does, by what is reported
+            "installing" | "done" | "failed" => Page::Installing,
             _ => Page::Welcome,
         };
         // the Disk page's question before the disk work starts
@@ -1069,8 +1072,9 @@ impl App {
         // the Summary is only reached once the Disk page is confirmed: the disk part is running or done
         if self.page == Page::Summary {
             self.started = true;
-            self.ready = true;
+            self.ready = what != "summary-started";
         }
+        self.demo_reports(what);
         // the window closed while the system is copied (the disk part, during the Account page)
         if what == "close" {
             self.page = Page::Account;
@@ -1079,6 +1083,38 @@ impl App {
             self.step = (5, 10, "Copying the system".into());
             self.close_ask = Some(CloseAsk::Ask);
         }
+    }
+
+    /// The sample pages of an install under way (YGG-277): the lines the install program has written by then, read and taken in as
+    /// its own are (`parse_report`, `poll`). No program runs (`running` stays off, so closing the window asks nothing).
+    fn demo_reports(&mut self, what: &str) {
+        let (last, more): (usize, &[&str]) = match what {
+            // during the copy, as the last questions are answered
+            "summary-started" => (5, &["INFO copied 40%"]),
+            // Install was clicked, and a browser is fetched
+            "installing" => (8, &["INFO installing vivaldi (from the internet)"]),
+            "done" => (10, &["DONE 0"]),
+            "failed" => {
+                (5, &["INFO copied 40%", "ERROR copying the system failed: Write on output file failed because No space left on device"])
+            }
+            _ => return,
+        };
+        self.started = true;
+        let steps = install_system::install::STEPS;
+        let mut lines = vec![];
+        for (i, text) in steps.iter().enumerate().take(last) {
+            if i == 7 {
+                lines.push("READY".to_string());
+            }
+            lines.push(format!("STEP {} {} 0 {text}", i + 1, steps.len()));
+        }
+        lines.extend(more.iter().map(|l| l.to_string()));
+        let (tx, rx) = channel();
+        for r in lines.iter().filter_map(|l| parse_report(l)) {
+            let _ = tx.send(r);
+        }
+        self.reports = Some(rx);
+        self.poll();
     }
 
     fn new() -> App {
@@ -2212,6 +2248,10 @@ impl App {
     fn start_saving(&mut self, dir: std::path::PathBuf, ctx: &egui::Context) {
         let text = self.install_log.lock().map(|l| l.text()).unwrap_or_default();
         let Some(s) = &mut self.save_log else { return };
+        if self.demo {
+            s.saved = Some(Err("this is a demo, nothing is saved".into()));
+            return;
+        }
         let (tx, rx) = channel();
         s.saving = Some(rx);
         s.saved = None;
@@ -2228,7 +2268,7 @@ impl App {
         heading(ui, pal, "Installing", "This takes a few minutes. Please keep the computer on.");
         let (n, total, text) = self.step.clone();
         let frac = if total > 0 { (n.saturating_sub(1) as f32 + 0.5) / total as f32 } else { 0.0 };
-        ui.add(egui::ProgressBar::new(frac).desired_width(460.0).fill(pal.accent));
+        ui.add(egui::ProgressBar::new(frac).desired_width(460.0).fill(pal.accent)).accessible_name("Installing");
         ui.add_space(6.0);
         ui.label(if total > 0 { format!("{text} ({n} of {total})") } else { "Starting...".into() });
         if let Some(Report::Info(i)) = self.log.iter().rev().find(|r| matches!(r, Report::Info(_))) {
@@ -2245,6 +2285,13 @@ impl App {
             self.save_log_ui(ui, pal);
         }
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
+    /// What Restart now on the Done page runs; nothing in `--demo` (YGG-277).
+    fn restart_command(&self) -> Option<Command> {
+        let mut c = Command::new("systemctl");
+        c.arg("reboot");
+        (!self.demo).then_some(c)
     }
 
     /// The Done page: the notes, and "Save the log".
@@ -3054,7 +3101,9 @@ impl eframe::App for App {
                 match self.page {
                     Page::Done => {
                         if ui.add(egui::Button::new(RichText::new("Restart now").color(pal.on_accent())).fill(pal.accent).min_size(vec2(120.0, 34.0))).clicked() {
-                            let _ = Command::new("systemctl").arg("reboot").spawn();
+                            if let Some(mut restart) = self.restart_command() {
+                                let _ = restart.spawn();
+                            }
                         }
                     }
                     Page::Installing => {
@@ -4806,7 +4855,7 @@ mod tests {
         let checked = |n: &Node| n.toggled() == Some(Toggled::True);
         let selected = |n: &Node| n.is_selected() == Some(true);
         type Chosen = (Role, &'static str, fn(&Node) -> bool);
-        let chosen: [(&str, usize, Option<Chosen>); 20] = [
+        let chosen: [(&str, usize, Option<Chosen>); 24] = [
             ("welcome", 1, Some((Role::ListBoxOption, "English (United States)   (en_US.UTF-8)", selected))),
             ("appearance", 2, Some((Role::RadioButton, "macOS-style", checked))),
             ("network", 3, None),
@@ -4827,14 +4876,21 @@ mod tests {
             ("summary", 10, None),
             ("summary-beside", 10, None),
             ("summary-battery", 10, None),
+            ("summary-started", 10, None),
+            // no step any more once Install was clicked
+            ("installing", 0, None),
+            ("done", 0, None),
+            ("failed", 0, None),
         ];
         for (page, step, chosen) in chosen {
             let mut app = App::new();
             app.demo(page);
             let mut frame = eframe::Frame::_new_kittest();
             let nodes = tree_after(3, |ui| eframe::App::ui(&mut app, ui, &mut frame));
-            let step = format!("Step {step} of 10");
-            assert!(nodes.iter().any(|(_, n)| n.role() == Role::Label && n.value() == Some(step.as_str())), "{page}: {step}");
+            let said = nodes.iter().filter(|(_, n)| n.role() == Role::Label).filter_map(|(_, n)| n.value());
+            let steps: Vec<_> = said.filter(|t| t.starts_with("Step ")).map(str::to_string).collect();
+            let expected: Vec<_> = (step > 0).then(|| format!("Step {step} of 10")).into_iter().collect();
+            assert_eq!(steps, expected, "{page}: the step");
             for (_, n) in &nodes {
                 let called = name(&nodes, n).filter(|t| !t.is_empty());
                 assert_ne!(n.role(), Role::Unknown, "{page}: a node a reader cannot tell the kind of: {n:?}");
@@ -4850,6 +4906,63 @@ mod tests {
                 assert!(it.is_some_and(|(_, n)| state(n)), "{page}: {what} is a {role:?}, chosen: {it:?}");
             }
         }
+    }
+
+    /// The sample pages of an install under way (YGG-277) show what the window shows when the install program writes the same lines
+    /// (a stand-in for it, run as the window runs the real one), and nothing starts from them: no program runs, Restart now has
+    /// nothing to run, Save the log writes nothing.
+    #[test]
+    fn the_sample_install_pages_are_what_a_real_install_shows() {
+        let step = |n: usize| format!("STEP {n} 10 0 {}", install_system::install::STEPS[n - 1]);
+        let no_space = "copying the system failed: Write on output file failed because No space left on device";
+        for (page, lines, says, footer) in [
+            ("summary-started", vec![step(5), "INFO copied 40%".into()], "Copying the system (5 of 10)", "Install"),
+            (
+                "installing",
+                vec![step(7), "READY".into(), step(8), "INFO installing vivaldi (from the internet)".into()],
+                "Setting up your account and apps (8 of 10)",
+                "",
+            ),
+            ("done", vec![step(10), "DONE 81234".into()], "All done", "Restart now"),
+            ("failed", vec![step(5), "INFO copied 40%".into(), format!("ERROR {no_space}")], no_space, "Back"),
+        ] {
+            let mut demo = App::new();
+            demo.demo(page);
+            // the same choices, on the page where the install is watched, and the lines from a program
+            let mut real = App::new();
+            real.demo("summary");
+            real.way = Way::Erase;
+            real.ready = false;
+            if page != "summary-started" {
+                real.page = Page::Installing;
+            }
+            let (count, argv) = (lines.len(), ["printf", "%s\\n"].iter().map(|s| s.to_string()).chain(lines).collect::<Vec<_>>());
+            let (tx, rx) = channel();
+            run_install(&argv, "", None, &tx, &real.install_log, &|| {});
+            // as its last line is said: that it ended comes after
+            let (tx, taken) = channel();
+            rx.try_iter().take(count).for_each(|r| tx.send(r).unwrap());
+            real.reports = Some(taken);
+            real.poll();
+            let (said, expected) = (window_says(&mut demo), window_says(&mut real));
+            assert_eq!(said, expected, "{page}");
+            assert!(said.iter().any(|t| t.contains(says)), "{page}: {says:?} in {said:?}");
+            assert!(footer.is_empty() || said.iter().any(|t| t == footer), "{page}: {footer:?} in {said:?}");
+            assert!(!demo.running && demo.rest_to.is_none() && demo.command.is_none(), "{page}: no program runs");
+            assert!(demo.restart_command().is_none(), "{page}: nothing to restart with");
+        }
+        // outside the sample pages it restarts the computer (not run here)
+        assert_eq!(App::new().restart_command().map(|c| c.get_program().to_owned()), Some("systemctl".into()));
+        // Save the log
+        let dir = std::env::temp_dir().join(format!("yggdrasil-installer-demo-log-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App::new();
+        app.demo("failed");
+        app.save_log = Some(LogSave { places: vec![], read: std::time::Instant::now(), saving: None, saved: None });
+        app.start_saving(dir.clone(), &egui::Context::default());
+        assert!(app.save_log.as_ref().is_some_and(|s| s.saving.is_none() && matches!(s.saved, Some(Err(_)))));
+        // (removes the folder only when nothing was written in it)
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     /// The Account and Disk pages' fields and choices (YGG-269): every field named after the label above it (or, with only a hint

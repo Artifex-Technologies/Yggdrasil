@@ -76,9 +76,10 @@ pub(crate) mod tests {
         tree_after(1, draw)
     }
 
-    /// A node's name as a screen reader gets it: its own, else the text of the nodes that label it (`labelled_by`).
+    /// A node's name as a screen reader gets it: its own (a label's is its text), else the text of the nodes that label it
+    /// (`labelled_by`).
     pub fn name(nodes: &[(NodeId, Node)], node: &Node) -> Option<String> {
-        if let Some(l) = node.label() {
+        if let Some(l) = node.label().or(node.value().filter(|_| node.role() == Role::Label)) {
             return Some(l.to_string());
         }
         let text = |id: &NodeId| nodes.iter().find(|(n, _)| n == id).and_then(|(_, n)| n.label().or(n.value()).map(str::to_string));
