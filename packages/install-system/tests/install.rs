@@ -909,7 +909,11 @@ fn the_lists_of_a_pacman_syu_fallback_that_failed_go() {
     let seen: Vec<Option<&str>> = f.seen.iter().filter(|(p, _)| p == "pacman").map(|(_, s)| s.as_deref()).collect();
     assert!(seen.len() > syu + 1, "{pacman:?}");
     assert_eq!(seen.last(), Some(&Some("the mirror's core list")), "{pacman:?}");
-    assert!(f.out.contains(&"WARN could not install firefox (no internet?); Agora can install them later".to_string()), "{:?}", f.out);
+    // the made-up failure's words are none pacman says: nothing is guessed from them (YGG-507)
+    assert_eq!(
+        warnings(&f),
+        ["WARN could not install firefox: pacman stopped with an error (see the installer's log); you can try again from Agora"]
+    );
     assert_eq!(sync_folder(&live), []);
     assert!(f.out.contains(&LISTS_REMOVED.to_string()), "{:?}", f.out);
     assert!(!f.out.iter().any(|l| l.contains("the new system's own")), "{:?}", f.out);
@@ -966,6 +970,133 @@ fn nothing_to_download_leaves_pacman_as_the_image_has_it() {
     assert!(!f.out.iter().any(|l| l.contains("package lists")), "{:?}", f.out);
 }
 
+/// A program that fails (tests/fake) with these words on standard output and on standard error.
+fn failing(argv: &[&str], stdout: &'static str, stderr: &'static str) -> (Vec<String>, &'static str, &'static str) {
+    (argv.iter().map(|s| s.to_string()).collect(), stdout, stderr)
+}
+
+/// The warnings the person reads.
+fn warnings(f: &fake::Fake) -> Vec<&str> {
+    f.out.iter().filter(|l| l.starts_with("WARN ")).map(String::as_str).collect()
+}
+
+/// pacman 7.1.0 where no server's name can be looked up: a package's download, and the lists'.
+const NO_HOST_PACKAGE: &str =
+    "error: failed retrieving file 'firefox-1-1-any.pkg.tar.zst' from mirror.invalid : Could not resolve host: mirror.invalid
+warning: fatal error from mirror.invalid, skipping for the remainder of this transaction
+warning: failed to retrieve some files
+error: failed to commit transaction (invalid url for server)
+";
+const NO_HOST_LIST: &str = "error: failed retrieving file 'core.db' from mirror.invalid : Could not resolve host: mirror.invalid
+warning: fatal error from mirror.invalid, skipping for the remainder of this transaction
+error: failed to synchronize all databases (invalid url for server)
+";
+const NOT_REACHED: &str =
+    "WARN could not install firefox: the download server mirror.invalid could not be reached; you can try again from Agora";
+
+/// YGG-507: a browser that cannot be installed is one warning that says why, from pacman's last run (the `-Syu` fallback), or
+/// that the reason is not known. A server that was not reached is named, with no word about the internet: pacman does not say
+/// whether another one answered. Both runs' own last lines are in the install's log in the new system, and the install goes on
+/// to its end.
+#[test]
+fn a_failed_pacman_says_why_and_the_log_has_its_words() {
+    // the lists the medium has are older than the mirrors: another failure than the fallback's
+    let gone = "error: failed retrieving file 'firefox-1-1-any.pkg.tar.zst' from mirror.invalid : The requested URL returned error: 404
+warning: failed to retrieve some files
+error: failed to commit transaction (failed to retrieve some files)
+";
+    for (stdout, stderr, why, logged) in [
+        (
+            "",
+            "error: Partition / too full: 7938 blocks needed, 5117 blocks free\nerror: failed to commit transaction (not enough free disk space)\n",
+            "there is not enough free space on the disk",
+            "error: Partition / too full: 7938 blocks needed, 5117 blocks free",
+        ),
+        (
+            ":: File /var/cache/pacman/pkg/firefox-2-1-any.pkg.tar.zst is corrupted (invalid or corrupted package (PGP signature)).\n",
+            "error: firefox: signature from \"Made Up <a@x.invalid>\" is invalid\nerror: failed to commit transaction (invalid or corrupted package (PGP signature))\n",
+            "the signature check failed",
+            "error: firefox: signature from \"Made Up <a@x.invalid>\" is invalid",
+        ),
+        (
+            ":: nss-2-1 and nss-git-1-1 are in conflict\n",
+            "error: unresolvable package conflicts detected\nerror: failed to prepare transaction (conflicting dependencies)\n",
+            "some packages conflict with each other",
+            ":: nss-2-1 and nss-git-1-1 are in conflict",
+        ),
+        (
+            "",
+            NO_HOST_LIST,
+            "the download server mirror.invalid could not be reached",
+            "error: failed retrieving file 'core.db' from mirror.invalid : Could not resolve host: mirror.invalid",
+        ),
+        (
+            "",
+            "error: target not found: firefox\n",
+            "pacman stopped with an error (see the installer's log)",
+            "error: target not found: firefox",
+        ),
+    ] {
+        let live = Live::new();
+        let mut f = live.fake();
+        f.installed = vec!["vivaldi".into()];
+        f.fail_saying = vec![failing(&["pacman", "-S"], "", gone), failing(&["pacman", "-Syu"], stdout, stderr)];
+        let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\""), ("extras", "[]")]);
+        assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+        assert_eq!(warnings(&f), [format!("WARN could not install firefox: {why}; you can try again from Agora")]);
+        assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+        let log = live.read(install_system::install::LOG_FILE.trim_start_matches('/'));
+        let said: Vec<&str> = log.lines().filter_map(|l| l.strip_prefix("SAID ")).collect();
+        let first: Vec<String> = gone.lines().map(|l| format!("pacman -S: {l}")).collect();
+        assert_eq!(said[0], "pacman -S failed (exit code 1)");
+        assert_eq!(said[1..4], first);
+        assert_eq!(said[4], "pacman -Syu failed (exit code 1)");
+        assert!(said.contains(&format!("pacman -Syu: {logged}").as_str()), "{said:?}");
+        let end = stderr.lines().last().unwrap();
+        assert_eq!(*said.last().unwrap(), format!("pacman -Syu: {end}"));
+    }
+}
+
+/// YGG-507: the same for an app from Flathub. When Flathub could not even be added, the install after it only says that the
+/// remote is not there: the reason is what adding it said.
+#[test]
+fn a_failed_flatpak_says_why_and_the_log_has_its_words() {
+    let add_failed = "error: Can't load uri https://dl.flathub.org/repo/flathub.flatpakrepo: While fetching https://dl.flathub.org/repo/flathub.flatpakrepo: [6] Could not resolve hostname\n\n";
+    let no_key = "error: Unable to load summary from remote flathub: Signature made Tue Dec 22 13:09:46 2026 using EdDSA key ID 15C5983ADB60C162\nCan't check signature: public key not found\n";
+    let full = "Error: Failed to install org.example.Platform: Not enough disk space to complete this operation\n";
+    for (added, install, why) in [
+        (Some(add_failed), "error: No remote refs found for ‘flathub’\n", "the download server dl.flathub.org could not be reached"),
+        (None, full, "there is not enough free space on the disk"),
+        (None, no_key, "the signature check failed"),
+        // the remote was there already, and the internet came back between the two
+        (Some(add_failed), full, "there is not enough free space on the disk"),
+        (None, "error: Nothing matches org.example.App in remote flathub\n", "flatpak stopped with an error (see the installer's log)"),
+    ] {
+        let live = Live::new();
+        live.dir.write(
+            "os/browsers.json",
+            r#"{"browsers": [{"id": "firefox", "packages": ["firefox"], "desktop": ["firefox.desktop"]}, {"id": "app", "flatpak": "org.example.App", "desktop": ["org.example.App.desktop"]}]}"#,
+        );
+        let mut f = live.fake();
+        f.installed = vec!["firefox".into()];
+        f.fail_saying = vec![failing(&["flatpak", "install"], "", install)];
+        f.fail_saying.extend(added.map(|said| failing(&["flatpak", "remote-add"], "", said)));
+        let p = plan_with(&[("browsers", r#"["firefox", "app"]"#), ("default_browser", "\"firefox\""), ("extras", "[]")]);
+        assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+        assert_eq!(warnings(&f), [format!("WARN could not install org.example.App from Flathub: {why}; you can try again from Agora")]);
+        assert_eq!(plain(&f.out).last().unwrap(), "DONE");
+        let log = live.read(install_system::install::LOG_FILE.trim_start_matches('/'));
+        let said: Vec<&str> = log.lines().filter_map(|l| l.strip_prefix("SAID ")).collect();
+        let lines = |program: &str, stderr: &str| {
+            let words = stderr.lines().filter(|l| !l.is_empty()).map(|l| format!("{program}: {l}"));
+            std::iter::once(format!("{program} failed (exit code 1)")).chain(words).collect::<Vec<_>>()
+        };
+        let mut expected = added.map(|said| lines("flatpak remote-add", said)).unwrap_or_default();
+        expected.extend(lines("flatpak install", install));
+        assert_eq!(said, expected);
+    }
+}
+
 /// No internet at all (every download fails): the install still finishes from the medium alone. A browser that is not on it is
 /// left for Agora with a warning; device software that is not on it waits in the first-login list for the new user, who gets it
 /// once online (Labyrinth's labyrinth-first-components, Yggdrasil's yggdrasil-device-offers). The `pacman -Syu` fallback failed,
@@ -986,13 +1117,11 @@ fn no_internet_never_stops_the_install() {
     );
     let mut f = live.fake();
     f.installed = vec!["vivaldi".into()];
-    for p in [&["pacman", "-S"][..], &["pacman", "-Syu"], &["flatpak"]] {
-        f.fail.push(p.iter().map(|s| s.to_string()).collect());
-    }
+    f.fail_saying = vec![failing(&["pacman", "-S"], "", NO_HOST_PACKAGE), failing(&["pacman", "-Syu"], "", NO_HOST_LIST)];
     let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\""), ("extras", r#"["razer"]"#)]);
     assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
     assert_eq!(plain(&f.out).last().unwrap(), "DONE");
-    assert!(f.out.contains(&"WARN could not install firefox (no internet?); Agora can install them later".to_string()), "{:?}", f.out);
+    assert_eq!(warnings(&f), [NOT_REACHED]);
     assert!(
         f.out.contains(&"INFO not on the installer, installed at the first login (needs the internet): razer".to_string()),
         "{:?}",
@@ -3614,7 +3743,7 @@ fn step_8_moves_at_least_every_ten_seconds() {
     ] {
         shows(text);
     }
-    // everything else as it was said before, and only that in the installed system's log
+    // everything else as it was said before (and the failed -S's own words, YGG-507), and only that in the installed system's log
     let others: Vec<&str> = during.iter().map(|(_, l)| *l).filter(|l| !l.starts_with("PROGRESS ")).skip(1).collect();
     assert_eq!(
         others[..others.len() - 1],
@@ -3623,6 +3752,8 @@ fn step_8_moves_at_least_every_ten_seconds() {
             "INFO installing firefox (from the internet)",
             "INFO package lists: the medium's",
             "INFO making the package keyring",
+            "SAID pacman -S failed (exit code 1)",
+            "SAID pacman -S: failed (made up)",
             "INFO installing org.example.App from Flathub",
             "INFO default browser: firefox.desktop",
             "INFO removing what was not chosen: monitor-git",

@@ -7,7 +7,7 @@ Installed as `/usr/bin/yggdrasil-install-system` (package `yggdrasil-installer`)
 - the plan as one JSON object on standard input (passwords never on a command line), `--check` (the plan only), `--disks`
   (the disks it could install onto, as JSON), `--probe DISK` (the disk read as root for the window: each NTFS partition's
   state, a FAT's free space), `--check-medium` and `--prefetch` (below);
-- the lines it prints (`STEP n N ms text`, `PROGRESS n P text`, `INFO`, `WARN`, `ERROR`, `DONE ms`, a `TIMING` line) and its
+- the lines it prints (`STEP n N ms text`, `PROGRESS n P text`, `INFO`, `WARN`, `SAID`, `ERROR`, `DONE ms`, a `TIMING` line) and its
   exit codes (0 done, 2 a refused plan, 1 stopped or not root); the milliseconds count from the program's start, and the new system gets
   `/var/log/yggdrasil-install-timing.json` (what each step took) and `/var/log/installer.log` (the lines it said up to
   `TIMING`);
@@ -44,6 +44,7 @@ docs/INSTALLER.md describes the plan, the steps and the contract with the window
 | `src/systemd_boot.rs` | for an OS on systemd-boot: `/etc/kernel/cmdline`, the presets' check, `bootctl install` or a kept EFI partition's files, loader.conf and the update unit (tests: the module's own and `tests/install.rs`) |
 | `src/prefetch.rs` | `--prefetch`, and the install's use of what it fetched (tests: `tests/prefetch.rs`) |
 | `src/progress.rs` | how far step 8 is: the `PROGRESS` lines, from what pacman and flatpak print into a pipe, and in their silences (tests: the module's own and `tests/install.rs`) |
+| `src/failure.rs` | why a download of step 8 failed, from what pacman and flatpak said: the sentence for the person and the program's own last lines for the log (tests: the module's own and `tests/install.rs`) |
 | `src/timing.rs` | the install's clock: the milliseconds on the `STEP` lines and the timing record |
 | `src/boot_files.rs` | `boot_files_from_medium`: a package's files in /boot from the live medium, checked against its record (pacman's mtree) as `pacman -Qkk` checks them (tests: the module's own and `tests/install.rs`) |
 | `src/medium.rs` | `--check-medium`: the medium's image read and checked while the pages are answered, and the install's refusal of a damaged one (tests: `tests/medium.rs`) |
