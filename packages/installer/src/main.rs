@@ -976,7 +976,7 @@ fn demo_disks() -> Vec<Disk> {
 }
 
 impl App {
-    /// `--demo welcome|network|network-hidden|keyboard|timezone|disk|disk-beside|disk-beside-full|disk-beside-shrink|disk-beside-shrink-ask|disk-beside-refused|disk-manual|disk-manual-full|disk-erase|disk-bitlocker|disk-bitlocker-erase|disk-none|account|error-account-passwords-differ|browsers|summary|summary-beside|summary-beside-shrink|summary-battery|summary-started|installing|done|failed|close`:
+    /// `--demo welcome|network|network-hidden|error-network-password-refused|keyboard|timezone|disk|disk-beside|disk-beside-full|disk-beside-shrink|disk-beside-shrink-ask|disk-beside-refused|disk-manual|disk-manual-full|disk-erase|disk-bitlocker|disk-bitlocker-erase|disk-none|account|error-account-passwords-differ|browsers|summary|summary-beside|summary-beside-shrink|summary-battery|summary-started|installing|done|failed|close`:
     /// a page filled with sample choices, for screenshots (`disk-bitlocker`: the sample Windows encrypted with BitLocker; `disk-none`: no disk found; `-full`:
     /// Windows takes all of the sample disk but 5 GB, too little to install beside it; `-shrink`: the same disk, its Windows read
     /// as root (180 GB used) and shrunk to give 325 GB, `-ask` with the question before the disk work; `-refused`: the same,
@@ -1001,6 +1001,11 @@ impl App {
                 real_address: true,
             });
             self.net.scroll_to_form = 2;
+        }
+        if what == "error-network-password-refused" {
+            // the network did not take the password: its form is still open, to try another
+            self.net.form = Some(yggdrasil_netjoin::join::Request::new("Example-5G", ""));
+            self.net.message = Some((false, yggdrasil_netjoin::join::REFUSED.into()));
         }
         self.disks = demo_disks();
         if what.starts_with("disk-bitlocker") {
@@ -1068,7 +1073,7 @@ impl App {
         self.page = match what {
             "browsers" => Page::Browsers,
             "extras" => Page::Extras,
-            "network" | "network-hidden" => Page::Network,
+            "network" | "network-hidden" | "error-network-password-refused" => Page::Network,
             "keyboard" => Page::Keyboard,
             "appearance" | "font" => Page::Appearance,
             "timezone" => Page::TimeZone,
@@ -1684,18 +1689,14 @@ impl App {
         self.field_problem(field).filter(|_| typed || self.left_fields.contains(&field))
     }
 
-    /// Under a field just drawn (`r`), what is wrong with it (YGG-279): the message in amber, the field outlined in the same
-    /// colour (around its own outline, which still shows where the keyboard is), and the message its description to screen
-    /// readers.
+    /// Under a field just drawn (`r`), what is wrong with it, when something is (`mark_field`).
     fn show_field_note(&mut self, ui: &mut egui::Ui, pal: &Palette, r: &egui::Response, field: Field) {
         if r.lost_focus() {
             self.left_fields.insert(field);
         }
-        let Some(text) = self.field_note(field) else { return };
-        readers::describe(r, &text);
-        let corners = ui.visuals().widgets.inactive.corner_radius;
-        ui.painter().rect_stroke(r.rect, corners, egui::Stroke::new(2.0, pal.amber), egui::StrokeKind::Outside);
-        ui.add(egui::Label::new(RichText::new(text).color(pal.amber)).wrap());
+        if let Some(text) = self.field_note(field) {
+            mark_field(ui, pal, r, &text);
+        }
     }
 
     /// The Account page: the fields, each with what is wrong with it under it (the same text as beside Next). To screen
@@ -2757,6 +2758,15 @@ fn next_waits_for(missing: Option<&str>, checking: Option<&str>, no_installer: b
 fn field(ui: &mut egui::Ui, id: impl egui::AsIdSalt, text: &mut String, hint: &str, secret: bool) -> egui::Response {
     let edit = egui::TextEdit::singleline(text).id_salt(id).hint_text(hint).password(secret);
     ui.add(edit.desired_width(360.0).margin(vec2(8.0, 6.0)))
+}
+
+/// What is wrong with a field just drawn (`r`), under it (YGG-279): the message in amber, the field outlined in the same colour
+/// (around its own outline, which still shows where the keyboard is), and the message its description to screen readers.
+fn mark_field(ui: &mut egui::Ui, pal: &Palette, r: &egui::Response, text: &str) {
+    readers::describe(r, text);
+    let corners = ui.visuals().widgets.inactive.corner_radius;
+    ui.painter().rect_stroke(r.rect, corners, egui::Stroke::new(2.0, pal.amber), egui::StrokeKind::Outside);
+    ui.add(egui::Label::new(RichText::new(text).color(pal.amber)).wrap());
 }
 
 impl App {
@@ -4945,11 +4955,12 @@ mod tests {
         let checked = |n: &Node| n.toggled() == Some(Toggled::True);
         let selected = |n: &Node| n.is_selected() == Some(true);
         type Chosen = (Role, &'static str, fn(&Node) -> bool);
-        let chosen: [(&str, usize, Option<Chosen>); 24] = [
+        let chosen: [(&str, usize, Option<Chosen>); 25] = [
             ("welcome", 1, Some((Role::ListBoxOption, "English (United States)   (en_US.UTF-8)", selected))),
             ("appearance", 2, Some((Role::RadioButton, "macOS-style", checked))),
             ("network", 3, None),
             ("network-hidden", 3, Some((Role::RadioButton, "WPA/WPA2/WPA3 Personal", checked))),
+            ("error-network-password-refused", 3, None),
             ("keyboard", 4, Some((Role::RadioButton, "QWERTY", checked))),
             ("timezone", 5, None),
             ("disk", 6, Some((Role::RadioButton, "Sample NVMe 1TB, 1.0 TB", checked))),
@@ -5390,6 +5401,156 @@ mod tests {
         typed(&mut app, vec![]);
         typed(&mut app, vec![egui::Event::Text("n".into())]);
         assert_eq!(app.crypt_pw, "on", "the keyboard stayed in the field");
+    }
+
+    /// The Network page's form marks its fields as the Account page does (YGG-504): a refused password is said under its field,
+    /// which stays open, until another is typed; a hidden network's name and its password once left empty, not when the form
+    /// was just opened. What belongs to no field (a network that did not answer, a refusal with no password asked for) stays
+    /// at the end of the page. A message that appears above what has the keyboard does not take it away: Tab goes on.
+    #[test]
+    fn a_refused_password_and_an_empty_hidden_name_are_marked_at_their_fields() {
+        use yggdrasil_netjoin::join::{Request, REFUSED};
+        fn refuses(r: &Request) -> Result<(), String> {
+            Err(if r.password == "slow" { "“Example-5G” did not answer in time.".into() } else { REFUSED.into() })
+        }
+        const REFUSED_SAID: &str = "The password was not accepted. Nothing was saved; check it and try again.";
+        let (no_name, no_password) = ("Type the network's name", "Type the network's password");
+        let ctx = egui::Context::default();
+        let frame = |app: &mut App, events| draw(&ctx, app, |app, ui, pal| network::page(ui, pal, &mut app.net), events);
+        // clicked with the pointer, where it is drawn
+        let click = |app: &mut App, name: &str| {
+            let drawn = frame(app, vec![]);
+            let at = drawn.nodes.iter().find(|n| n.label() == Some(name)).and_then(|n| n.bounds()).unwrap_or_else(|| panic!("{name}"));
+            let pos = egui::pos2((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0);
+            let button =
+                |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for event in [egui::Event::PointerMoved(pos), button(true), button(false)] {
+                frame(app, vec![event]);
+            }
+        };
+        let at_the_end = |drawn: &Drawn| {
+            let red = theme::palette(true).red;
+            drawn.texts.iter().filter(|(_, color, _)| *color == red).map(|(text, ..)| text.clone()).collect::<Vec<_>>()
+        };
+        let wait = |app: &mut App| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while app.net.busy() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                app.net.poll();
+            }
+            frame(app, vec![]);
+            frame(app, vec![])
+        };
+        let join = |app: &mut App, r: Request| {
+            app.net.join(&ctx, r);
+            wait(app)
+        };
+        let mut app = App::new();
+        app.demo("network");
+        app.net.backend.join = refuses;
+
+        // refused: at the field, which has the keyboard; gone as another password is typed
+        click(&mut app, "Example-5G");
+        assert_eq!(frame(&mut app, vec![]).marked(), [""; 0], "just opened");
+        let drawn = join(&mut app, Request::new("Example-5G", "wrong"));
+        assert_eq!(drawn.marked(), [REFUSED_SAID]);
+        assert_eq!(at_the_end(&drawn), [""; 0], "said once");
+        assert_eq!(frame(&mut app, vec![egui::Event::Text("n".into())]).marked(), [""; 0]);
+        assert_eq!(app.net.form.as_ref().map(|f| f.password.as_str()), Some("n"), "typed in the field");
+        // Enter joins with it
+        frame(&mut app, vec![key(egui::Key::Enter)]);
+        assert_eq!(app.net.joining.as_deref(), Some("Example-5G"));
+        assert_eq!(wait(&mut app).marked(), [REFUSED_SAID]);
+        // and in the empty field asks for a password, as leaving it does; the keyboard stays in it
+        frame(&mut app, vec![egui::Event::Text("n".into())]);
+        frame(&mut app, vec![key(egui::Key::Backspace)]);
+        frame(&mut app, vec![key(egui::Key::Enter)]);
+        assert_eq!((app.net.joining.clone(), frame(&mut app, vec![]).marked()), (None, vec![no_password.to_string()]));
+        frame(&mut app, vec![egui::Event::Text("n".into())]);
+        assert_eq!(app.net.form.as_ref().map(|f| f.password.as_str()), Some("n"));
+        // no answer: not the password's fault, and the field the page emptied asks for nothing (left before with Tab)
+        frame(&mut app, vec![key(egui::Key::Tab)]);
+        frame(&mut app, vec![]);
+        let drawn = join(&mut app, Request::new("Example-5G", "slow"));
+        assert_eq!(drawn.marked(), [""; 0]);
+        assert_eq!(at_the_end(&drawn), ["“Example-5G” did not answer in time. Nothing was saved; check it and try again."]);
+        // an open network's form has no password to mark
+        click(&mut app, "Example-Guest");
+        let drawn = join(&mut app, Request::new("Example-Guest", ""));
+        assert_eq!((drawn.marked(), at_the_end(&drawn)), (vec![], vec![REFUSED_SAID.to_string()]));
+
+        // the hidden network's form: nothing marked until a field was left empty
+        click(&mut app, "Hidden network…");
+        assert_eq!(frame(&mut app, vec![]).marked(), [""; 0], "just opened");
+        click(&mut app, "WPA/WPA2/WPA3 Personal");
+        assert_eq!(frame(&mut app, vec![]).marked(), [""; 0], "the keyboard came back to the name");
+        let tab = || vec![key(egui::Key::Tab)];
+        frame(&mut app, tab());
+        assert_eq!(frame(&mut app, vec![]).marked(), [no_name], "left empty");
+        // over the two kinds of security to the password, and past it
+        for _ in 0..3 {
+            frame(&mut app, tab());
+        }
+        assert_eq!(frame(&mut app, vec![]).marked(), [no_name, no_password]);
+        app.net.form.as_mut().unwrap().ssid = "Example-Hidden".into();
+        assert_eq!(frame(&mut app, vec![]).marked(), [no_password]);
+        app.net.form.as_mut().unwrap().ssid = "  ".into();
+        assert_eq!(frame(&mut app, vec![]).marked(), [no_name, no_password], "spaces are no name");
+        let hidden = Request { ssid: "Example-Hidden".into(), password: "wrong".into(), hidden: true, secured: true, real_address: false };
+        // refused without a password (joined as an open network): nothing a password's field could say, also when it is there next
+        let open = Request { password: String::new(), secured: false, ..hidden.clone() };
+        app.net.form = Some(open.clone());
+        assert_eq!(join(&mut app, open).marked(), [""; 0]);
+        click(&mut app, "WPA/WPA2/WPA3 Personal");
+        let drawn = frame(&mut app, vec![]);
+        assert_eq!((drawn.marked(), at_the_end(&drawn)), (vec![], vec![REFUSED_SAID.to_string()]));
+        app.net.form = Some(hidden.clone());
+        assert_eq!(join(&mut app, hidden).marked(), [REFUSED_SAID]);
+        // opened again, as new
+        click(&mut app, "Hidden network…");
+        assert_eq!(frame(&mut app, vec![]).marked(), [""; 0]);
+    }
+
+    /// In the window as it opens, the form of a refused join comes back into view with what it says of the password: the hidden
+    /// network's is the last thing on the page, and the page had moved up while the form was folded away.
+    #[test]
+    fn a_refused_hidden_network_shows_its_reason_without_scrolling() {
+        use yggdrasil_netjoin::join::{Request, REFUSED};
+        let (ctx, mut frame) = (egui::Context::default(), eframe::Frame::_new_kittest());
+        let mut app = App::new();
+        app.demo("network-hidden");
+        // long enough for the page to be drawn without the form
+        app.net.backend.join = |_: &Request| {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            Err(REFUSED.into())
+        };
+        // where the reason is drawn, and what is seen of the page around it
+        let mut seen = |app: &mut App| {
+            let mut found = None;
+            for _ in 0..40 {
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 620.0)));
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| eframe::App::ui(app, ui, &mut frame));
+                out.textures_delta.clear();
+                found = out.shapes.into_iter().find_map(|s| match s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text.starts_with(REFUSED) => Some((s.clip_rect, t.visual_bounding_rect())),
+                    _ => None,
+                });
+            }
+            found
+        };
+        assert_eq!(seen(&mut app), None);
+        let r = Request { ssid: "Example-Hidden".into(), password: "wrong".into(), hidden: true, secured: true, real_address: false };
+        app.net.form = Some(r.clone());
+        app.net.join(&egui::Context::default(), r);
+        seen(&mut app);
+        assert!(app.net.busy(), "drawn while it joins");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.net.busy() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.net.poll();
+        }
+        let (page, reason) = seen(&mut app).expect("the reason is drawn");
+        assert!(page.contains_rect(reason), "the reason at {reason:?} is outside of the page's {page:?}");
     }
 
     #[test]
