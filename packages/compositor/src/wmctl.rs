@@ -18,6 +18,9 @@
 //!   maximize ID on|off|toggle
 //!   send ID N                   move a window to workspace N
 //!   place ID X Y W H            a plain floating window at X,Y (logical, in the space of all outputs), W x H
+//!   finger-move ID              the window follows the finger down on it until it lifts, as when its program asks for a move with
+//!                               that finger (xdg_toplevel.move): for our own programs, whose toolkit asks with the pointer's
+//!                               press only; refused when no finger is down on it, or it is full screen (YGG-500)
 //!   cursor                      where the pointer is: X Y
 //!   screens                     one line per output: name, place, mode size (pixels), scale, the strips panels reserve
 //!                               (left, top, right, bottom) and "focused" or "-" (tab separated)
@@ -154,6 +157,13 @@ pub fn command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, Stri
                 Ok(vec![])
             } else {
                 Err("place: the window is not on the workspace showing".into())
+            }
+        }),
+        ["finger-move", id] => find(app, id).and_then(|(w, s)| {
+            if app.move_with_finger(w, &s) {
+                Ok(vec![])
+            } else {
+                Err("finger-move: no finger is down on the window, or it is full screen".into())
             }
         }),
         ["cursor"] => Ok(vec![format!("{} {}", app.pointer_location.x, app.pointer_location.y)]),

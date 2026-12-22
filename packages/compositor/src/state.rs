@@ -4646,6 +4646,18 @@ impl App {
         (self.finger_down(serial) && pressed_by(start.focus.as_ref(), &asker)).then_some(Press::Finger(start))
     }
 
+    /// The window follows the finger down on its program until that finger lifts, as when the program asks for a move with it (the
+    /// control socket's `finger-move`, YGG-500). False when no finger is down on it, or it is full screen.
+    pub fn move_with_finger(&mut self, window: Window, surface: &WlSurface) -> bool {
+        let finger = self.seat.get_touch().and_then(|t| t.with_grab(|s, g| (s, g.start_data().clone())));
+        let Some((serial, start)) = finger.filter(|(s, g)| self.finger_down(*s) && pressed_by(g.focus.as_ref(), &surface.id())) else {
+            return false;
+        };
+        let Some(what) = self.move_of(window, start.location) else { return false };
+        self.follow_press(Press::Finger(start), serial, what);
+        true
+    }
+
     /// The window does `what` (a move or a resize) as the button or finger of a program's own request goes, until that button
     /// is let go or that finger lifts (grabs.rs).
     fn follow_press(&mut self, press: Press, serial: Serial, what: impl Follow) {
