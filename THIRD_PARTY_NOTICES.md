@@ -15,7 +15,7 @@ licence, listed here.
   `post_repaint`), rewritten, no code copied.
 - The Rust crates each program depends on are listed in its `Cargo.lock`; `cargo audit` runs in CI.
 - **Material Design Icons** (Apache 2.0, Pictogrammers): `night-light-symbolic` in `packages/liki/share/symbolic` is its `theme-light-dark`, the icon omarchy-nightlight shows.
-- **Lucide** (ISC, Lucide Contributors; portions (c) Cole Bemis 2013-2022, Feather, MIT): the line icons in `packages/liki/share/symbolic` (volume, Wi-Fi, Bluetooth, power and the like), taken from `lucide-static` 0.468.0 and renamed to the freedesktop symbolic names.
+- **Lucide** (ISC, Lucide Contributors; portions (c) Cole Bemis 2013-2022, Feather, MIT): the line icons in `packages/liki/share/symbolic` (volume, Wi-Fi, Bluetooth, power and the like), taken from `lucide-static` 0.468.0 and renamed to the freedesktop symbolic names; `timer-symbolic` is not one of them but the Timer's own (`packages/timer`).
 - **Omarchy plugins rewritten in Rust** (all MIT; their designs and behaviour followed, code written anew unless noted):
   - omarchy-agent-usage (robzolkos): `packages/agent-usage`.
   - omarchy-proton-authenticator ((c) 2026 DevSviat): `packages/authenticator`; its `pa-helper` is built unchanged from a pinned

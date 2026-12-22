@@ -113,6 +113,24 @@ fn text(p: PathBuf) -> Option<String> {
     std::fs::read_to_string(p).map(|s| s.trim().to_lowercase()).ok()
 }
 
+/// The power supplies under `root` that are the computer's own (a mouse's, a headset's or a pen's battery says scope Device),
+/// those that are batteries first and the chargers (type Mains, USB for a USB-C one, or Wireless) second.
+fn power_supplies(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let own = entries(&root.join("sys/class/power_supply")).into_iter().filter(|d| text(d.join("scope")).as_deref() != Some("device"));
+    let (batteries, others): (Vec<_>, Vec<_>) = own.partition(|d| text(d.join("type")).as_deref() == Some("battery"));
+    let charger = |d: &PathBuf| text(d.join("type")).is_some_and(|t| t == "mains" || t == "wireless" || t.starts_with("usb"));
+    (batteries, others.into_iter().filter(charger).collect())
+}
+
+/// Whether the computer under `root` ("/" outside tests) runs on its battery now: it has one, and no charger is plugged in. Where
+/// no charger is listed at all (some ARM laptops), the battery has to say that it is discharging.
+pub fn on_battery(root: &Path) -> bool {
+    let (batteries, chargers) = power_supplies(root);
+    let says = |status: &str| batteries.iter().any(|d| text(d.join("status")).as_deref() == Some(status));
+    let plugged_in = chargers.iter().any(|d| text(d.join("online")).is_some_and(|o| o != "0"));
+    !batteries.is_empty() && !plugged_in && !says("charging") && (!chargers.is_empty() || says("discharging"))
+}
+
 impl Hardware {
     /// The computer as seen under `root` ("/" outside tests).
     pub fn read(root: &Path) -> Hardware {
@@ -143,9 +161,7 @@ impl Hardware {
             .ok()
             .and_then(|t| t.lines().find(|l| l.starts_with("vendor_id")).and_then(|l| l.split(':').nth(1)).map(|v| v.trim().to_string()))
             .unwrap_or_default();
-        let battery = entries(&root.join("sys/class/power_supply"))
-            .into_iter()
-            .any(|d| text(d.join("type")).as_deref() == Some("battery") && text(d.join("scope")).as_deref() != Some("device"));
+        let battery = !power_supplies(root).0.is_empty();
         let tablet_switch = entries(&root.join("sys/class/input"))
             .into_iter()
             .any(|d| text(d.join("capabilities/sw")).is_some_and(|b| sw_has_tablet_mode(&b)));
@@ -448,6 +464,48 @@ mod tests {
         );
         assert_eq!(Hardware::read(&r.0.join("nothing")), Hardware::default(), "nothing to read: nothing known");
         assert!(sw_has_tablet_mode("3") && sw_has_tablet_mode("0 2") && !sw_has_tablet_mode("2 0") && !sw_has_tablet_mode("zz"));
+    }
+
+    /// YGG-282: on battery only with a battery of the computer's own and no charger plugged in, by cable or USB-C.
+    #[test]
+    fn on_battery_means_a_battery_of_its_own_and_no_charger() {
+        let with = |name: &str, supplies: &[(&str, &[(&str, &str)])]| {
+            let r = Root::new(name);
+            for (supply, files) in supplies {
+                for (file, value) in *files {
+                    r.put(&format!("sys/class/power_supply/{supply}/{file}"), value);
+                }
+            }
+            on_battery(&r.0)
+        };
+        let bat = |status: &'static str| [("type", "Battery"), ("scope", "System"), ("status", status)];
+        let ac = |online: &'static str| [("type", "Mains"), ("online", online)];
+        let usb_c = |online: &'static str| [("type", "USB"), ("scope", "System"), ("online", online)];
+        let mouse = [("type", "Battery"), ("scope", "Device"), ("status", "Discharging")];
+        assert!(with("unplugged", &[("AC", &ac("0")), ("BAT0", &bat("Discharging"))]));
+        assert!(with("just-unplugged", &[("AC", &ac("0")), ("BAT0", &bat("Full"))]), "a full battery is still a battery");
+        assert!(with("two-batteries", &[("AC", &ac("0")), ("BAT0", &bat("Not charging")), ("BAT1", &bat("Discharging"))]));
+        assert!(with("no-charger-listed", &[("BAT0", &bat("Discharging"))]));
+        assert!(!with("plugged-in", &[("AC", &ac("1")), ("BAT0", &bat("Charging"))]));
+        assert!(!with("weak-charger", &[("AC", &ac("1")), ("BAT0", &bat("Discharging"))]));
+        assert!(!with("usb-c", &[("AC", &ac("0")), ("ucsi-source-psy-1", &usb_c("1")), ("BAT0", &bat("Not charging"))]));
+        // a USB-C charger that sets its own voltage says 2, not 1; a wireless one
+        assert!(!with("usb-c-pps", &[("ucsi-source-psy-1", &usb_c("2")), ("BAT0", &bat("Not charging"))]));
+        assert!(!with("wireless", &[("wireless", &[("type", "Wireless"), ("online", "1")]), ("BAT0", &bat("Not charging"))]));
+        assert!(with("wireless-off", &[("wireless", &[("type", "Wireless"), ("online", "0")]), ("BAT0", &bat("Full"))]));
+        assert!(!with("ac-not-told-yet", &[("AC", &ac("0")), ("BAT0", &bat("Charging"))]));
+        assert!(!with("no-charger-listed-full", &[("BAT0", &bat("Full"))]));
+        assert!(!with("desktop", &[]));
+        assert!(!with("desktop-ac", &[("AC", &ac("0"))]));
+        assert!(!with("mouse", &[("hidpp_battery_0", &mouse)]));
+        // a desktop's USB-C port that powers other devices (scope Device), beside the mouse
+        let port = [("type", "USB"), ("scope", "Device"), ("online", "0")];
+        assert!(!with("mouse-and-port", &[("hidpp_battery_0", &mouse), ("ucsi-source-psy-1", &port)]));
+        // a phone or a headset on a laptop's port is no charger
+        assert!(with(
+            "port",
+            &[("ucsi-source-psy-1", &[("type", "USB"), ("scope", "Device"), ("online", "1")]), ("BAT0", &bat("Discharging"))]
+        ));
     }
 
     #[test]

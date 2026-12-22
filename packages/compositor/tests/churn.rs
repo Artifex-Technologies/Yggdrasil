@@ -16,8 +16,8 @@
 //!   it, `watch_machine`)
 //! - the dock's window list took too long to open on an icon rested on, or the panel or the compositor ended.
 //!
-//! While a control request waits over a second, what every thread of the compositor and of its Xwayland is doing is printed
-//! (`sample_stalls`, YGG-464): CI's stalls of 0.9 and 6.4 s came without the machine standing still, and none came here.
+//! While a control request waits over 200 ms, what every thread of the compositor and of its Xwayland is doing is printed
+//! (`sample_stalls`, YGG-464): CI's stalls of 0.5, 0.9 and 6.4 s came without the machine standing still, and none came here.
 //!
 //! Not part of the normal run (about two minutes): CI's compositor-churn job runs it; by hand, from packages/compositor, with
 //! the panel built (packages/panel: cargo build):
@@ -677,17 +677,18 @@ fn watch_machine(stop: &AtomicBool, pauses: &Mutex<Vec<(Instant, Instant)>>) {
 // ------------------------------------------------------------------ what the compositor does while a request waits (YGG-464)
 
 /// A control request waiting longer than this has the threads of the compositor and of the programs it started read, every
-/// SAMPLE_EVERY while it waits, at most SAMPLES times. The test started the compositor, so it may read its threads' system
+/// SAMPLE_EVERY while it waits, at most SAMPLES times. Well under STALL: a stall of 506 ms failed CI unexplained when it was a
+/// second. The test started the compositor, so it may read its threads' system
 /// calls under Yama's ptrace_scope 1 (an ancestor may), as CI's does.
-const SAMPLE_AFTER: Duration = Duration::from_millis(1000);
-const SAMPLE_EVERY: Duration = Duration::from_millis(250);
+const SAMPLE_AFTER: Duration = Duration::from_millis(200);
+const SAMPLE_EVERY: Duration = Duration::from_millis(100);
 const SAMPLES: usize = 8;
 
 fn sample_stalls(pid: u32, stop: &AtomicBool, asked: &Mutex<Option<Instant>>) {
     // the request sampled last (when it was sent), its samples so far and when the last was taken
     let mut sampled: Option<(Instant, usize, Instant)> = None;
     while !stop.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(25));
         let Some(sent) = *asked.lock().unwrap() else { continue };
         let waited = sent.elapsed();
         if waited < SAMPLE_AFTER {
