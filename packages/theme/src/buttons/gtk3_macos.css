@@ -1,0 +1,10 @@
+button.titlebutton:not(.appmenu), button.titlebutton:not(.appmenu):hover, button.titlebutton:not(.appmenu):active, button.titlebutton:not(.appmenu):backdrop { min-width: 14px; min-height: 14px; margin: 0 -3px; padding: 5px; border: none; border-radius: 9999px; box-shadow: none; background-image: none; background-clip: content-box; transition: none; }
+button.titlebutton:not(.appmenu) > image { margin: -1px; color: transparent; -gtk-icon-shadow: none; -gtk-icon-transform: scale(0.7); }
+button.titlebutton.minimize { background-color: #febc2e; }
+button.titlebutton.maximize { background-color: #28c840; }
+button.titlebutton.close { background-color: #ff5f57; }
+button.titlebutton:not(.appmenu):backdrop:not(:hover) { background-color: #5a5a68; }
+button.titlebutton.minimize:active { background-color: #cb9625; }
+button.titlebutton.maximize:active { background-color: #20a033; }
+button.titlebutton.close:active { background-color: #cc4c46; }
+button.titlebutton:not(.appmenu):hover > image, button.titlebutton:not(.appmenu):focus > image { color: rgba(0,0,0,0.65); }

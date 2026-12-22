@@ -91,6 +91,9 @@ pub fn autostart_steps(nvidia: bool, own_panel: Option<&Path>, game_stats: bool)
         s(&["systemctl", "--user", "reset-failed"]),
         import,
         s(&["dbus-update-activation-environment", "--systemd", "--all"]),
+        // the window buttons GTK programs draw, in the layout chosen, before any program starts (they read their stylesheet
+        // once): an account from before that part was written gets it here; written only when it is not there already
+        s(&["ygg-theme", "buttons"]),
         s(&["systemctl", "--user", "start", "yggdrasil-session.target"]),
     ];
     if let Some(p) = own_panel {
@@ -411,8 +414,9 @@ mod tests {
         assert!(words[2].starts_with("systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP "), "{}", words[2]);
         assert!(words[2].contains(" NVD_BACKEND "), "the NVIDIA variables too: {}", words[2]);
         assert_eq!(words[3], "dbus-update-activation-environment --systemd --all");
-        assert_eq!(words[4], "systemctl --user start yggdrasil-session.target");
-        assert_eq!(words.len(), 5, "no panel swap without the own panel");
+        assert_eq!(words[4], "ygg-theme buttons", "before the first program starts (YGG-499)");
+        assert_eq!(words[5], "systemctl --user start yggdrasil-session.target");
+        assert_eq!(words.len(), 6, "no panel swap without the own panel");
         let with_panel = autostart_steps(false, Some(Path::new("/opt/panel")), false);
         let last: Vec<String> = with_panel[with_panel.len() - 1].iter().map(|w| w.to_string_lossy().into_owned()).collect();
         assert_eq!(last.first().map(String::as_str), Some("systemd-run"));

@@ -411,6 +411,28 @@ mod layout_tests {
         assert!(!has(&page(DesktopLayout::Windows, AppSub::Notifs), "Notification Center pane"));
     }
 
+    /// YGG-499: after a switch with a GTK program open, a line under the layouts says when such a program follows; without one, none.
+    #[test]
+    fn a_switch_says_that_open_programs_follow_later() {
+        let mut app = App::bare();
+        app.page = Page::Appearance;
+        app.data.appearance = Some(sys::Appearance::default());
+        let pal = yggdrasil_ui::theme::palette(true);
+        for later in [false, true, false] {
+            let ctx = egui::Context::default();
+            app.tx.send(Msg::LayoutLater(later)).unwrap();
+            app.receive(&ctx);
+            let said = texts(&ctx, vec![], |ui| {
+                let ctx = ui.ctx().clone();
+                app.page_appearance(ui, &pal, &ctx);
+            });
+            let said = said
+                .iter()
+                .any(|(t, _)| t.replace('\n', " ").contains("Some programs that are already open change when they are next started."));
+            assert_eq!(said, later);
+        }
+    }
+
     /// `yggdrasil-settings appearance:taskbar` (the taskbar's "Taskbar settings") opens the bar's page, which is the Taskbar
     /// section in the Windows-style layout.
     #[test]
@@ -655,6 +677,9 @@ fn parent(page: Page) -> Option<Page> {
     }
 }
 
+/// Under the layouts after a switch, while a program is open that it does not reach (GTK reads its stylesheet once).
+const LAYOUT_LATER: &str = "Some programs that are already open change when they are next started.";
+
 #[derive(Debug)]
 enum Msg {
     /// Another `yggdrasil-settings PAGE` was started: turn to that page and come to the front (single.rs)
@@ -669,6 +694,8 @@ enum Msg {
     Firewall(bool),
     Account(users::Account, String, Vec<users::Account>, Vec<(String, String)>),
     AccountDone(Result<String, String>),
+    /// After another layout was chosen: whether a program is open that shows it only once it is started again.
+    LayoutLater(bool),
     Security(security::Overview),
     Restore(restore::State),
     Scan(security::ScanReport),
@@ -792,6 +819,8 @@ struct App {
     rx: Receiver<Msg>,
     loading: Option<Page>,
     status: String,
+    /// Another layout was chosen while a GTK program was open (Appearance > Layout says what that means).
+    layout_later: bool,
     /// The join window: a secured network's password, or a hidden network's name, security and password (wifi_ui).
     wifi_join: Option<yggdrasil_netjoin::join::Request>,
     /// A saved network heard only from routers never joined, whose join is being asked about (its profile's id; YGG-221).
@@ -1029,6 +1058,7 @@ impl App {
             rx,
             loading: None,
             status: String::new(),
+            layout_later: false,
             wifi_join: None,
             wifi_confirm: None,
             net_open: None,
@@ -1336,6 +1366,10 @@ impl App {
                 Msg::Defaults(r) => self.data.defaults = Some(r),
                 Msg::Assistant(a) => self.data.assistant = Some(a),
                 Msg::Printers(p) => self.data.printers = Some(p),
+                Msg::LayoutLater(later) => {
+                    self.layout_later = later;
+                    continue;
+                }
                 Msg::Scan(r) => {
                     self.scan_busy = false;
                     self.scan_report = Some(r);
@@ -3097,6 +3131,7 @@ impl App {
         let mut brand_build = false;
         let mut conf = a.panel;
         let mut conf_changed = false;
+        let mut layout_changed = false;
         let mut open_access = false;
         if self.app_sub == AppSub::Main {
             ui::group(ui, pal, Some("Style"), |ui| {
@@ -3145,6 +3180,7 @@ impl App {
                     if let Some(l) = yggdrasil_ui::widgets::layout_choice(ui, pal, conf.layout) {
                         conf.layout = l;
                         conf_changed = true;
+                        layout_changed = true;
                     }
                     let mut ws = self.ws_conf.clone();
                     if tiling_card(ui, pal, &mut ws) {
@@ -3154,6 +3190,9 @@ impl App {
                 });
                 ui.add_space(8.0);
             });
+            if self.layout_later {
+                ui::footnote(ui, pal, LAYOUT_LATER);
+            }
         }
         if self.app_sub == AppSub::Main {
             ui::group(ui, pal, None, |ui| {
@@ -3517,7 +3556,17 @@ impl App {
             self.wallpaper_preview(ui, pal, ctx, &a);
             wallpaper = self.wallpaper_choices(ui, pal, ctx, &a);
         }
-        if conf_changed {
+        if layout_changed {
+            self.layout_later = false;
+            let (tx, ctx2) = (self.tx.clone(), ctx.clone());
+            self.change(ctx, move || {
+                conf.save()?;
+                let _ = tx.send(Msg::LayoutLater(sys::gtk_window_open()));
+                ctx2.request_repaint();
+                // the window buttons GTK programs draw themselves
+                sys::act("ygg-theme", &["buttons"])
+            });
+        } else if conf_changed {
             self.change(ctx, move || conf.save());
         }
         if open_access {

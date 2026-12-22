@@ -42,6 +42,13 @@ impl World {
         w.tool("systemd-run", &note("systemd-run"));
         w.tool("dbus-update-activation-environment", &note("dbus"));
         w.tool("yggdrasil-splash", &note("splash"));
+        // it notes whether the session's programs were started before it
+        w.tool(
+            "ygg-theme",
+            &format!(
+                "#!/bin/sh\nprintf '%s %s\\n' \"$*\" \"$(grep -c 'start yggdrasil-session.target' {l}/systemctl)\" >> {l}/ygg-theme\n"
+            ),
+        );
         w.tool("fake-power", &note("power"));
         w.tool("fake-panel", "#!/bin/sh\n");
         // systemd-cat -t TAG [PROGRAM ARGS...]: noted, then the program runs (its exit status is systemd-cat's)
@@ -118,6 +125,7 @@ fn a_session_starts_the_compositor_with_its_autostart_and_cleans_up_after() {
     assert_eq!(sc[3], "--user start yggdrasil-session.target");
     assert_eq!(w.log("dbus"), ["--systemd --all"]);
     assert_eq!(w.log("splash").len(), 1, "the sign-in animation");
+    assert_eq!(w.log("ygg-theme"), ["buttons 0"], "GTK's window buttons, once, before any program starts");
     // after the compositor: the session's programs stopped, its display taken back
     // (the own panel's unit in a call of its own: systemctl stops nothing at all when one unit it is given is not loaded, and
     // without an own panel build that unit is not)
@@ -195,7 +203,7 @@ fn check_lists_what_the_session_would_do_and_starts_nothing() {
     assert!(out.contains("fake-compositor --drm --run") && out.contains("--autostart"), "{out}");
     assert!(out.contains("systemctl --user import-environment WAYLAND_DISPLAY DISPLAY"), "{out}");
     assert!(!out.to_lowercase().contains("hyprland"), "no way back to a session that is gone: {out}");
-    for noted in ["compositor", "systemctl", "systemd-cat", "dbus", "splash"] {
+    for noted in ["compositor", "systemctl", "systemd-cat", "dbus", "splash", "ygg-theme"] {
         assert!(w.log(noted).is_empty(), "{noted} was started");
     }
 }

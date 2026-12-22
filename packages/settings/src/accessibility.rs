@@ -102,6 +102,7 @@ impl App {
         let mut reload = false;
         // the text size or high contrast changed (what the login screen's copy holds)
         let mut look_changed = false;
+        let mut contrast_changed = false;
         let mut login_screen: Option<bool> = None;
         let mut zoom: Option<f32> = None;
         let mut size: Option<u32> = None;
@@ -137,6 +138,7 @@ impl App {
                     if ui::switch(ui, pal, &mut conf.high_contrast).changed() {
                         conf_changed = true;
                         look_changed = true;
+                        contrast_changed = true;
                     }
                 },
             );
@@ -260,6 +262,10 @@ impl App {
                 }
                 if reshare {
                     share_with_login_screen(Some(&Access::of(&conf)))?;
+                }
+                // the window buttons GTK programs draw themselves have a high-contrast look too
+                if contrast_changed {
+                    sys::act("ygg-theme", &["buttons"])?;
                 }
                 Ok(())
             });
