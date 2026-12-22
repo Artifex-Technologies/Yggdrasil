@@ -27,7 +27,10 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   **Software Update** (`src/sysupdate.rs`; laid out like Windows 11's Windows Update page, drawn in
   Yggdrasil's look) has a big update icon with a badge (a green check when up to date, an accent dot when updates wait, a
   shield when the assistant approved them), "You're up to date" or "6 updates available" with "Last checked: Today, 21:20"
-  (12- or 24-hour as the panel's clock), and Check for updates. Checking needs no root and never touches pacman's own
+  (12- or 24-hour as the panel's clock), and Check for updates. When the list is not the update servers' own, the line says why
+  (one did not answer, the refresh failed here, they were not asked, or another check was still running), and an empty one reads
+  "No updates known", without the green check; Agora's Updates page says the same, and "Not checked yet" while updates are
+  paused and it has not looked. Checking needs no root and never touches pacman's own
   databases: it is Agora's checker, moved into `packages/updates` (yggdrasil-updates) so both use one, which refreshes a
   private pacman database with `fakeroot pacman -Sy --dbpath`, as checkupdates does, and asks `pacman -Sup` for each package's
   download size and repository. The private database is kept between checks in the session's runtime folder
@@ -48,9 +51,9 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   two minutes for the other shows what the other has at hand, marked "(another update check was still running)", and Settings
   does not keep that answer: the next opening shows the answer kept before, and checks as it would for that one (missing or
   over 15 minutes old, and updates not paused). One that cannot use the private database otherwise (no runtime folder of the
-  user's alone, root, a list that cannot be linked in) shows what pacman's own databases know, marked as when the servers do not
-  answer. Both give the download sizes. An update line whose name or versions hold anything but what package names and versions
-  are made of is dropped. The page checks when it opens if the last check is over 15 minutes old (and updates are not paused),
+  user's alone, root, a list that cannot be linked in) shows what pacman's own databases know, marked "(the package
+  lists are from the system's last sync, the update servers were not asked)". Both give the download sizes. An update line whose
+  name or versions hold anything but what package names and versions are made of is dropped. The page checks when it opens if the last check is over 15 minutes old (and updates are not paused),
   and on the button; never in the background (there is no timer). The last answer is kept in
   `~/.local/state/yggdrasil/system-updates` (`$XDG_STATE_HOME` when that is an absolute path), so the page shows it at once.
   Only Settings reads or writes it, and it is not in the cache, which a sandboxed app can be given (Flatpak's xdg-cache). It

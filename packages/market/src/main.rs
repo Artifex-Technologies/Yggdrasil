@@ -79,6 +79,8 @@ struct App {
     jobs: Vec<install::Shared>,
     installs: Vec<history::Item>,
     update_list: Vec<catalog::Update>,
+    /// Whether the last check's list is the update servers' own, and why not; None before the first check (updates paused).
+    updates_asked: Option<yggdrasil_updates::Asked>,
     /// AUR updates a full update holds back (YGG-224), and the packages I answered "keep holding it back" for.
     held_list: Vec<catalog::Update>,
     kept_back: Vec<String>,
@@ -160,6 +162,7 @@ impl App {
             jobs: vec![],
             installs: history::load(),
             update_list: vec![],
+            updates_asked: None,
             held_list: vec![],
             kept_back: vec![],
             checking: false,
@@ -293,6 +296,7 @@ impl App {
                     self.checking = false;
                     self.installed.updates = found.updates.iter().map(|u| u.name.clone()).collect();
                     self.update_list = found.updates;
+                    self.updates_asked = Some(found.asked);
                     self.held_list = found.held;
                     self.kept_back = catalog::kept_back();
                 }
@@ -1255,7 +1259,7 @@ impl App {
         let n = self.update_list.len();
         let held = self.held_list.len();
         ui.horizontal(|ui| {
-            let text = if self.checking { "Checking for updates...".to_string() } else { updates_line(n, held) };
+            let text = if self.checking { "Checking for updates...".to_string() } else { updates_line(n, held, self.updates_asked) };
             ui.label(RichText::new(text).color(self.pal.dim));
             if !self.checking
                 && ui.add(egui::Label::new(RichText::new("Check again").size(12.5).color(self.pal.accent)).sense(Sense::click())).clicked()
@@ -1341,7 +1345,11 @@ impl App {
         }
         if let Some(name) = allow {
             catalog::remember_aur(std::slice::from_ref(&name));
-            let mut found = catalog::Found { updates: std::mem::take(&mut self.update_list), held: std::mem::take(&mut self.held_list) };
+            let mut found = catalog::Found {
+                updates: std::mem::take(&mut self.update_list),
+                held: std::mem::take(&mut self.held_list),
+                asked: self.updates_asked.unwrap_or_default(),
+            };
             found.allow(&name);
             self.installed.updates = found.updates.iter().map(|u| u.name.clone()).collect();
             (self.update_list, self.held_list) = (found.updates, found.held);
@@ -2220,14 +2228,23 @@ fn ago(at: i64) -> String {
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
-/// The line at the top of Updates: what a full update takes, and how many it holds back (listed below the rest, YGG-224).
-fn updates_line(n: usize, held: usize) -> String {
+/// The line at the top of Updates: what a full update takes, and how many it holds back (listed below the rest, YGG-224);
+/// a list that is not the update servers' own says why, and never that everything is up to date (YGG-497).
+fn updates_line(n: usize, held: usize, asked: Option<yggdrasil_updates::Asked>) -> String {
+    let Some(asked) = asked else { return "Not checked yet.".to_string() };
     let s = |k: usize| if k == 1 { "" } else { "s" };
-    match (n, held) {
+    let line = match (n, held) {
+        (0, 0) if asked.note().is_some() => "No updates known.".to_string(),
+        (0, h) if asked.note().is_some() => format!("No updates known; {h} package{} held back, below.", s(h)),
+        (n, h) if h > 0 && asked.note().is_some() => format!("{n} package{} can be updated; {h} held back, below.", s(n)),
         (0, 0) => "Everything is up to date.".to_string(),
         (0, h) => format!("Nothing to update; {h} package{} held back (below).", s(h)),
         (n, 0) => format!("{n} package{} can be updated.", s(n)),
         (n, h) => format!("{n} package{} can be updated; {h} held back (below).", s(n)),
+    };
+    match asked.note() {
+        Some(why) => format!("{} ({why}).", line.trim_end_matches('.')),
+        None => line,
     }
 }
 
@@ -2320,9 +2337,25 @@ mod tests {
 
     #[test]
     fn the_updates_line_counts_what_is_held_back_apart() {
-        assert_eq!(super::updates_line(0, 0), "Everything is up to date.");
-        assert_eq!(super::updates_line(0, 1), "Nothing to update; 1 package held back (below).");
-        assert_eq!(super::updates_line(3, 0), "3 packages can be updated.");
-        assert_eq!(super::updates_line(1, 2), "1 package can be updated; 2 held back (below).");
+        use yggdrasil_updates::Asked;
+        assert_eq!(super::updates_line(0, 0, Some(Asked::Answered)), "Everything is up to date.");
+        assert_eq!(super::updates_line(0, 1, Some(Asked::Answered)), "Nothing to update; 1 package held back (below).");
+        assert_eq!(super::updates_line(3, 0, Some(Asked::Answered)), "3 packages can be updated.");
+        assert_eq!(super::updates_line(1, 2, Some(Asked::Answered)), "1 package can be updated; 2 held back (below).");
+        assert_eq!(super::updates_line(0, 0, None), "Not checked yet.", "paused: no check ran (YGG-497)");
+        // a list that is not the servers' own says why, and never "up to date" (YGG-497)
+        assert_eq!(
+            super::updates_line(0, 1, Some(Asked::Failed)),
+            "No updates known; 1 package held back, below (the package lists could not be refreshed)."
+        );
+        assert_eq!(
+            super::updates_line(1, 2, Some(Asked::NoAnswer)),
+            "1 package can be updated; 2 held back, below (an update server did not answer)."
+        );
+        assert_eq!(super::updates_line(0, 0, Some(Asked::NoAnswer)), "No updates known (an update server did not answer).");
+        assert_eq!(
+            super::updates_line(3, 0, Some(Asked::Not)),
+            "3 packages can be updated (the package lists are from the system's last sync, the update servers were not asked)."
+        );
     }
 }
