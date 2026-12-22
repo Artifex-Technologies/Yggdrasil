@@ -90,6 +90,14 @@ scroll bar shows all the time, beside the content, not only under the pointer; B
 
     ![The installer's Summary page, installing beside Windows](../assets/screenshots/installer-summary-beside.png)
 
+    ![The Summary page while the system is still copied](../assets/screenshots/installer-summary-started.png)
+
+    ![The Installing page](../assets/screenshots/installer-installing.png)
+
+    ![The Done page](../assets/screenshots/installer-done.png)
+
+    ![The Installing page after the copy stopped (sample)](../assets/screenshots/installer-failed.png)
+
 ## yggdrasil-install-system
 
 It partitions (the
