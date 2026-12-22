@@ -812,6 +812,8 @@ pub fn paint_bar(pix: &mut Pixmap, s: f32, slim: bool, m: &Model, fonts: &Fonts,
         }
         if let Some(ic) = icons.get_tinted(name, isz, lk.text) {
             paint::draw_pixmap(pix, ic, (*rx + (iw - isz as f32) / 2.0) as i32, (cy - isz as f32 / 2.0).round() as i32);
+        } else {
+            crate::quick::glyph(pix, s, name, ((*rx + iw / 2.0) / s, cy / s), 14.0 / 18.0, lk.text);
         }
         hits.push(Hit { rect: (*rx, 0.0, iw, h), action });
         *rx -= 6.0 * s;

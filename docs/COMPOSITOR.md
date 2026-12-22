@@ -436,6 +436,11 @@ What works (each checked by hand in the nested window):
 - **Screen lock** (ext-session-lock): `yggdrasil-lock` locked, typed the test password and unlocked (exit 0). While locked only the locker's own picture is drawn and only it gets input.
 - **Idle** (ext-idle-notify): `yggdrasil-idle` was told when the user went idle, and its dimming overlay (layer-shell + viewporter) was accepted.
 - **Moving a window** by its own title bar (the xdg `move` request): dragging Settings' title area moved the window; checked with a real pointer drag. **Resizing, maximize and full screen** (the matching requests, remembering and restoring the old size) are written but not tried by hand. A program's own move and resize requests are followed only while the button is held on one of that program's own surfaces (a subsurface or a menu of it counts): Smithay hands the request on with nothing but its serial, and every program can learn the serials. A request made with another program's press moves and resizes nothing (`tests/grabs.rs`), nor does one made with the compositor's own Super+drag or grip, which starts on no program's surface. The same goes for a finger on a touchscreen: a request made with a finger down on one of the program's own surfaces is followed until that finger lifts or the touchscreen cancels it (the program hears nothing of that finger meanwhile but its lift; other fingers go on as they were), and one made with another program's finger moves and resizes nothing (`tests/grabs.rs`, headless). Only a finger still down counts: Smithay keeps the first finger's serial until every finger is up, so a request made with a finger that has already lifted while another is still down (a palm beside it), even once a new finger has taken its slot, moves and resizes nothing, and once every finger has lifted the next finger reaches the program under it (`tests/grabs.rs`). A window moved or resized by hand, with the pointer or a finger, is drawn where the hand puts it at every frame, not animated after it; a button or a finger held anywhere else stops no other window's animation (YGG-144: a thumb resting on the touchscreen froze them all) (`tests/look.rs`, animations on).
+- **Our own programs dragged by a finger** (YGG-500): their toolkit asks for a move with the pointer's press only, so
+  yggdrasil-ui asks the control socket instead (`finger-move`), and the window follows the finger down on it as for a program's
+  own request: a maximized one goes back to its earlier size under the finger, a full screen one stays. Their edges are
+  resized by yggdrasil-ui itself, which places the window about 60 times a second. Source: `move_with_finger` in
+  `src/state.rs`, `packages/yggdrasil-ui/src/touchmove.rs`. Tests: `tests/tools.rs`, and Settings itself in `tests/apps.rs`.
 - **Dragging a window out of its place** (YGG-498): a maximized window, or one snapped to a half, goes back to its earlier size
   once it has been dragged 8 pixels, and the move goes on in the same drag: the pointer keeps its share of the window's width
   (held at 70 % of the wide window, it is at 70 % of the small one) and its height on the title bar. A click, a double click or a
@@ -657,8 +662,8 @@ drop on them does nothing (`tests/dnd.rs`). Known limitation: during an accepted
 (at most the 10 s), any X11 program that asks is given the data too, since X11 cannot tell it from the target.
 
 **Our Smithay fork** (github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit in
-packages/compositor/Cargo.toml): Smithay's main branch (followed; at 46643d20, merged in)
-with eighteen commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
+packages/compositor/Cargo.toml): Smithay's main branch (followed; at 96e0fa26, merged in)
+with twenty-two commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
 but one that only formats a line. Among them, they bind the X11 sockets apart from
 starting XWayland (XWayland on the first X11 program, above); fix two X11 window manager bugs (close, and the events dropped
 after setting the primary screen: "Tried by hand", above); clamp a layer surface's size at i32::MAX and `_GTK_FRAME_EXTENTS`
@@ -672,7 +677,11 @@ its data would delete it though it arrived nowhere); and keep a drop waiting on 
 same time (a finger's and the mouse's) leaves an X11 window, so that its 10 s still end it (all above; `tests/dnd.rs`); and
 have the X11 window manager claim WM_S0, which lets XWayland accept X11 programs, only after its setup: before, under load,
 a program waiting for XWayland started on demand could map a window before the root's windows were redirected, and XWayland
-then never sent that window's picture (a menu that never drew in `tests/x11.rs`, now and then in CI). The rest of
+then never sent that window's picture (a menu that never drew in `tests/x11.rs`, now and then in CI); and hold XWayland's
+commits of an X11 window (`_XWAYLAND_ALLOW_COMMITS`) while the window manager resizes its frame and then the window itself:
+before, when a program had picked a smaller resolution than the screen's, which XWayland emulates by stretching the window,
+and its window was then made smaller, XWayland could show the already smaller frame as if it still had the old size, a protocol
+error that disconnected it and closed every X11 program (`tests/x11.rs`). The rest of
 what our fork of Smithay 0.7 carried is Smithay main's own: a new X11 window's first place and size at fractional scales; the
 session lock's checks (a program refused as a second locker can neither unlock the session nor show its lock screen in place
 of the real one, which would get the password; the compositor keeps its own check of which lock's surfaces it shows:
@@ -959,14 +968,16 @@ panel grew by 0.25, 0.26, -0.01 and 0.36 MB, by 0.22 and 0.31 MB with glibc's th
 MB over 30 rounds; its files by none and its mappings by -2 to +2; the panel before the change fails it (+28 MB). The margin of 3 MB is eight times the most measured and a tenth of the growth it is
 for. Known limitation: a leak in the panel smaller than about 2.5 kB a window stays within the 3 MB.
 
-Stalls in CI: 2 of 60 runs failed on a control request, both on pushes to main (883 ms in round 11 and 6.4 s in round 19;
-YGG-464). In both the control requests and the frames stopped together while the machine did not stand still, so the
-compositor's event loop was held. 25 runs here with its threads sampled never came near it (68 ms at most). While a control
-request waits over a second, the test now prints what every thread of the compositor and of its Xwayland is doing, from /proc:
-its state, the kernel function it waits in, its system call and the files it waits on (a poll's are read from its memory), and
-for a Unix socket who holds the other end (`ss`, iproute2). The test started the compositor, so Yama's ptrace_scope 1 lets it
-read these. The next stall in CI says where the loop waits. The suspect is Smithay's X11 window manager, which asks XWayland
-and waits for the reply on the event loop, but nothing confirms it yet.
+Stalls in CI: 2 of the first 60 runs failed on a control request, both on pushes to main (883 ms in round 11 and 6.4 s in
+round 19; YGG-464). In both the control requests and the frames stopped together while the machine did not stand still, so
+the compositor's event loop was held. A third came on a pull request (2026-12-22): 489 ms for a control request and 506 ms
+between frames, both in round 3, and unexplained, since the test then looked at the threads only after a second. 25 runs
+here with its threads sampled never came near it (68 ms at most). While a control request waits over 200 ms, the test now
+prints what every thread of the compositor and of its Xwayland is doing, from /proc: its state, the kernel function it waits
+in, its system call and the files it waits on (a poll's are read from its memory), and for a Unix socket who holds the other
+end (`ss`, iproute2). The test started the compositor, so Yama's ptrace_scope 1 lets it read these. The next stall in CI
+says where the loop waits. The suspect is Smithay's X11 window manager, which asks XWayland and waits for the reply on the
+event loop, but nothing confirms it yet.
 
 Minimized windows' pictures: with the step that minimizes a resident, opens its window list and brings it back
 (12 times a run), the panel that pictures minimized windows grew by 0.23 and 0.17 MB and the compositor by 0.03 and 0.23 MB

@@ -962,7 +962,8 @@ fn over(p: (f32, f32), r: Rect) -> bool {
     p.0 >= r.0 && p.0 < r.0 + r.2 && p.1 >= r.1 && p.1 < r.1 + r.3
 }
 
-/// The app's icon, or a coloured disc with its first letter when the theme has none.
+/// The app's icon, or a coloured disc with its first letter when the theme has none. A symbolic icon has no colour of its own
+/// and is drawn in `ink`, the colour of the text beside it (it came out black on the black card, YGG-474).
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and where
 pub fn draw_app_icon(
     pix: &mut Pixmap,
@@ -976,6 +977,7 @@ pub fn draw_app_icon(
     y: f32,
     size: f32,
     urgent: bool,
+    ink: Rgba,
 ) {
     let px = (size * s) as u32;
     // the picture the notification came with, in the icon's place
@@ -987,6 +989,12 @@ pub fn draw_app_icon(
     }
     let candidates = [icon.to_string(), name.to_lowercase(), name.to_lowercase().replace(' ', "-")];
     for c in candidates.iter().filter(|c| !c.is_empty() && !c.contains('/')) {
+        if c.ends_with("-symbolic") {
+            if let Some(ic) = icons.get_tinted(c, px, ink) {
+                paint::draw_pixmap(pix, ic, (x * s) as i32, (y * s) as i32);
+                return;
+            }
+        }
         if let Some(ic) = icons.get(c, px) {
             paint::draw_pixmap(pix, ic, (x * s) as i32, (y * s) as i32);
             return;
@@ -1058,7 +1066,7 @@ pub fn paint_list(
                 );
                 let top = &g.items[0];
                 let urgent = g.items.iter().any(|n| n.urgency == 2);
-                draw_app_icon(pix, s, icons, fonts, &g.name, &g.icon, "", ax + 10.0, y + 9.0, 30.0, urgent);
+                draw_app_icon(pix, s, icons, fonts, &g.name, &g.icon, "", ax + 10.0, y + 9.0, 30.0, urgent, WHITE);
                 let text_x = ax + 50.0;
                 let right = ax + aw - 12.0;
                 let t = ago(top.time, now);
@@ -1344,7 +1352,7 @@ pub fn paint_toasts(
                 (false, true) => paint::HC_LINE,
             },
         );
-        draw_app_icon(pix, s, icons, fonts, &n.app, &n.icon, &n.image, 14.0, y + 14.0, 36.0, n.urgency == 2);
+        draw_app_icon(pix, s, icons, fonts, &n.app, &n.icon, &n.image, 14.0, y + 14.0, 36.0, n.urgency == 2, WHITE);
         let tx = 62.0;
         let right = w - 14.0;
         let t = ago(n.time, now);

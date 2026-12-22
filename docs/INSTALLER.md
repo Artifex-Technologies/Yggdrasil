@@ -74,6 +74,11 @@ disk that holds Windows, a sample account, made-up networks; nothing is installe
     page; the question before the disk work says so); the others can still be changed with Back. No box has to be ticked: that
     question was the confirmation. Install finishes the work, then Installing shows the progress and Done offers Restart now and
     Save the log. `--demo summary` shows the page in that state; test: `the_summary_marks_the_rows_the_disk_step_fixed`.
+    On a laptop running on its battery a note above the choices says to plug in the charger first; Install does not wait on it,
+    and the note goes within a few seconds of plugging in. It shows with a battery of the computer's own and no charger online in
+    `/sys/class/power_supply` (`device_offers::on_battery`, read every 4 seconds while the page shows), so never on a desktop, on a
+    laptop on its charger (by its own plug or USB-C), or for a wireless mouse's battery. `--demo summary-battery` shows it;
+    tests: `the_summary_says_to_plug_in_a_laptop_on_its_battery`, `on_battery_means_a_battery_of_its_own_and_no_charger`.
 
     ![The installer's Summary page, installing beside Windows](../assets/screenshots/installer-summary-beside.png)
 
@@ -139,7 +144,7 @@ was); below) → Your account (name,
 account name made from it, computer's name, password twice) → Browsers (only when the OS offers a list: choose one or more,
 and which is the default; none is allowed, with a note that Agora has them) → the optional parts (only when the OS offers some,
 e.g. Labyrinth's AI and security: Sarina, Heimdall) → Summary (the choices; Install finishes from step 8) → Installing
-(progress, notes, errors; Save the log once it stopped) → Done (Restart now, Save the log; below). Next stays greyed out with the reason beside it until a page is complete (to a screen reader, the reason is Next's description;
+(progress, what is being done, notes, errors; Save the log once it stopped) → Done (Restart now, Save the log; below). Next stays greyed out with the reason beside it until a page is complete (to a screen reader, the reason is Next's description;
 "Screen readers" below).
 
 ### Disk
@@ -298,8 +303,17 @@ root, live and greeter; the OS's `reserved_logins` (Labyrinth: sarina, heimdall)
 install program reads it; every account the system's account database has (getpwnam, the same function the install program
 calls: on the live medium these are the image's accounts, which the new system has too, and the install program asks the
 live system's database as well, never the copied one); a password without line breaks; a full name without `:`; the
-computer's name. What is wrong shows in amber right under its field once something is typed there, and beside Next, which
-stays greyed out. The answer for an account name is kept, so the database is asked once per name, not every frame. Tested on
+computer's name. What is wrong with a field shows in amber right under it, the field outlined in the same amber, and beside
+Next, which stays greyed out (the topmost one, when several fields have something). Each field is checked on its own, so one
+field's fault does not hide another's. A page just opened marks nothing: a field is marked once something is typed in it, or
+once it was left empty ("Type your name", "The account needs a password"); an account name that the full name gives no letters
+for is marked at once. The Disk page's encryption password does the same (at least 8 characters; the two the same), and what a
+layout by hand still misses ("Choose a partition for /, the system") is in amber right under the list of partitions.
+`--demo error-account-passwords-differ` shows a second password that is not the same. Tests:
+`what_is_wrong_with_a_field_is_under_it_in_amber_and_the_field_is_marked` (every message of both pages: its colour, its place
+under the field, the outline and the description), `a_field_is_marked_once_left_and_typing_goes_on_under_a_new_message`,
+`what_the_partitions_miss_is_under_their_list`. The answer for an account name is kept, so the database is asked once per name,
+not every frame. Tested on
 `--demo account` (whose sample OS reserves sarina and heimdall): "sarina", "root", "live" and an account the system has are
 refused with the reason under the field, and the install program's check of the page's plan says the same
 (`the_account_page_refuses_what_the_install_would`); the shared check's rules: `the_account_check_the_window_shares`.
@@ -511,9 +525,9 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
   greyed out and says so. Install beside Windows, Erase the disk and Choose partitions are radio buttons, none checked until one
   is chosen. With Windows shrunk, the room for the new system is a slider "Space for Labyrinth OS" (its value and range in GB,
   what the shrink does its description); a reason Windows cannot be shrunk is in Install beside Windows' description. The
-  encryption password fields are "Encryption password" (the keyboard warning, when there is one, its description) and
-  "Encryption password, the same again". Install beside Windows, when offered, is the first of the ways to install, what it does
-  (or how much free space it needs) its description; the note on making room in Windows is a label. By hand, the pieces of the disk are the list "Partitions", each item named after its
+  encryption password fields are "Encryption password" (what is wrong with it, then the keyboard warning, when there is one, its
+  description) and "Encryption password, the same again" (what is wrong with it its description). Install beside Windows, when offered, is the first of the ways to install, what it does
+  (or how much free space it needs) its description; the note on making room in Windows is a label. By hand, the pieces of the disk are the list "Partitions" (what the layout still misses its description), each item named after its
   device (or "New partition", "Free space") and size, what is on it and its use the description ("EFI system partition
   (FAT32), as /boot/efi, kept"), the one chosen selected; the drop-downs are combo boxes "Use as", "File system" and "File
   system if formatted", and a new partition's size is "Size". The question before the disk work is a dialog named after it
@@ -527,14 +541,15 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
 Nothing of this is built while no screen reader listens (egui builds no tree then). Proof: `tests/a11y/installer_a11y.sh`
 (CI, the `compositor-headless` job) runs each `--demo` page (welcome, appearance, network, network-hidden, keyboard, timezone,
 disk, disk-manual, disk-erase, disk-beside, disk-beside-full, disk-beside-shrink, disk-beside-shrink-ask, disk-beside-refused,
-disk-manual-full, account, browsers, extras, summary, summary-beside, summary-beside-shrink) on Yggdrasil's compositor in its headless mode with an
+disk-manual-full, account, error-account-passwords-differ, browsers, extras, summary, summary-beside, summary-beside-shrink, summary-battery) on Yggdrasil's compositor in its headless mode with an
 accessibility bus of its own, reads the tree over AT-SPI as Orca does (`walk_atspi.py --states`) and checks that no entry,
 password field, combo box, dialog or control is without a name and no node is "unknown", that "Step N of 10" is there with
 the page's number, that the chosen language, layout, fonts, security, keyboard, time zone, disk, way to install, partition,
 browser and optional part are checked or selected, that a greyed-out Next says why, that Install beside Windows says what it
 does and the `-full` pages show how to make room in Windows, that the shrink's slider has its name, value and range (`walk_atspi.py
---states` prints `value=N range=MIN..MAX` for a slider) and a refused Windows says why; and that a reader's click on Firefox
-checks it and on Erase the disk chooses it and lets Next go on: 190 checks, about 30 seconds. The tree before this change had
+--states` prints `value=N range=MIN..MAX` for a slider) and a refused Windows says why, that the second password
+that is not the same says so in its description and on the page; and that a reader's click on Firefox
+checks it and on Erase the disk chooses it and lets Next go on: 207 checks, about 30 seconds. The tree before this change had
 the Wi-Fi rows, the font cards, the time zones and the map as unnamed "unknown" nodes, every field as `entry ""`, nothing
 checked or selected and no step; the test fails with one name, one state, the step or Next's reason taken out. The same in the
 installer's tests: every sample page in a whole window (`every_page_says_its_step_names_its_controls_and_what_is_chosen`), the
@@ -697,7 +712,8 @@ yet.
   `the_first_part_alone_stops_after_the_copy_and_unmounts`). Without `"stage"`, the plan is the whole of standard input, as before, and the same ten steps run
   in one go.
 - It reports one line each, and the window shows them: `STEP n N ms text` (step n of N started, ms milliseconds after the
-  program did; the window also reads `STEP n N text` from a program that does not time its steps), `INFO text`, `WARN text`
+  program did; the window also reads `STEP n N text` from a program that does not time its steps), `PROGRESS n P text`
+  (P percent of step n is done, and what it is doing: "Step 8's progress" below), `INFO text`, `WARN text`
   (shown as a note, the install goes on), `ERROR text` (it stopped), `READY` (a two-part plan's first part is done),
   `TIMING {...}` (the timing record below; not shown), `DONE ms` (the milliseconds since it started). The window keeps every
   line, and what the program writes on standard error, as the install's log (above).
@@ -1128,6 +1144,28 @@ own as soon as the window sends it, so `waiting_ms` is the time from `READY` unt
 to 7 is in it). With a whole plan the program starts at the Install click and both totals are the same. The unmount after
 the record (about a second) is only in `DONE`'s milliseconds.
 
+**Step 8's progress.** Step 8 downloads what the medium lacks (`pacman -S`, the `pacman -Syu` fallback, Flathub), which can
+take many minutes. The program follows every program it runs in that step, line by line, and says `PROGRESS 8 P text`: P percent
+of the step (four decimals) is done, and what is being done (YGG-280, src/progress.rs). A line comes with each package
+(`PROGRESS 8 71.2000 installing firefox (3 of 12)`), and while a program prints nothing, one every four seconds: "downloading
+firefox-146.0-1-x86_64 (download 1, 1 package in all), still working (1 min 20 s)". The first one, `PROGRESS 8 0.0000`, comes just
+before the step's `STEP` line. The window's bar gives each step an equal tenth and fills step 8's with P; a step without
+`PROGRESS` lines counts as half done, as before.
+
+What P is made of: the account is the first 5 % of the step, removing the browsers not chosen goes up to 15 %, the downloads up to 85 %
+(the packages together, then each app from Flathub, an equal part each) and the optional parts the rest. With its output in a
+pipe pacman (7.1.0) prints no percentages or sizes, only how many packages there are, each download's start (not its end) and
+each package and hook as it comes to it; `flatpak install --noninteractive` (1.18.6) prints only each part's start. So of the
+downloads begun only those that can no longer be under way count (all but the last eight), and flatpak's parts, whose number is not
+said, each take less of the bar than the one before. In a silence the bar goes on, ever more slowly, towards what the next line can
+say but never as far: that is not a measure of the download, and the text says since when nothing was heard. P never goes back and
+never reaches the end of its part. Packages that have to be removed one at a time share what is left of theirs. Both programs
+translate those lines, so the programs read line by line (this step's, and the copy's `unsquashfs` in step 5) run with
+`LC_ALL=C.UTF-8`.
+Tests: `step_8_moves_at_least_every_ten_seconds` (the made-up computer, with a failed `-S`, the fallback, 25 minutes without a line
+and an app from Flathub), `a_failure_in_step_8_keeps_its_words`, the module's own, `a_followed_programs_silences_are_told` (src/sys.rs)
+and `the_bar_moves_with_the_program` (the window).
+
 **When the window is gone.** Standard output is the window's pipe. When the window is killed during the install, a line the
 program writes there fails (EPIPE; Rust ignores SIGPIPE, so the program is not killed by it). That is not an error of the
 install (YGG-298): the first failure is noted, and that line and every later one go to the journal instead (`journalctl -t
@@ -1140,8 +1178,8 @@ from the middle of step 4: the new system unmounted, its encryption closed, noth
 `a_closed_standard_output_is_not_an_error` (the program itself, its standard output closed).
 
 **The log.** Right after the timing record, the program writes `/var/log/installer.log` into the new system (0644, root's):
-every line it said, one each, up to and with the `TIMING` line, without the copy's progress (`INFO copied N%`), the last 5000
-at most. No password is in it: the plan's passwords only go to chpasswd's and cryptsetup's standard input, and the program
+every line it said, one each, up to and with the `TIMING` line, without the copy's progress (`INFO copied N%`) and step 8's (`PROGRESS`),
+the last 5000 at most. No password is in it: the plan's passwords only go to chpasswd's and cryptsetup's standard input, and the program
 never says them. When it cannot be written, a `WARN` line says so and the install goes on. Tested on the made-up computer
 (`passwords_only_on_standard_input`: the file holds exactly what the program printed up to `TIMING`, without the progress, is
 0644, and no file in the new system holds a password).

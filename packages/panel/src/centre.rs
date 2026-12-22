@@ -499,7 +499,7 @@ fn list(
                 let grp = &groups[*g];
                 let r = (x + 8.0, y + 4.0, w - 16.0, GROUP_H - 4.0);
                 let urgent = grp.items.iter().any(|n| n.urgency == 2);
-                notify::draw_app_icon(pix, s, icons, fonts, &grp.name, &grp.icon, "", x + PAD, y + 10.0, 18.0, urgent);
+                notify::draw_app_icon(pix, s, icons, fonts, &grp.name, &grp.icon, "", x + PAD, y + 10.0, 18.0, urgent, p.text);
                 let tx = x + PAD + 26.0;
                 let name = crate::fylgja::fit(&fonts.bold, 12.0 * s, &grp.name, (x + w - PAD - 30.0 - tx) * s);
                 paint::draw_text(pix, &fonts.bold, 12.0 * s, tx * s, (y + 19.0) * s, p.text, &name);

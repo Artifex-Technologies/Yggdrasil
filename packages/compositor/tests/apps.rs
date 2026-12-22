@@ -572,6 +572,101 @@ fn settings_opens_centred_maximizes_and_closes() {
     assert!(comp.window("yggdrasil-settings").is_none());
 }
 
+/// Settings dragged and resized by a finger on its own title area and edge (yggdrasil-ui's touchmove.rs). YGG-500: maximized, it
+/// goes back to its earlier size under the finger once dragged, not by the touch nor by a few pixels, and follows the finger
+/// until it lifts. A floating one follows the finger too, no further than the finger goes, and its left and top edges move with
+/// the finger while the other side stays.
+#[test]
+fn settings_is_dragged_by_a_finger_and_leaves_maximize() {
+    let Some(settings) = program("YGGDRASIL_TEST_SETTINGS") else { return };
+    let _l = limit(240, "settings with a finger");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    // drawn in software, as above
+    let soft = [
+        ("LIBGL_ALWAYS_SOFTWARE", "1"),
+        ("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json"),
+        ("WGPU_BACKEND", "gl"),
+    ];
+    let bus = Bus::start(&comp.dir);
+    let mut s = App::start(&comp, &settings, Some(&bus), &soft);
+    let rect = |c: &Compositor| c.window("yggdrasil-settings").map(|w| w.rect());
+    wait_for(&comp, &mut s, 120, "the Settings window, drawn", |c| rect(c).is_some_and(|r| r.2 > 0));
+    let (.., w, h) = rect(&comp).unwrap();
+    assert_eq!((w, h), (1060, 720), "the size it asks for");
+    // its first pictures are slow in software; a finger is taken by what is drawn
+    std::thread::sleep(Duration::from_millis(1500));
+    // the finger goes in steps, as a hand does: egui takes it for a drag once it has gone a few pixels
+    let slide = |from: (i32, i32), to: (i32, i32)| {
+        for n in 1..=20 {
+            let at = (from.0 + (to.0 - from.0) * n / 20, from.1 + (to.1 - from.1) * n / 20);
+            comp.must(&format!("touch-move 0 {} {}", at.0, at.1));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let down = |at: (i32, i32)| {
+        comp.must(&format!("touch-down 0 {} {}", at.0, at.1));
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // a finger held at `at` is told again and again, as a touchscreen does: a slow machine may ask for the move only now
+    let held = |c: &Compositor, at: (i32, i32)| {
+        c.must(&format!("touch-move 0 {} {}", at.0, at.1));
+        rect(c)
+    };
+    let still = || std::thread::sleep(Duration::from_millis(500));
+
+    // maximized: a touch alone leaves it; dragged, it has the size it had, the finger still 70 % along it and as far below its top
+    comp.must("key super+Up");
+    let max = maximized_in((0, 0, 1600, 900));
+    wait_for(&comp, &mut s, 30, "Settings maximized", |c| rect(c) == Some(max));
+    still();
+    let at = (max.0 + max.2 * 7 / 10, max.1 + 20);
+    down(at);
+    still();
+    assert_eq!(rect(&comp), Some(max), "a touch alone leaves it maximized");
+    let to = (at.0 - 100, at.1 + 80);
+    slide(at, to);
+    let want = (to.0 - w * 7 / 10, to.1 - 20, w, h);
+    let near = |r: (i32, i32, i32, i32)| (r.0 - want.0).abs() <= 1 && (r.1, r.2, r.3) == (want.1, want.2, want.3);
+    wait_for(&comp, &mut s, 10, "Settings at its earlier size under the finger", |c| held(c, to).is_some_and(near));
+    assert!(!comp.window("yggdrasil-settings").unwrap().has("maximized"));
+    slide(to, (to.0 + 60, to.1 + 20));
+    comp.must("touch-up 0");
+    let (x, y, ..) = rect(&comp).unwrap();
+    assert!((x - want.0 - 60).abs() <= 1 && y == want.1 + 20, "it follows until the finger lifts: {x},{y}");
+
+    // floating: as far as the finger goes, and there it stays
+    let at = (x + 700, y + 20);
+    down(at);
+    let to = (at.0 - 100, at.1 + 60);
+    slide(at, to);
+    wait_for(&comp, &mut s, 10, "Settings under the finger", |c| held(c, to) == Some((x - 100, y + 60, w, h)));
+    still();
+    assert_eq!(held(&comp, to), Some((x - 100, y + 60, w, h)), "the finger rests: so does the window");
+    comp.must("touch-up 0");
+    let (x, y) = (x - 100, y + 60);
+
+    // its left edge: 40 wider, the right edge where it was
+    let at = (x + 5, y + 400);
+    down(at);
+    let to = (at.0 - 40, at.1);
+    slide(at, to);
+    wait_for(&comp, &mut s, 10, "Settings wider", |c| held(c, to) == Some((x - 40, y, w + 40, h)));
+    still();
+    assert_eq!(held(&comp, to), Some((x - 40, y, w + 40, h)), "the finger rests: so does the edge");
+    comp.must("touch-up 0");
+    let (x, w) = (x - 40, w + 40);
+
+    // its top edge, above the title area: 40 lower, not moved
+    let at = (x + 700, y + 3);
+    down(at);
+    let to = (at.0, at.1 + 40);
+    slide(at, to);
+    wait_for(&comp, &mut s, 10, "Settings lower at the top", |c| held(c, to) == Some((x, y + 40, w, h - 40)));
+    still();
+    assert_eq!(held(&comp, to), Some((x, y + 40, w, h - 40)), "resized, not moved too");
+    comp.must("touch-up 0");
+}
+
 #[test]
 fn the_lock_screen_covers_both_outputs_and_unlocks_with_the_password() {
     let Some(lock) = program("YGGDRASIL_TEST_LOCK") else { return };

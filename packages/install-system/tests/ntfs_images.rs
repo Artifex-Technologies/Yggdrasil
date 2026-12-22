@@ -68,7 +68,7 @@ impl System for Files {
     fn together(&mut self, _: &[Vec<Vec<String>>]) -> R<Vec<Job>> {
         unreachable!("not asked here")
     }
-    fn stream(&mut self, _: &[String], _: &mut dyn FnMut(&str) -> R<Option<String>>) -> R<(i32, String)> {
+    fn stream(&mut self, _: &[String], _: Option<u64>, _: &mut dyn FnMut(Option<&str>) -> R<Option<String>>) -> R<(i32, String)> {
         unreachable!("not asked here")
     }
     fn sleep_ms(&mut self, _: u64) {}
