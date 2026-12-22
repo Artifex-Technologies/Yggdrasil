@@ -31,4 +31,4 @@ LykanOS uses the same package; nothing in Liki is Labyrinth-specific.
 
 ## System icons (symbolic)
 
-Liki also carries the small line icons the panel, Fylgja and Settings draw (volume, Wi-Fi strength, Bluetooth, brightness, power, media keys): 33 files in `packages/liki/share/symbolic`, taken from Lucide (ISC, see THIRD_PARTY_NOTICES.md) and named like the freedesktop symbolic icons. They are drawn in `currentColor`, so a program tints them to the theme.
+Liki also carries the small line icons the panel, Fylgja and Settings draw (volume, Wi-Fi strength, a phone sharing its connection, Bluetooth, brightness, battery, timer, airplane mode, power, media keys): 50 files in `packages/liki/share/symbolic`, most taken from Lucide (ISC, see THIRD_PARTY_NOTICES.md) and named like the freedesktop symbolic icons. They are drawn in `currentColor`, so a program tints them to the theme.
