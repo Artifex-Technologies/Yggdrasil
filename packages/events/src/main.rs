@@ -604,7 +604,7 @@ impl App {
                     p.rect_filled(rect, CornerRadius::ZERO, pal.row_alt);
                 }
                 let y = rect.center().y;
-                let colour = level_colour(pal, r.e.level);
+                let colour = if sel { level_on_select(pal, r.e.level) } else { level_colour(pal, r.e.level) };
                 level_icon(p, egui::pos2(rect.left() + 16.0, y), r.e.level, colour);
                 let text = if r.e.level == Level::Verbose { pal.dim } else { pal.text };
                 let font = FontId::proportional(13.0);
@@ -760,6 +760,14 @@ fn level_colour(pal: &Palette, l: Level) -> Color32 {
     }
 }
 
+/// The level's colour on the selected row, where amber may not read (YGG-503).
+fn level_on_select(pal: &Palette, l: Level) -> Color32 {
+    match l {
+        Level::Warning => pal.amber_on_select(),
+        l => level_colour(pal, l),
+    }
+}
+
 /// A level's mark, told apart by its shape as well as its colour: a filled disc with "!" (Critical), a ring with "!" (Error),
 /// a triangle with "!" (Warning), a ring with "i" (Information), a small dot (Verbose).
 fn level_icon(p: &egui::Painter, c: egui::Pos2, l: Level, colour: Color32) {
@@ -841,6 +849,15 @@ mod tests {
         assert_eq!(log_from("security"), Some(Log::Security));
         assert_eq!(log_from("Setup"), Some(Log::Setup));
         assert_eq!(log_from("nothing"), None);
+    }
+
+    #[test]
+    fn a_warning_reads_on_the_selected_row() {
+        for dark in [true, false] {
+            let pal = theme::palette_with(dark, None, false);
+            let r = theme::contrast(level_on_select(&pal, Level::Warning), pal.select);
+            assert!(r >= 4.5, "dark {dark}: {r:.2}:1");
+        }
     }
 
     #[test]

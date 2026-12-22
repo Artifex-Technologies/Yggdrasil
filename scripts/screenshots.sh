@@ -196,7 +196,15 @@ shots() {
     shot installer-summary-beside-shrink-light desktop app yggdrasil-installer --demo summary-beside-shrink
     shot installer-disk-beside-refused  desktop app yggdrasil-installer --demo disk-beside-refused
     shot installer-disk-beside-refused-light desktop app yggdrasil-installer --demo disk-beside-refused
+    shot installer-summary-battery      desktop app yggdrasil-installer --demo summary-battery
+    shot installer-summary-battery-light desktop app yggdrasil-installer --demo summary-battery
+    shot installer-summary-started      desktop app yggdrasil-installer --demo summary-started
+    shot installer-installing           desktop app yggdrasil-installer --demo installing
+    shot installer-done                 desktop app yggdrasil-installer --demo done
+    shot installer-failed               desktop app yggdrasil-installer --demo failed
     shot installer-account              desktop app yggdrasil-installer --demo account
+    shot installer-account-passwords-differ desktop app yggdrasil-installer --demo error-account-passwords-differ
+    shot installer-account-passwords-differ-light desktop app yggdrasil-installer --demo error-account-passwords-differ
     shot installer-browsers             desktop app yggdrasil-installer --demo browsers
     shot installer-extras               desktop app yggdrasil-installer --demo extras
     shot lock-screen                    desktop lock

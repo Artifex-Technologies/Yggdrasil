@@ -333,6 +333,133 @@ fn a_reply_typed_into_a_notifications_pop_up_goes_to_its_app() {
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 
+/// YGG-320: while a full-screen window (a game's stand-in) has the focus, a notification is kept without a pop-up and without its
+/// sound, and a pop-up on screen when it goes full screen is put away; a critical one and a question that waits for an answer
+/// come all the same, with their sound. Leaving full screen shows nothing old and keeps a question that is still up. A game on
+/// the other screen keeps the main one quiet too while it has the focus, and no longer once a window beside it is worked in. The
+/// player is a stand-in.
+#[test]
+fn a_full_screen_window_keeps_notifications_quiet() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(150, "notifications over a full-screen window");
+    let comp = Compositor::start(&["--outputs", "2", "--size", "1280x720"]);
+    let bus = Bus::start(&comp.dir);
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    let bin = comp.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    if let Some(fc) = ["/usr/bin/fc-match", "/bin/fc-match"].iter().map(Path::new).find(|p| p.is_file()) {
+        std::os::unix::fs::symlink(fc, bin.join("fc-match")).unwrap();
+    }
+    let played = comp.dir.join("played");
+    write_script(&bin.join("pw-play"), &format!("#!/bin/sh\necho \"$1\" >> '{}'\n", played.display()));
+    let sounds = || std::fs::read_to_string(&played).unwrap_or_default().lines().count();
+    let sound = comp.dir.join("ding.oga");
+    std::fs::write(&sound, "x").unwrap();
+    let path = bin.display().to_string();
+    let env = [("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil"), ("PATH", path.as_str())];
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, 60, "the bar", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|x| x.size.0 > 0));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !bus.has("org.freedesktop.Notifications") {
+        assert!(Instant::now() < deadline, "the panel's notification service: {}", p.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    const N: &str = "org.freedesktop.Notifications";
+    const PATH: &str = "/org/freedesktop/Notifications";
+    let notify = |summary: &str, urgency: &str, actions: &[&str], expiry: &str| -> String {
+        let count = actions.len().to_string();
+        let mut args = vec!["call", "--", N, PATH, N, "Notify", "susssasa{sv}i", "Stand-in", "0", "", summary, "", count.as_str()];
+        args.extend(actions);
+        args.extend(["2", "urgency", "y", urgency, "sound-file", "s", sound.to_str().unwrap(), expiry]);
+        bus.call(&args).expect("Notify").trim().strip_prefix("u ").expect("a notification id").to_string()
+    };
+    let close = |id: &str| bus.call(&["call", N, PATH, N, "CloseNotification", "u", id]).expect("CloseNotification");
+    let toast = |c: &Compositor| layer(&c.layers(), "yggdrasil-toast").filter(|l| l.size.0 > 0).map(|l| l.output.clone());
+    let kept = |summary: &str| {
+        let list = comp.dir.join("home/.local/state/yggdrasil/notifications.json");
+        std::fs::read_to_string(list).is_ok_and(|t| t.contains(summary))
+    };
+    // pops up with its sound (then it is closed again), or is only kept
+    let shows = |p: &mut App, what: &str, urgency: &str, actions: &[&str], expiry: &str| {
+        let before = sounds();
+        let id = notify(what, urgency, actions, expiry);
+        wait_for(&comp, p, 10, &format!("{what}: its pop-up"), |c| toast(c).as_deref() == Some("HEADLESS-1"));
+        wait_for(&comp, p, 5, &format!("{what}: its sound"), |_| sounds() == before + 1);
+        close(&id);
+        wait_for(&comp, p, 5, &format!("{what}: closed"), |c| toast(c).is_none());
+    };
+    let quiet = |p: &mut App, what: &str, actions: &[&str]| {
+        let before = sounds();
+        notify(what, "1", actions, "-1");
+        wait_for(&comp, p, 10, &format!("{what}: kept"), |_| kept(what));
+        let until = Instant::now() + Duration::from_millis(1200);
+        while Instant::now() < until {
+            assert_eq!(toast(&comp), None, "{what}: no pop-up");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(sounds(), before, "{what}: no sound");
+    };
+
+    let mut c = comp.connect();
+    let (_k, _p) = c.input();
+    comp.must("pointer 640 360");
+    let game = c.window("test.game", "Game");
+    c.draw(&game, (640, 400), BLUE);
+    comp.wait(10, "the game with the keyboard", |c| c.focus() == "window\ttest.game\tGame");
+    shows(&mut p, "beside a window", "1", &[], "-1");
+
+    // full screen: the pop-up that was up goes, and the next ones do not come
+    notify("just before", "1", &[], "-1");
+    wait_for(&comp, &mut p, 10, "the pop-up before full screen", |c| toast(c).is_some());
+    game.toplevel.set_fullscreen(None);
+    c.roundtrip();
+    assert_eq!(settle(&comp, &mut c, &game, "test.game", BLUE).rect(), (0, 0, 1280, 720));
+    wait_for(&comp, &mut p, 3, "the pop-up put away over the game", |c| toast(c).is_none());
+    quiet(&mut p, "a message over the game", &[]);
+    quiet(&mut p, "a message with a button", &["read", "Mark as read"]);
+    // what would do harm unseen
+    shows(&mut p, "battery nearly empty", "2", &[], "-1");
+    shows(&mut p, "a question", "1", &["allow", "Allow", "all", "Allow all", "deny", "Deny"], "0");
+    assert_eq!(comp.focus(), "window\ttest.game\tGame", "the game keeps the keyboard");
+
+    // no longer full screen: a question that still waits stays, nothing old comes, new ones do
+    let asked = notify("a question left waiting", "1", &["allow", "Allow", "deny", "Deny"], "0");
+    wait_for(&comp, &mut p, 10, "the question over the game", |c| toast(c).is_some());
+    game.toplevel.unset_fullscreen();
+    c.roundtrip();
+    let _ = settle(&comp, &mut c, &game, "test.game", BLUE);
+    wait_for(&comp, &mut p, 5, "the dock back", |c| layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 > 0));
+    wait_for(&comp, &mut p, 2, "the question still there", |c| toast(c).is_some());
+    close(&asked);
+    wait_for(&comp, &mut p, 5, "the question answered", |c| toast(c).is_none());
+    let before = sounds();
+    let until = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < until {
+        assert_eq!(toast(&comp), None, "nothing old");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(sounds(), before, "no old sound");
+    shows(&mut p, "after the game", "1", &[], "-1");
+
+    // the game on the second screen: quiet on the main one too while it has the focus
+    comp.must("pointer 1920 360");
+    let other = c.window("test.other", "Other game");
+    c.draw(&other, (640, 400), RED);
+    comp.wait(10, "the other game with the keyboard", |c| c.focus() == "window\ttest.other\tOther game");
+    other.toplevel.set_fullscreen(None);
+    c.roundtrip();
+    assert_eq!(settle(&comp, &mut c, &other, "test.other", RED).rect(), (1280, 0, 1280, 720), "full screen on the second screen");
+    quiet(&mut p, "beside the other game", &[]);
+    // a click on the window on the main screen: that is what I work in now, and the game is still full screen
+    let w = comp.window("test.game").expect("the window");
+    comp.must(&format!("pointer {} {}", w.at.0 + w.size.0 / 2, w.at.1 + w.size.1 / 2));
+    comp.must("click");
+    comp.wait(10, "the window with the keyboard", |c| c.focus() == "window\ttest.game\tGame");
+    assert!(comp.window("test.other").is_some_and(|w| w.has("fullscreen")));
+    shows(&mut p, "while I work beside it", "1", &[], "-1");
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
 #[test]
 fn the_dock_moves_to_the_main_display_chosen_in_settings() {
     let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
@@ -443,6 +570,101 @@ fn settings_opens_centred_maximizes_and_closes() {
     assert_eq!(s.wait_exit(10), Some(0), "Settings closes on SIGTERM: {}", s.log());
     assert!(!sock.exists(), "its socket removed");
     assert!(comp.window("yggdrasil-settings").is_none());
+}
+
+/// Settings dragged and resized by a finger on its own title area and edge (yggdrasil-ui's touchmove.rs). YGG-500: maximized, it
+/// goes back to its earlier size under the finger once dragged, not by the touch nor by a few pixels, and follows the finger
+/// until it lifts. A floating one follows the finger too, no further than the finger goes, and its left and top edges move with
+/// the finger while the other side stays.
+#[test]
+fn settings_is_dragged_by_a_finger_and_leaves_maximize() {
+    let Some(settings) = program("YGGDRASIL_TEST_SETTINGS") else { return };
+    let _l = limit(240, "settings with a finger");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    // drawn in software, as above
+    let soft = [
+        ("LIBGL_ALWAYS_SOFTWARE", "1"),
+        ("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json"),
+        ("WGPU_BACKEND", "gl"),
+    ];
+    let bus = Bus::start(&comp.dir);
+    let mut s = App::start(&comp, &settings, Some(&bus), &soft);
+    let rect = |c: &Compositor| c.window("yggdrasil-settings").map(|w| w.rect());
+    wait_for(&comp, &mut s, 120, "the Settings window, drawn", |c| rect(c).is_some_and(|r| r.2 > 0));
+    let (.., w, h) = rect(&comp).unwrap();
+    assert_eq!((w, h), (1060, 720), "the size it asks for");
+    // its first pictures are slow in software; a finger is taken by what is drawn
+    std::thread::sleep(Duration::from_millis(1500));
+    // the finger goes in steps, as a hand does: egui takes it for a drag once it has gone a few pixels
+    let slide = |from: (i32, i32), to: (i32, i32)| {
+        for n in 1..=20 {
+            let at = (from.0 + (to.0 - from.0) * n / 20, from.1 + (to.1 - from.1) * n / 20);
+            comp.must(&format!("touch-move 0 {} {}", at.0, at.1));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let down = |at: (i32, i32)| {
+        comp.must(&format!("touch-down 0 {} {}", at.0, at.1));
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // a finger held at `at` is told again and again, as a touchscreen does: a slow machine may ask for the move only now
+    let held = |c: &Compositor, at: (i32, i32)| {
+        c.must(&format!("touch-move 0 {} {}", at.0, at.1));
+        rect(c)
+    };
+    let still = || std::thread::sleep(Duration::from_millis(500));
+
+    // maximized: a touch alone leaves it; dragged, it has the size it had, the finger still 70 % along it and as far below its top
+    comp.must("key super+Up");
+    let max = maximized_in((0, 0, 1600, 900));
+    wait_for(&comp, &mut s, 30, "Settings maximized", |c| rect(c) == Some(max));
+    still();
+    let at = (max.0 + max.2 * 7 / 10, max.1 + 20);
+    down(at);
+    still();
+    assert_eq!(rect(&comp), Some(max), "a touch alone leaves it maximized");
+    let to = (at.0 - 100, at.1 + 80);
+    slide(at, to);
+    let want = (to.0 - w * 7 / 10, to.1 - 20, w, h);
+    let near = |r: (i32, i32, i32, i32)| (r.0 - want.0).abs() <= 1 && (r.1, r.2, r.3) == (want.1, want.2, want.3);
+    wait_for(&comp, &mut s, 10, "Settings at its earlier size under the finger", |c| held(c, to).is_some_and(near));
+    assert!(!comp.window("yggdrasil-settings").unwrap().has("maximized"));
+    slide(to, (to.0 + 60, to.1 + 20));
+    comp.must("touch-up 0");
+    let (x, y, ..) = rect(&comp).unwrap();
+    assert!((x - want.0 - 60).abs() <= 1 && y == want.1 + 20, "it follows until the finger lifts: {x},{y}");
+
+    // floating: as far as the finger goes, and there it stays
+    let at = (x + 700, y + 20);
+    down(at);
+    let to = (at.0 - 100, at.1 + 60);
+    slide(at, to);
+    wait_for(&comp, &mut s, 10, "Settings under the finger", |c| held(c, to) == Some((x - 100, y + 60, w, h)));
+    still();
+    assert_eq!(held(&comp, to), Some((x - 100, y + 60, w, h)), "the finger rests: so does the window");
+    comp.must("touch-up 0");
+    let (x, y) = (x - 100, y + 60);
+
+    // its left edge: 40 wider, the right edge where it was
+    let at = (x + 5, y + 400);
+    down(at);
+    let to = (at.0 - 40, at.1);
+    slide(at, to);
+    wait_for(&comp, &mut s, 10, "Settings wider", |c| held(c, to) == Some((x - 40, y, w + 40, h)));
+    still();
+    assert_eq!(held(&comp, to), Some((x - 40, y, w + 40, h)), "the finger rests: so does the edge");
+    comp.must("touch-up 0");
+    let (x, w) = (x - 40, w + 40);
+
+    // its top edge, above the title area: 40 lower, not moved
+    let at = (x + 700, y + 3);
+    down(at);
+    let to = (at.0, at.1 + 40);
+    slide(at, to);
+    wait_for(&comp, &mut s, 10, "Settings lower at the top", |c| held(c, to) == Some((x, y + 40, w, h - 40)));
+    still();
+    assert_eq!(held(&comp, to), Some((x, y + 40, w, h - 40)), "resized, not moved too");
+    comp.must("touch-up 0");
 }
 
 #[test]

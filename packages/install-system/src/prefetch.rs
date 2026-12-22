@@ -251,6 +251,7 @@ impl Ctx<'_> {
                 std::fs::copy(&src, py::join(&to, f)).map_err(|e| py::oserror(&e, f))?;
                 n += usize::from(!f.ends_with(".sig"));
             }
+            self.still_working()?;
         }
         self.say(
             "INFO",

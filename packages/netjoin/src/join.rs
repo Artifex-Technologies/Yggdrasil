@@ -33,6 +33,9 @@ const DEACTIVATED: u32 = 4;
 const NO_SECRETS: u32 = 7;
 const SUPPLICANT_DISCONNECT: u32 = 8;
 
+/// What `join` says when the network refused the password (the installer shows it at the password's field).
+pub const REFUSED: &str = "The password was not accepted.";
+
 /// What an access point offers (its flags as NetworkManager reports them).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Offer {
@@ -183,7 +186,7 @@ pub fn join_on(bus: &Connection, r: &Request, limit: Duration, every: Duration) 
     Err(if timed_out {
         format!("“{ssid}” did not answer in time.")
     } else if matches!(reason, Some(NO_SECRETS | SUPPLICANT_DISCONNECT)) {
-        "The password was not accepted.".to_string()
+        REFUSED.to_string()
     } else {
         format!("Could not connect to “{ssid}”.")
     })
