@@ -1000,6 +1000,12 @@ fn laid_out_ahead(w: &Window) -> bool {
     })
 }
 
+/// Whether a window is full screen, or its program was told it is and has not drawn it yet.
+pub fn full_screen_ahead(w: &Window) -> bool {
+    let full = xdg_toplevel::State::Fullscreen;
+    w.toplevel().map_or_else(|| win_has(w, full), |t| t.with_pending_state(|p| p.states.contains(full)))
+}
+
 /// A window's title and app id (for an X11 window: its WM_CLASS class, which is what desktop files match).
 pub fn title_app(w: &Window) -> (String, String) {
     match (w.x11_surface(), w.toplevel()) {
@@ -1036,7 +1042,7 @@ pub fn asked_size(w: &Window) -> Option<smithay::utils::Size<i32, Logical>> {
 }
 
 /// A window's size as it will be: the one asked for while the program has not drawn it yet, else its own.
-fn size_to_be(w: &Window) -> smithay::utils::Size<i32, Logical> {
+pub fn size_to_be(w: &Window) -> smithay::utils::Size<i32, Logical> {
     asked_size(w).unwrap_or_else(|| window_size(w))
 }
 
@@ -1385,13 +1391,16 @@ impl App {
         self.x11_snapped.contains(surface)
     }
 
+    /// Would this window be a tile if it were not maximized or full screen (its workspace or its screen tiles, and it is not
+    /// floating)?
+    fn tiles(&self, s: &WlSurface) -> bool {
+        (self.ws_profile(self.current_ws) == Some(Profile::Tiling) || self.screen_tiled.contains(s)) && !self.floating.contains(s)
+    }
+
     /// Is this window laid out by tiling (the workspace showing tiles, or it opened on a screen set to tile; and it is not
     /// floating, maximized or full screen)?
     pub fn is_tiled(&self, w: &Window, s: &WlSurface) -> bool {
-        (self.ws_profile(self.current_ws) == Some(Profile::Tiling) || self.screen_tiled.contains(s))
-            && !self.floating.contains(s)
-            && !win_has(w, xdg_toplevel::State::Maximized)
-            && !win_has(w, xdg_toplevel::State::Fullscreen)
+        self.tiles(s) && !win_has(w, xdg_toplevel::State::Maximized) && !win_has(w, xdg_toplevel::State::Fullscreen)
     }
 
     pub fn window_of(&self, surface: &ToplevelSurface) -> Option<Window> {
@@ -1470,7 +1479,8 @@ impl App {
                 ] {
                     s.states.unset(st);
                 }
-                s.size = back.map(|r| sent_size(window, r.size));
+                // one maximized before its first picture had no size yet: its program picks one
+                s.size = back.filter(|r| r.size.w > 0 && r.size.h > 0).map(|r| sent_size(window, r.size));
             });
             t.send_configure();
         } else if let Some(x) = window.x11_surface() {
@@ -1485,6 +1495,43 @@ impl App {
             self.relocate(window, r.loc);
         }
         self.retile();
+    }
+
+    /// Is this window maximized or snapped to a half? By what its program was last told, not by what it has drawn (`win_has`), so
+    /// one just restored is not.
+    fn fitted(&self, w: &Window) -> bool {
+        laid_out_ahead(w)
+            || w.x11_surface().is_some_and(X11Surface::is_maximized)
+            || surface_of(w).is_some_and(|s| self.x11_snapped.contains(&s))
+    }
+
+    /// Has the compositor laid this window out: is it maximized, snapped to a half or a tile?
+    pub fn laid_out(&self, w: &Window) -> bool {
+        self.fitted(w) || surface_of(w).is_some_and(|s| self.is_tiled(w, &s))
+    }
+
+    /// The move of a window by the button or finger that went down at `pressed` (grabs.rs). None for a full screen window: it
+    /// has no title bar to be held by, and stays.
+    pub fn move_of(&self, window: Window, pressed: Point<f64, Logical>) -> Option<Move> {
+        if full_screen_ahead(&window) {
+            return None;
+        }
+        let origin = self.space.element_location(&window)?;
+        Some(Move::new(window, origin, pressed))
+    }
+
+    /// A laid out window is dragged out of its place (grabs.rs): a maximized or snapped one has its earlier size again, and
+    /// where windows tile it floats, as with Super+T (a tile at the size it has; the others take its room).
+    pub fn drag_out(&mut self, w: &Window) {
+        let Some(s) = surface_of(w) else { return };
+        if self.tiles(&s) {
+            self.floating.push(s);
+        }
+        if self.fitted(w) {
+            self.restore_window(w);
+        } else {
+            self.retile();
+        }
     }
 
     /// Maximize a window to the space the panels leave free, less the session's outer gap and the border (a maximized
@@ -3080,11 +3127,14 @@ impl App {
         let Some(surface) = surface_of(&window) else { return false };
         let pointer = self.pointer.clone();
         let start = smithay::input::pointer::GrabStartData { focus: None, button, location: pos };
-        self.activate_surface(&surface);
-        let size = window_size(&window);
         if button == 0x110 {
-            pointer.set_grab(self, ByButton { start, what: Move { window, origin: loc } }, serial, Focus::Clear);
+            // a full screen window's program gets the press
+            let Some(what) = self.move_of(window, pos) else { return false };
+            self.activate_surface(&surface);
+            pointer.set_grab(self, ByButton { start, what }, serial, Focus::Clear);
         } else {
+            self.activate_surface(&surface);
+            let size = window_size(&window);
             let (right, bottom) = (pos.x - loc.x as f64 > size.w as f64 / 2.0, pos.y - loc.y as f64 > size.h as f64 / 2.0);
             let edges = match (right, bottom) {
                 (true, true) => ResizeEdge::BottomRight,
@@ -3131,9 +3181,8 @@ impl App {
                 if double {
                     let on = !self.has_state(&surface, xdg_toplevel::State::Maximized);
                     self.set_maximized(&surface, on);
-                } else {
-                    let origin = self.space.element_location(&window).unwrap_or_default();
-                    pointer.set_grab(self, ByButton { start, what: Move { window, origin } }, serial, Focus::Clear);
+                } else if let Some(what) = self.move_of(window, pos) {
+                    pointer.set_grab(self, ByButton { start, what }, serial, Focus::Clear);
                 }
             }
         }
@@ -4662,8 +4711,13 @@ impl XdgShellHandler for App {
         let (Some(press), Some(window)) = (press, self.window_of(&surface)) else {
             return;
         };
-        let origin = self.space.element_location(&window).unwrap_or_default();
-        self.follow_press(press, serial, Move { window, origin });
+        let pressed = match &press {
+            Press::Button(start) => start.location,
+            Press::Finger(start) => start.location,
+        };
+        if let Some(what) = self.move_of(window, pressed) {
+            self.follow_press(press, serial, what);
+        }
     }
 
     fn resize_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, serial: Serial, edges: ResizeEdge) {

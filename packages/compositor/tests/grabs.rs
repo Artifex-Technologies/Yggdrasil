@@ -390,3 +390,278 @@ fn an_x11_window_moves_only_with_a_press_on_itself() {
     }
     comp.must("release");
 }
+
+/// xdg_toplevel's states, as a program is told them.
+const MAXIMIZED: u32 = 1;
+const TILED_LEFT: u32 = 5;
+
+/// A window of a program that draws its own title bar, 400x300 at 100,100 of a 1000x600 screen, with the pointer to press with.
+fn own_title_bar(setup: impl FnOnce(&std::path::Path)) -> (Compositor, Client, Window) {
+    let comp = Compositor::start_with(&["--size", "1000x600"], setup);
+    let mut a = comp.connect();
+    let _ = a.input();
+    let aw = a.window("test.a", "A");
+    a.draw(&aw, (400, 300), BLUE);
+    comp.must(&format!("place {} 100 100 400 300", id_of(&comp, "test.a")));
+    a.roundtrip();
+    (comp, a, aw)
+}
+
+/// The program draws at the size it was last asked for; its window is then where the compositor lists it.
+fn drawn(comp: &Compositor, c: &mut Client, w: &Window) -> (i32, i32, i32, i32) {
+    c.roundtrip();
+    let size = c.state.wins[w.index].size;
+    c.draw(w, size, BLUE);
+    c.roundtrip();
+    comp.window("test.a").unwrap().rect()
+}
+
+/// The button pressed at `at` on the program's title bar, and the program's request to move its window with that press.
+fn drag_from(comp: &Compositor, c: &mut Client, w: &Window, at: (i32, i32)) {
+    let serial = press_on(comp, c, w, at);
+    w.toplevel._move(&c.seat, serial);
+    c.roundtrip();
+}
+
+/// YGG-498: a maximized window dragged by its program's own title bar goes back to its earlier size under the pointer. Not by
+/// the press, nor by a few pixels of a shaky hand; then in the same drag, held at the same share of its width, and its edge
+/// can be dragged afterwards.
+#[test]
+fn a_maximized_window_dragged_by_its_title_bar_goes_back_to_its_size_under_the_pointer() {
+    let _l = limit(60, "dragging a maximized window");
+    let (comp, mut a, aw) = own_title_bar(|_| {});
+    aw.toplevel.set_maximized();
+    let max = maximized_in((0, 0, 1000, 600));
+    assert_eq!(drawn(&comp, &mut a, &aw), max);
+    // a click, and a press that moves 3 pixels: still maximized, where it was
+    drag_from(&comp, &mut a, &aw, (696, 21));
+    comp.must("release");
+    drag_from(&comp, &mut a, &aw, (696, 21));
+    comp.must("pointer 698 23");
+    a.roundtrip();
+    assert_eq!(comp.window("test.a").unwrap().rect(), max, "not moved by a few pixels");
+    assert!(a.state.wins[aw.index].states.contains(&MAXIMIZED), "nor told to leave maximize");
+    // on in the same drag: 400x300 again, the pointer still 70 % along it and 12 pixels down
+    comp.must("pointer 750 200");
+    a.until("told it is not maximized", |st| !st.wins[aw.index].states.contains(&MAXIMIZED));
+    assert_eq!(a.state.wins[aw.index].size, (400, 300), "asked for its earlier size");
+    assert_eq!(drawn(&comp, &mut a, &aw), (470, 188, 400, 300), "under the pointer");
+    assert!(!comp.window("test.a").unwrap().has("maximized"));
+    comp.must("pointer 650 230");
+    comp.must("release");
+    assert_eq!(comp.window("test.a").unwrap().rect(), (370, 218, 400, 300), "and follows it until the button is let go");
+    // its right edge can be dragged
+    comp.must("pointer 773 350");
+    comp.must("press");
+    comp.must("pointer 803 350");
+    a.until("asked to be 30 pixels wider", |st| st.wins[aw.index].size == (430, 300));
+    comp.must("release");
+}
+
+/// The same with a finger, which shakes as much.
+#[test]
+fn a_maximized_window_dragged_with_a_finger_goes_back_to_its_size() {
+    let _l = limit(60, "dragging a maximized window with a finger");
+    let (comp, mut a, aw) = own_title_bar(|_| {});
+    comp.must("touch-down 0 960 560");
+    comp.must("touch-up 0");
+    a.until("the seat has touch", |st| st.seat_caps & 4 != 0);
+    let _touch = a.touch();
+    aw.toplevel.set_maximized();
+    let max = maximized_in((0, 0, 1000, 600));
+    assert_eq!(drawn(&comp, &mut a, &aw), max);
+    let serial = touch_on(&comp, &mut a, (696, 21));
+    aw.toplevel._move(&a.seat, serial);
+    a.roundtrip();
+    comp.must("touch-move 1 698 23");
+    assert_eq!(comp.window("test.a").unwrap().rect(), max, "not moved by a few pixels");
+    comp.must("touch-move 1 750 200");
+    assert_eq!(drawn(&comp, &mut a, &aw), (470, 188, 400, 300), "under the finger");
+    comp.must("touch-up 1");
+}
+
+/// A window maximized since it opened has no earlier size: its program picks one, and the window is held at the same share of
+/// that.
+#[test]
+fn a_window_maximized_since_it_opened_is_dragged_at_the_size_its_program_picks() {
+    let _l = limit(60, "dragging a window opened maximized");
+    let comp = Compositor::start(&["--size", "1000x600"]);
+    let mut a = comp.connect();
+    let _ = a.input();
+    let aw = a.window("test.a", "A");
+    aw.toplevel.set_maximized();
+    let max = maximized_in((0, 0, 1000, 600));
+    assert_eq!(drawn(&comp, &mut a, &aw), max);
+    drag_from(&comp, &mut a, &aw, (696, 21));
+    comp.must("pointer 750 200");
+    a.until("told it is not maximized", |st| !st.wins[aw.index].states.contains(&MAXIMIZED));
+    assert_eq!(a.state.wins[aw.index].size, (0, 0), "the size is the program's to pick");
+    let (w, h) = (500, 300);
+    a.state.wins[aw.index].size = (w, h);
+    drawn(&comp, &mut a, &aw);
+    comp.must("pointer 751 200");
+    let r = comp.window("test.a").unwrap().rect();
+    assert_eq!((r.2, r.3, r.1), (w, h, 188));
+    assert!((f64::from(751 - r.0) / f64::from(w) - 0.7).abs() < 0.01, "the pointer 70 % along it: {r:?}");
+    comp.must("release");
+}
+
+/// A window snapped to a half goes back to its earlier size the same way.
+#[test]
+fn a_snapped_window_dragged_goes_back_to_its_size() {
+    let _l = limit(60, "dragging a snapped window");
+    let (comp, mut a, aw) = own_title_bar(|_| {});
+    comp.must("key super+Left");
+    assert_eq!(drawn(&comp, &mut a, &aw), (0, 0, 500, 600));
+    drag_from(&comp, &mut a, &aw, (100, 12));
+    comp.must("pointer 102 14");
+    assert_eq!(comp.window("test.a").unwrap().rect(), (0, 0, 500, 600), "not moved by a few pixels");
+    comp.must("pointer 400 200");
+    a.until("told it is not snapped", |st| !st.wins[aw.index].states.contains(&TILED_LEFT));
+    assert_eq!(drawn(&comp, &mut a, &aw), (320, 188, 400, 300), "a fifth along it");
+    comp.must("release");
+}
+
+/// On a tiling workspace a tile dragged away floats at the size it has (as with Super+T), and so does a maximized window; the
+/// other tiles take the room. A tile pressed and not dragged stays one.
+#[test]
+fn a_tile_dragged_floats_and_the_others_take_its_room() {
+    let _l = limit(60, "dragging a tile");
+    let (comp, mut a, aw) = own_title_bar(|dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/workspaces.conf"), "1 = tiling\n").unwrap();
+    });
+    // placed by hand it floats: a tile again
+    comp.must("key super+t");
+    let mut b = comp.connect();
+    let bw = b.window("test.b", "B");
+    b.draw(&bw, (300, 200), GREEN);
+    b.roundtrip();
+    let tile = drawn(&comp, &mut a, &aw);
+    let alone = maximized_in((0, 0, 1000, 600));
+    assert!(tile.2 < alone.2 / 2 + 1, "one of two tiles: {tile:?}");
+    let at = (tile.0 + 100, tile.1 + 12);
+    drag_from(&comp, &mut a, &aw, at);
+    comp.must(&format!("pointer {} {}", at.0 + 2, at.1 + 2));
+    assert_eq!(comp.window("test.a").unwrap().rect(), tile, "not moved by a few pixels");
+    comp.must(&format!("pointer {} {}", at.0 + 60, at.1 + 40));
+    let floating = (tile.0 + 60, tile.1 + 40, tile.2, tile.3);
+    assert_eq!(drawn(&comp, &mut a, &aw), floating);
+    comp.must("release");
+    b.until("B asked to take the room", |st| st.wins[bw.index].size == (alone.2, alone.3));
+    assert_eq!(comp.window("test.a").unwrap().rect(), floating, "A stays where it was put");
+
+    // maximized, then dragged: it floats too, rather than going back among the tiles
+    comp.must("key super+t");
+    let tile = drawn(&comp, &mut a, &aw);
+    aw.toplevel.set_maximized();
+    assert_eq!(drawn(&comp, &mut a, &aw), alone);
+    drag_from(&comp, &mut a, &aw, (500, 21));
+    comp.must("pointer 500 200");
+    let r = drawn(&comp, &mut a, &aw);
+    assert_eq!((r.1, r.2, r.3), (188, tile.2, tile.3), "its earlier size, under the pointer");
+    comp.must("release");
+    assert_eq!(drawn(&comp, &mut a, &aw), r, "and it stays there");
+}
+
+/// A full screen window has no title bar: its program's request to move is refused (the press stays the program's), and
+/// Super+drag leaves it as it is.
+#[test]
+fn a_full_screen_window_is_not_moved() {
+    let _l = limit(60, "dragging a full screen window");
+    let (comp, mut a, aw) = own_title_bar(|_| {});
+    aw.toplevel.set_fullscreen(None);
+    assert_eq!(drawn(&comp, &mut a, &aw), (0, 0, 1000, 600));
+    drag_from(&comp, &mut a, &aw, (500, 12));
+    comp.must("pointer 600 200");
+    a.until("the program hears the pointer", |st| st.pointer_at == (600.0, 200.0));
+    comp.must("release");
+    assert_eq!(comp.window("test.a").unwrap().rect(), (0, 0, 1000, 600));
+    comp.must("key-down super");
+    comp.must("press");
+    comp.must("pointer 700 300");
+    comp.must("release");
+    comp.must("key-up super");
+    let now = comp.window("test.a").unwrap();
+    assert_eq!(now.rect(), (0, 0, 1000, 600), "nor by Super+drag");
+    assert!(now.has("fullscreen"), "{now:?}");
+}
+
+/// Super+drag on a maximized window, from anywhere on it: its earlier size, held at the same share of both its sides.
+#[test]
+fn super_drag_takes_a_maximized_window_back_to_its_size() {
+    let _l = limit(60, "Super+drag on a maximized window");
+    let (comp, mut a, aw) = own_title_bar(|_| {});
+    aw.toplevel.set_maximized();
+    let max = maximized_in((0, 0, 1000, 600));
+    assert_eq!(drawn(&comp, &mut a, &aw), max);
+    comp.must("pointer 500 300");
+    comp.must("key-down super");
+    comp.must("press");
+    comp.must("pointer 502 302");
+    assert_eq!(comp.window("test.a").unwrap().rect(), max, "not moved by a few pixels");
+    comp.must("pointer 600 350");
+    comp.must("release");
+    comp.must("key-up super");
+    assert_eq!(drawn(&comp, &mut a, &aw), (400, 200, 400, 300), "the pointer in its middle, as it was");
+}
+
+/// An X11 window (a Windows program's, Steam's) dragged by its own title bar while maximized: its _NET_WM_STATE loses
+/// maximized, and it has its earlier size under the pointer.
+#[test]
+fn a_maximized_x11_window_dragged_goes_back_to_its_size() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "dragging a maximized X11 window");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let (conn, screen) = x11rb::connect(Some(&display)).expect("connect to XWayland");
+    let root = conn.setup().roots[screen].root;
+    let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
+    let (moveresize, state) = (atom(b"_NET_WM_MOVERESIZE"), atom(b"_NET_WM_STATE"));
+    let (wide, high) = (atom(b"_NET_WM_STATE_MAXIMIZED_HORZ"), atom(b"_NET_WM_STATE_MAXIMIZED_VERT"));
+    let win = conn.generate_id().unwrap();
+    let aux = CreateWindowAux::new().background_pixel(0x00ff00).event_mask(EventMask::BUTTON_PRESS);
+    conn.create_window(0, win, root, 0, 0, 400, 300, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"x11max\0X11max\0").unwrap();
+    conn.map_window(win).unwrap();
+    conn.flush().unwrap();
+    comp.wait(10, "the X11 window managed", |c| c.window("X11max").is_some());
+    comp.must(&format!("place {} 100 100 400 300", id_of(&comp, "X11max")));
+    let tell = |kind: u32, data: [u32; 5]| {
+        let event = ClientMessageEvent::new(32, win, kind, data);
+        conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event).unwrap();
+        conn.flush().unwrap();
+    };
+    let states = || {
+        let got = conn.get_property(false, win, state, AtomEnum::ATOM, 0, 32).unwrap().reply().unwrap();
+        got.value32().map(|v| v.collect::<Vec<u32>>()).unwrap_or_default()
+    };
+    tell(state, [1, wide, high, 1, 0]);
+    let max = maximized_in((0, 0, 1000, 600));
+    comp.wait(10, "maximized", |c| c.window("X11max").is_some_and(|w| w.has("maximized") && w.rect() == max));
+    comp.wait(10, "drawn maximized", |c| c.screenshot("HEADLESS-1").count((700, 400, 50, 50), (0, 255, 0)) == 50 * 50);
+    assert!(states().contains(&wide) && states().contains(&high));
+    comp.must("pointer 696 21");
+    comp.must("press");
+    let start = Instant::now();
+    while !matches!(conn.poll_for_event().expect("the X11 connection"), Some(Event::ButtonPress(_))) {
+        assert!(start.elapsed() < Duration::from_secs(5), "the X11 program hears its press");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    tell(moveresize, [696, 21, 8, 1, 1]);
+    // once the window manager has read the request, the window follows (moved about: the request may come after a movement)
+    let start = Instant::now();
+    loop {
+        comp.must("pointer 749 200");
+        comp.must("pointer 750 200");
+        let r = comp.window("X11max").unwrap().rect();
+        if r == (470, 188, 400, 300) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "under the pointer at its earlier size: {r:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    comp.must("release");
+    assert!(!states().contains(&wide) && !states().contains(&high), "the program is told");
+}

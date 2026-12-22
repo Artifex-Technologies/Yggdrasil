@@ -22,27 +22,90 @@ use crate::state::{App, PtrFocus};
 const MIN_W: i32 = 240;
 const MIN_H: i32 = 140;
 
+/// How far the pointer or finger goes, in pixels, before a window that is laid out (maximized, snapped, a tile) is dragged out
+/// of its place: a click, a double click or a shaky hand leaves it. GTK's own drag distance.
+const DRAG_OUT: f64 = 8.0;
+/// A window held this near its top is held by its title bar, which is as high whatever the window's size.
+const TITLE_BAR: f64 = 60.0;
+
 /// What is under the pointer or a finger: the surface and where its origin is.
 type Under = Option<(PtrFocus, Point<f64, Logical>)>;
 
 /// What the window does while the button or finger holding it is `moved` from where it went down.
 pub trait Follow: Send + 'static {
-    fn follow(&self, data: &mut App, moved: Point<f64, Logical>);
+    fn follow(&mut self, data: &mut App, moved: Point<f64, Logical>);
 }
 
-/// The window moves as far as the pointer or finger has.
+/// The window moves as far as the pointer or finger has. One that is laid out leaves its place first (`App::drag_out`: a
+/// maximized or snapped window has its earlier size again), once the drag has gone `DRAG_OUT`, and goes on in the same drag,
+/// held where it was pressed: at the same share of its width, and as far below its top.
 pub struct Move {
-    pub window: Window,
-    pub origin: Point<i32, Logical>,
+    window: Window,
+    origin: Point<i32, Logical>,
+    /// where the button or finger went down
+    pressed: Point<f64, Logical>,
+    /// a window that left its place: where it is held
+    held: Option<Held>,
+}
+
+/// Where a window is held: the share of its width, and from its top (pixels on its title bar, a share of its height below).
+struct Held {
+    along: f64,
+    down: Down,
+}
+
+enum Down {
+    Pixels(f64),
+    Share(f64),
+}
+
+impl Held {
+    fn new(at: Point<f64, Logical>, size: Size<i32, Logical>) -> Held {
+        let share = |v: f64, of: i32| (v / f64::from(of.max(1))).clamp(0.0, 1.0);
+        let down = if at.y < TITLE_BAR { Down::Pixels(at.y) } else { Down::Share(share(at.y, size.h)) };
+        Held { along: share(at.x, size.w), down }
+    }
+
+    /// The point held, from the corner of the window at `size`.
+    fn at(&self, size: Size<i32, Logical>) -> Point<f64, Logical> {
+        let y = match self.down {
+            Down::Pixels(y) => y,
+            Down::Share(s) => s * f64::from(size.h),
+        };
+        (self.along * f64::from(size.w), y).into()
+    }
+}
+
+impl Move {
+    /// `window` (at `origin`) moved by a button or finger that went down at `pressed`.
+    pub fn new(window: Window, origin: Point<i32, Logical>, pressed: Point<f64, Logical>) -> Move {
+        Move { window, origin, pressed, held: None }
+    }
 }
 
 impl Follow for Move {
-    fn follow(&self, data: &mut App, moved: Point<f64, Logical>) {
+    fn follow(&mut self, data: &mut App, moved: Point<f64, Logical>) {
+        // it went full screen meanwhile: it stays so
+        if crate::state::full_screen_ahead(&self.window) {
+            return;
+        }
+        if data.laid_out(&self.window) {
+            if moved.x.hypot(moved.y) < DRAG_OUT {
+                return;
+            }
+            self.held = Some(Held::new(self.pressed - self.origin.to_f64(), crate::state::window_size(&self.window)));
+            data.drag_out(&self.window);
+        }
         // a window is being moved: the control socket's watchers hear "move" (the panel looks for a drag to the notch only now,
         // YGG-145); the grab's end says "moved"
         data.moving = true;
         data.by_hand = Some(self.window.clone());
-        let to = (self.origin.to_f64() + moved).to_i32_round();
+        let to = match &self.held {
+            None => self.origin.to_f64() + moved,
+            // from its size as it will be: a program that picks its own (it had no earlier one) is held right once it has
+            Some(h) => self.pressed + moved - h.at(crate::state::size_to_be(&self.window)),
+        }
+        .to_i32_round();
         data.space.map_element(self.window.clone(), to, true);
         crate::state::x11_place(&self.window, to, crate::state::window_size(&self.window));
     }
@@ -63,7 +126,7 @@ impl Resize {
 }
 
 impl Follow for Resize {
-    fn follow(&self, data: &mut App, moved: Point<f64, Logical>) {
+    fn follow(&mut self, data: &mut App, moved: Point<f64, Logical>) {
         data.by_hand = Some(self.window.clone());
         let (dx, dy) = (moved.x as i32, moved.y as i32);
         let left = self.has(&[ResizeEdge::Left, ResizeEdge::TopLeft, ResizeEdge::BottomLeft]);
