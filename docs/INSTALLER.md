@@ -253,6 +253,14 @@ with BitLocker is the one chosen, erased or changed by hand. Tested on the sampl
 `disk-bitlocker-erase` show it) through the accessibility tree of the page and of the question
 (`the_bitlocker_recovery_key_note_where_windows_is_encrypted`).
 
+**No disk found.** When the list of disks is read and is empty, the page says why that is likely on a computer sold with
+Windows: its firmware keeps the drive behind "RAID On", Intel RST or VMD, where Linux cannot see it. It names the switch (the
+storage mode to AHCI, VMD off) and, for a Windows that is to stay, the step before it, since Windows set up under RAID does not
+start after the switch otherwise: `bcdedit /set {current} safeboot minimal` in Windows, the switch, one start in Safe Mode,
+`bcdedit /deletevalue {current} safeboot`; with BitLocker, the recovery key first. "Look again" stays, and Next waits. A list
+that could not be read at all says only that. `--demo disk-none` shows it
+(`no_disk_found_names_the_ahci_switch_and_what_windows_needs_first`).
+
 **An EFI partition kept as it is** (Windows' own, often 100 MB) needs free space, not a size: 18 MB free on its FAT file
 system, 2 MB for GRUB's EFI program (`EFI/<OS>/grubx64.efi`, the only file the install writes on a kept EFI partition: GRUB 2.16
 builds it at 360 KiB, 656 KiB with the LUKS2 modules, 1.14 MiB with every module it could take in) and 16 MB left free after it,
