@@ -931,8 +931,8 @@ fn demo_disks() -> Vec<Disk> {
 }
 
 impl App {
-    /// `--demo welcome|network|network-hidden|keyboard|timezone|disk|disk-beside|disk-beside-full|disk-beside-shrink|disk-beside-shrink-ask|disk-beside-refused|disk-manual|disk-manual-full|disk-erase|disk-bitlocker|disk-bitlocker-erase|account|browsers|summary|summary-beside|summary-beside-shrink|close`:
-    /// a page filled with sample choices, for screenshots (`disk-bitlocker`: the sample Windows encrypted with BitLocker; `-full`:
+    /// `--demo welcome|network|network-hidden|keyboard|timezone|disk|disk-beside|disk-beside-full|disk-beside-shrink|disk-beside-shrink-ask|disk-beside-refused|disk-manual|disk-manual-full|disk-erase|disk-bitlocker|disk-bitlocker-erase|disk-none|account|browsers|summary|summary-beside|summary-beside-shrink|close`:
+    /// a page filled with sample choices, for screenshots (`disk-bitlocker`: the sample Windows encrypted with BitLocker; `disk-none`: no disk found; `-full`:
     /// Windows takes all of the sample disk but 5 GB, too little to install beside it; `-shrink`: the same disk, its Windows read
     /// as root (180 GB used) and shrunk to give 325 GB, `-ask` with the question before the disk work; `-refused`: the same,
     /// Windows hibernated; `close`: the question when the window is closed while the system is copied). Made-up networks too:
@@ -979,8 +979,13 @@ impl App {
             self.shrink_to = shrink.then_some(325 << 30);
         }
         self.disk = Some("/dev/nvme0n1".into());
+        if what == "disk-none" {
+            // a computer whose drive the firmware keeps behind RAID, Intel RST or VMD: the list is read and empty
+            self.disks.clear();
+            self.disk = None;
+        }
         // the sample disk holds Windows: `--demo disk` shows the page before the way to install is chosen, the others after
-        self.mode_chosen = what != "disk" && what != "disk-bitlocker";
+        self.mode_chosen = !matches!(what, "disk" | "disk-bitlocker" | "disk-none");
         self.crypt_pw = "sample-passphrase".into();
         self.crypt_pw2 = self.crypt_pw.clone();
         self.name = "Ada Lovelace".into();
@@ -1029,7 +1034,8 @@ impl App {
             | "disk-manual-full"
             | "disk-erase"
             | "disk-bitlocker"
-            | "disk-bitlocker-erase" => Page::Disk,
+            | "disk-bitlocker-erase"
+            | "disk-none" => Page::Disk,
             "account" => Page::Account,
             "summary" | "summary-beside" | "summary-beside-shrink" => Page::Summary,
             _ => Page::Welcome,
@@ -1650,6 +1656,12 @@ impl App {
         }
         if self.disks.is_empty() {
             ui.label(RichText::new(self.disk_error.clone().unwrap_or_else(|| "No disk found to install onto".into())).color(pal.amber));
+            // the list was read and is empty: the commonest reason on a computer sold with Windows (YGG-275)
+            if self.disk_error.is_none() {
+                ui.add_space(8.0);
+                note_panel(ui, pal, NO_DISK_NOTE);
+                ui.add_space(8.0);
+            }
         }
         if ui.button("Look again").clicked() {
             self.load_disks();
@@ -2442,6 +2454,17 @@ const BITLOCKER_NOTE: &str = "Windows on this computer is encrypted with BitLock
      or the boot order, can make Windows ask for that key when it next starts, and without it Windows and its files cannot be opened. \
      The key is on your Microsoft account's recovery-key page (aka.ms/myrecoverykey), or in Windows: search for Manage BitLocker \
      and choose Back up your recovery key.";
+
+/// Why no disk shows on many computers sold with Windows, and what to do (YGG-275): the firmware keeps the drive behind its
+/// RAID mode (Intel RST, VMD), where Linux has no driver for it. Windows set up under that mode does not start after the
+/// switch to AHCI unless it is started once in Safe Mode, where it takes the AHCI driver in: the two `bcdedit` lines.
+const NO_DISK_NOTE: &str = "No disk shows when the computer keeps its drive behind \"RAID On\", \"Intel RST\" or \"VMD\", as many \
+     sold with Windows do. In the firmware setup (F2, Del or F10 while the computer starts), set the storage (SATA) mode to AHCI and \
+     turn VMD off, then start from this USB stick again. If Windows on that drive is to stay, prepare it before the switch, or it \
+     will not start: in Windows, open Command Prompt as administrator and run \"bcdedit /set {current} safeboot minimal\", restart \
+     into the firmware setup and switch to AHCI, let Windows start once (it comes up in Safe Mode), run \"bcdedit /deletevalue \
+     {current} safeboot\" and restart. With BitLocker on, save its recovery key first (aka.ms/myrecoverykey): Windows can ask for \
+     it after the switch.";
 
 /// The BitLocker note, in amber on a panel of its own: on the Disk page when any disk has BitLocker, and in the question before
 /// the disk work when that disk is the one chosen.
@@ -4607,6 +4630,38 @@ mod tests {
         assert!(!question_says(&mut app).iter().any(|t| t == BITLOCKER_NOTE));
     }
 
+    /// No disk found (YGG-275): the page names the AHCI switch and the step Windows needs before it, and the way out of Safe
+    /// Mode again; "Look again" stays. Not when the list could not be read at all (another fault), and not with a disk listed.
+    #[test]
+    fn no_disk_found_names_the_ahci_switch_and_what_windows_needs_first() {
+        let note = |said: &[(egui::accesskit::Role, String)]| said.iter().any(|(_, t)| t == NO_DISK_NOTE);
+        let mut app = App::new();
+        app.demo("disk-none");
+        assert!(app.disks.is_empty() && app.chosen_disk().is_none());
+        let said = page_says(&mut app, App::disk_page);
+        assert!(said.iter().any(|(_, t)| t == "No disk found to install onto"), "{said:?}");
+        assert!(note(&said), "{said:?}");
+        assert!(said.iter().any(|(role, t)| *role == egui::accesskit::Role::Button && t == "Look again"), "{said:?}");
+        let (set, switch, unset) = (
+            NO_DISK_NOTE.find("bcdedit /set {current} safeboot minimal").expect("the step before"),
+            NO_DISK_NOTE.find("switch to AHCI").expect("the switch"),
+            NO_DISK_NOTE.find("bcdedit /deletevalue {current} safeboot").expect("the step after"),
+        );
+        assert!(set < switch && switch < unset, "in the order they are done");
+        for words in ["RAID On", "Intel RST", "VMD", "mode to AHCI", "Safe Mode", "recovery key"] {
+            assert!(NO_DISK_NOTE.contains(words), "{words}");
+        }
+        assert!(app.missing(Page::Disk).is_some(), "Next waits: there is nothing to install onto");
+        // the list could not be read: that fault's own words, no advice about the firmware
+        app.disk_error = Some("The disks could not be listed".into());
+        let said = page_says(&mut app, App::disk_page);
+        assert!(said.iter().any(|(_, t)| t == "The disks could not be listed") && !note(&said), "{said:?}");
+        // a disk listed: nothing of it
+        let mut app = App::new();
+        app.demo("disk");
+        assert!(!note(&page_says(&mut app, App::disk_page)));
+    }
+
     /// Every sample page in a whole window as a screen reader finds it (YGG-269; tests/a11y/installer_a11y.sh reads the same
     /// over AT-SPI): the step it is on in words, no field, combo box, dialog or control without a name, no node a reader cannot
     /// tell the kind of, a greyed-out Next or Install that says why, and what is chosen on the page checked or selected.
@@ -4617,7 +4672,7 @@ mod tests {
         let checked = |n: &Node| n.toggled() == Some(Toggled::True);
         let selected = |n: &Node| n.is_selected() == Some(true);
         type Chosen = (Role, &'static str, fn(&Node) -> bool);
-        let chosen: [(&str, usize, Option<Chosen>); 17] = [
+        let chosen: [(&str, usize, Option<Chosen>); 18] = [
             ("welcome", 1, Some((Role::ListBoxOption, "English (United States)   (en_US.UTF-8)", selected))),
             ("appearance", 2, Some((Role::RadioButton, "macOS-style", checked))),
             ("network", 3, None),
@@ -4630,6 +4685,7 @@ mod tests {
             ("disk-beside", 6, Some((Role::RadioButton, "Install beside Windows", checked))),
             ("disk-beside-full", 6, Some((Role::RadioButton, "Install beside Windows", checked))),
             ("disk-manual-full", 6, Some((Role::RadioButton, "Choose partitions", checked))),
+            ("disk-none", 6, None),
             ("account", 7, None),
             ("browsers", 8, Some((Role::CheckBox, "Vivaldi", checked))),
             ("extras", 9, Some((Role::CheckBox, "Sarina", checked))),
