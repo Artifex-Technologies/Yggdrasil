@@ -29,9 +29,12 @@ middle) would otherwise have every later check hear "not modified" until the sys
 left goes (`.part` files and pacman's `download-*` folders in the sync folder, a `db.lck`), and nothing else.
 
 One check runs at a time (the lock, which a check's pacman holds until it ends). A check that does not have the lock within two
-minutes reads the private database as the other check has it and says so (`busy`). Every other way the private database cannot
-be used (no runtime folder of the user's alone, root, a list that cannot be linked in) has a check read pacman's own databases.
-Both ask the download sizes, and both say the refresh failed. An update line whose name or versions hold anything but what
+minutes reads the private database as the other check has it and says so (`Asked::Busy`). Every other way the private
+database cannot be used (no runtime folder of the user's alone, root, a list that cannot be linked in) has a check read pacman's
+own databases.
+Both ask the download sizes, and each says why the servers were not asked (`Asked::Busy`, `Asked::Not`). A refresh that fails
+says whether a server did not give its list (`Asked::NoAnswer`) or something here failed (`Asked::Failed`). An
+update line whose name or versions hold anything but what
 package names and versions are made of (ASCII letters, digits and `@ . _ + - ~ :`) is dropped, so update text never carries
 shell syntax, a path or an option. See the doc comment in `src/lib.rs`.
 

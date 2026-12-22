@@ -178,7 +178,8 @@ shown_tree=""
 # PAGE STEP: each sample page, and the number of its step among the ten
 for p in welcome:1 appearance:2 network:3 network-hidden:3 keyboard:4 timezone:5 disk:6 disk-manual:6 disk-erase:6 \
     disk-beside:6 disk-beside-full:6 disk-beside-shrink:6 disk-beside-shrink-ask:6 disk-beside-refused:6 disk-manual-full:6 \
-    account:7 browsers:8 extras:9 summary:10 summary-beside:10 summary-beside-shrink:10; do
+    account:7 error-account-passwords-differ:7 browsers:8 extras:9 summary:10 summary-beside:10 summary-beside-shrink:10 \
+    summary-battery:10; do
     page=${p%:*}
     step=${p#*:}
     echo "--demo $page"
@@ -317,7 +318,9 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 keyboard:4 timezone:5
         disk-manual-full)
             check "$page: the way to install chosen, checked" has "$t" ' +radio button "Choose partitions" - .* \[checked\] actions=click'
             check "$page: how to make room in Windows first, on the page" has "$t" ' +label "Make room in Windows first\. .*Shrink Volume.*"'
-            check "$page: the partitions, a list" has "$t" ' +list box "Partitions"'
+            check "$page: the partitions, a list, what they still miss its description" \
+                has "$t" ' +list box "Partitions" - Choose a partition for /, the system'
+            check "$page: and on the page" has "$t" ' +label "Choose a partition for /, the system"'
             ;;
         account)
             for f in "Your name" "Account name" "Computer's name"; do
@@ -325,6 +328,13 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 keyboard:4 timezone:5
             done
             check "$page: the password, named after its label" has "$t" ' +password text "Password" actions=.*'
             check "$page: and again" has "$t" ' +password text "Password, the same again" actions=.*'
+            ;;
+        error-account-passwords-differ)
+            check "$page: the second password, what is wrong with it its description" \
+                has "$t" ' +password text "Password, the same again" - The two passwords are not the same actions=.*'
+            check "$page: and on the page, under the field" has "$t" ' +label "The two passwords are not the same"'
+            check "$page: the first one, nothing wrong with it" has "$t" ' +password text "Password" actions=.*'
+            check "$page: Next says why it waits" has "$t" ' +button "Next" - The two passwords are not the same \[disabled\] actions=click'
             ;;
         browsers)
             check "$page: the browser chosen, a check box, checked" has "$t" ' +check box "Vivaldi" - .* \[checked\] actions=click'
@@ -345,6 +355,11 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 keyboard:4 timezone:5
             check "$page: the heading says which rows are set" has "$t" ' +label ".*the rows marked set were fixed then.*"'
             check "$page: no box to tick" lacks "$t" ' +check box "I understand'
             check "$page: Install does not wait" lacks "$t" ' +button "Install" .*\[disabled\]'
+            check "$page: no note on the battery" lacks "$t" ' +label "This computer is running on its battery\..*"'
+            ;;
+        summary-battery)
+            check "$page: the note to plug in the charger" has "$t" ' +label "This computer is running on its battery\. Plug in the charger .*"'
+            check "$page: Install does not wait on it" has "$t" ' +button "Install" actions=click'
             ;;
         summary-beside)
             check "$page: the disk's row says beside Windows" has "$t" ' +label "Sample NVMe 1TB \(1\.0 TB, /dev/nvme0n1\), beside Windows, below"'

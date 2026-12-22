@@ -376,7 +376,7 @@ impl App {
             let badge = egui::Rect::from_center_size(rect.right_bottom() - egui::vec2(14.0, 14.0), egui::vec2(26.0, 26.0));
             let (fill, mark) = if approved {
                 (pal.accent, Some(Icon::Shield))
-            } else if s.updates.is_empty() && s.checked > 0 {
+            } else if s.updates.is_empty() && s.checked > 0 && s.asked == yggdrasil_updates::Asked::Answered {
                 (pal.green, Some(Icon::Check))
             } else if !s.updates.is_empty() {
                 (pal.accent, None)
@@ -418,7 +418,7 @@ impl App {
         ui::group(ui, pal, Some("More options"), |ui| {
             let n = s.updates.len();
             let sub = match n {
-                0 => "None right now".to_string(),
+                0 => sysupdate::none_line(&s).to_string(),
                 _ if s.download == 0 => format!("{n} to install, already downloaded"),
                 _ => format!("{n} to install, {} to download", sysupdate::size(s.download)),
             };
@@ -508,7 +508,7 @@ impl App {
     fn page_available_updates(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let Some(s) = self.data.sys_updates.clone() else { return loading(ui) };
         if s.updates.is_empty() {
-            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "No updates right now", None, |_| {}));
+            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, sysupdate::none_line(&s), s.asked.note(), |_| {}));
             return;
         }
         ui::group(ui, pal, None, |ui| {

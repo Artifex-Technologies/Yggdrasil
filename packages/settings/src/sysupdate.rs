@@ -9,7 +9,7 @@
 //!   `pacman -Syu` works as before. It runs when the page opens if the last check is more than 15 minutes old and updates are
 //!   not paused, and on "Check for updates"; never in the background, never on a timer.
 //! - **Kept** between openings in `$XDG_STATE_HOME/yggdrasil/system-updates` (`~/.local/state`; a few lines: "checked
-//!   SECONDS", "download BYTES", "offline" when the servers did not answer, then one "name old -> new SIZE REPO" per update),
+//!   SECONDS", "download BYTES", "offline" when the list is not the servers' own, with "not-refreshed" or "not-asked" after it when that is not theirs to answer for, then one "name old -> new SIZE REPO" per update),
 //!   so the page shows the last answer at once. An answer given while another update check was still running (busy) is
 //!   shown but not kept: the next opening shows the answer kept before, and checks as it would for that one (missing
 //!   or over 15 minutes old, and updates not paused). Only Settings reads or writes the file, and it is not in the cache, which
@@ -34,7 +34,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use yggdrasil_updates::history::{self, Transaction};
-use yggdrasil_updates::{add_sizes, parse_download, parse_updates, Update};
+use yggdrasil_updates::{add_sizes, parse_download, parse_updates, Asked, Update};
 
 /// A check older than this is done again when the page opens.
 pub const STALE_SECS: i64 = 15 * 60;
@@ -61,11 +61,9 @@ pub struct State {
     pub updates: Vec<Update>,
     /// Bytes still to download (what pacman's cache holds counts nothing).
     pub download: u64,
-    /// The update servers did not answer that time: the list is what pacman last knew.
-    pub offline: bool,
-    /// Another update check (Agora's, or another window's) was still running, so this one showed what that one had at hand,
-    /// without asking the servers (`offline` too). Such an answer is never kept (keep).
-    pub busy: bool,
+    /// Whether the update servers answered that time, and why not: the list is then what the lists at hand knew. An answer
+    /// given while another update check (Agora's, or another window's) was still running (Asked::Busy) is never kept (keep).
+    pub asked: Asked,
     /// Read when the page opens or checks, not kept.
     pub validation: Validation,
 }
@@ -146,7 +144,10 @@ pub fn parse_kept(text: &str) -> State {
         match w.as_slice() {
             ["checked", t] => s.checked = t.parse().unwrap_or(0),
             ["download", b] => s.download = b.parse().unwrap_or(0),
-            ["offline"] => s.offline = true,
+            ["offline"] => s.asked = Asked::NoAnswer,
+            // after "offline", which an older Settings reads
+            ["not-refreshed"] => s.asked = Asked::Failed,
+            ["not-asked"] => s.asked = Asked::Not,
             [name, old, "->", new, rest @ ..] if yggdrasil_updates::plain_update(name, old, new) => s.updates.push(Update {
                 name: name.to_string(),
                 old: old.to_string(),
@@ -163,8 +164,11 @@ pub fn parse_kept(text: &str) -> State {
 
 pub fn kept_text(s: &State) -> String {
     let mut t = format!("checked {}\ndownload {}\n", s.checked, s.download);
-    if s.offline {
-        t.push_str("offline\n");
+    match s.asked {
+        Asked::NoAnswer => t.push_str("offline\n"),
+        Asked::Failed => t.push_str("offline\nnot-refreshed\n"),
+        Asked::Not => t.push_str("offline\nnot-asked\n"),
+        Asked::Answered | Asked::Busy => {}
     }
     for u in &s.updates {
         t.push_str(format!("{} {} -> {} {} {}", u.name, u.old, u.new, u.size, u.repo).trim_end());
@@ -211,12 +215,12 @@ pub fn check() -> State {
         let d = parse_download(&crate::sys::run("pacman", &["-Sup", "--print-format", "%n %r %s"]).unwrap_or_default());
         let download = add_sizes(&mut updates, &d);
         let validation = validation(&updates);
-        return State { checked: yggdrasil_updates::pause::now(), updates, download, offline: false, busy: false, validation };
+        return State { checked: yggdrasil_updates::pause::now(), updates, download, asked: Asked::Answered, validation };
     }
     let c = yggdrasil_updates::check_repos(true);
     let validation = validation(&c.updates);
-    let (checked, offline) = (yggdrasil_updates::pause::now(), !c.refreshed);
-    let s = State { checked, updates: c.updates, download: c.download, offline, busy: c.busy, validation };
+    let checked = yggdrasil_updates::pause::now();
+    let s = State { checked, updates: c.updates, download: c.download, asked: c.asked, validation };
     if let Some(p) = kept_path(|var| std::env::var_os(var)) {
         let _ = keep(&p, &s);
     }
@@ -229,7 +233,7 @@ pub fn check() -> State {
 /// would show it for STALE_SECS. The next opening shows the one kept before, and checks as it would for that one (missing or
 /// over STALE_SECS old, and updates not paused).
 fn keep(path: &Path, s: &State) -> std::io::Result<()> {
-    if s.busy {
+    if s.asked == Asked::Busy {
         return Ok(());
     }
     if let Some(d) = path.parent() {
@@ -248,30 +252,37 @@ pub fn history() -> Vec<Transaction> {
     history::recent(&text, HISTORY_MAX)
 }
 
-/// The big line: up to date, how many updates, or checking.
+/// The big line: up to date (only when the update servers said so, YGG-497), how many updates, or checking.
 pub fn headline(s: &State, checking: bool) -> String {
     match s.updates.len() {
         _ if checking => "Checking for updates…".to_string(),
         0 if s.checked == 0 => "Not checked yet".to_string(),
+        0 if s.asked != Asked::Answered => "No updates known".to_string(),
         0 => "You're up to date".to_string(),
         1 => "1 update available".to_string(),
         n => format!("{n} updates available"),
     }
 }
 
-/// The line under it: "Last checked: Today, 2:14 PM" (and when another check was still running, or the servers did not
-/// answer).
+/// What the Available Updates row and page say when the list is empty: none, only when the update servers said so.
+pub fn none_line(s: &State) -> &'static str {
+    match s.asked {
+        _ if s.checked == 0 => "Not checked yet",
+        Asked::Answered => "None right now",
+        _ => "None known",
+    }
+}
+
+/// The line under it: "Last checked: Today, 2:14 PM", and why the list is not the update servers' own when it is not
+/// (Asked::note).
 pub fn last_checked(s: &State, now: i64, clock_24h: bool) -> String {
     if s.checked == 0 {
         return "Last checked: never".into();
     }
     let when = checked_at(s.checked, now, clock_24h);
-    if s.busy {
-        format!("Last checked: {when} (another update check was still running)")
-    } else if s.offline {
-        format!("Last checked: {when} (the update servers did not answer)")
-    } else {
-        format!("Last checked: {when}")
+    match s.asked.note() {
+        Some(why) => format!("Last checked: {when} ({why})"),
+        None => format!("Last checked: {when}"),
     }
 }
 
@@ -360,11 +371,14 @@ mod tests {
             checked: 1_763_400_000,
             updates: vec![k, up("mesa", "1:25.2-1", "1:25.3-1")],
             download: 182_000_000,
-            offline: true,
-            busy: false,
+            asked: Asked::NoAnswer,
             validation: Validation::Hidden,
         };
-        assert_eq!(parse_kept(&kept_text(&s)), s);
+        for asked in [Asked::Answered, Asked::NoAnswer, Asked::Failed, Asked::Not] {
+            let s = State { asked, ..s.clone() };
+            assert_eq!(parse_kept(&kept_text(&s)), s);
+            assert_eq!(kept_text(&s).contains("\noffline\n"), asked != Asked::Answered, "an older Settings is not told up to date");
+        }
         assert_eq!(parse_kept(""), State::default());
         let odd = parse_kept("checked soon\ndownload -5\nnoise\nzlib 1.3-1 -> 1.3.1-1\n");
         assert_eq!((odd.checked, odd.download, odd.updates.len()), (0, 0, 1));
@@ -419,7 +433,7 @@ mod tests {
         let d = scratch("busy");
         let path = d.join("yggdrasil/system-updates");
         let updates = vec![up("mesa", "1:25.2-1", "1:25.3-1")];
-        let busy = State { checked: 1_763_400_000, updates, offline: true, busy: true, ..State::default() };
+        let busy = State { checked: 1_763_400_000, updates, asked: Asked::Busy, ..State::default() };
         keep(&path, &busy).unwrap();
         assert!(std::fs::symlink_metadata(&path).is_err(), "nothing kept");
         let before = State { checked: 1_763_300_000, updates: vec![up("linux", "6.17.7-1", "6.17.8-1")], ..State::default() };
@@ -484,11 +498,21 @@ mod tests {
         s.checked = 1_763_400_000;
         assert_eq!(headline(&s, false), "You're up to date");
         assert!(last_checked(&s, s.checked + 60, true).starts_with("Last checked: Today, "));
+        for asked in [Asked::NoAnswer, Asked::Failed, Asked::Busy, Asked::Not] {
+            assert_eq!(headline(&State { asked, ..s.clone() }, false), "No updates known", "{asked:?}: nobody said up to date");
+        }
+        assert_eq!(none_line(&State::default()), "Not checked yet");
+        assert_eq!(none_line(&s), "None right now");
+        assert_eq!(none_line(&State { asked: Asked::Not, ..s.clone() }), "None known");
         s.updates = vec![up("a", "1", "2"), up("b", "1", "2")];
         assert_eq!(headline(&s, false), "2 updates available");
-        s.offline = true;
-        assert!(last_checked(&s, s.checked + 60, true).ends_with("(the update servers did not answer)"));
-        s.busy = true;
+        s.asked = Asked::NoAnswer;
+        assert!(last_checked(&s, s.checked + 60, true).ends_with("(an update server did not answer)"));
+        // nobody asked them (YGG-497): not their fault
+        s.asked = Asked::Not;
+        let line = last_checked(&s, s.checked + 60, true);
+        assert!(line.ends_with("(the package lists are from the system's last sync, the update servers were not asked)"), "{line}");
+        s.asked = Asked::Busy;
         assert!(last_checked(&s, s.checked + 60, true).ends_with("(another update check was still running)"));
         assert!(
             checked_at(s.checked, s.checked + 86_400, true).starts_with("Yesterday, ")

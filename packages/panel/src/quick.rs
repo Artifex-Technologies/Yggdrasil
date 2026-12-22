@@ -506,8 +506,9 @@ pub fn icon(pix: &mut Pixmap, s: f32, icons: &mut Icons, name: &str, (cx, cy): (
 }
 
 /// The pictures drawn here, in an 18-unit box scaled by `k`: an airplane, a person (accessibility), a leaf (the energy saver),
-/// the circling arrow of a fresh look and a plus. False for a name it does not draw.
-fn glyph(pix: &mut Pixmap, s: f32, name: &str, (cx, cy): (f32, f32), k: f32, c: Rgba) -> bool {
+/// the circling arrow of a fresh look, a plus and a phone (the bar's network icon while a phone shares its connection,
+/// YGG-474). False for a name it does not draw.
+pub fn glyph(pix: &mut Pixmap, s: f32, name: &str, (cx, cy): (f32, f32), k: f32, c: Rgba) -> bool {
     let at = |x: f32, y: f32| ((cx + x * k) * s, (cy + y * k) * s);
     let line = |pix: &mut Pixmap, pts: &[(f32, f32)], w: f32| {
         let v: Vec<(f32, f32)> = pts.iter().map(|&(x, y)| at(x, y)).collect();
@@ -554,6 +555,11 @@ fn glyph(pix: &mut Pixmap, s: f32, name: &str, (cx, cy): (f32, f32), k: f32, c: 
         "list-add-symbolic" => {
             line(pix, &[(-6.0, 0.0), (6.0, 0.0)], 1.7);
             line(pix, &[(0.0, -6.0), (0.0, 6.0)], 1.7);
+        }
+        "phone-symbolic" => {
+            let ((x, y), (hx, hy)) = (at(-4.5, -7.5), at(0.0, 4.6));
+            paint::stroke_rounded(pix, x, y, 9.0 * k * s, 15.0 * k * s, 1.8 * k * s, 1.6 * k * s, c);
+            paint::fill_circle(pix, hx, hy, 1.0 * k * s, c);
         }
         _ => return false,
     }
@@ -1105,6 +1111,50 @@ pub fn tests_model() -> Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every symbolic icon the panel's code names is in Liki or drawn by the panel (glyph), so no pack leaves an empty slot in
+    /// the bar (YGG-474: a phone's shared connection showed nothing). The battery's own levels (`battery-level-...`) are
+    /// never looked up: the panel draws the battery (shell::draw_battery).
+    #[test]
+    fn every_symbolic_icon_named_here_is_in_liki_or_drawn_here() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let liki = root.join("../liki/share/symbolic");
+        let mut named = std::collections::BTreeSet::new();
+        // the programs beside the panel send names in notifications, where glyph draws nothing: Liki must have those
+        for dir in [root.join("src/bin"), root.join("src")] {
+            for f in std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "rs")) {
+                let text = std::fs::read_to_string(f).unwrap();
+                named.extend(
+                    text.split('"')
+                        .filter(|w| w.len() > "-symbolic".len() && w.ends_with("-symbolic") && !w.contains(['/', ' ', '\n']))
+                        .map(str::to_string),
+                );
+            }
+            if dir.ends_with("bin") {
+                let lacking: Vec<&String> = named.iter().filter(|n: &&String| !liki.join(format!("{n}.svg")).is_file()).collect();
+                assert!(!named.is_empty() && lacking.is_empty(), "not in Liki: {lacking:?}");
+            }
+        }
+        assert!(named.len() > 30 && named.contains(crate::status::Net::Phone.icon()), "the names are read: {named:?}");
+        assert!(liki.join("phone-symbolic.svg").is_file(), "Liki has the phone; the one drawn here is for an older Liki");
+        let mut pix = Pixmap::new(18, 18).unwrap();
+        named.retain(|n| {
+            !n.starts_with("battery-level-")
+                && !liki.join(format!("{n}.svg")).is_file()
+                && !glyph(&mut pix, 1.0, n, (9.0, 9.0), 1.0, (255, 255, 255, 255))
+        });
+        assert!(named.is_empty(), "in neither: {named:?}");
+    }
+
+    /// The phone the bar draws when the pack in use has none puts ink on the bar, within its box.
+    #[test]
+    fn the_phone_is_drawn_without_a_pack() {
+        let mut pix = Pixmap::new(18, 18).unwrap();
+        assert!(glyph(&mut pix, 1.0, "phone-symbolic", (9.0, 9.0), 1.0, (255, 255, 255, 255)));
+        let ink = |x: u32, y: u32| pix.pixel(x, y).unwrap().alpha() > 100;
+        assert!(ink(4, 9) && ink(13, 9), "its two sides");
+        assert!(!ink(9, 9) && !ink(1, 9), "empty inside and beside it");
+    }
 
     #[test]
     fn networks_are_read_once_each_the_one_in_use_first_and_names_with_colons_whole() {
