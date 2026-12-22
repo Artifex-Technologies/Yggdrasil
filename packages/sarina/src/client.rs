@@ -16,12 +16,16 @@
 //! A line is read in pieces and held only up to `proto::MAX_LINE`; a longer one ends the connection at once
 //! (`Down::Overlong`), is not cut and read on, and costs no more memory than the cap. The link is made again at once,
 //! and the window then follows events from past the line it could not take (model.rs).
+//!
+//! What the window has not taken yet is bounded too (`MAX_UNREAD_BYTES`, `MAX_UNREAD_LINES`; YGG-411): the reader waits
+//! until there is room, and the host waits with it once the socket is full. Only the reader ever waits for the window: the
+//! link's own thread does not, so a window that closes and a connection that ends let a waiting reader go.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::proto::{self, Incoming};
@@ -69,7 +73,7 @@ enum Cmd {
 /// The app's end of the link.
 pub struct Client {
     cmd: Sender<Cmd>,
-    pub rx: Receiver<Inbound>,
+    pub rx: Inbox,
 }
 
 impl Client {
@@ -90,6 +94,109 @@ impl Drop for Client {
     }
 }
 
+/// The most the window may leave unread before the reader waits, in bytes of the lines as they came: one longest line.
+pub const MAX_UNREAD_BYTES: usize = proto::MAX_LINE;
+/// The same in lines, for many small ones: as many events as the host keeps. A window further behind than that reads the
+/// conversation again anyway (`missed`, `resync`).
+pub const MAX_UNREAD_LINES: usize = 4000;
+
+/// What was handed to the window and not taken yet.
+#[derive(Default)]
+struct Unread {
+    lines: usize,
+    bytes: usize,
+    /// the connection whose lines are taken (0: none, between two of them)
+    conn: u64,
+    /// the window is gone: nothing is taken any more
+    closed: bool,
+}
+
+/// The way to the window, bounded for the readers.
+struct Outlet {
+    to_app: Sender<(Inbound, usize)>,
+    unread: Mutex<Unread>,
+    /// the window took something, or a waiting reader has nothing to wait for any more
+    changed: Condvar,
+}
+
+impl Outlet {
+    fn lock(&self) -> MutexGuard<'_, Unread> {
+        self.unread.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// From here on only connection `n`'s lines are taken. A reader of an earlier one that still waits gives up, so none of its
+    /// lines comes after the window was told that its connection ended.
+    fn only(&self, n: u64) {
+        self.lock().conn = n;
+        self.changed.notify_all();
+    }
+
+    /// The window is gone.
+    fn close(&self) {
+        self.lock().closed = true;
+        self.changed.notify_all();
+    }
+
+    fn put(&self, mut unread: MutexGuard<'_, Unread>, x: Inbound, bytes: usize) -> bool {
+        unread.lines += 1;
+        unread.bytes += bytes;
+        self.to_app.send((x, bytes)).is_ok()
+    }
+
+    /// Hands the window what the link itself says, without waiting; false once the window is gone.
+    fn tell(&self, x: Inbound) -> bool {
+        let unread = self.lock();
+        !unread.closed && self.put(unread, x, 0)
+    }
+
+    /// Hands over a line of connection `n`, `bytes` long, once there is room for it; a line longer than the whole bound goes
+    /// when nothing else is unread. False when it is not wanted any more: the window is gone, or connection `n` ended.
+    fn line(&self, n: u64, x: Inbound, bytes: usize) -> bool {
+        let full =
+            |u: &mut Unread| !u.closed && u.conn == n && u.lines > 0 && (u.lines >= MAX_UNREAD_LINES || u.bytes + bytes > MAX_UNREAD_BYTES);
+        let unread = self.changed.wait_while(self.lock(), full).unwrap_or_else(|e| e.into_inner());
+        !unread.closed && unread.conn == n && self.put(unread, x, bytes)
+    }
+}
+
+/// The window's end of what the link hands over: taking something makes room for the reader.
+pub struct Inbox {
+    rx: Receiver<(Inbound, usize)>,
+    outlet: Arc<Outlet>,
+}
+
+impl Inbox {
+    pub fn try_recv(&self) -> Result<Inbound, TryRecvError> {
+        self.rx.try_recv().map(|x| self.taken(x))
+    }
+
+    pub fn recv_timeout(&self, wait: Duration) -> Result<Inbound, RecvTimeoutError> {
+        self.rx.recv_timeout(wait).map(|x| self.taken(x))
+    }
+
+    fn taken(&self, (x, bytes): (Inbound, usize)) -> Inbound {
+        let mut unread = self.outlet.lock();
+        unread.lines -= 1;
+        unread.bytes -= bytes;
+        drop(unread);
+        self.outlet.changed.notify_all();
+        x
+    }
+}
+
+impl Drop for Inbox {
+    fn drop(&mut self) {
+        self.outlet.close();
+    }
+}
+
+/// An empty way to the window: the link's end and the window's.
+fn outlet() -> (Arc<Outlet>, Inbox) {
+    let (to_app, rx) = channel();
+    let outlet = Arc::new(Outlet { to_app, unread: Mutex::default(), changed: Condvar::new() });
+    (outlet.clone(), Inbox { rx, outlet })
+}
+
 /// The first wait after a failed try, and the longest.
 const FIRST_WAIT: Duration = Duration::from_secs(2);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
@@ -103,15 +210,15 @@ const HELLO_TIME: Duration = Duration::from_secs(10);
 /// Starts the link to the socket at `path`; `wake` is called after each thing handed to the window.
 pub fn start(path: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Client {
     let (cmd_tx, cmd_rx) = channel();
-    let (in_tx, in_rx) = channel();
+    let (to_app, inbox) = outlet();
     let back = cmd_tx.clone();
-    let _ = std::thread::Builder::new().name("sarina-link".into()).spawn(move || link(path, cmd_rx, back, in_tx, wake));
-    Client { cmd: cmd_tx, rx: in_rx }
+    let _ = std::thread::Builder::new().name("sarina-link".into()).spawn(move || link(path, cmd_rx, back, to_app, wake));
+    Client { cmd: cmd_tx, rx: inbox }
 }
 
-fn link(path: PathBuf, cmd: Receiver<Cmd>, back: Sender<Cmd>, to_app: Sender<Inbound>, wake: Arc<dyn Fn() + Send + Sync>) {
+fn link(path: PathBuf, cmd: Receiver<Cmd>, back: Sender<Cmd>, to_app: Arc<Outlet>, wake: Arc<dyn Fn() + Send + Sync>) {
     let hand = |x: Inbound| {
-        let ok = to_app.send(x).is_ok();
+        let ok = to_app.tell(x);
         wake();
         ok
     };
@@ -172,6 +279,7 @@ fn link(path: PathBuf, cmd: Receiver<Cmd>, back: Sender<Cmd>, to_app: Sender<Inb
         let reader_wake = wake.clone();
         let reader_back = back.clone();
         let n = conn_no;
+        to_app.only(n);
         let _ = std::thread::Builder::new()
             .name("sarina-reader".into())
             .spawn(move || reader(n, read_half, reader_to_app, reader_wake, reader_back));
@@ -195,6 +303,8 @@ fn link(path: PathBuf, cmd: Receiver<Cmd>, back: Sender<Cmd>, to_app: Sender<Inb
             }
         };
         let _ = stream.shutdown(std::net::Shutdown::Both);
+        // a write that failed ends the connection while its reader may still wait for room
+        to_app.only(0);
         let (why, was_up) = end;
         wait = match why {
             Down::Refused(_) | Down::Unsafe(_) => REFUSED_WAIT,
@@ -223,17 +333,13 @@ fn next_wait(w: Duration) -> Duration {
 }
 
 /// Reads connection `n` until it ends: the hello first (a host of another major version is refused), then every line.
-fn reader(n: u64, stream: UnixStream, to_app: Sender<Inbound>, wake: Arc<dyn Fn() + Send + Sync>, back: Sender<Cmd>) {
+fn reader(n: u64, stream: UnixStream, to_app: Arc<Outlet>, wake: Arc<dyn Fn() + Send + Sync>, back: Sender<Cmd>) {
     let _ = stream.set_read_timeout(Some(HELLO_TIME));
     let mut lines = BufReader::with_capacity(64 << 10, stream);
     let mut buf = Vec::new();
     let mut hello = false;
     let why = loop {
         buf.clear();
-        // a long line read before is not kept in memory while the link idles
-        if buf.capacity() > 1 << 20 {
-            buf = Vec::new();
-        }
         match read_line(&mut lines, &mut buf) {
             Ok(0) => break Down::Lost(if hello { "Sarina closed the connection" } else { "Sarina did not answer" }.into()),
             Ok(_) => {}
@@ -243,7 +349,13 @@ fn reader(n: u64, stream: UnixStream, to_app: Sender<Inbound>, wake: Arc<dyn Fn(
         }
         let text = String::from_utf8_lossy(&buf);
         let line = proto::parse_line(&text);
-        match line {
+        drop(text);
+        let bytes = buf.len();
+        // a long line read is not kept in memory beside what it said while the link idles or waits for the window
+        if buf.capacity() > 1 << 20 {
+            buf = Vec::new();
+        }
+        let wanted = match line {
             Incoming::Hello { name, protocol, first_seq, last_seq, ops } if !hello => {
                 if name != proto::HOST_NAME {
                     break Down::Refused("what answered at Sarina's socket is not Sarina's app interface".into());
@@ -256,16 +368,18 @@ fn reader(n: u64, stream: UnixStream, to_app: Sender<Inbound>, wake: Arc<dyn Fn(
                 }
                 hello = true;
                 let _ = lines.get_ref().set_read_timeout(None);
-                let _ = to_app.send(Inbound::Up { protocol, first_seq, last_seq, ops });
+                to_app.line(n, Inbound::Up { protocol, first_seq, last_seq, ops }, bytes)
             }
             Incoming::Closing(why) => {
                 break if hello { Down::Lost(why) } else { Down::Turned(why) };
             }
-            other if hello => {
-                let _ = to_app.send(Inbound::Line(other));
-            }
+            other if hello => to_app.line(n, Inbound::Line(other), bytes),
             // anything before the hello is not the host this app knows
             _ => break Down::Refused("what answered at Sarina's socket is not Sarina's app interface".into()),
+        };
+        // the window is gone, or the link has ended this connection: nobody waits to hear how it ends
+        if !wanted {
+            return;
         }
         wake();
     };
@@ -371,6 +485,70 @@ mod tests {
         let mut b = Vec::new();
         assert_eq!(read_line(&mut r, &mut b), Ok(proto::MAX_LINE + 1));
         assert_eq!(b.len(), proto::MAX_LINE);
+    }
+
+    fn said(text: &str) -> Inbound {
+        Inbound::Down(Down::Lost(text.into()))
+    }
+
+    /// Hands `bytes` over for connection `n` on a thread of its own; what came of it arrives at the receiver.
+    fn hand_over(to_app: &Arc<Outlet>, n: u64, text: &'static str, bytes: usize) -> Receiver<bool> {
+        let (tx, rx) = channel();
+        let to_app = to_app.clone();
+        std::thread::spawn(move || tx.send(to_app.line(n, said(text), bytes)));
+        rx
+    }
+
+    const SOON: Duration = Duration::from_millis(200);
+    const LONG: Duration = Duration::from_secs(10);
+
+    /// YGG-411: the reader waits while the bytes or the lines unread are at their bound, and goes on as the window takes them; a
+    /// line longer than the whole bound waits only until nothing else is unread.
+    #[test]
+    fn the_reader_waits_while_too_much_is_unread() {
+        let (to_app, inbox) = outlet();
+        to_app.only(1);
+        assert!(to_app.line(1, said("a"), MAX_UNREAD_BYTES - 1));
+        assert!(to_app.line(1, said("b"), 1), "exactly the bound");
+        let third = hand_over(&to_app, 1, "c", MAX_UNREAD_BYTES * 2);
+        assert_eq!(third.recv_timeout(SOON), Err(RecvTimeoutError::Timeout), "no room");
+        // what the link itself says never waits
+        assert!(to_app.tell(said("link")));
+        assert_eq!(inbox.try_recv(), Ok(said("a")));
+        assert_eq!(inbox.try_recv(), Ok(said("b")));
+        assert_eq!(third.recv_timeout(SOON), Err(RecvTimeoutError::Timeout), "longer than the bound: only when it is alone");
+        assert_eq!(inbox.try_recv(), Ok(said("link")));
+        assert_eq!(third.recv_timeout(LONG), Ok(true));
+        assert_eq!(inbox.try_recv(), Ok(said("c")));
+        let left = {
+            let unread = to_app.lock();
+            (unread.lines, unread.bytes)
+        };
+        assert_eq!(left, (0, 0));
+        for _ in 0..MAX_UNREAD_LINES {
+            assert!(to_app.line(1, said("small"), 1));
+        }
+        let more = hand_over(&to_app, 1, "one more", 1);
+        assert_eq!(more.recv_timeout(SOON), Err(RecvTimeoutError::Timeout), "that many lines are enough, however short");
+        assert_eq!(inbox.try_recv(), Ok(said("small")));
+        assert_eq!(more.recv_timeout(LONG), Ok(true));
+    }
+
+    /// YGG-411: a waiting reader is let go when its connection ends or the window closes; its line is not handed over.
+    #[test]
+    fn a_waiting_reader_is_let_go() {
+        let (to_app, inbox) = outlet();
+        to_app.only(1);
+        assert!(to_app.line(1, said("a"), MAX_UNREAD_BYTES));
+        let old = hand_over(&to_app, 1, "of the connection before", 1);
+        assert_eq!(old.recv_timeout(SOON), Err(RecvTimeoutError::Timeout));
+        to_app.only(2);
+        assert_eq!(old.recv_timeout(LONG), Ok(false), "its connection ended");
+        let new = hand_over(&to_app, 2, "b", 1);
+        assert_eq!(new.recv_timeout(SOON), Err(RecvTimeoutError::Timeout));
+        drop(inbox);
+        assert_eq!(new.recv_timeout(LONG), Ok(false), "the window closed");
+        assert!(!to_app.tell(said("link")));
     }
 
     #[test]

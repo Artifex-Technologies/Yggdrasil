@@ -3,7 +3,8 @@
 //! of a run and picked up after its last event, events that left the host's ring (`missed`, `resync`), a host of another
 //! major version, something at the socket that is not Sarina, a host that turns the window away, the lists and
 //! `sessions_changed`, a host with no conversation open yet, a host that offers fewer ops, a message too long to send, a
-//! line past the cap (skipped: the link is made again once, past it), and a card answered twice (`conflict`).
+//! line past the cap (skipped: the link is made again once, past it), a card answered twice (`conflict`), and a host that sends
+//! faster than the window takes (it waits), also when the window closes or the link drops meanwhile.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use yggdrasil_sarina::client::{self, Client, Down, Inbound};
 use yggdrasil_sarina::model::{self, Item, Link, Model, NoteKind};
-use yggdrasil_sarina::proto::{self, Origin};
+use yggdrasil_sarina::proto::{self, Incoming, Origin};
 use yggdrasil_sarina::standin::{self, Options, StandIn};
 use yggdrasil_sarina::visible;
 
@@ -431,6 +432,150 @@ fn a_line_past_the_cap_ends_the_link() {
     app.until("the link", |m| m.link == Link::Up);
     app.until("the link dropped on the long line", |m| m.link == Link::Down(Down::Overlong));
     host.join().unwrap();
+}
+
+/// A host that does nothing but send: what each connection gets after the hellos is `lines(connection from 0)`, and `sent`
+/// counts the bytes the socket took. A connection whose lines are all out, or whose other end closed, stays open until `cut`
+/// says so.
+struct Flood {
+    sent: Arc<AtomicUsize>,
+    /// every connection's own end, to cut it
+    conns: Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
+    /// how many connections have nothing more to send
+    ended: Arc<AtomicUsize>,
+}
+
+impl Flood {
+    fn start(rt: &Runtime, lines: fn(usize) -> Vec<String>) -> Flood {
+        use std::io::{BufRead, BufReader, Write};
+        std::fs::create_dir_all(rt.socket().parent().unwrap()).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(rt.socket()).unwrap();
+        let flood = Flood { sent: Arc::default(), conns: Arc::default(), ended: Arc::default() };
+        let (sent, conns, ended) = (flood.sent.clone(), flood.conns.clone(), flood.ended.clone());
+        std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().enumerate() {
+                let Ok(mut stream) = stream else { return };
+                conns.lock().unwrap().push(stream.try_clone().unwrap());
+                let (sent, ended) = (sent.clone(), ended.clone());
+                std::thread::spawn(move || {
+                    let mut hello = String::new();
+                    let _ = BufReader::new(stream.try_clone().unwrap()).read_line(&mut hello);
+                    let _ = stream.write_all(b"{\"hello\":\"sarina\",\"protocol\":\"1.0\",\"first_seq\":1,\"last_seq\":0,\"ops\":[]}\n");
+                    'lines: for l in lines(n) {
+                        for piece in l.as_bytes().chunks(64 << 10) {
+                            if stream.write_all(piece).is_err() {
+                                break 'lines;
+                            }
+                            sent.fetch_add(piece.len(), Ordering::Relaxed);
+                        }
+                    }
+                    ended.fetch_add(1, Ordering::Relaxed);
+                });
+            }
+        });
+        flood
+    }
+
+    /// Waits until no byte more is taken for a while: how many were.
+    fn stuck_at(&self) -> usize {
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut last = (self.sent.load(Ordering::Relaxed), Instant::now());
+        loop {
+            std::thread::sleep(Duration::from_millis(20));
+            let now = self.sent.load(Ordering::Relaxed);
+            if now != last.0 {
+                last = (now, Instant::now());
+            } else if now > 0 && last.1.elapsed() > Duration::from_millis(700) {
+                return now;
+            }
+            assert!(Instant::now() < end, "the host still sends: {now} bytes");
+        }
+    }
+
+    fn cut(&self, n: usize) {
+        self.conns.lock().unwrap()[n].shutdown(std::net::Shutdown::Both).unwrap();
+    }
+}
+
+/// `count` events of a mebibyte each, numbered from `first`.
+fn big_events(first: usize, count: usize) -> Vec<String> {
+    let text = "x".repeat(1 << 20);
+    (first..first + count).map(|seq| format!("{{\"seq\":{seq},\"event\":\"notice\",\"run_id\":\"\",\"text\":\"{text}\"}}\n")).collect()
+}
+
+/// What the link hands over next, in a word: "up", "down", or an event's number.
+fn next(client: &Client) -> String {
+    match client.rx.recv_timeout(Duration::from_secs(10)).expect("the link hands something over") {
+        Inbound::Up { .. } => "up".into(),
+        Inbound::Down(_) => "down".into(),
+        Inbound::Line(Incoming::Event { seq: Some(n), .. }) => n.to_string(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The most the host can have sent while the window takes nothing: the bound, the line the reader holds, and what the
+/// socket and the reader's own buffer take.
+const MOST_SENT: usize = client::MAX_UNREAD_BYTES + (2 << 20) + (1 << 20);
+
+/// YGG-411: a host that sends 64 MiB while the window takes nothing is stopped at the bound (the reader waits, so the host does),
+/// and once the window takes them every line comes, in order.
+#[test]
+fn a_host_faster_than_the_window_waits() {
+    let rt = Runtime::new("flood");
+    let host = Flood::start(&rt, |_| big_events(1, 64));
+    let client = client::start(rt.socket(), Arc::new(|| {}));
+    let sent = host.stuck_at();
+    assert!(sent <= MOST_SENT, "{sent} bytes were taken from the host with none read by the window");
+    assert!(sent > client::MAX_UNREAD_BYTES - (2 << 20), "the bound is used: {sent}");
+    assert_eq!(next(&client), "up");
+    for seq in 1..=64 {
+        assert_eq!(next(&client), seq.to_string());
+    }
+    assert_eq!(host.ended.load(Ordering::Relaxed), 1, "all of it was sent");
+}
+
+/// YGG-411: the window closes while the reader waits for it: the connection is let go, and nothing hangs.
+#[test]
+fn a_window_that_closes_lets_a_waiting_reader_go() {
+    let rt = Runtime::new("flood-close");
+    let host = Flood::start(&rt, |_| big_events(1, 64));
+    let client = client::start(rt.socket(), Arc::new(|| {}));
+    let sent = host.stuck_at();
+    drop(client);
+    let end = Instant::now() + Duration::from_secs(5);
+    while host.ended.load(Ordering::Relaxed) == 0 {
+        assert!(Instant::now() < end, "the host still waits for a window that is gone");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(host.sent.load(Ordering::Relaxed) < sent + (2 << 20), "nothing more was read");
+}
+
+/// YGG-411: the connection drops while the reader waits. The link notices at its next write, tells the window and connects again;
+/// the reader of the dropped connection hands over nothing after that.
+#[test]
+fn a_link_that_drops_while_the_reader_waits_is_made_again() {
+    let rt = Runtime::new("flood-drop");
+    let host = Flood::start(&rt, |n| if n == 0 { big_events(1, 64) } else { big_events(1001, 2) });
+    let client = client::start(rt.socket(), Arc::new(|| {}));
+    host.stuck_at();
+    host.cut(0);
+    client.send("{\"id\":1,\"op\":\"state\"}".into());
+    // the second connection is there while the window has still taken nothing (a link this young waits 2 seconds first)
+    let end = Instant::now() + Duration::from_secs(10);
+    while host.conns.lock().unwrap().len() < 2 {
+        assert!(Instant::now() < end, "the link was not made again");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut got = vec![next(&client)];
+    while got.last().unwrap() != "1002" {
+        got.push(next(&client));
+    }
+    let first = got.iter().position(|x| x == "down").expect("the drop was said") - 1;
+    let mut want = vec!["up".to_string()];
+    want.extend((1..=first).map(|n| n.to_string()));
+    want.extend(["down", "up", "1001", "1002"].map(String::from));
+    assert_eq!(got, want);
+    assert!(first >= 10, "what was unread of the first connection still came: {got:?}");
 }
 
 /// One event longer than the cap (Sarina bounds no event line yet, SAR-182): the window shows a calm notice, makes the
