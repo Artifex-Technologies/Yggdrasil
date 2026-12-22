@@ -19,6 +19,10 @@ The pages in the order they come, each as the window shows it (`yggdrasil-instal
 disk that holds Windows, a sample account, made-up networks; nothing is installed). What each page does in detail is under
 "The pages" below.
 
+The window opens at 1100 by 620 points, so it fits a 1366 by 768 screen. A page or list with more than fits scrolls, and its
+scroll bar shows all the time, beside the content, not only under the pointer; Back and Next stay in place
+(`a_page_with_more_below_shows_its_scroll_bar`).
+
 1. **Welcome**: the language the installer and the new system speak.
 
    ![The installer's Welcome page](../assets/screenshots/installer-welcome.png)

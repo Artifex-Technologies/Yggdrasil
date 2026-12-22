@@ -2629,6 +2629,15 @@ fn heading(ui: &mut egui::Ui, pal: &Palette, title: &str, sub: &str) {
     ui.add_space(14.0);
 }
 
+/// The scroll bars of `ui`'s page and lists, seen whenever there is more than fits, beside the content (YGG-278): egui's own show
+/// only under the pointer, and a page cut off between two lines looked complete.
+fn always_show_scroll_bars(ui: &mut egui::Ui) {
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.floating_width = 6.0;
+    scroll.floating_allocated_width = 10.0;
+    scroll.dormant_handle_opacity = scroll.active_handle_opacity;
+}
+
 /// The step indicator to screen readers: page `i` (from 0) of the `count` shown.
 fn step_text(i: usize, count: usize) -> String {
     format!("Step {} of {count}", i + 1)
@@ -2777,6 +2786,7 @@ impl eframe::App for App {
             let body_h = ui.available_height() - footer;
             ui.allocate_ui(vec2(ui.available_width() - 16.0, body_h), |ui| {
                 ui.set_min_height(body_h);
+                always_show_scroll_bars(ui);
                 // a long page (manual partitions, the summary of them) scrolls; the buttons below stay where they are
                 egui::ScrollArea::vertical().id_salt(("page", self.page as u8)).max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
                 // a USB Wi-Fi adapter plugged in on a later page, while offline: join a network, then come back here
@@ -5185,6 +5195,57 @@ mod tests {
         assert_eq!(login_from("  Zoë-Ann X"), "zoann");
         assert_eq!(size_text(1_000_204_886_016), "1.0 TB");
         assert_eq!(size_text(512_110_190_592), "512 GB");
+    }
+
+    /// YGG-278: in the window as it opens, with the pointer nowhere near, a page or list with more than fits shows its scroll bar:
+    /// the bar's handle is drawn, wide and strong enough to see. A page that fits has none.
+    #[test]
+    fn a_page_with_more_below_shows_its_scroll_bar() {
+        use egui::accesskit::Role;
+        // whether the page scrolls (None: that depends on this computer's lists of languages, keyboards and time zones)
+        for (page, scrolls) in [
+            ("welcome", None),
+            ("keyboard", None),
+            ("timezone", None),
+            ("network-hidden", Some(true)),
+            ("disk-manual", Some(true)),
+            ("disk-manual-full", Some(true)),
+            ("disk-beside-full", Some(true)),
+            ("disk-beside-shrink", Some(true)),
+            ("disk-beside-refused", Some(true)),
+            ("disk-bitlocker", Some(true)),
+            ("summary", Some(true)),
+            ("summary-beside", Some(true)),
+            ("account", Some(false)),
+            ("browsers", Some(false)),
+        ] {
+            let mut app = App::new();
+            app.demo(page);
+            let mut frame = eframe::Frame::_new_kittest();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut last = None;
+            // the bar has come in fully by then
+            for _ in 0..40 {
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 620.0)));
+                let mut out =
+                    ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+                out.textures_delta.clear();
+                last = Some(out);
+            }
+            let out = last.unwrap();
+            let nodes = out.platform_output.accesskit_update.expect("AccessKit is on").nodes;
+            let bars: Vec<_> = nodes.iter().filter(|(_, n)| n.role() == Role::ScrollBar).filter_map(|(_, n)| n.bounds()).collect();
+            assert!(scrolls.is_none_or(|s| s != bars.is_empty()), "{page}: {} scroll bars", bars.len());
+            for bar in bars {
+                let bar = egui::Rect::from_min_max(egui::pos2(bar.x0 as f32, bar.y0 as f32), egui::pos2(bar.x1 as f32, bar.y1 as f32));
+                let seen = out.shapes.iter().any(|s| match &s.shape {
+                    egui::Shape::Rect(r) => bar.expand(1.0).contains_rect(r.rect) && r.rect.width() >= 5.0 && r.fill.a() >= 128,
+                    _ => false,
+                });
+                assert!(seen, "{page}: the scroll bar at {bar:?} is not seen");
+            }
+        }
     }
 
     /// A stop from step 2 on says the disk was already changed (erased, when the whole disk was to be); step 1 only checks.
