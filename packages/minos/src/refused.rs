@@ -139,6 +139,7 @@ mod tests {
             (refusal("bomb", Some("file-size"), true), true),
             (refusal("bomb", Some("file-size"), false), false),
             (refusal("bomb", Some("size"), false), false),
+            (refusal("bomb", Some("entries"), false), false),
             (refusal("bomb", None, true), false),
             (refusal("escape", None, true), false),
             (refusal("trick", Some("size"), true), false),
@@ -160,7 +161,7 @@ mod tests {
         assert_eq!(r.plain(), "This archive unpacks to more than 100 times its own size");
         let mut r = refusal("bomb", Some("entries"), true);
         (r.value, r.max) = (2_000_000, 1_000_000);
-        assert_eq!(r.plain(), "This archive holds more than the 1000000 files allowed");
+        assert_eq!(r.plain(), "This archive holds more than the 1000000 files and folders allowed");
         let mut r = refusal("escape", None, false);
         r.why = "a name leaves the folder (zip slip).".into();
         assert!(r.plain().starts_with("This archive has a name that would unpack outside its folder"), "{}", r.plain());

@@ -2972,11 +2972,12 @@ impl App {
         if jobs.is_empty() {
             return;
         }
+        // 7-Zip unpacks the other formats, and nothing of them is checked
+        let checked = archive::fileguard().is_some() && jobs.iter().all(|j| archive::guarded_format(&j.archive));
         for j in jobs {
             self.transfers.push_extract(ctx, j);
         }
-        self.status =
-            if archive::fileguard().is_some() { "Extracting (Heimdall checks each file)...".into() } else { "Extracting...".into() };
+        self.status = if checked { "Extracting (Heimdall checks each file)..." } else { "Extracting..." }.into();
     }
 
     /// The pop-up for an archive Heimdall refused: Allow runs that one extraction again with `--allow-large`; Don't allow and OK
@@ -3793,20 +3794,13 @@ impl App {
                     }
                     let mut errs = vec![];
                     let mut files = vec![];
+                    let mut folders = vec![];
                     for src in &paths {
                         if let Some((arc, inner)) = archive::split(src).filter(|(_, inner)| !inner.is_empty()) {
                             // Copying out of an archive extracts (an archive file itself is copied as a file). (Cut is blocked above.)
-                            let is_dir = archive::list_cached(&arc)
-                                .ok()
-                                .and_then(|l| l.into_iter().find(|e| e.path == inner))
-                                .map(|e| e.is_dir)
-                                .unwrap_or(false);
-                            let r = if is_dir {
-                                archive::extract_entry(&arc, &inner, &dest)
-                            } else {
-                                archive::extract_file_flat(&arc, &inner, &dest).map(|_| ())
-                            };
-                            if let Err(e) = r {
+                            if let Some(folder) = folder_from_archive(&arc, &inner, &dest) {
+                                folders.push(folder);
+                            } else if let Err(e) = archive::extract_file_flat(&arc, &inner, &dest) {
                                 errs.push(format!("{inner}: {e}"));
                             }
                         } else {
@@ -3816,6 +3810,7 @@ impl App {
                     if cut {
                         self.clipboard = None;
                     }
+                    self.start_extract(ctx, folders);
                     if !errs.is_empty() {
                         self.status = errs.join("; ");
                     }
@@ -5227,6 +5222,53 @@ fn ui_pane(
 fn tab_with(open: &[PathBuf], folder: &Path) -> Option<usize> {
     let same = |a: &Path| a.components().eq(folder.components());
     open.iter().position(|t| same(t))
+}
+
+/// A folder copied out of an archive, as the transfer that unpacks it into `dest`: like Extract's, so what Heimdall refuses and
+/// the files not fully scanned are shown the same way. None for a single file. Many ZIPs have a folder only as the start of its
+/// files' names, without an entry of its own.
+fn folder_from_archive(arc: &Path, inner: &str, dest: &Path) -> Option<transfers::ExtractSpec> {
+    let under = format!("{inner}/");
+    let is_dir = |e: &archive::ArcEntry| (e.is_dir && e.path == inner) || e.path.starts_with(&under);
+    archive::list_cached(arc).ok()?.iter().any(is_dir).then(|| transfers::ExtractSpec {
+        archive: arc.to_path_buf(),
+        dest: dest.to_path_buf(),
+        inner: inner.to_string(),
+        here: false,
+        allow_large: false,
+    })
+}
+
+#[cfg(test)]
+mod archive_paste_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_pasted_out_of_an_archive_is_a_transfer_and_a_file_is_not() {
+        if archive::find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
+        let d = std::env::temp_dir().join(format!("minos-paste-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("trip/photos")).unwrap();
+        std::fs::write(d.join("trip/photos/a.txt"), "a").unwrap();
+        let zip = d.join("trip.zip");
+        archive::create(&zip, &[d.join("trip")], Format::Zip, &mut |_| {}).unwrap();
+        let spec = folder_from_archive(&zip, "trip/photos", &d.join("to")).expect("a transfer");
+        assert_eq!((spec.archive, spec.dest, spec.inner.as_str()), (zip.clone(), d.join("to"), "trip/photos"));
+        assert!(!spec.here && !spec.allow_large);
+        assert!(folder_from_archive(&zip, "trip/photos/a.txt", &d).is_none());
+        // a folder without an entry of its own is one too
+        let made = std::process::Command::new(archive::find_7z().unwrap())
+            .args(["a", "-tzip", "bare.zip", "trip/photos/a.txt"])
+            .current_dir(&d)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let bare = d.join("bare.zip");
+        assert!(archive::list(&bare).unwrap().iter().all(|e| !e.is_dir), "only the file is listed");
+        assert_eq!(folder_from_archive(&bare, "trip", &d).map(|s| s.inner), Some("trip".into()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
 
 #[cfg(test)]

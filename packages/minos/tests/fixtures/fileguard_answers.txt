@@ -1,0 +1,25 @@
+# What the real `heimdall-fileguard extract --json` answered, one answer a line: WHICH CASE EXIT DOCUMENT.
+# "older" is the version before HEI-100 and HEI-102 (1.1.0), "newer" the one with them. OUTDIR stands for the folder it was given.
+# full, room, nearly-full: a disk of 2 MiB (room and nearly-full with --allow-large); sandbox: no process could be started;
+# xz: no xz installed; folder: a read-only disk; damaged: a ZIP cut short; many, very-many: ZIPs of 10,001 and 100,001 files;
+# partly-scanned: a file of 257 MiB beside a small one, with ClamAV and --allow-large; no-scanner: without ClamAV.
+older full 1 {"files":[],"kind":"other","refused":"the files could not be written: No space left on device (os error 28)","skipped":[]}
+older sandbox 1 {"files":[],"kind":"other","refused":"the sandboxed check could not start: Resource temporarily unavailable (os error 11)","skipped":[]}
+older xz 1 {"files":[],"kind":"other","refused":"xz is not installed, so this archive cannot be opened","skipped":[]}
+older folder 2 {"files":[],"kind":"other","refused":"OUTDIR could not be made: Read-only file system (os error 30)","skipped":[]}
+older damaged 1 {"files":[],"kind":"other","refused":"not a readable ZIP file: no end record","skipped":[]}
+older many 1 {"allowable":true,"files":[],"kind":"bomb","limit":"entries","max":10000,"refused":"it holds more than 10000 files","skipped":[],"value":10001}
+older very-many 1 {"files":[],"kind":"other","refused":"not a readable ZIP file: too many entries","skipped":[]}
+older partly-scanned 0 {"files":[{"clamav":"clean","name":"holiday/notes.txt","path":"OUTDIR/holiday/notes.txt","reasons":[],"size":5,"verdict":"ok"},{"clamav":"not-fully-scanned","name":"holiday/film.mkv","path":"OUTDIR/holiday/film.mkv","reasons":["not fully scanned by ClamAV: ClamAV could not scan it (Virus(es) detected)"],"size":269484032,"verdict":"warn"}],"refused":null,"skipped":[]}
+older no-scanner 0 {"files":[{"clamav":"unavailable","name":"holiday/notes.txt","path":"OUTDIR/holiday/notes.txt","reasons":[],"size":3,"verdict":"ok"},{"clamav":"unavailable","name":"holiday/film.mkv","path":"OUTDIR/holiday/film.mkv","reasons":[],"size":3,"verdict":"ok"}],"refused":null,"skipped":[]}
+newer full 1 {"files":[],"kind":"write","refused":"the files could not be written: No space left on device (os error 28)","skipped":[]}
+newer room 1 {"files":[],"kind":"write","refused":"the files could not be written: it unpacks to 4 MiB and there is room for 1 MiB on that disk","skipped":[]}
+newer nearly-full 1 {"files":[],"kind":"write","refused":"the files could not be written: the disk is nearly full (102 KiB are always left free)","skipped":[]}
+newer sandbox 1 {"files":[],"kind":"write","refused":"the sandboxed check could not start: Resource temporarily unavailable (os error 11)","skipped":[]}
+newer xz 1 {"files":[],"kind":"write","refused":"xz is not installed, so this archive cannot be opened","skipped":[]}
+newer folder 2 {"files":[],"kind":"write","refused":"OUTDIR could not be made: Read-only file system (os error 30)","skipped":[]}
+newer damaged 1 {"files":[],"kind":"other","refused":"not a readable ZIP file: no end record","skipped":[]}
+newer many 1 {"allowable":true,"files":[],"kind":"bomb","limit":"entries","max":10000,"refused":"it holds more than 10000 files","skipped":[],"value":10001}
+newer very-many 1 {"allowable":false,"files":[],"kind":"bomb","limit":"entries","max":10000,"refused":"it holds more than 10000 files","skipped":[],"value":100001}
+newer partly-scanned 0 {"files":[{"clamav":"clean","name":"holiday/notes.txt","path":"OUTDIR/holiday/notes.txt","reasons":[],"size":5,"verdict":"ok"},{"clamav":"not-fully-scanned","name":"holiday/film.mkv","path":"OUTDIR/holiday/film.mkv","reasons":["not fully scanned by ClamAV: ClamAV could not scan it (Virus(es) detected)"],"size":269484032,"verdict":"warn"}],"refused":null,"scan":"partial","skipped":[]}
+newer no-scanner 0 {"files":[{"clamav":"unavailable","name":"holiday/notes.txt","path":"OUTDIR/holiday/notes.txt","reasons":[],"size":3,"verdict":"ok"},{"clamav":"unavailable","name":"holiday/film.mkv","path":"OUTDIR/holiday/film.mkv","reasons":[],"size":3,"verdict":"ok"}],"refused":null,"skipped":[]}

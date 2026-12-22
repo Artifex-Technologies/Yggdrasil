@@ -86,6 +86,8 @@ pub struct Progress {
     pub log: Mutex<FileLog>,
     /// An extraction that Heimdall's file guard refused: why (for a window to explain; set by `archive`).
     pub refused: Mutex<Option<crate::archive::Refusal>>,
+    /// The files of an extraction that the virus scanner did not check in full, by where they were put (set by `archive`).
+    pub unscanned: Mutex<Vec<PathBuf>>,
 }
 
 /// What became of one file (or folder) of a transfer.
@@ -103,6 +105,8 @@ pub enum FileState {
     Skipped,
     /// Left alone because the same file was already there.
     Same,
+    /// Unpacked from an archive, but the virus scanner did not check all of it.
+    PartlyScanned,
     /// Cancel stopped it halfway (the half-written copy was removed).
     Stopped,
     /// It could not be copied or moved: why.
@@ -119,6 +123,7 @@ impl FileState {
             FileState::KeptBoth => "Kept both: the new one has a number",
             FileState::Skipped => "Skipped",
             FileState::Same => "Already there",
+            FileState::PartlyScanned => "Unpacked, but not fully scanned for viruses",
             FileState::Stopped => "Stopped",
             FileState::Failed(why) => why,
         }
@@ -159,6 +164,8 @@ pub struct FileLog {
     /// How many were skipped and how many were already there (all of them, not only those kept).
     pub skipped: u64,
     pub same: u64,
+    /// The files of an extraction that the virus scanner did not check in full (all of them, not only those kept).
+    pub unscanned: u64,
 }
 
 impl FileLog {
