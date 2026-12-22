@@ -1869,8 +1869,7 @@ fi
         let state = yggdrasil_conf::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
         let tpm2 = secure_boot::tpm2(std::path::Path::new(&self.host.tpm));
         let sbctl = py::exists(&self.t("/usr/bin/sbctl"));
-        // sbctl's key folders: /var/lib/sbctl alone is no sign (its package hook makes it, with empty lists, in every image)
-        let keys = secure_boot::KEYS_DIRS.iter().any(|d| py::lexists(&self.t(d)));
+        let keys = yggdrasil_conf::secure_boot::own_keys(std::path::Path::new(&self.t("/")));
         // the OS's own folder there is GRUB's (grub-install writes it again); systemd-boot never writes it, so on systemd-boot it
         // is an earlier install's GRUB, whose system may still be there, and counts as another system's
         let ours = match self.os.boot_loader {

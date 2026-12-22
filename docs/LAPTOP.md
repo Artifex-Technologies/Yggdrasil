@@ -33,10 +33,13 @@ tests), not on a laptop.
 
 ## Fingerprint reader
 
-fprintd and libfprint are an online component (Agora's "Fingerprint reader"; the installer ticks it when a reader libfprint
-supports is plugged in). Until Secure Boot is on and the system disk is encrypted, a finger cannot be added and sudo
-cannot take one; Settings says which is missing. Then Settings > Users > Fingerprint enrols a finger (fprintd asks for your password through the polkit
-agent) and removes them. **Fingerprint for sudo** is a switch there, off until you turn it on: `pkexec
+fprintd and libfprint are an online component (Agora's "Fingerprint reader"; an OS's installer can offer it, ticked when a
+reader libfprint supports is plugged in). Until Secure Boot is on and the system disk is encrypted, a finger cannot be added and
+sudo cannot take one; Settings says which is missing. On a system without Secure Boot keys of its own (sbctl's folder,
+`/var/lib/sbctl/keys`, which the check sees without root: `yggdrasil_conf::secure_boot::own_keys`) it says only that the reader
+cannot be used on this system yet, and never to wait for Secure Boot: nothing there is signed, so with Secure Boot switched on in
+the firmware the system might not start. With Secure Boot on and the disk encrypted, Settings > Users > Fingerprint enrols a finger (fprintd asks for your password
+through the polkit agent) and removes them. **Fingerprint for sudo** is a switch there, off until you turn it on: `pkexec
 /usr/lib/yggdrasil/fingerprint sudo on` (`org.yggdrasil.fingerprint.sudo`, an administrator's password every time) puts a
 marker line and `auth sufficient pam_fprintd.so` at the top of /etc/pam.d/sudo; "sufficient", so no finger (Ctrl+C, the time
 running out, no reader) falls through to the password as before. `sudo off` takes exactly those two lines out.
