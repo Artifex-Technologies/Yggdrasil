@@ -620,6 +620,33 @@ mod visibility_tests {
         assert!(!without.iter().any(|t| t == "Malware scan" || t.contains("ClamAV")), "{without:?}");
     }
 
+    /// Security > the monitor: each alert says how serious it is in words, not by its dot's colour alone (YGG-503).
+    #[test]
+    fn an_alert_says_its_severity_in_words() {
+        let pal = yggdrasil_ui::theme::palette(false);
+        let alert = |severity: &str| security::Alert {
+            time: 0,
+            detector: format!("check-{severity}"),
+            severity: severity.into(),
+            summary: "Something happened".into(),
+            process: String::new(),
+            remote: String::new(),
+            explain: None,
+            attack: vec![],
+        };
+        let mut app = App::bare();
+        app.sec_filter = 0; // everything
+        let alerts = ["critical", "warning", "info"].map(alert).to_vec();
+        app.data.security = Some(security::Overview { name: "Monitor".into(), running: true, alerts, ..security::Overview::default() });
+        let drawn = texts(|ui| {
+            let c = ui.ctx().clone();
+            app.page_monitor(ui, &pal, &c);
+        });
+        for line in ["Critical · check-critical", "Warning · check-warning", "Note · check-info"] {
+            assert!(drawn.iter().any(|t| t.starts_with(line)), "{line:?} not drawn: {drawn:?}");
+        }
+    }
+
     /// The Privacy card: a row only for what is installed (Heimdall's private microphone, its guard and clean copies, the
     /// apps' network rules); the look-alike warnings are Yggdrasil's own and always there.
     #[test]
@@ -4155,16 +4182,17 @@ impl App {
                 ui::row(ui, pal, false, "Nothing to show", Some("No alerts at this level"), |_| {});
             }
             for a in shown {
-                let color = match a.severity.as_str() {
-                    "critical" => pal.red,
-                    "warning" => pal.amber,
-                    _ => pal.dim,
+                // the word too: the dot's red and amber differ by hue alone in the light style
+                let (color, severity) = match a.severity.as_str() {
+                    "critical" => (pal.red, "Critical"),
+                    "warning" => (pal.amber, "Warning"),
+                    _ => (pal.dim, "Note"),
                 };
                 let text: String = a.summary.chars().take(160).collect();
                 let key = (a.time, a.detector.clone());
                 let open = self.sec_open.as_ref() == Some(&key);
                 let mut toggle = false;
-                ui::row(ui, pal, false, &text, Some(&format!("{} · {}", a.detector, security::ago(a.time, now))), |ui| {
+                ui::row(ui, pal, false, &text, Some(&format!("{severity} · {} · {}", a.detector, security::ago(a.time, now))), |ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                     ui.painter().circle_filled(rect.center(), 5.0, color);
                     // the monitor's own explanation, in plain words (no AI needed)

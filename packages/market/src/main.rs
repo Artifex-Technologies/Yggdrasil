@@ -1462,26 +1462,11 @@ impl App {
                 .and_then(|id| names::exec_of(&id))
                 .map(|x| names::program_of_exec(&x))
                 .filter(|p| !p.is_empty());
-            egui::Frame::new()
-                .fill(self.pal.amber.gamma_multiply(0.12))
-                .stroke(Stroke::new(1.0, self.pal.amber))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(egui::Margin::same(12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new("Look-alike name").strong().color(self.pal.amber));
-                    ui.label(format!("This name may be imitating another app. {}", f.words));
-                    let mut what = format!("What it really is: {}, from {}.", names::what_it_is(&e), e.from);
-                    if let Some(p) = program {
-                        what.push_str(&format!(" It starts {p}."));
-                    }
-                    ui.label(RichText::new(what).size(12.5).color(self.pal.dim));
-                    ui.label(
-                        RichText::new(format!("Its name as written: {}", yggdrasil_ui::lookalike::visible(&e.name)))
-                            .size(12.5)
-                            .color(self.pal.dim),
-                    );
-                });
+            let mut what = format!("What it really is: {}, from {}.", names::what_it_is(&e), e.from);
+            if let Some(p) = program {
+                what.push_str(&format!(" It starts {p}."));
+            }
+            lookalike_panel(ui, &self.pal, &f.words, &what, &yggdrasil_ui::lookalike::visible(&e.name));
             ui.add_space(8.0);
         }
         let can_remove = installed && !e.preinstalled && catalog::remove_script(&e).is_some();
@@ -1555,11 +1540,12 @@ impl App {
         }
         ui.add_space(14.0);
         if !e.reviewed {
-            egui::Frame::new().fill(self.pal.amber.gamma_multiply(0.18)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(format!("{} has not reviewed this app", catalog::os_name())).strong());
-                ui.label(RichText::new(format!("It comes from a catalog or repository that is not {}'s own. Whether it works, and whether it is safe, is up to you: look at where it comes from before you install it.", catalog::os_name())).color(self.pal.dim));
-            });
+            caution_panel(
+                ui,
+                &self.pal,
+                &format!("{} has not reviewed this app", catalog::os_name()),
+                &format!("It comes from a catalog or repository that is not {}'s own. Whether it works, and whether it is safe, is up to you: look at where it comes from before you install it.", catalog::os_name()),
+            );
             ui.add_space(10.0);
         }
         if !e.note.is_empty() {
@@ -1789,11 +1775,12 @@ impl App {
         }
         let _ = refetch;
         self.section(ui, "Add a source", None);
-        egui::Frame::new().fill(self.pal.amber.gamma_multiply(0.18)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(format!("Sources you add are not tested or reviewed by {}", catalog::os_name())).strong());
-            ui.label(RichText::new("Their apps can do anything your account can do. Add a source only if you trust who runs it, and look at an app before you install it. Whether something works, and whether it is safe, is up to you.").color(self.pal.dim));
-        });
+        caution_panel(
+            ui,
+            &self.pal,
+            &format!("Sources you add are not tested or reviewed by {}", catalog::os_name()),
+            "Their apps can do anything your account can do. Add a source only if you trust who runs it, and look at an app before you install it. Whether something works, and whether it is safe, is up to you.",
+        );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_sized([60.0, 24.0], egui::Label::new("Name"));
@@ -1938,6 +1925,36 @@ fn gradient_rounded(painter: &egui::Painter, rect: Rect, radius: f32, color_at: 
         mesh.add_triangle(0, 1 + i as u32, 1 + ((i + 1) % pts.len()) as u32);
     }
     painter.add(egui::Shape::mesh(mesh));
+}
+
+/// A caution on an amber-tinted panel: what is not reviewed or tested, and what that means. In the text colour, since the grey
+/// does not read on the tint (YGG-503).
+fn caution_panel(ui: &mut egui::Ui, pal: &Palette, title: &str, body: &str) {
+    egui::Frame::new().fill(pal.amber.gamma_multiply(0.18)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(
+        ui,
+        |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).strong());
+            ui.label(body);
+        },
+    );
+}
+
+/// The panel of an app whose name imitates another: `why`, `what` it really is, and its `name` with every character shown. In
+/// the text colour, as `caution_panel`.
+fn lookalike_panel(ui: &mut egui::Ui, pal: &Palette, why: &str, what: &str, name: &str) {
+    egui::Frame::new()
+        .fill(pal.amber.gamma_multiply(0.12))
+        .stroke(Stroke::new(1.0, pal.amber))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Look-alike name").strong().color(pal.amber));
+            ui.label(format!("This name may be imitating another app. {why}"));
+            ui.label(RichText::new(what).size(12.5));
+            ui.label(RichText::new(format!("Its name as written: {name}")).size(12.5));
+        });
 }
 
 /// `text` cut with an ellipsis to fit `width` points.
@@ -2296,6 +2313,37 @@ fn desktop_id(e: &Entry) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// YGG-503: every text on Agora's amber-tinted panels reads at 4.5:1 on the tint as drawn over the page, in both styles.
+    #[test]
+    fn the_amber_panels_read_in_both_styles() {
+        use super::*;
+        for (dark, lines) in [(true, 2), (true, 4), (false, 2), (false, 4)] {
+            let pal = theme::palette_with(dark, None, false);
+            let ctx = egui::Context::default();
+            theme::apply(&ctx, dark, None);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| match lines {
+                2 => caution_panel(ui, &pal, "Not reviewed", "Look at where it comes from"),
+                _ => lookalike_panel(ui, &pal, "A letter is Cyrillic.", "What it really is: an app.", "Steam"),
+            });
+            out.textures_delta.clear();
+            let tint = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) => Some(r.fill),
+                _ => None,
+            });
+            let back = pal.bg.blend(tint.expect("the panel's fill"));
+            let mut read = 0;
+            for s in &out.shapes {
+                let egui::Shape::Text(t) = &s.shape else { continue };
+                // a text with no colour of its own is drawn in the fallback: the style's text colour
+                let own = t.galley.job.sections[0].format.color;
+                let r = theme::contrast(if own == Color32::PLACEHOLDER { t.fallback_color } else { own }, back);
+                assert!(r >= 4.5, "dark {dark}, {:?}: {r:.2}:1", t.galley.text());
+                read += 1;
+            }
+            assert_eq!(read, lines, "dark {dark}: every text checked");
+        }
+    }
+
     #[test]
     fn a_history_line_starts_with_a_capital_whatever_its_first_letter() {
         // the history file is read as written: an empty or a multi-byte first letter once panicked the page (YGG-404)

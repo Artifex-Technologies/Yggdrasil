@@ -83,7 +83,12 @@ beside it (through yggdrasil-wm; packages/compositor/README.md, "The magnifier")
 switch there gives the egui apps a black-and-white palette (`yggdrasil_ui::theme::palette_with`): text and dim text at least
 7:1 on every background, lines 3:1, status colours 4.5:1, the chosen accent moved toward white or black until it reads at 7:1,
 buttons and fields outlined; `the_high_contrast_palettes_meet_the_contrast_levels` checks every pair on both styles with six
-accents. It follows the switch without a restart. Missing: sticky, slow and bounce keys, mono audio (item 7 below).
+accents. It follows the switch without a restart. In the usual light style the amber of warnings and notes has at least 4.5:1
+too, on every surface it is written on (`the_light_amber_reads_on_every_surface`); on a selected row, whose colour comes from
+the accent, it gives way to the text colour where it would not read (`Palette::amber_on_select`). Agora's amber-tinted cautions
+are written in the text colour, not the grey (`the_amber_panels_read_in_both_styles`), and Settings > Security says in words how
+serious each alert is, beside its coloured dot (`an_alert_says_its_severity_in_words`). Missing: sticky, slow and bounce keys,
+mono audio (item 7 below).
 
 ## What each piece does today
 
