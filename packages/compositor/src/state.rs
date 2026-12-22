@@ -1520,6 +1520,15 @@ impl App {
         Some(Move::new(window, origin, pressed))
     }
 
+    /// The resize of a window by its `edges` (grabs.rs). None for a full screen window, which stays as it is (YGG-501).
+    pub fn resize_of(&self, window: Window, edges: ResizeEdge) -> Option<Resize> {
+        if full_screen_ahead(&window) {
+            return None;
+        }
+        let (origin, size) = (self.space.element_location(&window)?, window_size(&window));
+        Some(Resize::new(window, edges, origin, size))
+    }
+
     /// A laid out window is dragged out of its place (grabs.rs): a maximized or snapped one has its earlier size again, and
     /// where windows tile it floats, as with Super+T (a tile at the size it has; the others take its room).
     pub fn drag_out(&mut self, w: &Window) {
@@ -3127,13 +3136,12 @@ impl App {
         let Some(surface) = surface_of(&window) else { return false };
         let pointer = self.pointer.clone();
         let start = smithay::input::pointer::GrabStartData { focus: None, button, location: pos };
+        // a full screen window's program gets the press
         if button == 0x110 {
-            // a full screen window's program gets the press
             let Some(what) = self.move_of(window, pos) else { return false };
             self.activate_surface(&surface);
             pointer.set_grab(self, ByButton { start, what }, serial, Focus::Clear);
         } else {
-            self.activate_surface(&surface);
             let size = window_size(&window);
             let (right, bottom) = (pos.x - loc.x as f64 > size.w as f64 / 2.0, pos.y - loc.y as f64 > size.h as f64 / 2.0);
             let edges = match (right, bottom) {
@@ -3142,7 +3150,9 @@ impl App {
                 (false, true) => ResizeEdge::BottomLeft,
                 (false, false) => ResizeEdge::TopLeft,
             };
-            pointer.set_grab(self, ByButton { start, what: Resize { window, edges, origin: loc, size } }, serial, Focus::Clear);
+            let Some(what) = self.resize_of(window, edges) else { return false };
+            self.activate_surface(&surface);
+            pointer.set_grab(self, ByButton { start, what: what.anywhere() }, serial, Focus::Clear);
         }
         true
     }
@@ -3158,10 +3168,9 @@ impl App {
         let start = smithay::input::pointer::GrabStartData { focus: None, button, location: pos };
         if let Some((window, edges)) = self.edge_at(pos) {
             let Some(surface) = surface_of(&window) else { return false };
+            let Some(what) = self.resize_of(window, edges) else { return false };
             self.activate_surface(&surface);
-            let origin = self.space.element_location(&window).unwrap_or_default();
-            let size = window_size(&window);
-            pointer.set_grab(self, ByButton { start, what: Resize { window, edges, origin, size } }, serial, Focus::Clear);
+            pointer.set_grab(self, ByButton { start, what }, serial, Focus::Clear);
             return true;
         }
         let Some((window, hit)) = self.bar_at(pos) else { return false };
@@ -4724,9 +4733,9 @@ impl XdgShellHandler for App {
         let (Some(press), Some(window)) = (self.own_press(&surface, serial), self.window_of(&surface)) else {
             return;
         };
-        let origin = self.space.element_location(&window).unwrap_or_default();
-        let size = window_geometry(&window).size;
-        self.follow_press(press, serial, Resize { window, edges, origin, size });
+        if let Some(what) = self.resize_of(window, edges) {
+            self.follow_press(press, serial, what);
+        }
     }
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {

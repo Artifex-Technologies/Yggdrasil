@@ -605,6 +605,130 @@ fn super_drag_takes_a_maximized_window_back_to_its_size() {
     assert_eq!(drawn(&comp, &mut a, &aw), (400, 200, 400, 300), "the pointer in its middle, as it was");
 }
 
+/// Super and the right button pressed at `from`, moved 3 pixels (nothing happens to a window that is laid out) and then to `to`.
+fn super_resize(comp: &Compositor, c: &mut Client, from: (i32, i32), to: (i32, i32)) {
+    let before = comp.window("test.a").unwrap().rect();
+    comp.must(&format!("pointer {} {}", from.0, from.1));
+    comp.must("key-down super");
+    comp.must("press right");
+    comp.must(&format!("pointer {} {}", from.0 + 2, from.1 + 2));
+    c.roundtrip();
+    assert_eq!(comp.window("test.a").unwrap().rect(), before, "not taken out of its place by a few pixels");
+    comp.must(&format!("pointer {} {}", to.0, to.1));
+    comp.must("release right");
+    comp.must("key-up super");
+}
+
+/// YGG-501: Super+right-drag on a maximized window restores it first (its earlier place and size, no longer maximized) and
+/// resizes it from there, by the corner nearest to the press; the far corner stays where it was.
+#[test]
+fn super_right_drag_restores_a_maximized_window_and_then_resizes_it() {
+    let _l = limit(60, "Super+right-drag on a maximized window");
+    let (comp, mut a, aw) = own_title_bar(|_| {});
+    let max = maximized_in((0, 0, 1000, 600));
+    aw.toplevel.set_maximized();
+    assert_eq!(drawn(&comp, &mut a, &aw), max);
+    // the bottom right corner, 60 and 40 out
+    super_resize(&comp, &mut a, (700, 400), (760, 440));
+    a.until("told it is not maximized", |st| !st.wins[aw.index].states.contains(&MAXIMIZED));
+    assert_eq!(drawn(&comp, &mut a, &aw), (100, 100, 460, 340), "400x300 at 100,100 again, and larger");
+    assert!(!comp.window("test.a").unwrap().has("maximized"));
+    // maximized again: the top left corner, 30 and 20 in
+    aw.toplevel.set_maximized();
+    assert_eq!(drawn(&comp, &mut a, &aw), max);
+    super_resize(&comp, &mut a, (300, 200), (330, 220));
+    a.until("told it is not maximized again", |st| !st.wins[aw.index].states.contains(&MAXIMIZED));
+    assert_eq!(drawn(&comp, &mut a, &aw), (130, 120, 430, 320), "its bottom right corner where it was");
+}
+
+/// A window snapped to a half is restored and resized the same way.
+#[test]
+fn super_right_drag_restores_a_snapped_window_and_then_resizes_it() {
+    let _l = limit(60, "Super+right-drag on a snapped window");
+    let (comp, mut a, aw) = own_title_bar(|_| {});
+    comp.must("key super+Left");
+    assert_eq!(drawn(&comp, &mut a, &aw), (0, 0, 500, 600));
+    super_resize(&comp, &mut a, (400, 500), (450, 530));
+    a.until("told it is not snapped", |st| !st.wins[aw.index].states.contains(&TILED_LEFT));
+    assert_eq!(drawn(&comp, &mut a, &aw), (100, 100, 450, 330));
+}
+
+/// Dragged by its edge, a snapped window stays where it is and the edge goes with the pointer.
+#[test]
+fn a_snapped_window_dragged_by_its_edge_is_resized_where_it_is() {
+    let _l = limit(60, "the edge of a snapped window");
+    let (comp, mut a, aw) = own_title_bar(|_| {});
+    comp.must("key super+Left");
+    assert_eq!(drawn(&comp, &mut a, &aw), (0, 0, 500, 600));
+    let serial = press_on(&comp, &mut a, &aw, (498, 300));
+    aw.toplevel.resize(&a.seat, serial, ResizeEdge::Right);
+    a.roundtrip();
+    comp.must("pointer 548 300");
+    comp.must("release");
+    assert_eq!(drawn(&comp, &mut a, &aw), (0, 0, 550, 600));
+}
+
+/// A window maximized in the middle of a Super+right-drag leaves maximize with the next movement, without the distance dragged
+/// before it counted a second time.
+#[test]
+fn a_window_maximized_in_the_middle_of_a_resize_does_not_jump() {
+    let _l = limit(60, "maximized in the middle of a resize");
+    let (comp, mut a, aw) = own_title_bar(|_| {});
+    comp.must("pointer 400 300");
+    comp.must("key-down super");
+    comp.must("press right");
+    comp.must("pointer 500 350");
+    assert_eq!(drawn(&comp, &mut a, &aw), (100, 100, 500, 350));
+    aw.toplevel.set_maximized();
+    assert_eq!(drawn(&comp, &mut a, &aw), maximized_in((0, 0, 1000, 600)));
+    comp.must("pointer 501 350");
+    comp.must("pointer 511 360");
+    comp.must("release right");
+    comp.must("key-up super");
+    a.until("told it is not maximized", |st| !st.wins[aw.index].states.contains(&MAXIMIZED));
+    assert_eq!(drawn(&comp, &mut a, &aw), (100, 100, 510, 360));
+}
+
+/// A window maximized since it opened has no earlier size: it is resized from the one it has.
+#[test]
+fn super_right_drag_resizes_a_window_maximized_since_it_opened_from_the_size_it_has() {
+    let _l = limit(60, "Super+right-drag on a window opened maximized");
+    let comp = Compositor::start(&["--size", "1000x600"]);
+    let mut a = comp.connect();
+    let _ = a.input();
+    let aw = a.window("test.a", "A");
+    aw.toplevel.set_maximized();
+    let max = maximized_in((0, 0, 1000, 600));
+    assert_eq!(drawn(&comp, &mut a, &aw), max);
+    super_resize(&comp, &mut a, (700, 400), (600, 350));
+    a.until("told it is not maximized", |st| !st.wins[aw.index].states.contains(&MAXIMIZED));
+    let r = drawn(&comp, &mut a, &aw);
+    assert_eq!((r.2, r.3), (max.2 - 100, max.3 - 50), "{r:?}");
+}
+
+/// A full screen window is not resized: Super+right-drag leaves it as it is and its press goes to the program, and the
+/// program's own request is refused.
+#[test]
+fn a_full_screen_window_is_not_resized() {
+    let _l = limit(60, "resizing a full screen window");
+    let (comp, mut a, aw) = own_title_bar(|_| {});
+    aw.toplevel.set_fullscreen(None);
+    let full = (0, 0, 1000, 600);
+    assert_eq!(drawn(&comp, &mut a, &aw), full);
+    a.state.button_serial = 0;
+    super_resize(&comp, &mut a, (700, 400), (600, 300));
+    a.until("the program hears the press", |st| st.button_serial != 0);
+    assert_eq!(a.state.wins[aw.index].size, (1000, 600), "asked for no other size");
+    assert_eq!(drawn(&comp, &mut a, &aw), full, "by Super+right-drag");
+    let serial = press_on(&comp, &mut a, &aw, (995, 595));
+    aw.toplevel.resize(&a.seat, serial, ResizeEdge::BottomRight);
+    a.roundtrip();
+    comp.must("pointer 800 400");
+    comp.must("release");
+    assert_eq!(drawn(&comp, &mut a, &aw), full, "nor by its own request");
+    assert!(comp.window("test.a").unwrap().has("fullscreen"));
+}
+
 /// An X11 window (a Windows program's, Steam's) dragged by its own title bar while maximized: its _NET_WM_STATE loses
 /// maximized, and it has its earlier size under the pointer.
 #[test]
