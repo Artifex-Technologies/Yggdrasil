@@ -1814,7 +1814,7 @@ pub fn background(pic: &Picture) -> (u8, u8, u8) {
 // Each program runs with nothing of the running desktop: an empty environment but for PATH=/usr/bin (a test may give its own),
 // the compositor's private runtime folder and home, its Wayland socket, a session bus of the test's own (no service
 // activation), and empty folders in place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice) and
-// of /proc for the wallpaper slideshow's game-time check (YGGDRASIL_PANEL_PROC). It dies with the test.
+// of /proc for the panel's game-time check and its watch on nearly full drives (YGGDRASIL_PANEL_PROC). It dies with the test.
 
 /// The dock's file for "nothing pinned": an app that is not installed (the dock leaves it out). A file with no app at all
 /// falls back to the system's default list (/usr/share/yggdrasil/dock), which a machine with Yggdrasil installed has.
