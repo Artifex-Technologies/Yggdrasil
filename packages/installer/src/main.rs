@@ -186,6 +186,8 @@ enum CloseAsk {
 #[derive(Clone, Debug, PartialEq)]
 enum Report {
     Step(usize, usize, String),
+    /// How much of a step is done (0 to 1) and what it is doing, from the step that follows its programs (YGG-280).
+    Progress(usize, f32, String),
     Info(String),
     Warn(String),
     Error(String),
@@ -214,6 +216,13 @@ fn parse_report(line: &str) -> Option<Report> {
             };
             Some(Report::Step(n, total, text.to_string()))
         }
+        // `PROGRESS n P text`: P percent of step n
+        "PROGRESS" => {
+            let mut it = rest.splitn(3, ' ');
+            let n = it.next()?.parse().ok()?;
+            let percent = it.next()?.parse::<f32>().ok().filter(|p| p.is_finite())?;
+            Some(Report::Progress(n, percent.clamp(0.0, 100.0) / 100.0, it.next().unwrap_or("").to_string()))
+        }
         "INFO" => Some(Report::Info(rest.to_string())),
         "WARN" => Some(Report::Warn(rest.to_string())),
         "ERROR" => Some(Report::Error(rest.to_string())),
@@ -221,6 +230,16 @@ fn parse_report(line: &str) -> Option<Report> {
         "READY" => Some(Report::Ready),
         _ => None,
     }
+}
+
+/// The bar on the Installing page: the steps before this one, and as much of this one's equal share as the program said is
+/// done (`progress`: a step and how much of it); a step it says nothing of counts as half done.
+fn bar(step: usize, total: usize, progress: (usize, f32)) -> f32 {
+    if total == 0 {
+        return 0.0;
+    }
+    let done = if progress.0 == step { progress.1 } else { 0.5 };
+    (step.saturating_sub(1) as f32 + done) / total as f32
 }
 
 /// Runs the install program (`argv`: pkexec, the program, its arguments; no password is ever among them) with `input` on its
@@ -851,6 +870,10 @@ struct App {
     /// The Disk page's "Erase and start copying" question is on screen.
     confirm_erase: bool,
     step: (usize, usize, String),
+    /// The step the install program last said how much of is done, and how much (`bar`).
+    progress: (usize, f32),
+    /// What it is doing, by its last INFO or PROGRESS line.
+    doing: String,
     log: Vec<Report>,
     failed: Option<String>,
     /// Every line the install program wrote (standard output and error) and the window's own lines about it, kept across tries
@@ -1122,6 +1145,8 @@ impl App {
             ready: false,
             confirm_erase: false,
             step: (0, 0, String::new()),
+            progress: (0, 0.0),
+            doing: String::new(),
             log: vec![],
             failed: None,
             install_log: install_log.clone(),
@@ -2059,6 +2084,8 @@ impl App {
         // the log itself is kept for the next try; what the last save said is not
         self.save_log = None;
         self.step = (0, 0, String::new());
+        self.progress = (0, 0.0);
+        self.doing.clear();
         self.reports = None;
         self.page = Page::Disk;
         self.started = false;
@@ -2157,12 +2184,11 @@ impl App {
     fn installing_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         heading(ui, pal, "Installing", "This takes a few minutes. Please keep the computer on.");
         let (n, total, text) = self.step.clone();
-        let frac = if total > 0 { (n.saturating_sub(1) as f32 + 0.5) / total as f32 } else { 0.0 };
-        ui.add(egui::ProgressBar::new(frac).desired_width(460.0).fill(pal.accent));
+        ui.add(egui::ProgressBar::new(bar(n, total, self.progress)).desired_width(460.0).fill(pal.accent));
         ui.add_space(6.0);
         ui.label(if total > 0 { format!("{text} ({n} of {total})") } else { "Starting...".into() });
-        if let Some(Report::Info(i)) = self.log.iter().rev().find(|r| matches!(r, Report::Info(_))) {
-            ui.label(RichText::new(i).color(pal.dim));
+        if !self.doing.is_empty() {
+            ui.label(RichText::new(&self.doing).color(pal.dim));
         }
         if let Some(e) = &self.failed {
             ui.add_space(12.0);
@@ -2381,9 +2407,23 @@ impl App {
         let Some(rx) = &self.reports else { return };
         while let Ok(r) = rx.try_recv() {
             match &r {
-                Report::Step(n, total, text) => self.step = (*n, *total, text.clone()),
+                Report::Step(n, total, text) => {
+                    self.step = (*n, *total, text.clone());
+                    // that was the step before
+                    self.doing.clear();
+                }
+                Report::Info(text) => self.doing = text.clone(),
+                Report::Progress(n, done, text) => {
+                    self.progress = (*n, *done);
+                    if !text.is_empty() {
+                        self.doing = text.clone();
+                    }
+                    continue;
+                }
                 Report::Error(e) => {
                     self.failed = Some(e.clone());
+                    // nothing is going on any more
+                    self.doing.clear();
                     // a failure while the later pages are answered is shown at once
                     self.page = Page::Installing;
                 }
@@ -3844,9 +3884,59 @@ mod tests {
         assert!(boot_layout_note(Loader::Grub, "us", "dvorak").unwrap().contains("us (dvorak)"));
         assert!(boot_layout_note(Loader::SystemdBoot, "fr", "").is_none(), "systemd-boot's image knows the keyboard");
         assert_eq!(parse_report("INFO copied 40%"), Some(Report::Info("copied 40%".into())));
+        // YGG-280: how much of the step is done; a line that is not one is no report
+        assert_eq!(
+            parse_report("PROGRESS 8 42.5000 installing firefox (3 of 12)"),
+            Some(Report::Progress(8, 0.425, "installing firefox (3 of 12)".into()))
+        );
+        assert_eq!(parse_report("PROGRESS 8 0.0000"), Some(Report::Progress(8, 0.0, String::new())));
+        assert_eq!(parse_report("PROGRESS 8 250 x"), Some(Report::Progress(8, 1.0, "x".into())), "never past the step");
+        for bad in ["PROGRESS", "PROGRESS 8", "PROGRESS 8 NaN x", "PROGRESS x 1 y"] {
+            assert_eq!(parse_report(bad), None, "{bad}");
+        }
         assert_eq!(parse_report("ERROR the disk is busy"), Some(Report::Error("the disk is busy".into())));
         assert_eq!(parse_report("DONE"), Some(Report::Done));
         assert_eq!(parse_report("random output"), None);
+    }
+
+    /// YGG-280: the install program's lines around step 8, one after the other as the window reads them: the bar never goes back
+    /// and stays inside the step's tenth, moving with each PROGRESS line, and the page says what is being done.
+    #[test]
+    fn the_bar_moves_with_the_program() {
+        let mut app = App::new();
+        app.page = Page::Installing;
+        let (tx, rx) = channel();
+        app.reports = Some(rx);
+        let mut before = 0.0;
+        for (line, at, says) in [
+            ("STEP 7 10 900 Making the start-up image", 0.65, ""),
+            ("INFO the images are made", 0.65, "the images are made"),
+            ("PROGRESS 8 0.0000", 0.65, "the images are made"),
+            ("STEP 8 10 1000 Setting up your account and apps", 0.70, "Setting up your account and apps (8 of 10)"),
+            ("PROGRESS 8 5.0000 setting up the browsers", 0.705, "setting up the browsers"),
+            ("INFO installing firefox (from the internet)", 0.705, "installing firefox (from the internet)"),
+            ("PROGRESS 8 40.0000 downloading firefox, still working (1 min 20 s)", 0.74, "downloading firefox, still working (1 min 20 s)"),
+            ("PROGRESS 8 99.9000 installing firefox (1 of 1)", 0.7999, "installing firefox (1 of 1)"),
+            ("STEP 9 10 90000 Installing the boot menu", 0.85, "Installing the boot menu (9 of 10)"),
+        ] {
+            tx.send(parse_report(line).unwrap()).unwrap();
+            app.poll();
+            let now = bar(app.step.0, app.step.1, app.progress);
+            assert!((now - at).abs() < 1e-5 && now >= before, "{line}: {now} after {before}");
+            before = now;
+            let said = page_says(&mut app, App::installing_page);
+            assert!(says.is_empty() || said.iter().any(|(_, t)| t == says), "{line}: {said:?}");
+        }
+        assert!(app.doing.is_empty(), "step 8's last text does not stay under step 9");
+        // nor does one stay on a page that says the installation stopped
+        for line in ["PROGRESS 8 40.0000 downloading firefox, still working (1 min 20 s)", "ERROR the disk is full"] {
+            tx.send(parse_report(line).unwrap()).unwrap();
+        }
+        app.poll();
+        let said = page_says(&mut app, App::installing_page);
+        assert!(said.iter().any(|(_, t)| t == "The installation stopped"), "{said:?}");
+        assert!(!said.iter().any(|(_, t)| t.contains("still working")), "{said:?}");
+        assert_eq!(bar(0, 0, (0, 0.0)), 0.0, "before the first step");
     }
 
     /// A disk on the Disk page as lsblk and the install program describe it: `parts` as (number, size, fstype, label, efi).
