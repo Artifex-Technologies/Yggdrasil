@@ -353,3 +353,152 @@ fn a_name_is_never_a_path() {
     }
     assert!(t.0.join("keep").exists() && t.0.join("a/keep").exists());
 }
+
+/// A drive with not a byte free still makes the record's file. Run again in a process of its own, which may write no byte to a
+/// file, as a full drive would have it.
+#[test]
+fn a_record_that_cannot_be_written_does_not_stay() {
+    const AGAIN: &str = "YGG_TRASH_NO_ROOM";
+    if std::env::var_os(AGAIN).is_none() {
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        again.args(["--exact", "tests::a_record_that_cannot_be_written_does_not_stay", "--nocapture"]).env(AGAIN, "1");
+        let out = again.output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{out:?}");
+        return;
+    }
+    let t = Tmp::new("no-room");
+    t.file("a.txt", 1);
+    let bin = Bin::make(t.dir("").make(Path::new("Trash")).unwrap()).unwrap();
+    // SAFETY: about this process alone, which ends after this test
+    unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &libc::rlimit { rlim_cur: 0, rlim_max: 0 }), 0);
+    }
+    let e = bin.put(&t.dir(""), n("a.txt"), &t.0.join("a.txt")).unwrap_err();
+    assert_eq!(e.raw_os_error(), Some(libc::EFBIG));
+    assert!(t.0.join("a.txt").exists() && bin.names().is_empty());
+    assert_eq!(fs::read_dir(t.0.join("Trash/info")).unwrap().count(), 0, "no empty record");
+    assert_eq!(dir::why(&io::Error::from_raw_os_error(libc::ENOSPC)), "the drive is full");
+}
+
+#[test]
+fn a_name_too_long_for_its_record_is_cut_in_the_trash_only() {
+    let t = Tmp::new("long");
+    let bin = Bin::make(t.dir("").make(Path::new("Trash")).unwrap()).unwrap();
+    // 255 bytes each: with an ending, with letters of two bytes, without an ending, with one that is nearly all of it, in no encoding
+    let odd = OsString::from_vec([&[0xe9u8; 251][..], b".iso"].concat());
+    let names =
+        [format!("{}.iso", "a".repeat(251)), format!("{}x.iso", "é".repeat(125)), "b".repeat(255), format!("c.{}", "d".repeat(253))];
+    for name in names.iter().map(OsString::from).chain([odd]) {
+        assert_eq!(name.len(), 255);
+        for i in 1..=2 {
+            fs::write(t.0.join(&name), format!("{i}")).unwrap();
+            bin.put(&t.dir(""), &name, &t.0.join(&name)).unwrap();
+        }
+        let mut items = bin.names();
+        items.sort_by_key(|n| fs::read(t.0.join("Trash/files").join(n)).unwrap());
+        assert!(items.len() == 2 && items.iter().all(|i| (1..=LONGEST).contains(&i.len())), "{items:?}");
+        assert!(name.to_str().is_none() || items.iter().all(|i| i.to_str().is_some()), "no letter is cut in two: {items:?}");
+        if name.as_bytes().ends_with(b".iso") {
+            assert!(items[0].as_bytes().ends_with(b".iso") && items[1].as_bytes().ends_with(b".2.iso"), "{items:?}");
+        }
+        for item in &items {
+            let record = fs::read(t.0.join("Trash/info").join(record_name(item))).unwrap();
+            let whole = super::record(&t.0.join(&name), 0);
+            assert_eq!(String::from_utf8_lossy(&record).lines().nth(1), whole.lines().nth(1), "the record has the whole path");
+            assert!(bin.remove(item, &mut Sweep::new(&mut || true)));
+        }
+        assert_eq!(fs::read_dir(t.0.join("Trash/info")).unwrap().count(), 0);
+    }
+    assert_eq!(numbered(n("notes.tar.gz"), 3), n("notes.tar.3.gz"));
+}
+
+#[test]
+fn the_record_of_what_could_not_be_removed_stays() {
+    let t = Tmp::new("record");
+    let bin = Bin::make(t.dir("").make(Path::new("Trash")).unwrap()).unwrap();
+    for f in ["busy/f", "gone/f"] {
+        t.file(&format!("Trash/files/{f}"), 1);
+    }
+    let old = fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH);
+    for i in ["busy", "gone"] {
+        fs::File::open(t.file(&format!("Trash/info/{i}.trashinfo"), 1)).unwrap().set_times(old).unwrap();
+    }
+    // something new comes into it while it is removed
+    let busy = t.0.join("Trash/files/busy");
+    let mut i = 0;
+    let mut go = || {
+        i += 1;
+        fs::write(busy.join(format!("new{i}")), "x").unwrap();
+        true
+    };
+    assert!(!bin.remove(n("busy"), &mut Sweep::new(&mut go)));
+    assert!(bin.remove(n("gone"), &mut Sweep::new(&mut || true)));
+    bin.tidy();
+    let left: Vec<_> = fs::read_dir(t.0.join("Trash/info")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["busy.trashinfo"], "without it Minos could not put the rest back");
+}
+
+/// Whoever trashes something writes the record first and moves the item after it.
+#[test]
+fn a_young_record_without_an_item_stays() {
+    let t = Tmp::new("young");
+    let bin = Bin::make(t.dir("").make(Path::new("Trash")).unwrap()).unwrap();
+    t.file("Trash/files/there", 1);
+    for (name, age) in [("now", 0), ("moment", 30), ("old", 90), ("there", 90), ("none", 90)] {
+        let f = t.file(&format!("Trash/info/{name}.trashinfo"), 1);
+        fs::File::open(f).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
+    }
+    t.file("Trash/info/.trashinfo", 1);
+    bin.tidy();
+    let mut left: Vec<_> = fs::read_dir(t.0.join("Trash/info")).unwrap().flatten().map(|e| e.file_name()).collect();
+    left.sort();
+    assert_eq!(left, [".trashinfo", "moment.trashinfo", "now.trashinfo", "there.trashinfo"]);
+}
+
+#[test]
+fn what_is_kept_stays_with_the_folders_it_is_in_and_does_not_count() {
+    let t = Tmp::new("keep");
+    for f in ["list", "a/list", "a/.git/x/y", "a/src/z", "b/.git", "b/c/.git/x", "d/e"] {
+        t.file(&format!("cache/{f}"), 5000);
+    }
+    let keep: dir::Keep = &["list", "*/.git"];
+    let mut tally = Tally::default();
+    tally.keep = keep;
+    assert!(tally.add_contents(&t.dir("cache"), &mut || true));
+    let mut go = || true;
+    let mut s = Sweep::new(&mut go);
+    s.keep = keep;
+    s.empty(&t.dir("cache"));
+    assert_eq!((s.left_count, s.freed), (0, tally.bytes), "nothing failed, and what was counted is what went");
+    let there = |f: &str| t.0.join("cache").join(f).exists();
+    assert!(there("list") && there("a/.git/x/y") && there("b/.git"));
+    assert!(!there("a/list") && !there("a/src") && !there("b/c") && !there("d"));
+}
+
+/// The number of a file that is gone may be given to the next one: a thing is told by when it was made, too.
+#[test]
+fn the_same_thing_is_told_from_another_of_its_name() {
+    let t = Tmp::new("same");
+    let at = t.dir("");
+    let f = t.file("f", 9000);
+    let was = at.meta(n("f")).unwrap();
+    fs::hard_link(&f, t.0.join("g")).unwrap();
+    fs::set_permissions(&f, fs::Permissions::from_mode(0o400)).unwrap();
+    let is = at.meta(n("f")).unwrap();
+    assert!(is.same(&was) && is.same_content(&was) && is != was, "a second name is no other thing");
+    assert!(is.same(&at.meta(n("g")).unwrap()) && is.shared() && !was.shared());
+    fs::File::open(&f).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    let is = at.meta(n("f")).unwrap();
+    assert!(is.same(&was) && !is.same_content(&was));
+    fs::remove_file(t.0.join("g")).unwrap();
+    t.file("g", 9000);
+    assert!(!at.meta(n("g")).unwrap().same(&was));
+    let mut reused = was;
+    reused.born.1 += 1;
+    assert!(!was.same(&reused) && was.id == reused.id);
+    let real = fs::metadata(&f).unwrap();
+    let is = at.meta(n("f")).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!((is.id.1, is.bytes, is.changed), (real.ino(), real.blocks() * 512, real.mtime().max(real.ctime())));
+}

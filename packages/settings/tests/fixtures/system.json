@@ -94,7 +94,7 @@
     {"kind": "caches", "name": "Vivaldi", "bytes": 5100000000, "folder": "~/.cache/vivaldi", "open": true},
     {"kind": "caches", "name": "VS Code", "bytes": 4600000000, "folder": "~/.config/Code", "parts": true},
     {"kind": "caches", "name": "Spotify", "bytes": 3900000000, "folder": "~/.cache/spotify", "parts": true},
-    {"kind": "caches", "name": "yay", "bytes": 1700000000, "folder": "~/.cache/yay"},
+    {"kind": "caches", "name": "yay", "bytes": 1700000000, "folder": "~/.cache/yay", "parts": true},
     {"kind": "caches", "name": "npm", "bytes": 800000000, "folder": "~/.npm", "parts": true},
     {"kind": "caches", "name": "pip", "bytes": 310000000, "folder": "~/.cache/pip"},
     {"kind": "caches", "name": "Discord", "bytes": 90000000, "folder": "~/.config/discord", "parts": true},

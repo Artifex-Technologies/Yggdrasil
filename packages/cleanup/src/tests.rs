@@ -34,6 +34,13 @@ impl Made {
         Places::new(&self.0.join("home"), |v| (v == var).then(|| value.as_os_str().to_os_string()))
     }
 
+    /// The places as these variables name them, each "NAME=folder in the made-up home".
+    fn places_as(&self, vars: &[&str]) -> Places {
+        let home = self.0.join("home");
+        let of = |v: &str| vars.iter().find_map(|s| s.strip_prefix(v)?.strip_prefix('=')).map(|p| format!("{}/{p}", home.display()).into());
+        Places::new(&home, of)
+    }
+
     fn process(&self, pid: u32, argv: &[&str]) {
         let d = self.0.join("proc").join(pid.to_string());
         fs::create_dir(&d).unwrap();
@@ -110,11 +117,13 @@ fn refused(found: &[Found]) -> Vec<String> {
     found.iter().flat_map(|f| f.refused.clone()).collect()
 }
 
-const CACHED: [&str; 14] = [
+const CACHED: [&str; 16] = [
     ".cache/vivaldi/Default/Cache/a",
     ".cache/mozilla/firefox/p/cache2/b",
     ".cache/pip/http-v2/c",
     ".cache/yay/app/PKGBUILD",
+    ".cache/paru/clone/app/src/x",
+    ".cache/paru/clone/repo/mine/app/PKGBUILD",
     ".config/Code/CachedData/d",
     ".config/Code/Code Cache/e",
     ".cache/spotify/Browser/Cache/f",
@@ -128,8 +137,12 @@ const CACHED: [&str; 14] = [
 ];
 
 /// What lies beside the caches, a good part of it in the same folders.
-const KEPT: [&str; 13] = [
+const KEPT: [&str; 17] = [
     ".cache/some-model/weights",
+    ".cache/yay/vcs.json",
+    ".cache/paru/devel.json",
+    ".cache/paru/clone/app/.git/HEAD",
+    ".cache/paru/clone/repo/mine/.git/HEAD",
     ".cache/yggdrasil/market/list",
     ".cache/spotify/Storage/song",
     ".cache/spotify/Browser/Cookies",
@@ -154,7 +167,9 @@ fn only_what_is_in_the_list_goes_and_the_folders_themselves_stay() {
     let at = m.places();
     on(&m, now(), |pc| {
         let found = counted(&at, pc);
-        assert_eq!(names(&found, Kind::Caches).len(), 7, "{found:?}");
+        assert_eq!(names(&found, Kind::Caches).len(), 8, "{found:?}");
+        let parts: Vec<_> = found[0].items.iter().filter(|i| i.parts).map(Item::name).collect();
+        assert_eq!(BTreeSet::from_iter(parts), ["VS Code", "Spotify", "npm", "yay", "paru"].map(String::from).into());
         assert_eq!(names(&found, Kind::Shaders).len(), 3);
         assert_eq!(names(&found, Kind::Previews), ["Picture previews"]);
         assert!(refused(&found).is_empty());
@@ -528,9 +543,12 @@ fn a_folder_that_may_not_be_read_is_named_and_left_as_it_is() {
     let m = Made::new("unread");
     let home = m.0.join("home");
     // one that cannot be listed as a whole; one with a folder in it that cannot be entered, or whose files cannot be looked at
-    let shut = [(".cache/yay", 0), (".local/share/Trash/files", 0), (".cache/vivaldi/shut", 0), (".cache/pip/listed", 0o400)];
+    // deep in a cache: the rest of it counts; near its top nothing says that there is no profile in it
+    let deep = [(".cache/vivaldi/Default/Cache/shut", 0), (".cache/pip/http-v2/a/listed", 0o400)];
+    let near = [(".cache/chromium/Default", 0), (".cache/thunderbird/p", 0o100), (".cache/librewolf/p", 0o400)];
+    let shut = [(".cache/yay", 0), (".local/share/Trash/files", 0)].into_iter().chain(deep).chain(near);
     let downloads = [("Downloads/a/shut", 0), ("Downloads/b/listed", 0o400)];
-    let all = || shut.into_iter().chain(downloads);
+    let all = || shut.clone().chain(downloads);
     let mode = |rel: &str, to| fs::set_permissions(home.join(rel), fs::Permissions::from_mode(to)).unwrap();
     for (folder, to) in all() {
         m.file(&format!("{folder}/f"));
@@ -546,7 +564,10 @@ fn a_folder_that_may_not_be_read_is_named_and_left_as_it_is() {
         assert_eq!(caches, [("Vivaldi".to_string(), true), ("pip".into(), true)]);
         assert_eq!(names(&found, Kind::Downloads), ["old"], "something new may be in the others");
         let trash = "The trash's \"files\" folder is left alone: permission denied";
-        assert_eq!(refused(&found), ["~/.cache/yay is left alone: permission denied", trash]);
+        let near =
+            |app: &str| format!("~/.cache/{app} is left alone: a folder in it may not be read, so there may be more than a cache in it");
+        let yay = "~/.cache/yay is left alone: permission denied".to_string();
+        assert_eq!(refused(&found), [near("chromium"), near("librewolf"), near("thunderbird"), yay, trash.into()]);
         // chosen all the same, from a count before that
         let done =
             clean(&at, pc, &[(Kind::Caches, vec![Item::new("yay", 1, "")]), (Kind::Trash, vec![Item::new("f", 1, "")])], &Stop::default());
@@ -582,4 +603,490 @@ fn the_list_is_plain() {
             );
         }
     }
+}
+
+/// Every app and the previews, chosen from a count before the folders were what they are now.
+fn all_caches() -> Vec<(Kind, Vec<Item>)> {
+    let of = |apps: &[App]| apps.iter().map(|a| Item::new(a.name, 1, "")).collect();
+    vec![(Kind::Caches, of(CACHES)), (Kind::Shaders, of(SHADERS)), (Kind::Previews, vec![Item::new("Picture previews", 1, "")])]
+}
+
+/// The first guard alone: what is planted has no name the second one knows.
+#[test]
+fn a_cache_folder_that_holds_something_else_is_no_cache_folder() {
+    let settings = "your settings";
+    let data = "your apps' data";
+    let own = "your own files";
+    // the variables, the folder named, and what it holds
+    let cases: [(&[&str], &str, &str); 25] = [
+        (&["XDG_CACHE_HOME=.config"], ".config", settings),
+        (&["XDG_CACHE_HOME=.config/."], ".config", settings),
+        (&["XDG_CACHE_HOME=/./.config//"], ".config", settings),
+        (&["XDG_CACHE_HOME=made/up/../../.config"], ".config", settings),
+        (&["XDG_CONFIG_HOME=.cache"], ".cache", settings),
+        (&["XDG_CONFIG_HOME=.cache/set/tings"], ".cache", settings),
+        (&["XDG_CACHE_HOME=both", "XDG_CONFIG_HOME=both"], "both", settings),
+        (&["XDG_CACHE_HOME=both", "XDG_CONFIG_HOME=other/../both//"], "both", settings),
+        // the usual one too, also when the variable names another
+        (&["XDG_CACHE_HOME=.config", "XDG_CONFIG_HOME=other"], ".config", settings),
+        (&["XDG_CACHE_HOME=dots/config"], "dots/config", settings),
+        (&["XDG_CACHE_HOME=dots"], "dots", settings),
+        (&["XDG_CACHE_HOME=.local/share"], ".local/share", data),
+        (&["XDG_CACHE_HOME=.local/share", "XDG_DATA_HOME=other"], ".local/share", data),
+        (&["XDG_CACHE_HOME=.local/state", "XDG_STATE_HOME=other"], ".local/state", data),
+        (&["XDG_CACHE_HOME=.local/state"], ".local/state", data),
+        (&["XDG_CACHE_HOME=.local"], ".local", data),
+        (&["XDG_DATA_HOME=.cache"], ".cache", data),
+        (&["XDG_STATE_HOME=.cache/state"], ".cache", data),
+        (&["XDG_CACHE_HOME=.var"], ".var", data),
+        (&["XDG_CACHE_HOME=.var/app/org.chromium.Chromium/config"], ".var/app/org.chromium.Chromium/config", data),
+        (&["XDG_CACHE_HOME=.var/app/org.chromium.Chromium"], ".var/app/org.chromium.Chromium", data),
+        (&["XDG_CACHE_HOME=Documents"], "Documents", own),
+        (&["XDG_CACHE_HOME=Papiere"], "Papiere", own),
+        (&["XDG_CACHE_HOME=files"], "files", own),
+        (&["XDG_CACHE_HOME=.config", "XDG_CONFIG_HOME=files/../.config"], ".config", settings),
+    ];
+    for (i, (vars, folder, what)) in cases.into_iter().enumerate() {
+        let m = Made::new(&format!("mixed{i}"));
+        for f in
+            ["chromium/Default/Extensions/e", "mozilla/firefox/p/extensions/e", "pip/own", "thumbnails/own.png", "mesa_shader_cache/own"]
+        {
+            m.file(&format!("{folder}/{f}"));
+        }
+        // a settings folder that is a link to the folder the variable names
+        if folder.starts_with("dots") {
+            fs::create_dir_all(m.0.join("home/dots/config")).unwrap();
+            symlink(m.0.join("home/dots/config"), m.0.join("home/.config")).unwrap();
+        }
+        m.file(".config/user-dirs.dirs");
+        let dirs = "XDG_DOCUMENTS_DIR=\"$HOME/Papiere\"\nXDG_PICTURES_DIR=\"$HOME/files/pictures\"\nXDG_MUSIC_DIR=\"$HOME/\"\n";
+        fs::write(m.0.join("home/.config/user-dirs.dirs"), dirs).unwrap();
+        let (at, before) = (m.places_as(vars), m.all());
+        on(&m, now(), |pc| {
+            let found = counted(&at, pc);
+            assert!(found.iter().all(|f| f.items.is_empty()), "{vars:?}: {found:?}");
+            let line = format!("~/{folder} is left alone: it is the cache folder, but it also holds {what}");
+            // the settings folder that is a link is named for itself
+            let lines = |all: &[String]| all.iter().filter(|l| !l.contains("it is a link")).cloned().collect::<BTreeSet<_>>();
+            assert_eq!(lines(&refused(&found)), [line.clone()].into(), "{vars:?}: one line");
+            for o in clean(&at, pc, &all_caches(), &Stop::default()) {
+                assert_eq!((o.freed, lines(&o.failed)), (0, [line.clone()].into()), "{vars:?}");
+            }
+        });
+        assert_eq!(m.all(), before, "{vars:?}");
+    }
+}
+
+#[test]
+fn a_cache_folder_of_its_own_is_one_wherever_it_is() {
+    for (i, folder) in
+        [".cache", "my cache", ".config/cache", "Documents/cache", ".local/cache", ".var/app/org.x/cache", "x/./y//"].iter().enumerate()
+    {
+        let m = Made::new(&format!("own{i}"));
+        let a = m.file(&format!("{folder}/chromium/Default/Cache/a"));
+        // the home folder itself, in that file, is a folder there is none of
+        m.file(".config/user-dirs.dirs");
+        fs::write(m.0.join("home/.config/user-dirs.dirs"), "XDG_MUSIC_DIR=\"$HOME/\"\nXDG_VIDEOS_DIR=\"$HOME\"\n").unwrap();
+        let at = m.places_as(&[&format!("XDG_CACHE_HOME={folder}")]);
+        on(&m, now(), |pc| {
+            let found = counted(&at, pc);
+            assert_eq!((names(&found, Kind::Caches), refused(&found)), (vec!["Chromium".into()], vec![]), "{folder}");
+            clean(&at, pc, &everything(found), &Stop::default());
+        });
+        assert!(!a.exists(), "{folder}");
+    }
+}
+
+/// Links are followed by names, from one to the next, only below the home folder.
+#[test]
+fn where_a_link_leads_is_found_without_leaving_the_home_folder() {
+    let m = Made::new("follow");
+    let home = m.0.join("home");
+    fs::create_dir_all(home.join("real/deep")).unwrap();
+    let links =
+        [("two", "one"), ("one", "real"), ("up", "../home/real"), ("whole", home.to_str().unwrap()), ("loop", "loop"), ("out", "/proc/1")];
+    links.iter().for_each(|(link, to)| symlink(to, home.join(link)).unwrap());
+    let at = m.places();
+    let h = Home::open(&at).unwrap();
+    for (path, to) in [
+        ("real/deep", "real/deep"),
+        ("two/deep", "real/deep"),
+        ("up/deep/x", "real/deep/x"),
+        ("whole/two", "real"),
+        ("loop/x", "loop/x"),
+        ("two/../gone", "gone"),
+    ] {
+        assert_eq!(h.followed(&home.join(path)), home.join(to), "{path}");
+    }
+    assert_eq!(h.followed(&home.join("out/cwd")), Path::new("/proc/1/cwd"), "not a step further");
+    assert_eq!(h.followed(Path::new("/proc/self/cwd")), Path::new("/proc/self/cwd"));
+}
+
+/// The settings and the data folder: of them only parts go that an app names after its own caches.
+#[test]
+fn the_other_folders_give_only_the_named_parts_and_none_among_a_persons_files() {
+    let (cache, shaders, keep) = ("Code/GPUCache/a", "Steam/steamapps/shadercache/1/a", "Code/User/settings.json");
+    // one folder for settings and data, away from the caches
+    let m = Made::new("one-folder");
+    [cache, shaders, keep].iter().for_each(|f| drop(m.file(&format!("all/{f}"))));
+    let at = m.places_as(&["XDG_CONFIG_HOME=all", "XDG_DATA_HOME=all"]);
+    on(&m, now(), |pc| {
+        let found = counted(&at, pc);
+        assert_eq!((names(&found, Kind::Caches), names(&found, Kind::Shaders)), (vec!["VS Code".into()], vec!["Steam".into()]));
+        clean(&at, pc, &everything(found), &Stop::default());
+    });
+    let there = |m: &Made, f: &str| m.0.join("home").join(f).exists();
+    assert!(there(&m, &format!("all/{keep}")) && !there(&m, &format!("all/{cache}")) && !there(&m, &format!("all/{shaders}")));
+    // among a person's own files "Code" may be the person's folder, and "GPUCache" in it too
+    let cases = [
+        ("XDG_CONFIG_HOME=Documents", cache, "it is the settings folder, but it also holds your own files"),
+        ("XDG_DATA_HOME=Documents", shaders, "it is the folder for apps' data, but it also holds your own files"),
+    ];
+    for (i, (var, file, why)) in cases.into_iter().enumerate() {
+        let m = Made::new(&format!("own-files{i}"));
+        let file = m.file(&format!("Documents/{file}"));
+        let at = m.places_as(&[var]);
+        on(&m, now(), |pc| {
+            let found = counted(&at, pc);
+            assert!(found.iter().all(|f| f.items.is_empty()), "{var}: {found:?}");
+            assert_eq!(refused(&found), [format!("~/Documents is left alone: {why}")], "{var}");
+            assert!(clean(&at, pc, &all_caches(), &Stop::default()).iter().all(|o| o.freed == 0));
+        });
+        assert!(file.exists());
+    }
+    // a person's folder in the usual settings folder takes nothing away
+    let m = Made::new("templates");
+    m.file(&format!(".config/{cache}"));
+    fs::write(m.0.join("home/.config/user-dirs.dirs"), "XDG_TEMPLATES_DIR=\"$HOME/.config/templates\"\n").unwrap();
+    assert_eq!(names(&on(&m, now(), |pc| counted(&m.places(), pc)), Kind::Caches), ["VS Code"]);
+}
+
+/// A Flatpak has its own set of folders, which no variable of the session moves; a variable may point into it all the same.
+#[test]
+fn a_flatpaks_cache_that_holds_something_else_is_left_alone() {
+    let m = Made::new("flatpak");
+    let file = m.file(".var/app/org.chromium.Chromium/cache/chromium/Default/Extensions/e");
+    assert_eq!(names(&on(&m, now(), |pc| counted(&m.places(), pc)), Kind::Caches), ["Chromium"]);
+    let set = "~/.var/app/org.chromium.Chromium/cache";
+    for (var, line) in [
+        (
+            "XDG_CONFIG_HOME=.var/app/org.chromium.Chromium/cache",
+            format!("{set} is left alone: it is the cache folder, but it also holds your settings"),
+        ),
+        (
+            "XDG_DATA_HOME=.var/app/org.chromium.Chromium/cache/x",
+            format!("{set} is left alone: it is the cache folder, but it also holds your apps' data"),
+        ),
+    ] {
+        let at = m.places_as(&[var]);
+        on(&m, now(), |pc| {
+            assert_eq!(refused(&counted(&at, pc)), vec![line.clone()], "{var}");
+            assert_eq!(clean(&at, pc, &all_caches(), &Stop::default())[0].failed, [line], "{var}");
+        });
+    }
+    // and a folder that is named from the home folder whatever the variables say
+    let gl = m.file(".nv/GLCache/a");
+    let at = m.places_as(&["XDG_DATA_HOME=.nv/GLCache"]);
+    assert_eq!(refused(&on(&m, now(), |pc| counted(&at, pc))), ["~/.nv/GLCache is left alone: it also holds your apps' data"]);
+    assert!(file.exists() && gl.exists());
+}
+
+/// The second guard alone: the folders are where they always are.
+#[test]
+fn a_profile_in_a_cache_folder_is_seen_by_what_is_in_it() {
+    let line = |app: &str, what: &str| format!("~/.cache/{app} is left alone: it holds {what}, not only a cache");
+    let profile = "a browser profile";
+    let settings = "settings";
+    let mut cases = vec![
+        ("pip", "pip.conf", settings),
+        ("yay", "config.json", settings),
+        ("paru", "paru.conf", settings),
+        ("thumbnails", "p/Default/Cookies", profile),
+        ("mozilla/firefox", "profiles.ini", profile),
+        // a browser started with its profile put there
+        ("chromium", "work/Default/Login Data", profile),
+        ("librewolf", "librewolf/p/key4.db", profile),
+    ];
+    let names = ["Local State", "Login Data", "Cookies", "Bookmarks", "Preferences", "logins.json", "key4.db", "places.sqlite"];
+    let names = names.into_iter().chain(["cookies.sqlite", "prefs.js", "profiles.ini"]);
+    let places: Vec<String> = names.flat_map(|f| [f.to_string(), format!("a/{f}"), format!("a/b/{f}")]).collect();
+    cases.extend(places.iter().map(|p| ("vivaldi", p.as_str(), profile)));
+    for (i, (app, file, what)) in cases.into_iter().enumerate() {
+        let m = Made::new(&format!("profile{i}"));
+        let cached = m.file(&format!(".cache/{app}/Default/Cache/x"));
+        let at = m.places();
+        on(&m, now(), |pc| {
+            // put there between the count and the cleaning
+            let shown = everything(counted(&at, pc));
+            assert_eq!(shown.iter().flat_map(|s| &s.1).count(), 1, "{app}/{file}");
+            let file = m.file(&format!(".cache/{app}/{file}"));
+            let done = clean(&at, pc, &shown, &Stop::default());
+            assert_eq!((done[0].freed, &done[0].failed), (0, &vec![line(app, what)]), "{file:?}");
+            let found = counted(&at, pc);
+            assert!(found.iter().all(|f| f.items.is_empty()), "{file:?}: {found:?}");
+            assert_eq!(refused(&found), [line(app, what)], "{file:?}");
+            assert!(file.exists() && cached.exists());
+        });
+    }
+}
+
+/// What the listed apps really have in their caches, by name.
+#[test]
+fn an_ordinary_cache_is_not_taken_for_a_profile() {
+    let m = Made::new("ordinary");
+    let files = [
+        ".cache/vivaldi/Default/Cache/Cache_Data/index",
+        ".cache/vivaldi/Default/Cache/No_Vary_Search/journal.baj",
+        ".cache/vivaldi/Default/Code Cache/js/index",
+        ".cache/vivaldi/Default/Storage/ext/x/def/Code Cache/js/index",
+        ".cache/mozilla/firefox/p.default/cache2/entries/0A",
+        ".cache/mozilla/firefox/p.default/settings/main/x.json",
+        ".cache/mozilla/firefox/p.default/startupCache/scriptCache.bin",
+        ".cache/mozilla/firefox/p.default/activity-stream.discovery_stream.json",
+        ".cache/pip/http-v2/a/b/c",
+        ".cache/pip/selfcheck/x.json",
+        ".cache/yay/completion.cache",
+        ".cache/yay/app/.git/config",
+        ".cache/yay/app/config.json",
+        ".cache/yay/app/Preferences/x",
+        ".cache/thumbnails/fail/x/y.png",
+        ".cache/nvidia/GLCache/x/index",
+    ];
+    files.iter().for_each(|f| drop(m.file(f)));
+    // makepkg leaves this one so, to be entered but not listed
+    m.file(".cache/yay/app/pkg/app/x");
+    let pkg = m.0.join("home/.cache/yay/app/pkg");
+    fs::set_permissions(&pkg, fs::Permissions::from_mode(0o111)).unwrap();
+    let at = m.places();
+    on(&m, now(), |pc| {
+        let found = counted(&at, pc);
+        assert_eq!(BTreeSet::from_iter(names(&found, Kind::Caches)), ["Firefox", "Vivaldi", "pip", "yay"].map(String::from).into());
+        assert!(refused(&found).is_empty(), "{found:?}");
+        assert!(clean(&at, pc, &everything(found), &Stop::default()).iter().all(|o| o.failed_count == 0));
+    });
+    assert!(!files.iter().any(|f| m.0.join("home").join(f).exists()) && !pkg.exists());
+}
+
+#[test]
+fn a_program_is_known_by_every_name_it_goes_under() {
+    let m = Made::new("names");
+    let runs = |exe: &str, argv: &[&str]| {
+        m.process(30, argv);
+        symlink(exe, m.0.join("proc/30/exe")).unwrap();
+        let names = running::programs(&m.0.join("proc"));
+        fs::remove_dir_all(m.0.join("proc/30")).unwrap();
+        names
+    };
+    let (node, python) = ("/usr/bin/node", "/usr/bin/python3.13");
+    let seen: [(&str, &str, &[&str]); 25] = [
+        // npm gives itself a title, all of it in its first argument
+        ("npm", node, &["npm install foo"]),
+        ("npm", node, &["npm exec @scope/tool --yes"]),
+        ("npm", node, &["npm"]),
+        ("npm", node, &["node", "/usr/bin/npm", "install"]),
+        ("npx", node, &["node", "--no-warnings", "-r", "./hook.js", "/usr/bin/npx", "foo"]),
+        ("pip", python, &["/usr/bin/python3.13", "/usr/bin/pip3.13", "install", "x"]),
+        ("pip", python, &["/home/x/my venv/bin/python", "/home/x/my venv/bin/pip3"]),
+        ("pip", python, &["python3", "-W", "ignore", "-m", "pip", "install", "x"]),
+        ("pip", python, &["python3", "-Wignore", "-X", "dev", "-Im", "pip"]),
+        ("pip", python, &["python", "-mpip", "download"]),
+        ("pip", python, &["python", "--check-hash-based-pycs", "never", "-m", "pip._internal"]),
+        ("pip", python, &["python", "--", "/usr/lib/python3.13/site-packages/pip", "install"]),
+        ("pip3", "/usr/bin/python3.13 (deleted)", &["/usr/bin/python3", "-u", "/usr/bin/pip3"]),
+        // updated while it runs, and a name with a space in it
+        ("vivaldi-bin", "/opt/vivaldi/vivaldi-bin (deleted)", &["/proc/self/exe"]),
+        ("my program", "/opt/x/My Program (deleted)", &["x"]),
+        ("my program", "/usr/bin/other", &["/opt/some where/My Program", "--flag"]),
+        ("my program", "/usr/bin/other", &["My Program"]),
+        ("code", "/usr/bin/other", &["/opt/some where/code"]),
+        // a helper of Chromium's kin has its whole command line in one argument
+        ("chromium", "/usr/bin/other", &["/usr/lib/chromium/chromium --type=renderer --user-data-dir=/home/x/code"]),
+        ("obsidian", "/usr/lib/electron43/electron", &["/usr/lib/electron43/electron", "--flag", "/usr/lib/obsidian/app.asar"]),
+        ("yay", "/usr/bin/yay", &["yay", "-Syu"]),
+        ("steam", "/home/x/.local/share/Steam/ubuntu12_32/steam", &["steam", "-silent"]),
+        ("discord", "/opt/discord/Discord", &["/opt/discord/Discord"]),
+        ("python3.13", python, &["python3", "-c", "import pip", "pip"]),
+        ("python3", python, &["python3"]),
+    ];
+    for (name, exe, argv) in seen {
+        let names = runs(exe, argv);
+        assert!(names.contains(name), "{name} of {argv:?}: {names:?}");
+    }
+    let not: [(&str, &str, &[&str]); 7] = [
+        // what a program works on is no program
+        ("code", node, &["npm install ./made/code"]),
+        ("code", "/usr/bin/other", &["/usr/lib/chromium/chromium --type=renderer --user-data-dir=/home/x/code"]),
+        ("pip", python, &["python3", "-c", "import pip", "pip"]),
+        ("pip", python, &["python3", "tool.py", "-m", "pip"]),
+        ("pip", python, &["python3", "-m", "tool", "pip"]),
+        ("pip", "/usr/bin/pipewire", &["pipewire"]),
+        ("npm", node, &["node", "server.js", "npm"]),
+    ];
+    for (name, exe, argv) in not {
+        let names = runs(exe, argv);
+        assert!(!names.contains(name), "{name} of {argv:?}: {names:?}");
+    }
+}
+
+/// Two names of one file, both chosen: taking the first away changes the count of names and the ctime of the second.
+#[test]
+fn hard_links_of_one_file_go_together() {
+    let m = Made::new("twins");
+    let home = m.0.join("home");
+    let twin = |a: &str, b: &str| {
+        fs::create_dir_all(home.join(b).parent().unwrap()).unwrap();
+        fs::hard_link(m.file(a), home.join(b)).unwrap();
+    };
+    twin(".local/share/Trash/files/a", ".local/share/Trash/files/b");
+    twin("Downloads/one.iso", "Downloads/two.iso");
+    twin("Downloads/three.iso", "Downloads/z/deep/three.iso");
+    // a name in the trash, which goes first, and one in Downloads
+    twin(".local/share/Trash/files/four", "Downloads/four");
+    m.file("Downloads/lone");
+    let at = m.places();
+    // the time at which all that is just old enough, and what the cleaning itself changes is not
+    let old = now() + OLD_DAYS * 86_400;
+    std::thread::sleep(Duration::from_millis(1200));
+    on(&m, old, |pc| {
+        let shown = counted(&at, pc);
+        // one alone gives nothing back, both do: "at least". From one list, a name in the other gives nothing back
+        let sizes = |k: usize| shown[k].items.iter().map(|i| (i.name(), i.bytes >= 9000, i.partial)).collect::<BTreeSet<_>>();
+        let of = |name: &str, bytes, partial| (name.to_string(), bytes, partial);
+        assert_eq!(sizes(3), [of("a", false, true), of("b", false, true), of("four", false, false)].into());
+        let twins = ["one.iso", "two.iso", "three.iso", "z"].map(|n| of(n, false, true));
+        assert_eq!(sizes(4), twins.into_iter().chain([of("four", false, false), of("lone", true, false)]).collect());
+        let done = clean(&at, pc, &everything(shown), &Stop::default());
+        assert!(done.iter().all(|o| o.failed_count == 0), "{done:?}");
+        assert!(done[0].freed >= 9000, "the room of a and b comes back with the second");
+    });
+    assert_eq!(fs::read_dir(home.join("Downloads")).unwrap().count(), 0);
+    let left: BTreeSet<_> = fs::read_dir(home.join(".local/share/Trash/files")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["one.iso", "two.iso", "three.iso", "z", "four", "lone"].map(OsString::from).into());
+}
+
+/// Nothing goes for another thing of the same name, and nothing whose content is another, also when it is the same file.
+#[test]
+fn a_download_that_is_another_one_by_then_stays() {
+    let m = Made::new("replaced");
+    let home = m.0.join("home/Downloads");
+    for f in ["replaced", "folder/f", "first", "other/f"] {
+        m.file(&format!("Downloads/{f}"));
+    }
+    fs::hard_link(home.join("first"), home.join("second")).unwrap();
+    // as old as the others
+    m.file("another");
+    let at = m.places();
+    on(&m, later(), |pc| {
+        let shown = everything(counted(&at, pc));
+        assert_eq!(shown[4].1.len(), 5);
+        fs::rename(m.0.join("home/another"), home.join("replaced")).unwrap();
+        fs::rename(home.join("other"), m.0.join("home/aside")).unwrap();
+        fs::create_dir(home.join("other")).unwrap();
+        fs::write(home.join("other/mine"), "x").unwrap();
+        // its content changed, long ago by its own date
+        let then = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        fs::File::open(home.join("second")).unwrap().set_modified(then).unwrap();
+        let done = clean(&at, pc, &shown, &Stop::default());
+        let stays = |n: &str| format!("{n}: it changed since it was shown, so it stays");
+        assert_eq!(BTreeSet::from_iter(done[0].failed.clone()), ["replaced", "other", "first", "second"].map(stays).into());
+    });
+    let left: BTreeSet<_> = fs::read_dir(&home).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["replaced", "other", "first", "second"].map(OsString::from).into(), "the folder that is the same went");
+}
+
+#[test]
+fn why_a_download_stays_is_said_plainly_and_truly() {
+    let said = |code| not_trashed(&io::Error::from_raw_os_error(code));
+    for code in [libc::EXDEV, libc::ENOSPC, libc::EDQUOT, libc::ENAMETOOLONG, libc::EACCES] {
+        assert!(!said(code).contains("os error") && !said(code).contains("another drive"), "{}", said(code));
+    }
+    assert!(said(libc::EXDEV).contains("separate parts of the drive"));
+    assert_eq!(said(libc::ENAMETOOLONG), "its name is too long");
+    // the longest name there can be goes to the trash, cut there and whole in its record
+    let m = Made::new("long");
+    let long = format!("{}.iso", "é".repeat(125));
+    m.file(&format!("Downloads/{long}"));
+    let at = m.places();
+    on(&m, later(), |pc| {
+        let done = clean(&at, pc, &everything(counted(&at, pc)), &Stop::default());
+        assert_eq!((done[0].failed.clone(), done[0].trashed >= 9000), (vec![], true));
+    });
+}
+
+/// Runs the test `name` again in a process of its own whose temporary folder is a small drive with these limits. True: this is
+/// that process. Where a user may not mount one (some containers), it is left out.
+fn on_a_small_drive(name: &str, limits: &str) -> bool {
+    if std::env::var_os("YGG_SMALL_DRIVE").is_some() {
+        return true;
+    }
+    let m = Made::new(name);
+    let mount = "mount -t tmpfs -o \"$0\" tmpfs \"$TMPDIR\" || exit 77; exec \"$@\"";
+    let out = std::process::Command::new("unshare")
+        .args(["--user", "--map-root-user", "--mount", "sh", "-c", mount, limits])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("tests::{name}"), "--nocapture"])
+        .envs([("TMPDIR", m.0.as_os_str()), ("YGG_SMALL_DRIVE", OsStr::new("1"))])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => assert!(String::from_utf8_lossy(&o.stdout).contains("1 passed"), "{o:?}"),
+        // a test that fails ends with 101
+        Ok(o) if o.status.code() == Some(101) => panic!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
+        other => eprintln!("no small drive here, left out: {other:?}"),
+    }
+    false
+}
+
+/// Not a byte is free: what gives room back works all the same, and what cannot be done leaves nothing behind.
+#[test]
+fn a_full_drive_can_be_cleaned() {
+    if !on_a_small_drive("a_full_drive_can_be_cleaned", "size=300k") {
+        return;
+    }
+    let m = Made::new("full");
+    for f in
+        [".cache/vivaldi/a", ".cache/thumbnails/a", ".local/share/Trash/files/a", ".local/share/Trash/info/a.trashinfo", "Downloads/old"]
+    {
+        m.file(f);
+    }
+    fs::create_dir(m.0.join("home/.cache/vivaldi/locked")).unwrap();
+    fs::set_permissions(m.0.join("home/.cache/vivaldi/locked"), fs::Permissions::from_mode(0o500)).unwrap();
+    let mut rest = fs::File::create(m.0.join("rest")).unwrap();
+    while io::Write::write_all(&mut rest, &[0; 512]).is_ok() {}
+    assert_eq!(fs::write(m.0.join("more"), "x").unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+    let (at, before) = (m.places(), m.all());
+    on(&m, later(), |pc| {
+        let shown = everything(counted(&at, pc));
+        let (downloads, others): (Vec<_>, Vec<_>) = shown.clone().into_iter().partition(|s| s.0 == Kind::Downloads);
+        let done = clean(&at, pc, &downloads, &Stop::default());
+        assert_eq!(done[0].failed.len(), 1, "{done:?}");
+        assert!(done[0].failed[0].starts_with("old: the drive is full, and the trash needs a little room"), "{done:?}");
+        assert_eq!(m.all(), before, "no empty record stays");
+        let done = clean(&at, pc, &others, &Stop::default());
+        assert!(done.len() == 3 && done.iter().all(|o| o.failed_count == 0 && o.freed >= 9000), "{done:?}");
+        // room is back: now it goes, also in one cleaning with the others, as it is the last
+        let done = clean(&at, pc, &shown, &Stop::default());
+        assert!(done.iter().all(|o| o.failed_count == 0) && done[3].trashed >= 9000, "{done:?}");
+    });
+}
+
+#[test]
+fn a_drive_without_room_for_the_trash_itself_says_so() {
+    if !on_a_small_drive("a_drive_without_room_for_the_trash_itself_says_so", "nr_inodes=60") {
+        return;
+    }
+    let m = Made::new("no-room");
+    m.file(".cache/vivaldi/a");
+    let old = m.file("Downloads/old");
+    fs::create_dir_all(m.0.join("home/.local/share")).unwrap();
+    let full = (0..100).find_map(|i| fs::write(m.0.join(format!("{i}")), "").err()).unwrap();
+    assert_eq!(full.raw_os_error(), Some(libc::ENOSPC));
+    let at = m.places();
+    on(&m, later(), |pc| {
+        let mut shown = everything(counted(&at, pc));
+        let done = clean(&at, pc, &shown.split_off(4), &Stop::default());
+        let line = "The trash cannot be used, so nothing was moved to it. ~/.local/share/Trash is left alone: the drive is full";
+        assert_eq!(done[0].failed, [line]);
+        assert!(old.exists());
+        assert!(clean(&at, pc, &shown, &Stop::default())[0].freed >= 9000);
+    });
 }

@@ -1472,6 +1472,13 @@ mod tests {
         assert_eq!((r.restored, r.failed.len()), (1, 0), "{:?}", r.failed);
         assert_eq!(std::fs::read_to_string(d.join("Down loads/old é.iso")).unwrap(), "disc");
         assert!(trash_items(&d.join("Trash")).is_empty());
+        // the longest name there can be: cut in the trash, whole again in its place
+        let long = format!("{}.iso", "l".repeat(251));
+        std::fs::write(d.join("Down loads").join(&long), "long").unwrap();
+        bin.put(&from, long.as_ref(), &d.join("Down loads").join(&long)).unwrap();
+        let r = restore_from_trash(&d.join("Trash"), &trash_items(&d.join("Trash")));
+        assert_eq!((r.restored, r.failed.len()), (1, 0), "{:?}", r.failed);
+        assert_eq!(std::fs::read_to_string(d.join("Down loads").join(&long)).unwrap(), "long");
     }
 
     #[test]

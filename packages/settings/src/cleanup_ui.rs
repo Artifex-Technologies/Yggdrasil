@@ -1150,7 +1150,11 @@ mod tests {
         // an open app has no tick; the others are ticked one by one
         r.panel.open = Some(Kind::Caches);
         let t = r.frame(vec![]);
-        assert!(has(&t, "Open now, so it is left out") && has(&t, "Only the cache in ~/.config/Code") && has(&t, "~/.cache/yay"));
+        assert!(
+            has(&t, "Open now, so it is left out")
+                && has(&t, "Only the cache in ~/.config/Code")
+                && has(&t, "Only the cache in ~/.cache/yay")
+        );
         r.click(at(&t, "Vivaldi"));
         assert_eq!(r.panel.tick(Kind::Caches), Tick::On);
         r.click(at(&t, "Spotify"));

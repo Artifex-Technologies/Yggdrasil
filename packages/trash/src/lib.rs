@@ -17,6 +17,10 @@ use dir::{Dir, Sweep};
 /// first and moves the item after it, so a younger one may belong to an item being trashed right now.
 const ORPHAN_AGE: Duration = Duration::from_secs(60);
 
+const RECORD: &str = ".trashinfo";
+/// The longest name an item can have in the trash: a name has at most 255 bytes, and its record's is longer by its ending.
+const LONGEST: usize = 255 - RECORD.len();
+
 /// A trash folder, held open: the items in `files`, a record for each in `info`. A part that is a link, on another drive, or not
 /// to be read is not used, and named in `refused`.
 #[derive(Debug)]
@@ -83,7 +87,7 @@ impl Bin {
         let _ = self.root.unlink(OsStr::new("directorysizes"), 0);
         let (Some(info), Some(files)) = (&self.info, &self.files) else { return };
         for name in info.names().unwrap_or_default() {
-            let Some(item) = name.as_bytes().strip_suffix(b".trashinfo").filter(|i| !i.is_empty()) else { continue };
+            let Some(item) = name.as_bytes().strip_suffix(RECORD.as_bytes()).filter(|i| !i.is_empty()) else { continue };
             let gone = matches!(files.meta(OsStr::from_bytes(item)), Err(e) if e.kind() == io::ErrorKind::NotFound);
             let old = info.meta(&name).is_ok_and(|m| now() - m.modified >= ORPHAN_AGE.as_secs() as i64);
             if gone && old {
@@ -100,7 +104,8 @@ impl Bin {
     }
 
     /// Moves `name` out of the folder `from` into the trash. Its record says that it was at `original`, so that Minos can put it
-    /// back. Only within one drive: across two it is an error (`EXDEV`) and nothing is moved.
+    /// back under its whole name; in the trash a very long name is cut. Only within one drive, and on btrfs within one subvolume:
+    /// else it is an error (`EXDEV`) and nothing is moved.
     pub fn put(&self, from: &Dir, name: &OsStr, original: &Path) -> io::Result<()> {
         let (Some(files), Some(info)) = (&self.files, &self.info) else { return Err(io::ErrorKind::NotFound.into()) };
         let record = record(original, now());
@@ -129,18 +134,23 @@ impl Bin {
 /// The name of an item's record, byte for byte, so a name that is not UTF-8 finds its own.
 fn record_name(item: &OsStr) -> OsString {
     let mut name = item.to_os_string();
-    name.push(".trashinfo");
+    name.push(RECORD);
     name
 }
 
-/// `notes.txt`, then `notes.2.txt`, `notes.3.txt`...
+/// `notes.txt`, then `notes.2.txt`, `notes.3.txt`..., none longer than [`LONGEST`]: the end of what is before the ending goes.
 fn numbered(name: &OsStr, n: u32) -> OsString {
-    if n == 1 {
-        return name.to_os_string();
-    }
+    let number = if n == 1 { String::new() } else { format!(".{n}") };
     let b = name.as_bytes();
-    let dot = b.iter().rposition(|c| *c == b'.').filter(|i| *i > 0).unwrap_or(b.len());
-    OsString::from_vec([&b[..dot], format!(".{n}").as_bytes(), &b[dot..]].concat())
+    let over = (b.len() + number.len()).saturating_sub(LONGEST);
+    // what follows the last dot is no ending when there is nothing before it, or not enough to cut
+    let dot = b.iter().rposition(|c| *c == b'.').filter(|i| *i > over).unwrap_or(b.len());
+    let mut end = dot - over;
+    // not in the middle of a letter
+    while over > 0 && end > 1 && b[end] & 0xc0 == 0x80 {
+        end -= 1;
+    }
+    OsString::from_vec([&b[..end], number.as_bytes(), &b[dot..]].concat())
 }
 
 /// A record as the freedesktop trash specification writes it.

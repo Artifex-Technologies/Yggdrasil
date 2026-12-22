@@ -4,7 +4,7 @@
 //! below it and refuses a link and a mount point anywhere on the way (`RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_XDEV`), and `unlinkat`
 //! removes a name from the folder that is held. So a folder swapped for a link, or a drive mounted meanwhile, leads nowhere.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -19,6 +19,21 @@ const DEPTH: usize = 400;
 /// How many entries that could not be removed are named; the rest are counted.
 const NAMED: usize = 50;
 
+/// A file whatever its names are: its drive and its number on it.
+pub type FileId = (u64, u64);
+
+/// What stays when a folder is emptied or measured: paths in it, `*` for any one name.
+pub type Keep = &'static [&'static str];
+
+/// Whether `name` in the folder `at` is one of `keep`.
+fn kept(keep: Keep, at: &Path, name: &OsStr) -> bool {
+    keep.iter().any(|path| {
+        let mut parts = path.split('/');
+        let mut is = |name: &OsStr| parts.next().is_some_and(|p| p == "*" || name == p);
+        at.iter().all(&mut is) && is(name) && parts.next().is_none()
+    })
+}
+
 /// A real folder, held open (`O_PATH`: no permission on it is needed for that).
 #[derive(Debug)]
 pub struct Dir(OwnedFd);
@@ -32,11 +47,31 @@ pub struct Meta {
     /// The room it takes on the disk (its blocks, not its length).
     pub bytes: u64,
     links: u64,
-    id: (u64, u64),
+    pub id: FileId,
+    /// When it was made: the number of a file that is gone can be given to a new one. Zero where the drive does not know it.
+    pub(crate) born: (i64, u32),
     /// When it last changed here, in seconds: its contents, or its name, place or rights (the later of mtime and ctime; a
     /// download can carry its server's old mtime, never an old ctime).
     pub changed: i64,
     pub(crate) modified: i64,
+}
+
+impl Meta {
+    /// Whether this is the same file, folder or link as `other`, whatever has changed in it.
+    pub fn same(&self, other: &Meta) -> bool {
+        let what = |m: &Meta| (m.id, m.born, m.folder, m.file);
+        what(self) == what(other)
+    }
+
+    /// Whether it is `other` and holds the same, though another name of it was moved or removed (which changes its ctime).
+    pub fn same_content(&self, other: &Meta) -> bool {
+        self.same(other) && (self.bytes, self.modified) == (other.bytes, other.modified)
+    }
+
+    /// It has other names, here or elsewhere.
+    pub fn shared(&self) -> bool {
+        !self.folder && self.links > 1
+    }
 }
 
 /// One name in a folder, for the calls below: never a path, and never the folder itself or the one above it.
@@ -76,6 +111,8 @@ pub fn why(e: &io::Error) -> String {
         Some(libc::EROFS) => "the drive can only be read".into(),
         Some(libc::ENOENT) => "it is not there any more".into(),
         Some(libc::ENOTEMPTY) => "something new was put in it meanwhile".into(),
+        Some(libc::ENOSPC | libc::EDQUOT) => "the drive is full".into(),
+        Some(libc::ENAMETOOLONG) => "its name is too long".into(),
         _ => e.to_string(),
     }
 }
@@ -147,21 +184,30 @@ impl Dir {
         std::fs::read_dir(self.me())?.map(|e| e.map(|e| e.file_name())).collect()
     }
 
+    /// The names of the folders in it (a link to one is none).
+    pub fn folders(&self) -> io::Result<Vec<OsString>> {
+        let folder = |e: &io::Result<std::fs::DirEntry>| e.as_ref().map_or(true, |e| e.file_type().map_or(true, |t| t.is_dir()));
+        std::fs::read_dir(self.me())?.filter(folder).map(|e| e.map(|e| e.file_name())).collect()
+    }
+
     /// What `name` in it is; a link is the link.
     pub fn meta(&self, name: &OsStr) -> io::Result<Meta> {
         let n = c(name)?;
-        // SAFETY: stat is plain numbers; the name is NUL-terminated
-        let mut s: libc::stat = unsafe { std::mem::zeroed() };
-        done(unsafe { libc::fstatat(self.0.as_raw_fd(), n.as_ptr(), &mut s, libc::AT_SYMLINK_NOFOLLOW | libc::AT_NO_AUTOMOUNT) })?;
-        let kind = s.st_mode & libc::S_IFMT;
+        // SAFETY: statx is plain numbers; the name is NUL-terminated
+        let mut s: libc::statx = unsafe { std::mem::zeroed() };
+        let (flags, want) = (libc::AT_SYMLINK_NOFOLLOW | libc::AT_NO_AUTOMOUNT, libc::STATX_BASIC_STATS | libc::STATX_BTIME);
+        done(unsafe { libc::statx(self.0.as_raw_fd(), n.as_ptr(), flags, want, &mut s) })?;
+        let kind = libc::mode_t::from(s.stx_mode) & libc::S_IFMT;
+        let born = s.stx_mask & libc::STATX_BTIME != 0;
         Ok(Meta {
             folder: kind == libc::S_IFDIR,
             file: kind == libc::S_IFREG,
-            bytes: s.st_blocks.max(0) as u64 * 512,
-            links: s.st_nlink as u64,
-            id: (s.st_dev, s.st_ino),
-            changed: s.st_mtime.max(s.st_ctime),
-            modified: s.st_mtime,
+            bytes: s.stx_blocks * 512,
+            links: s.stx_nlink.into(),
+            id: (u64::from(s.stx_dev_major) << 32 | u64::from(s.stx_dev_minor), s.stx_ino),
+            born: if born { (s.stx_btime.tv_sec, s.stx_btime.tv_nsec) } else { (0, 0) },
+            changed: s.stx_mtime.tv_sec.max(s.stx_ctime.tv_sec),
+            modified: s.stx_mtime.tv_sec,
         })
     }
 
@@ -177,9 +223,13 @@ impl Dir {
         Ok(out)
     }
 
-    /// A new file `name` with `text`; an error when something of that name is there.
+    /// A new file `name` with `text`; an error when something of that name is there. One that cannot be written as a whole (a full
+    /// drive still makes the empty file) does not stay.
     pub fn write_new(&self, name: &OsStr, text: &[u8]) -> io::Result<()> {
-        self.file(name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?.write_all(text)
+        let mut f = self.file(name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
+        f.write_all(text).inspect_err(|_| {
+            let _ = self.unlink(name, 0);
+        })
     }
 
     fn file(&self, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
@@ -250,6 +300,12 @@ pub struct Sweep<'a> {
     pub left: Vec<Left>,
     /// How many could not be removed in all.
     pub left_count: u64,
+    /// What stays on purpose, by its path from where the removal starts.
+    pub keep: Keep,
+    /// The files that lost a name here and have others: that alone made them "changed".
+    pub shared: HashSet<FileId>,
+    /// How many entries stay, for whichever reason: a folder with one in it stays too.
+    stays: u64,
     stopped: bool,
     at: PathBuf,
     go: &'a mut dyn FnMut() -> bool,
@@ -258,11 +314,22 @@ pub struct Sweep<'a> {
 impl<'a> Sweep<'a> {
     /// `go` is asked before every entry; false ends the removal there.
     pub fn new(go: &'a mut dyn FnMut() -> bool) -> Self {
-        Sweep { freed: 0, left: Vec::new(), left_count: 0, stopped: false, at: PathBuf::new(), go }
+        Sweep {
+            freed: 0,
+            left: Vec::new(),
+            left_count: 0,
+            keep: &[],
+            shared: HashSet::new(),
+            stays: 0,
+            stopped: false,
+            at: PathBuf::new(),
+            go,
+        }
     }
 
     fn leave(&mut self, path: PathBuf, e: &io::Error) {
         self.left_count += 1;
+        self.stays += 1;
         if self.left.len() < NAMED {
             self.left.push(Left { path, why: why(e), kind: e.kind() });
         }
@@ -289,6 +356,10 @@ impl<'a> Sweep<'a> {
             self.stopped = true;
             return Ok(());
         }
+        if kept(self.keep, &self.at, name) {
+            self.stays += 1;
+            return Ok(());
+        }
         // a name can become something else between the look and the step (a file a folder, a folder a link): looked at again
         for _ in 0..5 {
             let meta = match dir.meta(name) {
@@ -297,7 +368,10 @@ impl<'a> Sweep<'a> {
             };
             if !meta.folder {
                 match dir.unlink(name, 0) {
-                    Ok(()) if meta.links <= 1 => self.freed += meta.bytes,
+                    Ok(()) if meta.shared() => {
+                        self.shared.insert(meta.id);
+                    }
+                    Ok(()) => self.freed += meta.bytes,
                     Err(e) if e.raw_os_error() == Some(libc::EISDIR) => continue,
                     Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                     _ => {}
@@ -311,12 +385,12 @@ impl<'a> Sweep<'a> {
             if depth == DEPTH {
                 return Err(io::Error::other("its folders are nested too deep"));
             }
-            let before = self.left_count;
+            let before = self.stays;
             self.at.push(name);
             self.contents(&sub, depth + 1);
             self.at.pop();
-            // something in it stays, so the folder does, and that something is named already
-            if self.stopped || self.left_count != before {
+            // something in it stays, so the folder does; what could not be removed is named already
+            if self.stopped || self.stays != before {
                 return Ok(());
             }
             return match dir.unlink(name, libc::AT_REMOVEDIR) {
@@ -383,8 +457,21 @@ pub struct Tally {
     pub newest: i64,
     /// A folder in it could not be looked into (no permission, another drive, nested too deep): the sum is too small.
     pub partial: bool,
+    /// What does not count because it stays, as [`Sweep::keep`].
+    pub keep: Keep,
+    /// The files that are "changed" only because another name of theirs was moved or removed just now: their content's time counts.
+    pub shared: HashSet<FileId>,
     /// Files with several names, and how many of those names were met.
-    links: HashMap<(u64, u64), u64>,
+    links: HashMap<FileId, Names>,
+    stays: u64,
+    at: PathBuf,
+}
+
+/// The names of a file: how many were met, of how many it has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Names {
+    pub met: u64,
+    pub all: u64,
 }
 
 impl Tally {
@@ -398,9 +485,18 @@ impl Tally {
         self.contents(dir, go, 0)
     }
 
+    /// The files that did not count, as they have names outside of what was measured.
+    pub fn elsewhere(&self) -> impl Iterator<Item = (FileId, Names)> + '_ {
+        self.links.iter().filter(|(_, n)| n.met < n.all).map(|(id, n)| (*id, *n))
+    }
+
     fn entry(&mut self, dir: &Dir, name: &OsStr, go: &mut dyn FnMut() -> bool, depth: usize) -> bool {
         if !go() {
             return false;
+        }
+        if kept(self.keep, &self.at, name) {
+            self.stays += 1;
+            return true;
         }
         let m = match dir.meta(name) {
             Ok(m) => m,
@@ -410,13 +506,13 @@ impl Tally {
                 return true;
             }
         };
-        self.newest = self.newest.max(m.changed);
+        self.newest = self.newest.max(if self.shared.contains(&m.id) { m.modified } else { m.changed });
         if !m.folder {
-            if m.links > 1 {
+            if m.shared() {
                 // counted once, and only when all its names are in here: else removing this gives nothing back
-                let seen = self.links.entry(m.id).or_insert(0);
-                *seen += 1;
-                if *seen != m.links {
+                let names = self.links.entry(m.id).or_default();
+                *names = Names { met: names.met + 1, all: m.links };
+                if names.met != names.all {
                     return true;
                 }
             }
@@ -425,8 +521,14 @@ impl Tally {
         }
         match dir.open(Path::new(name)) {
             Ok(sub) if depth < DEPTH => {
-                self.bytes += m.bytes;
-                self.contents(&sub, go, depth + 1)
+                let before = self.stays;
+                self.at.push(name);
+                let all = self.contents(&sub, go, depth + 1);
+                self.at.pop();
+                if self.stays == before {
+                    self.bytes += m.bytes;
+                }
+                all
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => true,
             _ => {

@@ -576,19 +576,24 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   them for 90 days; hidden files and links are left out), never ticked from the start; their lists have a tick for each thing.
   View shows the caches app by app, and opens a folder in Minos. A kind with nothing in it is not there.
   - **An app that is open is left out and named**: when the page counts, when its window comes to the front again, and once more
-    right before its cache goes. An app counts as open when a systemd scope of its own runs or a program of its name does.
+    right before its cache goes. An app counts as open when a systemd scope of its own runs or a program of its name does, also
+    one that goes under another name (`npm install x`, `python3 -m pip`).
   - **The bar at the bottom** says what is gained. Old downloads are not part of that: they go to the trash, and their room comes
     back when the trash is emptied. Clean up asks first, with every app and file by name; exactly that list goes, and something
     that changed since it was shown stays. Then the page says what was freed, what was left out, and what could not be removed
     and why.
   - **Counting** runs in the background at the lowest priority, waits while a game runs ([GAME_TIME.md](GAME_TIME.md)) and ends
     when the page is left. A cleaning that was confirmed goes on, and its result is there when the page is opened again. Sizes are
-    what the disk gives back: blocks, and a file with several names counts once, and only when all its names go.
+    what the disk gives back: blocks, and a file with several names counts once, and only when all its names go ("at least" when
+    they are in several things of one list).
   - **What may go is a fixed list** in the program (packages/cleanup, `src/apps.rs`), of installed apps only. Where an app keeps
     other things beside its cache, only the cache's own folders are in it: Spotify's sign-in and offline songs stay, as do VS
-    Code's settings. Links are never followed and other drives never entered: a cache folder that is a link, lies outside the
-    home folder or may not be read is left alone, and the page says so.
-  - The trash is emptied by the code Minos uses (packages/trash), and what goes to it from here can be put back in Minos.
+    Code's settings, and yay's list of the commits its `-git` packages were built from. Links are never followed and other drives
+    never entered: a cache folder that is a link, lies outside the home folder or may not be read is left alone, and the page says
+    so. So is one that is not only a cache: when a variable such as `XDG_CACHE_HOME` points at the settings, at apps' data or at
+    your own files, and when there is a browser profile in it, wherever it is.
+  - The trash is emptied by the code Minos uses (packages/trash), and what goes to it from here can be put back in Minos, under its
+    whole name too when that was too long for the trash.
   - Code: `src/cleanup_ui.rs` and packages/cleanup ([README](../packages/cleanup/README.md)).
 - **Developer options** (About: click the logo five times while holding the ` key): adds "Any connection / Ethernet only /
   Wi-Fi only" next to an app's network switch, and the selected power mode's CPU and graphics-card limits under Power. Stored as
