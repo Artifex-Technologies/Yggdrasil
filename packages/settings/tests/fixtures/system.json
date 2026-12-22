@@ -89,5 +89,27 @@
     "/etc/snapper/configs/root": "SUBVOLUME=\"/\"\nFSTYPE=\"btrfs\"\n",
     "/usr/lib/systemd/system/heimdall-respond.path": "[Path]\nDirectoryNotEmpty=/var/lib/heimdall/hold-requests\n",
     "/usr/share/polkit-1/actions/org.heimdall.respond.policy": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<policyconfig><action id=\"org.heimdall.respond\"/></policyconfig>\n"
-  }
+  },
+  "cleanup": [
+    {"kind": "caches", "name": "Vivaldi", "bytes": 5100000000, "folder": "~/.cache/vivaldi", "open": true},
+    {"kind": "caches", "name": "VS Code", "bytes": 4600000000, "folder": "~/.config/Code", "parts": true},
+    {"kind": "caches", "name": "Spotify", "bytes": 3900000000, "folder": "~/.cache/spotify", "parts": true},
+    {"kind": "caches", "name": "yay", "bytes": 1700000000, "folder": "~/.cache/yay"},
+    {"kind": "caches", "name": "npm", "bytes": 800000000, "folder": "~/.npm", "parts": true},
+    {"kind": "caches", "name": "pip", "bytes": 310000000, "folder": "~/.cache/pip"},
+    {"kind": "caches", "name": "Discord", "bytes": 90000000, "folder": "~/.config/discord", "parts": true},
+    {"kind": "previews", "name": "Picture previews", "bytes": 212000000, "folder": "~/.cache/thumbnails"},
+    {"kind": "shaders", "name": "Steam", "bytes": 398000000, "folder": "~/.local/share/Steam/steamapps/shadercache"},
+    {"kind": "shaders", "name": "Graphics driver (NVIDIA)", "bytes": 29000000, "folder": "~/.cache/nvidia/GLCache"},
+    {"kind": "trash", "name": "Holiday video, first cut.mkv", "bytes": 9200000000, "folder": "~/.local/share/Trash/files", "day": "2026-12-03"},
+    {"kind": "trash", "name": "old-laptop-backup.tar.zst", "bytes": 4100000000, "folder": "~/.local/share/Trash/files", "day": "2026-12-09"},
+    {"kind": "trash", "name": "Screen recording.mp4", "bytes": 760000000, "folder": "~/.local/share/Trash/files", "day": "2026-12-14"},
+    {"kind": "trash", "name": "Photos to sort", "bytes": 310000000, "folder": "~/.local/share/Trash/files", "day": "2026-12-14"},
+    {"kind": "trash", "name": "Draft.odt", "bytes": 48000, "folder": "~/.local/share/Trash/files", "day": "2026-12-18"},
+    {"kind": "trash", "name": "notes (copy).txt", "bytes": 4096, "folder": "~/.local/share/Trash/files", "day": "2026-12-20"},
+    {"kind": "downloads", "name": "example-distro-1.0.iso", "bytes": 940000000, "folder": "~/Downloads", "day": "2026-06-11"},
+    {"kind": "downloads", "name": "printer-driver.zip", "bytes": 180000000, "folder": "~/Downloads", "day": "2026-04-02"},
+    {"kind": "downloads", "name": "Manual.pdf", "bytes": 62000000, "folder": "~/Downloads", "day": "2026-08-19"},
+    {"kind": "downloads", "name": "fonts", "bytes": 18000000, "folder": "~/Downloads", "day": "2026-07-30"}
+  ]
 }

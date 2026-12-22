@@ -53,6 +53,7 @@ declare -A ACTIONS=(
     [settings-network-before-signin]="pointer 1088 600; scroll 250; wait 1; scroll 250; wait 2"
     [settings-peripherals-lighting-colour]="tap 1427 280; wait 1; tap 1427 370; wait 2"
     [settings-displays-connect]="tap 1413 517"
+    [settings-storage-cleanup-ask]="tap 1424 837; wait 2"
     [settings-lock-screen-designs]="wait 30"
     [settings-wallpaper]="wait 30"
     [settings-font]="wait 20"
@@ -92,6 +93,8 @@ shots() {
     shot settings-general               desktop settings general system
     shot settings-accessibility         desktop settings accessibility system
     shot settings-storage               desktop settings storage system
+    shot settings-storage-cleanup       desktop settings storage:cleanup system
+    shot settings-storage-cleanup-ask   desktop settings storage:cleanup system
     shot settings-software-update       desktop settings software system
     shot settings-software-update-available desktop settings software system
     shot settings-software-update-history desktop settings software system

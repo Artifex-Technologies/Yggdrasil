@@ -20,7 +20,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   open page's sidebar row returns it to its first level. Each level keeps its own scroll position; a level just opened starts at
   its top. Before this a sub-page's own back button scrolled away with the page (the new level kept the old one's scroll
   offset), so the way back was often out of sight.
-- **General** is the page Settings opens on: About, Software Update (below; the system's version beside it), Storage (each disk's use, read when the page opens), Date & Time, Keyboard (Peripherals > Keyboard) and
+- **General** is the page Settings opens on: About, Software Update (below; the system's version beside it), Storage (each disk's use, read when the page opens, and Free up space: [The pages](#the-pages)), Date & Time, Keyboard (Peripherals > Keyboard) and
   Language & Region (`localectl`: the system's language for every account, and a separate format region when there is one).
   About and Date & Time moved here from the sidebar; the search still finds them, and `yggdrasil-settings about`,
   `datetime`, `storage` and `language` open them inside General. A page inside another is marked by `parent()` in main.rs.
@@ -569,6 +569,27 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   the install command (an offer); the providers, rclone's remotes and Mounting are not there, so the drop-down has a sync
   app's folder alone. The drives appear in Minos under Cloud Storage. Code: `src/clouddrives_ui.rs` and packages/clouddrives
   ([README](../packages/clouddrives/README.md)).
+- **Free up space** (General > Storage; `yggdrasil-settings storage:cleanup`): what can go and how much room it takes, in two
+  groups, each kind a row with a tick, its size and View or Choose. **Quick cleanup** is what programs make again by themselves:
+  browser and app caches and picture previews, ticked from the start, and game shaders, not ticked ("Games may stutter the first
+  time after this"). **Yours to decide** is the trash and old downloads (files and folders in Downloads with nothing changed in
+  them for 90 days; hidden files and links are left out), never ticked from the start; their lists have a tick for each thing.
+  View shows the caches app by app, and opens a folder in Minos. A kind with nothing in it is not there.
+  - **An app that is open is left out and named**: when the page counts, when its window comes to the front again, and once more
+    right before its cache goes. An app counts as open when a systemd scope of its own runs or a program of its name does.
+  - **The bar at the bottom** says what is gained. Old downloads are not part of that: they go to the trash, and their room comes
+    back when the trash is emptied. Clean up asks first, with every app and file by name; exactly that list goes, and something
+    that changed since it was shown stays. Then the page says what was freed, what was left out, and what could not be removed
+    and why.
+  - **Counting** runs in the background at the lowest priority, waits while a game runs ([GAME_TIME.md](GAME_TIME.md)) and ends
+    when the page is left. A cleaning that was confirmed goes on, and its result is there when the page is opened again. Sizes are
+    what the disk gives back: blocks, and a file with several names counts once, and only when all its names go.
+  - **What may go is a fixed list** in the program (packages/cleanup, `src/apps.rs`), of installed apps only. Where an app keeps
+    other things beside its cache, only the cache's own folders are in it: Spotify's sign-in and offline songs stay, as do VS
+    Code's settings. Links are never followed and other drives never entered: a cache folder that is a link, lies outside the
+    home folder or may not be read is left alone, and the page says so.
+  - The trash is emptied by the code Minos uses (packages/trash), and what goes to it from here can be put back in Minos.
+  - Code: `src/cleanup_ui.rs` and packages/cleanup ([README](../packages/cleanup/README.md)).
 - **Developer options** (About: click the logo five times while holding the ` key): adds "Any connection / Ethernet only /
   Wi-Fi only" next to an app's network switch, and the selected power mode's CPU and graphics-card limits under Power. Stored as
   `developer = yes` in ~/.config/yggdrasil/panel.conf.
@@ -717,6 +738,8 @@ About only when switched on, have no picture.
 | **General > Software Update > Available Updates**: grouped, with versions, sizes and repositories. | ![Settings > Software Update > Available Updates](../assets/screenshots/settings-software-update-available.png) |
 | **General > Software Update > Update History**: pacman's log (made up), one transaction open. | ![Settings > Software Update > Update History](../assets/screenshots/settings-software-update-history.png) |
 | **General > Storage**: each disk's use (`system.json`'s made-up disks). | ![Settings > General > Storage](../assets/screenshots/settings-storage.png) |
+| **General > Storage > Free up space**: what can go, with its size; an open app is left out (`system.json`'s made-up list). | ![Settings > General > Storage > Free up space](../assets/screenshots/settings-storage-cleanup.png) |
+| **General > Storage > Free up space, Clean up**: the question, with everything that goes. | ![Settings > Free up space, the question](../assets/screenshots/settings-storage-cleanup-ask.png) |
 | **General > Language & Region**: the system's language, a separate region for dates and times. | ![Settings > General > Language & Region](../assets/screenshots/settings-language.png) |
 | **Wi-Fi & Network**: the network in use, Known Networks and Other Networks (`wifi.json`). | ![Settings > Wi-Fi & Network](../assets/screenshots/settings-network.png) |
 | **Wi-Fi & Network, further down**: Previously connected networks, Several connections at once, Connect before sign-in. | ![Settings > Wi-Fi & Network, Connect before sign-in](../assets/screenshots/settings-network-before-signin.png) |

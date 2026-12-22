@@ -543,11 +543,17 @@ pub mod headless {
 
     /// One frame of `draw` in a window of 1100 x 2400 points: the texts drawn, top to bottom, with where they are.
     pub fn frame(ctx: &egui::Context, events: Vec<egui::Event>, draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Rect)> {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 2400.0))),
-            events,
-            ..Default::default()
-        };
+        frame_in(ctx, egui::vec2(1100.0, 2400.0), events, draw)
+    }
+
+    /// The same in a window of `size`.
+    pub fn frame_in(
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+        draw: impl FnMut(&mut egui::Ui),
+    ) -> Vec<(String, egui::Rect)> {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), events, ..Default::default() };
         let out = ctx.run_ui(input, draw);
         fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
             match s {
