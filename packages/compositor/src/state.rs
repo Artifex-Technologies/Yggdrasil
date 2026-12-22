@@ -34,6 +34,7 @@ use smithay::input::touch::{FrameMarker, TouchTarget};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::Output;
 use smithay::reexports::calloop::{LoopHandle, LoopSignal};
+use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecoMode;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
@@ -350,7 +351,7 @@ pub struct App {
     pub tell_logind: bool,
     lock_surfaces: Vec<(Output, LockSurface)>,
     /// The lock object of the locker that holds the lock (a second locker is refused while it is alive).
-    lock_owner: Option<smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1>,
+    lock_owner: Option<ExtSessionLockV1>,
     opened: usize,
     /// Where a window was (and how big) before it was maximized or made full screen.
     saved: Vec<(WlSurface, Rectangle<i32, Logical>)>,
@@ -3740,7 +3741,7 @@ impl App {
     /// here (libinput itself is told the speed, profile, natural scrolling and left-handed buttons); nested, the host applied them.
     pub fn on_input<B: InputBackend>(&mut self, event: InputEvent<B>, own_settings: bool) {
         // the touchscreen and the pen (touch.rs)
-        if self.on_touch(&event) {
+        if self.on_touch(&event, own_settings) {
             return;
         }
         match event {
@@ -4849,6 +4850,12 @@ impl SessionLockHandler for App {
         // the keyboard goes back to the window used last (it was the lock's while locked)
         self.focus_back();
     }
+
+    /// A lock its program gave up before it was confirmed: none is here. `lock` confirms or refuses a lock as it is asked for,
+    /// so none ever waits for its answer. Giving up a confirmed one is a protocol error (Smithay's) and the session stays
+    /// locked; a refused one never held it. A `lock` that kept a confirmation for later would have to drop it here and unlock,
+    /// but only a session that was not locked before (a new locker takes over from one that died).
+    fn lock_destroyed(&mut self, _lock: &ExtSessionLockV1) {}
 
     /// One lock surface per output, as big as it; the keyboard goes to the one on the first output. Only the surfaces of the
     /// lock that holds the session are taken: showing another program's would put up its lock screen in place of the real one,
