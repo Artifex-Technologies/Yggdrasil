@@ -214,6 +214,12 @@ impl Desk {
         self.0.place(window, rect)
     }
 
+    /// The window follows the finger down on it until that finger lifts, as if its program had asked for a move with it. False
+    /// when no finger is down on it, or it is full screen.
+    pub fn move_with_finger(&self, window: &str) -> bool {
+        self.0.move_with_finger(window)
+    }
+
     /// Whether a Super key is held now.
     pub fn super_held(&self) -> Option<bool> {
         self.0.super_held()
