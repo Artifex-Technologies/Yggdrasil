@@ -617,13 +617,16 @@ pub fn kept_esp_note(p: &Part, loader: Loader) -> String {
     }
 }
 
-/// The manual partitioning editor for one disk.
+/// The manual partitioning editor for one disk. What is still missing (`Manual::problem`) shows right under the list of the
+/// disk's pieces, in amber, and is the list's description to screen readers (YGG-279).
 pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, parts: &[Part], table: &str) {
     let loader = m.loader;
     let segs = m.segments(disk_size, parts);
     if m.selected.as_ref().map(|k| !segs.iter().any(|s| &s.key() == k)).unwrap_or(false) {
         m.selected = None;
     }
+
+    let problem = m.problem(disk_size, parts, table);
 
     // the disk as a bar: each piece as wide as its share
     let w = ui.available_width().min(620.0);
@@ -656,6 +659,9 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
     // "New partition", "Free space") and size, what is on it and what it is used as the description, the one chosen selected
     egui::ScrollArea::vertical().id_salt("parts").max_height(170.0).show(ui, |ui| {
         crate::readers::list(ui, "Partitions");
+        if let Some(p) = &problem {
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| node.set_description(p.as_str()));
+        }
         for s in &segs {
             let key = s.key();
             let (what, size, sub) = match s {
@@ -709,6 +715,10 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
             }
         }
     });
+    if let Some(p) = problem {
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new(p).color(pal.amber)).wrap());
+    }
     ui.add_space(8.0);
 
     // what can be done to the one selected
@@ -809,7 +819,6 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
             m.delete.clear();
         }
     });
-    let _ = table;
 }
 
 /// "Use as" and, when it is made new, the file system. To screen readers the drop-downs are combo boxes named after the label
@@ -1150,6 +1159,34 @@ mod tests {
         let nodes = tree(|u| ui(u, &pal, &mut m, size, &parts, "gpt"));
         let sized = nodes.iter().find(|(_, n)| n.role() == Role::SpinButton).map(|(_, n)| name(&nodes, n));
         assert_eq!(sized, Some(s("Size")));
+    }
+
+    /// What the partitions still miss is right under their list, in amber, and the list's description (YGG-279); nothing once
+    /// they are complete.
+    #[test]
+    fn what_the_partitions_miss_is_under_their_list() {
+        use crate::readers::tests::tree;
+        use egui::accesskit::Role;
+        let (size, parts) = windows_disk();
+        let pal = yggdrasil_ui::theme::palette(true);
+        let mut m = Manual::new(Loader::Grub);
+        let said = |m: &mut Manual| {
+            let nodes = tree(|u| ui(u, &pal, m, size, &parts, "gpt"));
+            let list = nodes.iter().find(|(_, n)| n.role() == Role::ListBox).expect("a list");
+            let after = nodes.iter().skip_while(|(_, n)| n.role() != Role::ListBoxOption);
+            let after = after.skip_while(|(_, n)| n.role() == Role::ListBoxOption).find(|(_, n)| n.role() == Role::Label);
+            (list.1.description().map(str::to_string), after.and_then(|(_, n)| n.value()).map(str::to_string))
+        };
+        let root = Some("Choose a partition for /, the system".to_string());
+        assert_eq!(said(&mut m), (root.clone(), root));
+        m.set_use("/dev/vda2", Some(Use { mount: "/".into(), format: Some("btrfs".into()) }));
+        let efi = Some("Choose the EFI partition for /boot/efi".to_string());
+        assert_eq!(said(&mut m), (efi.clone(), efi));
+        m.set_use("/dev/vda1", Some(Use { mount: "/boot/efi".into(), format: None }));
+        assert_eq!(m.problem(size, &parts, "gpt"), None);
+        let (description, after) = said(&mut m);
+        assert_eq!(description, None);
+        assert!(after.is_some_and(|t| t.starts_with("Choose a piece of the disk above")), "the next line follows the list");
     }
 
     /// YGG-443: with systemd-boot the layout beside Windows starts with a 1 GiB boot partition, the free space it needs grows

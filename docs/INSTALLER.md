@@ -298,8 +298,17 @@ root, live and greeter; the OS's `reserved_logins` (Labyrinth: sarina, heimdall)
 install program reads it; every account the system's account database has (getpwnam, the same function the install program
 calls: on the live medium these are the image's accounts, which the new system has too, and the install program asks the
 live system's database as well, never the copied one); a password without line breaks; a full name without `:`; the
-computer's name. What is wrong shows in amber right under its field once something is typed there, and beside Next, which
-stays greyed out. The answer for an account name is kept, so the database is asked once per name, not every frame. Tested on
+computer's name. What is wrong with a field shows in amber right under it, the field outlined in the same amber, and beside
+Next, which stays greyed out (the topmost one, when several fields have something). Each field is checked on its own, so one
+field's fault does not hide another's. A page just opened marks nothing: a field is marked once something is typed in it, or
+once it was left empty ("Type your name", "The account needs a password"); an account name that the full name gives no letters
+for is marked at once. The Disk page's encryption password does the same (at least 8 characters; the two the same), and what a
+layout by hand still misses ("Choose a partition for /, the system") is in amber right under the list of partitions.
+`--demo error-account-passwords-differ` shows a second password that is not the same. Tests:
+`what_is_wrong_with_a_field_is_under_it_in_amber_and_the_field_is_marked` (every message of both pages: its colour, its place
+under the field, the outline and the description), `a_field_is_marked_once_left_and_typing_goes_on_under_a_new_message`,
+`what_the_partitions_miss_is_under_their_list`. The answer for an account name is kept, so the database is asked once per name,
+not every frame. Tested on
 `--demo account` (whose sample OS reserves sarina and heimdall): "sarina", "root", "live" and an account the system has are
 refused with the reason under the field, and the install program's check of the page's plan says the same
 (`the_account_page_refuses_what_the_install_would`); the shared check's rules: `the_account_check_the_window_shares`.
@@ -511,9 +520,9 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
   greyed out and says so. Install beside Windows, Erase the disk and Choose partitions are radio buttons, none checked until one
   is chosen. With Windows shrunk, the room for the new system is a slider "Space for Labyrinth OS" (its value and range in GB,
   what the shrink does its description); a reason Windows cannot be shrunk is in Install beside Windows' description. The
-  encryption password fields are "Encryption password" (the keyboard warning, when there is one, its description) and
-  "Encryption password, the same again". Install beside Windows, when offered, is the first of the ways to install, what it does
-  (or how much free space it needs) its description; the note on making room in Windows is a label. By hand, the pieces of the disk are the list "Partitions", each item named after its
+  encryption password fields are "Encryption password" (what is wrong with it, then the keyboard warning, when there is one, its
+  description) and "Encryption password, the same again" (what is wrong with it its description). Install beside Windows, when offered, is the first of the ways to install, what it does
+  (or how much free space it needs) its description; the note on making room in Windows is a label. By hand, the pieces of the disk are the list "Partitions" (what the layout still misses its description), each item named after its
   device (or "New partition", "Free space") and size, what is on it and its use the description ("EFI system partition
   (FAT32), as /boot/efi, kept"), the one chosen selected; the drop-downs are combo boxes "Use as", "File system" and "File
   system if formatted", and a new partition's size is "Size". The question before the disk work is a dialog named after it
@@ -527,14 +536,15 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
 Nothing of this is built while no screen reader listens (egui builds no tree then). Proof: `tests/a11y/installer_a11y.sh`
 (CI, the `compositor-headless` job) runs each `--demo` page (welcome, appearance, network, network-hidden, keyboard, timezone,
 disk, disk-manual, disk-erase, disk-beside, disk-beside-full, disk-beside-shrink, disk-beside-shrink-ask, disk-beside-refused,
-disk-manual-full, account, browsers, extras, summary, summary-beside, summary-beside-shrink) on Yggdrasil's compositor in its headless mode with an
+disk-manual-full, account, error-account-passwords-differ, browsers, extras, summary, summary-beside, summary-beside-shrink) on Yggdrasil's compositor in its headless mode with an
 accessibility bus of its own, reads the tree over AT-SPI as Orca does (`walk_atspi.py --states`) and checks that no entry,
 password field, combo box, dialog or control is without a name and no node is "unknown", that "Step N of 10" is there with
 the page's number, that the chosen language, layout, fonts, security, keyboard, time zone, disk, way to install, partition,
 browser and optional part are checked or selected, that a greyed-out Next says why, that Install beside Windows says what it
 does and the `-full` pages show how to make room in Windows, that the shrink's slider has its name, value and range (`walk_atspi.py
---states` prints `value=N range=MIN..MAX` for a slider) and a refused Windows says why; and that a reader's click on Firefox
-checks it and on Erase the disk chooses it and lets Next go on: 190 checks, about 30 seconds. The tree before this change had
+--states` prints `value=N range=MIN..MAX` for a slider) and a refused Windows says why, that the second password
+that is not the same says so in its description and on the page; and that a reader's click on Firefox
+checks it and on Erase the disk chooses it and lets Next go on: 199 checks, about 30 seconds. The tree before this change had
 the Wi-Fi rows, the font cards, the time zones and the map as unnamed "unknown" nodes, every field as `entry ""`, nothing
 checked or selected and no step; the test fails with one name, one state, the step or Next's reason taken out. The same in the
 installer's tests: every sample page in a whole window (`every_page_says_its_step_names_its_controls_and_what_is_chosen`), the

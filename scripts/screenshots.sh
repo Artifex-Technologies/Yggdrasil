@@ -194,6 +194,8 @@ shots() {
     shot installer-disk-beside-refused  desktop app yggdrasil-installer --demo disk-beside-refused
     shot installer-disk-beside-refused-light desktop app yggdrasil-installer --demo disk-beside-refused
     shot installer-account              desktop app yggdrasil-installer --demo account
+    shot installer-account-passwords-differ desktop app yggdrasil-installer --demo error-account-passwords-differ
+    shot installer-account-passwords-differ-light desktop app yggdrasil-installer --demo error-account-passwords-differ
     shot installer-browsers             desktop app yggdrasil-installer --demo browsers
     shot installer-extras               desktop app yggdrasil-installer --demo extras
     shot lock-screen                    desktop lock
