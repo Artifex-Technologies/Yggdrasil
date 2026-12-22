@@ -17,7 +17,11 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
 target=$repo/target
+unset CARGO_TARGET_DIR # the container is given the checkout's own target folder
 image=localhost/yggdrasil-headless-test
+# what the programs load and the tests start, as in CI's compositor-headless job without what only builds there. libinput and
+# seatd (libseat): the compositor links them for its hardware backend and does not start without them, headless neither
+packages="pixman wayland libxkbcommon libinput seatd fontconfig ttf-dejavu dbus mesa libglvnd grim"
 
 command -v podman >/dev/null || { echo "apps-podman: podman is not installed" >&2; exit 2; }
 
@@ -34,14 +38,17 @@ tests=$(cargo test --locked --no-run --test apps --test behaviour --test tools -
     grep -E '"profile":\{[^}]*"test":true' | grep -o '"executable":"[^"]*"' | sed 's/"executable":"//; s/"$//')
 [ -n "$tests" ] || { echo "apps-podman: the test programs were not built" >&2; exit 2; }
 
-if ! podman image exists "$image"; then
+# the image is labelled with the packages it was made with: one made for another list is made again
+current() { [ "$(podman image inspect --format '{{index .Labels "packages"}}' "$image" 2>/dev/null)" = "$packages" ]; }
+if ! current; then
     echo "apps-podman: making the container image $image (Arch with the libraries the programs load, about 1 GB) ..."
     podman rm -f ygg-headless-test-build >/dev/null 2>&1 || true
+    podman image rm "$image" >/dev/null 2>&1 || true
     podman run --name ygg-headless-test-build docker.io/library/archlinux:base \
-        sh -c 'pacman -Syu --noconfirm --needed pixman wayland libxkbcommon fontconfig ttf-dejavu dbus mesa libglvnd grim >/dev/null && useradd -m ci' &&
-        podman commit ygg-headless-test-build "$image" >/dev/null
+        sh -c "pacman -Syu --noconfirm --needed $packages >/dev/null && useradd -m ci" &&
+        podman commit --change "LABEL packages=\"$packages\"" ygg-headless-test-build "$image" >/dev/null
     podman rm -f ygg-headless-test-build >/dev/null 2>&1 || true
-    podman image exists "$image" || { echo "apps-podman: could not make the container image" >&2; exit 2; }
+    current || { echo "apps-podman: could not make the container image" >&2; exit 2; }
 fi
 
 shots=()
@@ -53,10 +60,13 @@ if [ -n "${YGGDRASIL_TEST_SHOTS:-}" ]; then
 fi
 
 status=0
+mkdir -p "$target/tmp" # the container cannot make the place its own is mounted on: the checkout is there to read only
 for t in $tests; do
     rel=${t#"$target"/}
     echo "apps-podman: $(basename "$t")"
-    podman run --rm --network=none --user ci -v "$target:/target:ro" \
+    # the checkout where it was built, to read: the panel's fixture (tests/screenshots) is found from there; and Cargo's folder
+    # for test files, target/tmp, empty and the container's own, for what the tests write
+    podman run --rm --network=none --user ci -v "$target:/target:ro" -v "$repo:$repo:ro" --tmpfs "$target/tmp:notmpcopyup" \
         -e YGGDRASIL_COMPOSITOR=/target/debug/yggdrasil-compositor \
         -e YGGDRASIL_TEST_PANEL=/target/debug/yggdrasil-panel \
         -e YGGDRASIL_TEST_SETTINGS=/target/debug/yggdrasil-settings \
