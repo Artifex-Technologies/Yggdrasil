@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::buttons;
 use crate::colors::{gtk_colors, rgb, scheme, Rgb};
 
 pub const DEFAULT_CURSOR: &str = "Yggdrasil";
@@ -570,7 +571,7 @@ pub fn apply(dark: bool, accent: Rgb) -> R<()> {
     // GTK 3 and 4: the theme name, the dark flag, the pointer and the icons; the colours in each user stylesheet. Dark mode is
     // a theme of its own (Yggdrasil-dark), not only the dark flag: Chromium-based browsers load a theme by its name
     let theme = if dark { "Yggdrasil-dark" } else { "Yggdrasil" };
-    for ver in ["gtk-3.0", "gtk-4.0"] {
+    for ver in buttons::VERSIONS {
         let d = join(&config(), ver);
         makedirs(&d)?;
         let ini = join(&d, "settings.ini");
@@ -579,15 +580,22 @@ pub fn apply(dark: bool, accent: Rgb) -> R<()> {
         ini_set(&ini, "Settings", "gtk-theme-name", theme)?;
         // libadwaita and GTK 4 read only the user's stylesheet: the colours there, apart from anything the user adds below
         let css_path = join(&d, "gtk.css");
-        let old = read_text(&css_path)?.unwrap_or_default();
-        let marker = "/* --- yours below this line --- */";
+        let old = buttons::without_part(&read_text(&css_path)?.unwrap_or_default());
+        let marker = buttons::YOURS;
         let mut mine = old.split_once(marker).map(|(_, m)| m.to_string()).unwrap_or_default();
         if !old.is_empty() && !old.contains(marker) {
             // a stylesheet from before (it imports colours.css): keep it below the marker, minus that import
             mine = "\n".to_string() + &drop_colors_import(&old);
         }
         let tail = if mine.is_empty() { "\n".to_string() } else { mine };
-        write_text(&css_path, &format!("{}{marker}{tail}", gtk_colors(dark, accent)))?;
+        // the window buttons in the desktop's layout, except where a link leads out of the settings folder (buttons.rs)
+        let real = buttons::inside(Path::new(&config()), Path::new(&css_path));
+        let part = if real.is_some() { buttons::chosen(ver) } else { String::new() };
+        let css = format!("{}{part}{marker}{tail}", gtk_colors(dark, accent));
+        match real {
+            Some(p) => buttons::replace(&p, css.as_bytes()).map_err(|e| Crash(format!("{css_path}: {e}")))?,
+            None => write_text(&css_path, &css)?,
+        }
     }
     // X11 (and XWayland) programs read their theme from xsettingsd; say the same there
     xsettings(&[("Net/ThemeName", theme), ("Net/IconThemeName", &icons)])?;

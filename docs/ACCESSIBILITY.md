@@ -136,7 +136,8 @@ fails otherwise.
    open closes it. The login screen follows the text size and high contrast once an account turns on "Use these at the login
    screen too" there (a copy root keeps for the login screen, [LOGIN_SCREEN.md](LOGIN_SCREEN.md)).
 5. **High contrast reaches the egui apps, the panel and the lock and login screens** (item 4); in the panel it is black and
-   white whatever the style (the light style too). GTK and Qt programs keep their own themes. The pointer's size is in
+   white whatever the style (the light style too). GTK and Qt programs keep their own themes; only the
+   window buttons GTK programs draw follow it ([THEME.md](THEME.md#window-buttons)). The pointer's size is in
    Settings > Accessibility.
 6. **Orca, Speech Dispatcher and eSpeak NG come as the optional component `accessibility`** (and in the "everything" preset), not
    by default. Super+Alt+S starts or stops Orca (`yggdrasil-screen-reader`) and says how to install it when it is missing.

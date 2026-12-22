@@ -38,6 +38,21 @@ pub fn spawn(cmd: &str, args: &[&str]) {
     let _ = Command::new(cmd).args(args).spawn();
 }
 
+/// Whether a window open now belongs to a GTK program: its window buttons stay as they are until it is started again (GTK
+/// reads the stylesheet they are written in once). A program that cannot be looked into counts as one.
+pub fn gtk_window_open() -> bool {
+    let Some(d) = desk() else { return false };
+    d.windows().iter().filter_map(|w| w.pid).any(|pid| match std::fs::read(format!("/proc/{pid}/maps")) {
+        Ok(maps) => has_gtk(&maps),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    })
+}
+
+/// Whether GTK 3 or 4 is among the files a program has loaded (its /proc maps).
+fn has_gtk(maps: &[u8]) -> bool {
+    [&b"/libgtk-3.so"[..], b"/libgtk-4.so"].iter().any(|lib| maps.windows(lib.len()).any(|w| w == *lib))
+}
+
 // ---------------------------------------------------------------- About
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1730,6 +1745,13 @@ pub fn apps() -> Vec<Component> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_gtk_program_is_known_by_the_library_it_has_loaded() {
+        let line = |file: &str| format!("7f0000000000-7f0000001000 r-xp 00000000 00:1b 42    {file}\n").into_bytes();
+        assert!(has_gtk(&line("/usr/lib/libgtk-3.so.0.2411.32")) && has_gtk(&line("/usr/lib/libgtk-4.so.1.2400.2")));
+        assert!(!has_gtk(&line("/usr/lib/libQt6Gui.so.6.9.1")) && !has_gtk(&line("/usr/lib/libgtk-layer-shell.so.0")) && !has_gtk(b""));
+    }
+
     #[test]
     fn a_serial_only_device_is_paired_without_connecting() {
         // bluetoothctl says it on its standard output

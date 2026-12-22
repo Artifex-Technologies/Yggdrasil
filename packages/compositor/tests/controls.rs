@@ -189,3 +189,33 @@ fn the_windows_style_layout_gives_windows_11_buttons() {
     comp.must("click");
     c.until("the program asked to close", |s| s.wins[w.index].close_asked);
 }
+
+/// YGG-499: another layout chosen in Settings (panel.conf written) while a window is open: its controls change over, there and
+/// back, with nothing done to the window.
+#[test]
+fn an_open_windows_controls_follow_a_new_layout_both_ways() {
+    let _l = limit(60, "the layout switched with a window open");
+    let (comp, mut c) = start();
+    let w = c.window("test.app", "Open");
+    c.draw(&w, SIZE, DARK);
+    comp.wait(5, "the window is listed", |c| c.window("test.app").is_some());
+    let (x, y, ww, wh) = rect(&comp);
+    let shot = |c: &Compositor, dx: i32, dy: i32| c.screenshot("HEADLESS-1").at((x + ww - dx) as usize, (y + dy) as usize);
+    let light = |p: (u8, u8, u8)| p.0 > 150 && p.1 > 150 && p.2 > 150;
+    // the traffic light's middle is left of the Windows-style X, and only its own rows reach there
+    let lights = |c: &Compositor| near(shot(c, MARGIN_X + 14, PILL_H / 2), CLOSE);
+    comp.wait(8, "the traffic lights", lights);
+    let choose = |layout: &str| {
+        // as Settings saves it: a new file renamed over the old one
+        let conf = comp.dir.join("home/.config/yggdrasil/panel.conf");
+        std::fs::write(conf.with_extension("new"), format!("reduce_motion = yes\nlayout = {layout}\n")).unwrap();
+        std::fs::rename(conf.with_extension("new"), &conf).unwrap();
+    };
+    for _ in 0..2 {
+        choose("windows");
+        comp.wait(8, "the Windows-style buttons", |c| light(shot(c, 23, 14)) && light(shot(c, 74, 9)) && !lights(c));
+        choose("macos");
+        comp.wait(8, "the traffic lights again", |c| lights(c) && !light(shot(c, 74, 9)));
+    }
+    assert_eq!(rect(&comp), (x, y, ww, wh), "the window itself stayed as it was");
+}
