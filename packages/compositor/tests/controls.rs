@@ -219,3 +219,59 @@ fn an_open_windows_controls_follow_a_new_layout_both_ways() {
     }
     assert_eq!(rect(&comp), (x, y, ww, wh), "the window itself stayed as it was");
 }
+
+/// YGG-498: the compositor's own title area. A maximized window dragged by it goes back to its earlier size under the pointer;
+/// a click leaves it maximized, and two clicks (the second shaking a little) still toggle maximize.
+#[test]
+fn a_maximized_window_dragged_by_the_compositors_grip_goes_back_to_its_size() {
+    let _l = limit(60, "dragging a maximized window by the controls' grip");
+    let (comp, mut c) = start();
+    let w = c.window("test.app", "Dragged");
+    c.draw(&w, SIZE, DARK);
+    comp.wait(5, "the window is listed", |c| c.window("test.app").is_some());
+    let small = rect(&comp);
+    let settle = |c: &mut Client| {
+        c.roundtrip();
+        let size = c.state.wins[w.index].size;
+        c.draw(&w, size, DARK);
+        c.roundtrip();
+        rect(&comp)
+    };
+    let max = maximized_in((0, 0, 1600, 900));
+    // the grip: the left end of the controls, past the three buttons
+    let grip = |r: (i32, i32, i32, i32)| (r.0 + r.2 - MARGIN_X - PILL_W + 12, r.1 + PILL_H / 2);
+    let click = |at: (i32, i32)| {
+        comp.must(&format!("pointer {} {}", at.0, at.1));
+        comp.must("click");
+    };
+    close_shows(&comp, (small.0 + small.2 - MARGIN_X - 14, small.1 + PILL_H / 2), "the controls");
+    // two clicks maximize
+    click(grip(small));
+    click(grip(small));
+    assert_eq!(settle(&mut c), max, "a double click maximizes");
+    close_shows(&comp, (max.0 + max.2 - MARGIN_X - 14, max.1 + PILL_H / 2), "the controls again");
+    std::thread::sleep(Duration::from_millis(450));
+    // a click, long after the last: nothing; the second, moving 2 pixels while down, restores as a double click
+    let g = grip(max);
+    click(g);
+    assert_eq!(settle(&mut c), max, "a click leaves it maximized");
+    comp.must("press");
+    comp.must(&format!("pointer {} {}", g.0 + 2, g.1));
+    comp.must("release");
+    assert_eq!(settle(&mut c), small, "a double click restores it where it was");
+    // maximized once more and dragged
+    std::thread::sleep(Duration::from_millis(450));
+    w.toplevel.set_maximized();
+    assert_eq!(settle(&mut c), max);
+    comp.must(&format!("pointer {} {}", g.0, g.1));
+    comp.must("press");
+    comp.must(&format!("pointer {} {}", g.0 - 3, g.1 + 3));
+    assert_eq!(rect(&comp), max, "not moved by a few pixels");
+    let to = (900, 400);
+    comp.must(&format!("pointer {} {}", to.0, to.1));
+    let r = settle(&mut c);
+    assert_eq!((r.2, r.3), SIZE, "its earlier size");
+    let share = f64::from(g.0 - max.0) / f64::from(max.2);
+    assert_eq!((r.0, r.1), ((f64::from(to.0) - share * f64::from(SIZE.0)).round() as i32, to.1 - PILL_H / 2), "under the pointer");
+    comp.must("release");
+}

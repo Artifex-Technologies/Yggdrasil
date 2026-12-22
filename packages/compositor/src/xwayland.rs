@@ -35,7 +35,7 @@ use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode};
 use x11rb::wrapper::ConnectionExt as _;
 
-use crate::grabs::{ByButton, Move, Resize};
+use crate::grabs::{ByButton, Resize};
 use crate::state::{self, App, KbFocus, PtrFocus};
 
 /// Make X11 programs possible: XWayland starts when the first X11 program connects, not with the compositor (about 23 MB and
@@ -838,8 +838,8 @@ impl XwmHandler for App {
         let (Some(start), Some(w)) = (pointer.grab_start_data().filter(|s| pressed_on(s, &window)), self.x11_window(&window)) else {
             return;
         };
-        let Some(origin) = self.space.element_location(&w) else { return };
-        pointer.set_grab(self, ByButton { start, what: Move { window: w, origin } }, SERIAL_COUNTER.next_serial(), Focus::Clear);
+        let Some(what) = self.move_of(w, start.location) else { return };
+        pointer.set_grab(self, ByButton { start, what }, SERIAL_COUNTER.next_serial(), Focus::Clear);
     }
 
     fn resize_request(&mut self, _xwm: XwmId, window: X11Surface, _button: u32, edge: X11Edge) {
