@@ -174,7 +174,8 @@ fails otherwise.
 
 - Status is not shown by colour alone: Minos's Proton Drive marks differ in shape (cloud, check, arrows, cross), the sync badges likewise.
 - The start menu is fully keyboard operable and opens with the Super key.
-- Notifications that need a decision stay on screen until answered (critical ones ignore Do Not Disturb).
+- Critical notifications and questions that wait for an answer show through Do not disturb and over a full-screen window
+  ([NOTIFICATIONS.md](NOTIFICATIONS.md), "Full screen, and what always shows").
 
 ## How to verify (needs a person, about 30 minutes)
 

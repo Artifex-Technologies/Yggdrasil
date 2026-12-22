@@ -333,6 +333,133 @@ fn a_reply_typed_into_a_notifications_pop_up_goes_to_its_app() {
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 
+/// YGG-320: while a full-screen window (a game's stand-in) has the focus, a notification is kept without a pop-up and without its
+/// sound, and a pop-up on screen when it goes full screen is put away; a critical one and a question that waits for an answer
+/// come all the same, with their sound. Leaving full screen shows nothing old and keeps a question that is still up. A game on
+/// the other screen keeps the main one quiet too while it has the focus, and no longer once a window beside it is worked in. The
+/// player is a stand-in.
+#[test]
+fn a_full_screen_window_keeps_notifications_quiet() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(150, "notifications over a full-screen window");
+    let comp = Compositor::start(&["--outputs", "2", "--size", "1280x720"]);
+    let bus = Bus::start(&comp.dir);
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    let bin = comp.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    if let Some(fc) = ["/usr/bin/fc-match", "/bin/fc-match"].iter().map(Path::new).find(|p| p.is_file()) {
+        std::os::unix::fs::symlink(fc, bin.join("fc-match")).unwrap();
+    }
+    let played = comp.dir.join("played");
+    write_script(&bin.join("pw-play"), &format!("#!/bin/sh\necho \"$1\" >> '{}'\n", played.display()));
+    let sounds = || std::fs::read_to_string(&played).unwrap_or_default().lines().count();
+    let sound = comp.dir.join("ding.oga");
+    std::fs::write(&sound, "x").unwrap();
+    let path = bin.display().to_string();
+    let env = [("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil"), ("PATH", path.as_str())];
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, 60, "the bar", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|x| x.size.0 > 0));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !bus.has("org.freedesktop.Notifications") {
+        assert!(Instant::now() < deadline, "the panel's notification service: {}", p.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    const N: &str = "org.freedesktop.Notifications";
+    const PATH: &str = "/org/freedesktop/Notifications";
+    let notify = |summary: &str, urgency: &str, actions: &[&str], expiry: &str| -> String {
+        let count = actions.len().to_string();
+        let mut args = vec!["call", "--", N, PATH, N, "Notify", "susssasa{sv}i", "Stand-in", "0", "", summary, "", count.as_str()];
+        args.extend(actions);
+        args.extend(["2", "urgency", "y", urgency, "sound-file", "s", sound.to_str().unwrap(), expiry]);
+        bus.call(&args).expect("Notify").trim().strip_prefix("u ").expect("a notification id").to_string()
+    };
+    let close = |id: &str| bus.call(&["call", N, PATH, N, "CloseNotification", "u", id]).expect("CloseNotification");
+    let toast = |c: &Compositor| layer(&c.layers(), "yggdrasil-toast").filter(|l| l.size.0 > 0).map(|l| l.output.clone());
+    let kept = |summary: &str| {
+        let list = comp.dir.join("home/.local/state/yggdrasil/notifications.json");
+        std::fs::read_to_string(list).is_ok_and(|t| t.contains(summary))
+    };
+    // pops up with its sound (then it is closed again), or is only kept
+    let shows = |p: &mut App, what: &str, urgency: &str, actions: &[&str], expiry: &str| {
+        let before = sounds();
+        let id = notify(what, urgency, actions, expiry);
+        wait_for(&comp, p, 10, &format!("{what}: its pop-up"), |c| toast(c).as_deref() == Some("HEADLESS-1"));
+        wait_for(&comp, p, 5, &format!("{what}: its sound"), |_| sounds() == before + 1);
+        close(&id);
+        wait_for(&comp, p, 5, &format!("{what}: closed"), |c| toast(c).is_none());
+    };
+    let quiet = |p: &mut App, what: &str, actions: &[&str]| {
+        let before = sounds();
+        notify(what, "1", actions, "-1");
+        wait_for(&comp, p, 10, &format!("{what}: kept"), |_| kept(what));
+        let until = Instant::now() + Duration::from_millis(1200);
+        while Instant::now() < until {
+            assert_eq!(toast(&comp), None, "{what}: no pop-up");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(sounds(), before, "{what}: no sound");
+    };
+
+    let mut c = comp.connect();
+    let (_k, _p) = c.input();
+    comp.must("pointer 640 360");
+    let game = c.window("test.game", "Game");
+    c.draw(&game, (640, 400), BLUE);
+    comp.wait(10, "the game with the keyboard", |c| c.focus() == "window\ttest.game\tGame");
+    shows(&mut p, "beside a window", "1", &[], "-1");
+
+    // full screen: the pop-up that was up goes, and the next ones do not come
+    notify("just before", "1", &[], "-1");
+    wait_for(&comp, &mut p, 10, "the pop-up before full screen", |c| toast(c).is_some());
+    game.toplevel.set_fullscreen(None);
+    c.roundtrip();
+    assert_eq!(settle(&comp, &mut c, &game, "test.game", BLUE).rect(), (0, 0, 1280, 720));
+    wait_for(&comp, &mut p, 3, "the pop-up put away over the game", |c| toast(c).is_none());
+    quiet(&mut p, "a message over the game", &[]);
+    quiet(&mut p, "a message with a button", &["read", "Mark as read"]);
+    // what would do harm unseen
+    shows(&mut p, "battery nearly empty", "2", &[], "-1");
+    shows(&mut p, "a question", "1", &["allow", "Allow", "all", "Allow all", "deny", "Deny"], "0");
+    assert_eq!(comp.focus(), "window\ttest.game\tGame", "the game keeps the keyboard");
+
+    // no longer full screen: a question that still waits stays, nothing old comes, new ones do
+    let asked = notify("a question left waiting", "1", &["allow", "Allow", "deny", "Deny"], "0");
+    wait_for(&comp, &mut p, 10, "the question over the game", |c| toast(c).is_some());
+    game.toplevel.unset_fullscreen();
+    c.roundtrip();
+    let _ = settle(&comp, &mut c, &game, "test.game", BLUE);
+    wait_for(&comp, &mut p, 5, "the dock back", |c| layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 > 0));
+    wait_for(&comp, &mut p, 2, "the question still there", |c| toast(c).is_some());
+    close(&asked);
+    wait_for(&comp, &mut p, 5, "the question answered", |c| toast(c).is_none());
+    let before = sounds();
+    let until = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < until {
+        assert_eq!(toast(&comp), None, "nothing old");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(sounds(), before, "no old sound");
+    shows(&mut p, "after the game", "1", &[], "-1");
+
+    // the game on the second screen: quiet on the main one too while it has the focus
+    comp.must("pointer 1920 360");
+    let other = c.window("test.other", "Other game");
+    c.draw(&other, (640, 400), RED);
+    comp.wait(10, "the other game with the keyboard", |c| c.focus() == "window\ttest.other\tOther game");
+    other.toplevel.set_fullscreen(None);
+    c.roundtrip();
+    assert_eq!(settle(&comp, &mut c, &other, "test.other", RED).rect(), (1280, 0, 1280, 720), "full screen on the second screen");
+    quiet(&mut p, "beside the other game", &[]);
+    // a click on the window on the main screen: that is what I work in now, and the game is still full screen
+    let w = comp.window("test.game").expect("the window");
+    comp.must(&format!("pointer {} {}", w.at.0 + w.size.0 / 2, w.at.1 + w.size.1 / 2));
+    comp.must("click");
+    comp.wait(10, "the window with the keyboard", |c| c.focus() == "window\ttest.game\tGame");
+    assert!(comp.window("test.other").is_some_and(|w| w.has("fullscreen")));
+    shows(&mut p, "while I work beside it", "1", &[], "-1");
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
 #[test]
 fn the_dock_moves_to_the_main_display_chosen_in_settings() {
     let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };

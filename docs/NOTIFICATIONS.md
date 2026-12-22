@@ -12,8 +12,8 @@ Yggdrasil's own notification service lives in the panel (`packages/panel/src/not
   **goes to the app**: it sends the app its `default` action (apps like chat and mail clients use that to open the right
   conversation or message), then brings the app's window forward, or starts the app. The notification is then removed.
 - **Pop-ups**: a new notification slides in at the bottom right of the main screen for 7 s (14 s if critical, and it stays while the
-  pointer is on it); up to three stack. Low-urgency ones skip the pop-up. Clicking the pop-up opens it; the x puts it away but
-  keeps it in the list.
+  pointer is on it); up to three stack. Low-urgency ones skip the pop-up, and so do most while a full-screen window has the focus
+  (below). Clicking the pop-up opens it; the x puts it away but keeps it in the list.
 - **Security alerts** (Heimdall's, or any security monitor's: the OS's `security` integration, docs/INTEGRATIONS.md) arrive as
   notifications under its name (from its local API's `GET /v1/alerts/wait`, [PANEL.md](PANEL.md); warnings and critical by default).
   A blocked app that connected opens its page in Settings > Apps when clicked. What is already in Heimdall's list when the
@@ -47,9 +47,35 @@ Only one program can own the name `org.freedesktop.Notifications`. What decides 
 - Tested on my machine: with the panel killed, `notify-send` started the panel through D-Bus and the notification landed.
 
 ## Buttons, Do not disturb, unread count
-- **Buttons on pop-ups:** an app's own actions (besides "default", which is a click on the pop-up) show as up to two buttons on its pop-up; pressing one tells the app (`ActionInvoked`) and removes the notification. Rendered and tested with `notify-send -A key=Label`; the click path itself was not exercised end to end yet. (This is the piece the future Allow / Deny prompts for apps build on.)
-- **Do not disturb:** a switch at the bottom of the list and in Settings > Appearance > Notifications (`notify_dnd`). No pop-ups while on (critical ones still show); everything is still kept.
+- **Buttons on pop-ups:** an app's own actions (besides "default", which is a click on the pop-up) show as up to three buttons on its pop-up (long labels are shortened to fit); pressing one tells the app (`ActionInvoked`) and removes the notification. Rendered and tested with `notify-send -A key=Label`; the click path itself was not exercised end to end yet. (This is the piece the future Allow / Deny prompts for apps build on.)
+- **Do not disturb:** a switch at the bottom of the list and in Settings > Appearance > Notifications (`notify_dnd`). No pop-ups and no sounds while on, but for two kinds that would do harm unseen ("Full screen, and what always shows", below), which also stay when it is turned on while they are up; everything is still kept.
 - **Unread badge:** a purple count beside the clock in the bar for notifications that arrived since the list was last looked at (Fylgja's Notifications section, or the pane, counts as looking). Click it to open the list. Kept in memory only.
+
+## Full screen, and what always shows
+While a full-screen window (a game, a video) has the focus, a new notification goes to the list without a pop-up and without its
+sound, and a pop-up still on screen when the window goes full screen is put away. Leaving full screen shows nothing old: what came
+meanwhile is in the list and in the unread count. There is no switch for it.
+
+One rule (`NotifyRules::pops_up` in `packages/yggdrasil-conf/src/notifyrules.rs`) decides for Do not disturb (Focus with it), the
+quiet hours, a full-screen window and muted apps:
+
+| | Do not disturb, quiet hours, full screen | a muted app |
+| --- | --- | --- |
+| **critical** (battery nearly empty, a security alarm) | shows | shows |
+| **a question that waits for an answer** (the firewall's Allow / Allow all / Deny) | shows | kept only |
+| anything else | kept only | kept only |
+
+- **A question** is a notification with two buttons or more that its app asked to keep until it is answered (`expire_timeout` 0,
+  `notify-send -t 0 -A ... -A ...`). Buttons alone do not make one: a message's "Mark as read", a lone "Settings" or an offer to
+  install something stays quiet. Before, a
+  question was held back by Do not disturb and the quiet hours, and nobody saw that something waited.
+- **Several screens**: pop-ups come on the main display only. A full-screen window with the focus keeps it quiet whichever screen it
+  is on, because the sound is heard and the pop-up seen beside a game on the other screen too. When I click a window on another
+  screen, that is what I work in: pop-ups come as usual, also while the game or video stays full screen beside it (the bar
+  and the dock follow the focus the same way).
+- Tested: the rule in `notifyrules.rs`, what counts as a question in `packages/panel/src/notify.rs`, and end to end on the headless
+  compositor with two screens, a full-screen stand-in window and a stand-in player
+  (`a_full_screen_window_keeps_notifications_quiet` in `packages/compositor/tests/apps.rs`).
 
 ## Replying from a pop-up
 Chat apps (through libnotify or Electron) can ask for a reply typed into the notification: they offer the action `inline-reply`,
@@ -78,6 +104,8 @@ GetCapabilities, which is how such an app knows it may.
 ## Known limitations
 - A reply is typed on the pop-up only: the kept list (Fylgja's section, the pane and the Windows-style notification centre)
   shows no reply field, as it shows no buttons either.
+- A question's pop-up goes after 7 s as any other does (it stays while the pointer is on it), and the kept list has no buttons, so
+  it can be answered only while the pop-up is there.
 - Heimdall's alerts can show twice when Heimdall replays its session's alerts after a restart.
 - A notification sent while I am signed in on a text console alone (no desktop session) is neither shown nor kept: the panel,
   which keeps them, runs only in a graphical session.
@@ -92,7 +120,8 @@ layout".
 
 Settings > Appearance > Notifications: **Quiet hours** (a daily stretch, e.g. 22:00 to 07:00, with no pop-ups, as Do not disturb) and
 **Pop-ups by app** (a switch for every app that has sent a notification; a muted app's notifications are only kept in the
-Notification Center). A critical notification always pops up, so muting an app never hides a security alarm or a low battery.
+Notification Center). A critical notification always pops up, so muting an app never hides a security alarm or a low battery
+("Full screen, and what always shows", above, has the whole rule).
 The rules are `~/.config/yggdrasil/notifications.conf` (`yggdrasil_conf::notifyrules`), read by the panel at each notification;
 the apps seen are in `~/.local/state/yggdrasil/notification-apps`.
 

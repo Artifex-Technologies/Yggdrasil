@@ -3509,19 +3509,19 @@ impl App {
         }
         if self.app_sub == AppSub::Notifs {
             ui::group(ui, pal, Some("Notifications"), |ui| {
-                ui::row(ui, pal, true, "Pop-ups", Some("A new notification slides in at the bottom right for a few seconds. They are all kept in the Notification Center either way"), |ui| {
+                ui::row(ui, pal, true, "Pop-ups", Some("A new notification slides in at the bottom right for a few seconds, but not over a full-screen game or video. They are all kept in the Notification Center either way"), |ui| {
                 if ui::switch(ui, pal, &mut conf.notify_toasts).changed() {
                     conf_changed = true;
                 }
             });
-                ui::row(ui, pal, false, "Do not disturb", Some("No pop-ups (critical alerts still show). Also a button at the bottom of the notification list. Everything is still kept"), |ui| {
+                ui::row(ui, pal, false, "Do not disturb", Some("No pop-ups (critical alerts and questions that wait for an answer still show). Also a button at the bottom of the notification list. Everything is still kept"), |ui| {
                 if ui::switch(ui, pal, &mut conf.notify_dnd).changed() {
                     // by hand: on until turned off, and off ends a Focus (the notification centre's) with it
                     conf.notify_dnd_until = 0;
                     conf_changed = true;
                 }
             });
-                ui::row(ui, pal, false, "Sound", Some("A short sound with each pop-up. None while Do not disturb or quiet hours keep it from popping up, and none for an app that asks for quiet"), |ui| {
+                ui::row(ui, pal, false, "Sound", Some("A short sound with each pop-up. None while Do not disturb, quiet hours or a full-screen window keep it from popping up, and none for an app that asks for quiet"), |ui| {
                 if ui::switch(ui, pal, &mut conf.notify_sound).changed() {
                     conf_changed = true;
                 }
@@ -6059,7 +6059,7 @@ fn notify_rules(ui: &mut egui::Ui, pal: &Palette) {
             pal,
             true,
             "Quiet hours",
-            Some("Every day between these times no pop-ups, as with Do not disturb (critical alerts still show; everything is kept)"),
+            Some("Every day between these times no pop-ups, as with Do not disturb (critical alerts and questions still show; everything is kept)"),
             |ui| {
                 ui::switch(ui, pal, &mut rules.quiet);
             },

@@ -145,6 +145,10 @@ impl Win {
     pub fn minimized(&self) -> bool {
         self.flags & ST_MINIMIZED != 0
     }
+    /// A full-screen window that has the focus: a game, a video.
+    pub fn fills_the_screen(&self) -> bool {
+        self.active() && !self.minimized() && self.flags & ST_FULLSCREEN != 0
+    }
     pub fn listed(&self) -> bool {
         self.ready && self.flags & ST_SKIPTASKBAR == 0 && !self.app_id.is_empty()
     }
@@ -2351,6 +2355,7 @@ mod tests {
                 link: String::new(),
                 image: String::new(),
                 sound: String::new(),
+                asks: false,
                 reply: String::new(),
             });
         }
