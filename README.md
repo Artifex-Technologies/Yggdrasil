@@ -15,7 +15,7 @@ Yggdrasil's own top bar, dock or taskbar ([docs/PANEL.md](docs/PANEL.md)), Setti
 screens, password box and installer. The compositor draws on the hardware through DRM/KMS, nested in a window, or headless for
 tests. Every program and helper of the desktop is Rust.
 
-**How it is tested.** Every push runs the `checks` workflow in an Arch container: each crate is formatted, linted, tested and
+**How it is tested.** Every pull request, and `main` after each merge, runs the `checks` workflow in an Arch container: each crate is formatted, linted, tested and
 audited; the panel runs a stress test for leaks on a headless compositor; Yggdrasil's own compositor runs headless with the
 real programs on it, and the login screen runs in cage on three screens; the package recipes are parsed.
 
