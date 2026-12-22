@@ -19,6 +19,10 @@ The pages in the order they come, each as the window shows it (`yggdrasil-instal
 disk that holds Windows, a sample account, made-up networks; nothing is installed). What each page does in detail is under
 "The pages" below.
 
+The window opens at 1100 by 620 points, so it fits a 1366 by 768 screen. A page or list with more than fits scrolls, and its
+scroll bar shows all the time, beside the content, not only under the pointer; Back and Next stay in place
+(`a_page_with_more_below_shows_its_scroll_bar`).
+
 1. **Welcome**: the language the installer and the new system speak.
 
    ![The installer's Welcome page](../assets/screenshots/installer-welcome.png)
@@ -74,13 +78,28 @@ disk that holds Windows, a sample account, made-up networks; nothing is installe
     page; the question before the disk work says so); the others can still be changed with Back. No box has to be ticked: that
     question was the confirmation. Install finishes the work, then Installing shows the progress and Done offers Restart now and
     Save the log. `--demo summary` shows the page in that state; test: `the_summary_marks_the_rows_the_disk_step_fixed`.
+    `--demo summary-started` shows it while the system is still copied, `--demo installing`, `done` and `failed` (the copy
+    stopped, no space left) the pages after Install: the lines the install program writes by then, taken in as its own are, but
+    no program runs, Restart now does nothing and Save the log writes nothing
+    (`the_sample_install_pages_are_what_a_real_install_shows` compares each with a stand-in program writing the same lines).
     On a laptop running on its battery a note above the choices says to plug in the charger first; Install does not wait on it,
     and the note goes within a few seconds of plugging in. It shows with a battery of the computer's own and no charger online in
-    `/sys/class/power_supply` (`device_offers::on_battery`, read every 4 seconds while the page shows), so never on a desktop, on a
-    laptop on its charger (by its own plug or USB-C), or for a wireless mouse's battery. `--demo summary-battery` shows it;
-    tests: `the_summary_says_to_plug_in_a_laptop_on_its_battery`, `on_battery_means_a_battery_of_its_own_and_no_charger`.
+    `/sys/class/power_supply` (`device_offers::on_battery`, read every 4 seconds while it can show), so never on a desktop, on a
+    laptop on its charger (by its own plug or USB-C), or for a wireless mouse's battery. The Disk page's question before the disk
+    work shows the same note, as the disk is changed from there on; it waits on nothing either. `--demo summary-battery` and
+    `disk-erase-battery` show it; tests: `a_laptop_on_its_battery_is_told_to_plug_in`,
+    `the_battery_note_fits_in_the_question_and_leaves_the_keyboard_alone`,
+    `on_battery_means_a_battery_of_its_own_and_no_charger`.
 
     ![The installer's Summary page, installing beside Windows](../assets/screenshots/installer-summary-beside.png)
+
+    ![The Summary page while the system is still copied](../assets/screenshots/installer-summary-started.png)
+
+    ![The Installing page](../assets/screenshots/installer-installing.png)
+
+    ![The Done page](../assets/screenshots/installer-done.png)
+
+    ![The Installing page after the copy stopped (sample)](../assets/screenshots/installer-failed.png)
 
 ## yggdrasil-install-system
 
@@ -342,7 +361,13 @@ The wired connection when a cable is in, and the Wi-Fi networks in range (name, 
 connected one marked, Scan again). Choosing a secured network opens a password box under it; Join hands the password to
 NetworkManager in a D-Bus message (AddAndActivateConnection, through `packages/netjoin`, the same code as Settings' Wi-Fi join),
 never on a command line, and shows the progress and the outcome: a wrong password says so, and the profile it made is deleted
-again. An open network is joined with one click. Wi-Fi switched off has a Turn on button. The adapters and the list are read
+again. It says so under the password's field, which stays open to try another, marked as on the Account page (the message in
+amber, the field outlined in the same amber) until something is typed in it, and the page scrolls to it; a password field left
+empty asks for the network's password the same way. Enter in the password's field joins. What belongs to no field (no Wi-Fi adapter, a network that did not answer in time) is said in red at the
+end of the page. `--demo error-network-password-refused` shows a refused password; test:
+`a_refused_password_and_an_empty_hidden_name_are_marked_at_their_fields`.
+
+An open network is joined with one click. Wi-Fi switched off has a Turn on button. The adapters and the list are read
 with `nmcli -t` (read only) every 4 seconds while the page is open, so a USB Wi-Fi adapter plugged in meanwhile shows up with
 its networks. With two Wi-Fi adapters the list is what either one hears (the page says so), and a join goes to the adapter
 that hears the chosen network best.
@@ -369,7 +394,7 @@ adapter plugged in at the summary), the step comes back and the summary offers "
 Below the list, **Hidden network…** opens a form for a network that does not broadcast its name: the name, the security (None,
 or WPA/WPA2/WPA3 Personal) and the password. The profile is marked hidden (`802-11-wireless.hidden`), so NetworkManager asks
 for the network by name, and it is activated without an access point in hand (`/` as the specific object); a refused one is
-deleted like any other.
+deleted like any other. A name left empty is asked for under its field, a password as above; a form just opened marks nothing.
 
 **Hardware addresses (MAC).** For networks that reserve addresses or only let known ones in, the page shows each Wi-Fi
 adapter's own address, labelled (built in, or USB with the adapter's name), with a Copy button, and the wired adapter's address
@@ -513,8 +538,8 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
   the description, the one chosen checked (its name, sample and line are not read a second time).
 - **Network**: each Wi-Fi network is a button named after it, "Secured, 3 of 4 bars" or "Connected, open, 2 of 4 bars" its
   description, expanded while its form is open under it; "Hidden network…" is a button too. In the form the name field is
-  "Network name", the password field is named after what it asks ("Password for “NAME”"), and the security is a choice of
-  two radio buttons, the one chosen checked.
+  "Network name", the password field is named after what it asks ("Password for “NAME”"), what is wrong with either, shown under
+  it, is its description, and the security is a choice of two radio buttons, the one chosen checked.
 - **Time zone**: the search field is "Search time zones"; the list "Time zones" has the rows as items named after the zone,
   their UTC offset, cities and time now the description ("UTC-07:00 · Denver, Boise, ... · 14:05"), the zone chosen
   selected; the map's zoom buttons are "Zoom in" and "Zoom out" (greyed out when there is nothing to zoom out of). The map
@@ -537,19 +562,26 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
 - **Browsers** and the **optional parts**: each is a check box named after it, its note the description, checked when chosen;
   "Default browser", shown when more than one is chosen, is a radio button named after its browser ("Vivaldi as the default
   browser").
+- **Installing**: a progress bar "Installing" with its value, the step and what it is doing as text; no step any more ("Step N
+  of 10" ends with the Summary), as on **Done**. The question when the window is closed is a dialog named after it.
 
 Nothing of this is built while no screen reader listens (egui builds no tree then). Proof: `tests/a11y/installer_a11y.sh`
-(CI, the `compositor-headless` job) runs each `--demo` page (welcome, appearance, network, network-hidden, keyboard, timezone,
-disk, disk-manual, disk-erase, disk-beside, disk-beside-full, disk-beside-shrink, disk-beside-shrink-ask, disk-beside-refused,
-disk-manual-full, account, error-account-passwords-differ, browsers, extras, summary, summary-beside, summary-beside-shrink, summary-battery) on Yggdrasil's compositor in its headless mode with an
+(CI, the `compositor-headless` job) runs each `--demo` page (welcome, appearance, network, network-hidden,
+error-network-password-refused, keyboard, timezone, disk, disk-manual, disk-erase, disk-erase-battery, disk-beside,
+disk-beside-full, disk-beside-shrink, disk-beside-shrink-ask, disk-beside-refused, disk-manual-full, account,
+error-account-passwords-differ, browsers, extras, summary, summary-beside, summary-beside-shrink, summary-battery,
+summary-started, installing, done, failed, close, already-running) on Yggdrasil's compositor in its headless mode with an
 accessibility bus of its own, reads the tree over AT-SPI as Orca does (`walk_atspi.py --states`) and checks that no entry,
 password field, combo box, dialog or control is without a name and no node is "unknown", that "Step N of 10" is there with
-the page's number, that the chosen language, layout, fonts, security, keyboard, time zone, disk, way to install, partition,
+the page's number (and not there on Installing, Done, a failure and the second window), that the chosen language, layout, fonts, security, keyboard, time zone, disk, way to install, partition,
 browser and optional part are checked or selected, that a greyed-out Next says why, that Install beside Windows says what it
 does and the `-full` pages show how to make room in Windows, that the shrink's slider has its name, value and range (`walk_atspi.py
 --states` prints `value=N range=MIN..MAX` for a slider) and a refused Windows says why, that the second password
-that is not the same says so in its description and on the page; and that a reader's click on Firefox
-checks it and on Erase the disk chooses it and lets Next go on: 207 checks, about 30 seconds. The tree before this change had
+that is not the same and a refused Wi-Fi password say so in their description and on the page, and a hidden network's name once
+it was left empty, not before; that the note to plug in the charger is on the Summary and in the question before the disk work
+on a battery only; and that a reader's click on Firefox
+checks it, on Erase the disk chooses it and lets Next go on, and on the second window's Show it is answered: 277 checks,
+about a minute. The tree before this change had
 the Wi-Fi rows, the font cards, the time zones and the map as unnamed "unknown" nodes, every field as `entry ""`, nothing
 checked or selected and no step; the test fails with one name, one state, the step or Next's reason taken out. The same in the
 installer's tests: every sample page in a whole window (`every_page_says_its_step_names_its_controls_and_what_is_chosen`), the
