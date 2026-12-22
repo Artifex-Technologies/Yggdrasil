@@ -32,6 +32,7 @@ ROLES = {
     37: "page tab",
     39: "panel",
     40: "password text",
+    42: "progress bar",
     43: "button",
     44: "radio button",
     48: "scroll bar",
