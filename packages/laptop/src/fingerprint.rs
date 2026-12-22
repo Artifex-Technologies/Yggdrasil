@@ -1,7 +1,7 @@
 //! The fingerprint reader (Settings > Users), through fprintd on the system bus, and fingerprint for sudo.
 //!
-//! fprintd and libfprint are an online component ("Fingerprint reader" in Agora), which the installer ticks when a reader
-//! libfprint supports is plugged in. Enrolling is fprintd's own business (it asks for your password through the polkit agent).
+//! fprintd and libfprint are an online component ("Fingerprint reader" in Agora). Enrolling is fprintd's own business (it asks for
+//! your password through the polkit agent).
 //!
 //! Fingerprint for sudo is off until you turn it on in Settings, and only the root helper changes PAM: `fingerprint sudo on` run
 //! through pkexec (org.yggdrasil.fingerprint.sudo, an administrator's password every time) puts two lines at the top of
@@ -105,6 +105,9 @@ pub fn set_sudo(path: &Path, on: bool, module: &Path) -> Result<bool, String> {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Trust {
     pub secure_boot: bool,
+    /// The system has Secure Boot keys of its own. Without them it would not start with Secure Boot on, so nobody is told to
+    /// wait for that.
+    pub own_keys: bool,
     pub encrypted: bool,
 }
 
@@ -115,17 +118,19 @@ impl Trust {
 
     /// Why a finger cannot be used yet, in a sentence; empty when it can.
     pub fn why_not(self) -> &'static str {
-        match (self.secure_boot, self.encrypted) {
-            (true, true) => "",
-            (false, false) => "Off until Secure Boot is on and the system disk is encrypted",
-            (false, true) => "Off until Secure Boot is on",
-            (true, false) => "Off until the system disk is encrypted",
+        match (self.secure_boot, self.own_keys, self.encrypted) {
+            (true, _, true) => "",
+            (false, false, _) => "The reader cannot be used on this system yet, as nothing checks this system when it starts",
+            (false, true, false) => "Off until Secure Boot is on and the system disk is encrypted",
+            (false, true, true) => "Off until Secure Boot is on",
+            (true, _, false) => "Off until the system disk is encrypted",
         }
     }
 
     pub fn here() -> Trust {
         Trust {
             secure_boot: yggdrasil_conf::secure_boot::on(Path::new(yggdrasil_conf::secure_boot::EFIVARS)),
+            own_keys: yggdrasil_conf::secure_boot::own_keys(Path::new("/")),
             encrypted: root_encrypted(Path::new("/proc/self/mountinfo"), Path::new("/sys/class/block")),
         }
     }
@@ -171,7 +176,7 @@ pub struct Status {
     pub fingers: Vec<String>,
     /// Fingerprint for sudo is on.
     pub sudo: bool,
-    /// Secure Boot and disk encryption, which a finger waits for.
+    /// Secure Boot (and the system's keys for it) and disk encryption, which a finger waits for.
     pub trust: Trust,
 }
 
@@ -183,6 +188,7 @@ impl Status {
             "fingers": self.fingers,
             "sudo": self.sudo,
             "secure_boot": self.trust.secure_boot,
+            "own_keys": self.trust.own_keys,
             "encrypted": self.trust.encrypted,
         })
         .to_string()
@@ -306,9 +312,19 @@ mod tests {
         assert!(encrypted_in(&root, "dm-0", 0));
         assert!(!encrypted_in(&root, "sda1", 0), "a plain partition");
         std::fs::remove_dir_all(&root).unwrap();
-        let t = Trust { secure_boot: false, encrypted: false };
+        let t = Trust { secure_boot: false, own_keys: true, encrypted: false };
         assert!(!t.ok() && t.why_not().contains("Secure Boot") && t.why_not().contains("encrypted"));
-        assert!(Trust { secure_boot: true, encrypted: true }.ok());
+        assert!(Trust { secure_boot: true, own_keys: true, encrypted: true }.ok());
+    }
+
+    #[test]
+    fn a_system_without_its_own_keys_never_asks_for_secure_boot() {
+        for encrypted in [false, true] {
+            let t = Trust { secure_boot: false, own_keys: false, encrypted };
+            assert!(!t.ok() && t.why_not().starts_with("The reader cannot be used on this system yet"), "{}", t.why_not());
+            assert!(!t.why_not().contains("Secure Boot"), "switched on, the unsigned boot loader would not start: {}", t.why_not());
+        }
+        assert_eq!(Trust { secure_boot: false, own_keys: true, encrypted: true }.why_not(), "Off until Secure Boot is on");
     }
 
     use super::*;
@@ -370,12 +386,13 @@ mod tests {
             reader: Some("Synaptics Sensors".into()),
             fingers: vec!["right-index-finger".into()],
             sudo: false,
-            trust: Trust::default(),
+            trust: Trust { own_keys: true, ..Default::default() },
         };
         let v: serde_json::Value = serde_json::from_str(&s.json()).unwrap();
         assert_eq!(
             (v["reader"].as_str(), v["fingers"][0].as_str(), v["sudo"].as_bool()),
             (Some("Synaptics Sensors"), Some("right-index-finger"), Some(false))
         );
+        assert_eq!((v["secure_boot"].as_bool(), v["own_keys"].as_bool(), v["encrypted"].as_bool()), (Some(false), Some(true), Some(false)));
     }
 }
