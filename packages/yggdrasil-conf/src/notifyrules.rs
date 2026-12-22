@@ -1,6 +1,7 @@
 //! Which notifications pop up: quiet hours (a daily stretch with no pop-ups, as Do not disturb) and apps whose pop-ups are
 //! muted. Everything is still kept in the Notification Center, and a critical notification (a security alarm, a low battery)
-//! always pops up: muting an app can never hide one.
+//! always pops up: muting an app can never hide one. A question that waits for an answer (a firewall's Allow / Deny) pops up
+//! through Do not disturb, the quiet hours and a full-screen window too, not from a muted app (YGG-320).
 //!
 //! The file is `~/.config/yggdrasil/notifications.conf` (Settings > Appearance > Notifications writes it):
 //!
@@ -106,9 +107,11 @@ impl NotifyRules {
         }
     }
 
-    /// Whether a notification of app `key` with `urgency` (2 critical) pops up, with Do not disturb `dnd` and the clock at `minute`.
-    pub fn pops_up(&self, key: &str, urgency: u8, dnd: bool, minute: u32) -> bool {
-        urgency == 2 || !(dnd || self.quiet_at(minute) || self.muted.contains(&key.to_lowercase()))
+    /// Whether a notification of app `key` with `urgency` (2 critical) pops up with the clock at `minute`. `asks`: it is a
+    /// question that waits for an answer. `quiet`: Do not disturb is on, or a full-screen window has the focus.
+    pub fn pops_up(&self, key: &str, urgency: u8, asks: bool, quiet: bool, minute: u32) -> bool {
+        let quiet = !asks && (quiet || self.quiet_at(minute));
+        urgency == 2 || !(quiet || self.muted.contains(&key.to_lowercase()))
     }
 }
 
@@ -171,11 +174,20 @@ mod tests {
     #[test]
     fn critical_always_pops_up_and_muting_is_per_app() {
         let r = NotifyRules { quiet: true, muted: ["spotify".to_string()].into(), ..NotifyRules::default() };
-        assert!(!r.pops_up("Spotify", 1, false, 12 * 60), "muted");
-        assert!(r.pops_up("vivaldi", 1, false, 12 * 60));
-        assert!(!r.pops_up("vivaldi", 1, false, 23 * 60), "quiet hours");
-        assert!(!r.pops_up("vivaldi", 1, true, 12 * 60), "do not disturb");
-        assert!(r.pops_up("spotify", 2, true, 23 * 60), "critical, whatever else");
+        assert!(!r.pops_up("Spotify", 1, false, false, 12 * 60), "muted");
+        assert!(r.pops_up("vivaldi", 1, false, false, 12 * 60));
+        assert!(!r.pops_up("vivaldi", 1, false, false, 23 * 60), "quiet hours");
+        assert!(!r.pops_up("vivaldi", 1, false, true, 12 * 60), "do not disturb, or a full-screen window");
+        assert!(r.pops_up("spotify", 2, false, true, 23 * 60), "critical, whatever else");
+    }
+
+    /// YGG-320: nobody would see that a question waits; muting its app is a choice about that app and holds.
+    #[test]
+    fn a_question_pops_up_through_the_quiet_but_not_from_a_muted_app() {
+        let r = NotifyRules { quiet: true, muted: ["spotify".to_string()].into(), ..NotifyRules::default() };
+        assert!(r.pops_up("firewall", 1, true, true, 12 * 60), "do not disturb, or a full-screen window");
+        assert!(r.pops_up("firewall", 1, true, false, 23 * 60), "quiet hours");
+        assert!(!r.pops_up("spotify", 1, true, false, 12 * 60), "muted");
     }
 
     #[test]

@@ -976,17 +976,18 @@ fn demo_disks() -> Vec<Disk> {
 }
 
 impl App {
-    /// `--demo welcome|network|network-hidden|keyboard|timezone|disk|disk-beside|disk-beside-full|disk-beside-shrink|disk-beside-shrink-ask|disk-beside-refused|disk-manual|disk-manual-full|disk-erase|disk-bitlocker|disk-bitlocker-erase|disk-none|account|error-account-passwords-differ|browsers|summary|summary-beside|summary-beside-shrink|summary-battery|close`:
+    /// `--demo welcome|network|network-hidden|error-network-password-refused|keyboard|timezone|disk|disk-beside|disk-beside-full|disk-beside-shrink|disk-beside-shrink-ask|disk-beside-refused|disk-manual|disk-manual-full|disk-erase|disk-erase-battery|disk-bitlocker|disk-bitlocker-erase|disk-none|account|error-account-passwords-differ|browsers|summary|summary-beside|summary-beside-shrink|summary-battery|summary-started|installing|done|failed|close`:
     /// a page filled with sample choices, for screenshots (`disk-bitlocker`: the sample Windows encrypted with BitLocker; `disk-none`: no disk found; `-full`:
     /// Windows takes all of the sample disk but 5 GB, too little to install beside it; `-shrink`: the same disk, its Windows read
     /// as root (180 GB used) and shrunk to give 325 GB, `-ask` with the question before the disk work; `-refused`: the same,
-    /// Windows hibernated; `summary-battery`: a laptop without its charger; `close`: the question when the window is closed while
-    /// the system is copied). Made-up networks too: NetworkManager is never asked and nothing is joined.
+    /// Windows hibernated; `summary-battery`: a laptop without its charger; `summary-started`, `installing`, `done`, `failed`: the
+    /// install under way, `demo_reports`; `close`: the question when the window is closed while the system is copied). Made-up
+    /// networks too: NetworkManager is never asked and nothing is joined.
     /// (`--demo already-running` is the second window's, `main`.)
     fn demo(&mut self, what: &str) {
         self.demo = true;
         self.power_root = None;
-        self.on_battery = what == "summary-battery";
+        self.on_battery = matches!(what, "disk-erase-battery" | "summary-battery");
         self.net = network::Net::new(network::DEMO);
         self.prefetch = prefetch::Prefetch::new(None, prefetch::start_with_pkexec, self.install_log.clone());
         self.net.snap = Some(network::demo_snapshot());
@@ -1000,6 +1001,10 @@ impl App {
                 real_address: true,
             });
             self.net.scroll_to_form = 2;
+        }
+        if what == "error-network-password-refused" {
+            // the network did not take the password: its form is still open, to try another
+            self.net.demo_refused("Example-5G");
         }
         self.disks = demo_disks();
         if what.starts_with("disk-bitlocker") {
@@ -1067,7 +1072,7 @@ impl App {
         self.page = match what {
             "browsers" => Page::Browsers,
             "extras" => Page::Extras,
-            "network" | "network-hidden" => Page::Network,
+            "network" | "network-hidden" | "error-network-password-refused" => Page::Network,
             "keyboard" => Page::Keyboard,
             "appearance" | "font" => Page::Appearance,
             "timezone" => Page::TimeZone,
@@ -1080,20 +1085,24 @@ impl App {
             | "disk-manual"
             | "disk-manual-full"
             | "disk-erase"
+            | "disk-erase-battery"
             | "disk-bitlocker"
             | "disk-bitlocker-erase"
             | "disk-none" => Page::Disk,
             "account" | "error-account-passwords-differ" => Page::Account,
-            "summary" | "summary-beside" | "summary-beside-shrink" | "summary-battery" => Page::Summary,
+            "summary" | "summary-beside" | "summary-beside-shrink" | "summary-battery" | "summary-started" => Page::Summary,
+            // `done` and `failed` leave it as an install does, by what is reported
+            "installing" | "done" | "failed" => Page::Installing,
             _ => Page::Welcome,
         };
         // the Disk page's question before the disk work starts
-        self.confirm_erase = what == "disk-erase" || what == "disk-bitlocker-erase" || what == "disk-beside-shrink-ask";
+        self.confirm_erase = matches!(what, "disk-erase" | "disk-erase-battery" | "disk-bitlocker-erase" | "disk-beside-shrink-ask");
         // the Summary is only reached once the Disk page is confirmed: the disk part is running or done
         if self.page == Page::Summary {
             self.started = true;
-            self.ready = true;
+            self.ready = what != "summary-started";
         }
+        self.demo_reports(what);
         // the window closed while the system is copied (the disk part, during the Account page)
         if what == "close" {
             self.page = Page::Account;
@@ -1102,6 +1111,38 @@ impl App {
             self.step = (5, 10, "Copying the system".into());
             self.close_ask = Some(CloseAsk::Ask);
         }
+    }
+
+    /// The sample pages of an install under way (YGG-277): the lines the install program has written by then, read and taken in as
+    /// its own are (`parse_report`, `poll`). No program runs (`running` stays off, so closing the window asks nothing).
+    fn demo_reports(&mut self, what: &str) {
+        let (last, more): (usize, &[&str]) = match what {
+            // during the copy, as the last questions are answered
+            "summary-started" => (5, &["INFO copied 40%"]),
+            // Install was clicked, and a browser is fetched
+            "installing" => (8, &["INFO installing vivaldi (from the internet)"]),
+            "done" => (10, &["DONE 0"]),
+            "failed" => {
+                (5, &["INFO copied 40%", "ERROR copying the system failed: Write on output file failed because No space left on device"])
+            }
+            _ => return,
+        };
+        self.started = true;
+        let steps = install_system::install::STEPS;
+        let mut lines = vec![];
+        for (i, text) in steps.iter().enumerate().take(last) {
+            if i == 7 {
+                lines.push("READY".to_string());
+            }
+            lines.push(format!("STEP {} {} 0 {text}", i + 1, steps.len()));
+        }
+        lines.extend(more.iter().map(|l| l.to_string()));
+        let (tx, rx) = channel();
+        for r in lines.iter().filter_map(|l| parse_report(l)) {
+            let _ = tx.send(r);
+        }
+        self.reports = Some(rx);
+        self.poll();
     }
 
     fn new() -> App {
@@ -1472,12 +1513,13 @@ impl App {
         self.drop_disk_check();
     }
 
-    /// On the Summary: whether the computer runs on its battery (YGG-282), read again after `every`, so the note goes once the
-    /// charger is plugged in. (The look at the network draws the page again as often.)
+    /// On the Summary and in the question before the disk work: whether the computer runs on its battery (YGG-282, YGG-505), read
+    /// again after `every`, so the note goes once the charger is plugged in. (The look at the network draws the page again as
+    /// often.)
     fn watch_power(&mut self, every: std::time::Duration) {
         let Some(root) = &self.power_root else { return };
         if self.power_read.is_none_or(|t| t.elapsed() >= every) {
-            self.on_battery = device_offers::on_battery(root);
+            self.on_battery = yggdrasil_conf::power_supply::on_battery(root);
             self.power_read = Some(std::time::Instant::now());
         }
     }
@@ -1648,18 +1690,14 @@ impl App {
         self.field_problem(field).filter(|_| typed || self.left_fields.contains(&field))
     }
 
-    /// Under a field just drawn (`r`), what is wrong with it (YGG-279): the message in amber, the field outlined in the same
-    /// colour (around its own outline, which still shows where the keyboard is), and the message its description to screen
-    /// readers.
+    /// Under a field just drawn (`r`), what is wrong with it, when something is (`mark_field`).
     fn show_field_note(&mut self, ui: &mut egui::Ui, pal: &Palette, r: &egui::Response, field: Field) {
         if r.lost_focus() {
             self.left_fields.insert(field);
         }
-        let Some(text) = self.field_note(field) else { return };
-        readers::describe(r, &text);
-        let corners = ui.visuals().widgets.inactive.corner_radius;
-        ui.painter().rect_stroke(r.rect, corners, egui::Stroke::new(2.0, pal.amber), egui::StrokeKind::Outside);
-        ui.add(egui::Label::new(RichText::new(text).color(pal.amber)).wrap());
+        if let Some(text) = self.field_note(field) {
+            mark_field(ui, pal, r, &text);
+        }
     }
 
     /// The Account page: the fields, each with what is wrong with it under it (the same text as beside Next). To screen
@@ -2073,11 +2111,21 @@ impl App {
             ui.add_space(6.0);
             ui.add(egui::Label::new(RichText::new(&what).color(pal.text)).wrap());
             ui.add_space(8.0);
-            ui.add(egui::Label::new(RichText::new(&body).color(pal.amber)).wrap());
-            if bitlocker {
-                ui.add_space(8.0);
-                bitlocker_note(ui, pal);
-            }
+            // in a scope: the note on the battery comes and goes, and must not take the keyboard away from the buttons (egui
+            // tells them apart by their place among the others)
+            ui.scope(|ui| {
+                ui.add(egui::Label::new(RichText::new(&body).color(pal.amber)).wrap());
+                if bitlocker {
+                    ui.add_space(8.0);
+                    // (its note is long: the dialog is wider for it)
+                    ui.set_max_width(640.0);
+                    bitlocker_note(ui, pal);
+                }
+                if self.on_battery {
+                    ui.add_space(8.0);
+                    note_panel(ui, pal, BATTERY_NOTE);
+                }
+            });
             ui.add_space(14.0);
             // right-aligned, Cancel on the left and added first (Tab order is the order widgets are added): the row's width
             // from the last frame (the two buttons' smallest widths before that)
@@ -2239,6 +2287,10 @@ impl App {
     fn start_saving(&mut self, dir: std::path::PathBuf, ctx: &egui::Context) {
         let text = self.install_log.lock().map(|l| l.text()).unwrap_or_default();
         let Some(s) = &mut self.save_log else { return };
+        if self.demo {
+            s.saved = Some(Err("this is a demo, nothing is saved".into()));
+            return;
+        }
         let (tx, rx) = channel();
         s.saving = Some(rx);
         s.saved = None;
@@ -2254,7 +2306,7 @@ impl App {
     fn installing_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         heading(ui, pal, "Installing", "This takes a few minutes. Please keep the computer on.");
         let (n, total, text) = self.step.clone();
-        ui.add(egui::ProgressBar::new(bar(n, total, self.progress)).desired_width(460.0).fill(pal.accent));
+        ui.add(egui::ProgressBar::new(bar(n, total, self.progress)).desired_width(460.0).fill(pal.accent)).accessible_name("Installing");
         ui.add_space(6.0);
         ui.label(if total > 0 { format!("{text} ({n} of {total})") } else { "Starting...".into() });
         if !self.doing.is_empty() {
@@ -2271,6 +2323,13 @@ impl App {
             self.save_log_ui(ui, pal);
         }
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
+    /// What Restart now on the Done page runs; nothing in `--demo` (YGG-277).
+    fn restart_command(&self) -> Option<Command> {
+        let mut c = Command::new("systemctl");
+        c.arg("reboot");
+        (!self.demo).then_some(c)
     }
 
     /// The Done page: the notes, and "Save the log".
@@ -2553,7 +2612,8 @@ const BITLOCKER_NOTE: &str = "Windows on this computer is encrypted with BitLock
      The key is on your Microsoft account's recovery-key page (aka.ms/myrecoverykey), or in Windows: search for Manage BitLocker \
      and choose Back up your recovery key.";
 
-/// The Summary's note on a laptop without its charger (YGG-282): a warning, never a reason to wait.
+/// The note on a laptop without its charger, on the Summary (YGG-282) and in the question before the disk work (YGG-505): a
+/// warning, never a reason to wait.
 const BATTERY_NOTE: &str = "This computer is running on its battery. Plug in the charger before you go on: if the battery runs out \
      before the install is finished, the new system is not complete and may not start.";
 
@@ -2577,7 +2637,7 @@ fn bitlocker_note(ui: &mut egui::Ui, pal: &Palette) {
 /// A note in amber on a panel of its own (the BitLocker note, how to make room in Windows, the note on the battery).
 fn note_panel(ui: &mut egui::Ui, pal: &Palette, text: &str) {
     egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
-        ui.set_max_width(620.0);
+        ui.set_max_width(ui.available_width().min(620.0));
         ui.add(egui::Label::new(RichText::new(text).color(pal.amber)).wrap());
     });
 }
@@ -2669,6 +2729,15 @@ fn heading(ui: &mut egui::Ui, pal: &Palette, title: &str, sub: &str) {
     ui.add_space(14.0);
 }
 
+/// The scroll bars of `ui`'s page and lists, seen whenever there is more than fits, beside the content (YGG-278): egui's own show
+/// only under the pointer, and a page cut off between two lines looked complete.
+fn always_show_scroll_bars(ui: &mut egui::Ui) {
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.floating_width = 6.0;
+    scroll.floating_allocated_width = 10.0;
+    scroll.dormant_handle_opacity = scroll.active_handle_opacity;
+}
+
 /// The step indicator to screen readers: page `i` (from 0) of the `count` shown.
 fn step_text(i: usize, count: usize) -> String {
     format!("Step {} of {count}", i + 1)
@@ -2701,6 +2770,15 @@ fn next_waits_for(missing: Option<&str>, checking: Option<&str>, no_installer: b
 fn field(ui: &mut egui::Ui, id: impl egui::AsIdSalt, text: &mut String, hint: &str, secret: bool) -> egui::Response {
     let edit = egui::TextEdit::singleline(text).id_salt(id).hint_text(hint).password(secret);
     ui.add(edit.desired_width(360.0).margin(vec2(8.0, 6.0)))
+}
+
+/// What is wrong with a field just drawn (`r`), under it (YGG-279): the message in amber, the field outlined in the same colour
+/// (around its own outline, which still shows where the keyboard is), and the message its description to screen readers.
+fn mark_field(ui: &mut egui::Ui, pal: &Palette, r: &egui::Response, text: &str) {
+    readers::describe(r, text);
+    let corners = ui.visuals().widgets.inactive.corner_radius;
+    ui.painter().rect_stroke(r.rect, corners, egui::Stroke::new(2.0, pal.amber), egui::StrokeKind::Outside);
+    ui.add(egui::Label::new(RichText::new(text).color(pal.amber)).wrap());
 }
 
 impl App {
@@ -2775,7 +2853,7 @@ impl eframe::App for App {
             Page::Welcome if self.net.snap.is_none() => self.net.tick(&ctx, std::time::Duration::from_secs(3600)),
             _ => self.net.watch(&ctx, std::time::Duration::from_secs(4)),
         }
-        if self.page == Page::Summary {
+        if self.page == Page::Summary || self.confirm_erase {
             self.watch_power(std::time::Duration::from_secs(4));
         }
         // after a join opened from a later page: back there
@@ -2817,6 +2895,7 @@ impl eframe::App for App {
             let body_h = ui.available_height() - footer;
             ui.allocate_ui(vec2(ui.available_width() - 16.0, body_h), |ui| {
                 ui.set_min_height(body_h);
+                always_show_scroll_bars(ui);
                 // a long page (manual partitions, the summary of them) scrolls; the buttons below stay where they are
                 egui::ScrollArea::vertical().id_salt(("page", self.page as u8)).max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
                 // a USB Wi-Fi adapter plugged in on a later page, while offline: join a network, then come back here
@@ -3084,7 +3163,9 @@ impl eframe::App for App {
                 match self.page {
                     Page::Done => {
                         if ui.add(egui::Button::new(RichText::new("Restart now").color(pal.on_accent())).fill(pal.accent).min_size(vec2(120.0, 34.0))).clicked() {
-                            let _ = Command::new("systemctl").arg("reboot").spawn();
+                            if let Some(mut restart) = self.restart_command() {
+                                let _ = restart.spawn();
+                            }
                         }
                     }
                     Page::Installing => {
@@ -3917,11 +3998,12 @@ mod tests {
         }
     }
 
-    /// The Summary's note to plug in (YGG-282): shown with a battery and no charger plugged in, gone at the next look once it is,
-    /// and nothing on a desktop, a laptop on its charger or a computer whose only battery is a wireless mouse's. Install never
-    /// waits on it. The computers are made-up folders; `--demo summary-battery` shows the note and reads nothing.
+    /// The note to plug in, on the Summary (YGG-282) and in the question before the disk work (YGG-505): shown with a battery and
+    /// no charger plugged in, gone at the next look once it is, and nothing on a desktop, a laptop on its charger or a computer
+    /// whose only battery is a wireless mouse's. Neither button waits on it. The computers are made-up folders; `--demo
+    /// summary-battery` and `disk-erase-battery` show the note and read nothing.
     #[test]
-    fn the_summary_says_to_plug_in_a_laptop_on_its_battery() {
+    fn a_laptop_on_its_battery_is_told_to_plug_in() {
         let note = |app: &mut App| window_says(app).iter().any(|t| t == BATTERY_NOTE);
         let root = std::env::temp_dir().join(format!("yggdrasil-installer-power-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -3933,40 +4015,99 @@ mod tests {
             }
         };
         let battery = [("type", "Battery"), ("scope", "System"), ("status", "Discharging")];
-        put("laptop", "AC", &[("type", "Mains"), ("online", "0")]);
         put("laptop", "BAT0", &battery);
         put("plugged-in", "AC", &[("type", "Mains"), ("online", "1")]);
         put("plugged-in", "BAT0", &[("type", "Battery"), ("status", "Charging")]);
         put("mouse", "hidpp_battery_0", &[("type", "Battery"), ("scope", "Device"), ("status", "Discharging")]);
         std::fs::create_dir_all(root.join("desktop")).unwrap();
-        // the Summary as an install shows it: the sample one, the computer read from the folder
-        let summary = |computer: &str| {
-            let mut app = App::new();
-            app.demo("summary");
-            app.power_root = Some(root.join(computer));
-            app
-        };
-        for (computer, shown) in [("laptop", true), ("plugged-in", false), ("mouse", false), ("desktop", false)] {
-            let mut app = summary(computer);
-            assert_eq!(note(&mut app), shown, "{computer}");
-            assert!(page_enabled(&mut app, "Install"), "{computer}: Install does not wait");
+        for (page, button) in [("summary", "Install"), ("disk-erase", "Erase and start copying")] {
+            put("laptop", "AC", &[("type", "Mains"), ("online", "0")]);
+            // the page as an install shows it: the sample one, the computer read from the folder
+            let shown_on = |computer: &str| {
+                let mut app = App::new();
+                app.demo(page);
+                app.power_root = Some(root.join(computer));
+                app
+            };
+            for (computer, shown) in [("laptop", true), ("plugged-in", false), ("mouse", false), ("desktop", false)] {
+                let mut app = shown_on(computer);
+                assert_eq!(note(&mut app), shown, "{page}, {computer}");
+                assert!(page_enabled(&mut app, button), "{page}, {computer}: {button} does not wait");
+            }
+            // the charger plugged in while the page is open: seen at the next look
+            let mut app = shown_on("laptop");
+            assert!(note(&mut app));
+            put("laptop", "AC", &[("online", "1")]);
+            app.power_read = Some(std::time::Instant::now());
+            assert!(note(&mut app), "{page}: not read again at every frame");
+            app.power_read = app.power_read.and_then(|t| t.checked_sub(std::time::Duration::from_secs(5)));
+            assert!(!note(&mut app), "{page}: plugged in: the note goes");
         }
-        // the charger plugged in while the page is open: seen at the next look
-        let mut app = summary("laptop");
-        assert!(note(&mut app));
-        put("laptop", "AC", &[("online", "1")]);
-        app.power_read = Some(std::time::Instant::now());
-        assert!(note(&mut app), "not read again at every frame");
-        app.power_read = app.power_read.and_then(|t| t.checked_sub(std::time::Duration::from_secs(5)));
-        assert!(!note(&mut app), "plugged in: the note goes");
         std::fs::remove_dir_all(&root).unwrap();
 
-        for (demo, shown) in [("summary-battery", true), ("summary", false)] {
+        for (demo, page, shown) in [
+            ("summary-battery", Page::Summary, true),
+            ("summary", Page::Summary, false),
+            ("disk-erase-battery", Page::Disk, true),
+            ("disk-erase", Page::Disk, false),
+        ] {
             let mut app = App::new();
             app.demo(demo);
-            assert_eq!(app.page, Page::Summary);
+            assert_eq!(app.page, page);
             assert_eq!(note(&mut app), shown, "{demo}");
             assert!(app.power_read.is_none(), "{demo} reads nothing of this computer");
+        }
+    }
+
+    /// The question before the disk work with the note to plug in (YGG-505), at its longest (beside Windows, without and with
+    /// BitLocker): the note is all it adds, the dialog is as wide as without it and still in the window at 1100 by 620, and the
+    /// keyboard stays on its button as the note goes.
+    #[test]
+    fn the_battery_note_fits_in_the_question_and_leaves_the_keyboard_alone() {
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 620.0));
+        let pal = theme::palette(true);
+        for demo in ["disk-erase", "disk-bitlocker-erase"] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = App::new();
+            app.demo(demo);
+            app.choose_way(Way::Beside);
+            app.boot_loader = Loader::SystemdBoot;
+            // from the question's title to its last button, and the button that has the keyboard
+            let question = |app: &mut App, first: Vec<egui::Event>| {
+                let mut tree = None;
+                for events in [first, vec![], vec![]] {
+                    let input = egui::RawInput { screen_rect: Some(window), events, ..Default::default() };
+                    let mut out = ctx.run_ui(input, |ui| app.erase_question(ui.ctx(), &pal));
+                    out.textures_delta.clear();
+                    tree = out.platform_output.accesskit_update;
+                }
+                let tree = tree.expect("AccessKit is on");
+                let bounds = |text: &str| {
+                    let named = |n: &egui::accesskit::Node| n.value().or(n.label()).is_some_and(|t| t.starts_with(text));
+                    tree.nodes.iter().filter(|(_, n)| named(n)).find_map(|(_, n)| n.bounds()).unwrap_or_else(|| panic!("{text}"))
+                };
+                let (title, last) = (bounds("Install beside Windows on"), bounds("Install and start copying"));
+                let place =
+                    egui::Rect::from_min_max(egui::pos2(title.x0 as f32, title.y0 as f32), egui::pos2(last.x1 as f32, last.y1 as f32));
+                let focus = tree.nodes.iter().find(|(id, _)| *id == tree.focus).and_then(|(_, n)| n.label().map(str::to_string));
+                (place, focus)
+            };
+            app.on_battery = true;
+            question(&mut app, vec![]);
+            let (with, focus) = question(&mut app, vec![key(egui::Key::Tab)]);
+            assert!(window.shrink(20.0).contains_rect(with), "{demo}: {with:?}");
+            assert_eq!(focus.as_deref(), Some("Cancel"), "{demo}");
+            app.on_battery = false;
+            let (without, focus) = question(&mut app, vec![]);
+            assert_eq!(focus.as_deref(), Some("Cancel"), "{demo}: still there as the note goes");
+            assert!((with.width() - without.width()).abs() < 3.0, "{demo}: {with:?}, {without:?} without the note");
+
+            let plain = question_says(&mut app);
+            app.on_battery = true;
+            let said = question_says(&mut app);
+            assert!(said.iter().any(|t| t == BATTERY_NOTE), "{demo}");
+            assert!(plain.iter().all(|t| said.contains(t)), "{demo}: the rest is the same, line for line: {said:?}");
         }
     }
 
@@ -4886,16 +5027,18 @@ mod tests {
         let checked = |n: &Node| n.toggled() == Some(Toggled::True);
         let selected = |n: &Node| n.is_selected() == Some(true);
         type Chosen = (Role, &'static str, fn(&Node) -> bool);
-        let chosen: [(&str, usize, Option<Chosen>); 20] = [
+        let chosen: [(&str, usize, Option<Chosen>); 26] = [
             ("welcome", 1, Some((Role::ListBoxOption, "English (United States)   (en_US.UTF-8)", selected))),
             ("appearance", 2, Some((Role::RadioButton, "macOS-style", checked))),
             ("network", 3, None),
             ("network-hidden", 3, Some((Role::RadioButton, "WPA/WPA2/WPA3 Personal", checked))),
+            ("error-network-password-refused", 3, None),
             ("keyboard", 4, Some((Role::RadioButton, "QWERTY", checked))),
             ("timezone", 5, None),
             ("disk", 6, Some((Role::RadioButton, "Sample NVMe 1TB, 1.0 TB", checked))),
             ("disk-manual", 6, Some((Role::ListBoxOption, "New partition, 530 GB", selected))),
             ("disk-erase", 6, Some((Role::RadioButton, "Erase the disk", checked))),
+            ("disk-erase-battery", 6, Some((Role::RadioButton, "Erase the disk", checked))),
             ("disk-beside", 6, Some((Role::RadioButton, "Install beside Windows", checked))),
             ("disk-beside-full", 6, Some((Role::RadioButton, "Install beside Windows", checked))),
             ("disk-manual-full", 6, Some((Role::RadioButton, "Choose partitions", checked))),
@@ -4907,14 +5050,21 @@ mod tests {
             ("summary", 10, None),
             ("summary-beside", 10, None),
             ("summary-battery", 10, None),
+            ("summary-started", 10, None),
+            // no step any more once Install was clicked
+            ("installing", 0, None),
+            ("done", 0, None),
+            ("failed", 0, None),
         ];
         for (page, step, chosen) in chosen {
             let mut app = App::new();
             app.demo(page);
             let mut frame = eframe::Frame::_new_kittest();
             let nodes = tree_after(3, |ui| eframe::App::ui(&mut app, ui, &mut frame));
-            let step = format!("Step {step} of 10");
-            assert!(nodes.iter().any(|(_, n)| n.role() == Role::Label && n.value() == Some(step.as_str())), "{page}: {step}");
+            let said = nodes.iter().filter(|(_, n)| n.role() == Role::Label).filter_map(|(_, n)| n.value());
+            let steps: Vec<_> = said.filter(|t| t.starts_with("Step ")).map(str::to_string).collect();
+            let expected: Vec<_> = (step > 0).then(|| format!("Step {step} of 10")).into_iter().collect();
+            assert_eq!(steps, expected, "{page}: the step");
             for (_, n) in &nodes {
                 let called = name(&nodes, n).filter(|t| !t.is_empty());
                 assert_ne!(n.role(), Role::Unknown, "{page}: a node a reader cannot tell the kind of: {n:?}");
@@ -4930,6 +5080,63 @@ mod tests {
                 assert!(it.is_some_and(|(_, n)| state(n)), "{page}: {what} is a {role:?}, chosen: {it:?}");
             }
         }
+    }
+
+    /// The sample pages of an install under way (YGG-277) show what the window shows when the install program writes the same lines
+    /// (a stand-in for it, run as the window runs the real one), and nothing starts from them: no program runs, Restart now has
+    /// nothing to run, Save the log writes nothing.
+    #[test]
+    fn the_sample_install_pages_are_what_a_real_install_shows() {
+        let step = |n: usize| format!("STEP {n} 10 0 {}", install_system::install::STEPS[n - 1]);
+        let no_space = "copying the system failed: Write on output file failed because No space left on device";
+        for (page, lines, says, footer) in [
+            ("summary-started", vec![step(5), "INFO copied 40%".into()], "Copying the system (5 of 10)", "Install"),
+            (
+                "installing",
+                vec![step(7), "READY".into(), step(8), "INFO installing vivaldi (from the internet)".into()],
+                "Setting up your account and apps (8 of 10)",
+                "",
+            ),
+            ("done", vec![step(10), "DONE 81234".into()], "All done", "Restart now"),
+            ("failed", vec![step(5), "INFO copied 40%".into(), format!("ERROR {no_space}")], no_space, "Back"),
+        ] {
+            let mut demo = App::new();
+            demo.demo(page);
+            // the same choices, on the page where the install is watched, and the lines from a program
+            let mut real = App::new();
+            real.demo("summary");
+            real.way = Way::Erase;
+            real.ready = false;
+            if page != "summary-started" {
+                real.page = Page::Installing;
+            }
+            let (count, argv) = (lines.len(), ["printf", "%s\\n"].iter().map(|s| s.to_string()).chain(lines).collect::<Vec<_>>());
+            let (tx, rx) = channel();
+            run_install(&argv, "", None, &tx, &real.install_log, &|| {});
+            // as its last line is said: that it ended comes after
+            let (tx, taken) = channel();
+            rx.try_iter().take(count).for_each(|r| tx.send(r).unwrap());
+            real.reports = Some(taken);
+            real.poll();
+            let (said, expected) = (window_says(&mut demo), window_says(&mut real));
+            assert_eq!(said, expected, "{page}");
+            assert!(said.iter().any(|t| t.contains(says)), "{page}: {says:?} in {said:?}");
+            assert!(footer.is_empty() || said.iter().any(|t| t == footer), "{page}: {footer:?} in {said:?}");
+            assert!(!demo.running && demo.rest_to.is_none() && demo.command.is_none(), "{page}: no program runs");
+            assert!(demo.restart_command().is_none(), "{page}: nothing to restart with");
+        }
+        // outside the sample pages it restarts the computer (not run here)
+        assert_eq!(App::new().restart_command().map(|c| c.get_program().to_owned()), Some("systemctl".into()));
+        // Save the log
+        let dir = std::env::temp_dir().join(format!("yggdrasil-installer-demo-log-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App::new();
+        app.demo("failed");
+        app.save_log = Some(LogSave { places: vec![], read: std::time::Instant::now(), saving: None, saved: None });
+        app.start_saving(dir.clone(), &egui::Context::default());
+        assert!(app.save_log.as_ref().is_some_and(|s| s.saving.is_none() && matches!(s.saved, Some(Err(_)))));
+        // (removes the folder only when nothing was written in it)
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     /// The Account and Disk pages' fields and choices (YGG-269): every field named after the label above it (or, with only a hint
@@ -5269,12 +5476,213 @@ mod tests {
         assert_eq!(app.crypt_pw, "on", "the keyboard stayed in the field");
     }
 
+    /// The Network page's form marks its fields as the Account page does (YGG-504): a refused password is said under its field,
+    /// which stays open, until another is typed; a hidden network's name and its password once left empty, not when the form
+    /// was just opened. What belongs to no field (a network that did not answer, a refusal with no password asked for) stays
+    /// at the end of the page. A message that appears above what has the keyboard does not take it away: Tab goes on.
+    #[test]
+    fn a_refused_password_and_an_empty_hidden_name_are_marked_at_their_fields() {
+        use yggdrasil_netjoin::join::{Request, REFUSED};
+        fn refuses(r: &Request) -> Result<(), String> {
+            Err(if r.password == "slow" { "“Example-5G” did not answer in time.".into() } else { REFUSED.into() })
+        }
+        const REFUSED_SAID: &str = "The password was not accepted. Nothing was saved; check it and try again.";
+        let (no_name, no_password) = ("Type the network's name", "Type the network's password");
+        let ctx = egui::Context::default();
+        let frame = |app: &mut App, events| draw(&ctx, app, |app, ui, pal| network::page(ui, pal, &mut app.net), events);
+        // clicked with the pointer, where it is drawn
+        let click = |app: &mut App, name: &str| {
+            let drawn = frame(app, vec![]);
+            let at = drawn.nodes.iter().find(|n| n.label() == Some(name)).and_then(|n| n.bounds()).unwrap_or_else(|| panic!("{name}"));
+            let pos = egui::pos2((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0);
+            let button =
+                |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for event in [egui::Event::PointerMoved(pos), button(true), button(false)] {
+                frame(app, vec![event]);
+            }
+        };
+        let at_the_end = |drawn: &Drawn| {
+            let red = theme::palette(true).red;
+            drawn.texts.iter().filter(|(_, color, _)| *color == red).map(|(text, ..)| text.clone()).collect::<Vec<_>>()
+        };
+        let wait = |app: &mut App| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while app.net.busy() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                app.net.poll();
+            }
+            frame(app, vec![]);
+            frame(app, vec![])
+        };
+        let join = |app: &mut App, r: Request| {
+            app.net.join(&ctx, r);
+            wait(app)
+        };
+        let mut app = App::new();
+        app.demo("network");
+        app.net.backend.join = refuses;
+
+        // refused: at the field, which has the keyboard; gone as another password is typed
+        click(&mut app, "Example-5G");
+        assert_eq!(frame(&mut app, vec![]).marked(), [""; 0], "just opened");
+        let drawn = join(&mut app, Request::new("Example-5G", "wrong"));
+        assert_eq!(drawn.marked(), [REFUSED_SAID]);
+        assert_eq!(at_the_end(&drawn), [""; 0], "said once");
+        assert_eq!(frame(&mut app, vec![egui::Event::Text("n".into())]).marked(), [""; 0]);
+        assert_eq!(app.net.form.as_ref().map(|f| f.password.as_str()), Some("n"), "typed in the field");
+        // Enter joins with it
+        frame(&mut app, vec![key(egui::Key::Enter)]);
+        assert_eq!(app.net.joining.as_deref(), Some("Example-5G"));
+        assert_eq!(wait(&mut app).marked(), [REFUSED_SAID]);
+        // and in the empty field asks for a password, as leaving it does; the keyboard stays in it
+        frame(&mut app, vec![egui::Event::Text("n".into())]);
+        frame(&mut app, vec![key(egui::Key::Backspace)]);
+        frame(&mut app, vec![key(egui::Key::Enter)]);
+        assert_eq!((app.net.joining.clone(), frame(&mut app, vec![]).marked()), (None, vec![no_password.to_string()]));
+        frame(&mut app, vec![egui::Event::Text("n".into())]);
+        assert_eq!(app.net.form.as_ref().map(|f| f.password.as_str()), Some("n"));
+        // no answer: not the password's fault, and the field the page emptied asks for nothing (left before with Tab)
+        frame(&mut app, vec![key(egui::Key::Tab)]);
+        frame(&mut app, vec![]);
+        let drawn = join(&mut app, Request::new("Example-5G", "slow"));
+        assert_eq!(drawn.marked(), [""; 0]);
+        assert_eq!(at_the_end(&drawn), ["“Example-5G” did not answer in time. Nothing was saved; check it and try again."]);
+        // an open network's form has no password to mark
+        click(&mut app, "Example-Guest");
+        let drawn = join(&mut app, Request::new("Example-Guest", ""));
+        assert_eq!((drawn.marked(), at_the_end(&drawn)), (vec![], vec![REFUSED_SAID.to_string()]));
+
+        // the hidden network's form: nothing marked until a field was left empty
+        click(&mut app, "Hidden network…");
+        assert_eq!(frame(&mut app, vec![]).marked(), [""; 0], "just opened");
+        click(&mut app, "WPA/WPA2/WPA3 Personal");
+        assert_eq!(frame(&mut app, vec![]).marked(), [""; 0], "the keyboard came back to the name");
+        let tab = || vec![key(egui::Key::Tab)];
+        frame(&mut app, tab());
+        assert_eq!(frame(&mut app, vec![]).marked(), [no_name], "left empty");
+        // over the two kinds of security to the password, and past it
+        for _ in 0..3 {
+            frame(&mut app, tab());
+        }
+        assert_eq!(frame(&mut app, vec![]).marked(), [no_name, no_password]);
+        app.net.form.as_mut().unwrap().ssid = "Example-Hidden".into();
+        assert_eq!(frame(&mut app, vec![]).marked(), [no_password]);
+        app.net.form.as_mut().unwrap().ssid = "  ".into();
+        assert_eq!(frame(&mut app, vec![]).marked(), [no_name, no_password], "spaces are no name");
+        let hidden = Request { ssid: "Example-Hidden".into(), password: "wrong".into(), hidden: true, secured: true, real_address: false };
+        // refused without a password (joined as an open network): nothing a password's field could say, also when it is there next
+        let open = Request { password: String::new(), secured: false, ..hidden.clone() };
+        app.net.form = Some(open.clone());
+        assert_eq!(join(&mut app, open).marked(), [""; 0]);
+        click(&mut app, "WPA/WPA2/WPA3 Personal");
+        let drawn = frame(&mut app, vec![]);
+        assert_eq!((drawn.marked(), at_the_end(&drawn)), (vec![], vec![REFUSED_SAID.to_string()]));
+        app.net.form = Some(hidden.clone());
+        assert_eq!(join(&mut app, hidden).marked(), [REFUSED_SAID]);
+        // opened again, as new
+        click(&mut app, "Hidden network…");
+        assert_eq!(frame(&mut app, vec![]).marked(), [""; 0]);
+    }
+
+    /// In the window as it opens, the form of a refused join comes back into view with what it says of the password: the hidden
+    /// network's is the last thing on the page, and the page had moved up while the form was folded away.
+    #[test]
+    fn a_refused_hidden_network_shows_its_reason_without_scrolling() {
+        use yggdrasil_netjoin::join::{Request, REFUSED};
+        let (ctx, mut frame) = (egui::Context::default(), eframe::Frame::_new_kittest());
+        let mut app = App::new();
+        app.demo("network-hidden");
+        // long enough for the page to be drawn without the form
+        app.net.backend.join = |_: &Request| {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            Err(REFUSED.into())
+        };
+        // where the reason is drawn, and what is seen of the page around it
+        let mut seen = |app: &mut App| {
+            let mut found = None;
+            for _ in 0..40 {
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 620.0)));
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| eframe::App::ui(app, ui, &mut frame));
+                out.textures_delta.clear();
+                found = out.shapes.into_iter().find_map(|s| match s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text.starts_with(REFUSED) => Some((s.clip_rect, t.visual_bounding_rect())),
+                    _ => None,
+                });
+            }
+            found
+        };
+        assert_eq!(seen(&mut app), None);
+        let r = Request { ssid: "Example-Hidden".into(), password: "wrong".into(), hidden: true, secured: true, real_address: false };
+        app.net.form = Some(r.clone());
+        app.net.join(&egui::Context::default(), r);
+        seen(&mut app);
+        assert!(app.net.busy(), "drawn while it joins");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.net.busy() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.net.poll();
+        }
+        let (page, reason) = seen(&mut app).expect("the reason is drawn");
+        assert!(page.contains_rect(reason), "the reason at {reason:?} is outside of the page's {page:?}");
+    }
+
     #[test]
     fn a_login_from_the_full_name_and_sizes_in_words() {
         assert_eq!(login_from("Ada Lovelace"), "ada");
         assert_eq!(login_from("  Zoë-Ann X"), "zoann");
         assert_eq!(size_text(1_000_204_886_016), "1.0 TB");
         assert_eq!(size_text(512_110_190_592), "512 GB");
+    }
+
+    /// YGG-278: in the window as it opens, with the pointer nowhere near, a page or list with more than fits shows its scroll bar:
+    /// the bar's handle is drawn, wide and strong enough to see. A page that fits has none.
+    #[test]
+    fn a_page_with_more_below_shows_its_scroll_bar() {
+        use egui::accesskit::Role;
+        // whether the page scrolls (None: that depends on this computer's lists of languages, keyboards and time zones)
+        for (page, scrolls) in [
+            ("welcome", None),
+            ("keyboard", None),
+            ("timezone", None),
+            ("network-hidden", Some(true)),
+            ("disk-manual", Some(true)),
+            ("disk-manual-full", Some(true)),
+            ("disk-beside-full", Some(true)),
+            ("disk-beside-shrink", Some(true)),
+            ("disk-beside-refused", Some(true)),
+            ("disk-bitlocker", Some(true)),
+            ("summary", Some(true)),
+            ("summary-beside", Some(true)),
+            ("account", Some(false)),
+            ("browsers", Some(false)),
+        ] {
+            let mut app = App::new();
+            app.demo(page);
+            let mut frame = eframe::Frame::_new_kittest();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut last = None;
+            // the bar has come in fully by then
+            for _ in 0..40 {
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 620.0)));
+                let mut out =
+                    ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+                out.textures_delta.clear();
+                last = Some(out);
+            }
+            let out = last.unwrap();
+            let nodes = out.platform_output.accesskit_update.expect("AccessKit is on").nodes;
+            let bars: Vec<_> = nodes.iter().filter(|(_, n)| n.role() == Role::ScrollBar).filter_map(|(_, n)| n.bounds()).collect();
+            assert!(scrolls.is_none_or(|s| s != bars.is_empty()), "{page}: {} scroll bars", bars.len());
+            for bar in bars {
+                let bar = egui::Rect::from_min_max(egui::pos2(bar.x0 as f32, bar.y0 as f32), egui::pos2(bar.x1 as f32, bar.y1 as f32));
+                let seen = out.shapes.iter().any(|s| match &s.shape {
+                    egui::Shape::Rect(r) => bar.expand(1.0).contains_rect(r.rect) && r.rect.width() >= 5.0 && r.fill.a() >= 128,
+                    _ => false,
+                });
+                assert!(seen, "{page}: the scroll bar at {bar:?} is not seen");
+            }
+        }
     }
 
     /// A stop from step 2 on says the disk was already changed (erased, when the whole disk was to be); step 1 only checks.

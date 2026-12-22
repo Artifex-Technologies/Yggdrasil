@@ -79,9 +79,15 @@ found on its app's page, not in the lists.
   call the root helper already accepted (`pkg-root` with `pacman -Rs` and plain names): there is no new privileged
   command. For entries that are not reviewed the same commands run in the terminal, joined with `&&`. An add-on that is
   half installed is removed too (the packages of it that are there), and one marked `preinstalled` is left alone.
-- **A removal that stops part-way**: a cancel between the two steps starts no second step, and the card says "what was
-  already removed stays removed" (a cancelled install is taken back; a removal is not). Retry on a stalled job runs it
-  again from the step it stopped at, so add-ons that are gone are not removed a second time.
+- **Why a component is two steps**: which of its packages go is the component command's to decide (it keeps those another
+  part or the base system needs, and stops its services first), and that command takes no other packages along. pacman
+  removes an app and its add-ons together only when one call names them all, so here it cannot.
+- **A removal that stops part-way** says what is gone and what is not, by name, on the card and in the desktop's
+  notification. When the app's own step fails, the card reads "Sarina and its add-ons were only partly removed", and under it
+  "it stopped with an error (code 1). Tarot was removed; Sarina is still installed." Remove on the app's page then removes
+  the app alone. A cancel after the first step starts no second one, or stops it, and says "Tarot was removed and stays
+  removed, the removal of Sarina was stopped" (a cancelled install is taken back; a removal is not). Retry on a stalled job
+  runs it again from the step it stopped at, so add-ons that are gone are not removed a second time.
 - **Jobs of one family do not cross**: while an app is being removed, nothing is done to its add-ons (their button shows
   "..."), because an add-on installed then would bring the app's package back by dependency; and Remove is not on an
   app's page while one of its add-ons is being installed, updated or removed.
@@ -92,7 +98,8 @@ Tested in `packages/market/src/catalog.rs` on `packages/market/test-catalog.json
 it, hidden in another edition, never shown without a parent in this edition, search, the counts, a component's own
 package, what the button offers, the removal order, which jobs wait for their family, an added repository) and in
 `src/install.rs` (a job's steps run in order and stop at the first failure; a cancel starts no further step; a job run
-again starts at the step it stopped at; the removal's first step passes `pkg-root`'s own check).
+again starts at the step it stopped at; a removal that failed or was cancelled part-way names what is gone and what is
+not; the removal's first step passes `pkg-root`'s own check).
 
 ## Known limitations
 Plugins from the Omarchy registry are not installed (the ones wanted were rewritten in Rust, above). No ratings, no pin to the start menu from an app's page, and searches are not remembered. (Pin to dock is on an installed app's page when it has a menu

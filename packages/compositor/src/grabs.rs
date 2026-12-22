@@ -22,8 +22,8 @@ use crate::state::{App, PtrFocus};
 const MIN_W: i32 = 240;
 const MIN_H: i32 = 140;
 
-/// How far the pointer or finger goes, in pixels, before a window that is laid out (maximized, snapped, a tile) is dragged out
-/// of its place: a click, a double click or a shaky hand leaves it. GTK's own drag distance.
+/// How far the pointer or finger goes, in pixels, before a window that is laid out (maximized, snapped, a tile) is taken out of
+/// its place by a move or a resize: a click, a double click or a shaky hand leaves it. GTK's own drag distance.
 const DRAG_OUT: f64 = 8.0;
 /// A window held this near its top is held by its title bar, which is as high whatever the window's size.
 const TITLE_BAR: f64 = 60.0;
@@ -111,15 +111,32 @@ impl Follow for Move {
     }
 }
 
-/// The window's edge (or the two at a corner) moves as far as the pointer or finger has.
+/// The window's edge (or the two at a corner) moves as far as the pointer or finger has. Taken anywhere in the window
+/// (Super+right-drag, `anywhere`), one that is laid out leaves its place first, once the drag has gone `DRAG_OUT` (as for `Move`),
+/// and is resized from the place and size it had before (YGG-501). Taken by an edge, it is resized where it is: the edge stays
+/// under the pointer.
 pub struct Resize {
-    pub window: Window,
+    window: Window,
     pub edges: ResizeEdge,
-    pub origin: Point<i32, Logical>,
-    pub size: Size<i32, Logical>,
+    origin: Point<i32, Logical>,
+    size: Size<i32, Logical>,
+    anywhere: bool,
+    /// How far the drag had gone when `origin` and `size` were read: nothing, but for a window laid out in the middle of it.
+    from: Point<f64, Logical>,
+    begun: bool,
 }
 
 impl Resize {
+    /// `window` (at `origin`, of `size`) resized by its `edges`.
+    pub fn new(window: Window, edges: ResizeEdge, origin: Point<i32, Logical>, size: Size<i32, Logical>) -> Resize {
+        Resize { window, edges, origin, size, anywhere: false, from: (0.0, 0.0).into(), begun: false }
+    }
+
+    /// The same, taken anywhere in the window and not by an edge of it.
+    pub fn anywhere(self) -> Resize {
+        Resize { anywhere: true, ..self }
+    }
+
     fn has(&self, names: &[ResizeEdge]) -> bool {
         names.contains(&self.edges)
     }
@@ -127,6 +144,24 @@ impl Resize {
 
 impl Follow for Resize {
     fn follow(&mut self, data: &mut App, moved: Point<f64, Logical>) {
+        // it went full screen meanwhile: it stays so
+        if crate::state::full_screen_ahead(&self.window) {
+            return;
+        }
+        if self.anywhere && data.laid_out(&self.window) {
+            if moved.x.hypot(moved.y) < DRAG_OUT {
+                return;
+            }
+            data.drag_out(&self.window);
+            self.origin = data.space.element_location(&self.window).unwrap_or(self.origin);
+            self.size = crate::state::size_to_be(&self.window);
+            if self.begun {
+                // laid out in the middle of the drag (Super+Up): what was dragged before is in its size already
+                self.from = moved;
+            }
+        }
+        self.begun = true;
+        let moved = moved - self.from;
         data.by_hand = Some(self.window.clone());
         let (dx, dy) = (moved.x as i32, moved.y as i32);
         let left = self.has(&[ResizeEdge::Left, ResizeEdge::TopLeft, ResizeEdge::BottomLeft]);
