@@ -880,6 +880,11 @@ struct App {
     /// The latest `INFO` line of the running disk check (what it is checking), shown beside Next while it runs.
     disk_check_info: Option<String>,
     disk_problem: Option<String>,
+    /// The folder the power supplies are read under ("/"; None in `--demo`, where nothing is read), when they were last read, and
+    /// whether the computer ran on its battery then.
+    power_root: Option<std::path::PathBuf>,
+    power_read: Option<std::time::Instant>,
+    on_battery: bool,
     /// Screenshots only (`--demo PAGE`): sample disks and names, and nothing can be installed.
     demo: bool,
 }
@@ -931,15 +936,17 @@ fn demo_disks() -> Vec<Disk> {
 }
 
 impl App {
-    /// `--demo welcome|network|network-hidden|keyboard|timezone|disk|disk-beside|disk-beside-full|disk-beside-shrink|disk-beside-shrink-ask|disk-beside-refused|disk-manual|disk-manual-full|disk-erase|disk-bitlocker|disk-bitlocker-erase|account|browsers|summary|summary-beside|summary-beside-shrink|close`:
+    /// `--demo welcome|network|network-hidden|keyboard|timezone|disk|disk-beside|disk-beside-full|disk-beside-shrink|disk-beside-shrink-ask|disk-beside-refused|disk-manual|disk-manual-full|disk-erase|disk-bitlocker|disk-bitlocker-erase|account|browsers|summary|summary-beside|summary-beside-shrink|summary-battery|close`:
     /// a page filled with sample choices, for screenshots (`disk-bitlocker`: the sample Windows encrypted with BitLocker; `-full`:
     /// Windows takes all of the sample disk but 5 GB, too little to install beside it; `-shrink`: the same disk, its Windows read
     /// as root (180 GB used) and shrunk to give 325 GB, `-ask` with the question before the disk work; `-refused`: the same,
-    /// Windows hibernated; `close`: the question when the window is closed while the system is copied). Made-up networks too:
-    /// NetworkManager is never asked and nothing is joined.
+    /// Windows hibernated; `summary-battery`: a laptop without its charger; `close`: the question when the window is closed while
+    /// the system is copied). Made-up networks too: NetworkManager is never asked and nothing is joined.
     /// (`--demo already-running` is the second window's, `main`.)
     fn demo(&mut self, what: &str) {
         self.demo = true;
+        self.power_root = None;
+        self.on_battery = what == "summary-battery";
         self.net = network::Net::new(network::DEMO);
         self.prefetch = prefetch::Prefetch::new(None, prefetch::start_with_pkexec, self.install_log.clone());
         self.net.snap = Some(network::demo_snapshot());
@@ -1031,7 +1038,7 @@ impl App {
             | "disk-bitlocker"
             | "disk-bitlocker-erase" => Page::Disk,
             "account" => Page::Account,
-            "summary" | "summary-beside" | "summary-beside-shrink" => Page::Summary,
+            "summary" | "summary-beside" | "summary-beside-shrink" | "summary-battery" => Page::Summary,
             _ => Page::Welcome,
         };
         // the Disk page's question before the disk work starts
@@ -1144,6 +1151,9 @@ impl App {
             disk_check_for: None,
             disk_check_info: None,
             disk_problem: None,
+            power_root: Some("/".into()),
+            power_read: None,
+            on_battery: false,
             demo: false,
         };
         app.note(format!("yggdrasil-installer {} on {}", env!("CARGO_PKG_VERSION"), app.os));
@@ -1411,6 +1421,16 @@ impl App {
         self.disk = Some(path.to_string());
         self.disk_problem = None;
         self.drop_disk_check();
+    }
+
+    /// On the Summary: whether the computer runs on its battery (YGG-282), read again after `every`, so the note goes once the
+    /// charger is plugged in. (The look at the network draws the page again as often.)
+    fn watch_power(&mut self, every: std::time::Duration) {
+        let Some(root) = &self.power_root else { return };
+        if self.power_read.is_none_or(|t| t.elapsed() >= every) {
+            self.on_battery = device_offers::on_battery(root);
+            self.power_read = Some(std::time::Instant::now());
+        }
     }
 
     /// "Install beside Windows", "Erase the disk" or "Choose partitions" clicked. A check of the plan as it was is dropped.
@@ -2443,13 +2463,17 @@ const BITLOCKER_NOTE: &str = "Windows on this computer is encrypted with BitLock
      The key is on your Microsoft account's recovery-key page (aka.ms/myrecoverykey), or in Windows: search for Manage BitLocker \
      and choose Back up your recovery key.";
 
+/// The Summary's note on a laptop without its charger (YGG-282): a warning, never a reason to wait.
+const BATTERY_NOTE: &str = "This computer is running on its battery. Plug in the charger before you go on: if the battery runs out \
+     before the install is finished, the new system is not complete and may not start.";
+
 /// The BitLocker note, in amber on a panel of its own: on the Disk page when any disk has BitLocker, and in the question before
 /// the disk work when that disk is the one chosen.
 fn bitlocker_note(ui: &mut egui::Ui, pal: &Palette) {
     note_panel(ui, pal, BITLOCKER_NOTE);
 }
 
-/// A note in amber on a panel of its own (the BitLocker note, how to make room in Windows).
+/// A note in amber on a panel of its own (the BitLocker note, how to make room in Windows, the note on the battery).
 fn note_panel(ui: &mut egui::Ui, pal: &Palette, text: &str) {
     egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
         ui.set_max_width(620.0);
@@ -2647,6 +2671,9 @@ impl eframe::App for App {
             // a first full look while the language is chosen, so the Network page has its list at once
             Page::Welcome if self.net.snap.is_none() => self.net.tick(&ctx, std::time::Duration::from_secs(3600)),
             _ => self.net.watch(&ctx, std::time::Duration::from_secs(4)),
+        }
+        if self.page == Page::Summary {
+            self.watch_power(std::time::Duration::from_secs(4));
         }
         // after a join opened from a later page: back there
         if self.page == Page::Network && std::mem::take(&mut self.net.joined) {
@@ -2871,6 +2898,10 @@ impl eframe::App for App {
                             "Ready to install",
                             "Check the choices. The disk is prepared and the system copied while you do; the rows marked set were fixed then and can no longer be changed.",
                         );
+                        if self.on_battery {
+                            note_panel(ui, &pal, BATTERY_NOTE);
+                            ui.add_space(10.0);
+                        }
                         let net_state = self.net.state();
                         let disk = self.chosen_disk();
                         let rows = [
@@ -3783,6 +3814,59 @@ mod tests {
         }
     }
 
+    /// The Summary's note to plug in (YGG-282): shown with a battery and no charger plugged in, gone at the next look once it is,
+    /// and nothing on a desktop, a laptop on its charger or a computer whose only battery is a wireless mouse's. Install never
+    /// waits on it. The computers are made-up folders; `--demo summary-battery` shows the note and reads nothing.
+    #[test]
+    fn the_summary_says_to_plug_in_a_laptop_on_its_battery() {
+        let note = |app: &mut App| window_says(app).iter().any(|t| t == BATTERY_NOTE);
+        let root = std::env::temp_dir().join(format!("yggdrasil-installer-power-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let put = |computer: &str, supply: &str, files: &[(&str, &str)]| {
+            let dir = root.join(computer).join("sys/class/power_supply").join(supply);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, value) in files {
+                std::fs::write(dir.join(name), format!("{value}\n")).unwrap();
+            }
+        };
+        let battery = [("type", "Battery"), ("scope", "System"), ("status", "Discharging")];
+        put("laptop", "AC", &[("type", "Mains"), ("online", "0")]);
+        put("laptop", "BAT0", &battery);
+        put("plugged-in", "AC", &[("type", "Mains"), ("online", "1")]);
+        put("plugged-in", "BAT0", &[("type", "Battery"), ("status", "Charging")]);
+        put("mouse", "hidpp_battery_0", &[("type", "Battery"), ("scope", "Device"), ("status", "Discharging")]);
+        std::fs::create_dir_all(root.join("desktop")).unwrap();
+        // the Summary as an install shows it: the sample one, the computer read from the folder
+        let summary = |computer: &str| {
+            let mut app = App::new();
+            app.demo("summary");
+            app.power_root = Some(root.join(computer));
+            app
+        };
+        for (computer, shown) in [("laptop", true), ("plugged-in", false), ("mouse", false), ("desktop", false)] {
+            let mut app = summary(computer);
+            assert_eq!(note(&mut app), shown, "{computer}");
+            assert!(page_enabled(&mut app, "Install"), "{computer}: Install does not wait");
+        }
+        // the charger plugged in while the page is open: seen at the next look
+        let mut app = summary("laptop");
+        assert!(note(&mut app));
+        put("laptop", "AC", &[("online", "1")]);
+        app.power_read = Some(std::time::Instant::now());
+        assert!(note(&mut app), "not read again at every frame");
+        app.power_read = app.power_read.and_then(|t| t.checked_sub(std::time::Duration::from_secs(5)));
+        assert!(!note(&mut app), "plugged in: the note goes");
+        std::fs::remove_dir_all(&root).unwrap();
+
+        for (demo, shown) in [("summary-battery", true), ("summary", false)] {
+            let mut app = App::new();
+            app.demo(demo);
+            assert_eq!(app.page, Page::Summary);
+            assert_eq!(note(&mut app), shown, "{demo}");
+            assert!(app.power_read.is_none(), "{demo} reads nothing of this computer");
+        }
+    }
+
     /// The erase question says which pages can no longer be changed once the disk part starts.
     #[test]
     fn the_erase_question_says_what_can_no_longer_be_changed() {
@@ -4617,7 +4701,7 @@ mod tests {
         let checked = |n: &Node| n.toggled() == Some(Toggled::True);
         let selected = |n: &Node| n.is_selected() == Some(true);
         type Chosen = (Role, &'static str, fn(&Node) -> bool);
-        let chosen: [(&str, usize, Option<Chosen>); 17] = [
+        let chosen: [(&str, usize, Option<Chosen>); 18] = [
             ("welcome", 1, Some((Role::ListBoxOption, "English (United States)   (en_US.UTF-8)", selected))),
             ("appearance", 2, Some((Role::RadioButton, "macOS-style", checked))),
             ("network", 3, None),
@@ -4635,6 +4719,7 @@ mod tests {
             ("extras", 9, Some((Role::CheckBox, "Sarina", checked))),
             ("summary", 10, None),
             ("summary-beside", 10, None),
+            ("summary-battery", 10, None),
         ];
         for (page, step, chosen) in chosen {
             let mut app = App::new();

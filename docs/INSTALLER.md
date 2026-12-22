@@ -74,6 +74,11 @@ disk that holds Windows, a sample account, made-up networks; nothing is installe
     page; the question before the disk work says so); the others can still be changed with Back. No box has to be ticked: that
     question was the confirmation. Install finishes the work, then Installing shows the progress and Done offers Restart now and
     Save the log. `--demo summary` shows the page in that state; test: `the_summary_marks_the_rows_the_disk_step_fixed`.
+    On a laptop running on its battery a note above the choices says to plug in the charger first; Install does not wait on it,
+    and the note goes within a few seconds of plugging in. It shows with a battery of the computer's own and no charger online in
+    `/sys/class/power_supply` (`device_offers::on_battery`, read every 4 seconds while the page shows), so never on a desktop, on a
+    laptop on its charger (by its own plug or USB-C), or for a wireless mouse's battery. `--demo summary-battery` shows it;
+    tests: `the_summary_says_to_plug_in_a_laptop_on_its_battery`, `on_battery_means_a_battery_of_its_own_and_no_charger`.
 
     ![The installer's Summary page, installing beside Windows](../assets/screenshots/installer-summary-beside.png)
 
@@ -519,14 +524,14 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
 Nothing of this is built while no screen reader listens (egui builds no tree then). Proof: `tests/a11y/installer_a11y.sh`
 (CI, the `compositor-headless` job) runs each `--demo` page (welcome, appearance, network, network-hidden, keyboard, timezone,
 disk, disk-manual, disk-erase, disk-beside, disk-beside-full, disk-beside-shrink, disk-beside-shrink-ask, disk-beside-refused,
-disk-manual-full, account, browsers, extras, summary, summary-beside, summary-beside-shrink) on Yggdrasil's compositor in its headless mode with an
+disk-manual-full, account, browsers, extras, summary, summary-beside, summary-beside-shrink, summary-battery) on Yggdrasil's compositor in its headless mode with an
 accessibility bus of its own, reads the tree over AT-SPI as Orca does (`walk_atspi.py --states`) and checks that no entry,
 password field, combo box, dialog or control is without a name and no node is "unknown", that "Step N of 10" is there with
 the page's number, that the chosen language, layout, fonts, security, keyboard, time zone, disk, way to install, partition,
 browser and optional part are checked or selected, that a greyed-out Next says why, that Install beside Windows says what it
 does and the `-full` pages show how to make room in Windows, that the shrink's slider has its name, value and range (`walk_atspi.py
 --states` prints `value=N range=MIN..MAX` for a slider) and a refused Windows says why; and that a reader's click on Firefox
-checks it and on Erase the disk chooses it and lets Next go on: 190 checks, about 30 seconds. The tree before this change had
+checks it and on Erase the disk chooses it and lets Next go on: 197 checks, about 30 seconds. The tree before this change had
 the Wi-Fi rows, the font cards, the time zones and the map as unnamed "unknown" nodes, every field as `entry ""`, nothing
 checked or selected and no step; the test fails with one name, one state, the step or Next's reason taken out. The same in the
 installer's tests: every sample page in a whole window (`every_page_says_its_step_names_its_controls_and_what_is_chosen`), the
