@@ -334,7 +334,7 @@ pub fn draw_text(pix: &mut Pixmap, font: &FontVec, size: f32, x: f32, cy: f32, c
 // ---------------------------------------------------------------- icons
 
 /// The kinds of icon an icon pack's folders are looked in for (named "apps/48", "48x48/apps", "apps/scalable", ...).
-pub const ICON_CONTEXTS: [&str; 4] = ["apps", "places", "status", "actions"];
+pub const ICON_CONTEXTS: [&str; 5] = ["apps", "places", "status", "actions", "devices"];
 
 /// Loose icon files, looked in when no pack has the icon.
 pub const LOOSE_ICONS: &str = "/usr/share/pixmaps";

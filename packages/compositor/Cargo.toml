@@ -51,9 +51,9 @@ wayland-protocols-misc = { version = "0.3", features = ["client"] }
 opt-level = 2
 lto = "thin"
 
-# Smithay's main branch (96e0fa26, merged in by eef16ad1; its version is still 0.7.0, so it stands in for the 0.7 above) with
+# Smithay's main branch (907cdaa7, merged in by 43889d30; its version is still 0.7.0, so it stands in for the 0.7 above) with
 # twenty-two commits of ours and six taken from Smithay's open pull requests:
-# our fork, github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit (ffc54e3c).
+# our fork, github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit (43889d30).
 #   514b9ae1  the X11 sockets bound apart from starting XWayland (X11Sockets, XWayland::spawn_with_sockets), so XWayland
 #             starts on the first X11 program (xwayland.rs)
 #   3c8ca3a4  close left an X11 client that cannot be asked running without its window, and now ends it with XKillClient (its
@@ -64,7 +64,8 @@ lto = "thin"
 #   be625ae9  three XDND fixes: only a drag started on XWayland's surfaces can become an X11 drag, a vanished drop target
 #             ends the drag, a drag the X11 program gave up ends with the grab
 #   9107c377  the window manager's clipboard, primary-selection and XdndSelection transfers, and a drop not finished yet,
-#             end when XWayland's X connection closes (before, such a transfer's pipe becoming ready ended the compositor)
+#             end when XWayland's X connection closes (before, such a transfer's pipe becoming ready ended the compositor;
+#             Smithay's own check since c1328901 prevents that, but leaves the paste's pipe open and the drop waiting)
 #   5bb77de9  rustfmt only
 #   2cdd308a  a drop on an X11 window that its target has not finished (XdndFinished) 10 s after it is cancelled (before,
 #             a hung target left the dragging program waiting and stopped every X11 drag)
@@ -104,4 +105,4 @@ lto = "thin"
 #             does nothing; before, it could panic the compositor)
 #   fbc8f512  a surface's render element reports the program's tearing hint (presentation_mode Async)
 [patch.crates-io]
-smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "ffc54e3cd494a596487db73ec534d1c26cb611b2" }
+smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "43889d3037777640271a3b9d5c4d6d39a0669346" }

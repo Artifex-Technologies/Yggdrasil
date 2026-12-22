@@ -18,8 +18,8 @@
 //! reaches no program; two taps within half a second (`DOUBLE_TAP`) turn the screens on, and the lock screen shows if it is
 //! locked. Both taps are the gesture and reach no program. A suspend is different: the touchscreen wakes the laptop by itself.
 //!
-//! The hardware backend gives these from libinput (udev.rs); the headless backend from its control socket (`touch-down`,
-//! `touch-move`, `touch-up`, `touch-cancel`), for the tests.
+//! The hardware backend gives these from libinput (udev.rs), the nested window from the compositor it runs in, and the headless
+//! backend from its control socket (`touch-down`, `touch-move`, `touch-up`, `touch-cancel`), for the tests.
 
 use smithay::backend::input::InputTime;
 use smithay::backend::input::{
@@ -169,10 +169,12 @@ impl App {
         }
     }
 
-    /// Touch and pen input from a device (libinput): true when the event was one of these.
-    pub fn on_touch<B: InputBackend>(&mut self, event: &InputEvent<B>) -> bool {
+    /// Touch and pen input from a device (libinput, `own_device`) or the nested window (winit): true when the event was one of
+    /// these. A device's point is on the glass as it is built, so a turned screen turns it back; the window's is on its picture
+    /// as shown, never turned (the nested output's own transform is only how OpenGL draws it).
+    pub fn on_touch<B: InputBackend>(&mut self, event: &InputEvent<B>, own_device: bool) -> bool {
         let area = self.touch_area();
-        let turn = self.touch_output().current_transform();
+        let turn = if own_device { self.touch_output().current_transform() } else { Transform::Normal };
         // libinput's point across the glass (0 to 1), in the turned picture, in the space of all screens
         let at = |p: Point<f64, Logical>| on_glass(turn, area.size, p.x, p.y) + area.loc.to_f64();
         // libinput gives a point scaled to a size: 1 by 1 gives it from 0 to 1, as the glass is built

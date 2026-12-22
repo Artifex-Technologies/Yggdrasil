@@ -36,6 +36,8 @@ struct Playing {
     title: String,
     vlc: vlc::Player,
     tex: Option<TextureHandle>,
+    /// The shape the picture is shown in, width and height (the film's own).
+    shape: egui::Vec2,
     /// logind's "don't dim, don't lock" while it plays; dropping it lets the screen dim again.
     inhibit: Option<zbus::zvariant::OwnedFd>,
 }
@@ -222,7 +224,7 @@ impl App {
         let c = ctx.clone();
         match vlc::Player::open_stream_with(url, audio, start, user_agent, referer, Box::new(move || c.request_repaint())) {
             Ok(p) => {
-                let mut now = Playing { title, vlc: p, tex: None, inhibit: None };
+                let mut now = Playing { title, vlc: p, tex: None, shape: egui::Vec2::ZERO, inhibit: None };
                 now.vlc.play();
                 now.inhibit = inhibit_idle();
                 now.vlc.set_volume(if self.muted { 0 } else { self.volume });
@@ -239,7 +241,7 @@ impl App {
         let c = ctx.clone();
         match vlc::Player::open(&path, Box::new(move || c.request_repaint())) {
             Ok(p) => {
-                let mut now = Playing { title: title_of(&path), vlc: p, tex: None, inhibit: None };
+                let mut now = Playing { title: title_of(&path), vlc: p, tex: None, shape: egui::Vec2::ZERO, inhibit: None };
                 now.vlc.play();
                 now.inhibit = inhibit_idle();
                 now.vlc.set_volume(if self.muted { 0 } else { self.volume });
@@ -354,9 +356,10 @@ impl App {
                 return None;
             }
             f.fresh = false;
-            Some(egui::ColorImage::from_rgba_unmultiplied([f.w, f.h], &f.rgba))
+            Some((egui::ColorImage::from_rgba_unmultiplied([f.w, f.h], &f.rgba), f.shape))
         });
-        if let Some(Some(img)) = fresh {
+        if let Some(Some((img, shape))) = fresh {
+            n.shape = vec2(shape.0 as f32, shape.1 as f32);
             match n.tex.as_mut() {
                 Some(t) => t.set(img, TextureOptions::LINEAR),
                 None => n.tex = Some(ctx.load_texture("video", img, TextureOptions::LINEAR)),
@@ -379,6 +382,12 @@ impl App {
         });
         !playing || self.last_motion.elapsed() < IDLE || over_bars.unwrap_or(false) || self.scrub.is_some()
     }
+}
+
+/// Where a picture of SHAPE goes in FULL: as large as fits, in the middle.
+fn fitted(full: Rect, shape: egui::Vec2) -> Rect {
+    let k = (full.width() / shape.x).min(full.height() / shape.y);
+    Rect::from_center_size(full.center(), shape * k)
 }
 
 /// A round icon button drawn with lines (play, pause, ...).
@@ -553,9 +562,7 @@ impl eframe::App for App {
             let video = ui.interact(full, ui.scope_id().with("video"), Sense::click());
             if let Some(n) = &self.now {
                 if let Some(t) = &n.tex {
-                    let size = t.resolution_vec2();
-                    let k = (full.width() / size.x).min(full.height() / size.y);
-                    let r = Rect::from_center_size(full.center(), size * k);
+                    let r = fitted(full, n.shape);
                     ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                 }
                 if video.double_clicked() {
@@ -758,6 +765,16 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_film_fills_a_frame_of_its_shape() {
+        let full = Rect::from_min_size(pos2(8.0, 40.0), vec2(960.0, 540.0));
+        for film in [vec2(1280.0, 720.0), vec2(1920.0, 1080.0)] {
+            assert_eq!(fitted(full, film), full, "to the pixel");
+        }
+        assert_eq!(fitted(full, vec2(720.0, 1280.0)), Rect::from_center_size(full.center(), vec2(303.75, 540.0)), "a phone's");
+        assert_eq!(fitted(full, vec2(1920.0, 800.0)), Rect::from_center_size(full.center(), vec2(960.0, 400.0)), "a wide one");
+    }
 
     #[test]
     fn the_command_line() {

@@ -22,6 +22,32 @@ struct TrackDescription {
     next: *mut TrackDescription,
 }
 
+/// What a file's track is (libvlc_media_track_t up to its language), as far as a picture's size needs it.
+#[repr(C)]
+struct MediaTrack {
+    codec: u32,
+    original_fourcc: u32,
+    id: c_int,
+    kind: c_int,
+    profile: c_int,
+    level: c_int,
+    /// For a video track (kind 1); another kind has another struct here.
+    video: *const VideoTrack,
+}
+
+/// The start of libvlc_video_track_t.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VideoTrack {
+    height: c_uint,
+    width: c_uint,
+    sar_num: c_uint,
+    sar_den: c_uint,
+    frame_rate_num: c_uint,
+    frame_rate_den: c_uint,
+    orientation: c_int,
+}
+
 type LockCb = unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> *mut c_void;
 type UnlockCb = unsafe extern "C" fn(*mut c_void, *mut c_void, *const *mut c_void);
 type DisplayCb = unsafe extern "C" fn(*mut c_void, *mut c_void);
@@ -38,6 +64,8 @@ extern "C" {
     fn libvlc_media_slaves_add(m: *mut libvlc_media_t, kind: c_int, priority: c_uint, uri: *const c_char) -> c_int;
     fn libvlc_media_add_option(m: *mut libvlc_media_t, option: *const c_char);
     fn libvlc_media_release(m: *mut libvlc_media_t);
+    fn libvlc_media_tracks_get(m: *mut libvlc_media_t, tracks: *mut *mut *mut MediaTrack) -> c_uint;
+    fn libvlc_media_tracks_release(tracks: *mut *mut MediaTrack, n: c_uint);
     fn libvlc_media_player_new_from_media(m: *mut libvlc_media_t) -> *mut libvlc_media_player_t;
     fn libvlc_media_player_release(p: *mut libvlc_media_player_t);
     fn libvlc_media_player_play(p: *mut libvlc_media_player_t) -> c_int;
@@ -80,6 +108,8 @@ pub enum State {
 pub struct Frame {
     pub w: usize,
     pub h: usize,
+    /// The shape to show it in, width and height: the film's own, which can differ from the picture's w and h.
+    pub shape: (u32, u32),
     pub rgba: Vec<u8>,
     /// A picture the window has not shown yet.
     pub fresh: bool,
@@ -91,8 +121,51 @@ struct Pictures {
     back: Vec<u8>,
     w: usize,
     h: usize,
+    /// The file (held for as long as this is), asked for the film's size.
+    media: *mut libvlc_media_t,
+    shape: (u32, u32),
+    /// The size of VLC's own buffer while the film's size is not known yet (a transport stream says it only once it plays).
+    ask: Option<(u32, u32)>,
     shown: Mutex<Frame>,
     wake: Box<dyn Fn() + Send + Sync>,
+}
+
+/// The shape a video track is shown in: its size in square pixels (a DVD's are wider or narrower), turned as a phone's film
+/// says. None while VLC does not know its size.
+fn track_shape(t: &VideoTrack) -> Option<(u32, u32)> {
+    if t.width == 0 || t.height == 0 {
+        return None;
+    }
+    let wide =
+        if t.sar_num > 0 && t.sar_den > 0 { (t.width as u64 * t.sar_num as u64 + t.sar_den as u64 / 2) / t.sar_den as u64 } else { 0 };
+    // a pixel shape that makes no sense (a damaged file) counts as square
+    let w = if ((t.width as u64 / 8).max(1)..=t.width as u64 * 8).contains(&wide) { wide as u32 } else { t.width };
+    // libVLC's orientations from left_top (4) on have the lines as columns
+    Some(if t.orientation >= 4 { (t.height, w) } else { (w, t.height) })
+}
+
+/// The film's shape by its TRACKS. BUFFER is the size VLC passes for its pictures: the decoder's own, a few lines and columns
+/// larger than the film (1280x738 for 1280x720), so of several video tracks it is the largest that fits into it. One much
+/// smaller is another film: a stream that went over to a better picture, whose size VLC does not say yet.
+fn film_shape(tracks: &[VideoTrack], buffer: (u32, u32)) -> Option<(u32, u32)> {
+    let turned = |t: &VideoTrack| if t.orientation >= 4 { (t.height, t.width) } else { (t.width, t.height) };
+    let near = |film: u32, buffer: u32| film <= buffer && buffer - film < 128;
+    let fits = |t: &&VideoTrack| near(turned(t).0, buffer.0) && near(turned(t).1, buffer.1);
+    let t = tracks.iter().filter(fits).max_by_key(|t| t.width as u64 * t.height as u64)?;
+    track_shape(t)
+}
+
+/// The same, asked of VLC. It only reads what the file's entry holds, so VLC's own threads may call it.
+unsafe fn ask_film_shape(media: *mut libvlc_media_t, buffer: (u32, u32)) -> Option<(u32, u32)> {
+    let mut list = std::ptr::null_mut();
+    let n = libvlc_media_tracks_get(media, &mut list);
+    if n == 0 || list.is_null() {
+        return None;
+    }
+    let all = std::slice::from_raw_parts(list, n as usize);
+    let videos: Vec<VideoTrack> = all.iter().map(|t| &**t).filter(|t| t.kind == 1 && !t.video.is_null()).map(|t| *t.video).collect();
+    libvlc_media_tracks_release(list, n);
+    film_shape(&videos, buffer)
 }
 
 /// The size VLC is asked for: the video's own, but never wider than 3840 pixels (a picture that size already fills any screen,
@@ -114,7 +187,12 @@ unsafe extern "C" fn format_cb(
     lines: *mut c_uint,
 ) -> c_uint {
     let p = &mut *(*opaque as *mut Pictures);
-    let (nw, nh) = picture_size(*w, *h);
+    // the film's own size: VLC scales the film, without the decoder's extra lines, to the size asked for here
+    let buffer = (*w, *h);
+    let film = ask_film_shape(p.media, buffer);
+    p.shape = film.unwrap_or(buffer);
+    p.ask = if film.is_none() { Some(buffer) } else { None };
+    let (nw, nh) = picture_size(p.shape.0, p.shape.1);
     // "RV32": four bytes a pixel, blue green red and an unused byte (converted to RGBA when shown)
     std::ptr::copy_nonoverlapping(b"RV32".as_ptr() as *const c_char, chroma, 4);
     *w = nw;
@@ -135,6 +213,10 @@ unsafe extern "C" fn lock_cb(opaque: *mut c_void, planes: *mut *mut c_void) -> *
 
 unsafe extern "C" fn display_cb(opaque: *mut c_void, _picture: *mut c_void) {
     let p = &mut *(opaque as *mut Pictures);
+    if let Some(film) = p.ask.and_then(|buffer| ask_film_shape(p.media, buffer)) {
+        p.shape = film;
+        p.ask = None;
+    }
     if let Ok(mut f) = p.shown.lock() {
         let n = p.w * p.h;
         f.rgba.resize(n * 4, 0);
@@ -146,6 +228,7 @@ unsafe extern "C" fn display_cb(opaque: *mut c_void, _picture: *mut c_void) {
         }
         f.w = p.w;
         f.h = p.h;
+        f.shape = p.shape;
         f.fresh = true;
     }
     (p.wake)();
@@ -264,8 +347,8 @@ impl Player {
                 }
             }
             let mp = libvlc_media_player_new_from_media(m);
-            libvlc_media_release(m);
             if mp.is_null() {
+                libvlc_media_release(m);
                 libvlc_release(inst);
                 return Err("VLC could not make a player".into());
             }
@@ -273,7 +356,10 @@ impl Player {
                 back: vec![],
                 w: 0,
                 h: 0,
-                shown: Mutex::new(Frame { w: 0, h: 0, rgba: vec![], fresh: false }),
+                media: m,
+                shape: (0, 0),
+                ask: None,
+                shown: Mutex::new(Frame { w: 0, h: 0, shape: (0, 0), rgba: vec![], fresh: false }),
                 wake,
             }));
             libvlc_video_set_format_callbacks(mp, format_cb, None);
@@ -367,8 +453,9 @@ impl Drop for Player {
             // stop first: it waits for VLC's threads, so nothing calls back into the pictures after they are freed
             libvlc_media_player_stop(self.mp);
             libvlc_media_player_release(self.mp);
+            let pics = Box::from_raw(self.pics);
+            libvlc_media_release(pics.media);
             libvlc_release(self.inst);
-            drop(Box::from_raw(self.pics));
         }
         for t in &self.relayed {
             crate::relay::forget(t);
@@ -420,6 +507,76 @@ mod tests {
             assert!(a.contains(&"--no-metadata-network-access"));
             assert!(!a.iter().any(|x| x.starts_with("--album-art")), "VLC 3 no longer has it (it only warns)");
             assert!(!a.iter().any(|x| x.contains("metadata-network-access") && !x.starts_with("--no-")), "nothing turns it back on");
+        }
+    }
+
+    fn track(width: u32, height: u32, sar: (u32, u32), orientation: i32) -> VideoTrack {
+        VideoTrack { height, width, sar_num: sar.0, sar_den: sar.1, frame_rate_num: 25, frame_rate_den: 1, orientation }
+    }
+
+    /// The buffers are what VLC 3.0.24 passes for films of these sizes, decoded in software.
+    #[test]
+    fn the_film_s_own_size_counts_not_the_decoder_s() {
+        for (film, buffer) in [((1280, 720), (1280, 738)), ((1920, 1080), (1920, 1090)), ((854, 480), (864, 482)), ((640, 360), (640, 386))]
+        {
+            assert_eq!(film_shape(&[track(film.0, film.1, (1, 1), 0)], buffer), Some(film));
+        }
+        assert_eq!(film_shape(&[track(720, 576, (16, 11), 0)], (720, 578)), Some((1047, 576)), "a DVD's wide pixels");
+        assert_eq!(film_shape(&[track(1280, 720, (1, 1), 5)], (738, 1280)), Some((720, 1280)), "a phone's film on its side");
+        assert_eq!(film_shape(&[track(720, 480, (8, 9), 6)], (496, 720)), Some((480, 640)), "both");
+        // not known yet, and pixel shapes that make no sense
+        assert_eq!(film_shape(&[], (864, 482)), None);
+        assert_eq!(film_shape(&[track(0, 0, (0, 0), 0)], (864, 482)), None);
+        for sar in [(0, 0), (1, 0), (0, 1), (u32::MAX, 1), (1, u32::MAX)] {
+            assert_eq!(film_shape(&[track(640, 360, sar, 0)], (640, 386)), Some((640, 360)), "{sar:?}");
+        }
+        assert_eq!(film_shape(&[track(4, 4, (0, 0), 0)], (16, 16)), Some((4, 4)), "never a width of nothing");
+        // several video tracks: the one these pictures can be of
+        let two = [track(1920, 1080, (1, 1), 0), track(640, 360, (1, 1), 0)];
+        assert_eq!(film_shape(&two, (640, 386)), Some((640, 360)));
+        assert_eq!(film_shape(&two, (1920, 1090)), Some((1920, 1080)));
+        // a stream that went from 480 lines to 1080, or back, while the list still has the size before
+        assert_eq!(film_shape(&[track(854, 480, (1, 1), 0)], (1920, 1090)), None);
+        assert_eq!(film_shape(&[track(1920, 1080, (1, 1), 0)], (864, 482)), None);
+    }
+
+    /// Films of one white picture played by the real libVLC: the size and the shape of what arrives, white to every corner. Where
+    /// libVLC or its H.264 decoder is missing (a build machine with the library alone) nothing arrives, and the test says so.
+    #[test]
+    fn real_films_arrive_in_their_own_size() {
+        // the transport stream says its size only once it plays: its picture keeps the buffer's size, its shape is right
+        for (name, size, shape) in [
+            ("720p.mp4", Some((1280, 720)), (1280, 720)),
+            ("1080p.mp4", Some((1920, 1080)), (1920, 1080)),
+            ("dvd.mp4", Some((1046, 576)), (1047, 576)),
+            ("phone.mp4", Some((360, 640)), (360, 640)),
+            ("broadcast.ts", None, (854, 480)),
+        ] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/films").join(name);
+            let Ok(p) = Player::open(&path, Box::new(|| {})) else {
+                eprintln!("libVLC does not start here (no plugins?): no film can be played");
+                return;
+            };
+            p.play();
+            let mut got = None;
+            for _ in 0..200 {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                got = p.with_frame(|f| (f.w > 0).then(|| ((f.w, f.h), f.shape, f.rgba.clone()))).flatten();
+                if got.as_ref().is_some_and(|g| g.1 == shape) {
+                    break;
+                }
+            }
+            let Some(((w, h), seen, rgba)) = got else {
+                eprintln!("no picture of {name} arrived (no decoder?): films cannot be checked here");
+                return;
+            };
+            assert_eq!(seen, shape, "{name}");
+            if let Some(size) = size {
+                assert_eq!((w, h), size, "{name}");
+            }
+            for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+                assert!(rgba[(y * w + x) * 4 + 1] > 200, "{name}: the corner {x}, {y} is not white");
+            }
         }
     }
 

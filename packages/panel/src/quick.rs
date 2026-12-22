@@ -306,6 +306,14 @@ pub fn fixture_stats() -> (Option<Vec<crate::stats::TopApp>>, Option<u32>) {
     (apps, f.get("procs").and_then(|v| v.as_u64()).map(|n| n as u32))
 }
 
+/// A drive's (free, total) bytes from the fixture (`"space": {MOUNT POINT: [FREE, TOTAL]}`). Some whenever there is a fixture, so
+/// a panel with made-up readings never reads the computer's own drives.
+pub fn fixture_space(point: &std::path::Path) -> Option<Option<(u64, u64)>> {
+    let f = fixture()?;
+    let drive = point.to_str().and_then(|p| f.get("space")?.get(p));
+    Some(drive.and_then(|d| Some((d.get(0)?.as_u64()?, d.get(1)?.as_u64()?))))
+}
+
 /// Quick settings' own readings with the fixture's over them; true when it names the networks and the devices (none are read
 /// then).
 fn fixture_quick(q: &mut QSnap) -> bool {
