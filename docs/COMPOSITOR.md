@@ -924,7 +924,7 @@ debug builds, the dock and the window list drawn again at every click and rest).
 
 On 2026-11-20 the laptop's dock froze for about 18 s while I switched and closed windows fast, and nothing checked the
 compositor's memory or its answers under such a load. `packages/compositor/tests/churn.rs` does now: CI's `compositor-churn`
-job runs it on every push, and by hand it is the line at the top of the file (about 100 s). It runs on the headless compositor
+job runs it on every pull request, and by hand it is the line at the top of the file (about 100 s). It runs on the headless compositor
 with the panel (a session bus of its own; its PATH holds only fc-match, so a click that lands on the trash or on an app with no
 window starts nothing) and with the animations on, as the desktop has them. Each round opens and closes 36 Wayland windows and
 24 X11 windows through XWayland, overlapping: most live 5-95 ms, as Steam's do, the others up to 600 ms; a fifth of the Wayland
