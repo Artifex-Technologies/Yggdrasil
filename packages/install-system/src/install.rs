@@ -6,7 +6,9 @@ use std::collections::HashSet;
 use crate::catalog::{self, texts};
 use crate::conf::{Loader, Os, GIB};
 use crate::disks::{arg, free_space, get, index, iterate, part, to_int, Disk};
+use crate::failure;
 use crate::plan::{BOOT_ROLE, ESP_ROLE, MIB};
+use crate::progress::{Progress, QUIET_MS};
 use crate::py::{self, read_text, tail_chars, write_text, Fail, R};
 use crate::pyjson::{dict, loads, s, Int, Py, OTHER_NESTING};
 use crate::secure_boot::{self, Decision};
@@ -29,6 +31,12 @@ pub const STEPS: [&str; 10] = [
     "Installing the boot menu",
     "Finishing",
 ];
+/// The step whose programs are followed, as it can take the longest and depends on the internet (progress.rs, YGG-280), and
+/// where its parts end, as shares of it: the browsers' downloads are most of it.
+const FOLLOWED_STEP: usize = 8;
+const ACCOUNT_DONE: f64 = 0.05;
+const OTHERS_REMOVED: f64 = 0.15;
+const BROWSERS_DONE: f64 = 0.85;
 /// The smallest / (a manual plan's, and the free space installing beside Windows needs at least: beside.rs).
 pub const MIN_ROOT: i128 = 20 * GIB;
 const SUBVOLUMES: [(&str, &str); 4] = [("@", ""), ("@home", "home"), ("@cache", "var/cache"), ("@log", "var/log")];
@@ -162,6 +170,8 @@ pub struct Ctx<'a> {
     pub mounted: Vec<String>,
     /// The clock from the program's start, and what each step took (timing.rs).
     pub timing: Timing,
+    /// How far the step is, while it is the followed one (progress.rs).
+    progress: Option<Progress>,
     /// What the program said (`say`), the last LOG_LINES lines, for the new system's /var/log/installer.log.
     pub said: std::collections::VecDeque<String>,
     /// A two-part plan's standard input closed before the rest of the plan came (the window was closed, YGG-268): set by the
@@ -503,6 +513,7 @@ impl<'a> Ctx<'a> {
             opened: false,
             mounted: vec![],
             timing,
+            progress: None,
             said: Default::default(),
             hung_up: None,
             copied_lists: vec![],
@@ -518,7 +529,19 @@ impl<'a> Ctx<'a> {
             self.said.pop_front();
         }
         self.said.push_back(line.to_string());
+        if let Some(p) = self.progress.as_mut().filter(|_| kind == "INFO") {
+            p.doing(text, self.timing.now());
+        }
         self.sys.out(line)
+    }
+
+    /// In the followed step: its next part begins, up to `until` of the step.
+    fn stretch(&mut self, until: f64, text: &str) -> R<()> {
+        let now = self.timing.now();
+        match &mut self.progress {
+            Some(p) => self.sys.out(&p.stretch(until, text, now)),
+            None => Ok(()),
+        }
     }
 
     /// `STEP n N ms text`: step n of N begins, ms milliseconds after the program started. Steps 2 to 7 do not begin once a
@@ -530,6 +553,12 @@ impl<'a> Ctx<'a> {
                 "stopped before step {n} ({}): the installer was closed before the rest of the choices came",
                 STEPS[n - 1].to_lowercase()
             ));
+        }
+        // before the STEP line, so that the window's bar starts at the step's beginning (it shows a step it knows no more of half
+        // done)
+        self.progress = (n == FOLLOWED_STEP).then(|| Progress::new(n, self.timing.now()));
+        if let Some(p) = &self.progress {
+            self.sys.out(&p.line())?;
         }
         let ms = self.timing.step(n, STEPS[n - 1]);
         self.say("STEP", &format!("{n} {} {ms} {}", STEPS.len(), STEPS[n - 1]))
@@ -598,7 +627,8 @@ impl<'a> Ctx<'a> {
 
     /// The lines the program said, into the new system's /var/log/installer.log (root's, readable by all like the timing
     /// record: no password is in it, the plan's passwords only ever go to programs' standard input). The copy's progress
-    /// (`INFO copied N%`) is printed, not said, so it is not in it. Never a reason to stop the install.
+    /// (`INFO copied N%`) and step 8's (`PROGRESS ...`) are printed, not said, so they are not in it. Never a reason to stop
+    /// the install.
     fn write_log(&mut self) -> R<()> {
         let path = self.t(LOG_FILE);
         let text: String = self.said.iter().map(|l| format!("{l}\n")).collect();
@@ -612,11 +642,33 @@ impl<'a> Ctx<'a> {
 
     /// Runs a program; on failure (with `check`) stops the install with its error output.
     pub fn run(&mut self, argv: &[String], stdin: Option<&str>, check: bool) -> R<Output> {
-        let r = self.sys.run(argv, stdin)?;
+        let r = if stdin.is_none() { self.followed(argv)? } else { self.sys.run(argv, stdin)? };
         if check {
             return checked(argv, r);
         }
         Ok(r)
+    }
+
+    /// In the followed step, between pieces of work of the install's own: a line when none was said for a while.
+    pub(crate) fn still_working(&mut self) -> R<()> {
+        let now = self.timing.now();
+        match self.progress.as_mut().and_then(|p| p.heard(None, now)) {
+            Some(line) => self.sys.out(&line),
+            None => Ok(()),
+        }
+    }
+
+    /// Runs a program as `System::run` does; in the followed step, saying how far it is meanwhile.
+    fn followed(&mut self, argv: &[String]) -> R<Output> {
+        let Some(p) = &mut self.progress else { return self.sys.run(argv, None) };
+        let timing = &self.timing;
+        p.program(own_argv(argv), timing.now());
+        let mut stdout = String::new();
+        let (code, stderr) = self.sys.stream(argv, Some(QUIET_MS), &mut |line| {
+            stdout.push_str(line.unwrap_or(""));
+            Ok(p.heard(line, timing.now()))
+        })?;
+        Ok(Output { code, stdout, stderr })
     }
 
     pub fn capture(&mut self, argv: &[&str], check: bool) -> R<String> {
@@ -1118,8 +1170,8 @@ impl<'a> Ctx<'a> {
     fn copy_system(&mut self) -> R<()> {
         let argv = strings(&["unsquashfs", "-f", "-percentage", "-d", &self.os.target, &self.os.sfs]);
         let mut last: i128 = -10;
-        let (code, err) = self.sys.stream(&argv, &mut |line: &str| {
-            let line = pycompat::strip(line);
+        let (code, err) = self.sys.stream(&argv, None, &mut |line| {
+            let line = pycompat::strip(line.unwrap_or(""));
             if pycompat::isdigit(line) {
                 let n = pycompat::int(line)
                     .ok_or_else(|| Fail::Crash(format!("invalid literal for int() with base 10: {}", pycompat::repr(line))))?;
@@ -1454,6 +1506,9 @@ impl<'a> Ctx<'a> {
         loop {
             let have = self.installed_of(&left, true)?;
             left.retain(|x| have.contains(x));
+            if let Some(p) = &mut self.progress {
+                p.shared(left.len());
+            }
             let mut kept = vec![];
             for x in &left {
                 if self.inside_code(&["pacman", "-Rns", "--noconfirm", x])? != 0 {
@@ -1465,6 +1520,21 @@ impl<'a> Ctx<'a> {
             }
             left = kept;
         }
+    }
+
+    /// A program that failed in step 8 without stopping the install (YGG-507): its exit code and its own last lines for the log,
+    /// as `SAID` lines, which the window keeps in its log and shows nowhere.
+    fn log_failure(&mut self, program: &str, r: &Output) -> R<()> {
+        self.say("SAID", &format!("{program} failed (exit code {})", r.code))?;
+        for line in failure::last_lines(r) {
+            self.say("SAID", &format!("{program}: {line}"))?;
+        }
+        Ok(())
+    }
+
+    /// The person's one sentence about it: what is known, and that the install left it for later.
+    fn not_installed(&mut self, what: &str, why: failure::Why, program: &str) -> R<()> {
+        self.say("WARN", &format!("could not install {what}: {}; you can try again from Agora", why.sentence(program)))
     }
 
     /// The browsers chosen in the installer: the others that came on the medium are removed, the rest installed (from the
@@ -1490,29 +1560,37 @@ impl<'a> Ctx<'a> {
         let installed = self.installed_of(&plan.install, true)?;
         let missing: Vec<String> = plan.install.iter().filter(|x| !installed.contains(*x)).cloned().collect();
         let flat = plan.flatpaks.clone();
-        if !missing.is_empty() || !flat.is_empty() {
+        // each download an equal part of the browsers' share: the packages together, then each app from Flathub
+        let downloads = usize::from(!missing.is_empty()) + flat.len();
+        let until = |k: usize| OTHERS_REMOVED + (BROWSERS_DONE - OTHERS_REMOVED) * k as f64 / downloads as f64;
+        if downloads > 0 {
             self.with_dns(&mut |me: &mut Self| {
                 if !missing.is_empty() {
+                    me.stretch(until(1), "getting ready to download")?;
                     me.say("INFO", &format!("installing {} (from the internet)", missing.join(", ")))?;
                     me.ready_pacman()?;
                     let mut argv = strings(&["pacman", "-S", "--needed", "--noconfirm"]);
                     argv.extend(missing.iter().cloned());
-                    let mut code = me.inside(&argv, None, false)?.code;
-                    if code != 0 {
+                    let r = me.inside(&argv, None, false)?;
+                    if r.code != 0 {
+                        me.log_failure("pacman -S", &r)?;
                         // the medium's package lists may be older than the mirrors: bring the system up to date with them.
                         // Only when this worked are the lists the new system's own (forget_copied_lists): pacman writes the
                         // lists it fetched before the upgrade, which can still fail
                         let mut argv = strings(&["pacman", "-Syu", "--needed", "--noconfirm"]);
                         argv.extend(missing.iter().cloned());
-                        code = me.inside(&argv, None, false)?.code;
-                        me.synced = code == 0;
-                    }
-                    if code != 0 {
-                        me.say("WARN", &format!("could not install {} (no internet?); Agora can install them later", missing.join(", ")))?;
+                        let r = me.inside(&argv, None, false)?;
+                        me.synced = r.code == 0;
+                        if r.code != 0 {
+                            me.log_failure("pacman -Syu", &r)?;
+                            me.not_installed(&missing.join(", "), failure::pacman(&r.stderr), "pacman")?;
+                        }
                     }
                 }
-                for app in &flat {
-                    me.inside(
+                for (i, app) in flat.iter().enumerate() {
+                    me.stretch(until(downloads - flat.len() + i + 1), "getting ready to download")?;
+                    me.say("INFO", &format!("installing {app} from Flathub"))?;
+                    let added = me.inside(
                         &strings(&[
                             "flatpak",
                             "remote-add",
@@ -1524,11 +1602,16 @@ impl<'a> Ctx<'a> {
                         None,
                         false,
                     )?;
-                    me.say("INFO", &format!("installing {app} from Flathub"))?;
-                    if me.inside(&strings(&["flatpak", "install", "--system", "-y", "--noninteractive", "flathub", app]), None, false)?.code
-                        != 0
-                    {
-                        me.say("WARN", &format!("could not install {app} from Flathub (no internet?); Agora can install it later"))?;
+                    if added.code != 0 {
+                        me.log_failure("flatpak remote-add", &added)?;
+                    }
+                    let r =
+                        me.inside(&strings(&["flatpak", "install", "--system", "-y", "--noninteractive", "flathub", app]), None, false)?;
+                    if r.code != 0 {
+                        me.log_failure("flatpak install", &r)?;
+                        // without the remote the install only says that it is not there
+                        let first = if added.code != 0 && failure::no_remote(&r.stderr) { &added } else { &r };
+                        me.not_installed(&format!("{app} from Flathub"), failure::flatpak(&first.stderr), "flatpak")?;
                     }
                 }
                 Ok(())
@@ -1869,8 +1952,7 @@ fi
         let state = yggdrasil_conf::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
         let tpm2 = secure_boot::tpm2(std::path::Path::new(&self.host.tpm));
         let sbctl = py::exists(&self.t("/usr/bin/sbctl"));
-        // sbctl's key folders: /var/lib/sbctl alone is no sign (its package hook makes it, with empty lists, in every image)
-        let keys = secure_boot::KEYS_DIRS.iter().any(|d| py::lexists(&self.t(d)));
+        let keys = yggdrasil_conf::secure_boot::own_keys(std::path::Path::new(&self.t("/")));
         // the OS's own folder there is GRUB's (grub-install writes it again); systemd-boot never writes it, so on systemd-boot it
         // is an earlier install's GRUB, whose system may still be there, and counts as another system's
         let ours = match self.os.boot_loader {
@@ -2081,6 +2163,8 @@ fi
     /// encryption it opened and could not close. An install key still in memory (an install that stopped) is forgotten first.
     pub fn unmount_all(&mut self) -> R<Option<String>> {
         self.forget_key_file();
+        // an install that stopped in the followed step is no longer getting anywhere
+        self.progress = None;
         let target = self.os.target.clone();
         // first, so that a hard power-off right after the install loses nothing, whatever the rest manages
         if !self.mounted.is_empty() {
@@ -2195,10 +2279,13 @@ fi
         };
         // the rest of the choices: the same plan, or in a two-part plan the whole plan once the person clicked Install
         let p = &rest(self)?;
-        self.step(8)?;
+        self.step(FOLLOWED_STEP)?;
+        self.stretch(ACCOUNT_DONE, "setting up your account")?;
         self.timed("account", |me| me.set_up_account(p))?;
+        self.stretch(OTHERS_REMOVED, "setting up the browsers")?;
         self.use_prefetched()?;
         self.timed("browsers", |me| me.set_up_browsers(p))?;
+        self.stretch(1.0, "setting up the optional parts")?;
         self.timed("optional parts", |me| me.set_up_extras(p))?;
         // the install's own pacman is done: the package lists it copied go before the OS's last checks, whose snapshot of the
         // new system (Labyrinth's fresh-install snapshot) would keep them
@@ -2274,11 +2361,19 @@ pub(crate) fn write_bytes(path: &str, data: &[u8]) -> R<()> {
     std::fs::write(path, data).map_err(|e| py::oserror(&e, path))
 }
 
+/// A program's own arguments, without the chroot and search path around it (`inside_argv`).
+fn own_argv(argv: &[String]) -> &[String] {
+    if argv.first().map(String::as_str) == Some("chroot") {
+        argv.get(4..).unwrap_or(&[])
+    } else {
+        argv
+    }
+}
+
 /// A program's output, or the install stopped with its error output when it did not exit 0.
 fn checked(argv: &[String], r: Output) -> R<Output> {
     if r.code != 0 {
-        // the program, not the chroot and search path around it
-        let shown: &[String] = if argv.first().map(String::as_str) == Some("chroot") { argv.get(4..).unwrap_or(&[]) } else { argv };
+        let shown = own_argv(argv);
         let head = shown[..shown.len().min(3)].join(" ");
         let said = if r.stderr.is_empty() { &r.stdout } else { &r.stderr };
         return stop(format!("{head} failed: {}", tail_chars(pycompat::strip(said), 400)));

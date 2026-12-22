@@ -35,9 +35,6 @@ pub const MARKER: &str = "/var/lib/yggdrasil-install/secure-boot-pending";
 pub const UNIT: &str = "yggdrasil-secure-boot-enroll.service";
 /// What sbctl keeps of the files it signs (one object, a file's path to where it came from and went to).
 pub const FILES_DB: &str = "/var/lib/sbctl/files.json";
-/// Where sbctl keeps its keys (its own check for "installed" is the first one), and where older sbctl versions did. The folder
-/// above them, /var/lib/sbctl, is no sign of keys: sbctl's package hook makes it, with empty lists, in every image that has it.
-pub const KEYS_DIRS: [&str; 2] = ["/var/lib/sbctl/keys", "/usr/share/secureboot/keys"];
 /// What makes sbctl use another layout than the one this install sets up (sbctl 0.18): its own configuration file (key folder and list
 /// of signed files named in it), or the old /usr/share/secureboot folder where it keeps them without one.
 pub const SBCTL_CONFIG: [&str; 2] = ["/etc/sbctl/sbctl.conf", "/usr/share/secureboot"];

@@ -1017,12 +1017,7 @@ impl State {
         if !yggdrasil_conf::own_session() {
             return vec![];
         }
-        let full: Vec<&Win> = self
-            .model
-            .wins
-            .iter()
-            .filter(|w| w.flags & shell::ST_ACTIVE != 0 && w.flags & shell::ST_FULLSCREEN != 0 && w.flags & shell::ST_MINIMIZED == 0)
-            .collect();
+        let full: Vec<&Win> = self.model.wins.iter().filter(|w| w.fills_the_screen()).collect();
         let mut keys: Vec<u32> = full
             .iter()
             .flat_map(|w| w.outputs.iter())
@@ -1093,7 +1088,32 @@ impl State {
         }
     }
 
+    /// No pop-ups but those that must be seen: Do not disturb is on, or a full-screen window (a game, a video) has the focus,
+    /// on whichever screen it is: its sound is heard, and a pop-up seen, beside it too (YGG-320).
+    fn quiet(&self) -> bool {
+        self.model.conf.notify_dnd || self.model.wins.iter().any(Win::fills_the_screen)
+    }
+
+    /// Whether `n` pops up now (yggdrasil_conf::notifyrules).
+    fn pops_up(&self, n: &notify::Notif) -> bool {
+        let rules = yggdrasil_conf::notifyrules::NotifyRules::load();
+        rules.pops_up(&n.group_key(), n.urgency, n.asks, self.quiet(), yggdrasil_conf::notifyrules::minute_now())
+    }
+
+    /// It got quiet: the pop-ups on screen go, but those that would come now all the same.
+    fn hush_toasts(&mut self) {
+        let stay: Vec<u32> = self.toasts.iter().copied().filter(|id| self.model.notifs.get(*id).is_some_and(|n| self.pops_up(n))).collect();
+        if stay != self.toasts {
+            self.toasts = stay;
+            self.sync_toasts();
+            self.dirty = true;
+        }
+    }
+
     fn check_covered(&mut self) {
+        if self.quiet() {
+            self.hush_toasts();
+        }
         let now = self.covered_outputs();
         if now != self.covered {
             let names: Vec<&str> = now.iter().filter_map(|k| self.outputs.get(k)).map(|o| o.name.as_str()).collect();
@@ -1116,7 +1136,7 @@ impl State {
         if ready.is_empty() || self.outputs.values().any(|o| !o.ready) && self.surfs.is_empty() && ready.len() < self.outputs.len() {
             return;
         }
-        // the pop-ups' surface goes with the others: typing in a reply ends, or the new pop-up would wait for it for good
+        // typing into a pop-up ends with its surface (or the new pop-up would wait for it for good); the text stays in the field
         self.reply_leave();
         for s in self.surfs.drain(..) {
             s.destroy();
@@ -1168,7 +1188,8 @@ impl State {
         if self.confirm.is_some() {
             self.add_confirm_surface();
         }
-        // pop-ups that came before the first screen was known (at sign-in), or were showing when the screens changed
+        // the pop-ups still up went with the other surfaces (a question asked over a game is there when I leave the game, YGG-320),
+        // and one can have come before the first screen was known, at sign-in
         self.sync_toasts();
         self.built_for = Some(self.layout.clone());
     }
@@ -1492,13 +1513,12 @@ impl State {
     }
 
     /// Do not disturb was turned on or off here (or a Focus started or ended): written to panel.conf for Settings and the next
-    /// start, and the pop-ups on screen go while it is on.
+    /// start, and the pop-ups on screen go (`hush_toasts`) while it is on.
     fn dnd_changed(&mut self) {
         self.model.notifs.dnd = self.model.conf.notify_dnd;
         let _ = self.model.conf.save();
         if self.model.conf.notify_dnd {
-            self.toasts.clear();
-            self.sync_toasts();
+            self.hush_toasts();
         }
         self.dirty = true;
     }
@@ -2803,11 +2823,10 @@ impl State {
             notify::NMsg::New(n) => {
                 let n = *n;
                 let (id, urgency) = (n.id, n.urgency);
-                // quiet hours and muted apps (yggdrasil_conf::notifyrules); the app is noted so Settings can offer to mute it
+                // the app is noted so Settings can offer to mute it
                 let key = n.group_key();
                 yggdrasil_conf::notifyrules::remember_app(&key, if n.app.is_empty() { &key } else { &n.app });
-                let rules = yggdrasil_conf::notifyrules::NotifyRules::load();
-                let pops = rules.pops_up(&key, urgency, self.model.conf.notify_dnd, yggdrasil_conf::notifyrules::minute_now());
+                let pops = self.pops_up(&n);
                 let sound = n.sound.clone();
                 self.model.notifs.add(n);
                 if self.model.conf.notify_toasts && urgency > 0 && pops {

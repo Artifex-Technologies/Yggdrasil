@@ -9,6 +9,14 @@ The battery sits beside the clock in the top bar; its drop-down has the power mo
 the same (Settings' `battery` helper, `/usr/lib/yggdrasil/battery`, a bar add-on fed by `battery watch` at login, with
 low-battery warnings). Brightness is in the volume and brightness pop-up.
 
+Settings > Power sets a power mode for each power source (When plugged in, On battery; `~/.config/yggdrasil/power.conf`), and the
+helper switches as the charger is connected or pulled out. A charger counts by any plug: the laptop's own, USB-C or wireless
+(`yggdrasil_conf::power_supply`, the rule the installer's note to plug in uses too). A mouse's battery and a phone on a USB port
+do not count. Where the kernel lists no charger the battery's own word (charging, discharging) decides, and while it says neither
+the mode stays as it is. Tests: `yggdrasil-conf`'s `power_supply.rs` (made-up laptops and desktops),
+`a_usb_c_charger_plugged_in_or_pulled_out_changes_the_mode` (the helper), `tests/battery.rs` there (`battery watch` itself, on
+made-up power supplies) and `a_mode_is_set_at_once_only_for_the_power_source_in_use` (Settings).
+
 ## Tablet mode and rotation
 
 `/usr/lib/yggdrasil/tablet watch` is autostarted; it says "off" and stops on a computer without an accelerometer or a
@@ -33,10 +41,13 @@ tests), not on a laptop.
 
 ## Fingerprint reader
 
-fprintd and libfprint are an online component (Agora's "Fingerprint reader"; the installer ticks it when a reader libfprint
-supports is plugged in). Until Secure Boot is on and the system disk is encrypted, a finger cannot be added and sudo
-cannot take one; Settings says which is missing. Then Settings > Users > Fingerprint enrols a finger (fprintd asks for your password through the polkit
-agent) and removes them. **Fingerprint for sudo** is a switch there, off until you turn it on: `pkexec
+fprintd and libfprint are an online component (Agora's "Fingerprint reader"; an OS's installer can offer it, ticked when a
+reader libfprint supports is plugged in). Until Secure Boot is on and the system disk is encrypted, a finger cannot be added and
+sudo cannot take one; Settings says which is missing. On a system without Secure Boot keys of its own (sbctl's folder,
+`/var/lib/sbctl/keys`, which the check sees without root: `yggdrasil_conf::secure_boot::own_keys`) it says only that the reader
+cannot be used on this system yet, and never to wait for Secure Boot: nothing there is signed, so with Secure Boot switched on in
+the firmware the system might not start. With Secure Boot on and the disk encrypted, Settings > Users > Fingerprint enrols a finger (fprintd asks for your password
+through the polkit agent) and removes them. **Fingerprint for sudo** is a switch there, off until you turn it on: `pkexec
 /usr/lib/yggdrasil/fingerprint sudo on` (`org.yggdrasil.fingerprint.sudo`, an administrator's password every time) puts a
 marker line and `auth sufficient pam_fprintd.so` at the top of /etc/pam.d/sudo; "sufficient", so no finger (Ctrl+C, the time
 running out, no reader) falls through to the password as before. `sudo off` takes exactly those two lines out.

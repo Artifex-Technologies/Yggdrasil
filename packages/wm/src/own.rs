@@ -111,6 +111,10 @@ impl Own {
         vec![(c, Some(r.map(|_| "ok".to_string()).unwrap_or_else(|e| e)))]
     }
 
+    pub fn move_with_finger(&self, window: &str) -> bool {
+        id(window).is_some_and(|w| self.act(&format!("finger-move {w}")))
+    }
+
     pub fn super_held(&self) -> Option<bool> {
         Some(self.ask("modifiers").ok()?.first()?.split(' ').any(|m| m == "super"))
     }

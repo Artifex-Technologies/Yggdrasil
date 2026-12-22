@@ -553,8 +553,9 @@ fn remove_script_of(source: &Source, component: Option<Vec<String>>) -> Option<S
 
 /// The command (a shell script) that removes several things in the order given (`removal`: an app's installed add-ons,
 /// then the app), stopping at the first that fails; None when one of them cannot be removed here.
-pub fn remove_script_all(order: &[Source]) -> Option<String> {
-    remove_script_all_with(order, component_command())
+pub fn remove_script_all(order: &[(Source, Vec<String>)]) -> Option<String> {
+    let sources: Vec<Source> = order.iter().map(|(source, _)| source.clone()).collect();
+    remove_script_all_with(&sources, component_command())
 }
 
 fn remove_script_all_with(order: &[Source], component: Option<Vec<String>>) -> Option<String> {
@@ -830,23 +831,27 @@ pub fn with_updates(apps: &[Entry], installed: &Installed) -> Vec<usize> {
 /// What removing an entry with its installed add-ons removes, in order: the add-ons first (what is installed of each),
 /// then the entry. An add-on's package depends on its parent's, so the parent cannot go while one is there. Package
 /// removals next to each other are one pacman call (add-ons and a parent from the repositories go in one transaction: all
-/// of it or nothing).
-pub fn removal(parent: &Entry, addons: &[&Entry], installed: &Installed) -> Vec<Source> {
-    let mut order: Vec<Source> = vec![];
+/// of it or nothing). A component's own removal is its command's alone, which takes no other packages along, so the
+/// add-ons' packages are a step before it; each step comes with the names of what it removes, to say what is gone when a
+/// later one fails (YGG-407).
+pub fn removal(parent: &Entry, addons: &[&Entry], installed: &Installed) -> Vec<(Source, Vec<String>)> {
+    let mut order: Vec<(Source, Vec<String>)> = vec![];
     let parent_source = match &parent.source {
         Source::Aur(p) => Source::Pacman(p.clone()),
         other => other.clone(),
     };
-    for source in addons.iter().filter_map(|a| installed.part(a)).chain([parent_source]) {
+    let theirs = addons.iter().filter_map(|a| Some((installed.part(a)?, a.name.clone())));
+    for (source, title) in theirs.chain([(parent_source, parent.name.clone())]) {
         match (order.last_mut(), source) {
-            (Some(Source::Pacman(have)), Source::Pacman(more)) => {
+            (Some((Source::Pacman(have), titles)), Source::Pacman(more)) => {
                 for name in more {
                     if !have.contains(&name) {
                         have.push(name);
                     }
                 }
+                titles.push(title);
             }
-            (_, source) => order.push(source),
+            (_, source) => order.push((source, vec![title])),
         }
     }
     order
@@ -1336,16 +1341,22 @@ mod tests {
         // installed add-ons: the whole one and the half one; not the one that is not there
         let theirs = installed_addons(&apps, &on, krita);
         assert_eq!(ids(&apps, &theirs), ["krita-brushes", "krita-storyboard"]);
-        let order = |apps: &[Entry], on: &Installed| {
+        let whole = |apps: &[Entry], on: &Installed| {
             let theirs: Vec<&Entry> = installed_addons(apps, on, krita).into_iter().map(|i| &apps[i]).collect();
             removal(&apps[krita], &theirs, on)
         };
+        let order = |apps: &[Entry], on: &Installed| whole(apps, on).into_iter().map(|step| step.0).collect::<Vec<_>>();
+        // what each step removes, as the store names it
+        let titles = |apps: &[Entry], on: &Installed| whole(apps, on).into_iter().map(|step| step.1).collect::<Vec<_>>();
+        let title = |apps: &[Entry], id: &str| apps[at(apps, id)].name.clone();
         let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
             order(&apps, &on),
             [Source::Pacman(names(&["krita-brushes", "krita-storyboard-data", "krita"]))],
             "only what is installed of an add-on is named, and the app last"
         );
+        let (brushes, storyboard, app) = (title(&apps, "krita-brushes"), title(&apps, "krita-storyboard"), title(&apps, "krita"));
+        assert_eq!(titles(&apps, &on), [[brushes.clone(), storyboard.clone(), app.clone()]], "one step removes all three");
         let os = Some(vec!["/usr/bin/os-apps".to_string()]);
         assert_eq!(
             remove_script_all_with(&order(&apps, &on), os.clone()).unwrap(),
@@ -1361,6 +1372,7 @@ mod tests {
         apps[krita].source = Source::Component("sarina".into());
         let steps = order(&apps, &on);
         assert_eq!(steps, [Source::Pacman(names(&["krita-brushes", "krita-storyboard-data"])), Source::Component("sarina".into())]);
+        assert_eq!(titles(&apps, &on), [vec![brushes, storyboard], vec![app]], "the first step's, then the app");
         assert_eq!(
             remove_script_all_with(&steps, os.clone()).unwrap(),
             "sudo pacman -Rs krita-brushes krita-storyboard-data && /usr/bin/os-apps remove sarina"

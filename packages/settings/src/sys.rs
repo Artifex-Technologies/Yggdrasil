@@ -1101,8 +1101,6 @@ pub struct Power {
     /// unplugged): a mode's id, or "keep".
     pub plugged_in: String,
     pub on_battery: String,
-    /// On mains power now; None on a computer without a mains supply listed.
-    pub on_mains: Option<bool>,
 }
 
 fn power_conf_path() -> std::path::PathBuf {
@@ -1137,17 +1135,10 @@ pub fn write_power_conf(plugged_in: &str, on_battery: &str) -> Result<(), String
     .map_err(|e| e.to_string())
 }
 
-fn on_mains() -> Option<bool> {
-    let mut seen = false;
-    for d in std::fs::read_dir("/sys/class/power_supply").ok()?.flatten().map(|e| e.path()) {
-        if std::fs::read_to_string(d.join("type")).is_ok_and(|t| t.trim() == "Mains") {
-            seen = true;
-            if std::fs::read_to_string(d.join("online")).is_ok_and(|t| t.trim() == "1") {
-                return Some(true);
-            }
-        }
-    }
-    seen.then_some(false)
+/// A mode chosen for a power source (`plugged`: with the charger in; else on battery) is set at once when the computer under
+/// `root` ("/" outside tests) runs on that source now: that mode. None when it does not or that cannot be told, and for "keep".
+pub fn mode_now(root: &std::path::Path, plugged: bool, mode: &str) -> Option<String> {
+    (mode != "keep" && yggdrasil_conf::power_supply::plugged_in(root) == Some(plugged)).then(|| mode.to_string())
 }
 
 /// What a laptop's firmware is doing with its fans.
@@ -1397,18 +1388,7 @@ pub fn power() -> Power {
     let battery = run("/usr/lib/yggdrasil/battery", &["json"]).and_then(|s| parse_battery(&s));
     let laptop_cooling = if battery.is_some() { laptop_cooling() } else { None };
     let (plugged_in, on_battery) = parse_power_conf(&std::fs::read_to_string(power_conf_path()).unwrap_or_default());
-    Power {
-        profile: active,
-        profiles,
-        limits,
-        unlock,
-        idle: read_idle(),
-        battery,
-        laptop_cooling,
-        plugged_in,
-        on_battery,
-        on_mains: on_mains(),
-    }
+    Power { profile: active, profiles, limits, unlock, idle: read_idle(), battery, laptop_cooling, plugged_in, on_battery }
 }
 
 /// What to do as the user stays away, in minutes (0 = never), and whether this computer can sleep and hibernate.
@@ -1601,6 +1581,31 @@ mod ini_tests {
     fn power_conf_defaults_and_reads() {
         assert_eq!(parse_power_conf(""), ("performance".into(), "balanced".into()));
         assert_eq!(parse_power_conf("plugged_in = keep\non_battery = power-saver\n"), ("keep".into(), "power-saver".into()));
+    }
+
+    /// YGG-506: a laptop charged by USB-C, whose mains supply is listed but unused, is plugged in.
+    #[test]
+    fn a_mode_is_set_at_once_only_for_the_power_source_in_use() {
+        let root = std::env::temp_dir().join(format!("ygg-settings-power-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let put = |supply: &str, files: &[(&str, &str)]| {
+            let dir = root.join("sys/class/power_supply").join(supply);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, value) in files {
+                std::fs::write(dir.join(name), format!("{value}\n")).unwrap();
+            }
+        };
+        let now = |plugged: bool| mode_now(&root, plugged, "balanced").is_some();
+        assert_eq!((now(true), now(false)), (false, false), "a desktop");
+        put("BAT0", &[("type", "Battery"), ("status", "Full")]);
+        assert_eq!((now(true), now(false)), (false, false), "no charger listed: it cannot be told");
+        put("AC", &[("type", "Mains"), ("online", "0")]);
+        put("ucsi-source-psy-1", &[("type", "USB"), ("scope", "System"), ("online", "1")]);
+        assert_eq!((now(true), now(false)), (true, false), "charged by USB-C");
+        assert_eq!(mode_now(&root, true, "keep"), None);
+        put("ucsi-source-psy-1", &[("online", "0")]);
+        assert_eq!((now(true), now(false)), (false, true), "pulled out");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
