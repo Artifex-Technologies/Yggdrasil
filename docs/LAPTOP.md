@@ -9,6 +9,14 @@ The battery sits beside the clock in the top bar; its drop-down has the power mo
 the same (Settings' `battery` helper, `/usr/lib/yggdrasil/battery`, a bar add-on fed by `battery watch` at login, with
 low-battery warnings). Brightness is in the volume and brightness pop-up.
 
+Settings > Power sets a power mode for each power source (When plugged in, On battery; `~/.config/yggdrasil/power.conf`), and the
+helper switches as the charger is connected or pulled out. A charger counts by any plug: the laptop's own, USB-C or wireless
+(`yggdrasil_conf::power_supply`, the rule the installer's note to plug in uses too). A mouse's battery and a phone on a USB port
+do not count. Where the kernel lists no charger the battery's own word (charging, discharging) decides, and while it says neither
+the mode stays as it is. Tests: `yggdrasil-conf`'s `power_supply.rs` (made-up laptops and desktops),
+`a_usb_c_charger_plugged_in_or_pulled_out_changes_the_mode` (the helper), `tests/battery.rs` there (`battery watch` itself, on
+made-up power supplies) and `a_mode_is_set_at_once_only_for_the_power_source_in_use` (Settings).
+
 ## Tablet mode and rotation
 
 `/usr/lib/yggdrasil/tablet watch` is autostarted; it says "off" and stops on a computer without an accelerometer or a

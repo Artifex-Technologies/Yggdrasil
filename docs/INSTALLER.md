@@ -84,8 +84,8 @@ scroll bar shows all the time, beside the content, not only under the pointer; B
     (`the_sample_install_pages_are_what_a_real_install_shows` compares each with a stand-in program writing the same lines).
     On a laptop running on its battery a note above the choices says to plug in the charger first; Install does not wait on it,
     and the note goes within a few seconds of plugging in. It shows with a battery of the computer's own and no charger online in
-    `/sys/class/power_supply` (`device_offers::on_battery`, read every 4 seconds while it can show), so never on a desktop, on a
-    laptop on its charger (by its own plug or USB-C), or for a wireless mouse's battery. The Disk page's question before the disk
+    `/sys/class/power_supply` (`yggdrasil_conf::power_supply`, read every 4 seconds while it can show), so never on a desktop, on
+    a laptop on its charger (by its own plug or USB-C), or for a wireless mouse's battery. The Disk page's question before the disk
     work shows the same note, as the disk is changed from there on; it waits on nothing either. `--demo summary-battery` and
     `disk-erase-battery` show it; tests: `a_laptop_on_its_battery_is_told_to_plug_in`,
     `the_battery_note_fits_in_the_question_and_leaves_the_keyboard_alone`,
