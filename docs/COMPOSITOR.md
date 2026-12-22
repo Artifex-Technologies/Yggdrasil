@@ -657,8 +657,8 @@ drop on them does nothing (`tests/dnd.rs`). Known limitation: during an accepted
 (at most the 10 s), any X11 program that asks is given the data too, since X11 cannot tell it from the target.
 
 **Our Smithay fork** (github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit in
-packages/compositor/Cargo.toml): Smithay's main branch (followed; at 46643d20, merged in)
-with eighteen commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
+packages/compositor/Cargo.toml): Smithay's main branch (followed; at 96e0fa26, merged in)
+with twenty-two commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
 but one that only formats a line. Among them, they bind the X11 sockets apart from
 starting XWayland (XWayland on the first X11 program, above); fix two X11 window manager bugs (close, and the events dropped
 after setting the primary screen: "Tried by hand", above); clamp a layer surface's size at i32::MAX and `_GTK_FRAME_EXTENTS`
@@ -672,7 +672,11 @@ its data would delete it though it arrived nowhere); and keep a drop waiting on 
 same time (a finger's and the mouse's) leaves an X11 window, so that its 10 s still end it (all above; `tests/dnd.rs`); and
 have the X11 window manager claim WM_S0, which lets XWayland accept X11 programs, only after its setup: before, under load,
 a program waiting for XWayland started on demand could map a window before the root's windows were redirected, and XWayland
-then never sent that window's picture (a menu that never drew in `tests/x11.rs`, now and then in CI). The rest of
+then never sent that window's picture (a menu that never drew in `tests/x11.rs`, now and then in CI); and hold XWayland's
+commits of an X11 window (`_XWAYLAND_ALLOW_COMMITS`) while the window manager resizes its frame and then the window itself:
+before, when a program had picked a smaller resolution than the screen's, which XWayland emulates by stretching the window,
+and its window was then made smaller, XWayland could show the already smaller frame as if it still had the old size, a protocol
+error that disconnected it and closed every X11 program (`tests/x11.rs`). The rest of
 what our fork of Smithay 0.7 carried is Smithay main's own: a new X11 window's first place and size at fractional scales; the
 session lock's checks (a program refused as a second locker can neither unlock the session nor show its lock screen in place
 of the real one, which would get the password; the compositor keeps its own check of which lock's surfaces it shows:
