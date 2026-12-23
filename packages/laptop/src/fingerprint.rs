@@ -105,9 +105,9 @@ pub fn set_sudo(path: &Path, on: bool, module: &Path) -> Result<bool, String> {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Trust {
     pub secure_boot: bool,
-    /// The system has Secure Boot keys of its own. Without them it would not start with Secure Boot on, so nobody is told to
-    /// wait for that.
-    pub own_keys: bool,
+    /// The firmware holds the certificate this install signed its boot files with (None: not known, as the firmware cannot be
+    /// asked). Without it the system would not start with Secure Boot on, and nobody is told to wait for that.
+    pub keys_enrolled: Option<bool>,
     pub encrypted: bool,
 }
 
@@ -118,21 +118,27 @@ impl Trust {
 
     /// Why a finger cannot be used yet, in a sentence; empty when it can.
     pub fn why_not(self) -> &'static str {
-        match (self.secure_boot, self.own_keys, self.encrypted) {
+        match (self.secure_boot, self.keys_enrolled, self.encrypted) {
             (true, _, true) => "",
-            (false, false, _) => "The reader cannot be used on this system yet, as nothing checks this system when it starts",
-            (false, true, false) => "Off until Secure Boot is on and the system disk is encrypted",
-            (false, true, true) => "Off until Secure Boot is on",
+            (false, Some(false), _) => "The reader cannot be used on this system yet, as nothing checks this system when it starts",
+            (false, None, _) => {
+                "The reader cannot be used on this system yet. Whether this system would start with Secure Boot on is not known, as \
+                 the firmware's keys cannot be read"
+            }
+            (false, Some(true), false) => "Off until Secure Boot is on and the system disk is encrypted",
+            (false, Some(true), true) => "Off until Secure Boot is on",
             (true, _, false) => "Off until the system disk is encrypted",
         }
     }
 
     pub fn here() -> Trust {
-        Trust {
-            secure_boot: yggdrasil_conf::secure_boot::on(Path::new(yggdrasil_conf::secure_boot::EFIVARS)),
-            own_keys: yggdrasil_conf::secure_boot::own_keys(Path::new("/")),
-            encrypted: root_encrypted(Path::new("/proc/self/mountinfo"), Path::new("/sys/class/block")),
-        }
+        let efivars = Path::new(yggdrasil_conf::secure_boot::EFIVARS);
+        Trust::of(Path::new("/"), efivars, root_encrypted(Path::new("/proc/self/mountinfo"), Path::new("/sys/class/block")))
+    }
+
+    fn of(root: &Path, efivars: &Path, encrypted: bool) -> Trust {
+        use yggdrasil_conf::secure_boot::{keys_enrolled, on};
+        Trust { secure_boot: on(efivars), keys_enrolled: keys_enrolled(root, efivars), encrypted }
     }
 }
 
@@ -188,7 +194,7 @@ impl Status {
             "fingers": self.fingers,
             "sudo": self.sudo,
             "secure_boot": self.trust.secure_boot,
-            "own_keys": self.trust.own_keys,
+            "keys_enrolled": self.trust.keys_enrolled,
             "encrypted": self.trust.encrypted,
         })
         .to_string()
@@ -312,19 +318,48 @@ mod tests {
         assert!(encrypted_in(&root, "dm-0", 0));
         assert!(!encrypted_in(&root, "sda1", 0), "a plain partition");
         std::fs::remove_dir_all(&root).unwrap();
-        let t = Trust { secure_boot: false, own_keys: true, encrypted: false };
+        let t = Trust { secure_boot: false, keys_enrolled: Some(true), encrypted: false };
         assert!(!t.ok() && t.why_not().contains("Secure Boot") && t.why_not().contains("encrypted"));
-        assert!(Trust { secure_boot: true, own_keys: true, encrypted: true }.ok());
+        assert!(Trust { secure_boot: true, keys_enrolled: None, encrypted: true }.ok(), "with Secure Boot on nothing else is asked");
+    }
+
+    /// What the helper reads on the computer itself: sbctl's keys alone are no reason to ask for Secure Boot.
+    #[test]
+    fn the_firmware_and_the_installs_certificate_are_what_counts() {
+        use yggdrasil_conf::secure_boot::{DB, GLOBAL, SIGNED_WITH};
+        let root = std::env::temp_dir().join(format!("yggdrasil-fingerprint-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let vars = root.join("efivars");
+        std::fs::create_dir_all(&vars).unwrap();
+        std::fs::create_dir_all(root.join("var/lib/sbctl/keys")).unwrap();
+        for var in ["SecureBoot", "SetupMode"] {
+            std::fs::write(vars.join(format!("{var}-{GLOBAL}")), [6, 0, 0, 0, 0]).unwrap();
+        }
+        // db with one certificate, "made up" (owner: 16 bytes)
+        let x509 = [0xa1, 0x59, 0xc0, 0xa5, 0xe4, 0x94, 0xa7, 0x4a, 0x87, 0xb5, 0xab, 0x15, 0x5c, 0x2b, 0xf0, 0x72];
+        let list = [&x509[..], &[51, 0, 0, 0, 0, 0, 0, 0, 23, 0, 0, 0], &[0xaa; 16], b"made up"].concat();
+        std::fs::write(vars.join(DB), [&[0x27, 0, 0, 0][..], &list].concat()).unwrap();
+        assert_eq!(Trust::of(&root, &vars, true), Trust { secure_boot: false, keys_enrolled: Some(false), encrypted: true });
+        let certificate = root.join(SIGNED_WITH.trim_start_matches('/'));
+        std::fs::create_dir_all(certificate.parent().unwrap()).unwrap();
+        std::fs::write(certificate, "-----BEGIN CERTIFICATE-----\nbWFkZSB1cA==\n-----END CERTIFICATE-----\n").unwrap();
+        assert_eq!(Trust::of(&root, &vars, true), Trust { secure_boot: false, keys_enrolled: Some(true), encrypted: true });
+        std::fs::remove_file(vars.join(DB)).unwrap();
+        assert_eq!(Trust::of(&root, &vars, true), Trust { secure_boot: false, keys_enrolled: None, encrypted: true });
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
-    fn a_system_without_its_own_keys_never_asks_for_secure_boot() {
+    fn a_system_without_its_keys_enrolled_never_asks_for_secure_boot() {
         for encrypted in [false, true] {
-            let t = Trust { secure_boot: false, own_keys: false, encrypted };
+            let t = Trust { secure_boot: false, keys_enrolled: Some(false), encrypted };
             assert!(!t.ok() && t.why_not().starts_with("The reader cannot be used on this system yet"), "{}", t.why_not());
             assert!(!t.why_not().contains("Secure Boot"), "switched on, the unsigned boot loader would not start: {}", t.why_not());
+            let t = Trust { secure_boot: false, keys_enrolled: None, encrypted };
+            assert!(!t.ok() && t.why_not().starts_with("The reader cannot be used on this system yet"), "{}", t.why_not());
+            assert!(t.why_not().contains("not known") && !t.why_not().contains("until"), "{}", t.why_not());
         }
-        assert_eq!(Trust { secure_boot: false, own_keys: true, encrypted: true }.why_not(), "Off until Secure Boot is on");
+        assert_eq!(Trust { secure_boot: false, keys_enrolled: Some(true), encrypted: true }.why_not(), "Off until Secure Boot is on");
     }
 
     use super::*;
@@ -386,13 +421,18 @@ mod tests {
             reader: Some("Synaptics Sensors".into()),
             fingers: vec!["right-index-finger".into()],
             sudo: false,
-            trust: Trust { own_keys: true, ..Default::default() },
+            trust: Trust { keys_enrolled: Some(true), ..Default::default() },
         };
         let v: serde_json::Value = serde_json::from_str(&s.json()).unwrap();
         assert_eq!(
             (v["reader"].as_str(), v["fingers"][0].as_str(), v["sudo"].as_bool()),
             (Some("Synaptics Sensors"), Some("right-index-finger"), Some(false))
         );
-        assert_eq!((v["secure_boot"].as_bool(), v["own_keys"].as_bool(), v["encrypted"].as_bool()), (Some(false), Some(true), Some(false)));
+        assert_eq!(
+            (v["secure_boot"].as_bool(), v["keys_enrolled"].as_bool(), v["encrypted"].as_bool()),
+            (Some(false), Some(true), Some(false))
+        );
+        let s = Status { trust: Trust::default(), ..s };
+        assert!(serde_json::from_str::<serde_json::Value>(&s.json()).unwrap()["keys_enrolled"].is_null(), "not known");
     }
 }

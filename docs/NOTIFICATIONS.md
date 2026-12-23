@@ -140,7 +140,8 @@ GetCapabilities, which is how such an app knows it may.
 
 ## When a drive is nearly full
 The panel tells me before a drive is full (`packages/panel/src/lowspace.rs`): "The system drive is nearly full", "31 GB of 500 GB
-left.", with the button **Free up space**, which opens Settings > General > Storage, as a click on the notification does.
+left.", with the button **Free up space**. It opens that page in Settings > General > Storage when my home folder is on the drive,
+and Storage itself for another drive; a click on the notification does the same.
 - **Once.** It comes when a drive falls under 10 % free, and again only after more than 15 % of it was free. What was told is kept
   in `~/.local/state/yggdrasil/low-space.json`, so signing in or a panel restart does not tell it again.
 - It is an ordinary notification: Do not disturb, quiet hours and the switch for "Storage" under Pop-ups by app keep it from

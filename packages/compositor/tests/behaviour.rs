@@ -821,6 +821,59 @@ fn a_locker_that_dies_leaves_the_screen_locked() {
     assert!(comp.screenshot("HEADLESS-1").count((0, 0, 800, 600), RGB_BLUE) > 0);
 }
 
+/// A lock given up (`destroy`) never unlocks the session. The compositor confirms a lock as it is asked for, so a program that
+/// gives its lock up without waiting for `locked` has a confirmed one: a protocol error, and the session stays locked with
+/// nothing of it shown. The next locker takes over and can unlock, and the session is usable again. A refused locker's lock
+/// given up leaves the lock another program holds alone.
+#[test]
+fn a_lock_given_up_never_unlocks_the_session() {
+    let _l = limit(60, "a lock given up");
+    let comp = Compositor::start(&["--size", "800x600"]);
+    let mut c = comp.connect();
+    let w = c.window("test.secret", "Secret");
+    c.draw(&w, (400, 300), BLUE);
+    c.roundtrip();
+    // asked for and given up in one go, before `locked` can be read
+    let mut a = comp.connect();
+    let mgr: ExtSessionLockManagerV1 = a.globals.bind(&a.qh, 1..=1, ()).expect("ext-session-lock");
+    mgr.lock(&a.qh, ()).destroy();
+    // (the lock object is gone on this side, so the error names none: only its code tells)
+    let e = a.protocol_error("a confirmed lock given up");
+    assert_eq!(e.code, 0, "invalid_destroy: {e:?}");
+    drop(a);
+    assert_eq!(comp.must("lock"), ["locked"], "a confirmed lock given up leaves the session locked");
+    let pic = comp.screenshot("HEADLESS-1");
+    assert_eq!(pic.count((0, 0, 800, 600), RGB_BLUE), 0, "nothing of the session shows");
+    c.roundtrip();
+
+    // the next locker takes over
+    let mut l = comp.connect();
+    let mgr: ExtSessionLockManagerV1 = l.globals.bind(&l.qh, 1..=1, ()).unwrap();
+    let lock = mgr.lock(&l.qh, ());
+    let s = l.compositor.create_surface(&l.qh, ());
+    let _ls = lock.get_lock_surface(&s, &l.wl_outputs[0], &l.qh, 0);
+    l.until("the next locker holds the lock", |s| s.locked && !s.lock_sizes.is_empty());
+    let b = l.buffer(800, 600, RED);
+    s.attach(Some(&b), 0, 0);
+    s.commit();
+    l.roundtrip();
+    // a refused locker gives its own lock up
+    let mut r = comp.connect();
+    let mgr2: ExtSessionLockManagerV1 = r.globals.bind(&r.qh, 1..=1, ()).unwrap();
+    let refused = mgr2.lock(&r.qh, ());
+    r.until("refused", |s| s.lock_finished);
+    refused.destroy();
+    r.roundtrip();
+    assert_eq!(comp.must("lock"), ["locked", "HEADLESS-1\t800x600"], "the lock another program holds stays");
+    assert_eq!(comp.screenshot("HEADLESS-1").count((0, 0, 800, 600), RGB_RED), 800 * 600, "and is still shown");
+    // and its own locker unlocks
+    lock.unlock_and_destroy();
+    l.roundtrip();
+    assert_eq!(comp.must("lock"), ["unlocked"]);
+    assert_eq!(comp.focus(), "window\ttest.secret\tSecret", "the window has the keyboard again");
+    assert!(comp.screenshot("HEADLESS-1").count((0, 0, 800, 600), RGB_BLUE) > 0, "and shows");
+}
+
 #[test]
 fn only_the_media_keys_work_on_the_lock_screen() {
     let _l = limit(30, "media keys while locked");

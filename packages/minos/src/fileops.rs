@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
+// emptying the trash and removing for good: shared with Settings' Free up space
+pub(crate) use yggdrasil_trash::dir::remove_tree;
+pub use yggdrasil_trash::{delete_from_trash, empty_trash, trash_items, Emptied};
+
 /// `name`, then `name (2)`, `name (3)` ... in `dir`, without end.
 fn candidates<'a>(dir: &'a Path, name: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
     let (stem, ext) = match name.rfind('.') {
@@ -86,6 +90,8 @@ pub struct Progress {
     pub log: Mutex<FileLog>,
     /// An extraction that Heimdall's file guard refused: why (for a window to explain; set by `archive`).
     pub refused: Mutex<Option<crate::archive::Refusal>>,
+    /// The files of an extraction that the virus scanner did not check in full, by where they were put (set by `archive`).
+    pub unscanned: Mutex<Vec<PathBuf>>,
 }
 
 /// What became of one file (or folder) of a transfer.
@@ -103,6 +109,8 @@ pub enum FileState {
     Skipped,
     /// Left alone because the same file was already there.
     Same,
+    /// Unpacked from an archive, but the virus scanner did not check all of it.
+    PartlyScanned,
     /// Cancel stopped it halfway (the half-written copy was removed).
     Stopped,
     /// It could not be copied or moved: why.
@@ -119,6 +127,7 @@ impl FileState {
             FileState::KeptBoth => "Kept both: the new one has a number",
             FileState::Skipped => "Skipped",
             FileState::Same => "Already there",
+            FileState::PartlyScanned => "Unpacked, but not fully scanned for viruses",
             FileState::Stopped => "Stopped",
             FileState::Failed(why) => why,
         }
@@ -159,6 +168,8 @@ pub struct FileLog {
     /// How many were skipped and how many were already there (all of them, not only those kept).
     pub skipped: u64,
     pub same: u64,
+    /// The files of an extraction that the virus scanner did not check in full (all of them, not only those kept).
+    pub unscanned: u64,
 }
 
 impl FileLog {
@@ -694,161 +705,6 @@ fn trash_subdir(root: &Path, name: &str) -> Result<Option<PathBuf>, String> {
     }
 }
 
-/// The items in the trash at `root` (the entries of its `files` folder), as they are when the user is asked: emptying deletes
-/// these and nothing that was trashed after the question.
-pub fn trash_items(root: &Path) -> Vec<PathBuf> {
-    let Some(files) = trash_subdir(root, "files").ok().flatten() else { return Vec::new() };
-    std::fs::read_dir(files).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default()
-}
-
-/// How old a record without an item must be before emptying removes it: the `trash` crate writes the record first and moves the
-/// item after it, so a younger one may belong to an item being trashed right now.
-const ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// What emptying the trash did: how many items went, and a line for each that did not.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Emptied {
-    pub removed: usize,
-    pub failed: Vec<String>,
-}
-
-/// Empty the trash at `root` for good: delete `items` (what [`trash_items`] listed when the user was asked; an item trashed after
-/// that stays) with their records in `info` (freedesktop trash specification), records left without an item for at least
-/// [`ORPHAN_AGE`], and the size cache. An item that is already gone is skipped; a failure is noted and the rest goes on. Only
-/// entries directly in `files` and `info` are touched, and a link is removed as a link, never followed; a `files` or `info` that
-/// is itself a link leaves that part untouched.
-pub fn empty_trash(root: &Path, items: &[PathBuf]) -> Emptied {
-    use std::os::unix::ffi::OsStrExt;
-    let mut out = Emptied::default();
-    let files = trash_subdir(root, "files").unwrap_or_else(|e| {
-        out.failed.push(e);
-        None
-    });
-    let info = trash_subdir(root, "info").unwrap_or_else(|e| {
-        out.failed.push(e);
-        None
-    });
-    if let Some(files) = &files {
-        for item in items {
-            let name = item.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if item.parent() != Some(files.as_path()) || item.file_name().is_none() {
-                out.failed.push(format!("{name}: not in the trash"));
-                continue;
-            }
-            // restored or deleted since the question
-            if matches!(std::fs::symlink_metadata(item), Err(e) if e.kind() == io::ErrorKind::NotFound) {
-                continue;
-            }
-            match remove_item(item, info.as_deref().and_then(|i| record_of(i, item))) {
-                Ok(()) => out.removed += 1,
-                Err(e) => out.failed.push(format!("{name}: {e}")),
-            }
-        }
-    }
-    // a record whose item is gone (an earlier failure left it, or the item was removed by hand), once it is old enough not to
-    // belong to an item that is being trashed right now
-    if let (Some(info), Some(files)) = (&info, &files) {
-        let now = std::time::SystemTime::now();
-        for e in std::fs::read_dir(info).into_iter().flatten().flatten() {
-            let name = e.file_name();
-            let Some(item) = name.as_bytes().strip_suffix(b".trashinfo") else { continue };
-            if item.is_empty() || std::fs::symlink_metadata(files.join(std::ffi::OsStr::from_bytes(item))).is_ok() {
-                continue;
-            }
-            let p = e.path();
-            let old = std::fs::symlink_metadata(&p)
-                .and_then(|m| m.modified())
-                .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age >= ORPHAN_AGE));
-            if old {
-                let _ = std::fs::remove_file(&p);
-            }
-        }
-    }
-    let _ = std::fs::remove_file(root.join("directorysizes"));
-    out
-}
-
-/// Remove one item of the trash for good (a link as a link, never followed), then its record.
-fn remove_item(item: &Path, record: Option<PathBuf>) -> io::Result<()> {
-    remove_tree(item)?;
-    if let Some(r) = record {
-        let _ = std::fs::remove_file(r);
-    }
-    Ok(())
-}
-
-/// Remove `path` for good: a file or link as itself (a link is never followed), a folder with everything in it. A folder without
-/// the write bit (or without read or search permission) that the user owns gets it back first, as Windows does for read-only items;
-/// a folder owned by someone else is left as it is and named in the error.
-pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
-    if !std::fs::symlink_metadata(path)?.is_dir() {
-        return std::fs::remove_file(path);
-    }
-    let dir = open_dir_nofollow(path)?;
-    let meta = dir.metadata()?;
-    // every step below goes through the opened folder itself, so a swap of the path for a link changes nothing
-    let me = PathBuf::from(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&dir)));
-    empty_dir(&me, &meta)?;
-    std::fs::remove_dir(path)
-}
-
-/// The folder `path` itself, not what a link there points to, opened without needing any permission on it (O_PATH).
-fn open_dir_nofollow(path: &Path) -> io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY).open(path)
-}
-
-/// Remove everything inside the folder `me` (its opened handle, with its `meta`). On "permission denied" the owner's own rights
-/// on this folder are added once and the step is tried again.
-fn empty_dir(me: &Path, meta: &std::fs::Metadata) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let fixed = std::cell::Cell::new(false);
-    let fix = || -> io::Result<()> {
-        fixed.set(true);
-        let uid = unsafe { libc::geteuid() };
-        if std::os::unix::fs::MetadataExt::uid(meta) != uid {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("owned by {}, not by you, so it cannot be changed", owner_name(std::os::unix::fs::MetadataExt::uid(meta))),
-            ));
-        }
-        std::fs::set_permissions(me, std::fs::Permissions::from_mode(meta.permissions().mode() & 0o7777 | 0o700))
-    };
-    let rd = match std::fs::read_dir(me) {
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-            fix()?;
-            std::fs::read_dir(me)?
-        }
-        r => r?,
-    };
-    let names: Vec<_> = rd.flatten().map(|e| e.file_name()).collect();
-    let mut first: Option<io::Error> = None;
-    for name in names {
-        let child = me.join(&name);
-        let mut r = remove_tree(&child);
-        if matches!(&r, Err(e) if e.kind() == io::ErrorKind::PermissionDenied) && !fixed.get() {
-            r = fix().and_then(|()| remove_tree(&child));
-        }
-        if let Err(e) = r {
-            first.get_or_insert_with(|| io::Error::new(e.kind(), format!("{}: {e}", name.to_string_lossy())));
-        }
-    }
-    first.map_or(Ok(()), Err)
-}
-
-/// The account name of `uid`, or the number when the system does not know it.
-fn owner_name(uid: u32) -> String {
-    let mut buf = vec![0u8; 4096];
-    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut res: *mut libc::passwd = std::ptr::null_mut();
-    let rc = unsafe { libc::getpwuid_r(uid, &mut pw, buf.as_mut_ptr().cast(), buf.len(), &mut res) };
-    if rc == 0 && !res.is_null() {
-        unsafe { std::ffi::CStr::from_ptr(pw.pw_name) }.to_string_lossy().into_owned()
-    } else {
-        format!("user {uid}")
-    }
-}
-
 /// Where the record of `item` (an entry of `Trash/files`) is: `Trash/info/<name>.trashinfo`.
 /// The name is kept byte for byte, so a name that is not UTF-8 finds its own record.
 fn record_of(info: &Path, item: &Path) -> Option<PathBuf> {
@@ -858,7 +714,7 @@ fn record_of(info: &Path, item: &Path) -> Option<PathBuf> {
 }
 
 /// Whether `item` is inside the trash's `files` folder `files` at any depth, by a path of real folders only: no `..`, and no
-/// link on the way (a trashed link to a folder is listed by its target, but nothing outside the trash is ever deleted).
+/// link on the way (a trashed link to a folder is listed by its target).
 fn inside_files(files: &Path, item: &Path) -> bool {
     let Ok(rest) = item.strip_prefix(files) else { return false };
     if rest.as_os_str().is_empty() || rest.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
@@ -872,35 +728,6 @@ fn inside_files(files: &Path, item: &Path) -> bool {
         dir = d.parent();
     }
     true
-}
-
-/// Delete the chosen items of the trash at `root` for good: an item of `files` with its record, or an item inside a trashed folder
-/// (it has no record of its own). An item outside the trash is refused; a failure is noted and the rest goes on; links are
-/// removed as links.
-pub fn delete_from_trash(root: &Path, items: &[PathBuf]) -> Emptied {
-    let mut out = Emptied::default();
-    let (files, info) = match (trash_subdir(root, "files"), trash_subdir(root, "info")) {
-        (Ok(Some(f)), Ok(i)) => (f, i.and_then(|i| i.is_dir().then_some(i))),
-        (Err(e), _) | (_, Err(e)) => {
-            out.failed.push(e);
-            return out;
-        }
-        _ => return out,
-    };
-    for item in items {
-        let name = item.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if !inside_files(&files, item) {
-            out.failed.push(format!("{name}: not in the trash"));
-            continue;
-        }
-        let record = if item.parent() == Some(files.as_path()) { info.as_deref().and_then(|i| record_of(i, item)) } else { None };
-        match remove_item(item, record) {
-            Ok(()) => out.removed += 1,
-            Err(e) => out.failed.push(format!("{name}: {e}")),
-        }
-    }
-    let _ = std::fs::remove_file(root.join("directorysizes"));
-    out
 }
 
 /// What restoring did: how many items went back, and a line for each that did not.
@@ -1056,8 +883,9 @@ fn put_back(item: &Path, dest: &Path, record: &Path) -> Result<(), String> {
         return Err(taken(dest));
     }
     place_copy(item, dest)?;
-    remove_item(item, Some(record.to_path_buf()))
-        .map_err(|e| format!("{}: put back, but it could not be removed from the trash: {e}", dest.display()))
+    remove_tree(item).map_err(|e| format!("{}: put back, but it could not be removed from the trash: {e}", dest.display()))?;
+    let _ = std::fs::remove_file(record);
+    Ok(())
 }
 
 /// Copy `item` to `dest` on another filesystem without ever touching what is at `dest`: the copy is made in a new private
@@ -1635,6 +1463,31 @@ mod tests {
         assert_eq!(trash_items(&root).len(), 2);
     }
 
+    /// What Settings > Storage > Free up space puts in the trash (yggdrasil-trash's `Bin::put`) is restored here as anything else.
+    #[test]
+    fn what_the_shared_code_trashed_is_restored() {
+        use yggdrasil_trash::{dir::Dir, Bin};
+        let d = tmp("put-restore");
+        std::fs::create_dir_all(d.join("Down loads")).unwrap();
+        std::fs::write(d.join("Down loads/old é.iso"), "disc").unwrap();
+        std::fs::create_dir(d.join("Trash")).unwrap();
+        let bin = Bin::make(Dir::root(&d.join("Trash")).unwrap()).unwrap();
+        let from = Dir::root(&d.join("Down loads")).unwrap();
+        bin.put(&from, "old é.iso".as_ref(), &d.join("Down loads/old é.iso")).unwrap();
+        assert!(!d.join("Down loads/old é.iso").exists());
+        let r = restore_from_trash(&d.join("Trash"), &[d.join("Trash/files/old é.iso")]);
+        assert_eq!((r.restored, r.failed.len()), (1, 0), "{:?}", r.failed);
+        assert_eq!(std::fs::read_to_string(d.join("Down loads/old é.iso")).unwrap(), "disc");
+        assert!(trash_items(&d.join("Trash")).is_empty());
+        // the longest name there can be: cut in the trash, whole again in its place
+        let long = format!("{}.iso", "l".repeat(251));
+        std::fs::write(d.join("Down loads").join(&long), "long").unwrap();
+        bin.put(&from, long.as_ref(), &d.join("Down loads").join(&long)).unwrap();
+        let r = restore_from_trash(&d.join("Trash"), &trash_items(&d.join("Trash")));
+        assert_eq!((r.restored, r.failed.len()), (1, 0), "{:?}", r.failed);
+        assert_eq!(std::fs::read_to_string(d.join("Down loads").join(&long)).unwrap(), "long");
+    }
+
     #[test]
     fn deleting_from_a_trash_whose_files_folder_is_a_link_touches_nothing() {
         let d = tmp("del-link");
@@ -2089,8 +1942,6 @@ mod tests {
         assert_eq!(r.removed, 2);
         assert_eq!(r.failed.len(), 1, "{:?}", r.failed);
         assert!(r.failed[0].starts_with("gone: "));
-        // a folder owned by someone else is named by its owner (the message of what cannot be changed)
-        assert!(!owner_name(0).is_empty());
         let _ = std::fs::remove_dir_all(d);
     }
 }

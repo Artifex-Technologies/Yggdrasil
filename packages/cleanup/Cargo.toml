@@ -1,0 +1,17 @@
+[package]
+name = "yggdrasil-cleanup"
+version = "0.1.0"
+edition = "2021"
+description = "Free up space: what of a home folder can go (caches, previews, shaders, trash, old downloads), counted and removed; no user interface (Settings > General > Storage draws it)"
+license = "MPL-2.0"
+
+[lib]
+name = "yggdrasil_cleanup"
+path = "src/lib.rs"
+
+[dependencies]
+libc = "0.2"
+# the trash as Minos empties it, and removing through folder handles that follow no link and enter no other drive
+yggdrasil-trash = { path = "../trash" }
+# whether a game runs: counting waits for its end
+yggdrasil-gametime = { path = "../gametime" }

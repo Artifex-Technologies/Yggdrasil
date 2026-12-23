@@ -1,8 +1,9 @@
 //! Low space: a word before one of the computer's drives is full. Every ten minutes, never during a game, the free space of
 //! each drive that stays in the computer is read (one statvfs each), and a drive that falls under 10 % free is told once, as an
-//! ordinary notification with a button that opens Settings > General > Storage. It is told again only after more than 15 % of it
-//! was free. When hardly anything is left (under 3 %, or 3 GB) a critical one follows, which Do not disturb does not hold back;
-//! that one is told again once over 10 % was free in between.
+//! ordinary notification with a button that opens Settings: Storage > Free up space for the drive with the home folder, where that
+//! page has something to clean, and Storage for another. It is told again only after more than 15 % of it was free. When hardly
+//! anything is left (under 3 %, or 3 GB) a critical one follows, which Do not disturb does not hold back; that one is told again
+//! once over 10 % was free in between.
 //!
 //! What was told is kept in ~/.local/state/yggdrasil/low-space.json, so signing in does not tell it again.
 
@@ -168,6 +169,8 @@ struct Drive {
     name: String,
     /// The system or the home folder is on it.
     own: bool,
+    /// The home folder is.
+    home: bool,
 }
 
 /// The drives to look at: those with the system and the home folder on them, wherever they are, and every other one that
@@ -204,7 +207,7 @@ fn drives(mountinfo: &str, home: &Path, stays: &dyn Fn(&str) -> bool) -> Vec<Dri
                     format!("The drive “{}”", notify::clean(&folder))
                 }
             };
-            (own || stays(&m.source)).then(|| Drive { point: m.point.clone(), name, own })
+            (own || stays(&m.source)).then(|| Drive { point: m.point.clone(), name, own, home: source == home })
         })
         .collect()
 }
@@ -216,8 +219,8 @@ fn is_number(name: &str) -> bool {
     name.chars().all(|c| c == '-' || c.is_ascii_hexdigit()) && matches!(parts[..], [8, 4, 4, 4, 12] | [16] | [4, 4])
 }
 
-fn notice(name: &str, level: Level, free: u64, total: u64) -> Notif {
-    let (free, total) = (size_text(free), size_text(total));
+fn notice(drive: &Drive, level: Level, free: u64, total: u64) -> Notif {
+    let (name, free, total) = (&drive.name, size_text(free), size_text(total));
     let last = level == Level::Last;
     Notif {
         id: notify::next_id(),
@@ -229,7 +232,7 @@ fn notice(name: &str, level: Level, free: u64, total: u64) -> Notif {
         urgency: if last { 2 } else { 1 },
         time: notify::now_secs(),
         actions: vec![("storage".into(), "Free up space".into())],
-        link: "storage".into(),
+        link: if drive.home { "storage:cleanup" } else { "storage" }.into(),
         image: String::new(),
         sound: String::new(),
         asks: None,
@@ -280,7 +283,7 @@ impl Watch {
             let told = self.told.get(&point).copied().unwrap_or(Level::Room);
             let now = told.after(free, total);
             if now > told {
-                tell(notice(&d.name, now, free, total));
+                tell(notice(&d, now, free, total));
             }
             match now {
                 Level::Room => self.told.remove(&point),
@@ -535,13 +538,17 @@ mod tests {
         // the system and the home folder are looked at wherever they are, a home folder on the network is not
         assert_eq!(
             found("/run/media/user/STICK/home").last().unwrap(),
-            &Drive { point: "/run/media/user/STICK".into(), name: "Your home folder".into(), own: true }
+            &Drive { point: "/run/media/user/STICK".into(), name: "Your home folder".into(), own: true, home: true }
         );
         assert_eq!(found("/mnt/nas/user").len(), 3);
         // ZFS names no device: a home folder on it is found all the same
         let zfs =
             drives("22 1 0:20 / / rw - zfs tank/root rw\n40 22 0:21 / /home rw - zfs tank/home rw\n", Path::new("/home/user"), &|_| false);
-        assert_eq!(zfs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["The system drive", "Your home folder"]);
+        let of = |d: &Drive| (d.name.clone(), d.own, d.home);
+        assert_eq!(
+            zfs.iter().map(of).collect::<Vec<_>>(),
+            [("The system drive".into(), true, false), ("Your home folder".into(), true, true)]
+        );
         // a drive without a label is opened at its number, which says nothing
         for (folder, name) in [
             ("3f2a7c1e-9b1d-4c55-8a53-0d7e7a1b2c3d", "Another drive"),
@@ -557,7 +564,7 @@ mod tests {
         let btrfs = "22 1 0:20 /@ / ro - btrfs /dev/vda2 rw\n40 22 0:20 /@home /home rw - btrfs /dev/vda2 rw\n";
         assert_eq!(
             drives(btrfs, Path::new("/home/user"), &stays),
-            [Drive { point: "/home".into(), name: "The system drive".into(), own: true }]
+            [Drive { point: "/home".into(), name: "The system drive".into(), own: true, home: true }]
         );
     }
 
@@ -606,18 +613,20 @@ mod tests {
     }
 
     /// It is an ordinary notification: Do not disturb and a muted "Storage" keep it from popping up, the critical one comes
-    /// through; the button and a click open Storage.
+    /// through; the button and a click open the page that can help.
     #[test]
     fn it_follows_do_not_disturb_and_opens_storage() {
         let rules = yggdrasil_conf::notifyrules::NotifyRules::default();
         let muted = yggdrasil_conf::notifyrules::NotifyRules { muted: ["storage".to_string()].into(), ..Default::default() };
-        let low = notice("The system drive", Level::Low, 40 * GB, 500 * GB);
+        let drive = |home| Drive { point: "/".into(), name: "The system drive".into(), own: true, home };
+        let low = notice(&drive(true), Level::Low, 40 * GB, 500 * GB);
         let pops =
             |r: &yggdrasil_conf::notifyrules::NotifyRules, n: &Notif, dnd| r.pops_up(&n.group_key(), n.urgency, n.asks.is_some(), dnd, 0);
         assert!(pops(&rules, &low, false));
         assert!(!pops(&rules, &low, true) && !pops(&muted, &low, false));
-        assert!(pops(&rules, &notice("The system drive", Level::Last, GB, 500 * GB), true));
-        assert_eq!(low.link, "storage", "the page `yggdrasil-settings storage` opens");
+        assert!(pops(&rules, &notice(&drive(true), Level::Last, GB, 500 * GB), true));
+        assert_eq!(low.link, "storage:cleanup", "the page `yggdrasil-settings storage:cleanup` opens");
+        assert_eq!(notice(&drive(false), Level::Low, 40 * GB, 500 * GB).link, "storage", "nothing in the home folder is on it");
         assert_eq!(notify::toast_actions(&low).iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), ["Free up space"]);
     }
 }
