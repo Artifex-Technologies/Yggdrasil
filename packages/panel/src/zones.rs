@@ -182,9 +182,11 @@ impl ButtonEvents {
     }
 
     /// Other devices in place of these: the mice again after one was plugged in or out, or none once window zones are off.
-    /// Closing a device takes it out of the epoll.
     fn replace(&mut self, files: Vec<std::fs::File>) {
-        self.devices.clear();
+        for (f, _) in self.devices.drain(..) {
+            // before it is closed: a program that is just being started holds a copy of it, which would keep it in the epoll
+            let _ = rustix::event::epoll::delete(&self.epoll, &f);
+        }
         self.take(files);
     }
 
@@ -600,11 +602,14 @@ mod tests {
         s.read();
         assert!(!s.held());
 
-        // zones off: the mouse is closed, so a press reaches no one and nothing ticks
+        // zones off: the mouse is closed, so a press reaches no one and nothing ticks, not even while a program that is being
+        // started still holds a copy of it
+        let copy = s.events.devices[0].0.try_clone().unwrap();
         s.set_on(false);
-        assert_eq!(handles(&mouse), 1, "only the test's end");
+        assert_eq!(handles(&mouse), 2, "the test's end and the copy");
         send(&mut kernel, EV_KEY, BTN_LEFT as u16, 1);
         assert!(!ready(&epoll), "zones off: a press wakes nothing");
+        drop(copy);
         assert!(!s.held());
         // a mouse plugged in meanwhile is not opened either
         s.devices_changed();

@@ -309,14 +309,15 @@ pub fn launch(app: &App) {
         }
     }
     let Some((prog, args)) = cmd.split_first() else { return };
-    let _ = std::process::Command::new("setsid")
-        .arg("-f")
-        .arg(prog)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    crate::started::start(
+        std::process::Command::new("setsid")
+            .arg("-f")
+            .arg(prog)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
 }
 
 /// Terminals a command-line app can be started in: (program, the arguments that come before the command), as Minos knows them.

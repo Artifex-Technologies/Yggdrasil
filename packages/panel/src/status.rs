@@ -490,7 +490,7 @@ pub fn ask_portal_sign_in() {
             // to https first and meet the portal's stand-in certificate ("not private") instead of its page
             let asked = out("curl", &["-s", "-o", "/dev/null", "--max-time", "5", "-w", "%{redirect_url}", PORTAL_PROBE]);
             let page = portal_page(&asked).unwrap_or(PORTAL_PROBE).to_string();
-            let _ = std::process::Command::new("xdg-open").arg(page).stdin(std::process::Stdio::null()).spawn();
+            crate::started::start(std::process::Command::new("xdg-open").arg(page).stdin(std::process::Stdio::null()));
         }
     });
 }

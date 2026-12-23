@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::{Model, PowerAct, StartAct};
+use crate::started;
 use yggdrasil_conf::nightlight;
 use yggdrasil_conf::wallpapers;
 
@@ -723,8 +724,8 @@ fn voice_dir() -> Option<PathBuf> {
     Some(d)
 }
 
-fn quiet(mut c: Command) -> Option<Child> {
-    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
+fn quiet(mut c: Command) {
+    started::start(c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()));
 }
 
 /// The node properties of the voice-input recording. Heimdall's private microphone knows Sarina's voice input by
@@ -798,11 +799,7 @@ pub fn speak(text: &str) {
 pub fn stop_speaking() {
     if let Some(mut c) = crate::assistant::get().and_then(|a| a.speak()) {
         c.arg("--stop");
-        if let Some(mut ch) = quiet(c) {
-            std::thread::spawn(move || {
-                let _ = ch.wait();
-            });
-        }
+        quiet(c);
     }
 }
 
@@ -833,9 +830,7 @@ impl Speaker {
     /// The answer is complete: the voice finishes what it has and ends.
     pub fn end(mut self) {
         drop(self.stdin.take());
-        std::thread::spawn(move || {
-            let _ = self.child.wait();
-        });
+        started::leave(self.child);
     }
 }
 
@@ -980,7 +975,9 @@ pub struct FHit {
 }
 
 fn run(cmd: &str, args: &[&str]) {
-    let _ = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let mut c = Command::new(cmd);
+    c.args(args);
+    quiet(c);
 }
 
 pub fn media_control(bus: &str, method: &str) {
