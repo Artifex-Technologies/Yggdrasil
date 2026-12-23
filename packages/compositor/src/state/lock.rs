@@ -344,7 +344,7 @@ impl App {
     pub fn turn_done(&mut self) {
         let given: Vec<WlSurface> = self.lock.surfaces.iter().filter(|(_, l)| given_up(l)).map(|(_, l)| l.wl_surface().clone()).collect();
         given.iter().for_each(|s| self.lock_surface_gone(s));
-        self.renew_pointer();
+        self.renew_pointer(false);
         let _ = self.display_handle.flush_clients();
         if self.lock.owner.as_ref().is_some_and(|l| !l.is_alive()) {
             self.locker_went();

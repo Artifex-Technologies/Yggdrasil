@@ -530,16 +530,21 @@ impl Numbers {
     /// The number of what the connection `sender` sends in the place of `replaces` (0: of none): that one, unless it is a question
     /// that another connection waits for. Nobody else can put other words in its place.
     fn number(&mut self, replaces: u32, sender: &str) -> u32 {
-        if replaces == 0 || self.anothers(replaces, sender) {
+        if replaces == 0 || self.anothers(replaces, sender).is_some() {
             return self.next();
         }
         self.taken.insert(replaces);
         replaces
     }
 
-    /// Whether `id` is a question that waits, asked by another connection than `sender`.
-    fn anothers(&self, id: u32, sender: &str) -> bool {
-        self.questions.get(&id).is_some_and(|(asker, waits)| asker != sender && waits.strong_count() > 0)
+    /// The connection that waits for the question `id`, if that is another one than `sender`.
+    fn anothers(&self, id: u32, sender: &str) -> Option<&str> {
+        self.questions.get(&id).filter(|(asker, waits)| asker != sender && waits.strong_count() > 0).map(|q| &*q.0)
+    }
+
+    /// The connection `asker` is gone: it waits for nothing any more.
+    fn gone(&mut self, asker: &str) {
+        self.questions.retain(|_, q| q.0 != asker);
     }
 
     /// `id` is now something that `sender` sent: a question it waits for (`asks`), or anything else.
@@ -760,6 +765,8 @@ fn image_of(hints: &HashMap<String, zbus::zvariant::OwnedValue>) -> String {
 
 struct Server {
     tx: calloop::channel::Sender<NMsg>,
+    /// whether the bus says that a program is gone (`is_gone`)
+    is_gone: fn(String) -> bool,
 }
 
 /// Tells the panel when the program `sender`, which asked something, leaves the bus: it stopped waiting for the answer (the
@@ -776,6 +783,20 @@ fn watch_sender(sender: String, tx: calloop::channel::Sender<NMsg>, until_gone: 
         watched().remove(&sender);
         let _ = tx.send(NMsg::Gone(sender));
     });
+}
+
+/// Whether the bus says that the connection `name` is gone. Asked on a connection made for it: the thread that would read the answer
+/// on the panel's own is the one that asks. No answer in good time says nothing.
+fn is_gone(name: String) -> bool {
+    let (tx, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let there = || -> zbus::Result<bool> {
+            let conn = crate::bus::session()?.build()?;
+            Ok(zbus::blocking::fdo::DBusProxy::new(&conn)?.name_has_owner(name.as_str().try_into()?)?)
+        };
+        let _ = tx.send(there());
+    });
+    matches!(answer.recv_timeout(Duration::from_millis(300)), Ok(Ok(false)))
 }
 
 /// Returns when no program has the name `sender` on the bus (or the bus itself is gone).
@@ -844,6 +865,11 @@ impl Server {
         };
         let sender = header.sender().map(|s| s.as_str()).unwrap_or_default();
         let asks = expire_timeout == 0 && toast_actions(&n).len() > 1;
+        // (a program that ends and asks again at once is here before the panel has heard of its end)
+        let asker = numbers().anothers(replaces_id, sender).map(String::from);
+        if let Some(asker) = asker.filter(|a| (self.is_gone)(a.clone())) {
+            numbers().gone(&asker);
+        }
         // handed on before anyone else is given a number: the panel hears them in the order of whose each number is
         let mut numbers = numbers();
         let id = numbers.number(replaces_id, sender);
@@ -859,7 +885,7 @@ impl Server {
     fn close_notification(&self, #[zbus(header)] header: zbus::message::Header<'_>, id: u32) {
         let numbers = numbers();
         // (nobody takes away what another program waits for)
-        if !numbers.anothers(id, header.sender().map(|s| s.as_str()).unwrap_or_default()) {
+        if numbers.anothers(id, header.sender().map(|s| s.as_str()).unwrap_or_default()).is_none() {
             let _ = self.tx.send(NMsg::Close(id));
         }
     }
@@ -879,7 +905,7 @@ pub fn spawn_server(tx: calloop::channel::Sender<NMsg>) {
             let built = crate::bus::session()
                 .and_then(|b| b.name("org.freedesktop.Notifications"))
                 .map(|b| b.replace_existing_names(true))
-                .and_then(|b| b.serve_at("/org/freedesktop/Notifications", Server { tx: tx.clone() }))
+                .and_then(|b| b.serve_at("/org/freedesktop/Notifications", Server { tx: tx.clone(), is_gone }))
                 .and_then(|b| b.build());
             match built {
                 Ok(conn) => {
@@ -1593,15 +1619,12 @@ impl Seen {
             if !moved {
                 q.there = b.there;
             }
-            if other {
-                continue;
-            }
             if b.text == q.text {
                 (q.changed, q.times) = (b.changed, b.times);
             } else {
                 q.times = if now - b.changed < STILL { b.times + 1 } else { 1 };
             }
-            if !moved && (b.text == q.text || q.times > CHANGES) {
+            if !moved && !other && (b.text == q.text || q.times > CHANGES) {
                 q.since = b.since;
             }
         }
@@ -1850,10 +1873,10 @@ fn toast_height(n: &Notif) -> f32 {
     TOAST_H + rows as f32 * TOAST_ACTIONS_H
 }
 
-/// The pop-up surface is as tall as three cards with buttons, and a reply field on one of them; the cards stack up from its
-/// bottom.
+/// The pop-up surface has room for every card with buttons and a reply field; the cards stack up from its bottom. With less, the
+/// oldest question's title was cut off at the top while its buttons still answered.
 pub fn surface_h() -> u32 {
-    (TOAST_MAX as f32 * (TOAST_H + TOAST_ACTIONS_H + TOAST_GAP) + TOAST_ACTIONS_H) as u32
+    (TOAST_MAX as f32 * (TOAST_H + 2.0 * TOAST_ACTIONS_H + TOAST_GAP)) as u32
 }
 
 /// A pop-up's reply field as it is now: whose it is, what is typed in it, and whether typing goes there (the pop-up has the
@@ -2069,7 +2092,8 @@ pub fn toast_part(a: &crate::shell::Action) -> Option<NAct> {
     Some(match a {
         Action::ToastButton(id, i) => NAct::Button(*id, *i),
         Action::ToastOpen(id) => NAct::Open(*id),
-        Action::ToastCard(id) => NAct::Row(*id),
+        // (its reply is sent on the same terms)
+        Action::ToastCard(id) | Action::ToastSend(id) => NAct::Row(*id),
         Action::ToastClose(id) => NAct::Dismiss(*id),
         _ => return None,
     })
@@ -2237,7 +2261,7 @@ mod tests {
     #[test]
     fn a_question_has_buttons_and_no_expiry() {
         let (tx, rx) = calloop::channel::channel();
-        let server = Server { tx };
+        let server = Server { tx, is_gone: |who| who == ":7.3" };
         let call = zbus::message::Message::method_call("/org/freedesktop/Notifications", "Notify")
             .and_then(|m| m.sender(":1.42"))
             .and_then(|m| m.build(&()))
@@ -2281,19 +2305,24 @@ mod tests {
         let (id, waits) = asks(&mut n, 1, ":1.3");
         assert_eq!((id, &waits.name[..]), (1, ":1.3"), "by a question too");
         assert_eq!((tells(&mut n, 1, ":1.2"), asks(&mut n, 1, ":1.4").0), (2, 3), "which another program's do not replace");
-        assert!(n.anothers(1, ":1.2") && !n.anothers(1, ":1.3") && !n.anothers(2, ":1.9"));
+        assert_eq!((n.anothers(1, ":1.2"), n.anothers(1, ":1.3"), n.anothers(2, ":1.9")), (Some(":1.3"), None, None));
 
         // its asker makes an ordinary message of it, and a question again
         assert_eq!(tells(&mut n, 1, ":1.3"), 1);
-        assert!(!n.anothers(1, ":1.2"), "what is no question is anybody's, though the panel may not have heard yet");
+        assert_eq!(n.anothers(1, ":1.2"), None, "what is no question is anybody's, though the panel may not have heard yet");
         let (id, again) = asks(&mut n, 1, ":1.3");
-        assert!(id == 1 && n.anothers(1, ":1.2"));
+        assert!(id == 1 && n.anothers(1, ":1.2").is_some());
         drop(waits);
-        assert!(n.anothers(1, ":1.2"), "the earlier one gone from the list changes nothing");
+        assert!(n.anothers(1, ":1.2").is_some(), "the earlier one gone from the list changes nothing");
         // answered, closed, or its program gone: nothing waits
         drop(again);
         assert_eq!(tells(&mut n, 1, ":1.2"), 1);
         assert!(n.questions.is_empty(), "nor is it remembered");
+        // nor what a program asked that the bus says is gone, before the panel has come to that; another one's stays
+        let (_gone, _there) = (asks(&mut n, 1, ":1.7"), asks(&mut n, 3, ":1.8"));
+        n.gone(":1.7");
+        assert_eq!((n.anothers(1, ":1.9"), n.anothers(3, ":1.9")), (None, Some(":1.8")));
+        n.gone(":1.8");
 
         // made up: 7, which is not reached yet, and the last number there is
         let (id, _waits) = asks(&mut n, 7, ":1.5");
@@ -2308,7 +2337,7 @@ mod tests {
     #[test]
     fn another_program_neither_replaces_nor_closes_a_question() {
         let (tx, rx) = calloop::channel::channel();
-        let server = Server { tx };
+        let server = Server { tx, is_gone: |who| who == ":7.3" };
         let from = |who: &str| {
             let call = zbus::message::Message::method_call("/org/freedesktop/Notifications", "Notify");
             call.and_then(|m| m.sender(who.to_string())).and_then(|m| m.build(&())).unwrap()
@@ -2334,6 +2363,8 @@ mod tests {
         drop(asked);
         assert_eq!(sends(&other, 70_001, -1).id, 70_001, "answered: anybody's");
         assert!(closes(&firewall, 70_001) && closes(&other, 70_001));
+        let _ended = sends(&from(":7.3"), 70_002, 0);
+        assert_eq!(sends(&other, 70_002, -1).id, 70_002, "its program has ended, which the panel has not heard yet");
     }
 
     /// A question of `app`'s from the program `sender`: Allow, Allow all and Deny, as the firewall asks.
@@ -2654,17 +2685,14 @@ mod tests {
             shows(&mut seen, &mut s, counts(n), now);
             assert_eq!(takes(&seen, &s, now), n >= 5, "change {n}");
         }
-        // another title starts it all again
+        // another title is read anew, and the text under it still goes on changing
         let paused = |n: u64| Notif { summary: "Paused".into(), ..counts(n) };
         shows(&mut seen, &mut s, paused(20), 6100);
-        assert!(!takes(&seen, &s, 6500) && takes(&seen, &s, 6600));
-        shows(&mut seen, &mut s, paused(21), 6700);
-        assert!(!takes(&seen, &s, 7100));
-        // and so does a change after two seconds of standing still, drawn or not
-        for (n, ms) in [(22, 6900), (23, 7100), (24, 7300)] {
-            shows(&mut seen, &mut s, paused(n), ms);
-        }
-        assert!(takes(&seen, &s, 7600));
+        shows(&mut seen, &mut s, paused(21), 6350);
+        assert!(!takes(&seen, &s, 6599) && takes(&seen, &s, 6600));
+        shows(&mut seen, &mut s, paused(24), 7300);
+        assert!(takes(&seen, &s, 7300));
+        // and so is a change after two seconds of standing still, drawn or not
         s.add(paused(25));
         assert!(takes(&seen, &s, 9299) && !takes(&seen, &s, 9300));
         shows(&mut seen, &mut s, paused(25), 9300);
@@ -2672,6 +2700,14 @@ mod tests {
         // it waits for its place all the same
         seen.drawn(&s, &[((0.0, 90.0, 300.0, 80.0), NAct::Row(1))], at(9900));
         assert!(away.iter().chain([&pause]).all(|a| !seen.takes(&s, a, at(10_300), || None)));
+
+        // a copy that names each of its files in its title too, one a second: half of the time
+        let (mut seen, mut s) = (Seen::default(), Store::default());
+        shows(&mut seen, &mut s, asked(), 0);
+        for n in 2..=20 {
+            shows(&mut seen, &mut s, Notif { summary: format!("File {}", n / 4), ..counts(n) }, 250 * n);
+            assert_eq!(takes(&seen, &s, 250 * n), n > 4 && n % 4 >= 2, "change {n}");
+        }
     }
 
     /// Two programs' questions with a counter in each: neither moves the other in the list or takes it out of view as it counts.
@@ -2935,7 +2971,7 @@ mod tests {
         // the reply is a field, not a button: the other buttons stay, and the card has a row for each
         assert_eq!(toast_actions(&a).iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["read"]);
         assert_eq!(toast_height(&a), TOAST_H + 2.0 * TOAST_ACTIONS_H);
-        assert!(toast_height(&a) <= surface_h() as f32);
+        assert!(TOAST_MAX as f32 * (toast_height(&a) + TOAST_GAP) <= surface_h() as f32, "all of them whole");
         let mut b = n(2, "Mail", "x", 1);
         assert!(!b.takes_reply());
         assert_eq!(b.reply_hint(), "Reply");

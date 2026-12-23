@@ -371,9 +371,10 @@ pub fn resize_edges(ctx: &egui::Context) {
         ctx.set_cursor_icon(cursor);
         if pressed {
             if touch {
-                let local = |p: Pos2| (p.x as f64 * zoom, p.y as f64 * zoom);
-                crate::touchmove::begin(crate::touchmove::Edges { left: l, right: r, top: t, bottom: b }, local(pos));
-                crate::touchmove::update(local(now));
+                crate::touchmove::begin(
+                    crate::touchmove::Edges { left: l, right: r, top: t, bottom: b },
+                    (pos.x as f64 * zoom, pos.y as f64 * zoom),
+                );
             } else {
                 ctx.send_viewport_cmd(ViewportCommand::BeginResize(d));
             }

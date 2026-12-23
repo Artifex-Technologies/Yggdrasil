@@ -431,6 +431,8 @@ struct State {
     /// Over a full-screen window the dock is away; the pointer at the screen's edge brings it back over the window (this
     /// screen), until the pointer has left it for a moment (since then).
     dock_peek: Option<(u32, Option<Instant>)>,
+    /// The surfaces are made anew for that alone (`peek`).
+    only_peek: bool,
     /// The windows changed since `covered` was worked out.
     covered_stale: bool,
     /// A window appeared since the last look for a game (assistant::rest_for_a_game).
@@ -592,6 +594,9 @@ struct State {
     /// The surface the finger in `touch_id` went down on (its `Surf::id`). When that surface goes while the finger is down (a tap
     /// outside a popover closes it), the compositor sends no `up` for it, and without this the next touch was ignored.
     touch_surf: Option<usize>,
+    /// Where the mouse is on one of the panel's surfaces (its `Surf::id`, and the place in it), as a finger does not move it: a
+    /// finger's taps go through `pointer_pos` as the mouse's do.
+    mouse_at: Option<(usize, f64, f64)>,
     /// A finger pulling Fylgja down from the notch: where it touched (the bar's logical y), how far down the card hangs
     /// (0 to 1) and whether the finger has moved (a tap opens it fully).
     fy_pull: Option<(f32, f32, bool)>,
@@ -1093,21 +1098,25 @@ impl State {
         match (peeking, want) {
             // (not while a list is open, which would go: `check_covered`)
             (false, true) if !self.list_open() => {
-                self.dock_peek = Some((out, None));
-                self.built_for = None;
+                self.peek(Some((out, None)));
             }
             (true, true) => self.dock_peek = Some((out, None)),
             (true, false) => {
                 let since = self.dock_peek.and_then(|(_, t)| t).unwrap_or_else(Instant::now);
                 if since.elapsed() >= Duration::from_millis(400) {
-                    self.dock_peek = None;
-                    self.built_for = None;
+                    self.peek(None);
                 } else {
                     self.dock_peek = Some((out, Some(since)));
                 }
             }
             (false, _) => {}
         }
+    }
+
+    /// The auto-hidden taskbar or dock comes out (`to`: `dock_peek`) or goes: the surfaces are made anew, but for the pop-ups.
+    fn peek(&mut self, to: Option<(u32, Option<Instant>)>) {
+        self.dock_peek = to;
+        self.only_peek = self.built_for.take().is_some();
     }
 
     /// A full-screen window (a game, a video) has the focus, on whichever screen it is: its sound is heard, and a pop-up seen,
@@ -1280,13 +1289,19 @@ impl State {
         if ready.is_empty() || self.outputs.values().any(|o| !o.ready) && self.surfs.is_empty() && ready.len() < self.outputs.len() {
             return;
         }
-        // typing into a pop-up ends with its surface (or the new pop-up would wait for it for good); the text stays in the field
-        self.reply_leave();
-        for s in self.surfs.drain(..) {
-            s.destroy();
+        // the pop-ups stay as they are, where they are, when only the taskbar comes or goes beside them (a dock that comes over a
+        // full-screen window can lie over them)
+        let stay = std::mem::take(&mut self.only_peek) && self.covered.is_empty();
+        if !stay {
+            // typing into a pop-up ends with its surface (or the new pop-up would wait for it for good); the text stays in the field
+            self.reply_leave();
         }
-        self.pointer_surface = None;
-        self.hold_toast(None);
+        for i in (0..self.surfs.len()).rev() {
+            if !stay || self.surfs[i].kind != Kind::Toast {
+                self.take_surf(i).destroy();
+            }
+        }
+        self.hold_toast(self.toast_held.filter(|_| self.pointer_surface.is_some()));
         self.popup = None;
         self.model.notifs.focus = None;
         self.bar_move = None;
@@ -3213,11 +3228,17 @@ impl State {
         self.remove_notif(id, 2);
     }
 
-    /// A key while the reply field has the keyboard: Enter sends, Escape leaves the field, the rest is typed.
-    fn reply_key(&mut self, key: u32) {
+    /// A key (pressed at `at`) while the reply field has the keyboard: Enter sends, Escape leaves the field, the rest is typed.
+    fn reply_key(&mut self, key: u32, at: Instant) {
         let Some(id) = self.reply.as_ref().map(|r| r.id) else { return };
         match key {
-            28 | 96 => self.reply_send(id),
+            // as a press on a button (`takes`): not to a question that only just became another one, and the text stays
+            28 | 96 => {
+                let toasts = self.surfs.iter().position(|s| s.kind == Kind::Toast);
+                if toasts.is_some_and(|i| self.takes(i, &notify::NAct::Row(id), at)) {
+                    self.reply_send(id);
+                }
+            }
             1 => self.reply_leave(),
             _ => {
                 let typed = self.xkb.as_ref().map(|x| x.key_get_utf8(xkb::Keycode::new(key + 8))).unwrap_or_default();
@@ -4511,7 +4532,7 @@ impl State {
         }
         // a pop-up's reply field has the keyboard
         if self.reply.as_ref().is_some_and(|r| r.typing) {
-            self.reply_key(key);
+            self.reply_key(key, at);
             return;
         }
         let shift = self.xkb.as_ref().is_some_and(|x| x.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE));
@@ -5833,6 +5854,16 @@ impl Dispatch<WlKeyboard, ()> for State {
 
 impl Dispatch<WlPointer, ()> for State {
     fn event(state: &mut Self, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match &event {
+            wl_pointer::Event::Enter { surface, surface_x, surface_y, .. } => {
+                state.mouse_at = state.surf_index(surface).map(|i| (state.surfs[i].id, *surface_x, *surface_y));
+            }
+            wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
+                state.mouse_at = state.mouse_at.map(|(id, ..)| (id, *surface_x, *surface_y));
+            }
+            wl_pointer::Event::Leave { .. } => state.mouse_at = None,
+            _ => {}
+        }
         pointer_event(state, event);
     }
 }
@@ -6000,7 +6031,8 @@ impl State {
 
     /// A finger was lifted: unlike a pointer, nothing is under it any more, so nothing stays highlighted (the dock's icon, the
     /// bar's buttons, the notch). Only the highlight: a pointer Leave would also start closing the window previews a tap opened.
-    /// Nothing is held any more either (a finger whose `up` never came, its surface gone, ends here too).
+    /// Nothing is held any more either (a finger whose `up` never came, its surface gone, ends here too). A mouse that rests on
+    /// one of the panel's surfaces is where it was: its next click is for what is under it, not for where the finger was.
     fn touch_lifted(&mut self) {
         self.dock_hold = None;
         self.hold_toast(None);
@@ -6015,6 +6047,11 @@ impl State {
                 self.dirty = true;
             }
         }
+        let mouse = self.mouse_at.and_then(|(id, x, y)| Some((self.surfs.iter().position(|s| s.id == id)?, x, y)));
+        if let Some((i, x, y)) = mouse {
+            self.pointer_surface = Some(i);
+            self.pointer_pos = self.own_units(x, y);
+        }
     }
 }
 
@@ -6025,8 +6062,7 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                 state.pointer_surface = state.surf_index(&surface);
                 // the auto-hidden taskbar's or dock's edge: it comes out (and stays while the pointer is near: check_dock_peek)
                 if let Some(s) = state.pointer_surface.and_then(|i| state.surfs.get(i)).filter(|s| s.kind == Kind::AutohideEdge) {
-                    state.dock_peek = Some((s.output, None));
-                    state.built_for = None;
+                    state.peek(Some((s.output, None)));
                     return;
                 }
                 state.pointer_pos = state.own_units(surface_x, surface_y);
@@ -6645,6 +6681,7 @@ fn main() {
         pointer_surface: None,
         covered: vec![],
         dock_peek: None,
+        only_peek: false,
         covered_stale: false,
         new_window: false,
         cursor: None,
@@ -6734,6 +6771,7 @@ fn main() {
         touch: None,
         touch_id: None,
         touch_surf: None,
+        mouse_at: None,
         fy_pull: None,
         tab_output: 0,
         rec: None,

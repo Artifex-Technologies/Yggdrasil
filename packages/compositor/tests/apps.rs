@@ -69,18 +69,6 @@ fn free_room(comp: &Compositor, output: &str) -> (i32, i32, i32, i32) {
     (at.0, at.1, size.0, size.1)
 }
 
-/// Does this while one of our programs stands still, as on a computer that is too busy for it: it comes to all of it at once.
-fn while_stopped(pid: u32, what: impl FnOnce()) {
-    // SAFETY: signals to our own child
-    unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
-    // (it stops a moment after the signal; its state comes after its name, which is in brackets)
-    while !std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap().contains(") T ") {
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    what();
-    unsafe { libc::kill(pid as i32, libc::SIGCONT) };
-}
-
 /// Re-draw the stand-in window at whatever size it was last given, until it is listed at that size.
 fn settle(comp: &Compositor, c: &mut Client, w: &Window, app_id: &str, argb: u32) -> WinInfo {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -667,6 +655,18 @@ fn settings_opens_centred_maximizes_and_closes() {
 /// the finger while the other side stays.
 #[test]
 fn settings_is_dragged_by_a_finger_and_leaves_maximize() {
+    settings_under_a_finger(None);
+}
+
+/// The same with the mouse left at rest over the window all the while: it is the finger that moves the window, never the mouse.
+#[test]
+fn a_mouse_at_rest_over_settings_leaves_it_to_the_finger() {
+    // (one place the dragged window leaves and comes back to, and one it is over all the while)
+    settings_under_a_finger(Some((330, 430)));
+    settings_under_a_finger(Some((800, 450)));
+}
+
+fn settings_under_a_finger(mouse: Option<(i32, i32)>) {
     let Some(settings) = program("YGGDRASIL_TEST_SETTINGS") else { return };
     let _l = limit(240, "settings with a finger");
     let comp = Compositor::start(&["--size", "1600x900"]);
@@ -684,6 +684,9 @@ fn settings_is_dragged_by_a_finger_and_leaves_maximize() {
     assert_eq!((w, h), (1060, 720), "the size it asks for");
     // its first pictures are slow in software; a finger is taken by what is drawn
     std::thread::sleep(Duration::from_millis(1500));
+    if let Some((x, y)) = mouse {
+        comp.must(&format!("pointer {x} {y}"));
+    }
     // the finger goes in steps, as a hand does: egui takes it for a drag once it has gone a few pixels
     let slide = |from: (i32, i32), to: (i32, i32)| {
         for n in 1..=20 {
@@ -3449,6 +3452,16 @@ impl Asked {
         self.comp.must("pointer 100 300");
     }
 
+    /// [`Asked::click`] on the x near the right end of a row of the list, which is there while the pointer is on the row.
+    fn click_x(&mut self, (x, y): (i32, i32)) {
+        self.comp.must(&format!("pointer {x} {y}"));
+        self.wait(5, "the row's x", |t| {
+            let pic = t.eye.look((x - 7, y - 6, 14, 12));
+            (0..14).any(|i| (0..12).any(|j| pic.at(i, j).0 > 90))
+        });
+        self.click((x, y));
+    }
+
     fn keys(&self, keys: &[&str]) {
         std::thread::sleep(2 * SEEN);
         keys.iter().for_each(|k| drop(self.comp.must(&format!("key {k}"))));
@@ -3497,6 +3510,13 @@ fn put_text(m: &mut Vec<u8>, s: &str) {
     put_num(m, s.len() as u32);
     m.extend(s.as_bytes());
     m.push(0);
+}
+
+/// Ended for the bus at once: a program another test is starting just now holds a copy of the socket for a moment.
+impl Drop for Caller {
+    fn drop(&mut self) {
+        let _ = self.bus.get_ref().shutdown(std::net::Shutdown::Both);
+    }
 }
 
 impl Caller {
@@ -3633,15 +3653,20 @@ impl Caller {
         self.call([NOTIFICATIONS, "/org/freedesktop/Notifications"], "CloseNotification", "u", m);
     }
 
-    /// It was told of this answer to question `id`, and that it is closed with it; of nothing else.
-    fn answered(&mut self, id: u32, key: &str) {
+    /// The next `n` things it is told (what there is of them after 5 s).
+    fn told(&mut self, n: usize) -> Vec<(String, u32, String)> {
         let deadline = Instant::now() + Duration::from_secs(5);
-        let mut told = vec![];
-        while told.len() < 2 && Instant::now() < deadline {
+        let mut told = self.heard();
+        while told.len() < n && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
             told.extend(self.heard());
         }
-        assert_eq!(told, [("ActionInvoked".into(), id, key.to_string()), ("NotificationClosed".into(), id, "2".into())]);
+        told
+    }
+
+    /// It was told of this answer to question `id`, and that it is closed with it; of nothing else.
+    fn answered(&mut self, id: u32, key: &str) {
+        assert_eq!(self.told(2), [("ActionInvoked".into(), id, key.to_string()), ("NotificationClosed".into(), id, "2".into())]);
     }
 }
 
@@ -3826,16 +3851,92 @@ fn a_question_is_its_askers_alone() {
     t.wait(5, "asked again", |t| t.kept("And once more?") && !t.kept("Read by all"));
     assert_eq!((firewall.heard(), other.heard()), (vec![], vec![]));
 
+    // it ends, starts again and asks again at once, with its old number: each time in the place of the question nobody waits for
+    for n in 1..=10 {
+        firewall = Caller::new(&t.bus);
+        assert_eq!(firewall.asks(q, "Firewall", &format!("Started again {n}"), &ALLOW_OR_DENY), q, "time {n}");
+    }
+    t.wait(5, "its last question alone", |t| t.has_buttons(&[2, 3]) && !t.kept("And once more?") && t.kept("Started again 10"));
+
     // its program ends: anybody's again, and everybody hears of it
     drop(firewall);
     t.wait(5, "its pop-up gone with its time", |t| t.has_buttons(&[2]));
     assert_eq!(other.tells(q, "Stand-in", "In its place"), q);
-    t.wait(5, "in its place", |t| t.kept("In its place") && !t.kept("And once more?"));
+    t.wait(5, "in its place", |t| t.kept("In its place") && !t.kept("Started again 10"));
     other.closes(q);
     Caller::new(&t.bus).closes(more[0]);
     t.wait(5, "both closed", |t| !t.kept("In its place") && !t.kept("Message 1"));
     let closed = |id| ("NotificationClosed".to_string(), id, "3".to_string());
-    assert_eq!(other.heard(), [closed(q), closed(more[0])]);
+    assert_eq!(other.told(2), [closed(q), closed(more[0])]);
+}
+
+/// What the person does with a question beside its buttons is its asker's alone too: the reply typed into it, and that it was put
+/// away, by the x of its group or by "Clear all" in the list. A program that listens to what is told to everyone hears none of it.
+#[test]
+fn a_reply_to_a_question_and_its_clearing_are_its_askers_alone() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(90, "a reply to a question");
+    let mut t = Asked::start(&panel, NOTCH.conf);
+    let (mut asker, mut other) = (Caller::new(&t.bus), Caller::listening(&t.bus));
+    let q = asker.asks(0, "Chat", "Lunch at noon?", &["yes=Yes", "no=No", "inline-reply=Reply"]);
+    t.wait(5, "its pop-up", |t| t.pops_up());
+    let toast = layer(&t.comp.layers(), "yggdrasil-toast").cloned().unwrap();
+    t.click((toast.at.0 + 100, toast.at.1 + toast.size.1 - 29));
+    t.wait(5, "the keyboard in its reply field", |t| t.comp.focus().starts_with("layer\tyggdrasil-toast\t"));
+    t.comp.must("type sure");
+    t.keys(&["Return"]);
+    let closed = |id| ("NotificationClosed".to_string(), id, "2".to_string());
+    assert_eq!(asker.told(2), [("NotificationReplied".into(), q, "sure".into()), closed(q)]);
+
+    // two of one app, away with the x of their group; then one with everything else
+    let two = ["One", "Two"].map(|q| asker.asks(0, "Firewall", q, &YES_OR_NO));
+    t.panel_call(NOTCH.open);
+    t.wait(5, "both under their app's heading", |t| t.lists(NOTCH, 4));
+    t.click_x((958, t.buttons(NOTCH.area)[0].1 - 97));
+    let mut told = asker.told(2);
+    told.sort();
+    assert_eq!(told, two.map(closed));
+    let last = asker.asks(0, "Firewall", "Three", &YES_OR_NO);
+    t.wait(5, "the last one's buttons", |t| t.lists(NOTCH, 2));
+    t.click((969, 375));
+    assert_eq!((asker.told(1), other.heard()), (vec![closed(last)], vec![]));
+}
+
+/// A reply is sent as a press on a button counts: Enter and "Send" send none within the moment after the question got another title.
+/// What was typed stays in the field, and the next one sends it.
+#[test]
+fn a_reply_is_not_sent_to_a_title_that_only_just_came() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(90, "a reply to a title that just came");
+    const MOMENT: Duration = Duration::from_millis(1000);
+    let mut t = Asked::start_on(SMALL_SCREEN, &panel, "", &[("YGGDRASIL_PANEL_SEEN_MS", "1000")], |_| {});
+    let mut asker = Caller::new(&t.bus);
+    let buttons = ["yes=Yes", "no=No", "inline-reply=Reply"];
+    for press in ["click", "key Return"] {
+        let q = asker.asks(0, "Chat", "Lunch at noon?", &buttons);
+        t.wait(5, "its pop-up", |t| t.pops_up());
+        let toast = layer(&t.comp.layers(), "yggdrasil-toast").cloned().unwrap();
+        let foot = toast.at.1 + toast.size.1 - 29;
+        t.click((toast.at.0 + 100, foot));
+        t.wait(5, "the keyboard in its reply field", |t| t.comp.focus().starts_with("layer\tyggdrasil-toast\t"));
+        t.comp.must("type sure");
+        t.comp.must(&format!("pointer {} {foot}", toast.at.0 + 320));
+        std::thread::sleep(MOMENT + SEEN);
+        let came = Instant::now();
+        assert_eq!(asker.asks(q, "Chat", "Shall I delete it all?", &buttons), q);
+        let mut told = vec![];
+        while told.is_empty() {
+            assert!(came.elapsed() < Duration::from_secs(20), "{press}: never sent\n{}", t.p.log());
+            t.comp.must(press);
+            std::thread::sleep(Duration::from_millis(60));
+            told = asker.heard();
+        }
+        assert!(came.elapsed() >= MOMENT, "{press}: sent after {:?}", came.elapsed());
+        told.extend(asker.told(2 - told.len()));
+        assert_eq!(told, [("NotificationReplied".into(), q, "sure".into()), ("NotificationClosed".into(), q, "2".into())]);
+        t.wait(5, "its pop-up gone", |t| !t.pops_up());
+        t.comp.must("pointer 100 300");
+    }
 }
 
 /// There is room for three pop-ups, and questions that wait hold two of the places at most: ordinary notifications do not push
@@ -3855,21 +3956,21 @@ fn waiting_questions_leave_a_place_for_everything_else() {
 
     // which ones are up is told by their buttons: three on the first and the third, two on the second, none on a message
     let _second = t.ask("Stand-in", "Second question", &YES_OR_NO);
-    t.wait(5, "two questions", |t| t.has_buttons(&[3, 2]));
-    let sounds = t.sounds();
+    t.wait(5, "two questions, each heard", |t| t.has_buttons(&[3, 2]) && t.sounds() == 2);
     let _third = t.ask("Stand-in", "Third question", &ALLOW_OR_DENY);
     t.tell("Message 5", &[]);
     t.wait(5, "a message beside the two", |t| t.has_buttons(&[3, 2, 0]));
     t.wait(10, "gone after its time", |t| t.has_buttons(&[3, 2]));
-    assert_eq!(t.sounds(), sounds, "the third question waits its turn");
+    assert_eq!(t.sounds(), 2, "the third question waits its turn");
     t.click(t.card_buttons()[0][2]);
     t.answer(&mut first, "deny");
-    t.wait(5, "the third question in the free place", |t| t.has_buttons(&[2, 3]) && t.sounds() == sounds + 1);
+    t.wait(5, "the third question in the free place", |t| t.has_buttons(&[2, 3]) && t.sounds() == 3);
 }
 
 /// The pointer on a pop-up holds that one, and those below it, or it would slide from under the pointer: one above it goes when its
 /// time is up, and nothing ticks while the pointer rests. When the pointer leaves, the rest goes. One that came up under a mouse at
-/// rest was not meant and goes after its time.
+/// rest was not meant and goes after its time. A finger holds them the same way until it is lifted, and so does typing into one's
+/// reply field until it ends.
 #[test]
 fn a_pointer_at_rest_holds_the_pop_up_it_is_on() {
     let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
@@ -3909,6 +4010,31 @@ fn a_pointer_at_rest_holds_the_pop_up_it_is_on() {
     assert!(t.has_buttons(&[3, 0]), "held: {:?}", t.cards());
     t.comp.must("pointer 100 300");
     t.wait(3, "let go", |t| t.has_buttons(&[3]));
+
+    // (the first finger brings the touchscreen, which the panel has to hear of)
+    t.comp.must("touch-down 0 100 300");
+    t.comp.must("touch-up 0");
+    t.tell("Under a finger", &[]);
+    t.wait(5, "it is there", |t| t.has_buttons(&[3, 0]));
+    // (on the question's title, where a tap does nothing)
+    let (x, y) = title(&t, 0);
+    t.comp.must(&format!("touch-down 0 {} {y}", x - 5));
+    t.comp.must(&format!("touch-move 0 {x} {y}"));
+    std::thread::sleep(Duration::from_millis(2000));
+    assert!(t.has_buttons(&[3, 0]), "held by the finger: {:?}", t.cards());
+    t.comp.must("touch-up 0");
+    t.wait(3, "the finger lifted", |t| t.has_buttons(&[3]));
+
+    t.tell("Typed into", &["inline-reply", "Reply"]);
+    t.wait(5, "it is there", |t| t.cards().len() == 2);
+    let toast = layer(&t.comp.layers(), "yggdrasil-toast").cloned().unwrap();
+    t.click((toast.at.0 + 100, toast.at.1 + toast.size.1 - 29));
+    t.wait(5, "the keyboard in its reply field", |t| t.comp.focus().starts_with("layer\tyggdrasil-toast\t"));
+    t.comp.must("type later");
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(t.cards().len(), 2, "held while somebody types into it");
+    t.comp.must("key Escape");
+    t.wait(3, "no longer typed into", |t| t.has_buttons(&[3]));
     assert!(t.waits(&mut q));
 }
 
@@ -4210,10 +4336,15 @@ fn a_question_is_answered_in_the_notchs_list() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(firewall.heard(), [], "Enter once more");
 
-    // its app asks something else in its place
+    // its app asks something else in its place, once the last button has the keyboard's ring
+    let deny = t.buttons(NOTCH.area)[2];
+    let button = |t: &Asked| t.eye.look((deny.0 - 30, deny.1 - 15, 60, 30)).rgb;
+    let plain = button(&t);
     t.keys(&["Down", "Right", "Right"]);
+    t.wait(5, "the keyboard on the last button", |t| button(t) != plain);
     assert_eq!(firewall.asks(next, "Firewall", "Asks something else", &["keep=Keep", "erase=Erase all"]), next);
-    t.wait(5, "its two buttons", |t| t.lists(NOTCH, 2));
+    // (a button with the ring is none for `lists`)
+    t.wait(5, "its two buttons", |t| t.kept("Asks something else") && t.lists(NOTCH, 2));
     t.keys(&["Return"]);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(firewall.heard(), [], "the keyboard was on a button that is gone");
@@ -4240,6 +4371,7 @@ fn a_question_is_answered_in_the_notchs_list() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(firewall.heard(), [], "Enter was not for the one that slid up");
     t.comp.must("pointer 100 300");
+    t.wait(5, "the one that slid up, the ring on its first button", |t| t.lists(NOTCH, 1));
     t.keys(&["Return"]);
     firewall.answered(below, "yes");
 
@@ -4350,20 +4482,13 @@ fn a_click_beside_a_questions_buttons_does_nothing() {
         t.answer(&mut own, "default");
         t.wait(5, "the other one's buttons left", |t| t.kept("Nearly missed") && !t.kept(&title));
     }
-    if layer(&t.comp.layers(), "yggdrasil-popup").is_none() {
-        t.panel_call(NOTCH.open);
-    }
+    // (the click that opened the app closed the list)
+    t.wait(5, "the list closed", |t| layer(&t.comp.layers(), "yggdrasil-popup").is_none());
+    t.panel_call(NOTCH.open);
     t.wait(5, "the list with it", |t| t.lists(NOTCH, 3));
-    // the x near the right end of its row, there while the pointer is on the row
     let mut away = t.ask("Stand-in", "Put away", &YES_OR_NO);
     t.wait(5, "the list with one more", |t| t.lists(NOTCH, 5));
-    let x = (958, t.buttons(NOTCH.area)[0].1 - 51);
-    t.comp.must(&format!("pointer {} {}", x.0, x.1));
-    t.wait(5, "its x", |t| {
-        let pic = t.eye.look((x.0 - 7, x.1 - 6, 14, 12));
-        (0..14).any(|i| (0..12).any(|j| pic.at(i, j).0 > 90))
-    });
-    t.click(x);
+    t.click_x((958, t.buttons(NOTCH.area)[0].1 - 51));
     t.wait(5, "put away by its x", |t| !t.kept("Put away"));
     assert!(away.wait_exit(5).is_some() && away.log().lines().count() == 1, "unanswered: {}", away.log());
     assert!(t.waits(&mut q) && t.kept("Nearly missed"));
@@ -4401,8 +4526,7 @@ fn a_question_stays_in_the_list_without_its_pop_up() {
     let mut many = Caller::new(&t.bus);
     let asked: Vec<u32> = (3..=201).map(|i| many.asks(0, "Asks much", &format!("Question {i}."), &YES_OR_NO)).collect();
     t.wait(10, "the last that has room", |t| t.kept("Question 200."));
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(many.heard(), [("NotificationClosed".into(), asked[198], "4".into())]);
+    assert_eq!(many.told(1), [("NotificationClosed".into(), asked[198], "4".into())]);
     assert!(!t.kept("Question 201.") && t.waits(&mut muted) && t.waits(&mut other), "the others still wait");
 }
 
@@ -4456,6 +4580,29 @@ fn one_press_answers_no_question_that_only_just_came_there() {
     }
 }
 
+/// A finger that touched a question leaves the mouse where it lies: a click without moving it answers what is under the mouse, not
+/// what was under the finger.
+#[test]
+fn a_click_after_a_tap_is_for_what_is_under_the_mouse() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(60, "a tap, then a click at rest");
+    let mut t = Asked::start_on(SMALL_SCREEN, &panel, "", &[], |_| {});
+    // (the first finger brings the touchscreen, which the panel has to hear of)
+    t.comp.must("touch-down 0 100 300");
+    t.comp.must("touch-up 0");
+    let mut q = t.ask("Firewall", "Let it out?", &ALLOW_OR_DENY);
+    t.wait(5, "its pop-up", |t| t.has_buttons(&[3]));
+    let (title, deny) = (t.cards()[0].0 + 20, t.card_buttons()[0][2]);
+    t.comp.must(&format!("pointer {} {}", deny.0, deny.1));
+    std::thread::sleep(2 * SEEN);
+    // (on the question's title, where a tap does nothing)
+    t.comp.must(&format!("touch-down 0 {} {title}", deny.0));
+    t.comp.must("touch-up 0");
+    assert!(t.waits(&mut q), "the tap answers nothing: {}", q.log());
+    t.comp.must("click");
+    t.answer(&mut q, "deny");
+}
+
 /// Programs that count in their question's text, four times a second (a copy with Pause and Cancel): each question is where it was,
 /// makes its sound once, and can be answered and put away, by its x and by "Clear all" in the list.
 #[test]
@@ -4472,8 +4619,11 @@ fn a_question_that_counts_is_answered_and_put_away() {
                 id = c.notify(id, ["Files", title, &format!("{left} files left")], buttons, true);
                 left -= 1;
                 std::thread::sleep(Duration::from_millis(250));
-                let told = c.heard();
+                let mut told = c.heard();
                 if !told.is_empty() {
+                    if told.len() == 1 && told[0].0 == "ActionInvoked" {
+                        told.extend(c.told(1));
+                    }
                     c.closes(id); // (counted on just as it was answered)
                     break told.into_iter().map(|t| (t.0, t.2)).collect::<Vec<_>>();
                 }
@@ -4487,13 +4637,13 @@ fn a_question_that_counts_is_answered_and_put_away() {
         buttons.sort_unstable();
         buttons == [2, 3]
     };
-    t.wait(5, "both pop-ups", three_and_two);
-    let (order, sounds) = (t.card_buttons(), t.sounds());
+    t.wait(5, "both pop-ups, each heard", |t| three_and_two(t) && t.sounds() == 2);
+    let order = t.card_buttons();
     std::thread::sleep(Duration::from_millis(1500));
     for _ in 0..10 {
         assert_eq!(t.card_buttons(), order, "each stays in its place");
     }
-    assert_eq!(t.sounds(), sounds, "and is heard once");
+    assert_eq!(t.sounds(), 2, "and is heard once");
     let deny = order.iter().find(|b| b.len() == 3).unwrap()[2];
     t.comp.must(&format!("pointer {} {}", deny.0, deny.1));
     std::thread::sleep(Duration::from_millis(500));
@@ -4526,9 +4676,22 @@ fn a_question_that_was_hidden_takes_no_press_at_once() {
     let click = |t: &Asked| drop(t.comp.must("click"));
     // a screen so low that the number in its middle reaches the pop-up
     let env = [("YGGDRASIL_PANEL_SEEN_MS", "600"), ("YGGDRASIL_PANEL_TOAST_MS", "60000")];
-    let mut t = Asked::start_on(&["--size", "700x300"], &panel, CENTRE.conf, &env, |_| {});
+    let mut t = Asked::start_on(&["--outputs", "2", "--size", "700x300"], &panel, CENTRE.conf, &env, |_| {});
     let shortcuts = &["ToggleShortcuts"][..];
     let number = &["Identify", "s", "HEADLESS-1=1"][..];
+    // the number at that place of another screen hides nothing here
+    let mut q = t.ask("Firewall", "On another screen", &ALLOW_OR_DENY);
+    t.wait(5, "its pop-up", |t| t.has_buttons(&[3]));
+    let allow = t.card_buttons()[0][0];
+    t.comp.must(&format!("pointer {} {}", allow.0, allow.1));
+    std::thread::sleep(MOMENT + SEEN);
+    t.panel_call(&["Identify", "s", "HEADLESS-2=2"]);
+    t.wait(3, "the other screen's number", |t| layer(&t.comp.layers(), "yggdrasil-identify").is_some_and(|l| l.size.0 > 0));
+    click(&t);
+    t.answer(&mut q, "allow");
+    t.comp.must("pointer 100 100");
+
+    let mut places = vec![];
     for (over, open) in [("yggdrasil-shortcuts", shortcuts), ("yggdrasil-popup", CENTRE.open), ("yggdrasil-identify", number)] {
         let title = format!("Under {over}");
         let there = |t: &Asked| layer(&t.comp.layers(), over).is_some_and(|l| l.size.0 > 0);
@@ -4557,7 +4720,24 @@ fn a_question_that_was_hidden_takes_no_press_at_once() {
         }
         t.pressed((&mut q, &title), shown.0, shown.1, &format!("{over} gone"), &click);
         t.comp.must("pointer 100 100");
+        places.push(allow);
     }
+
+    // the compositor's own window switcher, open as the question is asked: Alt let go, and a click at once
+    let mut c = t.comp.connect();
+    for app in ["test.a", "test.b", "test.c"] {
+        let w = c.window(app, app);
+        c.draw(&w, (200, 150), 0xff00_ff00);
+    }
+    t.comp.must("key-down alt");
+    t.comp.must("key Tab");
+    let mut q = t.ask("Firewall", "Under the switcher", &ALLOW_OR_DENY);
+    t.comp.must(&format!("pointer {} {}", places[0].0, places[0].1));
+    std::thread::sleep(MOMENT + SEEN);
+    assert!(t.pops_up() && t.card_buttons().concat().is_empty(), "the switcher over it");
+    let shown = Instant::now();
+    t.comp.must("key-up alt");
+    t.pressed((&mut q, "Under the switcher"), shown, MOMENT, "the switcher gone", &click);
 
     // in a list: two messages change, one after the other, and the pop-up of the first lies over the lowest question for a moment
     let env = [("YGGDRASIL_PANEL_SEEN_MS", "1500"), ("YGGDRASIL_PANEL_TOAST_MS", "800")];
@@ -4645,6 +4825,32 @@ fn a_press_on_a_screen_that_does_not_show_the_question_answers_nothing() {
     lock.unlock_and_destroy();
     c.roundtrip();
     t.pressed((&mut behind, "Behind the lock"), shown, MOMENT, "a click after the lock screen", &click);
+}
+
+/// The auto-hidden taskbar that comes out and goes again leaves the pop-ups as they are: a question that was in sight all the time
+/// takes a press as soon as the taskbar is gone, from a pointer that rests on it, and what is typed into its reply field goes on.
+#[test]
+fn a_question_stays_as_it_is_while_the_taskbar_comes_and_goes() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(90, "a question and an auto-hidden taskbar");
+    let conf = "reduce_motion = yes\nlayout = windows\ntaskbar_edge = top\ntaskbar_autohide = yes\n";
+    let env = [("YGGDRASIL_PANEL_SEEN_MS", "2000")];
+    let mut t = Asked::start_on(ONE_SCREEN, &panel, conf, &env, |_| {});
+    let mut asker = Caller::new(&t.bus);
+    let q = asker.asks(0, "Chat", "Lunch at noon?", &["yes=Yes", "no=No", "inline-reply=Reply"]);
+    t.wait(5, "its pop-up", |t| t.pops_up() && t.card_buttons().concat().len() > 1);
+    let (yes, toast) = (t.card_buttons()[0][0], layer(&t.comp.layers(), "yggdrasil-toast").cloned().unwrap());
+    let typing = |t: &Asked| t.comp.focus().starts_with("layer\tyggdrasil-toast\t");
+    t.click((toast.at.0 + 100, toast.at.1 + toast.size.1 - 29));
+    t.wait(5, "the keyboard in its reply field", typing);
+    std::thread::sleep(Duration::from_millis(2000) + SEEN);
+    t.comp.must("pointer 800 0");
+    t.wait(5, "the taskbar out", |t| taskbar(&t.comp).is_some());
+    t.comp.must(&format!("pointer {} {}", yes.0, yes.1));
+    t.wait(5, "the taskbar away", |t| taskbar(&t.comp).is_none());
+    assert!(typing(&t), "typed into all the time: {}", t.comp.focus());
+    t.comp.must("click");
+    asker.answered(q, "yes");
 }
 
 /// A press goes to what is under the pointer as it is pressed, also when that changed while the pointer lay still: with it on a

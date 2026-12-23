@@ -219,8 +219,15 @@ fn a_game_gets_relative_motion_and_can_lock_or_confine_the_pointer() {
     c.roundtrip();
     assert_eq!(at(&comp), moved, "a locked pointer stays");
     assert_eq!(c.state.relative.len(), n + 1, "the game still hears the motion");
+    // its window moves: a locked pointer moves nowhere, so the game hears of its place in the window once it is free
+    let (told, r) = (c.state.pointer_at, comp.window("test.game").unwrap().rect());
+    let id = comp.must("clients")[0].split('\t').next().unwrap().to_string();
+    comp.must(&format!("place {id} {} {} {} {}", r.0 - 30, r.1 - 20, r.2, r.3));
+    c.roundtrip();
+    assert_eq!((c.state.pointer_at, comp.must("pointer-held")), (told, vec!["locked".to_string()]), "no motion while locked");
     lock.destroy();
     c.roundtrip();
+    assert_eq!(c.state.pointer_at, (told.0 + 30.0, told.1 + 20.0), "free: where it is now");
     assert_eq!(comp.must("pointer-held"), ["free"]);
     comp.must("pointer-move 10 0");
     assert!(at(&comp) != moved, "free again");

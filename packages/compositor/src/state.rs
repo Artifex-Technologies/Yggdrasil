@@ -345,6 +345,10 @@ pub struct App {
     pub pointer_location: Point<f64, Logical>,
     /// What the pointer was last told is under it, and that surface's origin (`renew_pointer`).
     pointed: Option<(PtrFocus, Point<f64, Logical>)>,
+    /// It was told of an X11 window whose place the X server had not taken yet: told once more when it has.
+    pointed_early: bool,
+    /// Since when it waits for the X server to take the place of an X11 window that came under it.
+    x11_since: Option<std::time::Instant>,
     /// The session is locked: only the lock surfaces are shown (one per output) and they alone get input.
     pub locked: bool,
     /// Who holds the lock, its surfaces and the answer it waits for (state/lock.rs).
@@ -405,7 +409,7 @@ pub struct App {
     /// Windows in the order they were opened (tiling follows it).
     opened_at: Vec<WlSurface>,
     /// The Alt+Tab switcher while it is open (switcher.rs): its cards in order, the chosen one, its screen and pictures.
-    switcher: Option<switcher::Switcher>,
+    pub switcher: Option<switcher::Switcher>,
     /// The modifiers held down to keep the switcher open (those of the Tab binding): letting go of one picks the window.
     switcher_hold: Mods,
     /// The mouse buttons down now, each with whether its release is taken too: the switcher took its press, or the session
@@ -415,7 +419,7 @@ pub struct App {
     /// (what had it when it opened, or what was given it meanwhile: `give_keyboard`).
     switcher_back: Option<WlSurface>,
     /// The hint while it shows (switcher.rs): Alt+Tab with no window open, Win+Tab; None (nothing kept or timed) otherwise.
-    hint: Option<switcher::Hint>,
+    pub hint: Option<switcher::Hint>,
     current_ws: usize,
     /// How many workspaces there are now: `WORKSPACES_KEPT` and the ones made past them (at most `WORKSPACES`).
     ws_count: usize,
@@ -425,7 +429,7 @@ pub struct App {
     /// Windows the user set floating on a tiling workspace.
     floating: Vec<WlSurface>,
     /// The profile question: (workspace, chosen card), and its picture.
-    chooser: Option<(usize, usize)>,
+    pub chooser: Option<(usize, usize)>,
     chooser_art: Option<((usize, usize), MemoryRenderBuffer)>,
     asked_at_start: bool,
     /// workspaces.conf's, shortcuts.conf's and opaque.conf's stamps as last read (configs.rs)
@@ -596,6 +600,8 @@ pub const WORKSPACES_KEPT: usize = tiling::WORKSPACES_KEPT;
 
 /// How long a hidden window asked to close has its frame requests answered (`App::frames_to_close_in`).
 const CLOSE_FRAMES: Duration = Duration::from_secs(5);
+/// How long the pointer waits for the X server to take the place of an X11 window that came under it (`App::renew_pointer`).
+const X11_WAIT: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub struct ClientState {
@@ -1184,6 +1190,20 @@ pub fn x11_rect(x: &X11Surface) -> Rectangle<i32, Logical> {
     x.last_configure() - placed_shadow(x)
 }
 
+/// The place the X server last said an X11 window has (`x11_took`).
+struct TakenPlace(std::cell::Cell<Rectangle<i32, Logical>>);
+
+/// The X server has this X11 window here now (its ConfigureNotify; as the window is shown, where the program made it).
+pub fn x11_took(x: &X11Surface, place: Rectangle<i32, Logical>) {
+    x.user_data().get_or_insert(|| TakenPlace(std::cell::Cell::new(place))).0.set(place);
+}
+
+/// Has the X server taken the place this X11 window was last given? It works out itself where in a window the pointer is, from
+/// the place it knows. (A menu places itself: it is where the X server says.)
+pub fn x11_taken(x: &X11Surface) -> bool {
+    x.user_data().get::<TakenPlace>().is_none_or(|t| t.0.get() == x.last_configure())
+}
+
 /// Tell an X11 window where it is and how big (X11 programs place their menus from it). Wayland windows are left alone.
 /// `loc` and `size` are the window's as for any window: the X window is that with its client-side shadow around it (and the
 /// shadow is kept: `placed_shadow`).
@@ -1274,6 +1294,8 @@ impl App {
             pointer,
             pointer_location: (0.0, 0.0).into(),
             pointed: None,
+            pointed_early: false,
+            x11_since: None,
             locked: false,
             lock: Default::default(),
             tell_logind: false,
@@ -3285,6 +3307,7 @@ impl App {
         // where a picture made by the compositor (in logical coordinates of the space) goes on this output
         let at = |p: Point<i32, Logical>| -> Point<f64, smithay::utils::Physical> { cam.point(p.to_f64()) };
         let screen = logical_size(output);
+        // (from here to the layers: what lies over every panel, so a panel under it does not count as shown, `note_shown`)
         // the drags' icons: the pointer's under the pointer (which is drawn on top of the scene), a finger's under the finger
         for (icon, held, offset) in self.drag_icons() {
             if !icon.is_alive() {
@@ -3974,18 +3997,47 @@ impl App {
 
     /// The pointer is on what is seen under it now, though the mouse did not move: a surface came there, went, moved or got another
     /// size. So a press goes to what is seen, and counts on what came up under a mouse at rest. A held button leaves it with what
-    /// got the press. Not input: a hidden pointer stays hidden, a dark screen dark, and the idle time goes on.
-    pub fn renew_pointer(&mut self) {
-        if !self.buttons.is_empty() {
+    /// got the press, and a finger that is down is alone: a program would take the mouse's place for that of the finger moving
+    /// its window. Not input: a hidden pointer stays hidden, a dark screen dark, and the idle time goes on.
+    ///
+    /// An X11 window that moves under it is not told: the X server keeps the pointer's place on the screen and works the rest out.
+    /// A menu that moves is: it moves itself, and the X server may have read the pointer's place in it for where it was before.
+    /// One that comes under it is told once the X server has the window's new place, or it would count from the old one; after
+    /// `X11_WAIT`, or with a press (`now`), it is told anyway, and once more then. A program that locked the pointer hears nothing.
+    pub fn renew_pointer(&mut self, now: bool) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        let since = self.x11_since.take();
+        if !self.buttons.is_empty() || !self.fingers.is_empty() {
             return;
         }
         let under = self.pointer_target();
+        let on = under.as_ref().map(|u| &u.0);
         // (as a held button is let go, the pointer is still on what got the press)
-        let left_behind = !self.pointer.is_grabbed() && self.pointer.current_focus().as_ref() != under.as_ref().map(|u| &u.0);
-        if left_behind || under != self.pointed {
-            self.pointer_moved_to(self.pointer_location);
-            self.constraint_check();
+        let left_behind = !self.pointer.is_grabbed() && self.pointer.current_focus().as_ref() != on;
+        let stays = !left_behind && on == self.pointed.as_ref().map(|u| &u.0);
+        let taken = match on {
+            Some(PtrFocus::X11(x, _)) if !x.is_override_redirect() => Some(x11_taken(x)),
+            _ => None,
+        };
+        let again = self.pointed_early && (now || taken == Some(true));
+        let nothing_new = !again && (taken.is_some() || under == self.pointed);
+        if stays && (nothing_new || self.pointer_held() == Some("locked")) {
+            return;
         }
+        if taken == Some(false) && !now {
+            let since = since.unwrap_or_else(|| {
+                // (the end of the wait is a pass of the loop, no more; begun before the timer, or that could end just before it)
+                let begun = std::time::Instant::now();
+                let _ = self.loop_handle.insert_source(Timer::from_duration(X11_WAIT), |_, _, _| TimeoutAction::Drop);
+                begun
+            });
+            if since.elapsed() < X11_WAIT {
+                self.x11_since = Some(since);
+                return;
+            }
+        }
+        self.pointer_moved_to(self.pointer_location);
+        self.constraint_check();
     }
 
     fn motion(&mut self, pos: Point<f64, Logical>, time: InputTime) {
@@ -4013,6 +4065,7 @@ impl App {
         let under = self.pointer_target();
         let on_program = under.is_some();
         self.pointed.clone_from(&under);
+        self.pointed_early = matches!(&under, Some((PtrFocus::X11(x, _), _)) if !x11_taken(x));
         pointer.motion(self, under, &MotionEvent { location: pos, serial, time });
         // after the motion, as Smithay gives the pointer the default look when it leaves a program
         if self.pointer_drag.is_none() {
@@ -4043,7 +4096,7 @@ impl App {
         let serial = SERIAL_COUNTER.next_serial();
         if state == ButtonState::Pressed {
             // (what is there may have changed since the last pass of the loop)
-            self.renew_pointer();
+            self.renew_pointer(true);
             // Super held for a Super+drag is not a tap of Super
             self.tap = None;
             // the switcher takes the mouse's buttons while it is open, their release too
@@ -4688,7 +4741,7 @@ impl App {
 
     /// The drags' icons, each with where its pointer or finger is (the icon goes at its offset from there): the pointer's drag's
     /// at the pointer, a finger's at that finger.
-    fn drag_icons(&self) -> impl Iterator<Item = (&WlSurface, Point<f64, Logical>, Point<i32, Logical>)> + '_ {
+    pub fn drag_icons(&self) -> impl Iterator<Item = (&WlSurface, Point<f64, Logical>, Point<i32, Logical>)> + '_ {
         let pointer = self.pointer_drag.as_ref().map(|d| (d, self.pointer_location));
         let finger = self.finger_drag.as_ref().and_then(|(slot, d)| Some((d, self.fingers.iter().find(|f| f.slot == *slot)?.at)));
         pointer.into_iter().chain(finger).filter_map(|(d, at)| Some((d.icon.as_ref()?, at, d.offset)))

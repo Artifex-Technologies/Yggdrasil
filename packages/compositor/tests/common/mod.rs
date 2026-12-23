@@ -316,6 +316,18 @@ impl Drop for Compositor {
     }
 }
 
+/// Does this while a program stands still, as on a computer that is too busy for it: it comes to all of it at once.
+pub fn while_stopped(pid: u32, what: impl FnOnce()) {
+    // SAFETY: signals to a program the test started
+    unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
+    // (it stops a moment after the signal; its state comes after its name, which is in brackets)
+    while !std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap().contains(") T ") {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    what();
+    unsafe { libc::kill(pid as i32, libc::SIGCONT) };
+}
+
 // ------------------------------------------------------------------ X11 programs
 
 /// Whether XWayland is installed: the X11 tests are skipped where it is not.

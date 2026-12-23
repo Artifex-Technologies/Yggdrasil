@@ -144,8 +144,9 @@ fn the_tools_read_a_screens_turn() {
 }
 
 /// How long a screen has shown the desktop, which the panel asks before a press answers a question (YGG-516): no time while it is
-/// off, locked, covered by one of our own programs or another terminal's, and from the start once it shows again. Another program's panel over all of
-/// it changes nothing, nor does what covers another screen.
+/// off, locked, covered by one of our own programs or another terminal's, or while the compositor shows something of its own over
+/// it (the window switcher, its hint, the question of an empty desktop), and from the start once it shows again. Another program's
+/// panel over all of it changes nothing, nor does what covers another screen.
 #[test]
 fn the_tools_know_how_long_a_screen_has_shown_the_desktop() {
     let _l = limit(60, "how long a screen shows the desktop");
@@ -186,6 +187,27 @@ fn the_tools_know_how_long_a_screen_has_shown_the_desktop() {
             false => assert!(one() > still, "{namespace}: it went on showing"),
         }
     }
+
+    // the compositor's own pictures, over every panel: the hint, for a moment, the switcher, and an empty desktop's question
+    comp.must("pointer 100 100");
+    comp.must("key alt+Tab");
+    assert_eq!(one(), Duration::ZERO, "no window to switch to: the hint");
+    comp.wait(5, "the hint gone", |_| one() > Duration::ZERO);
+    let w = c.window("test.a", "A");
+    c.draw(&w, (400, 300), BLUE);
+    comp.must("key-down alt");
+    comp.must("key Tab");
+    assert_eq!(one(), Duration::ZERO, "the switcher");
+    let at = Instant::now();
+    comp.must("key-up alt");
+    again(at, "a window chosen");
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/workspaces.conf"), "default = ask\n").unwrap();
+    comp.must("reload");
+    comp.must("workspace 2");
+    assert_eq!(one(), Duration::ZERO, "an empty desktop's question");
+    let at = Instant::now();
+    comp.must("key Return");
+    again(at, "answered");
     assert!(two() > before + Duration::from_millis(60), "the other screen showed all the time");
 
     let mgr: ExtSessionLockManagerV1 = c.globals.bind(&c.qh, 1..=1, ()).expect("ext-session-lock");

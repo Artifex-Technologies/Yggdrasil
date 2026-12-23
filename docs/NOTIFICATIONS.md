@@ -70,20 +70,29 @@ it for as long as it is asked:
   when the desktop is back. Nothing is timed for this: at the press the panel compares when the question came there, and asks the
   compositor since when the screen shows the desktop (`shown`). A screen reader's click names its button, so it counts at once (and
   finds nothing once the app asks something else there). Other notifications' buttons are as quick as ever.
+- **What the compositor draws over the panels** hides a question too, wherever it is on that screen: the window switcher, its hint
+  "No windows open", the question on an empty desktop, and the picture of something I drag (on any screen); an X11 program's menu or
+  tooltip only where it lies over a pop-up or a card. The half second starts when that is gone.
+- **A reply is sent on the same terms**: Enter in a question's reply field, and Send, do nothing within that half second. What I
+  typed stays in the field, and the next Enter sends it.
 - **A question that something of the panel's own lies over takes no press**: a menu, a card, the shortcuts, the volume, a screen's
   number, also when it hides only a part of the question or lets clicks through. When that goes or gets smaller the half second
   starts again. The compositor does its part: a press goes to what is on the screen at that place, also when that came there under
-  a mouse at rest ([COMPOSITOR.md](COMPOSITOR.md), "The pointer and touch").
+  a mouse at rest ([COMPOSITOR.md](COMPOSITOR.md), "The pointer and touch"). An auto-hidden taskbar that comes out or goes leaves
+  the pop-ups as they are, also what is being typed into one.
 - **A question whose text goes on changing** (a copy that counts, with Pause and Cancel) can be answered all the same. A new title,
   another app name and other buttons always start the half second again. So does a new text, but not one that keeps changing: after
   three changes with less than two seconds between them, those that follow as fast start nothing, until the text has stood still for
-  two seconds. A change of the text alone makes no sound, leaves the question in its place in the list with its time, and does not
-  bring back a pop-up that I closed.
+  two seconds. They are counted on under a new title: a copy that names each of its files there can be answered half a second after
+  the name changed. A change of the text alone makes no sound, leaves the question in its place in the list with its time, and does
+  not bring back a pop-up that I closed.
 - **Putting it away** answers nothing, so the x, a group's x and Clear all wait for the question's place alone, never for what it
   says.
 - **A question belongs to the program that asked it.** While that one is there and the question waits, another program's
   notification with the question's number (`replaces_id`) becomes one of its own with a new number, and its `CloseNotification`
-  does nothing. The signals about the question go to the program that asked and to nobody else. Everything else is as open as ever,
+  does nothing. The signals about the question go to the program that asked and to nobody else. A program that ended and asks again
+  at once with its old number does replace its question: when the number is another connection's, the panel asks the bus whether
+  that one is still there (0.3 s at most, and without an answer the number stays taken). Everything else is as open as ever,
   since `notify-send -r` and `-p` come with a new connection each time: anyone can replace or close an ordinary notification and a
   question whose program is gone, and their signals are heard by all.
 - **Only a button answers.** A click beside the buttons does nothing, on the pop-up and in the lists, unless the app said what it
@@ -127,12 +136,14 @@ it for as long as it is asked:
   `a11y.rs`; over AT-SPI in `tests/a11y/panel_a11y.sh`; and end to end on the headless compositor with `notify-send` as the one who
   asks (`packages/compositor/tests/apps.rs`):
   - `a_question_stays_on_screen_until_it_is_answered`: also withdrawn, closed by the x, its program ended; the wake-ups of all the
-    panel's threads counted. `a_question_is_its_askers_alone`: another program replaces it, closes it and listens.
+    panel's threads counted. `a_question_is_its_askers_alone`: another program replaces it, closes it and listens, and its own
+    starts anew. `a_reply_to_a_question_and_its_clearing_are_its_askers_alone`.
   - `one_press_answers_no_question_that_only_just_came_there` (clicks, taps and Enter over and over, on the pop-ups and in all
     three lists), `a_press_on_a_screen_that_does_not_show_the_question_answers_nothing` (dark, black, locked),
-    `a_question_that_was_hidden_takes_no_press_at_once` (under a card, a list, a screen's number and a pop-up) and
+    `a_question_that_was_hidden_takes_no_press_at_once` (under a card, a list, a screen's number, the switcher and a pop-up),
+    `a_reply_is_not_sent_to_a_title_that_only_just_came`, `a_question_stays_as_it_is_while_the_taskbar_comes_and_goes` and
     `a_press_is_for_what_is_under_the_pointer_now`.
-  - `a_question_that_counts_is_answered_and_put_away` and `a_pointer_at_rest_holds_the_pop_up_it_is_on`.
+  - `a_question_that_counts_is_answered_and_put_away` and `a_pointer_at_rest_holds_the_pop_up_it_is_on` (a finger and typing too).
   - `waiting_questions_leave_a_place_for_everything_else` and `a_warning_of_the_security_monitor_pops_up` (with two questions up).
   - `a_question_over_a_full_screen_window_goes_and_comes_back_after_it` (one screen and two, minimized, another desktop, the film's
     end), `a_question_is_answered_in_a_list_over_a_full_screen_window` (all three lists) and

@@ -12,6 +12,8 @@
 mod common;
 
 use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
@@ -415,6 +417,22 @@ fn a_press_goes_to_what_came_under_a_mouse_at_rest() {
     comp.must("release");
     c.until("the release", |s| s.released.len() == released + 1);
     on(&mut c, &mut p, false, true, "let go");
+    // pressed on the pop-up and let go beside it: the mouse rests on the window, and so does the pointer
+    comp.must("press");
+    comp.must(&format!("pointer {} {}", at.0 + 350, at.1 + 250));
+    comp.must("release");
+    on(&mut c, &mut p, true, false, "let go beside it");
+    comp.must(&format!("pointer {} {}", at.0 + 100, at.1 + 100));
+
+    // a finger is down as it moves away (a program takes the mouse's place for the finger's): the mouse is told of once it lifts
+    comp.must(&format!("touch-down 0 {} {}", at.0 + 350, at.1 + 250));
+    shape(&mut p, (300, 300), 340);
+    c.roundtrip();
+    assert_eq!((c.state.pointer_on.is_some(), p.state.pointer_on.is_some()), (false, true), "a finger is down: the pointer stays");
+    comp.must("touch-up 0");
+    on(&mut c, &mut p, true, false, "the finger lifted");
+    shape(&mut p, (300, 300), 0);
+    on(&mut c, &mut p, false, true, "it came back");
 
     // it hides, as the panel's do, comes again, and is gone for good, and so is the window
     popup.surface.attach(None, 0, 0);
@@ -441,6 +459,37 @@ fn a_press_goes_to_what_came_under_a_mouse_at_rest() {
     c.roundtrip();
     c.state.pointer_on = None;
     on(&mut c, &mut p, false, false, "the window went");
+}
+
+/// The window comes and the button goes down in one turn of the compositor's loop, as on a computer that is busy: the press is the
+/// window's all the same.
+#[test]
+fn a_press_goes_to_what_came_in_the_same_moment() {
+    let _l = limit(60, "a press in the same moment");
+    let comp = Compositor::start(&["--size", "640x480"]);
+    let mut c = comp.connect();
+    c.input();
+    let w = c.window("test.w", "W");
+    c.draw(&w, (200, 150), BLUE);
+    comp.must("pointer 600 440");
+    c.roundtrip();
+    assert_eq!(c.state.pointer_on, None);
+    let id = comp.must("clients")[0].split('\t').next().unwrap().to_string();
+    let mut asked = vec![];
+    while_stopped(comp.child.id(), || {
+        for cmd in [format!("place {id} 430 320 200 150\n"), "click\n".into()] {
+            let mut s = UnixStream::connect(&comp.ctl).expect("the control socket");
+            s.write_all(cmd.as_bytes()).unwrap();
+            asked.push(s);
+        }
+    });
+    for mut s in asked {
+        let mut said = String::new();
+        s.read_to_string(&mut said).unwrap();
+        assert_eq!(said, "ok\n");
+    }
+    c.roundtrip();
+    assert_eq!((c.state.buttons.len(), c.state.pointer_at), (1, (170.0, 120.0)), "the click, where it is on the window");
 }
 
 /// What comes under a resting mouse is not a person's doing: a pointer hidden while the screen is dimmed stays hidden, the idle time
