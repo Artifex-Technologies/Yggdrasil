@@ -2,9 +2,21 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Whole seconds since 1970, less than 0 before that.
+pub fn seconds(t: SystemTime) -> i64 {
+    match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_secs() as i64,
+        Err(e) => -(e.duration().as_secs() as i64) - i64::from(e.duration().subsec_nanos() > 0),
+    }
+}
+
 /// "2026-10-10 13:21" in UTC (no date crate needed for one column).
 pub fn datetime(t: SystemTime) -> String {
-    let secs = t.duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    date(seconds(t))
+}
+
+/// The same for a time in seconds.
+pub fn date(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     let z = days + 719_468;
@@ -29,7 +41,10 @@ mod tests {
     fn formats_known_instants() {
         assert_eq!(datetime(UNIX_EPOCH), "1970-01-01 00:00");
         assert_eq!(datetime(UNIX_EPOCH + Duration::from_secs(1_791_638_519)), "2026-10-10 13:21");
-        assert_eq!(datetime(UNIX_EPOCH + Duration::from_secs(951_782_400)), "2000-02-29 00:00");
         // leap day
+        assert_eq!(datetime(UNIX_EPOCH + Duration::from_secs(951_782_400)), "2000-02-29 00:00");
+        // a scan with the date of the old photo
+        assert_eq!(datetime(UNIX_EPOCH - Duration::from_millis(500)), "1969-12-31 23:59");
+        assert_eq!((datetime(UNIX_EPOCH - Duration::from_secs(460_468_800)), seconds(UNIX_EPOCH)), ("1955-05-30 12:00".into(), 0));
     }
 }

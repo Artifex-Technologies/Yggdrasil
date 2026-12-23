@@ -246,6 +246,7 @@ mod tests {
                 label: "Partition (sda1)".into(),
                 volume: String::new(),
                 fs: "vfat".into(),
+                starts: false,
                 size: 4 << 30,
                 mounts,
                 usage: None,
