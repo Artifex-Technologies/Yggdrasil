@@ -55,6 +55,9 @@ tiny-skia = "0.12"
 yggdrasil-tzpicker = { path = "../tzpicker" }
 # Cloud Storage: the drives Minos lists under Cloud Storage, their rclone remotes and mount units (shared with Minos)
 yggdrasil-clouddrives = { path = "../clouddrives" }
+# Storage > Free up space: what counts and removes; and the names of what counts as a game (counting waits for one)
+yggdrasil-cleanup = { path = "../cleanup" }
+yggdrasil-gametime = { path = "../gametime" }
 # Lighting: OpenRazer's devices and what each should show (packages/lights; the lighting service applies the same)
 yggdrasil-lights = { path = "../lights" }
 

@@ -1045,7 +1045,8 @@ set up only when all of this holds:
 - the firmware is in setup mode (no platform key enrolled: a firmware's "clear the Secure Boot keys" or "reset to setup mode"). The install
   never changes the firmware's keys itself during the install, and a computer with its factory keys enrolled is left as it is, with the reason;
 - on GRUB, the computer has a TPM 2.0 (`/sys/class/tpm/tpm0/tpm_version_major` is 2): GRUB 2.16 needs one under Secure Boot (below).
-  systemd-boot needs none: the firmware checks each unified kernel image whole, kernel, start-up image and command line together;
+  systemd-boot needs none: the firmware checks each unified kernel image's file, with the kernel, start-up image and command line inside it.
+  What the image's stub takes from outside that file is not checked: the OS's presets name the stub (Labyrinth's takes no start-up image, credentials or add-ons);
 - the new system has `sbctl` and no sbctl keys (`/var/lib/sbctl/keys`, or the older `/usr/share/secureboot/keys`; keys that came with the image
   are never reused, and a `WARN` says so). The folder `/var/lib/sbctl` alone is no sign of keys: sbctl's package hook makes it, with empty
   lists, in every image that has sbctl;
@@ -1119,6 +1120,19 @@ one `WARN Secure Boot is not set up: WHY; the system starts as before` (WHY ends
 firmware and nothing is checked, as before. The signing keys are plain files in `/var/lib/sbctl/keys`, protected by the disk's encryption
 (an install onto an unencrypted disk is set up the same way, and the keys are readable by anyone holding the disk).
 
+*The certificate for every account.* Once every file is found signed, the install copies the public certificate they are
+signed with (sbctl's `/var/lib/sbctl/keys/db/db.pem`, for root only) to `/var/lib/yggdrasil-install/secure-boot.pem` (0644,
+its folder 0755), before the OS's `finish` program, so the "fresh install" snapshot holds it too. With it a program without
+root can tell whether Secure Boot can be switched on for this system (`yggdrasil_conf::secure_boot::keys_enrolled`): the
+file is there, so the boot files were signed, and the firmware's `db` holds that very certificate and is not in setup mode,
+so the enrollment below worked and nobody has changed the firmware's keys since. Where the firmware cannot be asked, the
+answer is "not known", never "enrolled". sbctl's key folder tells neither: it is
+there after a failed signature or enrollment too. Not seen this way: a boot file changed or built unsigned after the
+install, and on GRUB a TPM switched off later. Settings' fingerprint page is what asks (docs/LAPTOP.md, "Fingerprint
+reader"). A copy that fails is one `WARN The certificate the boot files are signed with could not be left for Settings:
+WHY`, and Secure Boot is set up all the same. An install from before this file has none, and Settings does not ask for
+Secure Boot there.
+
 *Enrolling the keys* is the new system's first start, not the install's. Once the signatures check out and the OS's `finish` program has
 succeeded, the install writes a root-only marker (`/var/lib/yggdrasil-install/secure-boot-pending`, 0600: empty on GRUB; on systemd-boot
 the lines `loader=systemd-boot` and `esp=/boot` or `esp=/efi`) and enables
@@ -1145,7 +1159,8 @@ What a person should know: the install medium (its boot loader is not signed wit
 over a computer whose keys these are means clearing the firmware's Secure Boot keys first, since the medium only starts with Secure Boot off, and the install then finds the old keys still
 enrolled (the firmware not in setup mode, Secure Boot off) and sets nothing up; other systems on other disks that Microsoft did not sign stop starting; clearing the
 firmware's keys can also empty its revocation list (dbx) on some computers, which this does not manage. Tests: `tests/secure_boot.rs` (the decision and each reason, the
-files, the order against the Install click and the finish program, every failure, the first start's enrollment; on systemd-boot what is
+files, the order against the Install click and the finish program, every failure, the certificate left for every account and before the
+snapshot, the first start's enrollment; on systemd-boot what is
 signed and how, with no TPM, beside Windows (whose fallback copy is never signed), an EFI partition kept with a systemd-boot or the OS's
 GRUB of before, the Install click, a failed signing, and the enrollment's check of every image, of an empty image folder and of its
 marker) and the module's own (`decide` with and without a TPM on each boot loader,

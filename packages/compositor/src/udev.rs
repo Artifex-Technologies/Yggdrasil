@@ -137,7 +137,6 @@ use crate::input::{DeviceInfo, Kind as InputKind};
 use crate::laptop::Switches;
 use crate::outputs::Monitor;
 use smithay::reexports::rustix::fs::OFlags;
-use smithay::reexports::wayland_server::Display;
 use smithay::utils::{DeviceFd, Logical, Physical, Rectangle, Size, Transform};
 use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
 
@@ -456,7 +455,7 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
     // the compositor)
     let signals = crate::end_signals()?;
     let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
-    let display: Display<App> = Display::new()?;
+    let display = crate::new_display()?;
     let dh = display.handle();
     let handle = event_loop.handle();
     let (ping, ping_source) = smithay::reexports::calloop::ping::make_ping()?;

@@ -428,6 +428,8 @@ struct State {
     dock_peek: Option<(u32, Option<Instant>)>,
     /// The windows changed since `covered` was worked out.
     covered_stale: bool,
+    /// A window appeared since the last look for a game (assistant::rest_for_a_game).
+    new_window: bool,
     cursor: Option<WpCursorShapeDeviceV1>,
     cursor_mgr: Option<WpCursorShapeManagerV1>,
     seat: Option<WlSeat>,
@@ -2196,6 +2198,10 @@ impl State {
         // reduce motion: it is there, or gone, at once
         v.shown = if paint::reduce_motion() { target } else { v.shown + (target - v.shown) * 0.22 };
         if mode.is_none() && v.shown < 0.03 {
+            // the conversation is over, however it ended; one that goes on listens again in a moment
+            if self.listen_at.is_none() {
+                assistant::rest_for_a_game(true);
+            }
             self.viz = None;
             self.viz_alive.store(false, Ordering::Release);
             if let Some(i) = self.surfs.iter().position(|s| s.kind == Kind::Voice) {
@@ -5940,6 +5946,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for State {
                 steam: None,
                 steam_for: String::new(),
             });
+            state.new_window = true;
         }
     }
 
@@ -6179,6 +6186,7 @@ fn main() {
         covered: vec![],
         dock_peek: None,
         covered_stale: false,
+        new_window: false,
         cursor: None,
         cursor_mgr,
         seat: None,
@@ -6713,6 +6721,9 @@ fn main() {
         }
         if st.dirty {
             st.redraw();
+        }
+        if std::mem::take(&mut st.new_window) {
+            assistant::rest_for_a_game(false);
         }
     });
     if let Err(e) = ran {

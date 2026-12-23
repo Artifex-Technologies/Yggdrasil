@@ -200,7 +200,7 @@ impl Dispatch<ExtIdleNotificationV1, u32> for App {
                     let _ = c.wait();
                 }
                 if let Some(p) = app.power.as_mut().filter(|p| p.off) {
-                    p.set(true);
+                    p.set(&app.globals, &app.qh, true);
                 }
                 if app.lights_out {
                     app.lights_out = false;
@@ -266,7 +266,7 @@ impl App {
                 run("loginctl", &["lock-session"]);
             }
             Step::DisplayOff => match self.power.as_mut() {
-                Some(p) => p.set(false),
+                Some(p) => p.set(&self.globals, &self.qh, false),
                 None => log("cannot turn the displays off: the compositor lacks output-power management"),
             },
             Step::Suspend => {
@@ -379,15 +379,16 @@ fn main() {
         lights_out: false,
         pointer_was: None,
     };
-    // an earlier run may have ended with the user away: the pointer shows again, and the screens it switched off are on
+    // an earlier run may have ended with the user away: the pointer shows again
     if pointer_timeout() == Some(POINTER_HIDDEN) {
         set_pointer_timeout(0.0);
     }
-    if let Some(p) = app.power.as_mut() {
-        p.set(true);
-    }
     // the same for lights an earlier run (or session) turned off and never put back: with nothing to put back, nothing is done
     lights(lights::Op::On);
+    // and for screens an earlier run turned off: this one would not know, and the first input would leave them black
+    if let Some(p) = app.power.as_mut() {
+        p.set(&app.globals, &app.qh, true);
+    }
     let mut last_check = Instant::now();
     loop {
         if queue.dispatch_pending(&mut app).is_err() || conn.flush().is_err() {
@@ -398,7 +399,7 @@ fn main() {
         if let Some(on) = take_sleep_screens() {
             if let Some(p) = app.power.as_mut() {
                 if on == p.off {
-                    p.set(on);
+                    p.set(&app.globals, &app.qh, on);
                 }
             }
             let _ = conn.flush();
@@ -412,6 +413,8 @@ fn main() {
             let n = unsafe { libc::poll(&mut pfd, 1, timeout) };
             match if n > 0 { guard.read() } else { Ok(0) } {
                 Ok(_) => {}
+                // only the server's own bookkeeping came (the number of an object given back is free again): nothing for this
+                // program, and no fault. Taken for one, it would end here right after it turned the screens off
                 Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(e) => {
                     // the session is over, unless the compositor threw this program out for a mistake in the protocol

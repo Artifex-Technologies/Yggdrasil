@@ -167,31 +167,6 @@ pub fn parse_list(line: &str) -> Option<(bool, Vec<Entry>)> {
     Some((v["on"].as_bool().unwrap_or(false), items))
 }
 
-/// Standard base64 (what `base64` prints) back to bytes; None on anything else.
-pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() * 3 / 4);
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for c in s.trim().bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            _ => return None,
-        } as u32;
-        acc = (acc << 6) | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,12 +235,5 @@ mod tests {
         assert_eq!(parse_request(r#"{"op":"rm -rf"}"#), None);
         assert_eq!(parse_request("garbage"), None);
         assert_eq!(parse_list(r#"{"ok":false}"#), None);
-    }
-
-    #[test]
-    fn base64_is_read() {
-        assert_eq!(b64_decode("aGVsbG8gd29ybGQ=").unwrap(), b"hello world");
-        assert_eq!(b64_decode("aGk=\n").unwrap(), b"hi");
-        assert!(b64_decode("a*b").is_none());
     }
 }

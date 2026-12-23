@@ -349,6 +349,9 @@ pub const SYSTEMD_BOOT: &str = "usr/lib/systemd/boot/efi/systemd-bootx64.efi";
 /// left as it is, as sbctl leaves it.
 pub const SIGNATURE: &str = "signed by sbctl, mark ";
 
+/// The certificate the made-up `sbctl create-keys` writes.
+pub const CERTIFICATE: &str = "-----BEGIN CERTIFICATE-----\nbWFkZSB1cA==\n-----END CERTIFICATE-----\n";
+
 /// Whether the made-up `sbctl sign` signed `text`: its last line is a signature.
 pub fn is_signed(text: &str) -> bool {
     text.lines().last().is_some_and(|l| l.starts_with(SIGNATURE))
@@ -853,6 +856,14 @@ impl Fake {
                         std::fs::write(p, data).unwrap();
                     }
                 }
+                out(0, "", "")
+            }
+            // the keys and their certificates, for root only
+            ["sbctl", "create-keys"] => {
+                let certificate = format!("{}/var/lib/sbctl/keys/db/db.pem", self.target);
+                std::fs::create_dir_all(Path::new(&certificate).parent().unwrap()).unwrap();
+                std::fs::write(&certificate, CERTIFICATE).unwrap();
+                std::fs::set_permissions(&certificate, std::os::unix::fs::PermissionsExt::from_mode(0o400)).unwrap();
                 out(0, "", "")
             }
             // sbctl sign [-s] [-o OUTPUT] FILE: the file signed, to OUTPUT or where it is; one that is not there fails
