@@ -992,8 +992,23 @@ fn session_name(text: &str) -> Option<String> {
     None
 }
 
-/// The sessions to offer: every file in `dir`, the configured one first. A configured command that is not a file is offered
-/// as itself.
+/// Yggdrasil's own session file: it stands in for a setting that names nothing there is.
+const OWN_SESSION: &str = "yggdrasil-compositor";
+
+/// Whether there is a program behind a session's command: the path it names, or the name in this program's PATH.
+fn startable(cmd: &[String]) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let runs = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    match cmd.first() {
+        Some(p) if p.contains('/') => runs(std::path::Path::new(p)),
+        Some(p) => std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| runs(&d.join(p)))),
+        None => false,
+    }
+}
+
+/// The sessions to offer: every file in `dir`, the configured one first. A configured command that is not a file is offered as
+/// itself when there is such a program. A setting that names neither (a desktop removed since, or `yggdrasil`, the session's name
+/// until 2026-11-29) is left out: it started nothing and each sign-in came back to this screen.
 pub fn sessions_in(dir: &std::path::Path, chosen: Option<&str>) -> Vec<Session> {
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
         .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "desktop")).collect())
@@ -1009,13 +1024,14 @@ pub fn sessions_in(dir: &std::path::Path, chosen: Option<&str>) -> Vec<Session> 
     }
     let chosen = chosen.map(str::trim).filter(|c| !c.is_empty());
     if let Some(c) = chosen {
-        let name = c.trim_end_matches(".desktop");
-        if let Some(i) = out.iter().position(|(stem, _)| stem == name) {
-            let first = out.remove(i);
-            out.insert(0, first);
-        } else {
-            let (cmd, env) = session_for(Some(c), dir);
-            out.insert(0, (String::new(), Session { name: c.to_string(), cmd, env }));
+        let at = |name: &str| out.iter().position(|(stem, _)| stem == name);
+        let (cmd, env) = session_for(Some(c), dir);
+        let first = match at(c.trim_end_matches(".desktop")) {
+            None if startable(&cmd) => Some((String::new(), Session { name: c.to_string(), cmd, env })),
+            i => i.or_else(|| at(OWN_SESSION)).map(|i| out.remove(i)),
+        };
+        if let Some(s) = first {
+            out.insert(0, s);
         }
     }
     let mut list: Vec<Session> = out.into_iter().map(|(_, s)| s).collect();
@@ -1286,6 +1302,34 @@ mod session_tests {
         assert_eq!(l.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Yggdrasil", "Hyprland", "Plasma (Wayland)"]);
         assert_eq!(super::hint_text(&l, 0, 1), "Yggdrasil session \u{b7} F2 to change");
         assert_eq!(super::hint_text(&l, 2, 2), "Plasma (Wayland) session \u{b7} F2 to change \u{b7} Up/Down: another user");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_setting_that_names_nothing_there_is_gives_yggdrasils_own_session() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("ygg-session-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let file = |stem: &str, name: &str, exec: &str| {
+            std::fs::write(d.join(stem).with_extension("desktop"), format!("[Desktop Entry]\nName={name}\nExec={exec}\n")).unwrap()
+        };
+        let names = |chosen: &str| sessions_in(&d, Some(chosen)).into_iter().map(|s| s.name).collect::<Vec<_>>();
+        file("hyprland", "Hyprland", "Hyprland");
+        // the name from before 2026-11-29, on a system that lacks the new session still: what there is
+        assert_eq!(names("yggdrasil"), ["Hyprland"]);
+        file("yggdrasil-compositor", "Yggdrasil", "/usr/bin/yggdrasil-compositor-session");
+        file("yggdrasil-safe", "Yggdrasil Safe Mode", "yggdrasil-safe");
+        for gone in ["yggdrasil", "plasma.desktop", "/opt/desktop/start --now", "../etc/x"] {
+            assert_eq!(names(gone), ["Yggdrasil", "Hyprland", "Yggdrasil Safe Mode"], "{gone}");
+        }
+        // a program, by its path or found in PATH, is offered as it is written
+        let own = d.join("my-session");
+        std::fs::write(&own, "#!/bin/sh\n").unwrap();
+        let own = own.to_string_lossy().into_owned();
+        assert_eq!(names(&own)[0], "Yggdrasil", "a file that cannot be run is no program");
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(names(&format!("{own} --flag"))[0], format!("{own} --flag"));
+        assert_eq!(names("sh -l")[0], "sh -l");
         let _ = std::fs::remove_dir_all(&d);
     }
 

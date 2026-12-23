@@ -11,6 +11,7 @@ use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
 use resvg::tiny_skia::Pixmap;
+use wayland_client::backend::WaylandError;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{wl_buffer::WlBuffer, wl_registry::WlRegistry, wl_shm, wl_shm::WlShm, wl_shm_pool::WlShmPool};
 use wayland_client::{delegate_noop, event_created_child, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
@@ -197,11 +198,12 @@ fn wait(st: &mut Cap, queue: &mut EventQueue<Cap>, deadline: Instant, done: impl
         let ms = left.as_millis().min(i32::MAX as u128) as i32;
         let ts = rustix::event::Timespec { tv_sec: (ms / 1000) as i64, tv_nsec: ((ms % 1000) as i64) * 1_000_000 };
         match rustix::event::poll(&mut pfd, Some(&ts)) {
-            Ok(n) if n > 0 => {
-                if guard.read().is_err() {
-                    return false;
-                }
-            }
+            Ok(n) if n > 0 => match guard.read() {
+                // only the server's own bookkeeping came (the number of an object given back is free again): wait on
+                Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(_) => return false,
+                Ok(_) => {}
+            },
             Ok(_) => drop(guard),
             Err(_) => return false,
         }
@@ -385,6 +387,40 @@ mod tests {
 
     fn want(key: &str, app: &str, title: &str) -> Want {
         Want { key: key.into(), app_id: app.into(), title: title.into(), once: false }
+    }
+
+    impl Dispatch<wayland_client::protocol::wl_callback::WlCallback, ()> for Cap {
+        fn event(
+            st: &mut Self,
+            _: &wayland_client::protocol::wl_callback::WlCallback,
+            _: wayland_client::protocol::wl_callback::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            st.constraints_done = true;
+        }
+    }
+
+    /// The server says on its own that the number of an object given back is free again: a wait goes on after it.
+    #[test]
+    fn a_wait_outlives_the_servers_own_bookkeeping() {
+        use std::io::Write;
+        let (ours, mut server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let conn = Connection::from_socket(ours).unwrap();
+        let mut queue = conn.new_event_queue::<Cap>();
+        // two callbacks, objects 2 and 3
+        let _asked = [conn.display().sync(&queue.handle(), ()), conn.display().sync(&queue.handle(), ())];
+        let message = |object: u32, opcode: u32, word: u32| [object, 12 << 16 | opcode, word].map(u32::to_ne_bytes).concat();
+        let server = std::thread::spawn(move || {
+            // wl_display.delete_id for the first, by itself; then the second one is done
+            server.write_all(&message(1, 1, 2)).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            server.write_all(&message(3, 0, 0)).unwrap();
+            server
+        });
+        assert!(wait(&mut Cap::default(), &mut queue, Instant::now() + Duration::from_secs(10), |st| st.constraints_done));
+        drop(server.join().unwrap());
     }
 
     #[test]

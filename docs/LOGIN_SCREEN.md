@@ -18,6 +18,8 @@ screen (Split by default). It talks to **greetd**, which runs PAM and starts the
   (e.g. `yggdrasil-compositor`); F2 on the login screen picks another when more are installed (by touch, the session
   drop-down: "Session and account by touch", below). The greeter starts its `Exec` and gives greetd the session's environment (`XDG_SESSION_TYPE=wayland`,
   `XDG_CURRENT_DESKTOP` and `XDG_SESSION_DESKTOP` from `DesktopNames`), as SDDM does.
+  A `session` that names neither a file there nor a program (a desktop removed since, or `yggdrasil`, the session's name until
+  2026-11-29) is not offered: Yggdrasil's own session comes first in its place, or the first one there is.
 - Accounts listed: user ids 1000 and up with a real shell.
 - A second question from PAM (a changed-password prompt, a second factor) is refused with a message; use a terminal for those.
 
