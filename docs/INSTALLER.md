@@ -1045,7 +1045,8 @@ set up only when all of this holds:
 - the firmware is in setup mode (no platform key enrolled: a firmware's "clear the Secure Boot keys" or "reset to setup mode"). The install
   never changes the firmware's keys itself during the install, and a computer with its factory keys enrolled is left as it is, with the reason;
 - on GRUB, the computer has a TPM 2.0 (`/sys/class/tpm/tpm0/tpm_version_major` is 2): GRUB 2.16 needs one under Secure Boot (below).
-  systemd-boot needs none: the firmware checks each unified kernel image whole, kernel, start-up image and command line together;
+  systemd-boot needs none: the firmware checks each unified kernel image's file, with the kernel, start-up image and command line inside it.
+  What the image's stub takes from outside that file is not checked: the OS's presets name the stub (Labyrinth's takes no start-up image, credentials or add-ons);
 - the new system has `sbctl` and no sbctl keys (`/var/lib/sbctl/keys`, or the older `/usr/share/secureboot/keys`; keys that came with the image
   are never reused, and a `WARN` says so). The folder `/var/lib/sbctl` alone is no sign of keys: sbctl's package hook makes it, with empty
   lists, in every image that has sbctl;

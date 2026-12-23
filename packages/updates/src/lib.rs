@@ -524,6 +524,18 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    /// The check runs its refresh under fakeroot, which nothing else brings: without it no update is ever offered (YGG-541).
+    #[test]
+    fn the_packages_that_check_bring_fakeroot() {
+        for package in ["yggdrasil-settings", "yggdrasil-agora"] {
+            let recipe = Path::new(env!("CARGO_MANIFEST_DIR")).join("../pkgbuilds").join(package).join("PKGBUILD");
+            let recipe = std::fs::read_to_string(&recipe).unwrap();
+            let depends =
+                recipe.split("\ndepends=(").nth(1).and_then(|r| r.split("\noptdepends=(").next()).expect("depends, then optdepends");
+            assert!(depends.contains("'fakeroot'"), "{package}: {depends}");
+        }
+    }
+
     #[test]
     fn update_lines_are_read() {
         let u = parse_updates("krita 5.3.4-1 -> 5.3.5-1\nvivaldi 7.0-1 -> 7.1-1 [ignored]\nnoise\nx 1 2 3\n", false);
