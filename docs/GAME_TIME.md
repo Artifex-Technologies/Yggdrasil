@@ -29,6 +29,13 @@ it within 5 minutes of the game ending. Nothing stays running.
 | counting in Settings > Storage > Free up space | Settings | how much room caches, the trash and old downloads take ([APPS_SETTINGS.md](APPS_SETTINGS.md)) | it reads the names and sizes of many files. Settings looks through /proc itself, with the same check, and goes on by itself within 5 seconds of the game's end |
 | the look at how full the drives are | the panel | the free space of each drive, every 10 minutes ([NOTIFICATIONS.md](NOTIFICATIONS.md), "When a drive is nearly full") | no pop-up over a game and nothing read for it; the panel looks through /proc itself, as above, and 10 minutes later again |
 
+## What leaves the graphics card
+
+The assistant's models stay on the graphics card for some minutes after a question (Sarina's take 6 to 7 GB), and a game that
+starts in that time would find a card that is mostly taken. So the panel tells the assistant to let go of it when a game's first
+window appears, and again when a spoken question asked during the game is over. It looks through /proc at those moments only,
+never on a timer. What it runs is `rest` in the assistant's integration file ([INTEGRATIONS.md](INTEGRATIONS.md)).
+
 ## What never waits
 
 | Unit | Why |
