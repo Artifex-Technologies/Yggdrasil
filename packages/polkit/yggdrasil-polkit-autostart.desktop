@@ -3,4 +3,5 @@ Type=Application
 Name=Yggdrasil authentication agent
 Comment=The password box for administrator rights
 Exec=/usr/bin/yggdrasil-polkit
+OnlyShowIn=Yggdrasil;
 NoDisplay=true
