@@ -325,6 +325,8 @@ fn run_watched(mut args: Vec<std::ffi::OsString>, cwd: Option<&Path>, on: &mut d
     args.insert(1, os("-bsp1"));
     let mut c = command(args, cwd)?;
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    // 7-Zip then takes away the archive it has not finished
+    die_with_parent(&mut c, libc::SIGTERM);
     let mut child = c.spawn().map_err(|e| format!("cannot run 7-Zip: {e}"))?;
     let (mut out, mut err) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
     // its errors are read beside its output, so a full pipe never stalls it
@@ -504,7 +506,7 @@ fn run_counting(mut c: Command, what: &str, watched: Option<&Path>, prog: &Progr
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut c, 0);
-    die_with_parent(&mut c);
+    die_with_parent(&mut c, libc::SIGKILL);
     let mut child = c.spawn().map_err(|e| format!("cannot run {what}: {e}"))?;
     // both pipes are read beside the wait, so a full pipe never stalls it
     let read = |mut r: Box<dyn Read + Send>| {
@@ -541,17 +543,17 @@ fn run_counting(mut c: Command, what: &str, watched: Option<&Path>, prog: &Progr
     Ok(Ran { ok: status.success(), code: status.code(), out: out.join().unwrap_or_default(), err: err.join().unwrap_or_default() })
 }
 
-/// The program `c` starts is killed when the thread that starts it ends: when Minos is killed or quits mid-extraction, the
+/// The program `c` starts gets `signal` when the thread that starts it ends: when Minos is killed or quits mid-extraction, the
 /// tool does not go on unpacking alone in its own process group (it would never be asked to stop). It refuses to start
 /// when Minos is already gone.
-fn die_with_parent(c: &mut Command) {
+fn die_with_parent(c: &mut Command, signal: libc::c_int) {
     #[cfg(target_os = "linux")]
     {
         let parent = std::process::id() as libc::pid_t;
         // SAFETY: prctl and getppid only, in the child between fork and exec (async-signal-safe)
         unsafe {
             std::os::unix::process::CommandExt::pre_exec(c, move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) != 0 {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, signal as libc::c_ulong) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
                 if libc::getppid() != parent {
@@ -562,7 +564,7 @@ fn die_with_parent(c: &mut Command) {
         }
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = c;
+    let _ = (c, signal);
 }
 
 /// Why Heimdall's file guard refused an archive, from the fields of its `--json` document (HEI-99), for a window to explain
@@ -1591,7 +1593,7 @@ pub(crate) mod tests {
         let mut child = std::thread::spawn(|| {
             let mut c = Command::new("sleep");
             c.arg("30");
-            die_with_parent(&mut c);
+            die_with_parent(&mut c, libc::SIGKILL);
             c.spawn().unwrap()
         })
         .join()
@@ -1605,6 +1607,33 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGKILL));
+    }
+
+    /// Closing the window while it compresses left half an archive under the final name.
+    #[test]
+    fn quitting_while_compressing_leaves_no_half_archive() {
+        if let Some(d) = std::env::var_os("MINOS_QUITS_IN") {
+            let d = Path::new(&d);
+            // as when the window is closed: the whole program ends, in the middle of it
+            let _ = create(&d.join("x.zip"), &[d.join("a.txt")], Format::Zip, &mut |_| std::process::exit(0));
+            panic!("7-Zip ended first");
+        }
+        let s = Scratch::new("quits");
+        std::fs::write(s.0.join("a.txt"), "a").unwrap();
+        // stopped by its signal, 7-Zip takes away what it wrote; killed, it cannot
+        let body = "#!/bin/sh\n[ $# = 1 ] && exit\ntrap 'rm \"$6\"; exit 255' TERM\necho half > \"$6\"\necho ' 5%'\ni=0; while [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done\n";
+        let quits = Command::new(std::env::current_exe().unwrap())
+            .args(["archive::tests::quitting_while_compressing_leaves_no_half_archive", "--exact"])
+            .env("MINOS_QUITS_IN", &s.0)
+            .env("MINOS_7Z", script(&s.0, "7zz", body))
+            .output()
+            .unwrap();
+        assert!(quits.status.success(), "{quits:?}");
+        let end = Instant::now() + Duration::from_secs(5);
+        while s.0.join("x.zip").exists() {
+            assert!(Instant::now() < end, "half an archive stays");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

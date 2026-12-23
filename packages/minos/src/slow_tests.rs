@@ -394,7 +394,8 @@ fn a_drive_that_is_slow_to_answer_does_not_hold_up_the_window() {
 /// The home with the drive in it, and the programs Minos starts.
 fn made_up(d: &Path, home: &Path) {
     let at = home.join("ProtonDrive");
-    for dir in ["ProtonDrive/letters/old", "ProtonDrive/photos", "Documents", ".config/rclone", ".config/minos"] {
+    for dir in ["ProtonDrive/letters/old", "ProtonDrive/photos", "Documents", ".config/rclone", ".config/minos", ".local/share/Trash/files"]
+    {
         std::fs::create_dir_all(home.join(dir)).unwrap();
     }
     for (f, text) in [
@@ -411,6 +412,7 @@ fn made_up(d: &Path, home: &Path) {
     }
     image::RgbaImage::new(8, 8).save(at.join("photos/a.png")).unwrap();
     std::os::unix::fs::symlink(at.join("letters"), home.join("Letters")).unwrap();
+    std::os::unix::fs::symlink(home.join(".local/share/Trash/files"), at.join("letters/old/bin")).unwrap();
     let runs = |p: &Path| std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
     runs(&at.join("start.sh"));
     let tab = |p: &str| SavedTab { path: home.join(p), pinned: false };
@@ -504,7 +506,7 @@ fn with_a_slow_drive(d: &Path) {
     w.step("Refresh", |w| w.act(vec![Action::Reload]), |w| w.lists(&all));
     let (old, packed) = (letters.join("old"), letters.join("old/box.zip"));
     let in_it = packed.join("inside.txt");
-    w.step("a folder with an archive", |w| w.act(vec![Action::Go(0, old.clone())]), |w| w.lists(&["box.zip"]));
+    w.step("a folder with an archive", |w| w.act(vec![Action::Go(0, old.clone())]), |w| w.lists(&["bin", "box.zip"]));
     w.step("the archive chosen", |w| w.click(w.row(&packed), Primary), |w| w.says("Only in Proton Drive"));
     w.step("the archive's menu", |w| w.click(w.row(&packed), Secondary), |w| w.says("Extract here"));
     w.step("its menu closed", |w| w.draw(vec![key(egui::Key::Escape)]), |w| !w.says("Extract here"));
@@ -515,9 +517,15 @@ fn with_a_slow_drive(d: &Path) {
     w.step(
         "a file in it copied and pasted",
         |w| w.act(vec![Action::Copy(vec![in_it.clone()]), Action::Go(0, old.clone()), Action::Paste(0)]),
-        |w| w.says("box.zip: ") && w.lists(&["box.zip"]),
+        |w| w.says("box.zip: ") && w.lists(&["bin", "box.zip"]),
     );
     w.step("Extract here", |w| w.act(vec![Action::ExtractHere(vec![packed.clone()])]), |w| w.says("3 failed"));
+    w.step(
+        "a file let go on a link into the Trash",
+        |w| w.act(vec![Action::Move(vec![home.join("Documents/four.txt")], old.join("bin"))]),
+        |w| w.says("Moved 1 item to the Trash"),
+    );
+    assert!(home.join(".local/share/Trash/info/four.txt.trashinfo").exists(), "it has no record");
     w.step("Back out of it", |w| w.act(vec![Action::Back(0), Action::Back(0), Action::Back(0)]), |w| w.lists(&all));
     w.step("a folder opened", |w| w.act(vec![Action::Go(0, letters.clone())]), |w| w.lists(&inside));
     w.step("a link opened", |w| w.act(vec![Action::Go(0, link.clone())]), |w| w.tab().dir() == link && w.lists(&inside));
@@ -588,6 +596,9 @@ fn with_a_slow_drive(d: &Path) {
         },
         |w| w.says("Moved 2 items to the Trash") && w.lists(&all),
     );
+    let bin = yggdrasil_trash::drive_roots(&at)[1].join("files");
+    w.step("Empty Trash on the drive", |w| w.act(vec![Action::EmptyTrash(bin)]), |w| w.says("Delete the 2 items"));
+    w.app.trash_ask = None;
     let tabs = w.app.panes[0].tabs.len();
     w.step(
         "Enter on a file and a folder",

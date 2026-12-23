@@ -58,7 +58,9 @@ for good after the same ask (never through the normal trash; a link on the way i
 items have no record of their own: restore the folder), and in the trash and in such a folder Cut, Paste and Rename are not shown
 in the bar or the right-click menu, and Ctrl+X, Ctrl+V and F2 do nothing (an item's record is found by its name, so with another
 name it could not be put back). Files let go on the trash, or on a folder that is a link to it, go the way of Delete, each with
-its record; with Ctrl held nothing is copied there and the status line says so. What is dragged out of the trash into another
+its record; with Ctrl held nothing is copied there and the status line says so. Nothing is unpacked, compressed or made there
+either, as it would have no record: the menu in the trash does not offer it, and in a folder that is a link into a trash the
+status line says why. What is dragged out of the trash into another
 folder takes its record along. Code: `empty_trash`, `delete_from_trash` and `restore_from_trash` in
 `src/fileops.rs`. **Known limitations:** a restore from the home trash to another filesystem
 that cannot move a file without the risk of replacing one (no `RENAME_NOREPLACE`) fails and leaves the item in the trash. In split view each pane has its own tabs, navigation row and command
@@ -259,7 +261,7 @@ move that fails partway names what was already moved). Cancel kills the tool and
 group of its own), removes the hidden folder, and removes the new folder when Extract to a new folder made it and it is still
 empty; so does any failure or refusal. Files that were in the destination are never touched. Quitting Minos stops a running
 extraction or copy and waits up to 3 s for it, and for the drive; the tool is also started with `PR_SET_PDEATHSIG`, so a Minos that is
-killed leaves no tool unpacking on, and the hidden folders a killed Minos left (`.minos-extracting-PID-N` of a process that is
+killed leaves no tool unpacking on, an archive that is being made is given up with it and removed, and the hidden folders a killed Minos left (`.minos-extracting-PID-N` of a process that is
 gone; never a link) are removed the next time something is extracted into that folder. When it ends the status line says
 "Extracted NAME" (or "Extracted to FOLDER"), "Stopped extracting NAME", "Not unpacked: NAME" for a refusal (its reason is in
 the pop-up below; the panel's line says only "Not unpacked"), or the reason it failed, which is listed in the panel

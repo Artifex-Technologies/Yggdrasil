@@ -404,6 +404,11 @@ fn open_event_viewer() -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a file can be made beside `input`.
+fn beside(input: &Path) -> Result<(), String> {
+    input.parent().map_or(Ok(()), fileops::refuse_trash).map_err(|e| e.to_string())
+}
+
 /// What is asked before something is deleted for good. Only what was there or chosen when asking goes.
 enum TrashAsk {
     /// All that the trash at this place holds.
@@ -1054,6 +1059,8 @@ fn entry_interact(
 
     let targets: Vec<PathBuf> = if selected.contains(&e.path) { selected.iter().cloned().collect() } else { vec![e.path.clone()] };
     r.context_menu(|ui| {
+        // nothing is cut out of the trash, and nothing pasted or made in it; what is in it keeps its name: its record is found by that
+        let in_bin = in_trash_tree(&e.path);
         if e.is_dir {
             if ui.button("Open").clicked() {
                 actions.push(Action::Go(cx.pi, e.path.clone()));
@@ -1079,13 +1086,11 @@ fn entry_interact(
             }
             // Privacy: one file at a time, on this computer (not inside an archive, not a cloud file not downloaded yet)
             let local = !matches!(drive_avail(cx.st, e), Some(cloud::Avail::Cloud | cloud::Avail::Partial));
-            if targets.len() == 1 && e.usage.is_none() && !archive::inside(&e.path) && local {
+            if targets.len() == 1 && e.usage.is_none() && !archive::inside(&e.path) && local && !in_bin {
                 privacy_menu(ui, e, actions);
             }
         }
         ui.separator();
-        // nothing is cut out of the trash or pasted into it, and what is in it keeps its name: its record is found by that
-        let in_bin = in_trash_tree(&e.path);
         if !in_bin && ui.button("Cut").clicked() {
             actions.push(Action::Cut(targets.clone()));
             ui.close();
@@ -1135,7 +1140,7 @@ fn entry_interact(
             ui.close();
         }
         // Archives (7-Zip): extract from one, or compress the selection into one.
-        if e.usage.is_none() && !places::is_this_pc(&e.path) {
+        if e.usage.is_none() && !places::is_this_pc(&e.path) && !in_bin {
             let inside = archive::inside(&e.path);
             if !e.is_dir && archive::opens(&e.path) {
                 ui.separator();
@@ -2946,13 +2951,24 @@ impl App {
             if !fileops::drop_allowed(&paths, &dest) {
                 continue;
             }
-            if let Some(paths) = trash::dropped(&paths, &dest) {
-                self.drop_in_trash(ctx, paths, !moved);
-                continue;
-            }
             let mv = moved && same_drive(paths.first(), &dest);
-            self.start_transfer(ctx, paths, dest, mv);
+            self.let_go(ctx, paths, dest, mv, !moved);
         }
+    }
+
+    /// What was let go on the folder `dest` is copied or moved there, or deleted when that is a trash (`copy`: the original was to
+    /// stay). It can be one by a link, which only its drive knows.
+    fn let_go(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, dest: PathBuf, mv: bool, copy: bool) {
+        let (items, to, c) = (paths.clone(), dest.clone(), ctx.clone());
+        self.ask_drive(
+            ctx,
+            "",
+            move || trash::dropped(&items, &to),
+            move |app, trash| match trash {
+                Some(items) => app.drop_in_trash(&c, items, copy),
+                None => app.start_transfer(&c, paths, dest, mv),
+            },
+        );
     }
 
     /// Copy or move these into `dest` on a worker thread, merging with what is there and asking about every
@@ -2995,10 +3011,10 @@ impl App {
         self.reload_all();
     }
 
-    /// What is let go on a trash goes the way of Delete, so that it gets a record and replaces nothing. A copy is not made: Delete
-    /// would take the original.
+    /// What is let go on a trash goes the way of Delete, so that it gets a record and replaces nothing. A copy is not made, nor
+    /// is anything taken out of an archive for it: Delete would take the original.
     fn drop_in_trash(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, copy: bool) {
-        if copy {
+        if copy || paths.iter().any(|p| archive::inside(p)) {
             self.status = format!("Nothing is copied into the {}", self.st.layout.trash_name());
         } else if !paths.is_empty() {
             self.send_to_trash(ctx, paths);
@@ -3010,6 +3026,7 @@ impl App {
     fn start_scrub(&mut self, ctx: &egui::Context, input: PathBuf) {
         let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let start = move || {
+            beside(&input)?;
             let out = privacy::scrubbed_path(&input, &|p| p.symlink_metadata().is_ok());
             privacy::Running::start(&input, &out).map(|r| (r, out))
         };
@@ -3132,6 +3149,7 @@ impl App {
     fn start_strip(&mut self, ctx: &egui::Context, input: PathBuf) {
         let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let start = move || {
+            beside(&input)?;
             let out = privacy::clean_path(&input, &|p| p.symlink_metadata().is_ok());
             privacy::Stripping::start(&input, &out).map(|r| (r, out))
         };
@@ -3176,8 +3194,11 @@ impl App {
         self.ask_drive(
             ctx,
             &format!("Compressing {file}"),
-            move || fileops::unique_path(&parent, &file),
-            move |app, dest| app.compress_into(&c, dest, paths, format),
+            move || fileops::refuse_trash(&parent).map(|()| fileops::unique_path(&parent, &file)),
+            move |app, dest| match dest {
+                Ok(dest) => app.compress_into(&c, dest, paths, format),
+                Err(e) => app.status = format!("Compress failed: {e}"),
+            },
         );
     }
 
@@ -3461,13 +3482,20 @@ impl App {
 
     /// Ask before the trash at `root` is emptied (once, naming how many items go: those it holds now, nothing trashed after the
     /// ask), or say there is nothing to empty.
-    fn ask_empty_trash(&mut self, root: PathBuf) {
-        let items = fileops::trash_items(&root);
-        if items.is_empty() {
-            self.status = format!("The {} is already empty", trash::name(&root, self.st.layout.trash_name()));
-        } else {
-            self.trash_ask = Some(TrashAsk::Empty(root, items));
-        }
+    fn ask_empty_trash(&mut self, ctx: &egui::Context, root: PathBuf) {
+        let (name, at) = (trash::name(&root, self.st.layout.trash_name()), root.clone());
+        self.ask_drive(
+            ctx,
+            &format!("Looking into the {name}"),
+            move || fileops::trash_items(&at),
+            move |app, items| {
+                if items.is_empty() {
+                    app.status = format!("The {name} is already empty");
+                } else {
+                    app.trash_ask = Some(TrashAsk::Empty(root, items));
+                }
+            },
+        );
     }
 
     /// Ask before items of a trash are deleted for good (once; a single item is named).
@@ -4055,10 +4083,6 @@ impl App {
                 Action::Paste(p) => {
                     let Some((paths, cut)) = self.clipboard.clone() else { continue };
                     let dest = self.panes[p].tabs[self.panes[p].active].dir();
-                    // nothing is pasted into the trash
-                    if fileops::leads_into_trash(&dest) {
-                        continue;
-                    }
                     if places::is_virtual(&dest) {
                         self.status = "Open a drive or folder to paste into".into();
                         continue;
@@ -4070,7 +4094,20 @@ impl App {
                     if cut {
                         self.clipboard = None;
                     }
-                    self.start_transfer(ctx, paths, dest, cut);
+                    let (to, c) = (dest.clone(), ctx.clone());
+                    self.ask_drive(
+                        ctx,
+                        "",
+                        move || fileops::leads_into_trash(&to),
+                        move |app, trash| {
+                            if !trash {
+                                app.start_transfer(&c, paths, dest, cut);
+                            } else if cut {
+                                // nothing is pasted into the trash: what was cut can still go elsewhere
+                                app.clipboard.get_or_insert((paths, cut));
+                            }
+                        },
+                    );
                 }
                 Action::Move(paths, dest) => {
                     if places::is_virtual(&dest) {
@@ -4083,10 +4120,6 @@ impl App {
                     }
                     // Like Windows: the same drive moves, another drive copies; Shift forces a move, Ctrl a copy.
                     let m = ctx.input(|i| i.modifiers);
-                    if let Some(paths) = trash::dropped(&paths, &dest) {
-                        self.drop_in_trash(ctx, paths, m.command && !m.shift);
-                        continue;
-                    }
                     let mv = if m.shift {
                         true
                     } else if m.command {
@@ -4094,7 +4127,7 @@ impl App {
                     } else {
                         same_drive(paths.first(), &dest)
                     };
-                    self.start_transfer(ctx, paths, dest, mv);
+                    self.let_go(ctx, paths, dest, mv, m.command && !m.shift);
                 }
                 Action::Rename(path) if archive::inside(&path) => {
                     self.status = "Items inside an archive cannot be renamed".into();
@@ -4124,7 +4157,7 @@ impl App {
                 Action::Trash(paths) => self.send_to_trash(ctx, paths),
                 Action::EmptyTrash(folder) => {
                     if let Some(root) = fileops::trash_of(&folder) {
-                        self.ask_empty_trash(root);
+                        self.ask_empty_trash(ctx, root);
                     }
                 }
                 Action::NewFolder(p) => {
@@ -5472,10 +5505,10 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
-        // a rename or a move to the trash on a slow drive is let finish, for a while
+        // a rename or a move to the trash on a slow drive is let finish, for a while, and so is what is asked after it
         let end = Instant::now() + Duration::from_secs(3);
-        for rx in std::mem::take(&mut self.asked) {
-            if let Ok(then) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        while !self.asked.is_empty() {
+            if let Ok(then) = self.asked.remove(0).recv_timeout(end.saturating_duration_since(Instant::now())) {
                 then(self);
             }
         }
@@ -5575,10 +5608,12 @@ mod out_of_archive_tests {
         let end = Instant::now() + Duration::from_secs(20);
         loop {
             let listing = at_once(|| {
+                app.poll_asked();
                 app.poll_transfer(&ctx);
+                app.poll_compress();
                 app.panes[0].poll_watch(false)
             });
-            if app.transfers.idle() && !listing {
+            if app.transfers.idle() && app.asked.is_empty() && app.compressing.is_empty() && !listing {
                 return;
             }
             assert!(Instant::now() < end, "it did not end: {}", app.status);
@@ -5713,6 +5748,76 @@ mod out_of_archive_tests {
         settle(&mut app);
         assert_eq!(app.status, format!("Extracted to {}", d.join("quick").display()));
         assert!(d.join("quick/note.txt").is_file() && d.join("quick/docs/deep.txt").is_file() && !d.join("quick (2)").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What is in a trash without a record cannot be restored, and its name is taken: only Delete puts something there. A link that
+    /// leads into a trash is no way around that.
+    #[test]
+    fn nothing_gets_into_a_trash_without_a_record() {
+        let Some((d, mut app)) = window("bin", &["quick.7z", "other.7z"]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let files = yggdrasil_trash::drive_roots(&d)[1].join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::rename(d.join("quick.7z"), files.join("quick.7z")).unwrap();
+        std::os::unix::fs::symlink(&files, d.join("link")).unwrap();
+        let mut faults = vec![];
+        for (way, dir) in [("in the trash", files.clone()), ("through a link", d.join("link"))] {
+            app.panes[0].cur().navigate(dir.clone(), Sort::default(), false);
+            let (packed, plain) = (dir.join("quick.7z"), d.join("src/note.txt"));
+            let one = packed.join("note.txt");
+            for (what, copied, a) in [
+                ("Extract here", None, Action::ExtractHere(vec![packed.clone()])),
+                ("Extract to a new folder", None, Action::ExtractTo(vec![packed.clone()])),
+                ("one file extracted", None, Action::ExtractTo(vec![one.clone()])),
+                ("Compress", None, Action::Compress(vec![packed.clone()], Format::Zip)),
+                ("Remove hidden info", None, Action::Privacy(privacy::Entry::RemoveHidden, packed.clone())),
+                ("Scrub sounds", None, Action::Privacy(privacy::Entry::ScrubSounds, packed.clone())),
+                ("New folder", None, Action::NewFolder(0)),
+                ("New file", None, Action::NewFile(0)),
+                ("a file pasted", Some(&plain), Action::Paste(0)),
+                ("a file pasted out of an archive", Some(&one), Action::Paste(0)),
+                ("a file dragged out of an archive", None, Action::Move(vec![d.join("other.7z/note.txt")], dir.clone())),
+            ] {
+                app.clipboard = copied.map(|p| (vec![p.clone()], false));
+                app.status = "-".into();
+                quick(&mut app, a);
+                settle(&mut app);
+                let there: Vec<_> = std::fs::read_dir(&files).unwrap().map(|e| e.unwrap().file_name()).collect();
+                if there != ["quick.7z"] {
+                    faults.push(format!("{what} {way}: {there:?}"));
+                    for name in there.iter().filter(|n| *n != "quick.7z") {
+                        let p = files.join(name);
+                        let _ = std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir_all(&p));
+                    }
+                }
+                let why = ["takes only what is deleted", "Nothing is copied into the", "Open a normal folder first"];
+                if copied.is_none() && !why.iter().any(|w| app.status.contains(w)) {
+                    faults.push(format!("{what} {way} says: {}", app.status));
+                }
+            }
+            app.clipboard = Some((vec![plain.clone()], true));
+            quick(&mut app, Action::Paste(0));
+            settle(&mut app);
+            assert!(app.clipboard.is_some() && plain.exists(), "what was cut is still to be pasted elsewhere");
+        }
+        assert!(faults.is_empty(), "{faults:#?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Closing the window waits a little for what a slow drive was asked, and for what that asks in its turn: what is let go on a
+    /// link into the trash is asked about first, and then deleted.
+    #[test]
+    fn closing_the_window_lets_a_slow_question_and_the_next_one_finish() {
+        let Some((d, mut app)) = window("closing", &[]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let slowly = || std::thread::sleep(later::MOMENT * 2);
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (ctx, said) = (egui::Context::default(), done.clone());
+        let c = ctx.clone();
+        app.ask_drive(&ctx, "", slowly, move |app, ()| {
+            app.ask_drive(&c, "", slowly, move |_, ()| said.store(true, std::sync::atomic::Ordering::Relaxed));
+        });
+        eframe::App::on_exit(&mut app);
+        assert!(done.load(std::sync::atomic::Ordering::Relaxed), "the second one was dropped");
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -229,8 +229,9 @@ impl Job {
         std::thread::spawn(move || {
             // before anything is written there, and the folder it goes to may still have to be made. What is opened is only for now
             let there = || spec.dest.ancestors().find(|d| d.exists()).unwrap_or(&spec.dest);
+            let allowed = if spec.put == Put::Open { Ok(()) } else { fileops::refuse_trash(there()) };
             let place = (spec.put != Put::Open).then(|| drive.place(there()));
-            let r = archive::extract_with_progress(&spec, &p);
+            let r = allowed.map_err(|e| e.to_string()).and_then(|()| archive::extract_with_progress(&spec, &p));
             let r = r.and_then(|out| place.map_or(Ok(()), |place| fileops::write_out(place, &p, drive)).map(|()| out));
             let _ = tx.send(TEvent::Extracted(r));
             c.request_repaint();

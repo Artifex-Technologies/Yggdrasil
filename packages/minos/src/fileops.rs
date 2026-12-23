@@ -1200,7 +1200,7 @@ fn remove_original(src: &Path, was: &Stamp) -> Result<(), String> {
 
 pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
     refuse_root(path)?;
-    if trash_of(path).is_some() {
+    if trash_of(path).is_some() || path.parent().is_some_and(leads_into_trash) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "in the trash it keeps its name, or it could not be put back"));
     }
     if new_name.is_empty() || new_name.contains('/') || new_name.contains('\\') || new_name == "." || new_name == ".." {
@@ -1215,12 +1215,14 @@ pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
 }
 
 pub fn new_folder(dir: &Path) -> io::Result<PathBuf> {
+    refuse_trash(dir)?;
     let p = unique_path(dir, "New folder");
     std::fs::create_dir(&p)?;
     Ok(p)
 }
 
 pub fn new_file(dir: &Path) -> io::Result<PathBuf> {
+    refuse_trash(dir)?;
     let p = unique_path(dir, "New file");
     std::fs::File::create_new(&p)?;
     Ok(p)
@@ -1239,11 +1241,20 @@ pub fn trash_of(p: &Path) -> Option<PathBuf> {
     trash_root().filter(|r| p.starts_with(r)).or_else(on_drive)
 }
 
-/// Whether what is put into `dir` lands in a trash, also when `dir` is a link that leads into one.
+/// Whether what is put into `dir` lands in a trash, also when `dir` is a link that leads into one. The drive is asked, and a slow
+/// one takes its time.
 pub fn leads_into_trash(dir: &Path) -> bool {
     let home = || trash_root().and_then(|r| r.canonicalize().ok());
     let leads = |d: PathBuf| trash_of(&d).is_some() || home().is_some_and(|r| d.starts_with(r));
-    trash_of(dir).is_some() || (!crate::places::may_stall(dir) && dir.canonicalize().is_ok_and(leads))
+    trash_of(dir).is_some() || dir.canonicalize().is_ok_and(leads)
+}
+
+/// Nothing is made in a trash or in a folder that leads into one: it would have no record to be restored by.
+pub fn refuse_trash(dir: &Path) -> io::Result<()> {
+    if leads_into_trash(dir) {
+        return Err(io::Error::other("this folder is a trash, which takes only what is deleted"));
+    }
+    Ok(())
 }
 
 /// Whether `dir` is a folder that holds trashed files (the dock's Trash opens the home trash's).
