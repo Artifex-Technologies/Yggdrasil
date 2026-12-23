@@ -44,15 +44,16 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   with dots, is painted over the sidebar or over other words, or cannot be seen whole by scrolling, whether it is out of reach or
   a box, something painted or another control hides it. It also fails when a control is too small to press or has no name for a
   screen reader: what is set in it, an example of what goes in it and the unit after a number are none. A row names its control
-  after its title; one outside a row gets its name with `accessible_name`. It finds the pages by itself: each in
-  `PAGES`, on each made-up system in `tests/fixtures`, then every page that a row or an (i) opens and what every button ending in
-  "…" asks; it unfolds what is folded and opens every drop-down, menu and colour. A page that looks the same on several of the
-  systems is laid out once. What nothing of these leads to is listed in `more` there, the two small windows with the graphics
-  card's and the processor's readings in `readouts`, and a window over a page that was never laid out fails the test too; a state
-  drawn inside a page is not missed by itself. Known not to be laid out: the folders chosen for an app, the form for a device's
-  name, the wired network, a laptop's Cooling, a mouse's DPI and polling rate, the note with "Set again" on Fonts and an alert's
-  explanation with its link (in both, words and a button share one line that wraps, which the test takes for words over a
-  button). A test of the test plants things that are out of the window, hidden or without a name, and expects each to be found.
+  after its title; one outside a row gets its name with `accessible_name`. It finds the pages by itself: each in `PAGES`, on
+  each made-up system in `tests/fixtures` with the integration files in `tests/os` (never this computer's own; one system has
+  none), then every page that a row or an (i) opens and what every button ending in "…" asks; it unfolds what is folded and
+  opens every drop-down, menu and colour. A page that looks the same on several of the systems is laid out once. What nothing of
+  these leads to is listed in `more` there, the two small windows with the graphics card's and the processor's readings in
+  `readouts`, and a window over a page that was never laid out fails the test too; a state drawn inside a page is not missed by
+  itself. Known not to be laid out: the folders chosen for an app, the form for a device's name, the wired network, a laptop's
+  Cooling, a mouse's DPI and polling rate, the note with "Set again" on Fonts and an alert's explanation with its link (in both,
+  words and a button share one line that wraps, which the test takes for words over a button). A test of the test plants things
+  that are out of the window, hidden or without a name, and expects each to be found.
 - **General** is the page Settings opens on: About, Software Update (below; the system's version beside it), Storage (each disk's use, read when the page opens, and Free up space: [The pages](#the-pages)), Date & Time, Keyboard (Peripherals > Keyboard) and
   Language & Region (`localectl`: the system's language for every account, and a separate format region when there is one).
   About and Date & Time moved here from the sidebar; the search still finds them, and `yggdrasil-settings about`,

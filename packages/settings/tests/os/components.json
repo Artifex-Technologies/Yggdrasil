@@ -1,0 +1,6 @@
+{"components": [
+  {"id": "steam", "name": "Steam and Proton", "packages": ["steam", "gamemode"],
+   "description": "Steam, Valve's Proton (ships inside Steam), Proton-CachyOS, umu, GameMode, MangoHud, and the 32-bit Vulkan driver for this computer's graphics chips."},
+  {"id": "example", "name": "Example Office with a Rather Long Name", "packages": ["example-office"], "description": "Texts, tables and slides."},
+  {"id": "sarina", "name": "Sarina", "pkgbuild": "sarina-git", "description": "The assistant."}
+]}

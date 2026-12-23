@@ -1210,6 +1210,9 @@ fn child() {
     let Some(laid_out) = std::env::var_os(CHILD).map(PathBuf::from) else { return };
     let system = PathBuf::from(std::env::var_os("YGGDRASIL_SETTINGS_FIXTURE").unwrap());
     let system = system.file_stem().unwrap().to_str().unwrap();
+    // before anything asks: their operating system is made up too (tests/os), and one has none that says anything
+    let os = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/os");
+    yggdrasil_conf::integrations::read_from(if system == "displays-single" { vec![] } else { vec![os] });
     let start = Instant::now();
     let mut places: Vec<Place> = PAGES.iter().map(|(page, ..)| Place::new(*page, "", None)).collect();
     let mut shown = HashMap::new();
@@ -1322,7 +1325,8 @@ fn readouts(ctx: &egui::Context, how: &str, more: &[Vec2]) {
     }
 }
 
-/// A made-up home for `system` under `work`: the pictures' (tests/screenshots/home), two apps, and for some the other layout.
+/// A made-up home for `system` under `work`: the pictures' (tests/screenshots/home), two apps, the operating system's list of
+/// optional software (tests/os), and for some the other layout.
 fn home(work: &Path, system: &str) -> PathBuf {
     fn copy(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
@@ -1336,7 +1340,9 @@ fn home(work: &Path, system: &str) -> PathBuf {
         }
     }
     let home = work.join(system);
-    copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/screenshots/home"), &home);
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    copy(&here.join("../../tests/screenshots/home"), &home);
+    std::fs::copy(here.join("tests/os/components.json"), home.join("components.json")).unwrap();
     let apps = home.join(".local/share/applications");
     std::fs::create_dir_all(&apps).unwrap();
     for (id, name) in [("org.example.Studio", "Example Studio"), ("org.example.Notes", "Example Notes with a Rather Long Name")] {
