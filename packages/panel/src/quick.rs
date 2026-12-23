@@ -314,6 +314,11 @@ pub fn fixture_space(point: &std::path::Path) -> Option<Option<(u64, u64)>> {
     Some(drive.and_then(|d| Some((d.get(0)?.as_u64()?, d.get(1)?.as_u64()?))))
 }
 
+/// Where a stand-in for the security monitor's API listens (`"monitor": "127.0.0.1:PORT"`).
+pub fn fixture_monitor() -> Option<String> {
+    Some(fixture()?.get("monitor")?.as_str()?.to_string())
+}
+
 /// Quick settings' own readings with the fixture's over them; true when it names the networks and the devices (none are read
 /// then).
 fn fixture_quick(q: &mut QSnap) -> bool {

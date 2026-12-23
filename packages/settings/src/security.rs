@@ -585,6 +585,10 @@ mod tests {
         assert_eq!(r.infected, vec!["/tmp/a: Eicar-Signature".to_string()]);
         assert!(r.summary.starts_with("scanned 3 files"));
         assert!(r.error.is_empty());
+        // a file past ClamAV's limits: the scan ran and found nothing (Heimdall's docs/CONTRACTS.md)
+        let last = "scanned 3 files in 1s: 0 infected, 0 could not be scanned, 1 not scanned in full";
+        let part = parse_scan(&format!("{last}\n"), "could not scan /tmp/a in full: ClamAV stopped at a limit\n", 0);
+        assert_eq!(part, ScanReport { infected: vec![], summary: last.into(), error: String::new() });
         let e = parse_scan("", "scan-files: ClamAV is not installed\n", 2);
         assert!(e.error.contains("not installed"));
     }

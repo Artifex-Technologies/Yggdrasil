@@ -84,6 +84,7 @@ own_builds = /usr/share/labyrinth/pkgbuilds           # one folder per package t
 edition = labyrinth                # optional: which entries of a shared catalog apply (default: ID in /etc/os-release)
 devices = /usr/share/labyrinth/installer-extras.json  # optional: the device list (the installer's extras format, INSTALLER.md)
 first_login = /var/lib/labyrinth/first-login-components.json   # optional: what the OS still installs by itself at the first login
+joined = /usr/bin/labyrinth-apps joined               # optional: prints the packages that belong to the OS and that an update shall bring here
 ```
 
 Without one, Agora lists only the sources the user adds (each marked as not reviewed) and Flathub.
@@ -102,6 +103,20 @@ when a USB device is plugged in and at sign-in, the entries whose `chosen_if_usb
 computer and whose components are not installed are offered in one notification (Install, through `component install ID...` and
 AGORA_SUDO; or Don't ask again). Components in the `first_login` list are left to the OS. The list is the installer's own file, so
 the devices are named in one place.
+
+With `joined`, a system that was installed earlier also gets what became part of the OS later: an update brings newer versions
+of the packages a system has, never a package that is new to it. The command prints those packages, one name a line, and
+nothing when there are none. What must stay away is the command's to know, and it leaves that out: what was removed on this
+system, a package that would bring something removed back because it needs it, and what `IgnorePkg` or `IgnoreGroup` in
+`/etc/pacman.conf` names (the install answers pacman's questions with yes, the one about an ignored package too). When it cannot
+tell, it says why on standard error and ends with an exit code other than 0, and nothing it printed counts. Agora runs it
+directly, as the signed-in user, at each look for updates and again after a full update, because the command and what it knows
+come with updates too. Of what it prints, plain package names that a repository has count; Agora's Updates page lists them and
+its full update installs them last ([MARKETPLACE.md](MARKETPLACE.md), "Updates"). Settings runs it with each check of Software
+Update and says how many wait when there is no update. The key may stand in a `packages` file of its own beside the one that
+names the catalog, for an OS whose command comes with another package than that file (Labyrinth's is `labyrinth-tools.conf`): the
+first file that has the key counts, and Agora reads the other keys from the first `packages` file, so this one is named to sort
+after it.
 
 ### `security` (a security monitor)
 
@@ -133,7 +148,9 @@ Heimdall) is shown there as the names with the ID beside them, small. A click on
 `https://attack.mitre.org/techniques/<ID with "." as "/">/`; nothing is fetched otherwise. Both are untrusted: an ID that is not
 `T` and four digits (with `.` and three more for a sub-technique) is dropped, a name is plain text without control or direction
 characters, at most 120 characters, and at most 8 are shown. The panel turns them into notifications under `name`
-(Settings > Notifications chooses how many); Settings > Security gets a page named `name` with the state, alerts, new connections,
+(Settings > Notifications chooses how many; a critical one raised before the sign-in too, once, unless `GET /v1/quarantine` lists
+the file it names in `sha256` as `released`, or as `immune` with a later `confirmed`); a monitor that raises a critical alert again
+for what it already told gives both the same `since` in its fields, or it pops up again; Settings > Security gets a page named `name` with the state, alerts, new connections,
 the quarantine, the scan, what the automatic scans skip (`scan_exclude`: Settings edits the user's own file itself, keeping its
 comment lines, and leaves a file that is not UTF-8 alone), the declared controls and, while the assistant is contained, a "Restore and release" button, and what the monitor holds in its own quarantine with Release and It's malware. Each part appears only when its key is there.
 
@@ -366,7 +383,8 @@ boot_menu = the two newest restore points from before an update (the fresh insta
 Safe Mode's menu ([SAFE_MODE.md](SAFE_MODE.md)) offers **Undo the last update** when a file of this kind names `undo_update`: the
 command is run with pkexec (the administrator's password, as for any change to the system) in the menu's terminal, so it can
 say what it will do and ask before it does it. How the update is undone is the operating system's business (a snapshot of
-the whole system, older packages); Yggdrasil only starts the command. Without such a file the entry is not in the menu.
+the whole system, older packages); Yggdrasil only starts the command. What Agora's Update all installs after an update has no
+snapshots of its own ([CONTRACTS.md](CONTRACTS.md)): it goes with that update. Without such a file the entry is not in the menu.
 
 Settings > Restore points uses the same file to say how to go back to a restore point, and names only what the file says the
 system has; it runs none of these commands:

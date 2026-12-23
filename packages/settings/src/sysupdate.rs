@@ -7,9 +7,11 @@
 //! - **Check**: Agora's own checker (packages/updates, shared): a private pacman database in the session's runtime folder is
 //!   refreshed without root, as checkupdates does, so pacman's own databases are never written or locked and a terminal's
 //!   `pacman -Syu` works as before. It runs when the page opens if the last check is more than 15 minutes old and updates are
-//!   not paused, and on "Check for updates"; never in the background, never on a timer.
+//!   not paused, and on "Check for updates"; never in the background, never on a timer. It also asks the operating system which
+//!   packages joined it and are not here (`joined`): without any update they are what waits ("1 new package available").
 //! - **Kept** between openings in `$XDG_STATE_HOME/yggdrasil/system-updates` (`~/.local/state`; a few lines: "checked
-//!   SECONDS", "download BYTES", "offline" when the list is not the servers' own, with "not-refreshed" or "not-asked" after it when that is not theirs to answer for, then one "name old -> new SIZE REPO" per update),
+//!   SECONDS", "download BYTES", "offline" when the list is not the servers' own, with "not-refreshed" or "not-asked" after it
+//!   when that is not theirs to answer for, "joined N" when some packages did, then one "name old -> new SIZE REPO" per update),
 //!   so the page shows the last answer at once. An answer given while another update check was still running (busy) is
 //!   shown but not kept: the next opening shows the answer kept before, and checks as it would for that one (missing
 //!   or over 15 minutes old, and updates not paused). Only Settings reads or writes the file, and it is not in the cache, which
@@ -33,6 +35,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use yggdrasil_conf::integrations::{self, Integration};
 use yggdrasil_updates::history::{self, Transaction};
 use yggdrasil_updates::{add_sizes, parse_download, parse_updates, Asked, Update};
 
@@ -64,6 +67,8 @@ pub struct State {
     /// Whether the update servers answered that time, and why not: the list is then what the lists at hand knew. An answer
     /// given while another update check (Agora's, or another window's) was still running (Asked::Busy) is never kept (keep).
     pub asked: Asked,
+    /// How many packages joined the operating system and are not on this computer: Agora installs them (YGG-353).
+    pub joined: usize,
     /// Read when the page opens or checks, not kept.
     pub validation: Validation,
 }
@@ -148,6 +153,7 @@ pub fn parse_kept(text: &str) -> State {
             // after "offline", which an older Settings reads
             ["not-refreshed"] => s.asked = Asked::Failed,
             ["not-asked"] => s.asked = Asked::Not,
+            ["joined", n] => s.joined = n.parse().unwrap_or(0),
             [name, old, "->", new, rest @ ..] if yggdrasil_updates::plain_update(name, old, new) => s.updates.push(Update {
                 name: name.to_string(),
                 old: old.to_string(),
@@ -169,6 +175,9 @@ pub fn kept_text(s: &State) -> String {
         Asked::Failed => t.push_str("offline\nnot-refreshed\n"),
         Asked::Not => t.push_str("offline\nnot-asked\n"),
         Asked::Answered | Asked::Busy => {}
+    }
+    if s.joined > 0 {
+        t.push_str(&format!("joined {}\n", s.joined));
     }
     for u in &s.updates {
         t.push_str(format!("{} {} -> {} {} {}", u.name, u.old, u.new, u.size, u.repo).trim_end());
@@ -208,6 +217,13 @@ pub fn kept() -> State {
     s
 }
 
+/// How many packages joined the operating system and are not here, by the command one of its `packages` files names
+/// (yggdrasil_updates::joined).
+fn joined(files: &[Integration]) -> usize {
+    let command = files.iter().filter(|i| i.kind == "packages").find_map(|i| i.command("joined"));
+    command.map_or(0, |c| yggdrasil_updates::joined::names(&c).len())
+}
+
 /// Asks the repositories (needs the network; a few seconds, on a thread of its own) and keeps the answer.
 pub fn check() -> State {
     if crate::fixture::get().is_some() {
@@ -215,12 +231,13 @@ pub fn check() -> State {
         let d = parse_download(&crate::sys::run("pacman", &["-Sup", "--print-format", "%n %r %s"]).unwrap_or_default());
         let download = add_sizes(&mut updates, &d);
         let validation = validation(&updates);
-        return State { checked: yggdrasil_updates::pause::now(), updates, download, asked: Asked::Answered, validation };
+        return State { checked: yggdrasil_updates::pause::now(), updates, download, asked: Asked::Answered, joined: 0, validation };
     }
     let c = yggdrasil_updates::check_repos(true);
     let validation = validation(&c.updates);
     let checked = yggdrasil_updates::pause::now();
-    let s = State { checked, updates: c.updates, download: c.download, asked: c.asked, validation };
+    let joined = joined(&integrations::all());
+    let s = State { checked, updates: c.updates, download: c.download, asked: c.asked, joined, validation };
     if let Some(p) = kept_path(|var| std::env::var_os(var)) {
         let _ = keep(&p, &s);
     }
@@ -252,15 +269,18 @@ pub fn history() -> Vec<Transaction> {
     history::recent(&text, HISTORY_MAX)
 }
 
-/// The big line: up to date (only when the update servers said so, YGG-497), how many updates, or checking.
+/// The big line: up to date (only when the update servers said so, YGG-497), how many updates, else how many packages joined
+/// the operating system, or checking.
 pub fn headline(s: &State, checking: bool) -> String {
-    match s.updates.len() {
+    match (s.updates.len(), s.joined) {
         _ if checking => "Checking for updates…".to_string(),
-        0 if s.checked == 0 => "Not checked yet".to_string(),
-        0 if s.asked != Asked::Answered => "No updates known".to_string(),
-        0 => "You're up to date".to_string(),
-        1 => "1 update available".to_string(),
-        n => format!("{n} updates available"),
+        (0, _) if s.checked == 0 => "Not checked yet".to_string(),
+        (0, 1) => "1 new package available".to_string(),
+        (0, n) if n > 0 => format!("{n} new packages available"),
+        (0, _) if s.asked != Asked::Answered => "No updates known".to_string(),
+        (0, _) => "You're up to date".to_string(),
+        (1, _) => "1 update available".to_string(),
+        (n, _) => format!("{n} updates available"),
     }
 }
 
@@ -268,6 +288,7 @@ pub fn headline(s: &State, checking: bool) -> String {
 pub fn none_line(s: &State) -> &'static str {
     match s.asked {
         _ if s.checked == 0 => "Not checked yet",
+        _ if s.joined > 0 => "Only new packages: Agora installs them",
         Asked::Answered => "None right now",
         _ => "None known",
     }
@@ -372,6 +393,7 @@ mod tests {
             updates: vec![k, up("mesa", "1:25.2-1", "1:25.3-1")],
             download: 182_000_000,
             asked: Asked::NoAnswer,
+            joined: 2,
             validation: Validation::Hidden,
         };
         for asked in [Asked::Answered, Asked::NoAnswer, Asked::Failed, Asked::Not] {
@@ -506,6 +528,14 @@ mod tests {
         assert_eq!(none_line(&State { asked: Asked::Not, ..s.clone() }), "None known");
         s.updates = vec![up("a", "1", "2"), up("b", "1", "2")];
         assert_eq!(headline(&s, false), "2 updates available");
+        // packages that joined the operating system come with the updates, and are what waits when there are none (YGG-353)
+        assert_eq!(headline(&State { joined: 1, ..s.clone() }, false), "2 updates available");
+        let new = State { updates: vec![], joined: 1, ..s.clone() };
+        assert_eq!(headline(&new, false), "1 new package available");
+        assert_eq!(headline(&State { joined: 3, asked: Asked::NoAnswer, ..new.clone() }, false), "3 new packages available");
+        assert_eq!(headline(&new, true), "Checking for updates…");
+        assert_eq!(none_line(&new), "Only new packages: Agora installs them");
+        assert_eq!(headline(&State { checked: 0, ..new }, false), "Not checked yet");
         s.asked = Asked::NoAnswer;
         assert!(last_checked(&s, s.checked + 60, true).ends_with("(an update server did not answer)"));
         // nobody asked them (YGG-497): not their fault
@@ -524,6 +554,21 @@ mod tests {
         assert_eq!(size(1), "1 kB");
         assert_eq!(size(182_400_000), "182 MB");
         assert_eq!(size(2_500_000_000), "2.5 GB");
+    }
+
+    /// YGG-353: whichever of the operating system's `packages` files names the command, it is asked (Labyrinth's first one, by
+    /// name, is its catalog's and does not).
+    #[test]
+    fn what_joined_the_system_is_counted_by_any_packages_file() {
+        let d = scratch("joined");
+        assert_eq!(joined(&integrations::all_in(std::slice::from_ref(&d))), 0, "no operating system says anything");
+        let file = |name: &str, text: &str| std::fs::write(d.join(name), text).unwrap();
+        file("a-assistant.conf", "kind = assistant\njoined = /bin/echo not-this\n");
+        file("os-packages.conf", "kind = packages\nname = OS\n");
+        file("os-tools.conf", &format!("kind = packages\njoined = /bin/cat {}/joined\n", d.display()));
+        file("joined", "saga-git\ngparted\n");
+        assert_eq!(joined(&integrations::all_in(std::slice::from_ref(&d))), 2);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

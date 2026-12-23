@@ -55,13 +55,14 @@ fn names_and_lists_are_plain_without_a_final_newline() {
 
 #[test]
 fn the_plan_is_the_scripts() {
-    assert_eq!(check(&["-S", "--needed", "krita"]).unwrap(), Plan { args: v(&["-S", "--needed", "krita"]), installing: true });
+    let plain = |args: &[&str], installing| Plan { args: v(args), installing, no_snapshots: false };
+    assert_eq!(check(&["-S", "--needed", "krita"]).unwrap(), plain(&["-S", "--needed", "krita"], true));
     assert!(!check(&["-Rns", "--noconfirm", "krita"]).unwrap().installing);
     assert!(!check(&["-Syu", "--ignore", "a,b"]).unwrap().installing, "an upgrade is not undone");
     // -S -y: always the full upgrade, -y taken out, every -S made -Syu
     assert_eq!(
         check(&["-S", "-y", "--ignore", "x", "--noconfirm", "--config", "/etc/pacman.conf", "--"]).unwrap(),
-        Plan { args: v(&["-Syu", "--ignore", "x", "--noconfirm", "--config", "/etc/pacman.conf", "--"]), installing: false }
+        plain(&["-Syu", "--ignore", "x", "--noconfirm", "--config", "/etc/pacman.conf", "--"], false)
     );
     assert!(check(&["-U", "--", "/tmp/pkgs/a-1-1-x86_64.pkg.tar.zst"]).unwrap().installing);
 }
@@ -107,6 +108,33 @@ fn hostile_arguments_are_refused() {
     assert!(plan(&v(&[GOOD, "pacman", "-Syu"]), "1000", &|_| true).is_err());
     assert!(plan(&v(&[GOOD, "/usr/bin/pacman", "-S", "krita"]), "1000", &|_| true).is_err());
     assert!(plan(&v(&[GOOD, "sh", "-c", "id"]), "1000", &|_| true).is_err());
+}
+
+/// YGG-353: only an install may go without snapshots, asked for with snap-pac's own word in the one place it has: a full
+/// update, a removal or a package file always keeps the snapshot to go back to.
+#[test]
+fn only_an_install_goes_without_snapshots() {
+    let asked = |words: &[&str]| plan(&v(&[&[GOOD], words].concat()), "1000", &|_| true);
+    let install = asked(&["SNAP_PAC_SKIP=y", "pacman", "-S", "--needed", "--noconfirm", "krita"]).expect("an install");
+    assert_eq!(install, Plan { args: v(&["-S", "--needed", "--noconfirm", "krita"]), installing: true, no_snapshots: true });
+    for words in [
+        &["SNAP_PAC_SKIP=y", "pacman", "-Syu", "--noconfirm"][..],
+        &["SNAP_PAC_SKIP=y", "pacman", "-S", "-y", "--noconfirm"],
+        &["SNAP_PAC_SKIP=y", "pacman", "-Rs", "--noconfirm", "krita"],
+        &["SNAP_PAC_SKIP=y", "pacman", "-U", "--", "/tmp/pkgs/a-1-1-x86_64.pkg.tar.zst"],
+        &["SNAP_PAC_SKIP=y", "pacman", "-D", "--asdeps", "krita"],
+        &["SNAP_PAC_SKIP=y", "sh", "-c", "id"],
+        &["SNAP_PAC_SKIP=y", "SNAP_PAC_SKIP=y", "pacman", "-S", "krita"],
+        &["pacman", "SNAP_PAC_SKIP=y", "-S", "krita"],
+        &["SNAP_PAC_SKIP=n", "pacman", "-S", "krita"],
+        &["LD_PRELOAD=/tmp/x.so", "pacman", "-S", "krita"],
+        &["SNAP_PAC_SKIP=y", "pacman", "-S"],
+        &["SNAP_PAC_SKIP=y", "pacman"],
+        &["SNAP_PAC_SKIP=y"],
+        &[],
+    ] {
+        assert!(asked(words).is_err(), "{words:?}");
+    }
 }
 
 #[test]
