@@ -854,8 +854,8 @@ medium (`unsquashfs`), sets it up inside (the OS's `cleanup` program, language (
 `localedef --list-archive` lacks it, and then only that one; `/etc/locale.gen` still lists it), keyboard, time zone, name, the account in `wheel`
 with sudo; root stays locked; greetd as the login screen), builds the start-up images (`sd-encrypt` or `encrypt`, whichever the
 system's mkinitcpio uses; `sd-encrypt` on systemd-boot; every kernel's at the same time, one `mkinitcpio -p` for each preset in `/etc/mkinitcpio.d`, each exit
-code checked, `mkinitcpio -P` where there is no preset; first every kernel's `vmlinuz` is put back in `/boot` as its package has
-it), installs GRUB and the firmware's fallback copy of it while the images build (its settings written first, since grub-install
+code checked, `mkinitcpio -P` where there is no preset; first every kernel's copy is made anew as its package has it, in
+`/boot`, or on systemd-boot where its preset reads it), installs GRUB and the firmware's fallback copy of it while the images build (its settings written first, since grub-install
 reads `GRUB_ENABLE_CRYPTODISK`; its two calls one after the other, as they share `/boot/grub/x86_64-efi`; GRUB's own with
 `--no-nvram`, since in a two-part plan this comes before the Install click), writes the boot menu once both are done
 (`grub-mkconfig`, then the OS's `boot_menu_theme` if it names one), then GRUB's firmware boot entry as grub-install 2.16 would
@@ -866,10 +866,11 @@ and no `boot_menu_theme`: its finishing program installs the menu's look itself,
 systems found (os-prober), so the menu is written twice (the plain one here, then the themed one) and os-prober runs once.
 
 **On systemd-boot** (YGG-443). An OS whose integration file says `boot_loader = systemd-boot` starts through systemd-boot and
-unified kernel images (UKIs: the kernel, its start-up image and its command line in one EFI program, which mkinitcpio builds
-from the OS's own presets). `/boot` is where they live: the EFI partition itself (Erase makes it 2 GiB, since it holds every
-image), or a boot partition (XBOOTLDR, FAT) with the EFI partition at `/efi` (beside Windows, or chosen by hand). Both are
-mounted with `umask=0077`. What differs from the steps above:
+unified kernel images (UKIs: the kernel, its start-up image and its command line in one EFI program, which mkinitcpio
+builds from the OS's own presets, or the OS's own hook after mkinitcpio's image). `/boot` is where they live: the EFI
+partition itself (Erase makes it 2 GiB, since it holds every image), or a boot partition (XBOOTLDR, FAT) with the EFI
+partition at `/efi` (beside Windows, or chosen by hand). Both are mounted with `umask=0077`. What differs from the steps
+above:
 
 - Step 1, for an encrypted disk: the medium's `/etc/mkinitcpio.conf` must name the `systemd` hook, since `sd-encrypt` opens the
   disk; otherwise the plan is refused before anything changes ("encryption with systemd-boot needs start-up images built with
@@ -893,9 +894,12 @@ mounted with `umask=0077`. What differs from the steps above:
   `vconsole.conf`). No key file goes into the new system, and the drop-in `/etc/mkinitcpio.conf.d/<id>-encrypt.conf` places
   `sd-encrypt` before `resume` and `filesystems` without a `FILES` line.
 - Step 7, before any image: every `/etc/mkinitcpio.d/*.preset` sets `default_uki` to `/boot/EFI/Linux/<id>-<kernel>.efi`
-  (`<id>` is os-release's `ID`), where loader.conf's default finds it, and the folder of its `default_image` is there
-  (mkinitcpio refuses an image whose folder is missing); otherwise the install stops before any image is built ("the
+  (`<id>` is os-release's `ID`), where loader.conf's default finds it, or sets none but a `default_image`, from which the OS's
+  own hook makes the UKI there (YGG-457; the contract in CONTRACTS.md); and the folder of its `default_image` is there
+  (mkinitcpio refuses an image whose folder is missing). Otherwise the install stops before any image is built ("the
   system's start-up presets make no unified kernel image: ..."). The installer never writes presets: the OS's `cleanup` does.
+  Each kernel's copy goes where its preset reads it (`default_kver`, else `ALL_kver`), so an OS can keep it on `/`, which is
+  encrypted with the disk, and not in `/boot`.
 - Step 7, before any image, for an encrypted disk, once `<id>-encrypt.conf` is written: every image the presets name
   (`PRESETS`) must have the `systemd` and `sd-encrypt` hooks, as mkinitcpio would read them for it: the preset's own
   configuration file (`<image>_config` or `ALL_config`) alone, or else `/etc/mkinitcpio.conf` and then the drop-ins in
@@ -905,23 +909,25 @@ mounted with `umask=0077`. What differs from the steps above:
   (default): HOOKS=(base udev ...)"): the OS's `cleanup` or a drop-in of its own (one that sets `HOOKS` after ours, or a
   busybox list) may have changed what step 1 read, and once that slot is gone an image without them could not ask for the
   password. A preset's default image whose settings could not be read counts as one without them.
-- Step 7, beside the image builds: on an EFI partition made or formatted now, `bootctl install --esp-path=ESP
-  [--boot-path=/boot] --variables=no --random-seed=no --make-entry-directory=no` inside the new system (the firmware's entry
-  waits for step 9). On one kept as it is nothing changes before the Install click, as another system may start from it
-  (step 9).
-- Step 7, after the images: every preset made its UKI (one whose `PRESETS` leaves out `default` makes none, and mkinitcpio
-  exits 0 all the same), or the install stops ("the start-up preset linux.preset made no unified kernel image at
-  /boot/EFI/Linux/<id>-linux.efi"). Then, on an EFI partition made or formatted now: `EFI/systemd/systemd-bootx64.efi` there
-  must be what bootctl copies, the new system's `/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed` when it has one
-  (bootctl(1), "SIGNED .EFI FILES") and else its `systemd-bootx64.efi` (bootctl inside the new system may exit 0 having done
-  nothing, or leave an older one), or the install stops; `loader/loader.conf` on the EFI partition
-  (`/boot/loader/loader.conf`, or `/efi/loader/loader.conf` beside a boot partition: systemd-boot reads it only there) gets
-  `timeout 2`, `editor no` and `default <id>-*.efi`;
-  `systemd-boot-update.service` is enabled, so a newer systemd-boot reaches the EFI partition after systemd is updated (a
-  `WARN` when it cannot be). That update first copies the program it replaces to `EFI/systemd/systemd-boot-fallbackx64.efi`,
-  on this EFI partition and on one kept as it is (step 9) alike, unless that copy already holds the version the computer
-  started with (systemd 262.2's `bootctl update`, src/bootctl/bootctl-install.c `copy_one_file`; bootctl(1) does not say it,
-  and `bootctl install` never writes it): a file of the system's that no boot entry starts ("Secure Boot", below).
+- Step 7, before the images are built and not beside them: on an EFI partition made or formatted now, `bootctl install
+  --esp-path=ESP [--boot-path=/boot] --variables=no --random-seed=no --make-entry-directory=no` inside the new system
+  (the firmware's entry waits for step 9). An OS's hook that makes the UKIs may ask the file system of `/boot` whether
+  it is sound before it writes there, and gets no true answer while another program writes. On an EFI partition kept as
+  it is nothing changes before the Install click, as another system may start from it (step 9). On the one made or
+  formatted now `EFI/systemd/systemd-bootx64.efi` must be what bootctl copies, the new system's
+  `/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed` when it has one (bootctl(1), "SIGNED .EFI FILES") and else its
+  `systemd-bootx64.efi` (bootctl inside the new system may exit 0 having done nothing, or leave an older one), or the
+  install stops; `loader/loader.conf` on the EFI partition (`/boot/loader/loader.conf`, or `/efi/loader/loader.conf`
+  beside a boot partition: systemd-boot reads it only there) gets `timeout 2`, `editor no` and `default <id>-*.efi`;
+  `systemd-boot-update.service` is enabled, so a newer systemd-boot reaches the EFI partition after systemd is updated
+  (a `WARN` when it cannot be). That update first copies the program it replaces to
+  `EFI/systemd/systemd-boot-fallbackx64.efi`, on this EFI partition and on one kept as it is (step 9) alike, unless that
+  copy already holds the version the computer started with (systemd 262.2's `bootctl update`,
+  src/bootctl/bootctl-install.c `copy_one_file`; bootctl(1) does not say it, and `bootctl install` never writes it): a
+  file of the system's that no boot entry starts ("Secure Boot", below).
+- Step 7, after the images: every preset has its UKI (one whose `PRESETS` leaves out `default` makes none, and mkinitcpio
+  exits 0 all the same; so does one that names none on an OS without a hook that makes it), or the install stops ("the
+  start-up preset linux.preset made no unified kernel image at /boot/EFI/Linux/<id>-linux.efi").
 - Step 9, after the Install click, on an EFI partition kept as it is: no bootctl runs, since it would also replace the
   firmware's fallback copy (`EFI/BOOT/BOOTX64.EFI`), which is the other system's. What an earlier install of the same OS left
   there goes first: `EFI/Linux/<id>-*.efi`, and the snapshot entries `loader/entries/snapshot-*.conf` whose `sort-key` starts
@@ -951,6 +957,8 @@ Tests on the made-up computer (`tests/install.rs`, the systemd-boot section): `w
 `only_an_entry_on_our_efi_partition_is_left_as_it_is`, `with_systemd_boot_beside_windows_a_boot_partition_and_windows_efi_partition_as_it_is`,
 `an_earlier_install_s_start_up_files_go_from_a_kept_efi_partition`, `an_existing_partition_formatted_as_boot_gets_xbootldrs_type`,
 `an_efi_partition_and_a_boot_partition_both_made_now`, `a_preset_that_builds_no_uki_stops_the_install`,
+`the_os_s_own_hook_may_make_the_ukis`, `a_hook_that_made_no_uki_stops_the_install`,
+`a_kernel_s_copy_goes_where_its_preset_reads_it`, `a_kernel_s_copy_gets_a_mode_on_the_root_only`,
 `an_encrypted_disk_on_systemd_boot_opens_with_the_password_alone` (the exact cryptsetup calls, crypttab when the images are
 built, the key there while the boot entry is written and gone before the OS's last checks, no copy of it in the new system),
 `a_stopped_encrypted_systemd_boot_install_forgets_the_install_key`, `an_encrypted_disk_on_systemd_boot_needs_images_built_with_systemd`,
@@ -1068,8 +1076,8 @@ an OS program that finds that folder gives its pacman `--hookdir /etc/pacman.d/h
 (the second folder's hook of the same name wins, and a link to `/dev/null` masks it). The folder is removed when `cleanup`
 ends, so no later pacman skips the hook: the browsers and optional parts of step 8 come after the images, and a change there
 to the kernel or what an image holds rebuilds them as usual. `60-mkinitcpio-remove.hook` is never masked. Since that hook
-would also have copied an updated kernel into `/boot`, the install puts every kernel's `vmlinuz` back right before the images
-are built.
+would also have copied an updated kernel to where its preset reads it, the install puts every kernel's copy there right before
+the images are built.
 
 **A package's files in /boot from the medium.** mkarchiso empties the system image's /boot (the live medium starts its kernel
 from the medium itself), so a package with files there comes into the new system recorded but without them: Labyrinth's
