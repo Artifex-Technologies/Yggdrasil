@@ -1,5 +1,5 @@
-//! VLC, in Yggdrasil's look (yggdrasil-player): Yggdrasil's video player. VLC (libVLC 3) plays the file; the window around the picture is Yggdrasil's own (the same
-//! look as Minos and Settings).
+//! VLC, in Yggdrasil's look (yggdrasil-player): Yggdrasil's video and music player. VLC (libVLC 3) plays the file; the window around the picture is Yggdrasil's own (the same
+//! look as Minos and Settings). A sound file has no picture: its title, artist and album stand in the window instead.
 //!
 //!   yggdrasil-player [FILE]
 //!   yggdrasil-player [--title TEXT] [--audio URL] [--start SECONDS] [--mute] [--user-agent UA] [--referrer URL] URL     a stream (https://, or a ytdlp: source yt-dlp fetches), as Apollo plays videos: the
@@ -12,6 +12,7 @@ use yggdrasil_player::vlc;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -30,16 +31,52 @@ const TITLE_DRAG_ROOM: f32 = 24.0;
 const BOTTOM_H: f32 = 74.0;
 const STEP_MS: i64 = 10_000;
 const VIDEO_TYPES: [&str; 14] = ["mkv", "mp4", "m4v", "avi", "mov", "webm", "wmv", "flv", "mpg", "mpeg", "ts", "m2ts", "ogv", "3gp"];
+const SOUND_TYPES: [&str; 13] = ["mp3", "flac", "ogg", "oga", "opus", "wav", "m4a", "m4b", "aac", "wma", "aif", "aiff", "mka"];
 
 struct Playing {
     /// The window's title: the file's name, or the title Apollo passed for a stream.
     title: String,
     vlc: vlc::Player,
     tex: Option<TextureHandle>,
+    /// What it is when it is sound without a picture.
+    song: Option<vlc::Song>,
     /// The shape the picture is shown in, width and height (the film's own).
     shape: egui::Vec2,
-    /// logind's "don't dim, don't lock" while it plays; dropping it lets the screen dim again.
-    inhibit: Option<zbus::zvariant::OwnedFd>,
+    /// logind's hold while it plays. VLC's own thread lets go at the end: a window behind the lock screen is not drawn, and does
+    /// not notice it.
+    held: Arc<Mutex<Option<Hold>>>,
+}
+
+impl Playing {
+    fn new(title: String, mut vlc: vlc::Player) -> Playing {
+        let held: Arc<Mutex<Option<Hold>>> = Default::default();
+        let at_its_end = held.clone();
+        vlc.when_over(Box::new(move || drop(at_its_end.lock().unwrap().take())));
+        Playing { title, vlc, tex: None, song: None, shape: egui::Vec2::ZERO, held }
+    }
+
+    fn play(&self) {
+        // before it plays: a file that ends at once must not leave it behind
+        self.hold();
+        self.vlc.play();
+    }
+
+    /// A film's hold as long as it is not known to be music.
+    fn hold(&self) {
+        *self.held.lock().unwrap() = hold(self.song.is_some());
+    }
+
+    fn let_go(&self) {
+        *self.held.lock().unwrap() = None;
+    }
+
+    /// The hold changed to the other kind when it is known by now which one plays.
+    fn hold_as_it_is(&self) {
+        let mut held = self.held.lock().unwrap();
+        if held.as_ref().is_some_and(|h| h.music != self.song.is_some()) {
+            *held = hold(self.song.is_some());
+        }
+    }
 }
 
 /// Something the window does after drawing a frame (the frame's widgets only note what was clicked).
@@ -69,20 +106,42 @@ fn clock(ms: i64) -> String {
     }
 }
 
-fn is_video(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).map(|e| VIDEO_TYPES.contains(&e.to_ascii_lowercase().as_str())).unwrap_or(false)
+fn has_type(p: &Path, types: &[&str]) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| types.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+fn is_playable(p: &Path) -> bool {
+    has_type(p, &VIDEO_TYPES) || has_type(p, &SOUND_TYPES)
 }
 
 fn title_of(p: &Path) -> String {
     p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Asks logind to hold off dimming and locking while a video plays (yggdrasil-idle and others honour it).
-fn inhibit_idle() -> Option<zbus::zvariant::OwnedFd> {
+/// The song's title: its own, or NAME, the file's without its ending (VLC gives the file's whole name when there is none).
+fn song_title<'a>(song: &'a vlc::Song, name: &'a str) -> &'a str {
+    let own = |t: &&str| !(has_type(Path::new(t), &SOUND_TYPES) && title_of(Path::new(t)) == name);
+    song.title.as_deref().filter(own).unwrap_or(name)
+}
+
+/// The reason for the hold while music plays: yggdrasil-idle (packages/idle/src/policy.rs, `MUSIC`) knows it by these words, and
+/// then only keeps the computer from going to sleep. The screen goes dark and locks as ever.
+const MUSIC: &str = "Music is playing";
+
+/// logind's "not idle" while something plays; dropping it ends that.
+struct Hold {
+    music: bool,
+    _lock: zbus::zvariant::OwnedFd,
+}
+
+/// Asks logind to hold off dimming, locking and sleep (yggdrasil-idle and others honour it), for MUSIC only sleep. Not a lock on
+/// sleep itself: with one, logind refuses the person's own Sleep too.
+fn hold(music: bool) -> Option<Hold> {
     let sys = zbus::blocking::Connection::system().ok()?;
     let login =
         zbus::blocking::Proxy::new(&sys, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager").ok()?;
-    login.call("Inhibit", &("idle", "VLC", "A video is playing", "block")).ok()
+    let why = if music { MUSIC } else { "A video is playing" };
+    login.call("Inhibit", &("idle", "VLC", why, "block")).ok().map(|lock| Hold { music, _lock: lock })
 }
 
 /// file:///home/x/My%20Film.mkv -> /home/x/My Film.mkv
@@ -106,8 +165,8 @@ fn path_from_uri(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
 }
 
-/// The desktop's own file chooser (the FileChooser portal; in Yggdrasil it is Minos), for one video.
-fn pick_video() -> Option<PathBuf> {
+/// The desktop's own file chooser (the FileChooser portal; in Yggdrasil it is Minos), for one file.
+fn pick_file() -> Option<PathBuf> {
     use std::collections::HashMap;
     use zbus::zvariant::{OwnedValue, Value};
     let conn = zbus::blocking::Connection::session().ok()?;
@@ -116,7 +175,8 @@ fn pick_video() -> Option<PathBuf> {
     let request = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
     let proxy = zbus::blocking::Proxy::new(&conn, "org.freedesktop.portal.Desktop", request, "org.freedesktop.portal.Request").ok()?;
     let mut answers = proxy.receive_signal("Response").ok()?;
-    let filters: Vec<(&str, Vec<(u32, &str)>)> = vec![("Videos", vec![(1, "video/*")])];
+    let endings = VIDEO_TYPES.iter().chain(&SOUND_TYPES).map(|e| (0, format!("*.{e}"))).collect();
+    let filters: Vec<(&str, Vec<(u32, String)>)> = vec![("Videos and music", endings)];
     let mut opts: HashMap<&str, Value> = HashMap::new();
     opts.insert("handle_token", Value::from(token.as_str()));
     opts.insert("filters", Value::from(filters));
@@ -125,7 +185,7 @@ fn pick_video() -> Option<PathBuf> {
         "/org/freedesktop/portal/desktop",
         Some("org.freedesktop.portal.FileChooser"),
         "OpenFile",
-        &("", "Open a video", opts),
+        &("", "Open a video or music", opts),
     )
     .ok()?;
     let msg = answers.next()?;
@@ -224,9 +284,8 @@ impl App {
         let c = ctx.clone();
         match vlc::Player::open_stream_with(url, audio, start, user_agent, referer, Box::new(move || c.request_repaint())) {
             Ok(p) => {
-                let mut now = Playing { title, vlc: p, tex: None, shape: egui::Vec2::ZERO, inhibit: None };
-                now.vlc.play();
-                now.inhibit = inhibit_idle();
+                let now = Playing::new(title, p);
+                now.play();
                 now.vlc.set_volume(if self.muted { 0 } else { self.volume });
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{} — VLC", now.title)));
                 self.now = Some(now);
@@ -241,9 +300,8 @@ impl App {
         let c = ctx.clone();
         match vlc::Player::open(&path, Box::new(move || c.request_repaint())) {
             Ok(p) => {
-                let mut now = Playing { title: title_of(&path), vlc: p, tex: None, shape: egui::Vec2::ZERO, inhibit: None };
-                now.vlc.play();
-                now.inhibit = inhibit_idle();
+                let now = Playing::new(title_of(&path), p);
+                now.play();
                 now.vlc.set_volume(if self.muted { 0 } else { self.volume });
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{} — VLC", now.title)));
                 self.now = Some(now);
@@ -262,16 +320,15 @@ impl App {
             match n.vlc.state() {
                 vlc::State::Playing => {
                     n.vlc.set_pause(true);
-                    n.inhibit = None;
+                    n.let_go();
                 }
                 vlc::State::Ended | vlc::State::Stopped => {
                     n.vlc.set_time(0);
-                    n.vlc.play();
-                    n.inhibit = inhibit_idle();
+                    n.play();
                 }
                 _ => {
                     n.vlc.set_pause(false);
-                    n.inhibit = inhibit_idle();
+                    n.hold();
                 }
             }
         }
@@ -311,7 +368,7 @@ impl App {
         }
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(pick_video());
+            let _ = tx.send(pick_file());
         });
         self.picking = Some(rx);
     }
@@ -365,16 +422,19 @@ impl App {
                 None => n.tex = Some(ctx.load_texture("video", img, TextureOptions::LINEAR)),
             }
         }
-        let state = n.vlc.state();
-        if state == vlc::State::Ended {
-            n.inhibit = None;
-        }
-        if state == vlc::State::Error {
+        // asked again: the tags can come after the sound, and a film's picture too
+        n.song = if n.tex.is_none() { n.vlc.song() } else { None };
+        n.hold_as_it_is();
+        if n.vlc.state() == vlc::State::Error {
             self.error = Some(format!("VLC could not play {}", n.title));
         }
     }
 
+    /// The bars stay while there is no picture they would cover.
     fn bars_shown(&self, ctx: &egui::Context) -> bool {
+        if self.now.as_ref().is_some_and(|n| n.song.is_some()) {
+            return true;
+        }
         let playing = self.now.as_ref().map(|n| n.vlc.state() == vlc::State::Playing).unwrap_or(false);
         let over_bars = ctx.input(|i| i.pointer.hover_pos()).map(|p| {
             let r = ctx.content_rect();
@@ -388,6 +448,31 @@ impl App {
 fn fitted(full: Rect, shape: egui::Vec2) -> Rect {
     let k = (full.width() / shape.x).min(full.height() / shape.y);
     Rect::from_center_size(full.center(), shape * k)
+}
+
+/// A song in the place of the picture, between the bars: a note, its title, and who it is by and from.
+fn song_card(ui: &mut egui::Ui, pal: &Palette, song: &vlc::Song, name: &str, full: Rect) {
+    let room = Rect::from_min_max(full.min + vec2(24.0, TOP_H), full.max - vec2(24.0, BOTTOM_H));
+    let side = (room.height() - 110.0).clamp(48.0, 200.0);
+    let below = [&song.artist, &song.album].into_iter().flatten();
+    let high = side + 44.0 + 24.0 * below.clone().count() as f32;
+    let card = Rect::from_center_size(room.center(), vec2(room.width(), high));
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(card).layout(egui::Layout::top_down(egui::Align::Center)));
+    let (square, _) = c.allocate_exact_size(vec2(side, side), Sense::hover());
+    let p = c.painter();
+    p.rect_filled(square, side * 0.12, pal.accent);
+    // two quavers under one beam
+    let (at, u, ink) = (square.center(), side / 10.0, pal.on_accent());
+    for x in [-1.6, 1.8] {
+        p.circle_filled(at + vec2(x * u, 2.0 * u), 0.95 * u, ink);
+        p.rect_filled(Rect::from_min_max(at + vec2((x + 0.6) * u, -2.4 * u), at + vec2((x + 0.95) * u, 2.0 * u)), 0.0, ink);
+    }
+    p.rect_filled(Rect::from_min_max(at + vec2(-u, -2.6 * u), at + vec2(2.75 * u, -1.6 * u)), 0.0, ink);
+    c.add_space(12.0);
+    c.add(egui::Label::new(RichText::new(song_title(song, name)).size(20.0).strong().color(Color32::WHITE)).truncate());
+    for line in below {
+        c.add(egui::Label::new(RichText::new(line).size(14.0).color(Color32::from_gray(190))).truncate());
+    }
 }
 
 /// A round icon button drawn with lines (play, pause, ...).
@@ -537,10 +622,10 @@ impl eframe::App for App {
         let dropped: Option<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| !p.as_os_str().is_empty()));
         if let Some(p) = dropped {
-            if is_video(&p) {
+            if is_playable(&p) {
                 self.open(p, &ctx);
             } else {
-                self.error = Some(format!("{} is not a video", p.display()));
+                self.error = Some(format!("{} is not a video or a sound file", p.display()));
             }
         }
         let pointer = ctx.input(|i| i.pointer.latest_pos());
@@ -564,6 +649,8 @@ impl eframe::App for App {
                 if let Some(t) = &n.tex {
                     let r = fitted(full, n.shape);
                     ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                } else if let Some(song) = &n.song {
+                    song_card(ui, &pal, song, &n.title, full);
                 }
                 if video.double_clicked() {
                     actions.push(Box::new(|a, c| {
@@ -584,10 +671,10 @@ impl eframe::App for App {
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(card).layout(egui::Layout::top_down(egui::Align::Center)));
                 c.add_space(8.0);
                 c.label(RichText::new("VLC").size(26.0).strong().color(pal.text));
-                c.label(RichText::new("Open a video, or drop one on this window").color(pal.dim));
+                c.label(RichText::new("Open a video or music, or drop a file on this window").color(pal.dim));
                 c.add_space(14.0);
                 let open = c.add(
-                    egui::Button::new(RichText::new("Open a video…").size(15.0).color(pal.on_accent()))
+                    egui::Button::new(RichText::new("Open a file…").size(15.0).color(pal.on_accent()))
                         .fill(pal.accent)
                         .corner_radius(CornerRadius::same(8))
                         .min_size(vec2(180.0, 36.0)),
@@ -608,7 +695,7 @@ impl eframe::App for App {
                 let mut c = ui.new_child(
                     egui::UiBuilder::new().max_rect(top.shrink2(vec2(10.0, 5.0))).layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
-                if icon_button(&mut c, &pal, Icon::Open, 28.0, "Open a video (O)").clicked() {
+                if icon_button(&mut c, &pal, Icon::Open, 28.0, "Open a file (O)").clicked() {
                     actions.push(Box::new(|a, _| a.start_pick()));
                 }
                 // the title: clipped left of the window buttons (room kept to drag the window), scrolling when it does not fit
@@ -806,8 +893,33 @@ mod tests {
     }
 
     #[test]
-    fn video_files_are_recognised_by_their_ending() {
-        assert!(is_video(Path::new("/a/b.MKV")));
-        assert!(!is_video(Path::new("/a/b.txt")));
+    fn files_to_play_are_recognised_by_their_ending() {
+        assert!(is_playable(Path::new("/a/b.MKV")) && is_playable(Path::new("/a/b.Mp3")));
+        assert!(!is_playable(Path::new("/a/b.txt")) && !is_playable(Path::new("/a/mp3")));
+    }
+
+    #[test]
+    fn a_song_without_a_title_has_the_files_name() {
+        let song = |t: Option<&str>| vlc::Song { title: t.map(String::from), artist: None, album: None };
+        assert_eq!(song_title(&song(Some("Test tone")), "01 tone"), "Test tone");
+        assert_eq!(song_title(&song(Some("01 tone.MP3")), "01 tone"), "01 tone", "what VLC says without one");
+        assert_eq!(song_title(&song(None), "01 tone"), "01 tone");
+        assert_eq!(song_title(&song(Some("Mr. Nobody")), "Mr"), "Mr. Nobody");
+    }
+
+    #[test]
+    fn the_idle_program_knows_music_by_the_same_words() {
+        let idle = include_str!("../../idle/src/policy.rs");
+        assert!(idle.contains(&format!("const MUSIC: &str = \"{MUSIC}\";")));
+    }
+
+    /// The types Settings > Default apps sets for music and for videos: the player can be chosen for all of them.
+    #[test]
+    fn the_desktop_file_names_what_it_plays() {
+        let file = include_str!("../yggdrasil-player.desktop");
+        let types: Vec<&str> = file.lines().find_map(|l| l.strip_prefix("MimeType=")).unwrap().split_terminator(';').collect();
+        for t in ["audio/mpeg", "audio/flac", "audio/ogg", "audio/x-wav", "video/mp4", "video/x-matroska", "video/webm"] {
+            assert!(types.contains(&t), "{t}");
+        }
     }
 }

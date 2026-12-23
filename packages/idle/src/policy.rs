@@ -140,13 +140,18 @@ pub fn due_at(c: &Config, mark: u32) -> Vec<Step> {
     c.steps().into_iter().filter(|(s, _)| *s == mark).map(|(_, st)| st).collect()
 }
 
+/// The reason that yggdrasil-player (packages/player/src/main.rs, `MUSIC`) gives while it plays sound without a picture. The
+/// computer must not go to sleep then, but nobody looks at the screen: it goes dark and locks as if nothing played.
+const MUSIC: &str = "Music is playing";
+
 /// Something that must stop a step from happening (a video playing, a download, a game): the logind inhibitors that block idle
 /// (a video player or browser asks for this while a video plays) or sleep. A held-back dim happens as soon as the inhibitor goes.
-/// From logind's list (what, who, why, mode, uid, pid): the locks that block idling or sleeping, as (who, what).
+/// From logind's list (what, who, why, mode, uid, pid): the locks that block idling or sleeping, as (who, what). Music's lock
+/// (`MUSIC`) counts as one on sleep only.
 pub fn blocking_inhibitors(list: Vec<(String, String, String, String, u32, u32)>) -> Vec<(String, String)> {
     list.into_iter()
         .filter(|(what, _, _, mode, _, _)| mode == "block" && (what.contains("idle") || what.contains("sleep")))
-        .map(|(what, who, ..)| (who, what))
+        .map(|(what, who, why, ..)| (who, if why == MUSIC { "sleep".to_string() } else { what }))
         .collect()
 }
 
@@ -180,6 +185,23 @@ mod tests {
             l("shutdown", "x", "block"),
         ]);
         assert_eq!(got, vec![("VLC".to_string(), "idle:sleep".to_string())]);
+    }
+
+    #[test]
+    fn music_holds_back_sleep_and_nothing_else() {
+        let l = |why: &str| ("idle".to_string(), "VLC".to_string(), why.to_string(), "block".to_string(), 0, 0);
+        let held = |step, why: &str| {
+            let got = blocking_inhibitors(vec![l(why)]);
+            blocked_by_inhibitors(step, &got.iter().map(|(_, what)| what.as_str()).collect::<Vec<_>>())
+        };
+        for step in [Step::Screensaver, Step::Dim, Step::Blank, Step::Lock, Step::DisplayOff] {
+            assert!(!held(step, "Music is playing") && held(step, "A video is playing"), "{step:?}");
+        }
+        for step in [Step::Suspend, Step::Hibernate] {
+            assert!(held(step, "Music is playing") && held(step, "A video is playing"), "{step:?}");
+        }
+        // only these words: a browser that plays something may show a film
+        assert!(held(Step::Lock, "Music is playing in a tab"));
     }
 
     #[test]

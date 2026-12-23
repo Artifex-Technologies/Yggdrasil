@@ -3,6 +3,8 @@
 Yggdrasil's idle manager: it watches how long you have been away (Wayland `ext-idle-notify`) and, with `mode = act` in
 `~/.config/yggdrasil/idle.conf`, dims, blacks out the screen, shows the screensaver, locks, turns the screen off and sleeps.
 Settings > Power writes that file; the program picks up changes without a restart.
+A program that shows a video holds all of it off (a logind lock on `idle`); music in Yggdrasil's player only holds off
+sleep, so the screen still goes dark and locks.
 
 ## When something holds the sleep
 
