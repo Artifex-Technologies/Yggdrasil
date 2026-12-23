@@ -545,7 +545,7 @@ Every page can be used without a mouse. Whatever has the keyboard has the same r
 little room between the two: buttons, fields, disks, Wi-Fi networks, partitions, layout and font cards, the lines of a list, drop-downs
 and the window buttons. It is drawn in one place for the whole page (`packages/yggdrasil-ui/src/focus.rs`; the window buttons draw it
 in `chrome.rs`), so nothing on a page can be without it, and the page scrolls to what has it, also after the window was made
-smaller. A list that scrolls by itself moves only to its own lines. Pressing the mouse hides the ring until the next key.
+smaller or the page grew above it (a larger font chosen), until I scroll away from it myself. A list that scrolls by itself moves only to its own lines. Pressing the mouse hides the ring until the next key.
 
 - **Tab** goes through the page's own controls first, then Back, then Next, then Minimize, Maximize and Close; Shift+Tab the other
   way. A screen reader finds them in that order too.
@@ -575,7 +575,8 @@ as well, and that a question keeps Tab and the arrow keys on its own buttons. A 
 `enter_erases_nothing_by_itself`, `enter_held_down_does_not_run_through_the_pages`,
 `the_arrow_keys_go_through_a_list_and_enter_picks`, `the_keyboard_is_not_lost_with_what_goes_away`,
 `a_failed_join_without_a_password_gives_the_keyboard_back`, `a_drop_down_closes_as_the_keyboard_leaves_it`,
-`a_look_at_the_networks_takes_the_keyboard_from_nothing` and `the_small_windows_show_the_keyboard_too` are the rest.
+`a_look_at_the_networks_takes_the_keyboard_from_nothing`, `a_page_that_grows_keeps_the_keyboard_in_sight` and
+`the_small_windows_show_the_keyboard_too` are the rest.
 
 ### Screen readers
 
