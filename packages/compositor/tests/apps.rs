@@ -15,6 +15,7 @@
 //!   YGGDRASIL_TEST_LOGOUT    target/debug/yggdrasil-logout (packages/wm); it runs with stand-ins for systemd-cat, notify-send,
 //!                            loginctl and systemctl as its only PATH, so it never locks or stops anything of the real desktop
 //!   YGGDRASIL_TEST_IDLE      target/debug/yggdrasil-idle
+//!   YGGDRASIL_TEST_POLKIT    target/debug/yggdrasil-polkit, for its password box (hold.rs has its other one)
 //!   YGGDRASIL_TEST_ARGUS_APP, YGGDRASIL_TEST_FLIPPER_FAKE
 //!                            the Argus repository's argus-app and flipper-fake (argus-tools/target/debug); the smoke test of the
 //!                            Argus app runs against the fake Flipper on a Unix socket only. Both are optional even in CI (they come
@@ -767,6 +768,76 @@ fn the_dock_moves_to_the_main_display_chosen_in_settings() {
     assert!(p.running(), "the panel kept running: {}", p.log());
 }
 
+/// For egui windows drawn in software: Mesa's llvmpipe through EGL on shared memory, no GPU (and none is opened).
+const SOFT: [(&str, &str); 3] = [
+    ("LIBGL_ALWAYS_SOFTWARE", "1"),
+    ("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json"),
+    ("WGPU_BACKEND", "gl"),
+];
+
+/// The password box opens when a program asks, often while somebody types into another window. The rest of that word is no password
+/// and no yes, and a few wrong ones would lock the account.
+#[test]
+fn the_password_box_takes_nothing_that_was_typed_as_it_opened() {
+    let Some(polkit) = program("YGGDRASIL_TEST_POLKIT") else { return };
+    let _l = limit(120, "the password box");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let mut c = comp.connect();
+    let editor = c.window("test.editor", "a letter");
+    c.draw(&editor, (400, 300), BLUE);
+    let (mut cmd, log) = App::command(&comp, &polkit, None, &SOFT, &["--dialog"]);
+    let child = dies_with_test(cmd.stdin(Stdio::piped()).stdout(Stdio::piped())).spawn().unwrap();
+    let mut b = App { child, log };
+    let (tell, answers) = std::sync::mpsc::channel();
+    let out = BufReader::new(b.child.stdout.take().unwrap());
+    std::thread::spawn(move || out.lines().map_while(Result::ok).try_for_each(|l| tell.send(l)));
+    let mut ask = b.child.stdin.take().unwrap();
+    let answer = |secs| answers.recv_timeout(Duration::from_secs(secs)).ok();
+    let there = |c: &Compositor| c.focus().starts_with("window\tyggdrasil-polkit\t");
+    // a key every 60 ms, until the box has had the keyboard for a second and a half: more than its pause
+    let type_on = || {
+        let mut since = None;
+        while since.is_none_or(|t: Instant| t.elapsed() < Duration::from_millis(1500)) {
+            comp.must("key a");
+            std::thread::sleep(Duration::from_millis(60));
+            since = since.or_else(|| there(&comp).then(Instant::now));
+        }
+        comp.must("key Return");
+    };
+    let say = |ask: &mut std::process::ChildStdin, text: &str| writeln!(ask, "{text}").unwrap();
+    let begin = |kind: &str| format!(r#"{{"t":"begin","kind":"{kind}","title":"A question","message":"m","user":"tester"}}"#);
+    let password = r#"{"t":"prompt","text":"Password:","echo":false}"#;
+
+    say(&mut ask, &begin("admin"));
+    say(&mut ask, password);
+    type_on();
+    assert_eq!(answer(2), None, "the end of a word is no password");
+    for key in ["s", "e", "c", "r", "e", "t", "Return"] {
+        comp.must(&format!("key {key}"));
+    }
+    assert_eq!(answer(20).as_deref(), Some(r#"{"answer":"secret"}"#), "and it is not in the one that was typed for it");
+
+    // while the last one is checked no field is there: what is typed then is not for the next field either
+    type_on();
+    say(&mut ask, password);
+    comp.must("key Return");
+    assert_eq!(answer(1), None);
+    // Escape counts at once, in the middle of a word too
+    comp.must("key b");
+    comp.must("key Escape");
+    assert_eq!(answer(20).as_deref(), Some(r#"{"answer":null}"#));
+
+    // no Enter says yes to something nobody has read
+    type_on();
+    say(&mut ask, &begin("bluetooth"));
+    say(&mut ask, r#"{"t":"confirm","button":"Pair"}"#);
+    comp.must("key Return");
+    assert_eq!(answer(2), None);
+    comp.must("key Return");
+    assert_eq!(answer(20).as_deref(), Some(r#"{"answer":true}"#));
+    assert!(b.child.try_wait().unwrap().is_none(), "{}", b.log());
+}
+
 #[test]
 fn settings_opens_centred_maximizes_and_closes() {
     let Some(settings) = program("YGGDRASIL_TEST_SETTINGS") else { return };
@@ -779,14 +850,8 @@ fn settings_opens_centred_maximizes_and_closes() {
     let dock = c.layer_with(0, Layer::Top, "test-dock", Anchor::Bottom, (600, 64), 64, KeyboardInteractivity::None);
     c.draw_layer(&dock, RED);
     let room = (0, 32, 1600, 804);
-    // drawn in software: Mesa's llvmpipe through EGL on shared memory, no GPU (and none is opened)
-    let soft = [
-        ("LIBGL_ALWAYS_SOFTWARE", "1"),
-        ("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json"),
-        ("WGPU_BACKEND", "gl"),
-    ];
     let bus = Bus::start(&comp.dir);
-    let mut s = App::start(&comp, &settings, Some(&bus), &soft);
+    let mut s = App::start(&comp, &settings, Some(&bus), &SOFT);
     wait_for(&comp, &mut s, 120, "the Settings window, drawn", |c| c.window("yggdrasil-settings").is_some_and(|w| w.size.0 > 0));
     let info = comp.window("yggdrasil-settings").unwrap();
     assert_eq!(info.title, "Settings");
@@ -822,7 +887,7 @@ fn settings_opens_centred_maximizes_and_closes() {
     assert!(comp.window("yggdrasil-settings").is_none());
 
     // SIGTERM (a shutdown or a log out): it closes as its window's button does, at once, and leaves no socket behind
-    let mut s = App::start(&comp, &settings, Some(&bus), &soft);
+    let mut s = App::start(&comp, &settings, Some(&bus), &SOFT);
     wait_for(&comp, &mut s, 120, "Settings again", |c| c.window("yggdrasil-settings").is_some_and(|w| w.size.0 > 0));
     let sock = comp.dir.join("run/yggdrasil-settings.sock");
     assert!(sock.exists(), "its single-instance socket");
@@ -854,14 +919,8 @@ fn settings_under_a_finger(mouse: Option<(i32, i32)>) {
     let Some(settings) = program("YGGDRASIL_TEST_SETTINGS") else { return };
     let _l = limit(240, "settings with a finger");
     let comp = Compositor::start(&["--size", "1600x900"]);
-    // drawn in software, as above
-    let soft = [
-        ("LIBGL_ALWAYS_SOFTWARE", "1"),
-        ("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json"),
-        ("WGPU_BACKEND", "gl"),
-    ];
     let bus = Bus::start(&comp.dir);
-    let mut s = App::start(&comp, &settings, Some(&bus), &soft);
+    let mut s = App::start(&comp, &settings, Some(&bus), &SOFT);
     let rect = |c: &Compositor| c.window("yggdrasil-settings").map(|w| w.rect());
     wait_for(&comp, &mut s, 120, "the Settings window, drawn", |c| rect(c).is_some_and(|r| r.2 > 0));
     let (.., w, h) = rect(&comp).unwrap();

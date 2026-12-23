@@ -3,6 +3,7 @@
 
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, Key, Layout, Margin, Rect, RichText, Sense, Stroke, TextEdit};
 use yggdrasil_ui::chrome;
@@ -10,6 +11,7 @@ use yggdrasil_ui::theme;
 use zeroize::Zeroize;
 
 use crate::agent::UiMsg;
+use crate::early::Early;
 
 pub struct Dialog {
     /// "admin", "network" or "bluetooth".
@@ -36,13 +38,14 @@ pub struct App {
     ctx_slot: Arc<Mutex<Option<egui::Context>>>,
     /// A request has begun (so an empty dialog afterwards means it is over).
     started: bool,
+    early: Early,
 }
 
 impl App {
     pub fn new(rx: Receiver<UiMsg>, ctx_slot: Arc<Mutex<Option<egui::Context>>>, ctx: &egui::Context) -> App {
         theme::apply(ctx, theme::system_dark(), theme::system_accent());
         *ctx_slot.lock().unwrap() = Some(ctx.clone());
-        App { rx, dialog: None, ctx_slot, started: false }
+        App { rx, dialog: None, ctx_slot, started: false, early: Early::default() }
     }
 
     fn receive(&mut self) {
@@ -126,6 +129,12 @@ pub fn describe(action_id: &str, program: &str, command_line: &str) -> Option<St
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.show(ui, Instant::now());
+    }
+}
+
+impl App {
+    fn show(&mut self, ui: &mut egui::Ui, now: Instant) {
         theme::apply_accessibility(ui.ctx());
         let ctx = ui.ctx().clone();
         self.receive();
@@ -141,10 +150,15 @@ impl eframe::App for App {
             return;
         };
         self.started = true;
+        let asks = d.asking.is_some() || d.confirming.is_some();
+        let early = &mut self.early;
+        if let Some(left) = ctx.input_mut(|i| early.sift(now, i.focused, asks, &mut i.events)) {
+            ctx.request_repaint_after(left);
+        }
         let mut answer: Option<Option<String>> = None;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 26, right: 26, top: 6, bottom: 20 }))
-            .show(ui, |ui| draw(ui, d, &pal, &mut answer));
+            .show(ui, |ui| draw(ui, d, &pal, early, &mut answer));
         chrome::outline(&ctx, &pal);
         if let Some(a) = answer {
             if let Some((_, _, reply)) = d.asking.take() {
@@ -155,7 +169,7 @@ impl eframe::App for App {
             }
             d.input.zeroize();
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        ctx.request_repaint_after(Duration::from_millis(500));
         let _ = &self.ctx_slot;
     }
 }
@@ -235,7 +249,7 @@ pub fn strip(ui: &mut egui::Ui) -> bool {
     close
 }
 
-fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, answer: &mut Option<Option<String>>) {
+fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, early: &Early, answer: &mut Option<Option<String>>) {
     if strip(ui) {
         *answer = Some(None);
     }
@@ -297,7 +311,7 @@ fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, answer: &mut Op
                 .fill(pal.accent)
                 .corner_radius(CornerRadius::same(8))
                 .min_size(vec2(120.0, 36.0));
-            if ui.add(yes).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+            if (ui.add(yes).clicked() && early.listens) || ui.input(|i| i.key_pressed(Key::Enter)) {
                 *answer = Some(Some(String::new()));
             }
             if button != "Close"
@@ -321,7 +335,9 @@ fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, answer: &mut Op
         };
         ui.label(RichText::new(label).size(13.0).color(pal.dim));
         ui.add_space(4.0);
-        let resp = ui.add(TextEdit::singleline(&mut d.input).password(!*echo).desired_width(f32::INFINITY).margin(vec2(12.0, 9.0)));
+        let hint = if early.left_out { "What you typed before was not used" } else { "" };
+        let field = TextEdit::singleline(&mut d.input).password(!*echo).hint_text(hint);
+        let resp = ui.add(field.desired_width(f32::INFINITY).margin(vec2(12.0, 9.0)));
         resp.request_focus();
         ui.add_space(14.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -335,7 +351,7 @@ fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, answer: &mut Op
                 .fill(pal.accent)
                 .corner_radius(CornerRadius::same(8))
                 .min_size(vec2(140.0, 36.0));
-            if ui.add(go).clicked() || enter {
+            if (ui.add(go).clicked() && early.listens) || enter {
                 *answer = Some(Some(d.input.clone()));
             }
             if ui
@@ -449,5 +465,106 @@ mod shield_tests {
             let m = pos2(2.0 * r.center().x - p.x, p.y);
             assert!(pts.iter().any(|q| (q.x - m.x).abs() < 0.05 && (q.y - m.y).abs() < 0.05), "no mirror for {p:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod early_tests {
+    use super::*;
+    use crate::early::PAUSE;
+    use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Shape};
+    use std::sync::mpsc::channel;
+
+    /// A box drawn frame by frame, at the times the test gives.
+    struct Drawn {
+        ctx: egui::Context,
+        app: App,
+        ask: Sender<UiMsg>,
+        now: Instant,
+    }
+
+    fn open(kind: &str) -> Drawn {
+        let (ask, rx) = channel();
+        let ctx = egui::Context::default();
+        let app = App::new(rx, Arc::new(Mutex::new(None)), &ctx);
+        let text = String::new;
+        ask.send(UiMsg::Begin {
+            kind: kind.into(),
+            title: text(),
+            message: text(),
+            action_id: text(),
+            user: "tester".into(),
+            program: text(),
+            command_line: text(),
+        })
+        .unwrap();
+        Drawn { ctx, app, ask, now: Instant::now() }
+    }
+
+    impl Drawn {
+        /// The next frame, `after` the last one: every text in it, and its middle.
+        fn frame(&mut self, after: Duration, events: Vec<Event>) -> Vec<(String, Pos2)> {
+            self.now += after;
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 330.0)));
+            let input = RawInput { events, focused: true, screen_rect, ..Default::default() };
+            let (app, now) = (&mut self.app, self.now);
+            let mut out = self.ctx.run_ui(input, |ui| app.show(ui, now));
+            out.textures_delta.clear(); // (nothing is painted here)
+            let texts = out.shapes.iter().filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some((t.galley.text().to_string(), t.pos + t.galley.size() / 2.0)),
+                _ => None,
+            });
+            texts.collect()
+        }
+        fn click(&mut self, label: &str) {
+            let texts = self.frame(Duration::ZERO, vec![]);
+            let at = texts.iter().find(|(t, _)| t == label).unwrap_or_else(|| panic!("no {label}: {texts:?}")).1;
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            for e in [Event::PointerMoved(at), button(true), button(false)] {
+                self.frame(Duration::ZERO, vec![e]);
+            }
+        }
+    }
+
+    fn enter() -> Event {
+        Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+    }
+
+    const SAID: &str = "What you typed before was not used";
+
+    #[test]
+    fn a_password_box_sends_nothing_that_was_typed_as_it_opened() {
+        let mut d = open("admin");
+        let (reply, answer) = channel();
+        d.ask.send(UiMsg::Prompt { text: "Password:".into(), echo: false, reply }).unwrap();
+        assert!(!d.frame(Duration::ZERO, vec![]).iter().any(|(t, _)| t == SAID));
+        d.frame(PAUSE / 2, vec![Event::Text("ello".into())]);
+        d.frame(PAUSE / 2, vec![enter()]);
+        d.click("Authenticate");
+        assert!(answer.try_recv().is_err(), "neither the rest of a word nor an empty password");
+        assert!(d.frame(PAUSE, vec![]).iter().any(|(t, _)| t == SAID), "and the empty field says so");
+        d.frame(Duration::ZERO, vec![Event::Text("secret".into())]);
+        assert!(!d.frame(Duration::ZERO, vec![]).iter().any(|(t, _)| t == SAID));
+        d.frame(Duration::ZERO, vec![enter()]);
+        assert_eq!(answer.try_recv().unwrap().as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn a_yes_or_no_box_takes_no_early_yes_and_every_no() {
+        let mut d = open("bluetooth");
+        let (reply, answer) = channel();
+        d.ask.send(UiMsg::Confirm { button: "Pair".into(), reply: reply.clone() }).unwrap();
+        d.frame(Duration::ZERO, vec![enter()]);
+        d.click("Pair");
+        assert!(answer.try_recv().is_err(), "no early yes");
+        d.click("Cancel");
+        assert_eq!(answer.try_recv(), Ok(false));
+        d.ask.send(UiMsg::Confirm { button: "Pair".into(), reply: reply.clone() }).unwrap();
+        d.frame(PAUSE, vec![]);
+        d.click("Pair");
+        assert_eq!(answer.try_recv(), Ok(true));
+        d.ask.send(UiMsg::Confirm { button: "Pair".into(), reply }).unwrap();
+        d.frame(Duration::ZERO, vec![enter()]);
+        assert_eq!(answer.try_recv(), Ok(true), "Enter counts once the box listens");
     }
 }
