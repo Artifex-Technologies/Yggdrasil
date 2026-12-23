@@ -242,6 +242,63 @@ fn a_game_gets_relative_motion_and_can_lock_or_confine_the_pointer() {
     assert!(at(&comp).0 > (r.0 + r.2) as f64, "free again: {:?}", at(&comp));
 }
 
+/// A pop-up that comes up where a game holds the pointer does not take it (YGG-516): the game's lock stays, its motion and its clicks
+/// go on, until something else has the keyboard. As the game has it again, so has it its lock, without the mouse being moved.
+#[test]
+fn a_game_keeps_the_pointer_it_holds_under_a_pop_up() {
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer,
+        zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity as Keys},
+    };
+    let _l = limit(60, "a pop-up over a game");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let (mut c, mut p) = (comp.connect(), comp.connect());
+    p.input();
+    let (_k, mouse) = c.input();
+    let w = c.window("test.game", "Game");
+    c.draw(&w, (400, 300), 0xff0000ff);
+    comp.must("pointer 640 360");
+    let _rel = c.relative_motion(&mouse);
+    for confined in [false, true] {
+        let what = if confined { "confined" } else { "locked" };
+        let hold = match confined {
+            true => Err(c.confine_pointer(&w, &mouse)),
+            false => Ok(c.lock_pointer(&w, &mouse)),
+        };
+        assert_eq!(comp.must("pointer-held"), [what]);
+        let popup = p.layer_with(0, Layer::Overlay, "test-popup", Anchor::empty(), (900, 700), 0, Keys::None);
+        p.draw_layer(&popup, 0xffff0000);
+        comp.must("pointer-move 5 0");
+        comp.must("pointer-move 5000 0");
+        comp.must("click");
+        c.roundtrip();
+        p.roundtrip();
+        assert_eq!((comp.must("pointer-held"), p.state.pointer_on.is_some()), (vec![what.to_string()], false), "{what}: the game's still");
+        assert_eq!((c.state.relative.len(), c.state.buttons.len()), (2, 1), "{what}: it hears the mouse");
+
+        // a list opened by its key
+        let list = p.layer_with(0, Layer::Overlay, "test-list", Anchor::empty(), (900, 700), 0, Keys::Exclusive);
+        p.draw_layer(&list, 0xff00ff00);
+        c.until("the game lets go", |s| s.held.len() == 2);
+        assert_eq!((comp.must("pointer-held"), p.state.pointer_on.is_some()), (vec!["free".to_string()], true), "{what}: with the list");
+        for l in [list, popup] {
+            l.layer.destroy();
+            l.surface.destroy();
+            p.roundtrip();
+        }
+        // (a surface that is gone is not told that the pointer left)
+        p.state.pointer_on = None;
+        comp.wait(5, "the game with the keyboard", |c| c.focus() == "window\ttest.game\tGame");
+        assert_eq!(comp.must("pointer-held"), [what], "it holds the pointer again");
+        match hold {
+            Ok(l) => l.destroy(),
+            Err(l) => l.destroy(),
+        }
+        c.roundtrip();
+        (c.state.relative, c.state.buttons, c.state.held) = Default::default();
+    }
+}
+
 /// A game played with the mouse alone, its pointer locked or confined: the motion is the person there, so the screen does
 /// not dim or lock meanwhile (YGG-446: a held pointer's motion returned before the idle timer heard of it). Each part has a
 /// notification of its own, asked for just before its motion, so time spent setting up is not counted.

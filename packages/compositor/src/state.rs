@@ -343,6 +343,8 @@ pub struct App {
     pub keyboard: KeyboardHandle<Self>,
     pub pointer: PointerHandle<Self>,
     pub pointer_location: Point<f64, Logical>,
+    /// What the pointer was last told is under it, and that surface's origin (`renew_pointer`).
+    pointed: Option<(PtrFocus, Point<f64, Logical>)>,
     /// The session is locked: only the lock surfaces are shown (one per output) and they alone get input.
     pub locked: bool,
     /// Who holds the lock, its surfaces and the answer it waits for (state/lock.rs).
@@ -1271,6 +1273,7 @@ impl App {
             keyboard,
             pointer,
             pointer_location: (0.0, 0.0).into(),
+            pointed: None,
             locked: false,
             lock: Default::default(),
             tell_logind: false,
@@ -3719,6 +3722,15 @@ impl App {
         self.under(pos).and_then(Under::target)
     }
 
+    /// What the pointer's events go to: what is seen under it. Only a game that holds the pointer (constraints.rs) keeps it when a
+    /// panel or a pop-up comes up over it there, as long as the game's window has the keyboard.
+    pub fn pointer_target(&self) -> Option<(PtrFocus, Point<f64, Logical>)> {
+        let seen = self.under(self.pointer_location);
+        let game = matches!(seen, Some(Under::Layer(..))).then(|| self.window_under(self.pointer_location)).flatten();
+        let game = game.filter(|g| g.window().is_some_and(|w| surface_of(w).is_some_and(|s| Some(s) == self.focused_surface())));
+        game.and_then(Under::target).filter(|(f, _)| self.holds_pointer(f.surface())).or_else(|| seen.and_then(Under::target))
+    }
+
     /// A click gives the keyboard to what is under the pointer (a window, raised, or a panel that asks for the keyboard).
     pub fn focus_under_pointer(&mut self, serial: Serial) {
         self.focus_at(self.pointer_location, serial);
@@ -3960,6 +3972,22 @@ impl App {
         self.motion(pos, InputTime::now());
     }
 
+    /// The pointer is on what is seen under it now, though the mouse did not move: a surface came there, went, moved or got another
+    /// size. So a press goes to what is seen, and counts on what came up under a mouse at rest. A held button leaves it with what
+    /// got the press. Not input: a hidden pointer stays hidden, a dark screen dark, and the idle time goes on.
+    pub fn renew_pointer(&mut self) {
+        if !self.buttons.is_empty() {
+            return;
+        }
+        let under = self.pointer_target();
+        // (as a held button is let go, the pointer is still on what got the press)
+        let left_behind = !self.pointer.is_grabbed() && self.pointer.current_focus().as_ref() != under.as_ref().map(|u| &u.0);
+        if left_behind || under != self.pointed {
+            self.pointer_moved_to(self.pointer_location);
+            self.constraint_check();
+        }
+    }
+
     fn motion(&mut self, pos: Point<f64, Logical>, time: InputTime) {
         let pointer = self.pointer.clone();
         let from = self.output_at(self.pointer_location);
@@ -3982,8 +4010,9 @@ impl App {
         if hover != self.bar_hover {
             self.bar_hover = hover;
         }
-        let under = self.target_under(pos);
+        let under = self.pointer_target();
         let on_program = under.is_some();
+        self.pointed.clone_from(&under);
         pointer.motion(self, under, &MotionEvent { location: pos, serial, time });
         // after the motion, as Smithay gives the pointer the default look when it leaves a program
         if self.pointer_drag.is_none() {
@@ -4013,6 +4042,8 @@ impl App {
         let pointer = self.pointer.clone();
         let serial = SERIAL_COUNTER.next_serial();
         if state == ButtonState::Pressed {
+            // (what is there may have changed since the last pass of the loop)
+            self.renew_pointer();
             // Super held for a Super+drag is not a tap of Super
             self.tap = None;
             // the switcher takes the mouse's buttons while it is open, their release too

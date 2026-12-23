@@ -400,8 +400,9 @@ impl App {
     }
 
     /// After every pass of the loop: since when each screen shows the session (`shown` on the control socket). It does not while it
-    /// is off, or covered by the lock screen or by a program of ours that covers all of it: the idle watch (dimmed or black), the
-    /// splash (after sign-in, or as the screensaver), and the screenshot and the colour picker, which show it frozen.
+    /// is off or another terminal has it, or covered by the lock screen or by a program of ours that covers all of it: the idle watch
+    /// (dimmed or black), the splash (after sign-in, or as the screensaver), and the screenshot and the colour picker, which show it
+    /// frozen.
     pub fn note_shown(&mut self) {
         let covers =
             |l: &LayerSurface| matches!(l.namespace(), "yggdrasil-dim" | "yggdrasil-splash" | "yggdrasil-shot" | "yggdrasil-colorpicker");

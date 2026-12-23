@@ -129,6 +129,11 @@ impl Drop for WinHandle {
     }
 }
 
+/// Whether a window with these states is full screen for all to see: a minimized one keeps the state, for when it comes back.
+fn full_screen(flags: u32) -> bool {
+    flags & (ST_FULLSCREEN | ST_MINIMIZED) == ST_FULLSCREEN
+}
+
 impl Win {
     /// Bring the window forward, from minimized too.
     pub fn activate(&self, seat: Option<&WlSeat>) {
@@ -145,9 +150,12 @@ impl Win {
     pub fn minimized(&self) -> bool {
         self.flags & ST_MINIMIZED != 0
     }
+    pub fn full_screen(&self) -> bool {
+        full_screen(self.flags)
+    }
     /// A full-screen window that has the focus: a game, a video.
     pub fn fills_the_screen(&self) -> bool {
-        self.active() && !self.minimized() && self.flags & ST_FULLSCREEN != 0
+        self.active() && self.full_screen()
     }
     pub fn listed(&self) -> bool {
         self.ready && self.flags & ST_SKIPTASKBAR == 0 && !self.app_id.is_empty()
@@ -2231,6 +2239,13 @@ mod tests {
             r#"{"text":"72 %","icon":"battery-level-70-charging-symbolic","state":"ok","lines":[{"title":"Battery","value":"72 %","percent":72}]}"#,
         ));
         assert_eq!(super::battery_pill(&laptop), Some((72.0, true)));
+    }
+
+    #[test]
+    fn a_minimized_window_is_not_full_screen() {
+        use super::{full_screen, ST_ACTIVE, ST_FULLSCREEN, ST_MINIMIZED};
+        assert!(full_screen(ST_FULLSCREEN) && full_screen(ST_FULLSCREEN | ST_ACTIVE));
+        assert!(!full_screen(ST_FULLSCREEN | ST_MINIMIZED) && !full_screen(ST_ACTIVE) && !full_screen(0));
     }
 
     fn ids(v: &[&str]) -> Vec<String> {

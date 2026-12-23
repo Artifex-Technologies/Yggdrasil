@@ -21,8 +21,7 @@ use std::cell::LazyCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use resvg::tiny_skia::Pixmap;
@@ -46,6 +45,27 @@ pub fn security_app() -> &'static str {
 
 pub fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// The program that waits for a question's answer. The question's number is its own (`Numbers`) for as long as the question is kept,
+/// and this with it.
+#[derive(Clone, Debug)]
+pub struct Asker {
+    /// its connection's own name on the bus, ":1.42"
+    name: String,
+    waits: Arc<()>,
+}
+
+impl From<&str> for Asker {
+    fn from(name: &str) -> Asker {
+        Asker { name: name.into(), waits: Arc::default() }
+    }
+}
+
+impl PartialEq for Asker {
+    fn eq(&self, o: &Asker) -> bool {
+        self.name == o.name
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,11 +93,11 @@ pub struct Notif {
     /// The sound its pop-up plays: empty for the usual one, a file the app named (`sound-file`, `sound-name`), or "-" when
     /// the app asked for none (`suppress-sound`). Only for the arrival: not kept.
     pub sound: String,
-    /// It is a question that waits for an answer, and this program waits for it (its own name on the bus, ":1.42"): it has two
+    /// It is a question that waits for an answer, and this program waits for it: it has two
     /// buttons or more to choose from, and its app asked for it to stay until it is answered (an expiry of 0), as a firewall's
     /// Allow / Deny does. A message's "Mark as read", a lone "Settings" or an offer to install something is none. None again
     /// once that program is gone (`Store::sender_gone`). In memory only: after a restart of the panel nobody is known to wait.
-    pub asks: Option<String>,
+    pub asks: Option<Asker>,
     /// The grey text in its reply field when the app takes a reply typed into the pop-up (see `takes_reply`): what the app
     /// asked for (`x-kde-reply-placeholder-text`), or empty for the usual one.
     pub reply: String,
@@ -211,8 +231,8 @@ impl Store {
         }
     }
 
-    pub fn max_id(&self) -> u32 {
-        self.items.iter().map(|n| n.id).max().unwrap_or(0)
+    pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.items.iter().map(|n| n.id)
     }
 
     pub fn len(&self) -> usize {
@@ -229,9 +249,9 @@ impl Store {
     }
 
     /// Adds a notification; one with the same id (an app updating its own) is replaced in place, and one with other buttons
-    /// takes the keyboard off them. A full list drops its oldest, but no question that waits. False: `n` is a question and the
-    /// list is full of others, so it is not kept.
-    pub fn add(&mut self, n: Notif) -> bool {
+    /// takes the keyboard off them. A question with only its text changed stays where it is, with its time. A full list drops its
+    /// oldest, but no question that waits. False: `n` is a question and the list is full of others, so it is not kept.
+    pub fn add(&mut self, mut n: Notif) -> bool {
         let id = n.id;
         let waiting = |n: &&Notif| n.asks.is_some();
         if n.asks.is_some() && self.items.iter().filter(waiting).filter(|o| o.id != id).count() >= MAX_KEPT {
@@ -240,6 +260,8 @@ impl Store {
             return false;
         }
         self.unread.insert(id);
+        let goes_on = self.get(id).filter(|old| same_question(old, &n)).map(|old| old.time);
+        n.time = goes_on.unwrap_or(n.time);
         if let Some(old) = self.items.iter_mut().find(|o| o.id == id) {
             if old.image != n.image {
                 drop_image(old);
@@ -259,7 +281,7 @@ impl Store {
             }
             self.forget_empty_groups();
         }
-        if self.focus.is_none() && self.get(id).is_some_and(|n| n.asks.is_some()) {
+        if self.focus.is_none() && goes_on.is_none() && self.get(id).is_some_and(|n| n.asks.is_some()) {
             self.seek = Some(id);
         }
         self.save();
@@ -297,24 +319,24 @@ impl Store {
         self.unread.clear();
     }
 
-    pub fn clear_group(&mut self, key: &str) -> Vec<u32> {
+    pub fn clear_group(&mut self, key: &str) -> Vec<Notif> {
         let (gone, kept): (Vec<Notif>, Vec<Notif>) = std::mem::take(&mut self.items).into_iter().partition(|n| n.group_key() == key);
         self.items = kept;
         self.cleared(gone)
     }
 
-    pub fn clear_all(&mut self) -> Vec<u32> {
+    pub fn clear_all(&mut self) -> Vec<Notif> {
         let gone = std::mem::take(&mut self.items);
         self.scroll = 0;
         self.cleared(gone)
     }
 
-    /// These were cleared from the list: their ids.
-    fn cleared(&mut self, gone: Vec<Notif>) -> Vec<u32> {
+    /// These were cleared from the list.
+    fn cleared(&mut self, gone: Vec<Notif>) -> Vec<Notif> {
         gone.iter().for_each(|n| self.forget(n));
         self.forget_empty_groups();
         self.save();
-        gone.iter().map(|n| n.id).collect()
+        gone
     }
 
     /// The groups, the one with the newest notification first; inside a group the newest first too.
@@ -359,7 +381,7 @@ impl Store {
     /// The program `sender` (its name on the bus) is gone and waits for no answer any more: its questions are ordinary
     /// notifications from now on. Their ids.
     pub fn sender_gone(&mut self, sender: &str) -> Vec<u32> {
-        let its = self.items.iter_mut().filter(|n| n.asks.as_deref() == Some(sender));
+        let its = self.items.iter_mut().filter(|n| n.asks.as_ref().is_some_and(|a| a.name == sender));
         let ids: Vec<u32> = its
             .map(|n| {
                 n.asks = None;
@@ -482,22 +504,80 @@ pub enum NMsg {
     Gone(String),
 }
 
-static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+static NUMBERS: LazyLock<Mutex<Numbers>> = LazyLock::new(Mutex::default);
 static CONN: OnceLock<zbus::blocking::Connection> = OnceLock::new();
 
-pub fn set_next_id(after: u32) {
-    NEXT_ID.store(after + 1, Ordering::Relaxed);
+/// The notifications' numbers: the one given out next, and whose each waiting question is.
+#[derive(Default)]
+struct Numbers {
+    last: u32,
+    /// Never given out: a program made them up (it names one it was not given), or they were kept from before.
+    taken: HashSet<u32>,
+    /// The connection that asked, and whether the question still waits.
+    questions: HashMap<u32, (String, Weak<()>)>,
+}
+
+impl Numbers {
+    fn next(&mut self) -> u32 {
+        loop {
+            self.last = self.last.wrapping_add(1);
+            if self.last != 0 && !self.taken.contains(&self.last) {
+                return self.last;
+            }
+        }
+    }
+
+    /// The number of what the connection `sender` sends in the place of `replaces` (0: of none): that one, unless it is a question
+    /// that another connection waits for. Nobody else can put other words in its place.
+    fn number(&mut self, replaces: u32, sender: &str) -> u32 {
+        if replaces == 0 || self.anothers(replaces, sender) {
+            return self.next();
+        }
+        self.taken.insert(replaces);
+        replaces
+    }
+
+    /// Whether `id` is a question that waits, asked by another connection than `sender`.
+    fn anothers(&self, id: u32, sender: &str) -> bool {
+        self.questions.get(&id).is_some_and(|(asker, waits)| asker != sender && waits.strong_count() > 0)
+    }
+
+    /// `id` is now something that `sender` sent: a question it waits for (`asks`), or anything else.
+    fn sent(&mut self, id: u32, sender: &str, asks: bool) -> Option<Asker> {
+        self.questions.remove(&id);
+        self.questions.retain(|_, q| q.1.strong_count() > 0);
+        let asker = asks.then(|| Asker::from(sender))?;
+        self.questions.insert(id, (asker.name.clone(), Arc::downgrade(&asker.waits)));
+        Some(asker)
+    }
+}
+
+fn numbers() -> MutexGuard<'static, Numbers> {
+    NUMBERS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The list as it was kept has these numbers: no new notification gets one of them.
+pub fn keep_ids(ids: impl Iterator<Item = u32>) {
+    let mut n = numbers();
+    n.taken.extend(ids);
+    n.last = n.taken.iter().copied().max().unwrap_or(0);
 }
 
 pub fn next_id() -> u32 {
-    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    numbers().next()
+}
+
+/// Who a signal about a notification goes to: the program that waits for its answer alone, else everyone (none), as scripts listen for
+/// what they sent and left.
+fn listener(to: Option<&Asker>) -> Option<&str> {
+    to.map(|a| a.name.as_str())
 }
 
 /// Tells the sending app a notification closed (reason 2: dismissed by the user, 3: closed by a call, 4: neither, it was not kept).
-pub fn emit_closed(id: u32, reason: u32) {
+pub fn emit_closed(id: u32, to: Option<&Asker>, reason: u32) {
     if let Some(c) = CONN.get() {
         let _ = c.emit_signal(
-            None::<&str>,
+            listener(to),
             "/org/freedesktop/Notifications",
             "org.freedesktop.Notifications",
             "NotificationClosed",
@@ -507,9 +587,9 @@ pub fn emit_closed(id: u32, reason: u32) {
 }
 
 /// Tells the sending app one of its actions was chosen.
-pub fn emit_action(id: u32, key: &str) {
+pub fn emit_action(id: u32, to: Option<&Asker>, key: &str) {
     if let Some(c) = CONN.get() {
-        let _ = c.emit_signal(None::<&str>, "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked", &(id, key));
+        let _ = c.emit_signal(listener(to), "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked", &(id, key));
     }
 }
 
@@ -526,10 +606,10 @@ pub fn replied_signal(id: u32, text: &str) -> (&'static str, (u32, String)) {
 }
 
 /// Tells the sending app what the user replied (the caller then closes the notification, reason 2).
-pub fn emit_replied(id: u32, text: &str) {
+pub fn emit_replied(id: u32, to: Option<&Asker>, text: &str) {
     if let Some(c) = CONN.get() {
         let (member, body) = replied_signal(id, text);
-        let _ = c.emit_signal(None::<&str>, "/org/freedesktop/Notifications", "org.freedesktop.Notifications", member, &body);
+        let _ = c.emit_signal(listener(to), "/org/freedesktop/Notifications", "org.freedesktop.Notifications", member, &body);
     }
 }
 
@@ -658,12 +738,12 @@ pub(crate) fn file_path(s: &str) -> Option<String> {
 
 /// A notification's picture: `image-data` (or the older `image_data` and `icon_data`) saved to a file, else `image-path`
 /// (`image_path`) when it names a file. Empty when there is none.
-fn image_of(hints: &HashMap<String, zbus::zvariant::OwnedValue>, id: u32) -> String {
+fn image_of(hints: &HashMap<String, zbus::zvariant::OwnedValue>) -> String {
     for key in ["image-data", "image_data", "icon_data"] {
         let Some(png) = hints.get(key).and_then(inline_png) else { continue };
         let dir = images_dir();
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-        let path = dir.join(format!("{id}-{}-{nanos}.png", now_secs()));
+        let path = dir.join(format!("{}-{nanos}.png", now_secs()));
         if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&path, png).is_ok() {
             return path.to_string_lossy().into_owned();
         }
@@ -736,19 +816,18 @@ impl Server {
         hints: HashMap<String, zbus::zvariant::OwnedValue>,
         expire_timeout: i32,
     ) -> u32 {
-        let id = if replaces_id != 0 { replaces_id } else { next_id() };
         let urgency = hints.get("urgency").and_then(|v| u8::try_from(v).ok()).unwrap_or(1).min(2);
         let entry =
             hints.get("desktop-entry").and_then(|v| <&str>::try_from(v).ok()).unwrap_or("").trim_end_matches(".desktop").to_string();
         // an image-path that is an icon's name (not a file) stands in for a missing app icon, as before
         let named = hints.get("image-path").and_then(|v| <&str>::try_from(v).ok()).filter(|p| !p.contains('/')).unwrap_or("");
         let icon = if app_icon.is_empty() { named.to_string() } else { app_icon };
-        let image = image_of(&hints, id);
+        let image = image_of(&hints);
         let sound = sound_of(&hints);
         let reply = reply_placeholder(&hints);
         let acts: Vec<(String, String)> = actions.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0].clone(), clean(&c[1]))).collect();
         let mut n = Notif {
-            id,
+            id: 0,
             app: clean(&app_name),
             entry,
             icon,
@@ -763,19 +842,26 @@ impl Server {
             asks: None,
             reply,
         };
-        if expire_timeout == 0 && toast_actions(&n).len() > 1 {
-            n.asks = header.sender().map(|s| s.to_string());
-        }
-        let asks = n.asks.clone();
+        let sender = header.sender().map(|s| s.as_str()).unwrap_or_default();
+        let asks = expire_timeout == 0 && toast_actions(&n).len() > 1;
+        // handed on before anyone else is given a number: the panel hears them in the order of whose each number is
+        let mut numbers = numbers();
+        let id = numbers.number(replaces_id, sender);
+        (n.id, n.asks) = (id, numbers.sent(id, sender, asks));
         let _ = self.tx.send(NMsg::New(Box::new(n)));
-        if let Some(sender) = asks {
-            watch_sender(sender, self.tx.clone(), |s| drop(wait_until_gone(s)));
+        drop(numbers);
+        if asks {
+            watch_sender(sender.to_string(), self.tx.clone(), |s| drop(wait_until_gone(s)));
         }
         id
     }
 
-    fn close_notification(&self, id: u32) {
-        let _ = self.tx.send(NMsg::Close(id));
+    fn close_notification(&self, #[zbus(header)] header: zbus::message::Header<'_>, id: u32) {
+        let numbers = numbers();
+        // (nobody takes away what another program waits for)
+        if !numbers.anothers(id, header.sender().map(|s| s.as_str()).unwrap_or_default()) {
+            let _ = self.tx.send(NMsg::Close(id));
+        }
     }
 
     fn get_server_information(&self) -> (String, String, String, String) {
@@ -1441,25 +1527,43 @@ fn tests_ms(var: &str) -> Option<Duration> {
     ms.parse().ok().map(Duration::from_millis)
 }
 
+/// A text that changed this many times, each time less than `STILL` after the last, goes on changing (a counter): from then on a
+/// change of it is nothing new, until it has stood still that long.
+const CHANGES: u32 = 3;
+const STILL: Duration = Duration::from_secs(2);
+
 /// A question as a surface shows it: what it says, where it and its buttons are, and since when that is so.
 struct Shown {
     id: u32,
-    says: Vec<String>,
+    asks: Vec<String>,
+    text: String,
     places: Vec<Rect>,
+    /// Since when it is where it is, whatever it says.
+    there: Instant,
+    /// Since when it is there as it is.
     since: Instant,
+    /// When its text last changed (or it came), and how often it did, each time less than `STILL` after the last.
+    changed: Instant,
+    times: u32,
 }
 
 /// The waiting questions a surface shows. One press answers one question, and never one that was not there to be read: as one is
 /// answered the next slides into its place, a new one shifts the others, and a program changes what its own says, all of it under a
-/// finger already on its way down. So a question takes a press only when it has been where it is, as it is, for `seen_for`. Nothing
-/// is timed: the press is compared with when that began.
+/// finger already on its way down. So a question takes a press only when it has been where it is, as it is, for `seen_for`; one
+/// whose text goes on changing (`CHANGES`) when the rest of it has. Nothing is timed: the press is compared with when that began.
 #[derive(Default)]
 pub struct Seen(Vec<Shown>);
 
-/// A question's words: its app, title and text, and its buttons.
-fn says(n: &Notif) -> Vec<&str> {
+/// What a question asks, but for its text: who asks, its app's name, its title and its buttons.
+fn asks(n: &Notif) -> Vec<&str> {
     let buttons = toast_actions(n).into_iter().flat_map(|(k, l)| [k.as_str(), l.as_str()]);
-    [n.app.as_str(), &n.summary, &n.body].into_iter().chain(buttons).collect()
+    let who = n.asks.as_ref().map_or("", |a| &a.name);
+    [who, n.app.as_str(), &n.summary].into_iter().chain(buttons).collect()
+}
+
+/// Whether `n` is the question `old` with only its text changed.
+pub fn same_question(old: &Notif, n: &Notif) -> bool {
+    old.asks.is_some() && asks(old) == asks(n)
 }
 
 impl Seen {
@@ -1471,37 +1575,68 @@ impl Seen {
             if let Some(q) = shown.iter_mut().find(|q| q.id == *id) {
                 q.places.push(*r);
             } else if let Some(n) = store.get(*id).filter(|n| n.asks.is_some()) {
-                shown.push(Shown { id: *id, says: says(n).into_iter().map(String::from).collect(), places: vec![*r], since: now });
+                shown.push(Shown {
+                    id: *id,
+                    asks: asks(n).into_iter().map(String::from).collect(),
+                    text: n.body.clone(),
+                    places: vec![*r],
+                    there: now,
+                    since: now,
+                    changed: now,
+                    times: 0,
+                });
             }
         }
         for q in &mut shown {
-            let before = self.0.iter().find(|b| b.id == q.id && b.says == q.says && b.places == q.places);
-            q.since = before.map_or(now, |b| b.since);
+            let Some(b) = self.0.iter().find(|b| b.id == q.id) else { continue };
+            let (moved, other) = (b.places != q.places, b.asks != q.asks);
+            if !moved {
+                q.there = b.there;
+            }
+            if other {
+                continue;
+            }
+            if b.text == q.text {
+                (q.changed, q.times) = (b.changed, b.times);
+            } else {
+                q.times = if now - b.changed < STILL { b.times + 1 } else { 1 };
+            }
+            if !moved && (b.text == q.text || q.times > CHANGES) {
+                q.since = b.since;
+            }
         }
         self.0 = shown;
     }
 
-    /// What lay over the places that are `under` it went at `now`: a question there counts as shown from then on.
-    pub fn uncovered(&mut self, under: impl Fn(Rect) -> bool, now: Instant) {
-        self.0.iter_mut().filter(|q| q.places.iter().any(|r| under(*r))).for_each(|q| q.since = now);
+    /// Where question `id` and its buttons are; nothing when it is not here or no question.
+    pub fn places(&self, id: u32) -> &[Rect] {
+        self.0.iter().find(|q| q.id == id).map_or(&[], |q| &q.places)
     }
 
-    /// Whether a press made at `at` on `act` counts. What takes several away at once waits for each question it would take that is
-    /// in view. `screen`: since when the surface's screen shows the desktop at all, asked only about a question (None: not known).
+    /// What lay over the places that are `under` it went at `now`: a question there counts as shown from then on.
+    pub fn uncovered(&mut self, under: impl Fn(Rect) -> bool, now: Instant) {
+        self.0.iter_mut().filter(|q| q.places.iter().any(|r| under(*r))).for_each(|q| (q.there, q.since) = (now, now));
+    }
+
+    /// Whether a press made at `at` on `act` counts. What only puts a question away (its x, and what takes several away at once, for
+    /// each that is in view) waits until it has been there that long, not for what it says: one that changes on and on can be put
+    /// away. `screen`: since when the surface's screen shows the desktop at all, asked only about a question (None: not known).
     pub fn takes(&self, store: &Store, act: &NAct, at: Instant, screen: impl Fn() -> Option<Instant>) -> bool {
         let long = |since: Instant| at.saturating_duration_since(since) >= seen_for();
         let screen = LazyCell::new(screen);
-        let read = |n: &Notif| {
-            let q = self.0.iter().find(|q| q.id == n.id);
-            q.map(|q| q.says == says(n) && long(q.since) && screen.is_none_or(long))
-        };
+        let shown = |n: &Notif| self.0.iter().find(|q| q.id == n.id);
+        let there = |q: &Shown| long(q.there) && screen.is_none_or(long);
+        // (what it says now may not be drawn yet)
+        let going_on = |q: &Shown| q.times >= CHANGES && at.saturating_duration_since(q.changed) < STILL;
+        let read = |q: &Shown, n: &Notif| q.asks == asks(n) && (q.text == n.body || going_on(q)) && long(q.since) && there(q);
         let mut waiting = store.items.iter().filter(|n| n.asks.is_some());
         match act {
-            NAct::Button(id, _) | NAct::Open(id) | NAct::Row(id) | NAct::Dismiss(id) => {
-                waiting.find(|n| n.id == *id).is_none_or(|n| read(n) == Some(true))
+            NAct::Button(id, _) | NAct::Open(id) | NAct::Row(id) => {
+                waiting.find(|n| n.id == *id).is_none_or(|n| shown(n).is_some_and(|q| read(q, n)))
             }
-            NAct::ClearGroup(key) => waiting.filter(|n| &n.group_key() == key).all(|n| read(n) != Some(false)),
-            NAct::ClearAll => waiting.all(|n| read(n) != Some(false)),
+            NAct::Dismiss(id) => waiting.find(|n| n.id == *id).is_none_or(|n| shown(n).is_some_and(there)),
+            NAct::ClearGroup(key) => waiting.filter(|n| &n.group_key() == key).all(|n| shown(n).is_none_or(there)),
+            NAct::ClearAll => waiting.all(|n| shown(n).is_none_or(there)),
             NAct::Toggle(_) | NAct::ToggleDnd => true,
         }
     }
@@ -1510,9 +1645,13 @@ impl Seen {
 /// When the press with this event time was made (Wayland's, in milliseconds of the computer's monotonic clock, wrapping): the panel
 /// may come to it later, busy drawing. A clock that is not that one is no help: then it is now.
 pub fn pressed_at(time: u32) -> Instant {
-    let late = event_clock().wrapping_sub(time);
-    let late = if late < 10_000 { late } else { 0 };
-    Instant::now().checked_sub(Duration::from_millis(late.into())).unwrap_or_else(Instant::now)
+    Instant::now().checked_sub(late(event_clock(), time)).unwrap_or_else(Instant::now)
+}
+
+/// How long before `clock` a press at `time` was made; nothing where the two cannot be of the same clock.
+fn late(clock: u32, time: u32) -> Duration {
+    let late = clock.wrapping_sub(time);
+    Duration::from_millis(if late < 10_000 { late.into() } else { 0 })
 }
 
 fn event_clock() -> u32 {
@@ -1557,6 +1696,14 @@ impl Toasts {
 
     pub fn is_up(&self, id: u32) -> bool {
         self.0.iter().any(|t| t.id == id && t.place == Place::Up)
+    }
+
+    /// Whether this one stays for the pointer that is on pop-up `by`: that one, and those below it, or it would slide from under the
+    /// pointer as they go.
+    pub fn held(&self, id: u32, by: Option<u32>) -> bool {
+        let up = self.up();
+        let at = |id: u32| up.iter().position(|u| *u == id);
+        by.and_then(at).is_some_and(|by| at(id) >= Some(by))
     }
 
     /// Notification `id` pops up when there is room (`fill`), or pops up again after a change, in the place it has.
@@ -2038,6 +2185,10 @@ mod tests {
         }
     }
 
+    fn ids(gone: Vec<Notif>) -> Vec<u32> {
+        gone.iter().map(|n| n.id).collect()
+    }
+
     #[test]
     fn an_inline_picture_becomes_a_png() {
         // 2x2, RGB with two bytes of padding per row: red, green / blue, white
@@ -2097,7 +2248,7 @@ mod tests {
             server.notify(call.header(), app, 1, String::new(), title, String::new(), actions, HashMap::new(), expiry);
             match rx.try_recv() {
                 Ok(NMsg::New(n)) => {
-                    assert!(n.asks.is_none() || n.asks.as_deref() == Some(":1.42"), "{:?}", n.asks);
+                    assert!(n.asks.as_ref().is_none_or(|a| a.name == ":1.42"), "{:?}", n.asks);
                     n.asks.is_some()
                 }
                 _ => panic!("the notification is handed on"),
@@ -2110,6 +2261,79 @@ mod tests {
         assert!(!asks(&["read", "Mark as read"], 5000));
         assert!(!asks(&["default", "Open", INLINE_REPLY, "Reply"], 0), "a message");
         assert!(!asks(&[], 0));
+    }
+
+    /// The numbers: a waiting question's is its asker's own; every other one can be used by anybody, as notify-send -r does, which is
+    /// another connection each time. A number that a program made up is not given to another one later.
+    #[test]
+    fn a_waiting_questions_number_is_its_askers_own() {
+        let mut n = Numbers::default();
+        let asks = |n: &mut Numbers, replaces: u32, who: &str| {
+            let id = n.number(replaces, who);
+            (id, n.sent(id, who, true).unwrap())
+        };
+        let tells = |n: &mut Numbers, replaces: u32, who: &str| {
+            let id = n.number(replaces, who);
+            assert_eq!(n.sent(id, who, false), None);
+            id
+        };
+        assert_eq!((tells(&mut n, 0, ":1.1"), tells(&mut n, 1, ":1.2")), (1, 1), "an ordinary one is replaced by anybody");
+        let (id, waits) = asks(&mut n, 1, ":1.3");
+        assert_eq!((id, &waits.name[..]), (1, ":1.3"), "by a question too");
+        assert_eq!((tells(&mut n, 1, ":1.2"), asks(&mut n, 1, ":1.4").0), (2, 3), "which another program's do not replace");
+        assert!(n.anothers(1, ":1.2") && !n.anothers(1, ":1.3") && !n.anothers(2, ":1.9"));
+
+        // its asker makes an ordinary message of it, and a question again
+        assert_eq!(tells(&mut n, 1, ":1.3"), 1);
+        assert!(!n.anothers(1, ":1.2"), "what is no question is anybody's, though the panel may not have heard yet");
+        let (id, again) = asks(&mut n, 1, ":1.3");
+        assert!(id == 1 && n.anothers(1, ":1.2"));
+        drop(waits);
+        assert!(n.anothers(1, ":1.2"), "the earlier one gone from the list changes nothing");
+        // answered, closed, or its program gone: nothing waits
+        drop(again);
+        assert_eq!(tells(&mut n, 1, ":1.2"), 1);
+        assert!(n.questions.is_empty(), "nor is it remembered");
+
+        // made up: 7, which is not reached yet, and the last number there is
+        let (id, _waits) = asks(&mut n, 7, ":1.5");
+        assert_eq!((id, tells(&mut n, u32::MAX, ":1.6")), (7, u32::MAX));
+        assert_eq!([0; 5].map(|_| n.next()), [4, 5, 6, 8, 9]);
+        n.last = u32::MAX - 1;
+        assert_eq!(n.next(), 2, "round again, past 0 and what is taken");
+    }
+
+    /// What comes over the bus: the number that a program is told is the one its notification has, and a question is closed by the
+    /// program that asked it alone. The numbers here are this test's own (`NUMBERS` is every test's).
+    #[test]
+    fn another_program_neither_replaces_nor_closes_a_question() {
+        let (tx, rx) = calloop::channel::channel();
+        let server = Server { tx };
+        let from = |who: &str| {
+            let call = zbus::message::Message::method_call("/org/freedesktop/Notifications", "Notify");
+            call.and_then(|m| m.sender(who.to_string())).and_then(|m| m.build(&())).unwrap()
+        };
+        let (firewall, other) = (from(":7.1"), from(":7.2"));
+        let sends = |call: &zbus::message::Message, id: u32, expiry: i32| {
+            let actions = ["allow", "Allow", "deny", "Deny"].map(str::to_string).to_vec();
+            let (app, title) = ("Firewall".to_string(), "Connect?".to_string());
+            let told = server.notify(call.header(), app, id, String::new(), title, String::new(), actions, HashMap::new(), expiry);
+            let Ok(NMsg::New(n)) = rx.try_recv() else { panic!("the notification is handed on") };
+            assert_eq!(n.id, told, "the number it is told");
+            n
+        };
+        let closes = |call: &zbus::message::Message, id: u32| {
+            server.close_notification(call.header(), id);
+            matches!(rx.try_recv(), Ok(NMsg::Close(i)) if i == id)
+        };
+        let asked = sends(&firewall, 70_001, 0);
+        assert_eq!((asked.id, asked.asks.clone()), (70_001, Some(":7.1".into())));
+        let its_own = sends(&other, 70_001, -1);
+        assert!(![0, 70_001].contains(&its_own.id), "a new number: {}", its_own.id);
+        assert!(!closes(&other, 70_001) && closes(&firewall, 70_001));
+        drop(asked);
+        assert_eq!(sends(&other, 70_001, -1).id, 70_001, "answered: anybody's");
+        assert!(closes(&firewall, 70_001) && closes(&other, 70_001));
     }
 
     /// A question of `app`'s from the program `sender`: Allow, Allow all and Deny, as the firewall asks.
@@ -2259,6 +2483,34 @@ mod tests {
         assert_eq!(t.up(), [11, 16, 19]);
     }
 
+    /// Of the questions that wait for a place a critical one comes first, then the one that waited longest.
+    #[test]
+    fn a_critical_question_goes_first_and_then_the_oldest() {
+        let (mut s, mut t) = (Store::default(), Toasts::default());
+        for (id, urgency) in [(1, 1), (2, 1), (3, 1), (4, 1), (5, 2)] {
+            s.add(Notif { urgency, ..question(id, "Firewall", 1, &format!(":1.{id}")) });
+            t.add(id);
+        }
+        for (answered, up) in [(None, [1, 5]), (Some(5), [1, 2]), (Some(1), [2, 3]), (Some(2), [3, 4])] {
+            answered.iter().for_each(|id| t.remove(*id));
+            t.fill(&s, None);
+            assert_eq!(t.up(), up, "{answered:?} was answered");
+        }
+        // a critical one takes a place that another question has
+        s.add(Notif { urgency: 2, ..question(6, "Heimdall", 2, ":1.6") });
+        t.add(6);
+        t.fill(&s, None);
+        assert_eq!(t.up(), [3, 6]);
+    }
+
+    /// The clock of the events starts again at zero after 49 days, and a clock that cannot be the same one says nothing.
+    #[test]
+    fn how_long_ago_a_press_was_made() {
+        for (clock, time, ms) in [(5_000, 4_700, 300), (5, u32::MAX - 4, 10), (90, 100, 0), (20_000, 5, 0), (7, 7, 0)] {
+            assert_eq!(late(clock, time), Duration::from_millis(ms), "{time} seen at {clock}");
+        }
+    }
+
     /// A pop-up's time counts from when it was drawn. Where a question may not stay, its time is up like any other's and it is away
     /// until it may, unless its program is gone by then.
     #[test]
@@ -2350,6 +2602,92 @@ mod tests {
         assert!([NAct::Open(3), NAct::Button(3, 0), NAct::Dismiss(3), group("mail"), NAct::Toggle("mail".into()), NAct::ToggleDnd]
             .iter()
             .all(|a| takes(&seen, &s, a, at(4100))));
+    }
+
+    /// What a question says counts too: other buttons, another title, another name or another text, and it is a new one to be read. Only
+    /// a text that goes on changing (a counter) is nothing new after its third change, until it stood still for two seconds: such a
+    /// question can be answered. To put one away is not to answer it: that waits for its place alone.
+    #[test]
+    fn a_question_that_says_something_else_is_read_anew() {
+        let (start, place) = (Instant::now(), (0.0, 0.0, 300.0, 80.0));
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let asked = || question(1, "Files", 1, ":1.5");
+        let (pause, away) = (NAct::Button(1, 0), [NAct::Dismiss(1), NAct::ClearGroup("files".into()), NAct::ClearAll]);
+        let shows = |seen: &mut Seen, s: &mut Store, n: Notif, ms: u64| {
+            s.add(n);
+            seen.drawn(s, &[(place, NAct::Row(1))], at(ms));
+        };
+        let takes = |seen: &Seen, s: &Store, ms: u64| {
+            assert!(away.iter().all(|a| seen.takes(s, a, at(ms), || None)), "it can be put away");
+            seen.takes(s, &pause, at(ms), || None)
+        };
+        let button = |k: &str, l: &str| vec![(k.to_string(), l.to_string())];
+        for (what, other) in [
+            ("title", Notif { summary: "Erase it?".into(), ..asked() }),
+            ("text", Notif { body: "/home".into(), ..asked() }),
+            ("app", Notif { app: "FILES".into(), ..asked() }),
+            ("buttons", Notif { actions: button("allow", "Erase"), ..asked() }),
+            ("answer", Notif { actions: button("erase", "Allow"), ..asked() }),
+            ("asker", Notif { asks: Some(":1.6".into()), ..asked() }),
+        ] {
+            let (mut seen, mut s) = (Seen::default(), Store::default());
+            shows(&mut seen, &mut s, asked(), 0);
+            assert!(takes(&seen, &s, 1000), "{what}");
+            s.add(other.clone());
+            assert!(!takes(&seen, &s, 1000), "{what}: not drawn yet");
+            shows(&mut seen, &mut s, other, 1000);
+            assert!(!takes(&seen, &s, 1499) && takes(&seen, &s, 1500), "{what}");
+        }
+
+        // a counter, four times a second
+        let counts = |n: u64| Notif { body: format!("{n} files left"), ..asked() };
+        let (mut seen, mut s) = (Seen::default(), Store::default());
+        shows(&mut seen, &mut s, asked(), 0);
+        for n in 1..=3 {
+            shows(&mut seen, &mut s, counts(n), 1000 + 250 * n);
+            assert!(!takes(&seen, &s, 1000 + 250 * n + 200), "change {n}");
+        }
+        for n in 4..=20 {
+            s.add(counts(n));
+            let now = 1000 + 250 * n;
+            assert_eq!(takes(&seen, &s, now), n >= 5, "change {n}, not drawn yet: half a second after the third");
+            shows(&mut seen, &mut s, counts(n), now);
+            assert_eq!(takes(&seen, &s, now), n >= 5, "change {n}");
+        }
+        // another title starts it all again
+        let paused = |n: u64| Notif { summary: "Paused".into(), ..counts(n) };
+        shows(&mut seen, &mut s, paused(20), 6100);
+        assert!(!takes(&seen, &s, 6500) && takes(&seen, &s, 6600));
+        shows(&mut seen, &mut s, paused(21), 6700);
+        assert!(!takes(&seen, &s, 7100));
+        // and so does a change after two seconds of standing still, drawn or not
+        for (n, ms) in [(22, 6900), (23, 7100), (24, 7300)] {
+            shows(&mut seen, &mut s, paused(n), ms);
+        }
+        assert!(takes(&seen, &s, 7600));
+        s.add(paused(25));
+        assert!(takes(&seen, &s, 9299) && !takes(&seen, &s, 9300));
+        shows(&mut seen, &mut s, paused(25), 9300);
+        assert!(!takes(&seen, &s, 9799) && takes(&seen, &s, 9800));
+        // it waits for its place all the same
+        seen.drawn(&s, &[((0.0, 90.0, 300.0, 80.0), NAct::Row(1))], at(9900));
+        assert!(away.iter().chain([&pause]).all(|a| !seen.takes(&s, a, at(10_300), || None)));
+    }
+
+    /// Two programs' questions with a counter in each: neither moves the other in the list or takes it out of view as it counts.
+    #[test]
+    fn a_question_that_counts_stays_in_its_place() {
+        let mut s = Store::default();
+        let counts = |id: u32, app: &str, time: u64| Notif { body: format!("{time} left"), ..question(id, app, time, &format!(":1.{id}")) };
+        s.add(counts(1, "Files", 1));
+        s.add(counts(2, "Backup", 2));
+        // (the wheel turned: the list stays where the person put it)
+        s.wheel(1);
+        let order = |s: &Store| s.questions().iter().map(|q| q.0).collect::<Vec<_>>();
+        s.add(counts(1, "Files", 9));
+        assert_eq!((order(&s), s.sought(), s.get(1).unwrap().body.as_str()), (vec![2, 1], None, "9 left"));
+        s.add(Notif { summary: "Erase it?".into(), ..counts(1, "Files", 10) });
+        assert_eq!((order(&s), s.sought()), (vec![1, 2], Some(1)), "a new question");
     }
 
     /// A press that the panel comes to late counts from when it was made; a time of another clock is no help.
@@ -2530,11 +2868,11 @@ mod tests {
         assert_eq!(s.len(), 1);
         assert_eq!(s.get(1).unwrap().summary, "new");
         s.add(n(2, "B", "x", 3));
-        assert_eq!(s.clear_group("a"), vec![1]);
+        assert_eq!(ids(s.clear_group("a")), [1]);
         assert_eq!(s.remove(2).map(|x| x.id), Some(2));
         assert!(s.is_empty());
         s.add(n(3, "C", "z", 4));
-        assert_eq!(s.clear_all(), vec![3]);
+        assert_eq!(ids(s.clear_all()), [3]);
     }
 
     #[test]
@@ -2690,7 +3028,7 @@ mod tests {
         s.add(a.clone());
         let back = Store::load(Some(path));
         assert_eq!(back.get(7), Some(&a));
-        assert_eq!(back.max_id(), 7);
+        assert_eq!(back.ids().collect::<Vec<_>>(), [7]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

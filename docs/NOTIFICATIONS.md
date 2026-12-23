@@ -12,8 +12,10 @@ Yggdrasil's own notification service lives in the panel (`packages/panel/src/not
   **goes to the app**: it sends the app its `default` action (apps like chat and mail clients use that to open the right
   conversation or message), then brings the app's window forward, or starts the app. The notification is then removed. A question
   that waits has only its buttons for that (below).
-- **Pop-ups**: a new notification slides in at the bottom right of the main screen for 7 s (14 s if critical, and it stays while the
-  pointer is on it), counted from when it is first drawn, so one that comes while the desktop starts is seen; up to three stack.
+- **Pop-ups**: a new notification slides in at the bottom right of the main screen for 7 s (14 s if critical), counted from when it
+  is first drawn, so one that comes while the desktop starts is seen; up to three stack. One that I move the pointer onto stays
+  until the pointer leaves it, and so do those below it, or it would slide from under the pointer; those above it go in their time.
+  One that comes up under a pointer at rest does not stay for it.
   A question that waits for an answer stays until it has one, two of them at most ("A question that waits for an answer", below).
   Low-urgency ones skip the pop-up, and so do most while a full-screen window has the focus (below). Clicking the pop-up opens it;
   the x puts it away but keeps it in the list.
@@ -63,12 +65,27 @@ it for as long as it is asked:
 - **One press answers one question, and only one I could read.** A button takes a click, a tap or Enter once its question has been
   in that place, with those words, for half a second. So a double click does not answer the next question as it slides into the
   place of the first, and one that comes, moves or changes under my finger is not answered by a press meant for something else.
-  The x, and Clear all while a question is in view, wait the same way. While its screen is off or covered whole (by the lock
-  screen, the screensaver, the idle watch's dimmed or black cover, the frozen picture of a screenshot) I do not see the question:
-  the click that wakes the screen answers nothing, and the half second starts when the desktop is back. Nothing is timed for this:
-  at the press the panel compares when the question came there, and asks the compositor since when the screen shows the desktop
-  (`shown`). A screen reader's click names its button, so it counts at once (and finds nothing once the app asks something else
-  there). Other notifications' buttons are as quick as ever.
+  While its screen is off or covered whole (by the lock screen, the screensaver, the idle watch's dimmed or black cover, the frozen
+  picture of a screenshot) I do not see the question: the click that wakes the screen answers nothing, and the half second starts
+  when the desktop is back. Nothing is timed for this: at the press the panel compares when the question came there, and asks the
+  compositor since when the screen shows the desktop (`shown`). A screen reader's click names its button, so it counts at once (and
+  finds nothing once the app asks something else there). Other notifications' buttons are as quick as ever.
+- **A question that something of the panel's own lies over takes no press**: a menu, a card, the shortcuts, the volume, a screen's
+  number, also when it hides only a part of the question or lets clicks through. When that goes or gets smaller the half second
+  starts again. The compositor does its part: a press goes to what is on the screen at that place, also when that came there under
+  a mouse at rest ([COMPOSITOR.md](COMPOSITOR.md), "The pointer and touch").
+- **A question whose text goes on changing** (a copy that counts, with Pause and Cancel) can be answered all the same. A new title,
+  another app name and other buttons always start the half second again. So does a new text, but not one that keeps changing: after
+  three changes with less than two seconds between them, those that follow as fast start nothing, until the text has stood still for
+  two seconds. A change of the text alone makes no sound, leaves the question in its place in the list with its time, and does not
+  bring back a pop-up that I closed.
+- **Putting it away** answers nothing, so the x, a group's x and Clear all wait for the question's place alone, never for what it
+  says.
+- **A question belongs to the program that asked it.** While that one is there and the question waits, another program's
+  notification with the question's number (`replaces_id`) becomes one of its own with a new number, and its `CloseNotification`
+  does nothing. The signals about the question go to the program that asked and to nobody else. Everything else is as open as ever,
+  since `notify-send -r` and `-p` come with a new connection each time: anyone can replace or close an ordinary notification and a
+  question whose program is gone, and their signals are heard by all.
 - **Only a button answers.** A click beside the buttons does nothing, on the pop-up and in the lists, unless the app said what it
   means (its `default` action).
 - **The list shows its buttons**: in Fylgja's Notifications section, the right-hand pane and the Windows-style layout's notification
@@ -92,7 +109,9 @@ it for as long as it is asked:
 - **Over a full-screen window** a question pops up with its sound, but only for the ordinary 7 s, or not at all any more when it was
   up longer before the window went full screen. What counts is the pop-ups' own screen and the window in front in their corner,
   whichever screen has the keyboard. Once that one is not full screen any more (the film ended, its window was minimized or closed,
-  or I went to another desktop) the question is back, without a sound, if it still waits.
+  or I went to another desktop) the question is back, without a sound, if it still waits. Meanwhile I can answer it in the list:
+  Fylgja, the pane's calendar and the notification centre open over a full-screen window by their key, take the keyboard, and stay
+  until I close them. The bar, the dock and the taskbar stay away, so Fylgja is without its section titles there.
 - **While something of the panel's own is open in the pop-ups' corner** the same holds: the notification centre and the pane, which
   have the buttons, quick settings, a menu or card that reaches there, the shortcuts. The question is back when it closes.
 - **An app I mute** while its question is on screen, or pop-ups switched off, take the pop-up away; the question stays in the list.
@@ -108,18 +127,21 @@ it for as long as it is asked:
   `a11y.rs`; over AT-SPI in `tests/a11y/panel_a11y.sh`; and end to end on the headless compositor with `notify-send` as the one who
   asks (`packages/compositor/tests/apps.rs`):
   - `a_question_stays_on_screen_until_it_is_answered`: also withdrawn, closed by the x, its program ended; the wake-ups of all the
-    panel's threads counted.
+    panel's threads counted. `a_question_is_its_askers_alone`: another program replaces it, closes it and listens.
   - `one_press_answers_no_question_that_only_just_came_there` (clicks, taps and Enter over and over, on the pop-ups and in all
-    three lists), `a_press_on_a_screen_that_does_not_show_the_question_answers_nothing` (dark, black, locked) and
+    three lists), `a_press_on_a_screen_that_does_not_show_the_question_answers_nothing` (dark, black, locked),
+    `a_question_that_was_hidden_takes_no_press_at_once` (under a card, a list, a screen's number and a pop-up) and
     `a_press_is_for_what_is_under_the_pointer_now`.
+  - `a_question_that_counts_is_answered_and_put_away` and `a_pointer_at_rest_holds_the_pop_up_it_is_on`.
   - `waiting_questions_leave_a_place_for_everything_else` and `a_warning_of_the_security_monitor_pops_up` (with two questions up).
   - `a_question_over_a_full_screen_window_goes_and_comes_back_after_it` (one screen and two, minimized, another desktop, the film's
-    end) and `a_question_makes_way_for_what_the_panel_opens_in_its_corner`.
+    end), `a_question_is_answered_in_a_list_over_a_full_screen_window` (all three lists) and
+    `a_question_makes_way_for_what_the_panel_opens_in_its_corner`.
   - `a_waiting_question_has_room_in_every_list` (1366x768 with text at 150 %, 1920x1080 at 175 %, and a screen too low for it).
   - `a_question_is_answered_in_the_notchs_list` and `a_question_is_answered_in_the_list_at_the_right_edge` (mouse, keyboard, its
     program ended, other buttons given, the panel restarted, the light and the high-contrast colours).
   - `a_click_beside_a_questions_buttons_does_nothing` and `a_question_stays_in_the_list_without_its_pop_up` (its app muted, pop-ups
-    off, a full list).
+    off, a list full of questions, which refuses one more).
 
   A debug build of the panel reads the 7 seconds and the half second from `YGGDRASIL_PANEL_TOAST_MS` and `YGGDRASIL_PANEL_SEEN_MS`,
   so that these tests need not wait them out; a release build never looks.

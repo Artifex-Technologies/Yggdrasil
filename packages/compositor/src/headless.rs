@@ -46,6 +46,8 @@
 //!                                its link comes back: with the monitor it had, or with another one of that size on the same
 //!                                connector; `unreadable`: one whose EDID cannot be read, which counts as the one it had
 //!   lid open|closed              a laptop's lid (laptop.rs): closed, its own screen (eDP-1) goes while another is connected and on
+//!   away on|off                  another terminal has the screens, as when the session is switched away from on the hardware:
+//!                                programs' frames are shown nowhere (`shown`, present.rs)
 //!   screenshot NAME FILE.png [pointer]
 //!                                draw what is pending and write the output's picture as a PNG; with "pointer", the pointer
 //!                                painted over it, as the screen shows it (pointer.rs: drawn as a cursor plane, not in the picture)
@@ -434,7 +436,7 @@ pub struct Headless {
 /// (wmctl.rs).
 const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, shown NAME, add-output WxH[@S[@HZ]] [NAME] (S the scale), \
                      remove-output NAME, refuse-mode NAME WxH[@HZ] (HZ the rate), refuse-frames NAME on|off, flips NAME stop|one|run, announce NAME off|on, unplug NAME, \
-                     replug NAME [WxH[@S[@HZ]] [unreadable]], lid open|closed, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
+                     replug NAME [WxH[@S[@HZ]] [unreadable]], lid open|closed, away on|off, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
                      lock, switcher, hint, frames, key COMBO..., key-down COMBO, key-up COMBO, type TEXT, pointer X Y, click [BUTTON], \
                      press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], wheel N, input, leds, touch-down ID X Y, \
                      touch-move ID X Y, touch-up ID, touch-cancel, protocol-error lock|NAME, cut lock|NAME, clock [stop|run|+MS], watch, frame-times NAME, quit; for the \
@@ -446,7 +448,7 @@ const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, 
                      transform [NAME N], mounted, exit";
 
 /// This backend's own commands (`own_command`; the touch ones are `touch_command`'s).
-const OWN: [&str; 28] = [
+const OWN: [&str; 29] = [
     "resize",
     "add-output",
     "remove-output",
@@ -457,6 +459,7 @@ const OWN: [&str; 28] = [
     "unplug",
     "replug",
     "lid",
+    "away",
     "screenshot",
     "key",
     "key-down",
@@ -1387,6 +1390,11 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
         ["lid", how @ ("open" | "closed")] => {
             h.lid_closed = *how == "closed";
             h.look(app);
+            Ok(vec![])
+        }
+        ["away", how @ ("on" | "off")] => {
+            app.session_paused = *how == "on";
+            app.wake();
             Ok(vec![])
         }
         ["screenshot", name, path, rest @ ..] if rest.is_empty() || rest == ["pointer"] => {

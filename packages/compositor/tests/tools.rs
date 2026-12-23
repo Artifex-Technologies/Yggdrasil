@@ -144,7 +144,7 @@ fn the_tools_read_a_screens_turn() {
 }
 
 /// How long a screen has shown the desktop, which the panel asks before a press answers a question (YGG-516): no time while it is
-/// off, locked or covered by one of our own programs, and from the start once it shows again. Another program's panel over all of
+/// off, locked, covered by one of our own programs or another terminal's, and from the start once it shows again. Another program's panel over all of
 /// it changes nothing, nor does what covers another screen.
 #[test]
 fn the_tools_know_how_long_a_screen_has_shown_the_desktop() {
@@ -196,6 +196,12 @@ fn the_tools_know_how_long_a_screen_has_shown_the_desktop() {
     lock.unlock_and_destroy();
     c.roundtrip();
     again(at, "unlocked");
+
+    comp.must("away on");
+    assert_eq!((one(), two()), (Duration::ZERO, Duration::ZERO), "another terminal has the screens");
+    let at = Instant::now();
+    comp.must("away off");
+    again(at, "back from it");
 }
 
 #[test]

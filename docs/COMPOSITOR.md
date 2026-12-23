@@ -371,7 +371,12 @@ small window stayed drawn while clicks passed through it into the game. It comes
   (its controls, its picture and its menus, its border), then the Bottom and Background layers.
 - **The pointer and touch** (`under`, behind `surface_under`) walk the same list in the same order, so what a click or a
   finger lands on is what is drawn there; the window controls and the resize grips are found in the same walk (a grip of a window
-  behind another takes nothing).
+  behind another takes nothing). A panel that takes no clicks at a place (the volume, a screen's number) is passed over there, down
+  to the next one of its layer. What is under a pointer at rest is looked at again after every pass of the event loop (a surface
+  may have come, gone, moved or changed its size) and before a press, so that a press goes to what is seen there (YGG-516). A held
+  button keeps the pointer with the surface that got the press; a game keeps the pointer that it locked or confined while its window
+  has the keyboard, also under a pop-up; a hidden pointer stays hidden, a dark screen dark, and nothing wakes for it
+  (`renew_pointer` in `src/state.rs`, tests `pointer.rs` and `input.rs`).
 - **A click or a tap** gives the keyboard to what `under` found: a window is raised, told it is active and given the keyboard
   in one step; a panel only when it is in front there and asks for the keyboard.
 - **Raising** happens only together with the keyboard: a click, Alt + Tab, the dock, `activate`, a new window opening, a
