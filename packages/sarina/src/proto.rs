@@ -142,27 +142,22 @@ pub enum Req {
         keep: bool,
     },
     Tiers,
-    /// deleting a saved conversation, by the op the contract names (`DELETE_OP`) and the host lists
+    /// delete a saved conversation and its notes
     DeleteSession {
-        op: &'static str,
         id: String,
     },
 }
-
-/// The op that deletes a saved conversation: none in the contract yet (protocol 1.0 has no such op, and its host answers
-/// any unlisted name `unknown_op`). The plan names "delete" in the conversations list; the window offers it only once the
-/// contract names the op and the host lists it in its hello's `ops`.
-pub const DELETE_OP: Option<&str> = None;
 
 /// The optional ops a view stands on: each is shown only when the host lists it in its hello's `ops`.
 pub const OP_MEMORY: &str = "memory";
 pub const OP_MEMORY_REVIEW: &str = "memory_review";
 pub const OP_TIERS: &str = "tiers";
+/// Hosts from before 2026-12-11 do not list it.
+pub const OP_SESSION_DELETE: &str = "session_delete";
 
-/// The ops a protocol 1.0 host lists in its hello (Sarina's `app::wire::OPS`). Installed add-ons and deleting a
-/// conversation are not ops of 1.0.
-pub const HOST_OPS: [&str; 10] =
-    ["state", "sessions", "session", "start", "cancel", "approve", "events", "memory", "memory_review", "tiers"];
+/// The ops a protocol 1.0 host lists in its hello (Sarina's `app::wire::OPS`). Installed add-ons are not an op of 1.0.
+pub const HOST_OPS: [&str; 11] =
+    ["state", "sessions", "session", OP_SESSION_DELETE, "start", "cancel", "approve", "events", OP_MEMORY, OP_MEMORY_REVIEW, OP_TIERS];
 
 impl Req {
     /// The line for this request with id `id`.
@@ -175,7 +170,7 @@ impl Req {
         };
         match self {
             Req::Sessions { query } if !query.trim().is_empty() => put("query", query.trim().into()),
-            Req::Session { id } | Req::DeleteSession { id, .. } => put("session_id", id.as_str().into()),
+            Req::Session { id } | Req::DeleteSession { id } => put("session_id", id.as_str().into()),
             Req::Start { prompt, session } => {
                 put("prompt", prompt.as_str().into());
                 if let Some(s) = session {
@@ -211,7 +206,7 @@ impl Req {
             Req::Memory => "memory",
             Req::MemoryReview { .. } => "memory_review",
             Req::Tiers => "tiers",
-            Req::DeleteSession { op, .. } => op,
+            Req::DeleteSession { .. } => OP_SESSION_DELETE,
         }
     }
 }
@@ -406,6 +401,8 @@ pub struct State {
     pub access_tier: Option<i64>,
     pub may_write: bool,
     pub may_shell: bool,
+    /// the folder Sarina works in
+    pub workspace: String,
     pub first_seq: i64,
     pub last_seq: i64,
 }
@@ -426,6 +423,7 @@ impl State {
             access_tier: v.get("access_tier").and_then(Value::as_i64),
             may_write: b(&perms, "write"),
             may_shell: b(&perms, "shell"),
+            workspace: s(v, "workspace"),
             first_seq: i(v, "first_seq"),
             last_seq: i(v, "last_seq"),
         }
@@ -780,7 +778,7 @@ mod tests {
             parse_line(r#"{"hello":"sarina","protocol":"1.0","ops":["state","tiers",3]}"#),
             Incoming::Hello { ref ops, .. } if ops == &["state", "tiers"]
         ));
-        assert_eq!(DELETE_OP, None, "no op is guessed for deleting a conversation");
+        assert_eq!(Req::DeleteSession { id: "s-1".into() }.line(6), r#"{"id":6,"op":"session_delete","session_id":"s-1"}"#);
         assert!(matches!(
             parse_line(r#"{"id":4,"ok":false,"error":{"code":"too_large","message":"the answer is larger than a line may be"}}"#),
             Incoming::Answer { id: Some(4), result: Err(ref e) } if e.too_large()

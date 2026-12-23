@@ -224,3 +224,68 @@ fn hostile_timing_requests_do_not_bring_the_compositor_down() {
     std::thread::sleep(Duration::from_millis(1500));
     still_serving(&mut comp, "all of it");
 }
+
+/// A program that is killed takes only itself along, whatever it had: libwayland ends its objects one after another, and an
+/// event that names one of those still there (the keyboard going on to the next of its windows: wl_keyboard.enter names the
+/// surface) ended the compositor, and with it the session. The keyboard is ended last here, as in a program that took it after
+/// it made its windows. What the program had goes back to the one that is left.
+#[test]
+fn a_program_that_is_killed_does_not_take_the_session_along() {
+    let _l = limit(120, "a program killed");
+    let mut comp = Compositor::start(&["--size", "1000x700"]);
+    let mut b = comp.connect();
+    let bystander = b.window("test.bystander", "Bystander");
+    b.draw(&bystander, (300, 200), GREEN);
+    let (_k, _p) = b.input();
+    type Case = (&'static str, fn(&Compositor, &mut Client));
+    let cases: [Case; 4] = [
+        ("two windows, the one made first in front", |comp, c| {
+            for n in ["test.one", "test.two"] {
+                let w = c.window(n, n);
+                c.draw(&w, (200, 150), GREEN);
+            }
+            let first = comp.must("clients").iter().find(|l| l.contains("test.one")).unwrap().split('\t').next().unwrap().to_string();
+            comp.must(&format!("activate {first}"));
+            assert_eq!(comp.focus(), "window\ttest.one\ttest.one");
+        }),
+        ("a panel with the keyboard over a window", |comp, c| {
+            let w = c.window("test.under", "Under");
+            c.draw(&w, (200, 150), GREEN);
+            let menu =
+                c.layer_with(0, Layer::Overlay, "test-menu", Anchor::Top | Anchor::Left, (300, 200), 0, KeyboardInteractivity::Exclusive);
+            c.draw_layer(&menu, GREEN);
+            assert_eq!(comp.focus(), "layer\ttest-menu\tHEADLESS-1");
+        }),
+        ("a window under a panel with the keyboard", |comp, c| {
+            let menu =
+                c.layer_with(0, Layer::Overlay, "test-menu", Anchor::Top | Anchor::Left, (300, 200), 0, KeyboardInteractivity::Exclusive);
+            let w = c.window("test.under", "Under");
+            c.draw(&w, (200, 150), GREEN);
+            c.draw_layer(&menu, GREEN);
+            assert_eq!(comp.focus(), "layer\ttest-menu\tHEADLESS-1");
+        }),
+        ("windows in the open switcher", |comp, c| {
+            for n in ["test.one", "test.two", "test.three"] {
+                let w = c.window(n, n);
+                c.draw(&w, (200, 150), GREEN);
+            }
+            comp.must("key-down alt");
+            comp.must("key Tab");
+            assert_eq!(comp.must("switcher").len(), 4);
+        }),
+    ];
+    for (what, open) in cases {
+        let mut c = comp.connect();
+        open(&comp, &mut c);
+        let (_ck, _cp) = c.input();
+        drop(c); // its connection closes, as a killed program's
+        still_serving(&mut comp, what);
+        comp.wait(5, "its windows and panels gone", |x| x.windows().len() == 1 && x.layers().is_empty());
+        comp.must("key-up alt");
+        assert_eq!(comp.focus(), "window\ttest.bystander\tBystander", "after {what}");
+        b.state.keys.clear();
+        comp.must("type s");
+        b.roundtrip();
+        assert_eq!(b.state.keys.len(), 1, "after {what}: keys reach the window that is left");
+    }
+}

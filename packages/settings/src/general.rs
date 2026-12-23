@@ -548,7 +548,7 @@ impl App {
             ui.add_space(8.0);
             ui::group(ui, pal, Some(&format!("{g} ({})", list.len())), |ui| {
                 for (i, u) in list.iter().enumerate() {
-                    let mut sub = vec![format!("{} -> {}", u.old, u.new)];
+                    let mut sub = vec![u.change()];
                     if !u.repo.is_empty() {
                         sub.push(u.repo.clone());
                     }

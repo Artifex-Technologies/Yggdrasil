@@ -11,7 +11,8 @@
 //!   packages joined it and are not here (`joined`): without any update they are what waits ("1 new package available").
 //! - **Kept** between openings in `$XDG_STATE_HOME/yggdrasil/system-updates` (`~/.local/state`; a few lines: "checked
 //!   SECONDS", "download BYTES", "offline" when the list is not the servers' own, with "not-refreshed" or "not-asked" after it
-//!   when that is not theirs to answer for, "joined N" when some packages did, then one "name old -> new SIZE REPO" per update),
+//!   when that is not theirs to answer for, "joined N" when some packages did, then one "name old -> new SIZE REPO" per update,
+//!   with "replaces:NAME,NAME" after it when it comes in the place of others),
 //!   so the page shows the last answer at once. An answer given while another update check was still running (busy) is
 //!   shown but not kept: the next opening shows the answer kept before, and checks as it would for that one (missing
 //!   or over 15 minutes old, and updates not paused). Only Settings reads or writes the file, and it is not in the cache, which
@@ -37,7 +38,7 @@ use std::path::{Path, PathBuf};
 
 use yggdrasil_conf::integrations::{self, Integration};
 use yggdrasil_updates::history::{self, Transaction};
-use yggdrasil_updates::{add_sizes, parse_download, parse_updates, Asked, Update};
+use yggdrasil_updates::{add_sizes, parse_download, parse_updates, plain_update, Asked, Update};
 
 /// A check older than this is done again when the page opens.
 pub const STALE_SECS: i64 = 15 * 60;
@@ -140,6 +141,9 @@ fn validation_from(i: Option<&yggdrasil_conf::integrations::Integration>, update
     }
 }
 
+/// What stands before the names of the packages an update replaces, in the kept answer.
+const REPLACES: &str = "replaces:";
+
 /// The kept answer, as `kept_text` writes it. Lines it does not know are skipped, and so is an update line whose name or
 /// versions hold anything a package's never have (yggdrasil_updates::plain_update, the rule `pacman -Qu`'s lines are read by).
 pub fn parse_kept(text: &str) -> State {
@@ -154,14 +158,18 @@ pub fn parse_kept(text: &str) -> State {
             ["not-refreshed"] => s.asked = Asked::Failed,
             ["not-asked"] => s.asked = Asked::Not,
             ["joined", n] => s.joined = n.parse().unwrap_or(0),
-            [name, old, "->", new, rest @ ..] if yggdrasil_updates::plain_update(name, old, new) => s.updates.push(Update {
-                name: name.to_string(),
-                old: old.to_string(),
-                new: new.to_string(),
-                aur: false,
-                size: rest.first().and_then(|v| v.parse().ok()).unwrap_or(0),
-                repo: rest.get(1).map(|r| r.to_string()).unwrap_or_default(),
-            }),
+            [name, old, "->", new, rest @ ..] if plain_update(name, old, new) => {
+                let replaces = rest.iter().find_map(|w| w.strip_prefix(REPLACES)).unwrap_or_default().split(',');
+                s.updates.push(Update {
+                    name: name.to_string(),
+                    old: old.to_string(),
+                    new: new.to_string(),
+                    aur: false,
+                    size: rest.first().and_then(|v| v.parse().ok()).unwrap_or(0),
+                    repo: rest.get(1).filter(|r| !r.starts_with(REPLACES)).map(|r| r.to_string()).unwrap_or_default(),
+                    replaces: replaces.filter(|n| !n.is_empty() && plain_update(n, "", "")).map(str::to_string).collect(),
+                })
+            }
             _ => {}
         }
     }
@@ -181,6 +189,9 @@ pub fn kept_text(s: &State) -> String {
     }
     for u in &s.updates {
         t.push_str(format!("{} {} -> {} {} {}", u.name, u.old, u.new, u.size, u.repo).trim_end());
+        if !u.replaces.is_empty() {
+            t.push_str(&format!(" {REPLACES}{}", u.replaces.join(",")));
+        }
         t.push('\n');
     }
     t
@@ -367,7 +378,7 @@ mod tests {
     use super::*;
 
     fn up(name: &str, old: &str, new: &str) -> Update {
-        Update { name: name.into(), old: old.into(), new: new.into(), aur: false, size: 0, repo: String::new() }
+        Update { name: name.into(), old: old.into(), new: new.into(), ..Update::default() }
     }
 
     /// A folder of the test's own, empty.
@@ -404,6 +415,26 @@ mod tests {
         assert_eq!(parse_kept(""), State::default());
         let odd = parse_kept("checked soon\ndownload -5\nnoise\nzlib 1.3-1 -> 1.3.1-1\n");
         assert_eq!((odd.checked, odd.download, odd.updates.len()), (0, 0, 1));
+    }
+
+    /// YGG-542: a package that comes in the place of others is an update like any: counted, and read back with what it replaces,
+    /// also when its repository is not known. An older Settings reads the line without it.
+    #[test]
+    fn a_package_that_replaces_others_is_an_update() {
+        let replacing = |repo: &str| {
+            let replaces = vec!["notes".to_string(), "notes-cli".to_string()];
+            Update { size: 319, repo: repo.into(), replaces, ..up("saga-git", "1.0-1", "1.1-1") }
+        };
+        for repo in ["os", ""] {
+            let s = State { checked: 5, updates: vec![replacing(repo), up("zlib", "1.3-1", "1.3.1-1")], ..State::default() };
+            assert_eq!(parse_kept(&kept_text(&s)), s);
+        }
+        let s = State { checked: 5, updates: vec![replacing("os")], ..State::default() };
+        assert!(kept_text(&s).contains("\nsaga-git 1.0-1 -> 1.1-1 319 os replaces:notes,notes-cli\n"));
+        assert_eq!(headline(&s, false), "1 update available");
+        assert_eq!(s.updates[0].change(), "1.0-1 -> 1.1-1, replaces notes and notes-cli");
+        let odd = parse_kept("saga-git 1 -> 2 0 os replaces:$(reboot),notes,,-rf\n");
+        assert_eq!(odd.updates[0].replaces, ["notes"]);
     }
 
     /// An update line read back holds only names and versions (YGG-496), by the rule `pacman -Qu`'s lines are read by: one

@@ -96,6 +96,7 @@ fn the_app_against_sarinas_own_host() {
     assert_eq!(model.origin, Origin::Voice);
     assert_eq!(model.items[0], Item::Me("what is in the notes folder?".into()));
     assert_eq!(model.access_tier, Some(0));
+    assert_eq!(model.workspace, host.top.join("ws").to_str().unwrap());
     assert!(model.send("/help"));
     until(&mut model, "the help run", &|m| {
         m.run.is_none()
@@ -103,4 +104,14 @@ fn the_app_against_sarinas_own_host() {
             && m.items.iter().any(|i| matches!(i, Item::Sarina { text, .. } if text.starts_with("# Slash Commands")))
     });
     assert!(model.notice.is_none(), "{:?}", model.notice);
+    let open = model.session_id.clone();
+    model.delete_session("s-voice");
+    until(&mut model, "the spoken one deleted", &|m| !m.sessions.iter().any(|s| s.id == "s-voice"));
+    assert!(!host.top.join("sessions/s-voice.json").exists());
+    assert_eq!(model.notice, None);
+    if open == "s-voice" {
+        assert!(model.session_id.is_empty() && model.items.is_empty(), "{model:#?}");
+    }
+    model.delete_session("s-voice");
+    until(&mut model, "a second delete", &|m| m.notice.as_deref() == Some("That conversation was already gone."));
 }

@@ -102,4 +102,5 @@ Installs the operating system from its live medium; every page with a picture: [
 - **Clipboard** (`yggdrasil-clipboard`, Win + V): clipboard history and snippets: [keys/clipboard.md](keys/clipboard.md).
 - **Colour picker** (`yggdrasil-colorpicker`, Win + Shift + C): pick a colour anywhere on the screen and copy it:
   [keys/colorpicker.md](keys/colorpicker.md).
-- **Password box** (`yggdrasil-polkit`): administrator actions, Wi-Fi and VPN passwords, and Bluetooth pairing.
+- **Password box** (`yggdrasil-polkit`): administrator actions, Wi-Fi and VPN passwords, Bluetooth pairing, and the box of a
+  restart that waits for an update.

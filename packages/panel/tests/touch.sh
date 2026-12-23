@@ -20,9 +20,9 @@
 #
 # Runs in Yggdrasil's compositor in its headless mode with its own runtime folder, Wayland socket, session bus and home folder,
 # and an empty folder in place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice), of /proc
-# (YGGDRASIL_PANEL_PROC: a full drive of the computer's brings no pop-up) and of the bar add-ons' folder
-# (YGGDRASIL_PANEL_ADDONS: the computer's add-ons are never run); WAYLAND_DISPLAY, DISPLAY and the rest are cleared first, so it
-# never touches the running desktop. Needs dbus-daemon.
+# (YGGDRASIL_PANEL_PROC: a full drive of the computer's brings no pop-up) and of the integration files (YGGDRASIL_PANEL_ADDONS:
+# the computer's add-ons are never run, and a warning of its security monitor brings no pop-up); WAYLAND_DISPLAY, DISPLAY and the
+# rest are cleared first, so it never touches the running desktop. Needs dbus-daemon.
 # Exit status: 0 passed, 1 failed, 2 something needed is missing.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)

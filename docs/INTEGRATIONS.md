@@ -112,8 +112,8 @@ system, a package that would bring something removed back because it needs it, a
 tell, it says why on standard error and ends with an exit code other than 0, and nothing it printed counts. Agora runs it
 directly, as the signed-in user, at each look for updates and again after a full update, because the command and what it knows
 come with updates too. Of what it prints, plain package names that a repository has count; Agora's Updates page lists them and
-its full update installs them last ([MARKETPLACE.md](MARKETPLACE.md), "Updates"). Settings runs it with each check of Software
-Update and says how many wait when there is no update. The key may stand in a `packages` file of its own beside the one that
+its full update installs them after the repositories' packages ([MARKETPLACE.md](MARKETPLACE.md), "Updates"). Settings runs it
+with each check of Software Update and says how many wait when there is no update. The key may stand in a `packages` file of its own beside the one that
 names the catalog, for an OS whose command comes with another package than that file (Labyrinth's is `labyrinth-tools.conf`): the
 first file that has the key counts, and Agora reads the other keys from the first `packages` file, so this one is named to sort
 after it.
@@ -193,7 +193,9 @@ are installed as packages (Agora lists them under Plugins), so removing the pack
 program (`command`, `open`, `act`, `settings`) that is not there is left out of the bar and of Settings. Settings > Appearance > Top bar
 and dock lists every add-on with a switch: one switched off is hidden and its program is not run, without removing it (the ids are
 in `~/.config/yggdrasil/bar-hidden`, one per line; the panel reads the list again when it changes). A panel started with
-`YGGDRASIL_PANEL_ADDONS=FOLDER` reads its add-ons and the assistant from that folder alone (the tests give one of their own).
+`YGGDRASIL_PANEL_ADDONS=FOLDER` reads the integration files it uses from that folder alone: its add-ons, the security monitor, the
+assistant and the app launcher (the tests give one of their own, so neither a program nor a warning of the computer they run on
+gets into a test).
 
 A `command` add-on can also name folders to watch, so it is run when something changes instead of on a short interval:
 
@@ -217,6 +219,12 @@ settings = /usr/bin/yggdrasil-weather-settings   # the card gets a Settings butt
 
 The JSON may name an `"icon"` (an icon name, replacing the conf's while it does) and carry `"until": UNIX-SECONDS`; `{countdown}` in its text is then drawn as the time left (m:ss or h:mm:ss) and
 redrawn by the panel every second, so a countdown needs no program running every second.
+
+An operating system that shows its updates with a `file` item can count them there: `"packages": N`, how many packages are
+installed, updated or removed now, and `"done": M`, how many of them are, both whole numbers beside the other keys. A log-out,
+restart or shutdown that waits for the update ([PANEL.md](PANEL.md), "A restart while programs are updated") then says
+"61 of 290 are done." Without `done`, without the file or with anything odd in it, it says only that programs are being updated:
+whether they are is logind's word alone.
 
 #### The Agents item (packages/agent-usage)
 
@@ -375,16 +383,18 @@ account, which the window says). Without this file the report is made all the sa
 
 ```
 kind = recovery
-undo_update = /usr/bin/labyrinth-rollback last-update     # puts the system back to before the last update
+undo_update = /usr/bin/labyrinth-rollback last-update     # puts the system back to right before its last update
 rollback = /usr/bin/labyrinth-rollback     # optional: takes list, a restore point's number, undo
 boot_menu = the two newest restore points from before an update (the fresh install until there are two)   # optional
 ```
 
 Safe Mode's menu ([SAFE_MODE.md](SAFE_MODE.md)) offers **Undo the last update** when a file of this kind names `undo_update`: the
-command is run with pkexec (the administrator's password, as for any change to the system) in the menu's terminal, so it can
-say what it will do and ask before it does it. How the update is undone is the operating system's business (a snapshot of
-the whole system, older packages); Yggdrasil only starts the command. What Agora's Update all installs after an update has no
-snapshots of its own ([CONTRACTS.md](CONTRACTS.md)): it goes with that update. Without such a file the entry is not in the menu.
+command is run with pkexec (an administrator's password, as for any change to the system) in the menu's terminal, so it can
+say what it will do and ask before it does it. The menu says beforehand that this goes back to right before the last update of
+the whole system and that what was installed since goes too, so that is what the command has to do. How the update is undone is
+the operating system's business (a snapshot of the whole system, older packages); Yggdrasil only starts the command. What Agora's Update all installs after an
+update has no snapshots of its own ([CONTRACTS.md](CONTRACTS.md)): it goes with that update. Without such a file the entry is not
+in the menu.
 
 Settings > Restore points uses the same file to say how to go back to a restore point, and names only what the file says the
 system has; it runs none of these commands:

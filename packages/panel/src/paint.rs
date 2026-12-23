@@ -609,6 +609,14 @@ impl Icons {
     }
 }
 
+/// Runs `draw`, but what it draws below the line `y` (pixels) is not kept: something cut off there.
+pub fn above(pix: &mut Pixmap, y: f32, draw: impl FnOnce(&mut Pixmap)) {
+    let from = (y.round().max(0.0) as usize * pix.width() as usize * 4).min(pix.data().len());
+    let below = pix.data()[from..].to_vec();
+    draw(pix);
+    pix.data_mut()[from..].copy_from_slice(&below);
+}
+
 pub fn draw_pixmap(dst: &mut Pixmap, src: &Pixmap, x: i32, y: i32) {
     dst.draw_pixmap(x, y, src.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
 }

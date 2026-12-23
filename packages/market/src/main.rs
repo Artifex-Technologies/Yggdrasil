@@ -81,6 +81,8 @@ struct App {
     update_list: Vec<catalog::Update>,
     /// Whether the last check's list is the update servers' own, and why not; None before the first check (updates paused).
     updates_asked: Option<yggdrasil_updates::Asked>,
+    /// Why the AUR could not be asked about the apps that came from it (YGG-542).
+    aur_silent: Option<String>,
     /// AUR updates a full update holds back (YGG-224), and the packages I answered "keep holding it back" for.
     held_list: Vec<catalog::Update>,
     kept_back: Vec<String>,
@@ -196,6 +198,7 @@ impl App {
             installs: vec![],
             update_list: vec![],
             updates_asked: None,
+            aur_silent: None,
             held_list: vec![],
             kept_back: vec![],
             joined: vec![],
@@ -308,9 +311,10 @@ impl App {
                 }
                 Msg::Updates(found) => {
                     self.checking = false;
-                    self.installed.updates = found.updates.iter().map(|u| u.name.clone()).collect();
+                    self.installed.updates = catalog::own_updates(&found.updates);
                     self.update_list = found.updates;
                     self.updates_asked = Some(found.asked);
+                    self.aur_silent = found.aur_silent;
                     self.held_list = found.held;
                     self.kept_back = catalog::kept_back();
                     self.joined = found.joined;
@@ -574,7 +578,7 @@ impl App {
             return;
         }
         if e.reviewed {
-            if let Some(step) = install::command(&e, op) {
+            if let Some(steps) = install::steps(&e, op) {
                 // what to remove again if it is cancelled: an AUR build's folders, a Flatpak that was not there before
                 let mut undo = install::Undo::default();
                 if op == install::Op::Install || op == install::Op::Reinstall {
@@ -591,12 +595,15 @@ impl App {
                         }
                     }
                 }
-                self.start_job(ctx, &e.id, &e.name, op, vec![step], undo, install::Names::default());
+                self.start_job(ctx, &e.id, &e.name, op, steps, undo, install::Names::default());
                 return;
             }
         }
         let script = if op == install::Op::Remove { catalog::remove_script(&e) } else { catalog::install_script(&e) };
-        if let Some(script) = script {
+        if let Some(mut script) = script {
+            if catalog::lists_first(&e.source, op) {
+                script = format!("sudo pacman -Syu && {script}");
+            }
             self.busy.insert(e.id.clone());
             run_in_terminal(script, e.id.clone(), self.tx.clone(), ctx.clone());
         }
@@ -646,43 +653,20 @@ impl App {
         if self.is_running("*update*") {
             return;
         }
-        let dummy = Entry {
-            id: "*update*".into(),
-            name: "Updates".into(),
-            subtitle: String::new(),
-            description: String::new(),
-            category: String::new(),
-            subcategory: String::new(),
-            source: Source::Pacman(vec![]),
-            icon: String::new(),
-            reviewed: true,
-            note: String::new(),
-            tags: vec![],
-            from: String::new(),
-            publisher: String::new(),
-            launch: String::new(),
-            appstream: String::new(),
-            flathub: String::new(),
-            editions: vec![],
-            preinstalled: false,
-            repo: String::new(),
-            logo: String::new(),
-            icon_url: String::new(),
-            recommends: vec![],
-            addon_of: String::new(),
-        };
-        if let Some(step) = install::command(&dummy, install::Op::UpdateAll) {
-            let joined = install::joined_step(self.joined.iter().map(|p| p.package.clone()).collect());
-            self.start_job(
-                ctx,
-                "*update*",
-                "All updates",
-                install::Op::UpdateAll,
-                vec![step, joined],
-                install::Undo::default(),
-                install::Names::default(),
-            );
+        let steps = self.update_steps();
+        self.start_job(ctx, "*update*", "All updates", install::Op::UpdateAll, steps, install::Undo::default(), install::Names::default());
+    }
+
+    /// What the button of Updates runs: the full update; or only its last step, the apps from the AUR, when the last press could
+    /// not do that part and nothing else waits since (YGG-542).
+    fn update_steps(&self) -> Vec<install::Step> {
+        let only_aur = !self.checking && self.joined.is_empty() && self.update_list.iter().all(|u| u.aur);
+        let left = self.job_snapshot("*update*").filter(|j| only_aur && j.aur_left);
+        if let Some((j, (_, _, steps, _))) = left.zip(self.last_cmd.get("*update*")) {
+            return j.again(steps).0;
         }
+        let aur = self.update_list.iter().filter(|u| u.aur).map(|u| u.name.clone()).collect();
+        install::update_steps(self.joined.iter().map(|p| p.package.clone()).collect(), aur)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -767,7 +751,7 @@ impl App {
                 let stalled = j.stalled(Instant::now());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // a stalled step: run it again (it is cancelled, what it had is removed, and it starts anew)
-                    if stalled.is_some() && !j.cancel_requested && j.op != install::Op::UpdateAll && self.last_cmd.contains_key(&j.id) {
+                    if stalled.is_some() && !j.cancel_requested && !j.full_update() && self.last_cmd.contains_key(&j.id) {
                         if ui
                             .add(egui::Label::new(RichText::new("Retry").size(12.5).color(self.pal.accent)).sense(Sense::click()))
                             .clicked()
@@ -780,7 +764,7 @@ impl App {
                         }
                         ui.add_space(10.0);
                     }
-                    if j.status.active() && !j.cancel_requested && j.op != install::Op::UpdateAll {
+                    if j.status.active() && !j.cancel_requested && !j.full_update() {
                         if ui.add(egui::Label::new(RichText::new("Cancel").size(12.5).color(self.pal.red)).sense(Sense::click())).clicked()
                         {
                             if let Some(h) = self.jobs.iter().find(|h| h.lock().map(|g| g.id == j.id && g.status.active()).unwrap_or(false))
@@ -820,7 +804,7 @@ impl App {
                     ui.label(RichText::new(format!("The update is done, but {}", j.note)).size(12.5).color(self.pal.amber));
                 }
                 (_, Some(quiet)) => {
-                    ui.label(RichText::new(stalled_text(quiet, j.op)).size(12.5).color(self.pal.amber));
+                    ui.label(RichText::new(stalled_text(quiet, j.full_update())).size(12.5).color(self.pal.amber));
                 }
                 _ => {
                     ui.label(RichText::new(&j.phase).size(12.5).color(self.pal.dim));
@@ -1296,7 +1280,11 @@ impl App {
         let n = self.update_list.len();
         let held = self.held_list.len();
         ui.horizontal(|ui| {
-            let text = if self.checking { "Checking for updates...".to_string() } else { updates_line(n, held, self.updates_asked) };
+            let text = if self.checking {
+                "Checking for updates...".to_string()
+            } else {
+                updates_line(n, held, self.updates_asked, self.aur_silent.as_deref())
+            };
             ui.label(RichText::new(text).color(self.pal.dim));
             if !self.checking
                 && ui.add(egui::Label::new(RichText::new("Check again").size(12.5).color(self.pal.accent)).sense(Sense::click())).clicked()
@@ -1331,8 +1319,8 @@ impl App {
             let list = self.update_list.clone();
             for u in &list {
                 ui.horizontal(|ui| {
-                    ui.add_sized([260.0, 20.0], egui::Label::new(RichText::new(&u.name).size(13.0)));
-                    ui.label(RichText::new(format!("{}  ->  {}", u.old, u.new)).size(12.0).color(self.pal.dim));
+                    cell(ui, [260.0, 20.0], RichText::new(&u.name).size(13.0));
+                    ui.label(RichText::new(u.change()).size(12.0).color(self.pal.dim));
                     if u.aur {
                         ui.label(RichText::new("AUR").size(11.0).color(self.pal.amber));
                     }
@@ -1361,8 +1349,8 @@ impl App {
         let (mut allow, mut keep) = (None, None);
         for u in &self.held_list {
             ui.horizontal(|ui| {
-                ui.add_sized([260.0, 20.0], egui::Label::new(RichText::new(&u.name).size(13.0)));
-                ui.label(RichText::new(format!("{}  ->  {}", u.old, u.new)).size(12.0).color(self.pal.dim));
+                cell(ui, [260.0, 20.0], RichText::new(&u.name).size(13.0));
+                ui.label(RichText::new(u.change()).size(12.0).color(self.pal.dim));
                 let link = |ui: &mut egui::Ui, text: &str, colour| {
                     ui.add(egui::Label::new(RichText::new(text).size(12.0).color(colour)).sense(Sense::click()))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1386,7 +1374,7 @@ impl App {
                 ..Default::default()
             };
             found.allow(&name);
-            self.installed.updates = found.updates.iter().map(|u| u.name.clone()).collect();
+            self.installed.updates = catalog::own_updates(&found.updates);
             (self.update_list, self.held_list) = (found.updates, found.held);
         }
         if let Some(name) = keep {
@@ -1678,14 +1666,14 @@ impl App {
             for (k, v) in [("Developer", d.developer.clone()), ("License", d.license.clone())] {
                 if !v.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], egui::Label::new(RichText::new(k).color(self.pal.dim)));
+                        cell(ui, [110.0, 20.0], RichText::new(k).color(self.pal.dim));
                         ui.label(v);
                     });
                 }
             }
             if d.homepage.starts_with("https://") {
                 ui.horizontal(|ui| {
-                    ui.add_sized([110.0, 20.0], egui::Label::new(RichText::new("Website").color(self.pal.dim)));
+                    cell(ui, [110.0, 20.0], RichText::new("Website").color(self.pal.dim));
                     if ui.add(egui::Label::new(RichText::new(&d.homepage).color(self.pal.accent)).sense(Sense::click())).clicked() {
                         let _ = std::process::Command::new("xdg-open").arg(&d.homepage).spawn();
                     }
@@ -1709,7 +1697,7 @@ impl App {
                 continue;
             }
             ui.horizontal(|ui| {
-                ui.add_sized([110.0, 20.0], egui::Label::new(RichText::new(k).color(self.pal.dim)));
+                cell(ui, [110.0, 20.0], RichText::new(k).color(self.pal.dim));
                 if k == "Source code" {
                     if ui.add(egui::Label::new(RichText::new(&v).color(self.pal.accent)).sense(Sense::click())).clicked() {
                         let _ = std::process::Command::new("xdg-open").arg(&v).spawn();
@@ -1818,15 +1806,15 @@ impl App {
         );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.add_sized([60.0, 24.0], egui::Label::new("Name"));
+            cell(ui, [60.0, 24.0], "Name");
             ui.add(egui::TextEdit::singleline(&mut self.add_name).desired_width(240.0));
         });
         ui.horizontal(|ui| {
-            ui.add_sized([60.0, 24.0], egui::Label::new("Address"));
+            cell(ui, [60.0, 24.0], "Address");
             ui.add(egui::TextEdit::singleline(&mut self.add_url).hint_text("https://example.org/catalog.json").desired_width(420.0));
         });
         ui.horizontal(|ui| {
-            ui.add_sized([60.0, 24.0], egui::Label::new("Type"));
+            cell(ui, [60.0, 24.0], "Type");
             egui::ComboBox::from_id_salt("addkind")
                 .selected_text(["Catalog (a JSON file)", "Omarchy plugin registry"][self.add_kind])
                 .show_ui(ui, |ui| {
@@ -2103,7 +2091,7 @@ impl eframe::App for App {
                     }
                 }
                 ui.add_space(10.0);
-                let n_up = self.installed.updates.len();
+                let n_up = self.update_list.len();
                 let items: Vec<(&str, Page, Option<usize>)> = vec![
                     ("Discover", Page::Discover, None),
                     ("Create", Page::Tab("Create"), None),
@@ -2245,23 +2233,37 @@ impl eframe::App for App {
 /// An entry's last job: its name, what it did, the commands it ran, what a cancel removes.
 type LastCmd = (String, install::Op, Vec<install::Step>, install::Undo);
 
+/// The first cell of a line, as wide as in the lines around it, its text at the left (`add_sized` centres it).
+fn cell(ui: &mut egui::Ui, size: [f32; 2], text: impl Into<egui::WidgetText>) {
+    ui.allocate_ui_with_layout(size.into(), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_size(size.into());
+        ui.add(egui::Label::new(text).truncate());
+    });
+}
+
 /// The first line of a job's card.
 fn card_head(j: &install::Job) -> String {
     match &j.status {
         install::Status::Queued => format!("{}: waiting its turn", j.title),
+        // an install on a system without package lists begins with the whole system's update (`install::steps`)
+        install::Status::Running if j.full_update() && j.op != install::Op::UpdateAll => {
+            format!("Updating the system first, then {} {}", j.op.verb().to_lowercase(), j.title)
+        }
+        install::Status::Running if j.op == install::Op::UpdateAll => "Updating everything".into(),
         install::Status::Running => format!("{} {}", j.op.verb(), j.title),
         install::Status::Done => format!("{} {}", j.title, j.op.done()),
         // some of it is gone: the line below says what (YGG-407)
         install::Status::Failed(_) if j.names.partly() => format!("{} were only partly removed", j.title),
         install::Status::Failed(_) => format!("{} could not be {}", j.title, j.op.done()),
+        install::Status::Cancelled if j.op == install::Op::UpdateAll => "The update was cancelled".into(),
         install::Status::Cancelled => format!("{} was cancelled", j.title),
     }
 }
 
 /// What a stalled step's card says: how long it has printed nothing, and what can be done.
-fn stalled_text(quiet: std::time::Duration, op: install::Op) -> String {
+fn stalled_text(quiet: std::time::Duration, full_update: bool) -> String {
     let min = quiet.as_secs() / 60;
-    let what = if op == install::Op::UpdateAll {
+    let what = if full_update {
         "it may still be working; if the internet dropped, it may never go on"
     } else {
         "Retry runs it again, Cancel stops it"
@@ -2293,22 +2295,26 @@ fn ago(at: i64) -> String {
 }
 
 /// The line at the top of Updates: what a full update takes, and how many it holds back (listed below the rest, YGG-224);
-/// a list that is not the update servers' own says why, and never that everything is up to date (YGG-497).
-fn updates_line(n: usize, held: usize, asked: Option<yggdrasil_updates::Asked>) -> String {
+/// a list that is not the update servers' own says why, and never that everything is up to date (YGG-497), and so does one
+/// without the AUR's word on the apps that came from it (`aur`: why; YGG-542).
+fn updates_line(n: usize, held: usize, asked: Option<yggdrasil_updates::Asked>, aur: Option<&str>) -> String {
     let Some(asked) = asked else { return "Not checked yet.".to_string() };
     let s = |k: usize| if k == 1 { "" } else { "s" };
+    let why: Vec<String> = asked.note().map(str::to_string).into_iter().chain(aur.map(install::aur_unchecked)).collect();
+    let unsure = !why.is_empty();
     let line = match (n, held) {
-        (0, 0) if asked.note().is_some() => "No updates known.".to_string(),
-        (0, h) if asked.note().is_some() => format!("No updates known; {h} package{} held back, below.", s(h)),
-        (n, h) if h > 0 && asked.note().is_some() => format!("{n} package{} can be updated; {h} held back, below.", s(n)),
+        (0, 0) if unsure => "No updates known.".to_string(),
+        (0, h) if unsure => format!("No updates known; {h} package{} held back, below.", s(h)),
+        (n, h) if h > 0 && unsure => format!("{n} package{} can be updated; {h} held back, below.", s(n)),
         (0, 0) => "Everything is up to date.".to_string(),
         (0, h) => format!("Nothing to update; {h} package{} held back (below).", s(h)),
         (n, 0) => format!("{n} package{} can be updated.", s(n)),
         (n, h) => format!("{n} package{} can be updated; {h} held back (below).", s(n)),
     };
-    match asked.note() {
-        Some(why) => format!("{} ({why}).", line.trim_end_matches('.')),
-        None => line,
+    if unsure {
+        format!("{} ({}).", line.trim_end_matches('.'), why.join("; "))
+    } else {
+        line
     }
 }
 
@@ -2333,7 +2339,7 @@ fn joined_list(ui: &mut egui::Ui, pal: &Palette, joined: &[catalog::Joined]) {
     ui.add_space(4.0);
     for p in joined {
         ui.horizontal(|ui| {
-            ui.add_sized([260.0, 20.0], egui::Label::new(RichText::new(&p.name).size(13.0)));
+            cell(ui, [260.0, 20.0], RichText::new(&p.name).size(13.0));
             ui.add(egui::Label::new(RichText::new(&p.line).size(12.0).color(pal.dim)).truncate());
         });
     }
@@ -2444,11 +2450,8 @@ mod tests {
     #[test]
     fn a_stalled_step_and_an_earlier_job_are_said_in_plain_words() {
         let q = std::time::Duration::from_secs(5 * 60 + 10);
-        assert_eq!(
-            super::stalled_text(q, super::install::Op::Install),
-            "Stalled: nothing new for 5 minutes; Retry runs it again, Cancel stops it"
-        );
-        assert!(super::stalled_text(q, super::install::Op::UpdateAll).contains("may still be working"));
+        assert_eq!(super::stalled_text(q, false), "Stalled: nothing new for 5 minutes; Retry runs it again, Cancel stops it");
+        assert!(super::stalled_text(q, true).contains("may still be working"));
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
         assert_eq!(super::ago(now), "just now");
         assert_eq!(super::ago(now - 60), "1 minute ago");
@@ -2509,9 +2512,13 @@ mod tests {
 
     /// One frame of the Updates page, 700 wide: its texts, with where each is and whether it was cut.
     fn updates_page(ctx: &egui::Context, app: &mut super::App, events: Vec<egui::Event>) -> Vec<(String, egui::Rect, bool)> {
+        frame(ctx, events, |ui| app.page_updates(ui, ctx))
+    }
+
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>, draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Rect, bool)> {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 500.0));
         let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
-        let mut out = ctx.run_ui(input, |ui| app.page_updates(ui, ctx));
+        let mut out = ctx.run_ui(input, draw);
         out.textures_delta.clear();
         let texts = out.shapes.iter().filter_map(|s| match &s.shape {
             egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect(), t.galley.elided)),
@@ -2553,7 +2560,132 @@ mod tests {
             updates_page(&ctx, &mut app, events);
         }
         let steps = app.queue.next(&[]).expect("the update waits its turn").steps;
-        assert_eq!((steps[0].0.as_str(), &steps[1..]), ("yay", &[install::joined_step(vec!["notes-git".into()])][..]));
+        assert_eq!(steps, install::update_steps(vec!["notes-git".into()], vec![]));
+    }
+
+    /// YGG-542: after an update whose AUR part could not be done the button begins with that part, as long as nothing else waits:
+    /// an update from the repositories, or something new in the operating system, comes first as ever.
+    #[test]
+    fn the_button_begins_with_what_the_last_press_left() {
+        use super::*;
+        let update = |name: &str, aur: bool| catalog::Update { name: name.into(), aur, ..Default::default() };
+        let mut app = found(&[]);
+        app.update_list = vec![update("mesa", false), update("spotify", true)];
+        let all = install::update_steps(vec![], vec!["spotify".into()]);
+        assert_eq!(app.update_steps(), all);
+        let job = install::queued("*update*", "All updates", install::Op::UpdateAll);
+        app.last_cmd.insert("*update*".into(), ("All updates".into(), install::Op::UpdateAll, all.clone(), Default::default()));
+        {
+            let mut j = job.lock().unwrap();
+            (j.status, j.step, j.aur_left) = (install::Status::Done, 2, true);
+        }
+        app.jobs.push(job.clone());
+        assert_eq!(app.update_steps(), all, "mesa still waits by the list");
+        app.update_list.remove(0);
+        assert_eq!(app.update_steps(), all[2..]);
+        app.checking = true;
+        assert_eq!(app.update_steps(), all, "the list is not known yet");
+        app.checking = false;
+        app.joined = vec![catalog::Joined { package: "notes-git".into(), name: "Notes".into(), line: String::new() }];
+        assert_eq!(app.update_steps(), install::update_steps(vec!["notes-git".into()], vec!["spotify".into()]));
+        app.joined.clear();
+        job.lock().unwrap().aur_left = false;
+        assert_eq!(app.update_steps(), all, "the last one did all of it");
+    }
+
+    /// YGG-542: a package that takes an old one's place is one line of the page: its name, and that it replaces the old one. It counts,
+    /// and an AUR that did not answer is said above.
+    #[test]
+    fn a_package_that_replaces_another_is_one_line() {
+        use super::*;
+        let mut app = App::bare(theme::palette_with(true, None, false));
+        let (old, new) = ("1.0-1".to_string(), "1.1-1".to_string());
+        let saga = catalog::Update { name: "saga-git".into(), old, new, replaces: vec!["notes".into()], ..Default::default() };
+        let silent = Some("it did not answer".to_string());
+        app.tx.send(Msg::Updates(catalog::Found { updates: vec![saga], aur_silent: silent, ..Default::default() })).unwrap();
+        app.receive(&egui::Context::default());
+        assert!(app.installed.updates.is_empty(), "its own page has no UPDATE: it alone would not take the old one away");
+        let texts: Vec<String> = updates_page(&egui::Context::default(), &mut app, vec![]).into_iter().map(|(t, ..)| t).collect();
+        let has = |what: &str| texts.iter().filter(|t| *t == what).count();
+        assert_eq!(has("1 package can be updated (the apps from the AUR could not be checked: it did not answer)."), 1, "{texts:?}");
+        assert_eq!((has("saga-git"), has("1.0-1 -> 1.1-1, replaces notes"), has("Update all")), (1, 1, 1), "{texts:?}");
+    }
+
+    /// YGG-562: the names in the list of packages begin at one left edge, and what changes stands in one column beside them.
+    #[test]
+    fn the_names_of_the_packages_begin_at_the_left() {
+        use super::*;
+        let mut app = App::bare(theme::palette_with(true, None, false));
+        let names = ["cef", "adwaita-icon-theme-legacy", &"a-name-that-is-far-too-long-for-its-column-".repeat(3)];
+        let of = |name: &str| catalog::Update { name: name.into(), old: "1-1".into(), new: "2-1".into(), ..Default::default() };
+        app.tx.send(Msg::Updates(catalog::Found { updates: names.map(of).into(), ..Default::default() })).unwrap();
+        app.receive(&egui::Context::default());
+        let texts = updates_page(&egui::Context::default(), &mut app, vec![]);
+        let left = |what: &str| texts.iter().filter(|(t, ..)| t == what).map(|(_, at, _)| at.left().round()).collect::<Vec<_>>();
+        let all: Vec<f32> = names.iter().flat_map(|n| left(n)).collect();
+        assert_eq!((all.len(), all.iter().all(|x| *x == all[0])), (3, true), "{texts:?}");
+        let changes = left("1-1 -> 2-1");
+        assert_eq!((changes.len(), changes.iter().all(|x| *x == changes[0])), (3, true), "{texts:?}");
+        assert!(changes[0] >= all[0] + 260.0);
+    }
+
+    /// YGG-562: the card of a whole update says so, and not "Updating All updates".
+    #[test]
+    fn the_card_of_a_whole_update_reads_like_a_sentence() {
+        use super::*;
+        use install::{Op, Status};
+        let head = |op: Op, title: &str, status: Status| {
+            let job = install::queued("x", title, op);
+            let mut j = job.lock().unwrap();
+            j.status = status;
+            card_head(&j)
+        };
+        assert_eq!(head(Op::UpdateAll, "All updates", Status::Running), "Updating everything");
+        assert_eq!(head(Op::UpdateAll, "All updates", Status::Cancelled), "The update was cancelled");
+        assert_eq!(head(Op::Install, "Vivaldi", Status::Running), "Installing Vivaldi");
+        assert_eq!(head(Op::Install, "Vivaldi", Status::Cancelled), "Vivaldi was cancelled");
+    }
+
+    /// YGG-542: the number beside Updates in the sidebar is the page's own, with a package that replaces another in it.
+    #[test]
+    fn the_sidebars_number_is_the_pages() {
+        use super::*;
+        let mut app = App::bare(theme::palette_with(true, None, false));
+        let of = |name: &str, replaces: &[&str]| catalog::Update {
+            name: name.into(),
+            old: "1-1".into(),
+            new: "2-1".into(),
+            replaces: replaces.iter().map(|r| r.to_string()).collect(),
+            ..Default::default()
+        };
+        let updates = vec![of("mesa", &[]), of("saga-git", &["notes"])];
+        app.tx.send(Msg::Updates(catalog::Found { updates, ..Default::default() })).unwrap();
+        let ctx = egui::Context::default();
+        app.receive(&ctx);
+        let texts = frame(&ctx, vec![], |ui| eframe::App::ui(&mut app, ui, &mut eframe::Frame::_new_kittest()));
+        let numbers: Vec<&str> = texts.iter().map(|(t, ..)| t.as_str()).filter(|t| t.parse::<usize>().is_ok()).collect();
+        assert_eq!(numbers, ["2"], "{texts:?}");
+    }
+
+    /// YGG-542: an install that begins with the full update (a system without package lists) has no Cancel while that runs, as
+    /// Update all has none: pacman stopped half-way leaves the system half updated. The app's own step has it. The card says that
+    /// the system is updated first.
+    #[test]
+    fn the_card_offers_no_cancel_while_the_system_is_updated() {
+        use super::*;
+        use install::Op::{Install, Remove, UpdateAll};
+        let cancel = |op: install::Op, steps: usize, step: usize| {
+            let job = install::queued("app", "App", op);
+            let mut j = job.lock().unwrap();
+            (j.status, j.shares, j.step) = (install::Status::Running, vec![true; steps], step);
+            let mut app = App::bare(theme::palette_with(true, None, false));
+            let texts = frame(&egui::Context::default(), vec![], |ui| app.progress_card(ui, &j));
+            let head = "Updating the system first, then installing App";
+            assert_eq!(texts.iter().any(|(t, ..)| t == head), op == Install && (steps, step) == (2, 0), "{texts:?}");
+            texts.iter().any(|(t, ..)| t == "Cancel")
+        };
+        assert_eq!([cancel(Install, 2, 0), cancel(UpdateAll, 3, 0), cancel(UpdateAll, 3, 2)], [false; 3]);
+        assert_eq!([cancel(Install, 1, 0), cancel(Install, 2, 1), cancel(Remove, 2, 0)], [true; 3]);
     }
 
     /// YGG-353: what an update could not install of it is on its card and in the notification of its end.
@@ -2577,24 +2709,34 @@ mod tests {
     #[test]
     fn the_updates_line_counts_what_is_held_back_apart() {
         use yggdrasil_updates::Asked;
-        assert_eq!(super::updates_line(0, 0, Some(Asked::Answered)), "Everything is up to date.");
-        assert_eq!(super::updates_line(0, 1, Some(Asked::Answered)), "Nothing to update; 1 package held back (below).");
-        assert_eq!(super::updates_line(3, 0, Some(Asked::Answered)), "3 packages can be updated.");
-        assert_eq!(super::updates_line(1, 2, Some(Asked::Answered)), "1 package can be updated; 2 held back (below).");
-        assert_eq!(super::updates_line(0, 0, None), "Not checked yet.", "paused: no check ran (YGG-497)");
+        assert_eq!(super::updates_line(0, 0, Some(Asked::Answered), None), "Everything is up to date.");
+        assert_eq!(super::updates_line(0, 1, Some(Asked::Answered), None), "Nothing to update; 1 package held back (below).");
+        assert_eq!(super::updates_line(3, 0, Some(Asked::Answered), None), "3 packages can be updated.");
+        assert_eq!(super::updates_line(1, 2, Some(Asked::Answered), None), "1 package can be updated; 2 held back (below).");
+        assert_eq!(super::updates_line(0, 0, None, None), "Not checked yet.", "paused: no check ran (YGG-497)");
         // a list that is not the servers' own says why, and never "up to date" (YGG-497)
         assert_eq!(
-            super::updates_line(0, 1, Some(Asked::Failed)),
+            super::updates_line(0, 1, Some(Asked::Failed), None),
             "No updates known; 1 package held back, below (the package lists could not be refreshed)."
         );
         assert_eq!(
-            super::updates_line(1, 2, Some(Asked::NoAnswer)),
+            super::updates_line(1, 2, Some(Asked::NoAnswer), None),
             "1 package can be updated; 2 held back, below (an update server did not answer)."
         );
-        assert_eq!(super::updates_line(0, 0, Some(Asked::NoAnswer)), "No updates known (an update server did not answer).");
+        assert_eq!(super::updates_line(0, 0, Some(Asked::NoAnswer), None), "No updates known (an update server did not answer).");
         assert_eq!(
-            super::updates_line(3, 0, Some(Asked::Not)),
+            super::updates_line(3, 0, Some(Asked::Not), None),
             "3 packages can be updated (the package lists are from the system's last sync, the update servers were not asked)."
+        );
+        // nor when an app from the AUR could not be asked about (YGG-542)
+        let silent = Some("it did not answer");
+        assert_eq!(
+            super::updates_line(0, 0, Some(Asked::Answered), silent),
+            "No updates known (the apps from the AUR could not be checked: it did not answer)."
+        );
+        assert_eq!(
+            super::updates_line(2, 0, Some(Asked::NoAnswer), silent),
+            "2 packages can be updated (an update server did not answer; the apps from the AUR could not be checked: it did not answer)."
         );
     }
 }

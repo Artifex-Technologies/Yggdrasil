@@ -568,12 +568,84 @@ fn a_finger_drag_the_touchscreen_cancels_ends_with_its_icon() {
     s.roundtrip();
     assert_eq!(icon_at(&comp, RGB_RED), Some((x, y)), "the drag's icon under the finger");
     assert_eq!(comp.must("pointer-look"), pointer, "the pointer as it was, not a drag's closed hand");
+    assert_eq!(comp.must("shown HEADLESS-1"), ["0"], "the icon lies over every panel: none counts as seen meanwhile");
 
     // the touchscreen cancels the finger: the drag ends, and its icon with it
     comp.must("touch-cancel");
     until(&mut [&mut s], "the dragging program told its drag is cancelled", |l| l.cancelled);
     assert_eq!(icon_at(&comp, RGB_RED), None, "the icon gone with the drag");
     assert_eq!(comp.must("pointer-look"), pointer, "the pointer still as it was");
+    assert_ne!(comp.must("shown HEADLESS-1"), ["0"], "the panels in sight again");
+}
+
+/// The session locks in the middle of a drag, made with the mouse or with a finger: the drag ends there. The dragging program is
+/// told it is cancelled, the window it was over that it left, and its icon and closed hand are gone, for good: letting go,
+/// behind the lock or after the unlock, drops nothing.
+#[test]
+fn a_drag_ends_as_the_session_locks() {
+    let _l = limit(120, "a drag as the session locks");
+    for (finger, let_go_while_locked) in [(false, true), (false, false), (true, true), (true, false)] {
+        log(|l| *l = Log::default());
+        let comp = Compositor::start(&["--size", "1000x600"]);
+        // the seat has a touchscreen once one was used
+        comp.must("touch-down 0 900 500");
+        comp.must("touch-up 0");
+        let mut s = comp.connect();
+        let (_sk, _sp) = s.input();
+        let _touch = s.seat.get_touch(&s.qh, Finger);
+        let sw = s.window("test.source", "Source");
+        s.draw(&sw, (300, 200), 0xff0000ff);
+        let mut t = comp.connect();
+        let (_tk, _tp) = t.input();
+        let tw = t.window("test.target", "Target");
+        t.draw(&tw, (300, 200), 0xff00ff00);
+        comp.must(&format!("place {} 50 100 300 200", id_of(&comp, "test.source")));
+        comp.must(&format!("place {} 600 100 300 200", id_of(&comp, "test.target")));
+        let _tdev = data_device(&mut t);
+        let moved = |x: i32, y: i32| match finger {
+            true => comp.must(&format!("touch-move 1 {x} {y}")),
+            false => comp.must(&format!("pointer {x} {y}")),
+        };
+        let let_go = || comp.must(if finger { "touch-up 1" } else { "release" });
+        comp.must("pointer 150 200");
+        s.until("the pointer on the source", |st| st.pointer_on == Some(sw.surface.id()));
+        let pressed = if finger {
+            comp.must("touch-down 1 150 200");
+            until(&mut [&mut s], "the finger down", |l| l.touched.is_some());
+            log(|l| l.touched.unwrap())
+        } else {
+            comp.must("press");
+            s.until("the press", |st| st.button_serial != 0);
+            s.state.button_serial
+        };
+        let m: WlDataDeviceManager = s.globals.bind(&s.qh, 3..=3, ()).expect("wl_data_device_manager 3");
+        let device: WlDataDevice = m.get_data_device(&s.seat, &s.qh, ());
+        device.start_drag(Some(&text(&s, &m)), &sw.surface, Some(&icon(&s, RED)), pressed);
+        s.roundtrip();
+        moved(750, 200);
+        until(&mut [&mut s, &mut t], "the receiver offered the drag", |l| l.entered.is_some());
+        assert_eq!(icon_at(&comp, RGB_RED), Some((750, 200)), "its icon where it is");
+
+        let mut l = Locker::ask(&comp);
+        l.until_told();
+        until(&mut [&mut s, &mut t], "the drag cancelled, and out of the window it was over", |l| l.cancelled && l.left);
+        let pointer = comp.must("pointer-look");
+        assert!(pointer[0].ends_with("\tdefault"), "no closed hand: {pointer:?}");
+        log(|l| l.entered = None);
+        moved(700, 180);
+        if let_go_while_locked {
+            let_go();
+        }
+        l.unlock(&comp);
+        moved(720, 190);
+        if !let_go_while_locked {
+            let_go();
+        }
+        assert_eq!(icon_at(&comp, RGB_RED), None, "no icon after the unlock");
+        s.roundtrip();
+        t.roundtrip();
+        assert!(log(|l| l.entered.is_none() && !l.dropped && l.sent == 0), "nothing offered or dropped");
+    }
 }
 
 /// A drag made with a finger draws its icon under the finger and keeps it there while the mouse moves (a palm on a 2-in-1's
@@ -1785,6 +1857,70 @@ fn an_x11_menu_gets_the_pointer_after_an_x11_drag_was_given_up() {
     m.until(&mut [&mut t], "the menu hears the pointer", |e| matches!(e, Event::EnterNotify(_) | Event::MotionNotify(_)).then_some(()));
 }
 
+/// Waits until the window manager's stand-in is no longer over the X11 window placed at `at`.
+fn stand_in_gone(x: &X11, at: (i32, i32)) {
+    let start = Instant::now();
+    loop {
+        let on_win = x.conn.translate_coordinates(x.root, x.root, at.0 as i16 + 100, at.1 as i16 + 100);
+        let child = on_win.unwrap().reply().unwrap().child;
+        if child != x11rb::NONE && x.aware_of(child).is_none() {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "the stand-in still over the X11 window after the drag ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The session locks in the middle of an X11 program's drag: it ends as a Wayland program's does (`a_drag_ends_as_the_session_
+/// locks`). The Wayland window it was over hears it leave and no drop, the window manager's stand-in goes, and after the unlock
+/// both windows have the mouse as ever.
+#[test]
+fn an_x11_programs_drag_ends_as_the_session_locks() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "an X11 drag as the session locks");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let x = X11::connect(&display);
+    let win = x.window(b"x11source\0X11source\0", pointer_events());
+    comp.wait(10, "the X11 window managed", |c| c.window("X11source").is_some());
+    place_x11(&comp, "X11source", (600, 100));
+    let mut t = comp.connect();
+    let (_tk, _tp) = t.input();
+    let tw = t.window("test.target", "Target");
+    t.draw(&tw, (300, 200), 0xff00ff00);
+    comp.must(&format!("place {} 0 0 300 200", id_of(&comp, "test.target")));
+    t.roundtrip();
+    let (xi, ti) = (comp.window("X11source").unwrap(), comp.window("test.target").unwrap());
+    let _tdev = data_device(&mut t);
+    let (px, py) = (ti.at.0 + 150, ti.at.1 + 100);
+    let stand_in = x11_drag_from(&comp, &x, win, xi.at, (px, py));
+    comp.must(&format!("pointer {px} {py}"));
+    let moved = x.motion(&mut [&mut t], (px, py));
+    x.send(stand_in, x.enter, [win, XDND << 24, x.uri, 0, 0]);
+    x.send(stand_in, x.position, [win, 0, xy(px, py), moved, x.copy]);
+    x.message(&mut [&mut t], x.status, "XdndStatus");
+    comp.must(&format!("pointer {} {py}", px + 10));
+    until(&mut [&mut t], "the Wayland program offered the drag", |l| l.entered.is_some());
+
+    let mut l = Locker::ask(&comp);
+    l.until_told();
+    until(&mut [&mut t], "the Wayland program told the drag left", |l| l.left);
+    stand_in_gone(&x, xi.at);
+    log(|l| l.entered = None);
+    comp.must(&format!("pointer {} {py}", px - 10));
+    comp.must("release");
+    l.unlock(&comp);
+    comp.must(&format!("pointer {px} {py}"));
+    comp.must("click");
+    t.until("a click on the Wayland window", |s| s.pointer_on == Some(tw.surface.id()) && s.released.len() == 1);
+    assert!(log(|l| !l.dropped && l.entered.is_none()), "nothing dropped, and no drag after the unlock");
+    let on_win = (xi.at.0 + 120, xi.at.1 + 110);
+    comp.must(&format!("pointer {} {}", on_win.0, on_win.1));
+    x.motion(&mut [&mut t], on_win);
+}
+
 /// After an X11 program gave a drag up (`give_an_x11_drag_up`), its next drag is one again: the window manager's stand-in comes
 /// over the Wayland window, which is offered the URI.
 #[test]
@@ -1811,16 +1947,7 @@ fn an_x11_program_drags_again_after_it_gave_a_drag_up() {
     // the window manager's stand-in, which covers the whole screen above every X11 window while a drag lasts, goes with the
     // grab: else it takes the next press on the X11 window, which then reaches the window only if the compositor's raise of
     // it gets to XWayland before the press does (CI, YGG-146)
-    let on_win = (xi.at.0 + 100, xi.at.1 + 100);
-    let start = Instant::now();
-    loop {
-        let child = x.conn.translate_coordinates(x.root, x.root, on_win.0 as i16, on_win.1 as i16).unwrap().reply().unwrap().child;
-        if child != x11rb::NONE && x.aware_of(child).is_none() {
-            break;
-        }
-        assert!(start.elapsed() < Duration::from_secs(5), "the stand-in still over the X11 window after the drag ended");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    stand_in_gone(&x, xi.at);
 
     // its next drag, from its window again: the stand-in comes, and the Wayland window is offered the URI
     log(|l| *l = Log::default());

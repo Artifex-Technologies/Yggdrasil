@@ -113,6 +113,11 @@ pub fn darkens(step: Step) -> bool {
     matches!(step, Step::Screensaver | Step::Dim | Step::Blank | Step::DisplayOff)
 }
 
+/// Steps that send the computer to sleep.
+pub fn sleeps(step: Step) -> bool {
+    matches!(step, Step::Suspend | Step::Hibernate)
+}
+
 /// Steps that hide the mouse pointer (it is drawn above everything, so a dimmed or black screen would keep it lit).
 pub fn hides_pointer(step: Step) -> bool {
     matches!(step, Step::Dim | Step::Blank)
