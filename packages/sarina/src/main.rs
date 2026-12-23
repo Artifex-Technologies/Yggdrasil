@@ -11,7 +11,7 @@
 //!                             made-up run waiting on a card
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui::{
@@ -64,6 +64,10 @@ struct App {
     /// the reason typed for a plan sent back, by card
     reasons: HashMap<String, String>,
     confirm_delete: Option<String>,
+    /// this account's home folder
+    home: PathBuf,
+    /// the folder Sarina works in, and what is said about it ([`place_words`])
+    place: (String, Option<(String, bool)>),
     /// when each card was first drawn, on the window's own clock (egui's input time), never the host's
     card_seen: HashMap<String, f64>,
     /// when the window last gained focus or was shown again while a card was open (the same clock)
@@ -101,6 +105,8 @@ impl App {
             search: String::new(),
             reasons: HashMap::new(),
             confirm_delete: None,
+            home: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
+            place: (String::new(), None),
             card_seen: HashMap::new(),
             regained: f64::NEG_INFINITY,
             was_focused: false,
@@ -185,10 +191,18 @@ impl App {
             .frame(Frame::new().fill(pal.sidebar).inner_margin(Margin::symmetric(10, 12)))
             .show(ui, |ui| self.sidebar(ui, &pal, &mut acts));
 
-        if self.view == View::Conversation && self.model.link == Link::Up {
+        if self.model.link == Link::Up && (self.view == View::Conversation || self.model.notice.is_some()) {
             egui::Panel::bottom("composer")
                 .frame(Frame::new().fill(pal.bg).inner_margin(Margin { left: 16, right: 12, top: 8, bottom: 12 }))
-                .show(ui, |ui| self.composer(ui, &pal, &mut acts));
+                .show(ui, |ui| {
+                    if let Some(n) = &self.model.notice {
+                        ui.label(RichText::new(vis(n)).color(pal.amber));
+                        ui.add_space(4.0);
+                    }
+                    if self.view == View::Conversation {
+                        self.composer(ui, &pal, &mut acts);
+                    }
+                });
         }
 
         egui::CentralPanel::default().frame(Frame::new().fill(pal.bg).inner_margin(Margin { left: 16, right: 8, top: 6, bottom: 4 })).show(
@@ -220,7 +234,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(RichText::new(preview).color(pal.dim));
                 ui.add_space(6.0);
-                ui.label("Sarina's saved copy is deleted. This cannot be undone.");
+                ui.label("Sarina's saved copy and its notes are deleted. This cannot be undone.");
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let delete = egui::Button::new(RichText::new("Delete").color(pal.on_accent())).fill(pal.red).min_size(vec2(90.0, 32.0));
@@ -297,7 +311,7 @@ impl App {
             [(View::Memory, memory), (View::Tiers, "Tiers".into())].into_iter().filter(|(v, _)| self.offered(*v)).collect();
         let back = self.view != View::Conversation;
         let nav_h = (entries.len() + usize::from(back)) as f32 * 34.0 + 12.0;
-        let delete = self.model.delete_offered().is_some();
+        let delete = self.model.offers(proto::OP_SESSION_DELETE);
         egui::ScrollArea::vertical().max_height((ui.available_height() - nav_h).max(60.0)).auto_shrink([false, false]).show(ui, |ui| {
             if up && self.model.sessions.is_empty() {
                 ui.label(
@@ -310,7 +324,7 @@ impl App {
             let now = self.model.sessions.iter().find(|s| !open.is_empty() && &s.id == open);
             if let Some(s) = now {
                 group(ui, pal, "Now");
-                session_row(ui, pal, s, self.view == View::Conversation, false, acts);
+                session_row(ui, pal, s, self.view == View::Conversation, delete, acts);
             }
             let mut earlier = self.model.sessions.iter().filter(|s| open.is_empty() || &s.id != open).peekable();
             if earlier.peek().is_some() {
@@ -334,10 +348,6 @@ impl App {
     }
 
     fn composer(&mut self, ui: &mut egui::Ui, pal: &Palette, acts: &mut Vec<Act>) {
-        if let Some(n) = &self.model.notice {
-            ui.label(RichText::new(vis(n)).color(pal.amber));
-            ui.add_space(4.0);
-        }
         let working = self.model.run.is_some() || self.model.starting;
         ui.horizontal(|ui| {
             let button_w = 70.0;
@@ -362,6 +372,15 @@ impl App {
                 }
             }
         });
+        if self.place.0 != self.model.workspace {
+            let words = place_words(&self.model.workspace, &self.home);
+            self.place = (self.model.workspace.clone(), words);
+        }
+        if let Some((words, asked)) = &self.place.1 {
+            ui.add_space(4.0);
+            let why = if *asked && self.model.may_write { ASKED_THERE } else { "" };
+            ui.label(RichText::new(format!("{}{why}", vis(words))).size(11.5).color(pal.dim));
+        }
     }
 
     fn conversation(&mut self, ui: &mut egui::Ui, pal: &Palette, acts: &mut Vec<Act>) {
@@ -590,6 +609,30 @@ fn nav(ui: &mut egui::Ui, pal: &Palette, selected: bool, name: &str) -> egui::Re
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
     resp
+}
+
+/// Said after the folder when no file change there can be allowed for the rest of a task.
+const ASKED_THERE: &str = " Every change to a file is asked: a lasting yes there would also cover your keys and settings.";
+
+/// The line about the folder Sarina works in, and whether every file change there is asked: Sarina's host offers no lasting
+/// yes in the home folder or above it. None while the folder is not known.
+fn place_words(workspace: &str, home: &Path) -> Option<(String, bool)> {
+    let at = Path::new(workspace);
+    if !at.is_absolute() {
+        return None;
+    }
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    if !home.is_absolute() {
+        return Some((format!("Sarina works in {workspace}."), false));
+    }
+    let (ws, own) = (real(at), real(home));
+    if own.starts_with(&ws) {
+        let name = if ws == own { "your home folder".to_owned() } else { workspace.to_owned() };
+        let usual = "The usual folder is ~/Documents/Sarina; when that one cannot be used, the log of sarina-app-host says why.";
+        return Some((format!("Sarina works in {name}. {usual}"), true));
+    }
+    let short = at.strip_prefix(home).map_or_else(|_| workspace.to_owned(), |rest| format!("~/{}", rest.display()));
+    Some((format!("Sarina works in {short}."), false))
 }
 
 /// A group's small heading in the conversations list.
@@ -903,7 +946,8 @@ fn demo() -> Option<Result<(PathBuf, standin::StandIn, PathBuf), String>> {
     let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let dir = base.join(format!("yggdrasil-sarina-demo-{}", std::process::id()));
     let path = proto::socket_in(&dir);
-    let opts = standin::Options { pace: std::time::Duration::from_millis(150), preplay: true, ..Default::default() };
+    let workspace = format!("{}/Documents/Sarina", std::env::var("HOME").unwrap_or_default());
+    let opts = standin::Options { pace: std::time::Duration::from_millis(150), preplay: true, workspace, ..Default::default() };
     Some(standin::StandIn::start(&path, opts).map(|s| (path, s, dir)).map_err(|e| e.to_string()))
 }
 
@@ -1082,7 +1126,9 @@ mod tests {
         ] {
             assert!(names.contains(want), "{want} missing from {names:?}");
         }
-        assert!(!names.iter().any(|n| n.starts_with("Delete")), "no delete op offered, no delete control: {names:?}");
+        for open_or_old in ["Delete what does this project build?", "Delete how long should green tea steep?"] {
+            assert!(names.contains(open_or_old), "{open_or_old} missing from {names:?}");
+        }
         assert!(!names.iter().any(|n| n.starts_with("Add-ons")), "add-ons are not an op of protocol 1.0: {names:?}");
         assert!(!names.iter().any(|n| n.to_lowercase().contains("password")), "{names:?}");
         drop(s);
@@ -1316,25 +1362,86 @@ mod tests {
         }
     }
 
-    /// The open conversation is pinned under Now, the rest under Earlier; a delete control only when the host offers the
-    /// contract's delete op, and never on the open one.
+    /// The open conversation is pinned under Now, the rest under Earlier; each has a delete control, only when the host
+    /// lists the op.
     #[test]
     fn now_and_earlier_and_delete_only_when_offered() {
         let ctx = context();
-        let mut app = offline(&ctx, &["x_delete"]);
+        let mut app = offline(&ctx, &[]);
         let got = names(&ctx, &mut app);
         assert!(got.contains("the open one") && got.contains("an older one") && got.contains("Now") && got.contains("Earlier"));
-        assert!(!got.iter().any(|n| n.starts_with("Delete")), "the contract names no delete op: {got:?}");
-        // a contract that names one, and a host that does not list it
-        let mut app = offline(&ctx, &[]);
-        app.model.delete_op = Some("x_delete");
-        assert!(!names(&ctx, &mut app).iter().any(|n| n.starts_with("Delete")));
-        // both
-        let mut app = offline(&ctx, &["x_delete"]);
-        app.model.delete_op = Some("x_delete");
+        assert!(!got.iter().any(|n| n.starts_with("Delete")), "a host from before the op: {got:?}");
+        let mut app = offline(&ctx, &[proto::OP_SESSION_DELETE]);
         let got = names(&ctx, &mut app);
-        assert!(got.contains("Delete an older one"), "{got:?}");
-        assert!(!got.contains("Delete the open one"), "{got:?}");
+        assert!(got.contains("Delete an older one") && got.contains("Delete the open one"), "{got:?}");
+    }
+
+    /// The X asks first: only Delete in the dialog sends the request, Cancel sends nothing.
+    #[test]
+    fn deleting_asks_first() {
+        let ctx = context();
+        let press = |app: &mut App, name: &str| {
+            frame(&ctx, app);
+            let node = node_named(&frame(&ctx, app), name);
+            let request =
+                accesskit::ActionRequest { action: Action::Click, target_tree: accesskit::TreeId::ROOT, target_node: node, data: None };
+            frame_with(&ctx, app, vec![egui::Event::AccessKitActionRequest(request)]);
+        };
+        let mut app = offline(&ctx, &[proto::OP_SESSION_DELETE]);
+        press(&mut app, "Delete an older one");
+        assert_eq!(app.confirm_delete.as_deref(), Some("s-old"));
+        press(&mut app, "Cancel");
+        assert_eq!((app.confirm_delete.as_deref(), app.model.take_outbox()), (None, vec![]));
+        press(&mut app, "Delete an older one");
+        press(&mut app, "Delete");
+        assert_eq!(app.confirm_delete, None);
+        let sent = app.model.take_outbox();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].contains(r#""op":"session_delete""#) && sent[0].contains(r#""session_id":"s-old""#), "{sent:?}");
+    }
+
+    /// A refusal is shown in every view, not only beside the message field.
+    #[test]
+    fn a_notice_shows_in_every_view() {
+        let ctx = context();
+        let mut app = offline(&ctx, &[proto::OP_MEMORY, proto::OP_TIERS]);
+        app.model.notice = Some("a refusal".into());
+        for view in [View::Conversation, View::Memory, View::Tiers] {
+            app.view = view;
+            assert!(names(&ctx, &mut app).contains("a refusal"), "{view:?}");
+        }
+    }
+
+    /// The folder Sarina works in is named under the message field; in the home folder (or above it) with why every file
+    /// change is asked, as long as Sarina may change files at all.
+    #[test]
+    fn the_folder_sarina_works_in_is_named() {
+        let ctx = context();
+        let top = std::env::temp_dir().join(format!("ygg-sarina-place-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let home = top.join("home");
+        std::fs::create_dir_all(home.join("Documents/Sarina")).unwrap();
+        std::os::unix::fs::symlink(&home, top.join("link")).unwrap();
+        let mut app = offline(&ctx, &[]);
+        app.home = home.clone();
+        let mut said = |workspace: &Path, may_write: bool| {
+            app.model.workspace = workspace.to_str().unwrap().into();
+            app.model.may_write = may_write;
+            let got = names(&ctx, &mut app);
+            got.into_iter().find(|n| n.starts_with("Sarina works in")).unwrap_or_default()
+        };
+        assert_eq!(said(Path::new(""), true), "", "not known yet");
+        assert_eq!(said(&home.join("Documents/Sarina"), true), "Sarina works in ~/Documents/Sarina.");
+        assert_eq!(said(Path::new("/srv/work"), true), "Sarina works in /srv/work.");
+        for at in [home.clone(), top.join("link")] {
+            let words = said(&at, true);
+            assert!(words.starts_with("Sarina works in your home folder. ") && words.ends_with(ASKED_THERE), "{words}");
+        }
+        assert!(said(Path::new("/"), true).starts_with("Sarina works in /. "));
+        assert!(said(Path::new("/"), true).ends_with(ASKED_THERE));
+        let read_only = said(&home, false);
+        assert!(read_only.starts_with("Sarina works in your home folder. ") && !read_only.contains(ASKED_THERE), "{read_only}");
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     /// Every text from the host is drawn with its hidden characters written out: messages, tool names and output, notes,
@@ -1345,9 +1452,9 @@ mod tests {
         const RLO: &str = "\u{202e}";
         let h = |s: &str| format!("{s}{RLO}x\u{200b}y\u{1b}");
         let ctx = context();
-        let mut app = offline(&ctx, &[proto::OP_MEMORY, proto::OP_MEMORY_REVIEW, proto::OP_TIERS, "x_delete"]);
-        app.model.delete_op = Some("x_delete");
+        let mut app = offline(&ctx, &[proto::OP_MEMORY, proto::OP_MEMORY_REVIEW, proto::OP_TIERS, proto::OP_SESSION_DELETE]);
         let m = &mut app.model;
+        m.workspace = format!("/{}", h("folder"));
         m.sessions = proto::parse_sessions(&json!({"sessions": [
             {"session_id": "s-open", "preview": h("open")},
             {"session_id": "s-old", "preview": h("old"), "origin": "voice"},

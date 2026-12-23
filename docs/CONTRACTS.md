@@ -90,9 +90,18 @@ What a system installed on systemd-boot looks like, for the programs that keep i
   preset, would lack either. The OS's own drop-ins keep both (a `HOOKS=` list of their own, read after the installer's,
   would drop `sd-encrypt`), and a preset that names a configuration file of its own, with which mkinitcpio reads no
   drop-in, lists both there.
-- The main unified kernel images are `/boot/EFI/Linux/<id>-<pkgbase>.efi` (`<id>` is os-release's `ID`), made by mkinitcpio
-  from the OS's presets (`default_uki`), which the OS writes; the installer checks them before the first build, and that
-  each made its image after it.
+- The main unified kernel images are `/boot/EFI/Linux/<id>-<pkgbase>.efi` (`<id>` is os-release's `ID`). The OS writes the
+  presets, and each has its image made in one of two ways: by mkinitcpio, when the preset names it (`default_uki`), or by the
+  OS's own hook after mkinitcpio's image (a program in `/etc/initcpio/post`), when the preset has only a `default_image`.
+  The installer checks the presets before the first build, and that every image is there after it. Such a hook has to
+  - wait for its turn when two builds run at once (the installer builds every kernel's images at the same time),
+  - end with an error code when it made no image, so that `mkinitcpio -p` does too, and say why on standard error, which the
+    installer shows.
+
+  In the installer nothing else writes to `/boot` while the images are built.
+- The kernel each image is built from is the file its preset reads (`default_kver`, else `ALL_kver`): a copy the OS keeps in
+  `/boot`, or on `/`. The installer puts the package's own kernel there right before the images are built
+  (`/boot/vmlinuz-<pkgbase>` for a preset that names no such file).
 - Snapshot entries are `/boot/loader/entries/snapshot-*.conf`, each with `sort-key <id>-snapshot-N` and a `uki` line naming
   its file under `/boot/snapshots/` (Labyrinth OS's keeper); a rollback's replaced files are kept in
   `/boot/rollback/<subvolume>/`. On an EFI partition kept as it is, the installer removes, after the Install click, an

@@ -334,6 +334,9 @@ pub struct Fake {
     /// how many programs had run when the program took a mount namespace of its own (YGG-468), and whether that fails
     pub own_mounts_at: Option<usize>,
     pub own_mounts_fail: bool,
+    /// the OS's own hook after mkinitcpio's image: it makes the UKI (/boot/EFI/Linux/<this ID>-<preset>.efi) of a preset that
+    /// names none (`hook_presets`)
+    pub uki_hook: Option<String>,
     /// the firmware's boot entries (its NVRAM), as `efibootmgr` lists them: written by `efibootmgr -c` and by a grub-install
     /// that registers itself (neither --no-nvram nor --removable), as GRUB does
     pub nvram: Vec<String>,
@@ -463,6 +466,7 @@ impl Fake {
             lowered: false,
             own_mounts_at: None,
             own_mounts_fail: false,
+            uki_hook: None,
             nvram: vec!["Boot0000* Windows Boot Manager\tHD(1,GPT,0000-made-up)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi".into()],
             at_ready: None,
         }
@@ -489,6 +493,19 @@ impl Fake {
         }
         self.medium.push((format!("var/lib/{id}/boot/initramfs-linux.img"), "an older image\n".into()));
         self.medium.push((SYSTEMD_BOOT.into(), "MZ systemd-boot\n".into()));
+    }
+
+    /// The same with presets that name no UKI: the OS's own hook makes it from the start-up image (`uki_hook`), and the kernel's
+    /// copy is on /, where the clean-up left the one of the package it had then.
+    pub fn hook_presets(&mut self, id: &str) {
+        self.uki_presets(id);
+        self.uki_hook = Some(id.into());
+        for (_, text) in self.medium.iter_mut().filter(|(p, _)| p.starts_with("etc/mkinitcpio.d/")) {
+            *text = text.lines().filter(|l| !l.starts_with("default_uki=")).map(|l| format!("{l}\n")).collect();
+            *text = text.replace("/boot/vmlinuz-", &format!("/var/lib/{id}/boot/vmlinuz-"));
+        }
+        self.medium.retain(|(p, _)| p != "boot/vmlinuz-linux");
+        self.medium.push((format!("var/lib/{id}/boot/vmlinuz-linux"), "the old kernel\n".into()));
     }
 
     /// The `efibootmgr -c` calls (each adds a firmware boot entry).
@@ -826,13 +843,16 @@ impl Fake {
                 self.add_boot_entry(disk, part, label, file);
                 out(0, "", "")
             }
-            // mkinitcpio -p builds what the preset's PRESETS name: for `default`, its UKI where default_uki says (when it says)
+            // mkinitcpio -p builds what the preset's PRESETS name: for `default`, its UKI where default_uki says, or the OS's own
+            // hook makes it (`uki_hook`)
             ["mkinitcpio", "-p", preset] => {
                 let text = std::fs::read_to_string(format!("{}/etc/mkinitcpio.d/{preset}.preset", self.target)).unwrap_or_default();
                 let value = |key: &str| {
                     text.lines().filter_map(|l| l.strip_prefix(key)?.strip_prefix('=')).next_back().map(|v| v.trim_matches('"'))
                 };
-                if let (true, Some(uki)) = (value("PRESETS").is_some_and(|p| p.contains("'default'")), value("default_uki")) {
+                let hooks = self.uki_hook.as_ref().map(|id| format!("/boot/EFI/Linux/{id}-{preset}.efi"));
+                let uki = value("default_uki").map(str::to_string).or(hooks);
+                if let (true, Some(uki)) = (value("PRESETS").is_some_and(|p| p.contains("'default'")), uki) {
                     let p = format!("{}{uki}", self.target);
                     std::fs::create_dir_all(Path::new(&p).parent().unwrap()).unwrap();
                     std::fs::write(p, format!("MZ {preset}'s unified kernel image\n")).unwrap();
