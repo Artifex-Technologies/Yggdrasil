@@ -338,7 +338,7 @@ impl Window {
         while !came(self) {
             if t.elapsed() > Duration::from_secs(20) {
                 let words: Vec<&str> = self.words.iter().map(|(w, _)| w.as_str()).collect();
-                self.faults.push(format!("{what}: it does not come. The window says: {}", words.join(" | ")));
+                self.faults.push(format!("{what}: it does not come. {:?}. The window says: {}", self.app.status, words.join(" | ")));
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -609,8 +609,23 @@ fn with_a_slow_drive(d: &Path) {
         |w| w.says("Moved 2 items to the Trash") && w.lists(&all),
     );
     let bin = yggdrasil_trash::drive_roots(&at)[1].join("files");
-    w.step("Empty Trash on the drive", |w| w.act(vec![Action::EmptyTrash(bin)]), |w| w.says("Delete the 2 items"));
+    w.step("Empty Trash on the drive", |w| w.act(vec![Action::EmptyTrash(bin.clone())]), |w| w.says("Delete the 2 items"));
     w.app.trash_ask = None;
+    let deleted = [new.file_name().unwrap(), OsStr::new("trips")].map(|n| bin.join(n));
+    w.step(
+        "the Trash",
+        |w| w.act(vec![Action::Go(0, home.join(".local/share/Trash/files"))]),
+        |w| w.lists(&["four.txt"]) && w.says("2 items"),
+    );
+    w.step("the drive's own trash", |w| w.act(vec![Action::Go(0, bin.clone())]), |w| w.lists(&["trips", "New file"]));
+    w.step("Restore", |w| w.act(vec![Action::Restore(vec![deleted[1].clone()])]), |w| w.says("Restored 1 item") && w.lists(&["New file"]));
+    w.step("Delete in it", |w| w.act(vec![Action::Trash(vec![deleted[0].clone()])]), |w| w.says("Delete \"New file\" for good?"));
+    // its title has the same words
+    let ok = w.words.iter().rfind(|(t, _)| t == "Delete for good").map(|(_, r)| r.center());
+    w.step("the answer to it", |w| w.click(ok.unwrap(), Primary), |w| w.says("Deleted 1 item for good") && w.lists(&[]));
+    w.step("back in the drive", |w| w.act(vec![Action::Go(0, at.clone())]), |w| w.says("trips"));
+    std::thread::scope(|s| s.spawn(|| std::fs::remove_dir(at.join("trips"))).join()).unwrap().unwrap();
+    w.step("back in the drive as it was", |w| w.act(vec![Action::Reload]), |w| w.lists(&all));
     let tabs = w.app.panes[0].tabs.len();
     w.step(
         "Enter on a file and a folder",

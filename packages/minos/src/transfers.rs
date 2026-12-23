@@ -1290,13 +1290,25 @@ pub(crate) mod tests {
         assert!(d.join("next/a.txt").exists(), "the next one ran");
         drop(answer);
         let _ = std::fs::remove_dir_all(&d);
-        // quitting gives the drive the time there is
+        // quitting gives the drive the time there is, and what runs beside it and is done in that time is done
         let d = tmp("writing-quit");
         let (mut t, answer) = waiting_for_the_drive(&d, &ctx);
+        std::fs::write(d.join("b.txt"), "b").unwrap();
+        let (quick, drive) = slow_stick();
+        drop(quick);
+        t.q.push_aside(Job { drive, ..Job::new(vec![d.join("b.txt")], d.join("stick"), true) });
+        t.poll(&ctx);
+        assert_eq!(t.q.running().count(), 2);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while d.join("b.txt").exists() {
+            assert!(Instant::now() < deadline, "it waits behind the first");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let start = Instant::now();
         assert!(!t.stop_for_exit(Duration::from_millis(300)));
         assert!((Duration::from_millis(300)..Duration::from_secs(10)).contains(&start.elapsed()));
-        assert!(d.join("a.txt").exists());
+        assert!(d.join("a.txt").exists() && d.join("stick/b.txt").exists());
+        assert_eq!(t.q.running().count(), 1);
         drop(answer);
         assert!(t.stop_for_exit(Duration::from_secs(20)), "and what is written in time is moved");
         assert!(!d.join("a.txt").exists() && d.join("stick/a.txt").exists());

@@ -419,6 +419,9 @@ enum TrashAsk {
     NoTrash(String, Vec<PathBuf>),
 }
 
+/// Said when what is inside an archive is to be deleted.
+const IN_ARCHIVE_STAYS: &str = "Items inside an archive cannot be deleted from here";
+
 /// "Delete N items for good?", naming the item when it is a single one.
 fn delete_question(n: usize, name: Option<&str>) -> String {
     match (n, name) {
@@ -3500,7 +3503,9 @@ impl App {
 
     /// Ask before items of a trash are deleted for good (once; a single item is named).
     fn ask_delete_for_good(&mut self, items: Vec<PathBuf>) {
-        if let Some(root) = items.first().and_then(|p| fileops::trash_of(p)) {
+        if items.iter().any(|p| archive::inside(p)) {
+            self.status = IN_ARCHIVE_STAYS.into();
+        } else if let Some(root) = items.first().and_then(|p| fileops::trash_of(p)) {
             self.trash_ask = Some(TrashAsk::Items(root, items));
         }
     }
@@ -4152,7 +4157,7 @@ impl App {
                     }
                 }
                 Action::Trash(paths) if paths.iter().any(|p| archive::inside(p)) => {
-                    self.status = "Items inside an archive cannot be deleted from here".into();
+                    self.status = IN_ARCHIVE_STAYS.into();
                 }
                 Action::Trash(paths) => self.send_to_trash(ctx, paths),
                 Action::EmptyTrash(folder) => {
@@ -4807,14 +4812,14 @@ impl eframe::App for App {
             self.ask_drives();
             self.open_new_drives(&ctx);
         }
-        let mut changed = false;
+        let (mut changed, mut done) = (false, false);
         while let Ok(ev) = self.dev_rx.try_recv() {
             match ev {
                 DevEvent::Changed => changed = true,
                 DevEvent::Done(msg, go) => {
                     self.dev_busy = None;
                     self.status = msg;
-                    changed = true;
+                    (changed, done) = (true, true);
                     if let Some((p, path)) = go {
                         let sort = self.panes[p].sort;
                         self.panes[p].cur().navigate(path, sort, self.st.show_hidden);
@@ -4827,6 +4832,12 @@ impl eframe::App for App {
             self.read_disks();
             self.reload_virtual();
             self.open_new_drives(&ctx);
+        }
+        if done {
+            // what was restored or deleted: no change is reported from a slow drive
+            for p in &mut self.panes {
+                p.reload(self.st.show_hidden, |_| true);
+            }
         }
         let shown = self.panes.iter().take(if split { 2 } else { 1 }).any(|p| drivetrash::is_home(&p.tabs[p.active].dir()));
         self.drive_trashes.tick(&ctx, shown);
@@ -5794,6 +5805,12 @@ mod out_of_archive_tests {
                 if copied.is_none() && !why.iter().any(|w| app.status.contains(w)) {
                     faults.push(format!("{what} {way} says: {}", app.status));
                 }
+            }
+            assert!(fileops::rename(&packed, "new.7z").is_err() && packed.exists(), "{way}: its record has the old name");
+            for delete in [Action::Trash(vec![one.clone()]), Action::DeleteForGood(vec![one.clone()])] {
+                quick(&mut app, delete);
+                assert!(app.trash_ask.take().is_none(), "it is asked about what cannot be deleted");
+                assert!(app.status.starts_with("Items inside an archive cannot be deleted"), "{}", app.status);
             }
             app.clipboard = Some((vec![plain.clone()], true));
             quick(&mut app, Action::Paste(0));
