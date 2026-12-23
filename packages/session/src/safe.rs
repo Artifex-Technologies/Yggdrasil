@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-use yggdrasil_conf::hold::{self, What};
+use yggdrasil_conf::hold::{self, Answer, What};
 
 use crate::known_good::{self, How};
 use crate::own_session::{self, After};
@@ -548,11 +548,18 @@ fn menu() -> i32 {
                 if logout.is_some_and(|l| detached(&[l.into_os_string(), "reboot".into()])) {
                     return 0;
                 }
+                // what the last update left: in the desktop a box asks about it. (While something holds, the restart is refused.)
+                if let Some(note) = hold::note().filter(|_| !matches!(hold::ask(What::Shutdown), Answer::Held(_))) {
+                    println!("\n{}", note.lines());
+                    if ask("Type yes to restart all the same: ").as_deref() != Some("yes") {
+                        continue;
+                    }
+                }
                 let systemctl = var("YGGDRASIL_SYSTEMCTL").unwrap_or_else(|| "systemctl".into());
                 if Command::new(systemctl).arg("reboot").status().is_ok_and(|s| s.success()) {
                     return 0;
                 }
-                println!("Not restarted. {}", hold::ask(What::Shutdown).why());
+                println!("Not restarted. {}", hold::refused(What::Shutdown));
             }
             Some(Choice::Close) => return 0,
             None => println!("Not possible: {}", line.trim()),

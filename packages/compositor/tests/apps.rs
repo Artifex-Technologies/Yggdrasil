@@ -2200,6 +2200,8 @@ fn start_logout(comp: &Compositor, bin: &Path, path: &Path, arg: &str) -> Child 
         .env("HOME", comp.dir.join("home"))
         .env("XDG_RUNTIME_DIR", comp.dir.join("run"))
         .env("WAYLAND_DISPLAY", comp.wayland.file_name().unwrap())
+        // (none: what the last update left on this computer is no matter of a test's)
+        .env("YGGDRASIL_HOLD_NOTE", comp.dir.join("no-note"))
         .arg(arg)
         .stdin(Stdio::null());
     dies_with_test(&mut cmd).spawn().expect("yggdrasil-logout starts")

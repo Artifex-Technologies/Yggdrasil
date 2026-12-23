@@ -44,12 +44,26 @@ pub fn on_battery(root: &Path) -> bool {
     plugged_in(root) == Some(false)
 }
 
+/// Whether it runs on a battery that is almost empty: 5 % and less, where the battery watch puts it to sleep and systemd's
+/// suspend-then-hibernate hibernates.
+pub fn almost_empty(root: &Path) -> bool {
+    let left = |d: &PathBuf| text(d.join("capacity"))?.parse::<u32>().ok();
+    on_battery(root) && supplies(root).0.iter().filter_map(left).max().is_some_and(|percent| percent <= 5)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// What is read from a made-up computer with these power supplies (each a name and its files).
+    /// `plugged_in` of a made-up computer with these power supplies.
     fn read(name: &str, supplies: &[(&str, &[(&str, &str)])]) -> Option<bool> {
+        let (got, on) = with(name, supplies, |root| (plugged_in(root), on_battery(root)));
+        assert_eq!(on, got == Some(false), "{name}");
+        got
+    }
+
+    /// What `look` says of a made-up computer with these power supplies (each a name and its files).
+    fn with<T>(name: &str, supplies: &[(&str, &[(&str, &str)])], look: impl Fn(&Path) -> T) -> T {
         let root = std::env::temp_dir().join(format!("ygg-power-supply-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -60,8 +74,7 @@ mod tests {
                 std::fs::write(dir.join(file), format!("{value}\n")).unwrap();
             }
         }
-        let got = plugged_in(&root);
-        assert_eq!(on_battery(&root), got == Some(false), "{name}");
+        let got = look(&root);
         std::fs::remove_dir_all(&root).unwrap();
         got
     }
@@ -106,6 +119,18 @@ mod tests {
         assert_eq!(read("usb-c-pps", &[("ucsi-source-psy-1", &usb_c("2")), ("BAT0", &bat("Not charging"))]), plugged);
         let wireless = [("type", "Wireless"), ("online", "1")];
         assert_eq!(read("wireless", &[("wireless", &wireless), ("BAT0", &bat("Not charging"))]), plugged);
+    }
+
+    #[test]
+    fn almost_empty_is_five_percent_of_every_battery_and_no_charger() {
+        let at = |status, percent| [("type", "Battery"), ("status", status), ("capacity", percent)];
+        let empty = |name, supplies: &[(&str, &[(&str, &str)])]| with(name, supplies, almost_empty);
+        assert!(empty("low", &[("AC", &ac("0")), ("BAT0", &at("Discharging", "5"))]));
+        assert!(!empty("six", &[("AC", &ac("0")), ("BAT0", &at("Discharging", "6"))]));
+        assert!(!empty("low-plugged-in", &[("AC", &ac("1")), ("BAT0", &at("Charging", "2"))]));
+        assert!(!empty("one-of-two", &[("BAT0", &at("Not charging", "1")), ("BAT1", &at("Discharging", "60"))]));
+        assert!(!empty("not-said", &[("AC", &ac("0")), ("BAT0", &bat("Discharging"))]));
+        assert!(!empty("no-battery", &[]));
     }
 
     #[test]

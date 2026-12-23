@@ -33,35 +33,64 @@ asks logind whether a program holds the shutdown. Then it closes nothing yet, an
 
 - **An update** ("Programs are being updated", how far it is when the operating system says so, "The computer restarts when it
   is done."). When nothing has held for eight seconds the computer restarts by itself, so I can choose Restart and walk away. A
-  notification says it at the start of those seconds, for when I went on working on another desktop.
-- **Another program** that keeps the computer on is named with its own words, cut short and without control characters.
+  notification says it at the start of those seconds, for when I went on working on another desktop. It comes once: when an
+  update makes a pause between two of its parts, it comes in that pause and not again at the end.
+- **Another program** that keeps the computer on is named with its own words, cut short and without control characters. When
+  several do, the box says so.
+- **An update that left something to repair** is the one case that does not go on by itself: that restart may be the one that
+  does not come back. Labyrinth OS leaves a note while this computer may not start again or an update was cut short
+  (docs/CONTRACTS.md), and the box shows the note's own title and text, with the command that repairs it on a line that can be
+  marked and copied. It does so whenever I choose Restart, also long after that update. (A note can say of itself that the
+  computer starts all the same. Then nothing asks.) When the repair begins, the box shows it as it shows any update, and when
+  that has ended well the computer restarts, as I had chosen. **Restart anyway** needs no password there, since nothing holds the
+  computer on.
 - **Cancel** (or Escape) leaves everything as it is, for as long as the box is there; it goes right before the first window is
   closed. **Restart anyway** says what it can do to the computer, asks for an administrator's password, and goes past the hold;
   **Log out anyway** needs no password, since the system itself holds back no log-out. Restart, Shut down or Log out chosen
-  again meanwhile takes the first one's place, also while the password is asked. While other people are signed in, logind wants
-  a second permission. polkit gives it to whoever sits at the computer; where an administrator made that stricter, its question
-  comes before the windows close too.
-- **An update that may not have finished** is the one case that does not go on by itself: that restart may be the one that does
-  not come back, so the box asks. pacman's log tells an update that failed, was interrupted, never finished or stopped in the
-  hooks before it, and the lock file that pacman leaves behind tells that it was killed, in its last hooks too.
+  again meanwhile takes the first one's place, also while the password is asked or the windows close. While other people are signed
+  in, logind wants a second permission. polkit gives it to whoever sits at the computer; where an administrator made that
+  stricter, its question comes before the windows close too.
+- **A button counts for what the box named**, and for nothing else: this update, this copy, this note. logind is asked once more
+  after the press, after the password, and when the windows have closed, also when it did not answer before. When something else
+  is in the way by then, nothing goes past it: the box is back and names it. A click in the first 0.7 seconds of a box, or of new
+  words in it, does not count either.
 - **Logging out** waits for an update too, whoever runs it: one started from the desktop ends with the session, and while the
   graphics libraries are half replaced the login screen cannot start, so the screen would stay black. It also waits for my own
   programs that hold the shutdown, such as a copy. What the system itself is doing goes on without the session, so that is not
-  waited for.
+  waited for, and at the end the box speaks only of my own programs.
 
-Only logind's answer ends a wait. A logind that does not answer within two seconds holds nobody up at the first look; once an
-update was seen, silence is no end of it, and the box's button is the way out. The box is `yggdrasil-polkit --wait`, so it is
-there without the panel, in Safe Mode, too; should it not open, a notification says the same and it is tried again every ten
-seconds. An update that begins only after the session has ended is waited for on the console before the computer restarts
-(`yggdrasil-compositor-session`); there any other program is given ten minutes, and so is a logind that never answered.
+Only logind's answer ends a wait, and only a whole one: a list that is cut short counts as silence. A logind that does not
+answer within two seconds holds nobody up at the first look; once something held, silence is no end of it. After ten seconds the
+box says that the system does not answer, and what it said last, and its button is the way out. The box is `yggdrasil-polkit
+--wait`, so it is there without the panel, in Safe Mode, too; should it not open, a notification says the same and it is tried
+again every ten seconds. It opens at the size my text size needs, and on a screen without that much room all of it is drawn
+smaller, so both buttons are in sight; a text that is too long for it can be scrolled.
+
+An update that begins only after the session has ended is waited for on the console before the computer restarts
+(`yggdrasil-compositor-session`). Any other program is given ten minutes there, and so is a logind that does not answer, from
+its last answer on; then the computer stays on and the console says why. In the middle of an update silence ends no wait there
+either. After ten minutes of it the console says how to get on: "The system has stopped answering: if it stays so and the update
+is surely over by now, hold the power button until the computer is off." That is the only way that is certain: whether another
+console or Ctrl+Alt+Del still works depends on what broke.
+
+The console asks no question, since nobody may be there. When that update leaves something to repair, the computer stays on, and
+the console shows the note and its command for up to twenty seconds before the login screen comes back. (That screen's own
+buttons do not look for the note; the start menu's do, once I have signed in.) A restart that I chose in spite of the note
+happens, also when something else holds it up for a moment first; only another update may leave a new note, which counts. Safe Mode's menu on a text screen shows the note too, and restarts when I type yes.
 
 **Sleep** and **Hibernate** are refused while something holds them. A notification says why, and nothing waits. The idle watch
 and a closed lid lock the computer instead and try again every minute (`packages/idle/README.md`).
 
+A hibernated computer has to start again, so **Hibernate** in the start menu shows the box too while there is something to repair.
+What goes to sleep by itself has nobody to ask and only suspends then: the idle watch, and a closed lid without the hibernation
+that would come later. A battery that is almost empty (5 %) is the exception: there both hibernate all the same, since an empty
+battery ends the session for certain. The battery watch only ever suspends, so the note changes nothing for it.
+
+On a system that leaves no such note, nothing here ever asks about an update; the box says that it has ended, not that it went
+well.
+
 Tests: `packages/compositor/tests/hold.rs`, `packages/session/tests/own_session.rs`, `packages/yggdrasil-conf/tests/hold.rs`, all
-with a made-up logind. pacman writes "transaction completed" before its last hooks, and nothing about a hook that failed or was
-stopped with Ctrl+C (a start-up image that could not be made), so that is not known here: the box says that the update has
-ended, not that it went well.
+with a made-up logind and a made-up note.
 
 ## Idle when nothing happens
 

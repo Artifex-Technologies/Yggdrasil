@@ -2,13 +2,14 @@
 //! One test, because it sets this program's PATH; nothing here asks the computer's own logind.
 
 use std::process::Command;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use yggdrasil_conf::hold::{ask, ask_for, sleep, update_broke_off, Answer, Hold, What};
+use yggdrasil_conf::hold::{ask, ask_for, note, only_suspend, refused, sleep, Answer, Hold, Note, What};
 
+/// The first of what holds.
 fn held(answer: Answer) -> Hold {
     match answer {
-        Answer::Held(h) => h,
+        Answer::Held(mut h) => h.remove(0),
         other => panic!("{other:?}"),
     }
 }
@@ -20,8 +21,7 @@ fn a_made_up_logind_is_asked_and_a_silent_one_is_not_waited_for() {
     std::fs::create_dir_all(dir.join("bin")).unwrap();
     std::env::set_var("PATH", dir.join("bin"));
     std::env::set_var("YGGDRASIL_HOLD_PROGRESS", dir.join("state.json"));
-    std::env::set_var("YGGDRASIL_HOLD_LOG", dir.join("pacman.log"));
-    std::env::set_var("YGGDRASIL_HOLD_LOCK", dir.join("db.lck"));
+    std::env::set_var("YGGDRASIL_HOLD_NOTE", dir.join("note.json"));
     let tool = |name: &str, body: &str| {
         let p = dir.join("bin").join(name);
         std::fs::write(&p, format!("#!/bin/sh\necho \"{name} $*\" >> {}/calls\n{body}\n", dir.display())).unwrap();
@@ -64,34 +64,88 @@ fn a_made_up_logind_is_asked_and_a_silent_one_is_not_waited_for() {
     tool("systemctl", "");
     assert_eq!(sleep("suspend"), Ok(()));
     tool("systemctl", "exit 1");
-    assert_eq!(sleep("hibernate").unwrap_err().why(), "Programs are being updated.");
+    assert_eq!(sleep("hibernate").unwrap_err(), "Programs are being updated.");
     assert!(calls().contains("\nsystemctl suspend\n") && calls().contains("\nsystemctl hibernate\n"));
 
     // nothing holds; a logind that refuses to answer; one that answers too late, with a child that keeps the pipe open
     tool("busctl", "echo 'a(ssssuu) 0'");
     assert_eq!(ask(What::Shutdown), Answer::Free);
-    assert_eq!(sleep("suspend").unwrap_err().why(), "The system refused it.");
+    assert_eq!(sleep("suspend").unwrap_err(), "The system refused it.");
     tool("busctl", "exit 1");
     assert_eq!(ask(What::Shutdown), Answer::Silent);
-    assert_eq!(sleep("suspend").unwrap_err().why(), "The system does not answer.");
+    assert_eq!(sleep("suspend").unwrap_err(), "The system does not answer.");
+    // text that is no list, or not a whole one, is no answer either
+    for odd in ["", "Failed", r#"a(ssssuu) 1 "shutdown:sleep" "Software up"#] {
+        tool("busctl", &format!("echo '{odd}'"));
+        assert_eq!(ask(What::Shutdown), Answer::Silent, "{odd}");
+    }
     tool("busctl", "/usr/bin/sleep 20");
     let start = Instant::now();
     assert_eq!(ask(What::Shutdown), Answer::Silent);
     assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
 
-    // the log: none, and one whose last update broke off after more lines than are read
-    let now = SystemTime::now();
-    assert!(!update_broke_off(now));
-    let old = "[2026-12-22T18:00:01+0000] [ALPM] transaction completed\n".repeat(30_000);
-    std::fs::write(dir.join("pacman.log"), &old).unwrap();
-    assert!(!update_broke_off(now));
-    std::fs::write(dir.join("pacman.log"), format!("{old}[2026-12-22T19:00:01+0000] [ALPM] transaction started\n")).unwrap();
-    assert!(update_broke_off(now));
+    // an update that left something to repair: said whenever nothing holds, also to who has seen no update, with the words of the
+    // note (as serde_json writes them, one of them with every package of a computer)
+    let packages = (0..20_000).map(|n| format!("\"package-{n}\"")).collect::<Vec<_>>().join(",");
+    let words = r#""title":"An update was cut short","text":"Do not switch \"it\" off.","command":"run0 labyrinth-package-hold repair""#;
+    let file = dir.join("note.json");
+    std::fs::write(&file, format!("{{\"packages\":[{packages}],{words}}}\n")).unwrap();
+    let left = |title: &str, text: &str, command: &str| Note { title: title.into(), text: text.into(), command: command.into() };
+    let good = left("An update was cut short", "Do not switch \"it\" off.", "run0 labyrinth-package-hold repair");
+    assert_eq!((ask(What::Shutdown), note()), (Answer::Silent, Some(good.clone())), "logind's silence is not the end of an update");
+    tool("busctl", "echo 'a(ssssuu) 0'");
+    assert_eq!(ask(What::Shutdown), Answer::Broken(good.clone()));
+    // it is no reason of logind's
+    assert_eq!((refused(What::Shutdown), sleep("hibernate")), ("The system refused it.".into(), Err("The system refused it.".into())));
+    // its repair, and any other program: they come first, and one that does not matter to who asks hides nothing
+    tool("busctl", r#"echo 'a(ssssuu) 1 "shutdown:sleep" "Software update" "x" "block" 0 5'"#);
+    assert!(held(ask(What::Shutdown)).update);
+    assert_eq!(ask_for(What::Shutdown, |h| !h.update), Answer::Broken(good));
 
-    // the lock of a pacman that was killed after its last package, and one made since the update was last seen: another pacman's
-    std::fs::write(dir.join("pacman.log"), &old).unwrap();
-    std::fs::write(dir.join("db.lck"), "").unwrap();
-    assert!(update_broke_off(SystemTime::now() + Duration::from_secs(1)));
-    assert!(!update_broke_off(now));
+    // what sleeps by itself only suspends then, a computer without a battery too; not when the battery is about to end it anyway
+    let bat = dir.join("sys/class/power_supply/BAT0");
+    assert!(only_suspend(&dir).is_some());
+    std::fs::create_dir_all(&bat).unwrap();
+    for (name, value) in [("type", "Battery"), ("status", "Discharging"), ("capacity", "6")] {
+        std::fs::write(bat.join(name), format!("{value}\n")).unwrap();
+    }
+    assert!(only_suspend(&dir).is_some());
+    std::fs::write(bat.join("capacity"), "5\n").unwrap();
+    assert_eq!(only_suspend(&dir), None);
+
+    // one that cannot be read is there all the same, in words of our own; so is a folder, and a link to a device or to nothing
+    tool("busctl", "echo 'a(ssssuu) 0'");
+    let unread = left(
+        "This computer may not start again",
+        "The last update left something to repair, and the note that says what cannot be read.",
+        "",
+    );
+    for odd in ["", "\n", "null", "{}", r#"{"title":"x"}"#, &format!("{{{words}")] {
+        std::fs::write(&file, odd).unwrap();
+        assert_eq!(ask(What::Shutdown), Answer::Broken(unread.clone()), "{odd}");
+    }
+    std::fs::write(&file, format!("{{{words}{}}}", " ".repeat(2 << 20))).unwrap();
+    assert_eq!(note(), Some(unread.clone()), "too long");
+    std::fs::write(&file, [b'{', 0xff, b'}']).unwrap();
+    assert_eq!(note(), Some(unread.clone()), "no text");
+    std::fs::remove_file(&file).unwrap();
+    for target in ["/dev/zero", "/nowhere"] {
+        std::os::unix::fs::symlink(target, &file).unwrap();
+        assert_eq!(note(), Some(unread.clone()), "{target}");
+        std::fs::remove_file(&file).unwrap();
+    }
+    assert!(Command::new("/usr/bin/mkfifo").arg(&file).status().unwrap().success());
+    assert_eq!(note(), Some(unread.clone()), "a pipe nobody writes to");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert_eq!(note(), Some(unread));
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(bat.join("capacity"), "60\n").unwrap();
+    assert_eq!((ask(What::Shutdown), only_suspend(&dir)), (Answer::Free, None));
+
+    // a file of root's where the note is looked for, when this account is not root: not the note
+    std::env::set_var("YGGDRASIL_HOLD_NOTE", "/etc/passwd");
+    // SAFETY: geteuid cannot fail
+    assert_eq!(note().is_some(), unsafe { libc::geteuid() } == 0);
     std::fs::remove_dir_all(&dir).unwrap();
 }

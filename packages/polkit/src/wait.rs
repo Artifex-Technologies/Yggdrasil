@@ -1,19 +1,23 @@
-//! The box of a log-out, restart or shutdown that waits because something holds it, above all an update of programs: what is going
-//! on, how far it is, and what happens next. yggdrasil-logout decides everything and starts one box while it waits. It writes a
-//! line on stdin for each thing to show, five fields with tabs between them (none of them holds a tab or a line break):
+//! The box of a log-out, restart, shutdown or hibernation that waits because something is in its way, above all an update of
+//! programs: what is going on, how far it is, and what happens next; or what the last update left to repair, and the command that
+//! does it. yggdrasil-logout decides everything and starts one box while it waits. It writes a line on stdin for each thing to
+//! show, six fields with tabs between them (none of them holds a tab or a line break):
 //!
-//!   TITLE  TEXT  WARNING  BUTTON  PART      PART: the part that is done in thousandths, empty when it is not known
+//!   TITLE  TEXT  COMMAND  WARNING  BUTTON  PART      COMMAND: empty when there is nothing to repair
+//!                                                    PART: the part that is done in thousandths, empty when it is not known
 //!
 //! The box draws for each line, so one comes only when there is something new. The end of stdin closes it.
 //!
 //! The answer is one word on stdout and the end of the box: `anyway` for the button, which does what the warning says, or
-//! `cancel`. Enter alone does nothing: a line somebody was just typing must not restart the computer.
+//! `cancel`. Enter alone does nothing: a line somebody was just typing must not restart the computer. Nor does the button in the
+//! moment after the box has come to say something else: that click was meant for what stood there before.
 
 use std::io::BufRead;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, OnceLock};
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, CornerRadius, FontId, Key, Layout, Margin, RichText, Sense, Stroke};
+use yggdrasil_conf::PanelConf;
 use yggdrasil_ui::{chrome, theme};
 
 use crate::{quit_now, ui::strip};
@@ -22,6 +26,7 @@ use crate::{quit_now, ui::strip};
 struct Shown {
     title: String,
     text: String,
+    command: String,
     warning: String,
     button: String,
     /// 0 to 1.
@@ -30,18 +35,26 @@ struct Shown {
 
 fn parse(line: &str) -> Option<Shown> {
     let f: Vec<&str> = line.split('\t').collect();
-    let [title, text, warning, button, part] = f[..] else { return None };
+    let [title, text, command, warning, button, part] = f[..] else { return None };
     let part = part.parse::<u16>().ok().map(|p| f32::from(p.min(1000)) / 1000.0);
-    Some(Shown { title: title.into(), text: text.into(), warning: warning.into(), button: button.into(), part })
+    let [title, text, command, warning, button] = [title, text, command, warning, button].map(String::from);
+    Some(Shown { title, text, command, warning, button, part })
 }
 
 /// The box's size, in points: more pixels where Settings > Accessibility makes the text larger.
-const SIZE: egui::Vec2 = vec2(480.0, 270.0);
+const SIZE: egui::Vec2 = vec2(480.0, 300.0);
+const MARGIN: Margin = Margin { left: 26, right: 26, top: 6, bottom: 20 };
+/// How long the box says something new, in seconds, before its button counts.
+const READ: f64 = 0.7;
 
 struct Wait {
     rx: Receiver<Shown>,
     shown: Shown,
-    zoom: f32,
+    /// When it came to say something else, by egui's clock.
+    new: f64,
+    /// The text size, and what the box is drawn at: less on a screen without that much room.
+    text: f32,
+    drawn: f32,
 }
 
 pub fn run() -> eframe::Result {
@@ -61,10 +74,12 @@ pub fn run() -> eframe::Result {
         quit_now(0);
     });
     let title = shown.title.clone();
+    // opened at the size it stays at: the compositor centres it by that, and a window that grows later grows off the screen
+    let text = f32::from(PanelConf::load().text_scale) / 100.0;
     let options = eframe::NativeOptions {
         // a name of its own: the dock blinks for yggdrasil-polkit's, which waits for an answer; this one needs none
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size(SIZE)
+            .with_inner_size(SIZE * text)
             .with_resizable(false)
             .with_decorations(false)
             .with_title(&title)
@@ -78,36 +93,71 @@ pub fn run() -> eframe::Result {
         Box::new(move |cc| {
             yggdrasil_ui::fonts::install(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx, theme::system_dark(), theme::system_accent());
+            // before the first frame: set in it, it holds from the second one on, and the window changes its size for a moment
+            cc.egui_ctx.set_zoom_factor(text);
             let _ = ctx.set(cc.egui_ctx.clone());
-            Ok(Box::new(Wait { rx, shown, zoom: 1.0 }))
+            Ok(Box::new(Wait { rx, shown, new: f64::NEG_INFINITY, text, drawn: text }))
         }),
     )
+}
+
+impl Wait {
+    /// The first frame. This box may stand where the one before it was pressed a moment ago.
+    fn begins(&mut self, time: f64) {
+        if self.new == f64::NEG_INFINITY {
+            self.new = time;
+        }
+    }
+
+    fn say(&mut self, s: Shown, time: f64) {
+        // (how far it is changes all the time)
+        let words = |s: &Shown| [&s.title, &s.text, &s.command, &s.warning].map(|t| t.replace(|c: char| c.is_ascii_digit(), ""));
+        if words(&s) != words(&self.shown) {
+            self.new = time;
+        }
+        self.shown = s;
+    }
+
+    fn counts(&self, answer: &str, time: f64) -> bool {
+        answer == "cancel" || time - self.new >= READ
+    }
 }
 
 impl eframe::App for Wait {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         theme::apply_accessibility(ui.ctx());
         let ctx = ui.ctx().clone();
-        if ctx.zoom_factor() != self.zoom {
-            self.zoom = ctx.zoom_factor();
+        let now = ctx.zoom_factor();
+        if now != self.text && now != self.drawn {
+            // the text size was changed while the box is open
+            self.text = now;
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(SIZE));
+        } else {
+            // a small screen gives the window less than it asked for: then all of it is smaller, and no button is out of sight
+            let fits = (ctx.viewport_rect().size() * now / SIZE).min_elem().clamp(0.5, self.text);
+            if (fits - now).abs() > 0.01 {
+                self.drawn = fits;
+                ctx.set_zoom_factor(fits);
+            }
         }
+        let time = ctx.input(|i| i.time);
+        self.begins(time);
         if let Some(s) = self.rx.try_iter().last() {
             // the dock and Alt+Tab name the window by its title
             if s.title != self.shown.title {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(s.title.clone()));
             }
-            self.shown = s;
+            self.say(s, time);
         }
         let (dark, accent) = (theme::system_dark(), theme::system_accent());
         theme::apply(&ctx, dark, accent);
         let pal = theme::palette_for(dark, accent);
         let answer = egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 26, right: 26, top: 6, bottom: 20 }))
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(MARGIN))
             .show(ui, |ui| draw(ui, &self.shown, &pal))
             .inner;
         chrome::outline(&ctx, &pal);
-        if let Some(a) = answer {
+        if let Some(a) = answer.filter(|a| self.counts(a, time)) {
             println!("{a}");
             quit_now(0);
         }
@@ -120,15 +170,8 @@ fn draw(ui: &mut egui::Ui, s: &Shown, pal: &theme::Palette) -> Option<&'static s
         answer = Some("cancel");
     }
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ring(ui, s.part, pal);
-        ui.add_space(10.0);
-        ui.vertical(|ui| {
-            ui.add(egui::Label::new(RichText::new(&s.title).size(19.0).strong()).wrap());
-            ui.add(egui::Label::new(RichText::new(&s.text).size(14.0)).wrap());
-        });
-    });
-    // from the bottom up: the buttons, and above them what the left one can do
+    // from the bottom up: the buttons, above them what the left one can do and the command; the rest of the room is the text's,
+    // which can be scrolled when there is more of it
     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
         let row = vec2(ui.available_width(), 36.0);
         ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
@@ -144,6 +187,23 @@ fn draw(ui: &mut egui::Ui, s: &Shown, pal: &theme::Palette) -> Option<&'static s
         });
         ui.add_space(8.0);
         ui.add(egui::Label::new(RichText::new(&s.warning).size(13.0).color(pal.dim)).wrap());
+        if !s.command.is_empty() {
+            ui.add_space(8.0);
+            // (it can be marked and copied, and copied by hand)
+            ui.add(egui::Label::new(RichText::new(&s.command).monospace().size(14.0)).wrap().selectable(true));
+            ui.label(RichText::new("To repair it, run this in a terminal:").size(13.0).color(pal.dim));
+        }
+        ui.add_space(8.0);
+        ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+            ring(ui, s.part, pal);
+            ui.add_space(10.0);
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.add(egui::Label::new(RichText::new(&s.title).size(19.0).strong()).wrap());
+                    ui.add(egui::Label::new(RichText::new(&s.text).size(14.0)).wrap());
+                });
+            });
+        });
     });
     answer
 }
@@ -176,10 +236,100 @@ mod tests {
 
     #[test]
     fn a_line_says_what_the_box_shows() {
-        let s = parse("Programs are being updated\t61 of 290 are done.\tCareful.\tRestart anyway\t210").unwrap();
+        let s = parse("Programs are being updated\t61 of 290 are done.\t\tCareful.\tRestart anyway\t210").unwrap();
         assert_eq!((s.title.as_str(), s.button.as_str(), s.part), ("Programs are being updated", "Restart anyway", Some(0.21)));
-        assert_eq!(parse("a\tb\tc\td\t").unwrap().part, None, "not known");
-        assert_eq!(parse("a\tb\tc\td\t9000").unwrap().part, Some(1.0));
-        assert!(parse("").is_none() && parse("a\tb\tc\td").is_none() && parse("a\tb\tc\td\t1\t2").is_none());
+        assert_eq!((s.command.as_str(), s.warning.as_str()), ("", "Careful."));
+        let left = parse("a\tb\trun0 repair\td\te\t").unwrap();
+        assert_eq!((left.command.as_str(), left.part), ("run0 repair", None), "not known");
+        assert_eq!(parse("a\tb\tc\td\te\t9000").unwrap().part, Some(1.0));
+        assert!(parse("").is_none() && parse("a\tb\tc\td\t1").is_none() && parse("a\tb\tc\td\te\t1\t2").is_none());
+    }
+
+    /// The click that comes as the box goes on to other words was meant for the old ones.
+    #[test]
+    fn the_button_counts_once_new_words_can_have_been_read() {
+        let line = |text: &str| parse(text).unwrap();
+        let shown = line("A program is still busy\tMinos\t\tCan stop it.\tRestart anyway\t");
+        let mut w = Wait { rx: channel().1, shown, new: f64::NEG_INFINITY, text: 1.0, drawn: 1.0 };
+        w.begins(20.0);
+        assert!(!w.counts("anyway", 20.0) && !w.counts("anyway", 20.6) && w.counts("cancel", 20.0), "a box that has just come");
+        w.begins(20.7);
+        assert!(w.counts("anyway", 20.8), "only the first frame begins it");
+        w.say(line("Programs are being updated\t1 of 9\t\tCareful.\tRestart anyway\t111"), 60.0);
+        assert!(!w.counts("anyway", 60.0) && !w.counts("anyway", 60.5) && w.counts("cancel", 60.0));
+        w.say(line("Programs are being updated\t2 of 9\t\tCareful.\tRestart anyway\t222"), 61.0);
+        assert!(w.counts("anyway", 61.0), "only how far it is");
+        // another program, and another note, with the same title and warning
+        for (one, other) in [
+            (
+                "A program is still busy\tMinos keeps the computer on.\t\tCan stop it.\tLog out anyway\t",
+                "A program is still busy\tBackup keeps the computer on.\t\tCan stop it.\tLog out anyway\t",
+            ),
+            (
+                "May not start\tThe kernel linux.\trepair\tCareful.\tLog out anyway\t",
+                "May not start\tCut short in the middle of glibc.\trepair\tCareful.\tLog out anyway\t",
+            ),
+        ] {
+            w.say(line(one), 70.0);
+            w.say(line(other), 80.0);
+            assert!(!w.counts("anyway", 80.0) && w.counts("anyway", 81.0), "{other}");
+        }
+    }
+
+    /// One frame of the box: the texts in it with where they are, and the answer.
+    fn frame(ctx: &egui::Context, s: &Shown, events: Vec<egui::Event>) -> (Vec<(String, egui::Rect)>, Option<&'static str>) {
+        let pal = theme::palette_with(true, None, false);
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE));
+        let mut answer = None;
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(MARGIN)).show(ui, |ui| answer = draw(ui, s, &pal));
+        });
+        out.textures_delta.clear();
+        let text = |c: egui::epaint::ClippedShape| match c.shape {
+            egui::Shape::Text(t) => Some((t.galley.job.text.clone(), t.visual_bounding_rect().intersect(c.clip_rect))),
+            _ => None,
+        };
+        (out.shapes.into_iter().filter_map(text).collect(), answer)
+    }
+
+    /// However long the words are: the command, what the button can do and both buttons are whole and in sight, and the text
+    /// keeps some lines of its own.
+    #[test]
+    fn long_words_leave_the_command_and_the_buttons_in_sight() {
+        let short = "To repair it, run this in a terminal:";
+        for (text, command) in
+            [("Repair it first. ", "run0 labyrinth-package-hold repair"), (&"A word more. ".repeat(80), &"repair it ".repeat(20))]
+        {
+            let s = Shown {
+                title: "This computer may not start again ".repeat(2).trim().into(),
+                text: text.trim().into(),
+                command: command.trim().into(),
+                warning: "Shutting down now can leave this computer unable to start. An administrator has to allow that.".into(),
+                button: "Shut down anyway".into(),
+                part: None,
+            };
+            let ctx = egui::Context::default();
+            frame(&ctx, &s, vec![]);
+            let (texts, _) = frame(&ctx, &s, vec![]);
+            let at = |t: &str| texts.iter().find(|(text, _)| text == t).unwrap_or_else(|| panic!("{t}: {texts:?}")).1;
+            let order = [&s.title, &s.text, short, &s.command, &s.warning, &s.button].map(at);
+            for (above, below) in order.iter().zip(&order[1..]) {
+                assert!(above.bottom() <= below.top() + 1.0, "{texts:?}");
+            }
+            assert!(order.iter().all(|r| r.left() >= 0.0 && r.right() <= SIZE.x && r.bottom() <= SIZE.y), "{texts:?}");
+            assert!(order[1].height() >= 14.0, "the text: {texts:?}");
+            // each answers where it is
+            for (button, answer) in [(s.button.as_str(), "anyway"), ("Cancel", "cancel")] {
+                let pos = at(button).center();
+                let click = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                assert_eq!(frame(&ctx, &s, vec![egui::Event::PointerMoved(pos), click(true)]).1, None);
+                assert_eq!(frame(&ctx, &s, vec![click(false)]).1, Some(answer));
+            }
+        }
     }
 }

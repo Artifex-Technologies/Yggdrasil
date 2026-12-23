@@ -4,24 +4,25 @@
 //! and the battery watch ask here, so all of them know the same holds and say the same.
 //!
 //! logind alone says whether something holds, asked through `busctl`. How far an update is stands in the file of the operating
-//! system's bar item for it; a file that is missing, damaged or odd means only that this is not known.
+//! system's bar item for it; a file that is missing, damaged or odd means only that this is not known. How the last one ended the
+//! operating system says too: a note is there, before the hold goes, while something is left to repair (`note`).
 //!
-//! For a test: `busctl` and `systemctl` are looked up in PATH, YGGDRASIL_HOLD_PROGRESS names the progress file,
-//! YGGDRASIL_HOLD_LOG the package manager's log and YGGDRASIL_HOLD_LOCK its lock.
+//! For a test: `busctl` and `systemctl` are looked up in PATH, YGGDRASIL_HOLD_PROGRESS names the progress file and
+//! YGGDRASIL_HOLD_NOTE the note.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::collections::HashSet;
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use crate::integrations;
+use crate::{integrations, power_supply};
 
 /// Who the hold is, as logind lists it, while the operating system installs, updates or removes programs (root's).
 pub const UPDATE: &str = "Software update";
-/// pacman's log, readable by everyone.
-const LOG: &str = "/var/log/pacman.log";
-/// There while a pacman may change something: it goes when that pacman ends by itself, and stays when it is killed.
-const LOCK: &str = "/var/lib/pacman/db.lck";
+/// There exactly while the last update left something to repair (root's, replaced whole): Labyrinth OS's labyrinth-package-hold.
+const NOTE: &str = "/run/labyrinth-update-problem.json";
 /// How long logind is asked before it counts as silent: it must never keep anybody from switching off.
 const MOMENT: Duration = Duration::from_secs(2);
 
@@ -67,48 +68,155 @@ impl Hold {
     }
 }
 
-/// What logind says holds something. That it said nothing is an answer of its own: who takes it for `Free` ends a wait in the
-/// middle of an update.
+/// What holds, in a sentence or a few: the first program in its own words, and that there are others.
+pub fn says(held: &[Hold]) -> String {
+    let first = held.first().map(Hold::says).unwrap_or_default();
+    [first, others(held)].join(" ").trim_end().to_string()
+}
+
+/// That others hold too, beside the first.
+pub fn others(held: &[Hold]) -> String {
+    match held {
+        [] | [_] => String::new(),
+        [_, h] if h.who.is_empty() => "Another program keeps the computer on too.".into(),
+        [_, h] => format!("{} keeps the computer on too.", h.who),
+        _ => format!("{} other programs keep the computer on too.", held.len() - 1),
+    }
+}
+
+/// What the operating system says of an update after which this computer may not start again: its words, made safe to show
+/// (`plain`), and the command that repairs it in a terminal (empty when it could not be read).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub title: String,
+    pub text: String,
+    pub command: String,
+}
+
+impl Note {
+    /// All of it on one line.
+    pub fn says(&self) -> String {
+        self.with(" To repair it, run this in a terminal: ", "")
+    }
+
+    /// All of it on a text screen, the command on a line of its own: it is copied by hand.
+    pub fn lines(&self) -> String {
+        self.with("\nTo repair it, run this in a terminal:\n\n    ", "\n")
+    }
+
+    /// Title and text, and the command between these two when there is one.
+    fn with(&self, before: &str, after: &str) -> String {
+        let repair = if self.command.is_empty() { String::new() } else { [before, &self.command, after].concat() };
+        format!("{}. {}{repair}", self.title, self.text)
+    }
+
+    /// The words of the operating system's JSON object. None when it is none, or has not all of them.
+    fn read(json: &str) -> Option<Note> {
+        let words = |key, max| Some(plain(&text(json, key)?, max)).filter(|w| !w.is_empty());
+        // (a command that is cut short is another command)
+        let command = words("command", usize::MAX).filter(|c| c.len() <= 200)?;
+        Some(Note { title: words("title", 80)?, text: words("text", 1000)?, command })
+    }
+}
+
+/// The note of an update that left something to repair. That it is there counts, so one that cannot be read does too. Only one that
+/// says itself that this computer may restart is none here.
+pub fn note() -> Option<Note> {
+    match std::env::var_os("YGGDRASIL_HOLD_NOTE") {
+        // SAFETY: geteuid cannot fail
+        Some(file) => note_at(Path::new(&file), unsafe { libc::geteuid() }),
+        None => note_at(Path::new(NOTE), 0),
+    }
+}
+
+/// The one at this place, when it is `owner`'s: what somebody else put there is none. Nor is one that says, readable from end to
+/// end, that the computer may be restarted: something is left to repair, and nothing to hold back for.
+fn note_at(file: &Path, owner: u32) -> Option<Note> {
+    let there = || std::fs::symlink_metadata(file).is_ok_and(|m| m.uid() == owner);
+    if !there() {
+        return None;
+    }
+    // (it names every package of the update: thousands, when all of them were in it)
+    let json = text_of(file, 1 << 20);
+    let read = json.as_deref().and_then(Note::read);
+    if read.is_some() && json.as_deref().is_some_and(may_restart) {
+        return None;
+    }
+    let unread = || Note {
+        title: "This computer may not start again".into(),
+        text: "The last update left something to repair, and the note that says what cannot be read.".into(),
+        command: String::new(),
+    };
+    // (it may have gone while it was read)
+    read.or_else(|| there().then(unread))
+}
+
+/// What stands in the way of switching off. That logind said nothing is an answer of its own: who takes it for `Free` ends a wait
+/// in the middle of an update.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// This does, an update before any other program.
-    Held(Hold),
+    /// These hold (never none), an update before any other program. While it does, how it ends is not known: also when there is
+    /// a note, since the update may be the repair.
+    Held(Vec<Hold>),
+    /// Nothing holds, and the last update left something to repair before this computer starts again.
+    Broken(Note),
+    /// Nothing holds and there is no note.
     Free,
-    /// No answer within a moment, or no logind: nothing is known.
+    /// logind gave no whole answer within a moment, or there is none.
     Silent,
 }
 
 impl Answer {
-    /// Why logind did not do what it was asked.
+    /// The same in words.
     pub fn why(&self) -> String {
         match self {
-            Answer::Held(h) => h.says(),
+            Answer::Held(held) => says(held),
+            Answer::Broken(note) => note.says(),
             Answer::Free => "The system refused it.".into(),
             Answer::Silent => "The system does not answer.".into(),
         }
     }
 }
 
-/// What happens to a call that waits (`reboot`, `poweroff` or a log-out) once nothing holds any more.
-pub fn when_done(verb: &str) -> &'static str {
-    match verb {
-        "reboot" => "The computer restarts when it is done.",
-        "poweroff" => "The computer shuts down when it is done.",
-        _ => "You are logged out when it is done.",
-    }
+/// What happens to a call that waits (`reboot`, `poweroff`, `hibernate` or a log-out) once nothing holds any more: one program, or
+/// `several`.
+pub fn when_done(verb: &str, several: bool) -> String {
+    let then = match verb {
+        "reboot" => "The computer restarts",
+        "poweroff" => "The computer shuts down",
+        "hibernate" => "The computer hibernates",
+        _ => "You are logged out",
+    };
+    format!("{then} when {} done.", if several { "all of that is" } else { "it is" })
 }
 
-/// What holds `what` now.
+/// What stands in the way of `what` now.
 pub fn ask(what: What) -> Answer {
     ask_for(what, |_| true)
 }
 
 /// The same, of the holds that `matters` lets count.
 pub fn ask_for(what: What, matters: impl Fn(&Hold) -> bool) -> Answer {
+    match holding(what, matters) {
+        // (asked for after logind: it is there before the hold goes)
+        Answer::Free => note().map_or(Answer::Free, Answer::Broken),
+        answer => answer,
+    }
+}
+
+/// Why logind refused `what`. (The note is no reason of logind's.)
+pub fn refused(what: What) -> String {
+    holding(what, |_| true).why()
+}
+
+/// What logind says holds `what`.
+fn holding(what: What, matters: impl Fn(&Hold) -> bool) -> Answer {
     let until = Instant::now() + MOMENT;
     loop {
-        if let Some(list) = inhibitors(until.saturating_duration_since(Instant::now())) {
-            return holds(&list, what, progress).into_iter().find(matters).map_or(Answer::Free, Answer::Held);
+        let list = inhibitors(until.saturating_duration_since(Instant::now()));
+        if let Some(mut held) = list.and_then(|l| holds(&l, what, progress)) {
+            held.retain(&matters);
+            return if held.is_empty() { Answer::Free } else { Answer::Held(held) };
         }
         // once more after a moment: an update may be replacing busctl or a library of it right now
         let again = Duration::from_millis(300);
@@ -119,53 +227,20 @@ pub fn ask_for(what: What, matters: impl Fn(&Hold) -> bool) -> Answer {
     }
 }
 
-/// Sends the computer to sleep (`suspend` or `hibernate`). When it was refused: what logind says holds it.
-pub fn sleep(verb: &str) -> Result<(), Answer> {
+/// Sends the computer to sleep (`suspend` or `hibernate`). When it was refused: why.
+pub fn sleep(verb: &str) -> Result<(), String> {
     let done = Command::new("systemctl").arg(verb).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     if done.is_ok_and(|s| s.success()) {
         Ok(())
     } else {
-        Err(ask(What::Sleep))
+        Err(refused(What::Sleep))
     }
 }
 
-/// Whether the update that was last `seen` to hold ended before it was done, as far as that can be known: then this computer may
-/// be without a kernel now. pacman's log tells one that failed, was interrupted or never finished. It ends the same way whether
-/// the last hook was done or pacman was killed in it, but then pacman's lock is still there. False when neither says anything.
-///
-/// Every wait for an update asks here at its end, and only here: what the operating system finds out about a bad end (a start-up
-/// image that could not be made, which pacman does not log) belongs in this answer.
-pub fn update_broke_off(seen: SystemTime) -> bool {
-    let path = |var: &str, real: &str| std::env::var_os(var).map_or_else(|| PathBuf::from(real), PathBuf::from);
-    // (a lock made since then is another pacman's, which has changed nothing yet)
-    let killed = std::fs::metadata(path("YGGDRASIL_HOLD_LOCK", LOCK)).and_then(|m| m.modified()).is_ok_and(|made| made <= seen);
-    // from the end: one update's lines, with what its scripts printed, are well within this
-    let end = || -> std::io::Result<Vec<u8>> {
-        let mut f = std::fs::File::open(path("YGGDRASIL_HOLD_LOG", LOG))?;
-        let len = f.metadata()?.len();
-        f.seek(SeekFrom::Start(len.saturating_sub(1 << 20)))?;
-        let mut b = vec![];
-        f.take(2 << 20).read_to_end(&mut b)?;
-        Ok(b)
-    };
-    killed || end().is_ok_and(|b| broke_off(&String::from_utf8_lossy(&b)))
-}
-
-/// `[TIME] [ALPM] transaction started`, then `completed`, `failed` or `interrupted`, or nothing more from a pacman that was killed.
-/// Before and after come the hooks, one `[TIME] [ALPM] running 'NAME.hook'...` as each begins, both times in the order of their
-/// names. So a name that does not come after the last one belongs to a further transaction that has not started: some hooks before
-/// one change things already (a kernel is taken off /boot there).
-fn broke_off(log: &str) -> bool {
-    let (mut broke_off, mut hook) = (false, "");
-    for said in log.lines().filter_map(|l| Some(l.split_once("] [ALPM] ")?.1)) {
-        if let Some(how) = said.strip_prefix("transaction ") {
-            (broke_off, hook) = (how.trim() != "completed", "");
-        } else if let Some((name, _)) = said.strip_prefix("running '").and_then(|l| l.split_once(".hook'")) {
-            broke_off |= name <= hook;
-            hook = name;
-        }
-    }
-    broke_off
+/// The note, when a computer that goes to sleep by itself only suspends because of it: a hibernated one has to start again, and
+/// nobody is there to ask. Not on a battery that is almost empty, which would end the suspended session for certain. `root`: "/".
+pub fn only_suspend(root: &Path) -> Option<Note> {
+    note().filter(|_| !power_supply::almost_empty(root))
 }
 
 /// logind's list of inhibitors as `busctl` prints it, when it comes within `wait`.
@@ -196,29 +271,34 @@ fn inhibitors(wait: Duration) -> Option<String> {
 }
 
 /// The holds on `what` in logind's list (`a(ssssuu) COUNT`, then for each: what, who, why, mode, uid, pid). Only "block" holds
-/// anything: "delay" makes logind wait a few seconds, and "block-weak" does not hold back the person at the computer.
-fn holds(list: &str, what: What, far: impl Fn() -> Option<(u32, u32)>) -> Vec<Hold> {
+/// anything: "delay" makes logind wait a few seconds, and "block-weak" does not hold back the person at the computer. None when
+/// that is not a whole list: what is missing could be the update.
+fn holds(list: &str, what: What, far: impl Fn() -> Option<(u32, u32)>) -> Option<Vec<Hold>> {
     let words = words(list);
+    let (kind, entries) = words.split_at_checked(2)?;
+    let (entries, rest) = entries.as_chunks::<6>();
+    if kind[0] != "a(ssssuu)" || kind[1].parse() != Ok(entries.len()) || !rest.is_empty() {
+        return None;
+    }
     let name = match what {
         What::Shutdown => "shutdown",
         What::Sleep => "sleep",
     };
-    let mut held: Vec<Hold> = words
-        .get(2..)
-        .unwrap_or_default()
-        .as_chunks::<6>()
-        .0
+    let mut held = entries
         .iter()
         .filter(|e| e[3] == "block" && e[0].split(':').any(|w| w == name))
-        .filter_map(|e| {
+        .map(|e| {
             let uid = e[4].parse().ok()?;
             let update = uid == 0 && e[1] == UPDATE;
             let far = if update { far() } else { None };
             Some(Hold { who: plain(&e[1], 60), why: plain(&e[2], 160), uid, update, far })
         })
-        .collect();
+        .collect::<Option<Vec<Hold>>>()?;
     held.sort_by_key(|h| !h.update);
-    held
+    // a program that holds several times is one
+    let mut seen = HashSet::new();
+    held.retain(|h| seen.insert((h.update, h.uid, h.who.clone())));
+    Some(held)
 }
 
 /// The words of a line of busctl's: numbers and names as they are, strings in quotes with C's escapes (every byte that is not
@@ -282,13 +362,13 @@ fn progress() -> Option<(u32, u32)> {
         Some(f) => vec![PathBuf::from(f)],
         None => integrations::of_kind("bar-item").iter().filter_map(|i| i.path("file")).collect(),
     };
-    files.iter().find_map(|f| far(&start_of(f)?))
+    files.iter().find_map(|f| far(&text_of(f, 64 * 1024)?))
 }
 
-/// A plain file's text, nothing of one that is longer than a bar item's may be.
-fn start_of(file: &Path) -> Option<String> {
+/// A plain file's text, nothing of one that is longer than `max` bytes.
+fn text_of(file: &Path, max: u64) -> Option<String> {
     let len = std::fs::metadata(file).ok().filter(|m| m.is_file())?.len();
-    (len <= 64 * 1024).then(|| std::fs::read_to_string(file).ok())?
+    (len <= max).then(|| std::fs::read_to_string(file).ok())?
 }
 
 /// `done` of `packages` in the file's object.
@@ -297,8 +377,48 @@ fn far(json: &str) -> Option<(u32, u32)> {
     (done <= all && all > 0).then_some((done, all))
 }
 
-/// The whole number under one of a JSON object's own keys (not one of an object inside it).
+/// Whether a note's own `may_restart` is exactly `true`.
+fn may_restart(json: &str) -> bool {
+    value(json, "may_restart").and_then(|v| v.strip_prefix("true")).is_some_and(ends)
+}
+
+/// The whole number under one of a JSON object's own keys.
 fn whole(json: &str, key: &str) -> Option<u32> {
+    let rest = value(json, key)?;
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    rest[..digits].parse().ok().filter(|_| ends(&rest[digits..]))
+}
+
+/// The text under one of its own keys.
+fn text(json: &str, key: &str) -> Option<String> {
+    let mut rest = value(json, key)?.strip_prefix('"')?.chars();
+    // in JSON's own units: an escape can be half of a character
+    let mut text: Vec<u16> = vec![];
+    loop {
+        let c = match rest.next()? {
+            '"' => return String::from_utf16(&text).ok().filter(|_| ends(rest.as_str())),
+            '\\' => match rest.next()? {
+                'u' => {
+                    text.push(u16::from_str_radix(rest.as_str().get(..4)?, 16).ok()?);
+                    rest = rest.as_str()[4..].chars();
+                    continue;
+                }
+                'b' | 'f' | 'n' | 'r' | 't' => ' ',
+                c => c,
+            },
+            c => c,
+        };
+        text.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+    }
+}
+
+/// Whether a value is over where this begins.
+fn ends(json: &str) -> bool {
+    json.trim_start().starts_with([',', '}'])
+}
+
+/// What stands from the value of one of a JSON object's own keys on (not one of an object inside it).
+fn value<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     let json = json.trim();
     let b = json.strip_suffix('}')?.as_bytes();
     let (mut depth, mut at, mut last) = (0, 0, "");
@@ -314,12 +434,7 @@ fn whole(json: &str, key: &str) -> Option<u32> {
             }
             b'{' | b'[' => depth += 1,
             b'}' | b']' => depth -= 1,
-            b':' if depth == 1 && last == key => {
-                let rest = json[at + 1..].trim_start();
-                let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-                let ends = rest[digits..].trim_start().starts_with([',', '}']);
-                return rest[..digits].parse().ok().filter(|_| ends);
-            }
+            b':' if depth == 1 && last == key => return Some(json[at + 1..].trim_start()),
             _ => {}
         }
         at += 1;
@@ -340,7 +455,7 @@ mod tests {
     }
 
     fn shutdown(entries: &[&str]) -> Vec<Hold> {
-        holds(&list(entries), What::Shutdown, || Some((61, 290)))
+        holds(&list(entries), What::Shutdown, || Some((61, 290))).unwrap()
     }
 
     #[test]
@@ -356,8 +471,9 @@ mod tests {
         let same = shutdown(&[r#""shutdown" "Software update" "x" "block" 1000 99"#]);
         assert!(!same[0].update && same[0].uid == 1000);
         // for sleep too, and nothing held is nothing
-        assert!(holds(&list(&[UPDATING, copy]), What::Sleep, || None).iter().map(|h| h.says()).eq(["Programs are being updated."]));
-        assert!(shutdown(&[]).is_empty() && holds("", What::Shutdown, || None).is_empty());
+        let sleep = holds(&list(&[UPDATING, copy]), What::Sleep, || None).unwrap();
+        assert!(sleep.iter().map(|h| h.says()).eq(["Programs are being updated."]));
+        assert!(shutdown(&[]).is_empty());
     }
 
     #[test]
@@ -386,10 +502,111 @@ mod tests {
         assert_eq!((held[0].who.chars().count(), held[0].why.chars().count()), (60, 160));
         assert!(held[0].who.ends_with('\u{2026}'));
         assert_eq!(plain(" \u{202e}a\u{2066}\u{200f}b\r\n\0c ", 10), "ab c");
-        // no name and no reason, and a list that is cut off in the middle
+        // no name and no reason
         assert_eq!(shutdown(&[r#""shutdown" "" " " "block" 1000 5"#])[0].says(), "A program keeps the computer on.");
-        assert!(holds("a(ssssuu) 1 \"shutdown\" \"x\" \"y", What::Shutdown, || None).is_empty());
-        assert!(holds("a(ssssuu) 1 \"shutdown\" \"x\\", What::Shutdown, || None).is_empty());
+    }
+
+    #[test]
+    fn only_a_whole_list_says_that_nothing_holds() {
+        let copy = r#""shutdown" "Minos" "Copying" "block" 1000 99"#;
+        for odd in [
+            "",
+            "\n",
+            "0",
+            "a(ssssuu)",
+            "a(ssssuu) x",
+            "a(ssssuu) -1",
+            "as 0",
+            "Failed to connect to bus: No such file or directory",
+            r#"a(ssssuu) 1 "shutdown" "x" "y"#,
+            r#"a(ssssuu) 1 "shutdown" "x\"#,
+            &format!("a(ssssuu) 2 {copy}"),
+            &format!("a(ssssuu) 2 {copy} \"shutdown:sleep\" \"Software upd"),
+            &format!("a(ssssuu) 0 {copy}"),
+            &format!("a(ssssuu) 1 {copy} 7"),
+            r#"a(ssssuu) 1 "shutdown" "x" "y" "block" root 5"#,
+        ] {
+            assert_eq!(holds(odd, What::Shutdown, || None), None, "{odd}");
+        }
+        assert_eq!(holds("a(ssssuu) 0\n", What::Shutdown, || None), Some(vec![]));
+    }
+
+    #[test]
+    fn everybody_who_holds_is_counted_once() {
+        let (copy, backup) = (r#""shutdown" "Minos" "Copying" "block" 1000 99"#, r#""shutdown" "Backup" "Saving" "block" 0 12"#);
+        assert_eq!(says(&shutdown(&[copy, copy])), "Minos keeps the computer on: \"Copying\".");
+        assert_eq!(says(&shutdown(&[copy, backup])), "Minos keeps the computer on: \"Copying\". Backup keeps the computer on too.");
+        let nameless = r#""shutdown" "" "x" "block" 1000 99"#;
+        assert_eq!(others(&shutdown(&[UPDATING, nameless])), "Another program keeps the computer on too.");
+        // the same name from another account is another program
+        let same = r#""shutdown" "Minos" "Copying" "block" 1001 98"#;
+        let held = shutdown(&[copy, backup, same, UPDATING]);
+        assert_eq!(says(&held), "Programs are being updated. 61 of 290 are done. 3 other programs keep the computer on too.");
+        assert_eq!(when_done("reboot", held.len() > 1), "The computer restarts when all of that is done.");
+        assert_eq!(when_done("logout", false), "You are logged out when it is done.");
+    }
+
+    #[test]
+    fn a_note_is_read_as_json_writes_it() {
+        let whole = r#"{"packages":["a","title"],"title":"May \"not\" start \u00fc\ud83d\ude00","text":" two\nlines\u202e \\ é ","command":"run0 x \/y" }"#;
+        let note = Note::read(whole).unwrap();
+        assert_eq!(
+            (note.title.as_str(), note.text.as_str(), note.command.as_str()),
+            ("May \"not\" start ü😀", "two lines \\ é", "run0 x /y")
+        );
+        assert_eq!(note.says(), "May \"not\" start ü😀. two lines \\ é To repair it, run this in a terminal: run0 x /y");
+        assert!(note.lines().ends_with(" é\nTo repair it, run this in a terminal:\n\n    run0 x /y\n"), "{}", note.lines());
+        for odd in [
+            "",
+            "{}",
+            "[]",
+            "null",
+            r#"{"title":"a","text":"b"}"#,
+            r#"{"title":"a","text":"b","command":7}"#,
+            r#"{"title":"a","text":["b"],"command":"c"}"#,
+            r#"{"title":"","text":"b","command":"c"}"#,
+            r#"{"title":"a","text":" ","command":"c"}"#,
+            r#"{"title":"a","text":"b","command":"c"#,
+            r#"{"title":"a","text":"b","command":"c" "d"}"#,
+            r#"{"title":"\ud83d","text":"b","command":"c"}"#,
+            r#"{"title":"\u00f","text":"b","command":"c"}"#,
+            r#"{"title":"\u00é0","text":"b","command":"c"}"#,
+            r#"{"note":{"title":"a","text":"b","command":"c"}}"#,
+            &format!(r#"{{"title":"a","text":"b","command":"{}"}}"#, "c".repeat(201)),
+        ] {
+            assert_eq!(Note::read(odd), None, "{odd}");
+        }
+    }
+
+    /// Only root can say it where root says it.
+    #[test]
+    fn what_somebody_else_put_in_the_notes_place_is_none() {
+        let file = std::env::temp_dir().join(format!("yggdrasil-note-{}", std::process::id()));
+        std::fs::write(&file, r#"{"title":"a","text":"b","command":"c"}"#).unwrap();
+        let me = std::fs::metadata(&file).unwrap().uid();
+        assert_eq!(note_at(&file, me).unwrap().title, "a");
+        assert_eq!(note_at(&file, me + 1), None);
+        // only a whole `true` of its own, in a note that can be read, says that the restart may go on
+        for (more, there) in [
+            (r#""may_restart":true,"title":"a","text":"b","command":"c""#, false),
+            (r#""title":"a","text":"b","command":"c" , "may_restart" : true "#, false),
+            (r#""title":"a","text":"b","command":"c","may_restart":false"#, true),
+            (r#""title":"a","text":"b","command":"c","may_restart":"true""#, true),
+            (r#""title":"a","text":"b","command":"c","may_restart":true1"#, true),
+            (r#""title":"a","text":"b","command":"c","may_restart":1"#, true),
+            (r#""title":"a","text":"b","command":"c","of":{"may_restart":true}"#, true),
+            (r#""title":"a","text":"\"may_restart\":true","command":"c""#, true),
+            (r#""title":"a","command":"c","may_restart":true"#, true),
+        ] {
+            std::fs::write(&file, format!("{{{more}}}")).unwrap();
+            assert_eq!(note_at(&file, me).is_some(), there, "{more}");
+        }
+        std::fs::remove_file(&file).unwrap();
+        // whose link it is counts, not what it leads to
+        std::os::unix::fs::symlink("/dev/zero", &file).unwrap();
+        assert_eq!((note_at(&file, me).unwrap().command.as_str(), note_at(&file, me + 1)), ("", None));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(note_at(&file, me), None);
     }
 
     #[test]
@@ -424,39 +641,5 @@ mod tests {
         let says = |far| Hold { who: UPDATE.into(), why: String::new(), uid: 0, update: true, far }.says();
         assert_eq!(says(Some((3, 3))), "Programs are being updated. The last steps are left.");
         assert_eq!(says(None), "Programs are being updated.");
-    }
-
-    /// The lines as pacman 7.1 wrote them for a made-up package, killed at each of these places.
-    #[test]
-    fn an_update_that_stopped_halfway_is_told_from_its_log() {
-        let log = |lines: &[&str]| lines.iter().map(|l| format!("[2026-12-22T18:00:01+0000] {l}\n")).collect::<String>();
-        let done = log(&[
-            "[PACMAN] Running 'pacman -Syu'",
-            "[ALPM] running '60-mkinitcpio-remove.hook'...",
-            "[ALPM] transaction started",
-            "[ALPM] upgraded mesa (1-1 -> 2-1)",
-            "[ALPM] transaction completed",
-            "[ALPM] running '90-mkinitcpio-install.hook'...",
-            "[ALPM-SCRIPTLET] ==> Building image",
-            // libalpm sorts them without their ending, so this is the right order
-            "[ALPM] running 'fontconfig.hook'...",
-            "[ALPM] running 'fontconfig-32.hook'...",
-            "[ALPM] running 'zz-snap-pac-post.hook'...",
-        ]);
-        assert!(!broke_off(&done));
-        // a call that changes nothing says nothing, also one from a hook
-        assert!(!broke_off(&(done.clone() + &log(&["[PACMAN] Running 'pacman -Sc'", "[ALPM] running 'zz-z.hook'..."]))));
-        let killed = done.clone() + &log(&["[ALPM] transaction started", "[ALPM] removed x (1-1)"]);
-        assert!(broke_off(&killed));
-        for how in ["failed", "interrupted"] {
-            assert!(broke_off(&(killed.clone() + &log(&[&format!("[ALPM] transaction {how}")]))), "{how}");
-        }
-        assert!(!broke_off(&(killed + &done)), "the next one put it right");
-        // stopped in the hooks before a transaction (Ctrl+C there), where the kernel may have gone already
-        let before = done.clone() + &log(&["[PACMAN] Running 'pacman -Syu'", "[ALPM] running '60-mkinitcpio-remove.hook'..."]);
-        assert!(broke_off(&before));
-        assert!(!broke_off("") && !broke_off(&log(&["[PACMAN] synchronizing package lists"])));
-        // what a script printed is not pacman's own word
-        assert!(!broke_off(&(done + &log(&["[ALPM-SCRIPTLET] transaction failed"]))));
     }
 }

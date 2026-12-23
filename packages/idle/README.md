@@ -13,6 +13,11 @@ awake, locked as the sleep would have locked it, and the sleep is tried again ev
 idle.log says it once. A closed lid does the same (`src/lid.rs`). A film is something else: it holds the screen and the lock too,
 and a sleep it held back is not made up for when it ends, since somebody is likely still there.
 
+While the last update left something to repair (docs/PANEL.md, "A restart while programs are updated"), the computer only
+suspends where it would hibernate, since a hibernated one has to start again; idle.log says so. A closed lid's
+suspend-then-hibernate is a plain suspend then: a laptop that stays closed for long can run its battery empty that way. When it
+wakes with the battery at 5 % or less, or gets there before it slept, it hibernates all the same.
+
 ## Keyboard and mouse lights
 
 With "Keyboard and mouse lights off while dimmed" (Settings > Peripherals > Keyboard), the lights go off when the screen

@@ -37,17 +37,24 @@ struct World {
     comp: Compositor,
     client: Client,
     window: Option<Window>,
+    /// Its program takes its time to close.
+    busy: bool,
     logout: PathBuf,
 }
 
 impl World {
     fn new() -> Option<World> {
+        World::on("1280x720")
+    }
+
+    /// The same on a screen of this size.
+    fn on(size: &str) -> Option<World> {
         let logout = program("YGGDRASIL_TEST_LOGOUT")?;
-        let comp = Compositor::start(&["--size", "1280x720"]);
+        let comp = Compositor::start(&["--size", size]);
         let mut client = comp.connect();
         let window = client.window("test.editor", "notes.txt - Editor");
         client.draw(&window, (400, 300), 0xff0000ff);
-        let w = World { comp, client, window: Some(window), logout };
+        let w = World { comp, client, window: Some(window), busy: false, logout };
         std::fs::create_dir_all(w.path("bin")).unwrap();
         // every stand-in writes down how it was called, and as which process
         let note = format!(
@@ -66,12 +73,12 @@ impl World {
             ),
         );
         // the box: writes down what it is to show, and gives the answer a test left for it at any moment, or in `last` for the
-        // one in which it is closed
+        // one in which it is closed. (On a busy computer the time runs out in the middle of a line.)
         w.stand_in(
             "yggdrasil-polkit",
             &format!(
-                "{}while :; do\nif IFS= read -r -t 0.05 l; then shown=$l; echo \"$l\" >> \"$d/box\"\n\
-                 elif [ $? -lt 128 ]; then /usr/bin/cat \"$d/last\"; exit; fi\n\
+                "{}while :; do\nif IFS= read -r -t 0.05 l; then shown=$part$l; part=; echo \"$shown\" >> \"$d/box\"\n\
+                 elif [ $? -lt 128 ]; then /usr/bin/cat \"$d/last\"; exit; else part=$part$l; fi\n\
                  if [ \"$shown\" ] && read -r a < \"$d/answer\"; then /usr/bin/rm \"$d/answer\"; echo \"$a\"; exit; fi\n\
                  done 2> /dev/null\n",
                 note.replace("/bin/sh", "/bin/bash")
@@ -79,7 +86,6 @@ impl World {
         );
         w.holds(&[]);
         w.write("state.json", r#"{"done":61,"packages":290,"text":"Updating 61/290","title":"Software update"}"#);
-        w.write("pacman.log", COMPLETED);
         Some(w)
     }
 
@@ -109,12 +115,43 @@ impl World {
         self.write("holds", &format!("a(ssssuu) {} {}\n", entries.len(), entries.join(" ")));
     }
 
-    /// yggdrasil-logout once it waits for an update that has come as far as `log` says.
-    fn start_held(&mut self, verb: &str, log: &str) -> Child {
+    /// The last update left something to repair, or no longer does.
+    fn broken(&self, is: bool) {
+        if is {
+            self.write("note.json", NOTE);
+        } else {
+            std::fs::remove_file(self.path("note.json")).unwrap();
+        }
+    }
+
+    /// The person presses a button of the box.
+    fn press(&self, button: &str) {
+        self.write("answer", &format!("{button}\n"));
+    }
+
+    /// How many boxes there have been.
+    fn boxes(&self) -> usize {
+        self.read("calls").matches("yggdrasil-polkit [--wait]").count()
+    }
+
+    /// The box's newest line begins with `title`.
+    fn says(&self, title: &str) -> bool {
+        self.read("box").lines().last().is_some_and(|l| l.starts_with(&format!("{title}\t")))
+    }
+
+    /// yggdrasil-logout once it waits for an update.
+    fn start_held(&mut self, verb: &str) -> Child {
         self.holds(&[UPDATE]);
-        self.write("pacman.log", log);
         let child = self.start(verb);
         self.until(10, "the box", |w| w.read("box").starts_with("Programs are being updated\t"));
+        child
+    }
+
+    /// yggdrasil-logout once it asks because the last update left something to repair.
+    fn start_broken(&mut self, verb: &str) -> Child {
+        self.broken(true);
+        let child = self.start(verb);
+        self.until(10, "the question", |w| w.read("box").starts_with(BROKEN));
         child
     }
 
@@ -126,8 +163,7 @@ impl World {
             .env("XDG_RUNTIME_DIR", self.path("run"))
             .env("WAYLAND_DISPLAY", self.comp.wayland.file_name().unwrap())
             .env("YGGDRASIL_HOLD_PROGRESS", self.path("state.json"))
-            .env("YGGDRASIL_HOLD_LOG", self.path("pacman.log"))
-            .env("YGGDRASIL_HOLD_LOCK", self.path("db.lck"))
+            .env("YGGDRASIL_HOLD_NOTE", self.path("note.json"))
             // for the box itself: drawn in software
             .env("LIBGL_ALWAYS_SOFTWARE", "1")
             .env("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
@@ -137,10 +173,14 @@ impl World {
         dies_with_test(&mut cmd).spawn().unwrap()
     }
 
+    fn close_asked(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| self.client.state.wins[w.index].close_asked)
+    }
+
     /// The window's program does what it is asked to.
     fn serve(&mut self) {
         let _ = self.client.queue.roundtrip(&mut self.client.state);
-        if self.window.as_ref().is_some_and(|w| self.client.state.wins[w.index].close_asked) {
+        if !self.busy && self.close_asked() {
             let w = self.window.take().unwrap();
             w.toplevel.destroy();
             w.xdg.destroy();
@@ -160,10 +200,10 @@ impl World {
 
     /// Nothing happens for this long: yggdrasil-logout goes on waiting and the window is not asked to close.
     fn waits(&mut self, secs: u64, child: &mut Child) {
-        let end = Instant::now() + Duration::from_secs(secs);
+        let (end, open) = (Instant::now() + Duration::from_secs(secs), self.window.is_some());
         while Instant::now() < end {
             self.serve();
-            assert!(self.window.is_some(), "the window is still open");
+            assert!(self.window.is_some() == open, "the window is still open");
             assert!(child.try_wait().unwrap().is_none(), "it still waits");
             std::thread::sleep(Duration::from_millis(30));
         }
@@ -183,13 +223,21 @@ impl World {
     }
 }
 
-/// pacman's log in the middle of an update, and after its last package.
-const HALFWAY: &str = "[2026-12-22T18:00:01+0000] [ALPM] transaction started\n[2026-12-22T18:00:02+0000] [ALPM] removed linux (1-1)\n";
-const COMPLETED: &str = "[2026-12-22T18:00:01+0000] [ALPM] transaction started\n[2026-12-22T18:00:09+0000] [ALPM] transaction completed\n\
-                         [2026-12-22T18:00:10+0000] [ALPM] running '90-mkinitcpio-install.hook'...\n";
+/// What the operating system leaves when this computer may not start again, as it writes it, and how the box begins that shows it.
+const NOTE: &str = r#"{"command":"run0 labyrinth-package-hold repair","packages":["linux"],"text":"The last update did not finish what linux starts with. Please do not restart, switch off or hibernate before that is repaired.","title":"This computer may not start again"}"#;
+const BROKEN: &str = "This computer may not start again\tThe last update did not finish what linux starts with. \
+                      Please do not restart, switch off or hibernate before that is repaired.\trun0 labyrinth-package-hold repair\t";
 
-const BOX: &str = "Programs are being updated\t61 of 290 are done. The computer restarts when it is done.\t\
+const BOX: &str = "Programs are being updated\t61 of 290 are done. The computer restarts when it is done.\t\t\
                    Restarting now can leave this computer unable to start.\tRestart anyway\t210\n";
+
+/// The box's size at the usual text size.
+const SIZE: (i32, i32) = (480, 300);
+
+/// A program of this person's that holds the shutdown and sleep.
+fn copy() -> String {
+    format!(r#""shutdown:sleep" "Minos" "Copying 3 files" "block" {} 99"#, std::fs::metadata("/proc/self").unwrap().uid())
+}
 
 #[test]
 fn a_restart_waits_for_the_update_and_then_goes_on_by_itself() {
@@ -216,9 +264,10 @@ fn a_restart_waits_for_the_update_and_then_goes_on_by_itself() {
     assert_eq!(w.after_session(), "reboot\n");
     let (calls, shown) = (w.read("calls"), w.read("box"));
     assert!(!calls.contains("systemctl") && !calls.contains("pkcheck"), "{calls}");
-    // for whoever went on working on another desktop, each time the box says it
+    // for whoever went on working on another desktop: once, though the box said it after the first transaction too
     let notice = "notify-send [-a] [Desktop] [-u] [critical] [-i] [dialog-warning] [The update has ended] [The computer restarts in a few seconds.]\n";
-    assert_eq!((calls.matches(notice).count(), calls.matches("notify-send").count()), (2, 2), "{calls}");
+    assert_eq!((calls.matches(notice).count(), calls.matches("notify-send").count()), (1, 1), "{calls}");
+    assert_eq!(shown.matches("The update has ended\t").count(), 2, "{shown}");
     let lines: Vec<&str> = shown.lines().collect();
     assert!(lines.windows(2).all(|l| l[0] != l[1]), "a line is a picture drawn, so it comes only when it is new: {shown}");
     assert_eq!(calls.matches("yggdrasil-polkit [--wait]").count(), 1, "one box for the whole wait: {calls}");
@@ -234,7 +283,7 @@ fn cancel_leaves_everything_as_it_is() {
     let mut child = w.start("poweroff");
     assert_eq!(w.ends(20, &mut child), 1);
     assert!(w.window.is_some());
-    assert!(w.read("box").contains("The computer shuts down when it is done.\tShutting down now can leave"), "{}", w.read("box"));
+    assert!(w.read("box").contains("The computer shuts down when it is done.\t\tShutting down now can leave"), "{}", w.read("box"));
     assert!(!w.read("calls").contains("systemctl"));
     assert_eq!(w.after_session(), "");
 }
@@ -289,10 +338,14 @@ fn another_programs_hold_is_named_and_a_newer_call_takes_over() {
     // Log out chosen meanwhile: the person's own program ends with the session, so that waits too, and the first call gives way
     let mut second = w.start("logout");
     assert_eq!(w.ends(10, &mut first), 1);
-    w.until(10, "the second box", |w| w.read("box").contains("You are logged out when it is done.\tLogging out now can stop it halfway."));
+    w.until(10, "the second box", |w| {
+        w.read("box").contains("You are logged out when it is done.\t\tLogging out now can stop it halfway.")
+    });
     w.waits(3, &mut second);
     // a service of the system goes on without the session: no reason to stay
     w.holds(&[&format!(r#""shutdown" "fwupd" "Firmware" "block" {} 12"#, me + 1)]);
+    // (that one is still busy)
+    w.until(10, "the end of the copy", |w| w.says("None of your programs is busy any more\tYou are logged out in a few seconds."));
     assert_eq!(w.ends(40, &mut second), 0);
     assert_eq!(w.after_session(), "");
     assert!(w.window.is_none());
@@ -312,48 +365,73 @@ fn a_silent_logind_keeps_nobody() {
 }
 
 /// Once an update was seen, a logind that says nothing is no end of it: not after any time, not for a newer call either, and not
-/// in the seconds before the computer goes on.
+/// in the seconds before the computer goes on. The box then says no more than what logind last said.
 #[test]
 fn a_logind_that_falls_silent_never_ends_the_wait_for_an_update() {
     let (Some(mut w), Some(mut other)) = (World::new(), World::new()) else { return };
     let _l = limit(170, "logind falls silent");
-    let mut child = w.start_held("reboot", HALFWAY);
-    let mut out = other.start_held("logout", HALFWAY);
+    let mut child = w.start_held("reboot");
+    let mut out = other.start_held("logout");
     w.write("slow", "");
     other.write("slow", "");
     for _ in 0..24 {
         w.waits(1, &mut child);
         other.waits(1, &mut out);
     }
-    assert_eq!((w.read("box").lines().count(), other.read("box").lines().count()), (1, 1), "{}{}", w.read("box"), other.read("box"));
+    let shown = w.read("box");
+    let silent = "The system does not answer\tIt last said: Programs are being updated. 61 of 290 are done. The computer restarts when it is done.\t\t";
+    assert!(shown.lines().count() == 2 && shown.lines().last().unwrap().starts_with(silent), "{shown}");
+    assert_eq!(other.read("box").lines().count(), 2, "{}", other.read("box"));
     // Restart takes the log-out's place meanwhile: it asks logind for the first time, and still knows of the update
     let mut newer = other.start("reboot");
     assert_eq!(other.ends(20, &mut out), 1);
     other.until(10, "the newer call's box", |w| {
-        w.read("box").contains("Programs are being updated\tThe computer restarts when it is done.\t")
+        w.says("The system does not answer\tIt last said: Programs are being updated. The computer restarts when it is done.")
     });
     other.waits(5, &mut newer);
-    other.write("answer", "cancel\n");
+    other.press("cancel");
     assert_eq!(other.ends(10, &mut newer), 1);
     // that call is over, and with it what it knew: nobody is kept by a silent logind now
     let mut last = other.start("poweroff");
     assert_eq!(other.ends(10, &mut last), 0);
     // logind answers: the update has ended. Silent once more, it does not say that nothing new began
-    w.write("pacman.log", COMPLETED);
     w.holds(&[]);
     std::fs::remove_file(w.path("slow")).unwrap();
     w.until(10, "the end", |w| w.read("box").contains("restarts in a few seconds"));
     w.write("slow", "");
     w.waits(14, &mut child);
-    assert!(
-        w.read("box").lines().last().unwrap().starts_with("The update has ended\tWaiting for the system to answer.\t"),
-        "{}",
-        w.read("box")
-    );
+    assert!(w.says("The update has ended\tWaiting for the system to answer."), "{}", w.read("box"));
     std::fs::remove_file(w.path("slow")).unwrap();
     w.waits(6, &mut child);
     assert_eq!(w.ends(20, &mut child), 0);
     assert_eq!(w.after_session(), "reboot\n");
+}
+
+/// The way on when logind never answers again. The button goes past a hold only where the box has named an update; else logind
+/// has the last word, when it is back.
+#[test]
+fn with_a_silent_logind_the_button_is_the_way_on() {
+    for (held, past) in [(UPDATE.to_string(), true), (copy(), false), (String::new(), false)] {
+        let Some(mut w) = World::new() else { return };
+        let _l = limit(90, "a silent logind and the button");
+        w.write("password", "");
+        let mut child = w.start_held("reboot");
+        w.holds(&if held.is_empty() { vec![] } else { vec![held.as_str()] });
+        w.until(10, "what logind says last", |w| {
+            past || w.says("A program is still busy") || held.is_empty() && w.says("The update has ended")
+        });
+        w.write("slow", "");
+        // pressed before the box says so: it says so first
+        w.press("anyway");
+        w.until(20, "the box again", |w| w.boxes() == 2 && w.read("box").lines().last().unwrap().contains("answer"));
+        w.waits(3, &mut child);
+        assert!(!w.read("calls").contains("pkcheck"), "{}", w.read("calls"));
+        w.press("anyway");
+        assert_eq!(w.ends(40, &mut child), 0);
+        let calls = w.read("calls");
+        assert_eq!((calls.contains("pkcheck"), calls.contains("systemctl [reboot] [-i]")), (past, past), "{calls}");
+        assert_eq!(w.after_session(), if past { "" } else { "reboot\n" });
+    }
 }
 
 /// Cancel in the last look at logind, and in the moment in which the box is closed because the computer goes on.
@@ -362,7 +440,7 @@ fn a_cancel_counts_for_as_long_as_there_is_a_box() {
     for late in [false, true] {
         let Some(mut w) = World::new() else { return };
         let _l = limit(60, "a late cancel");
-        let mut child = w.start_held("reboot", COMPLETED);
+        let mut child = w.start_held("reboot");
         if late {
             w.write("last", "cancel\n");
         } else {
@@ -401,11 +479,11 @@ fn a_box_that_cannot_open_is_tried_again_with_a_pause_and_notices_say_what_it_wo
     let calls = w.read("calls");
     assert!(calls.contains("[Programs are being updated] [61 of 290 are done. The computer restarts when it is done.]\n"), "{calls}");
     // nobody would know why the computer stays on
-    w.write("pacman.log", HALFWAY);
+    w.broken(true);
     w.holds(&[]);
-    w.until(20, "a notice of the bad end", |w| {
-        w.read("calls").contains("[The update may not have finished] [It seems to have stopped halfway.")
-    });
+    let notice = "[This computer may not start again] [The last update did not finish what linux starts with. Please do not restart, \
+                  switch off or hibernate before that is repaired. To repair it, run this in a terminal: run0 labyrinth-package-hold repair]\n";
+    w.until(20, "a notice of what is left to repair", |w| w.read("calls").contains(notice));
     w.waits(3, &mut child);
     assert_eq!(w.read("calls").matches("notify-send").count(), 2, "each thing once: {}", w.read("calls"));
 }
@@ -419,7 +497,8 @@ fn a_long_list_does_not_hide_the_update() {
     all.push(UPDATE);
     w.holds(&all);
     let mut child = w.start("reboot");
-    w.until(20, "the box", |w| w.read("box").starts_with(BOX));
+    let shown = "Programs are being updated\t61 of 290 are done. Backup keeps the computer on too. The computer restarts when all of that is done.\t";
+    w.until(20, "the box", |w| w.read("box").starts_with(shown));
     w.waits(3, &mut child);
 }
 
@@ -433,8 +512,8 @@ fn a_newer_call_wins_while_the_password_is_asked() {
         "pkcheck",
         &format!("#!/bin/sh\necho pkcheck >> '{d}/calls'\nwhile [ ! -e '{d}/password' ]; do /usr/bin/sleep 0.05; done\n"),
     );
-    let mut first = w.start_held("reboot", HALFWAY);
-    w.write("answer", "anyway\n");
+    let mut first = w.start_held("reboot");
+    w.press("anyway");
     w.until(10, "the password's box", |w| w.read("calls").contains("pkcheck"));
     let mut second = w.start("poweroff");
     assert_eq!(w.ends(10, &mut first), 1);
@@ -445,6 +524,26 @@ fn a_newer_call_wins_while_the_password_is_asked() {
     assert!(w.window.is_some() && !w.read("calls").contains("systemctl"), "{}", w.read("calls"));
 }
 
+/// Shut down takes the place of a waiting Restart just as the update stops holding: what follows may be one more part of it, so the
+/// newer call gives it the same few seconds.
+#[test]
+fn a_newer_call_keeps_the_pause_after_an_update() {
+    let Some(mut w) = World::new() else { return };
+    let _l = limit(60, "the pause of a newer call");
+    let mut first = w.start_held("reboot");
+    // (while logind keeps the first one waiting it has not seen the end)
+    w.write("slow", "");
+    w.waits(3, &mut first);
+    w.holds(&[]);
+    std::fs::remove_file(w.path("slow")).unwrap();
+    let mut second = w.start("poweroff");
+    assert_eq!(w.ends(10, &mut first), 1);
+    w.until(10, "the pause", |w| w.says("The update has ended\tThe computer shuts down in a few seconds."));
+    w.waits(5, &mut second);
+    assert_eq!(w.ends(20, &mut second), 0);
+    assert_eq!(w.after_session(), "poweroff\n");
+}
+
 /// The notes in the runtime folder cannot be written (it is full): Restart is still a restart.
 #[test]
 fn a_restart_is_not_lost_when_its_notes_cannot_be_written() {
@@ -452,7 +551,7 @@ fn a_restart_is_not_lost_when_its_notes_cannot_be_written() {
     let _l = limit(60, "no notes");
     std::os::unix::fs::symlink("/proc/version", w.path("run/yggdrasil-logout.pid")).unwrap();
     std::fs::create_dir(w.path("run/yggdrasil-after-session")).unwrap();
-    let mut child = w.start_held("reboot", COMPLETED);
+    let mut child = w.start_held("reboot");
     let pid = child.id();
     w.waits(5, &mut child);
     w.holds(&[]);
@@ -461,10 +560,11 @@ fn a_restart_is_not_lost_when_its_notes_cannot_be_written() {
     assert!(w.window.is_none() && w.read("calls").ends_with(&format!("\n{pid} systemctl [reboot]\n")), "{}", w.read("calls"));
 }
 
+/// The box says what the operating system says of it, the command on its own, and goes on only when it is repaired or by its button.
 #[test]
 fn after_an_update_that_broke_off_it_asks_and_without_the_box_a_notice_says_it() {
     let Some(mut w) = World::new() else { return };
-    let _l = limit(120, "an update that broke off");
+    let _l = limit(150, "an update that broke off");
     let gui = w.path("bin/yggdrasil-polkit");
     std::fs::rename(&gui, w.path("no-box")).unwrap();
     w.holds(&[UPDATE]);
@@ -474,25 +574,389 @@ fn after_an_update_that_broke_off_it_asks_and_without_the_box_a_notice_says_it()
     assert!(notice.contains("[Programs are being updated] [61 of 290 are done. The computer restarts when it is done.]\n"), "{notice}");
     std::fs::rename(w.path("no-box"), &gui).unwrap();
     w.until(20, "the box, tried again", |w| w.read("box").contains(BOX));
-    // pacman was killed, or it gave up: a restart is the worst that can be done now
-    w.write("pacman.log", HALFWAY);
+    // (the note is there before the hold goes)
+    w.broken(true);
+    w.waits(3, &mut child);
+    assert!(!w.read("box").contains(BROKEN), "an update still holds: {}", w.read("box"));
     w.holds(&[]);
-    w.until(20, "the question", |w| w.read("box").contains("The update may not have finished\tIt seems to have stopped halfway."));
+    let question = format!("{BROKEN}Restarting now can leave this computer unable to start.\tRestart anyway\t\n");
+    w.until(20, "the question", |w| w.read("box").ends_with(&question));
     w.waits(10, &mut child);
-    // killed in its last hooks, after the last package: only the lock it leaves behind tells
-    w.write("db.lck", "");
+    // the repair, which ends as badly
     w.holds(&[UPDATE]);
-    w.until(20, "a second update", |w| w.read("box").lines().last().unwrap().starts_with("Programs are being updated\t"));
-    w.write("pacman.log", COMPLETED);
+    w.until(20, "a second update", |w| w.says("Programs are being updated"));
+    w.waits(3, &mut child);
     w.holds(&[]);
-    w.until(20, "the question again", |w| w.read("box").lines().last().unwrap().starts_with("The update may not have finished\t"));
+    w.until(20, "the question again", |w| w.read("box").ends_with(&question));
     w.waits(12, &mut child);
-    assert_eq!(w.read("calls").matches("notify-send").count(), 1);
+    let calls = w.read("calls");
+    let notice = "[This computer may not start again] [The last update did not finish what linux starts with.";
+    assert_eq!((calls.matches(notice).count(), calls.matches("notify-send").count()), (1, 2), "each thing once: {calls}");
     // nothing holds any more: no password is needed for what is asked now
-    w.write("answer", "anyway\n");
+    w.press("anyway");
     assert_eq!(w.ends(20, &mut child), 0);
     assert_eq!(w.after_session(), "reboot\n");
-    assert!(!w.read("calls").contains("pkcheck"));
+    assert!(!w.read("calls").contains("pkcheck") && !w.read("calls").contains("systemctl"), "{}", w.read("calls"));
+}
+
+/// Restart chosen long after that update, by a call that has seen none: it asks all the same, and the repair is waited for.
+#[test]
+fn a_restart_chosen_after_a_broken_update_asks_and_goes_on_once_it_is_repaired() {
+    let Some(mut w) = World::new() else { return };
+    let _l = limit(90, "asked at the first look");
+    let mut child = w.start_broken("poweroff");
+    w.waits(10, &mut child);
+    assert!(!w.read("calls").contains("notify-send"), "the box is there: {}", w.read("calls"));
+    w.holds(&[UPDATE]);
+    w.until(10, "the repair", |w| w.says("Programs are being updated\t61 of 290 are done. The computer shuts down when it is done."));
+    w.broken(false);
+    w.holds(&[]);
+    w.until(10, "its end", |w| w.says("The update has ended\tThe computer shuts down in a few seconds."));
+    assert_eq!(w.ends(30, &mut child), 0);
+    assert_eq!(w.after_session(), "poweroff\n");
+    // gone without an update: somebody looked again, or went back to the version before
+    let Some(mut w) = World::new() else { return };
+    let mut child = w.start_broken("logout");
+    w.broken(false);
+    w.until(10, "nothing in the way", |w| w.says("Nothing is in the way any more\tYou are logged out in a few seconds."));
+    assert_eq!(w.ends(30, &mut child), 0);
+}
+
+/// The note does not need logind: a silent one keeps nobody, and still the box asks. And a note that cannot be read is one.
+#[test]
+fn the_note_counts_with_a_silent_logind_and_when_it_cannot_be_read() {
+    let Some(mut w) = World::new() else { return };
+    let _l = limit(60, "a silent logind and the note");
+    w.write("slow", "");
+    w.broken(true);
+    let mut child = w.start("reboot");
+    w.until(10, "the question", |w| {
+        w.read("box").contains(" hibernate before that is repaired. The system does not answer.\trun0 labyrinth-package-hold repair\t")
+    });
+    w.waits(5, &mut child);
+    std::fs::remove_file(w.path("slow")).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", w.path("new")).unwrap();
+    std::fs::rename(w.path("new"), w.path("note.json")).unwrap();
+    w.until(10, "words of our own", |w| {
+        w.says("This computer may not start again\tThe last update left something to repair, and the note that says what cannot be read.\t")
+    });
+    w.waits(3, &mut child);
+    w.press("anyway");
+    assert_eq!(w.ends(20, &mut child), 0);
+    assert_eq!(w.after_session(), "reboot\n");
+}
+
+/// A pacman that was killed before a look saw it hold: the note is there in the seconds before the computer would go on.
+#[test]
+fn an_update_killed_unseen_is_asked_about_too() {
+    for verb in ["reboot", "logout"] {
+        let Some(mut w) = World::new() else { return };
+        let _l = limit(60, "killed unseen");
+        let mut child = w.start_held(verb);
+        w.holds(&[]);
+        w.until(20, "the pause", |w| w.says("The update has ended"));
+        w.broken(true);
+        w.until(5, "the question", |w| w.says("This computer may not start again"));
+        w.waits(12, &mut child);
+        assert!(!w.read("box").contains("Waiting for the system"), "it answered all the time: {}", w.read("box"));
+    }
+}
+
+/// The box says that nothing holds, names what the last update left or only a copy, and since its last look an update has begun:
+/// the button counts for what the box named, so the box names the new thing first. (Two of these warn with the same sentence.)
+#[test]
+fn a_button_does_not_end_the_session_against_an_update_the_box_has_not_named() {
+    let titles = ["This computer may not start again", "The update has ended", "A program is still busy"];
+    for (verb, title) in ["reboot", "poweroff", "logout"].into_iter().flat_map(|verb| titles.map(|t| (verb, t))) {
+        let Some(mut w) = World::new() else { return };
+        let _l = limit(60, "an update the box has not named");
+        w.write("password", "");
+        let mut child = w.start_held(verb);
+        match title {
+            "A program is still busy" => w.holds(&[&copy()]),
+            _ => {
+                w.write(if title == titles[0] { "note.json" } else { "no-note" }, NOTE);
+                w.holds(&[]);
+            }
+        }
+        w.until(20, "what the box says", |w| w.says(title));
+        w.holds(&[UPDATE]);
+        w.press("anyway");
+        w.until(10, "a box that says so", |w| w.boxes() == 2 && w.says("Programs are being updated"));
+        w.waits(3, &mut child);
+        assert!(!w.read("calls").contains("pkcheck"), "{verb}, {title}: {}", w.read("calls"));
+        // pressed again, now that it says what holds
+        w.press("anyway");
+        assert_eq!(w.ends(20, &mut child), 0);
+        let calls = w.read("calls");
+        assert_eq!(calls.contains(&format!("systemctl [{verb}] [-i]")), verb != "logout", "{calls}");
+    }
+}
+
+/// An update begins after the press, while the password is typed or the windows close: the box has not named it, so nothing goes
+/// past it, and the box is back.
+#[test]
+fn an_update_that_begins_after_the_press_is_not_cut_off() {
+    for (verb, closing) in [("reboot", false), ("poweroff", true), ("logout", true)] {
+        let Some(mut w) = World::new() else { return };
+        let _l = limit(90, "an update after the press");
+        let d = w.comp.dir.display().to_string();
+        w.stand_in(
+            "pkcheck",
+            &format!("#!/bin/sh\necho pkcheck >> '{d}/calls'\nwhile [ ! -e '{d}/password' ]; do /usr/bin/sleep 0.05; done\n"),
+        );
+        w.holds(&[&copy()]);
+        w.busy = true;
+        let mut child = w.start(verb);
+        w.until(10, "the box", |w| w.says("A program is still busy"));
+        w.press("anyway");
+        if verb != "logout" {
+            w.until(10, "the password's box", |w| w.read("calls").contains("pkcheck"));
+        }
+        if closing {
+            w.write("password", "");
+            w.until(10, "the windows close", |w| w.close_asked());
+        }
+        w.holds(&[&copy(), UPDATE]);
+        w.write("password", "");
+        w.busy = false;
+        let shown = "Programs are being updated\t61 of 290 are done. Minos keeps the computer on too. ";
+        w.until(10, "a box that names it", |w| w.boxes() == 2 && w.read("box").lines().last().unwrap().starts_with(shown));
+        w.waits(3, &mut child);
+        assert_eq!((w.window.is_none(), w.after_session().as_str()), (closing, ""));
+        assert!(!w.read("calls").contains("systemctl") && !w.read("calls").contains("past the hold"), "{}", w.read("calls"));
+        // it goes on by itself, as it was chosen
+        w.holds(&[]);
+        assert_eq!(w.ends(40, &mut child), 0);
+        assert_eq!(w.after_session(), if verb == "logout" { "".into() } else { format!("{verb}\n") });
+    }
+}
+
+/// Pressed in the pause between two parts of an update, right before the second one holds.
+#[test]
+fn a_press_in_a_pause_is_no_way_past_what_begins_then() {
+    for verb in ["reboot", "logout"] {
+        let Some(mut w) = World::new() else { return };
+        let _l = limit(60, "pressed in the pause");
+        w.write("password", "");
+        w.busy = true;
+        let mut child = w.start_held(verb);
+        w.holds(&[]);
+        w.until(20, "the pause", |w| w.says("The update has ended"));
+        w.press("anyway");
+        w.until(10, "the windows close", |w| w.close_asked());
+        w.holds(&[UPDATE]);
+        w.busy = false;
+        w.until(10, "a box that names it", |w| w.boxes() == 2 && w.says("Programs are being updated"));
+        w.waits(3, &mut child);
+        let calls = w.read("calls");
+        assert!(w.after_session().is_empty() && !calls.contains("pkcheck") && !calls.contains("systemctl"), "{calls}");
+    }
+}
+
+/// What holds ends while the password is typed: nothing is passed then, and the session's end is the usual one.
+/// logind takes a moment to answer, and the button is pressed in that moment: the box still says the old thing.
+#[test]
+fn a_press_while_logind_is_asked_counts_for_what_the_box_says() {
+    let copy = copy();
+    for (verb, title, holds) in [("logout", "The update has ended", vec![]), ("poweroff", "A program is still busy", vec![copy.as_str()])] {
+        let Some(mut w) = World::new() else { return };
+        let _l = limit(90, "a press while logind is asked");
+        w.write("password", "");
+        let mut child = w.start_held(verb);
+        w.holds(&holds);
+        w.until(10, "the old words", |w| w.says(title));
+        // it says what is so when it answers
+        let d = w.comp.dir.display().to_string();
+        w.stand_in("busctl", &format!("#!/bin/sh\necho >> '{d}/asked'\n/usr/bin/sleep 0.5\nexec /usr/bin/cat '{d}/holds'\n"));
+        w.holds(&[UPDATE]);
+        let asked = w.read("asked").lines().count();
+        w.until(10, "the next look", |w| w.read("asked").lines().count() > asked);
+        w.press("anyway");
+        w.until(10, "a box that names it", |w| w.boxes() == 2 && w.says("Programs are being updated"));
+        w.waits(2, &mut child);
+        assert!(!w.read("calls").contains("systemctl"), "{}", w.read("calls"));
+        w.press("cancel");
+        assert_eq!(w.ends(10, &mut child), 1);
+    }
+}
+
+/// logind says nothing when Log out is chosen, and is back while the windows close.
+#[test]
+fn a_logind_that_was_silent_is_asked_again_once_the_windows_have_closed() {
+    let Some(mut w) = World::new() else { return };
+    let _l = limit(90, "asked again");
+    w.busy = true;
+    // it is known from the call before this one that an update holds
+    let mut child = w.start_held("reboot");
+    w.write("slow", "");
+    let mut newer = w.start("logout");
+    assert_eq!(w.ends(10, &mut child), 1);
+    w.until(20, "the silence is named", |w| w.says("The system does not answer"));
+    w.press("anyway");
+    w.until(20, "the windows close", |w| w.close_asked());
+    std::fs::remove_file(w.path("slow")).unwrap();
+    w.holds(&[&copy(), UPDATE]);
+    w.busy = false;
+    w.until(20, "a box that names what holds by now", |w| {
+        w.says("Programs are being updated") && w.read("box").contains("Minos keeps the computer on too.")
+    });
+    w.waits(2, &mut newer);
+    w.press("cancel");
+    assert_eq!(w.ends(10, &mut newer), 1);
+    assert!(w.comp.ctl("windows").is_ok(), "the session goes on");
+}
+
+/// The same with nothing known before: no box has come, and the session does not end against an update either.
+#[test]
+fn a_log_out_chosen_while_logind_is_silent_does_not_cut_an_update_off() {
+    let Some(mut w) = World::new() else { return };
+    let _l = limit(90, "a silent moment");
+    w.busy = true;
+    w.holds(&[UPDATE]);
+    w.write("slow", "");
+    let mut child = w.start("logout");
+    w.until(20, "the windows close", |w| w.close_asked());
+    std::fs::remove_file(w.path("slow")).unwrap();
+    w.busy = false;
+    w.until(20, "a box that names it", |w| w.says("Programs are being updated"));
+    w.waits(2, &mut child);
+    w.holds(&[]);
+    assert_eq!(w.ends(40, &mut child), 0);
+}
+
+/// Something else is chosen while the windows of the first choice close, one of them slowly: the newer one counts, also cancelled.
+#[test]
+fn what_is_chosen_while_the_windows_close_counts() {
+    for cancel in [false, true] {
+        let Some(mut w) = World::new() else { return };
+        let _l = limit(90, "chosen while the windows close");
+        w.busy = true;
+        let mut first = w.start_held("reboot");
+        w.holds(&[]);
+        w.until(30, "the windows close", |w| w.close_asked());
+        let boxes = w.boxes();
+        let mut second = w.start("poweroff");
+        assert_eq!(w.ends(5, &mut first), 1, "the first gives way at once");
+        w.until(10, "the newer box", |w| w.boxes() > boxes);
+        if cancel {
+            w.press("cancel");
+        } else {
+            w.busy = false;
+        }
+        assert_eq!(w.ends(30, &mut second), i32::from(cancel));
+        assert_eq!(w.after_session(), if cancel { "" } else { "poweroff\n" });
+        assert_eq!(w.comp.ctl("windows").is_ok(), cancel, "the session");
+        assert!(!w.read("calls").contains("Still signed in"), "{}", w.read("calls"));
+    }
+}
+
+/// The copy ends as the button is pressed, so no password is asked, and another one of the same program begins while the windows close.
+#[test]
+fn a_way_past_a_hold_needs_the_password_that_was_asked_for_it() {
+    let Some(mut w) = World::new() else { return };
+    let _l = limit(90, "a way past");
+    w.busy = true;
+    let copy = copy();
+    w.holds(&[&copy]);
+    let mut child = w.start("reboot");
+    w.until(10, "the box", |w| w.says("A program is still busy"));
+    w.press("anyway");
+    w.until(10, "refused", |w| w.read("box").contains("An administrator has to allow that."));
+    w.holds(&[]);
+    w.until(10, "nothing holds", |w| w.says("No program is busy any more"));
+    assert!(!w.read("box").lines().last().unwrap().contains("An administrator"), "{}", w.read("box"));
+    w.holds(&[&copy]);
+    w.until(10, "it is named again", |w| w.says("A program is still busy"));
+    w.write("password", "");
+    w.holds(&[]);
+    w.press("anyway");
+    w.until(20, "the windows close", |w| w.close_asked());
+    w.holds(&[&copy]);
+    let boxes = w.boxes();
+    w.busy = false;
+    w.until(20, "a box that names it", |w| w.boxes() > boxes && w.says("A program is still busy"));
+    assert!(!w.read("calls").contains("systemctl"), "{}", w.read("calls"));
+    w.press("cancel");
+    assert_eq!(w.ends(10, &mut child), 1);
+}
+
+#[test]
+fn a_hold_that_ends_meanwhile_needs_no_way_past_it() {
+    let Some(mut w) = World::new() else { return };
+    let _l = limit(60, "the hold ends meanwhile");
+    let d = w.comp.dir.display().to_string();
+    w.stand_in("pkcheck", &format!("#!/bin/sh\necho pkcheck >> '{d}/calls'\necho 'a(ssssuu) 0' > '{d}/holds'\n"));
+    let mut child = w.start_held("reboot");
+    w.press("anyway");
+    assert_eq!(w.ends(20, &mut child), 0);
+    assert_eq!(w.after_session(), "reboot\n");
+    assert!(w.read("calls").contains("pkcheck") && !w.read("calls").contains("systemctl"), "{}", w.read("calls"));
+}
+
+/// Every program that holds is named, and one that comes while the box names only the other is no part of the press.
+#[test]
+fn a_second_program_is_named_before_the_button_goes_past_it() {
+    let Some(mut w) = World::new() else { return };
+    let _l = limit(60, "a second program");
+    w.write("password", "");
+    let backup = r#""shutdown" "Backup" "Saving" "block" 0 12"#;
+    w.holds(&[&copy()]);
+    let mut child = w.start("reboot");
+    w.until(10, "the box", |w| w.says("A program is still busy"));
+    w.holds(&[&copy(), backup]);
+    w.press("anyway");
+    let shown = "Minos keeps the computer on: \"Copying 3 files\". Backup keeps the computer on too. The computer restarts when all of that is done.";
+    w.until(10, "a box that names both", |w| w.boxes() == 2 && w.says(&format!("Programs are still busy\t{shown}")));
+    w.waits(3, &mut child);
+    assert!(!w.read("calls").contains("pkcheck"), "{}", w.read("calls"));
+    // what the last update left comes with it, which the restart would find too
+    w.broken(true);
+    w.until(10, "the note, and what holds", |w| {
+        w.read("box").lines().last().unwrap().contains("before that is repaired. Minos keeps the computer on: \"Copying 3 files\". Backup")
+    });
+    w.press("anyway");
+    assert_eq!(w.ends(20, &mut child), 0);
+    assert!(w.read("calls").contains("systemctl [reboot] [-i]"), "{}", w.read("calls"));
+}
+
+/// Restart chosen once more while the box asks: the new box asks too.
+#[test]
+fn chosen_again_after_an_update_that_broke_off_it_asks_again() {
+    for verb in ["reboot", "logout"] {
+        let Some(mut w) = World::new() else { return };
+        let _l = limit(60, "chosen again");
+        let mut first = w.start_held(verb);
+        w.broken(true);
+        w.holds(&[]);
+        w.until(20, "the question", |w| w.says("This computer may not start again"));
+        let lines = w.read("box").lines().count();
+        let mut second = w.start(verb);
+        w.until(20, "the newer call's box", |w| w.read("box").lines().count() > lines);
+        assert!(w.says("This computer may not start again"), "{}", w.read("box"));
+        assert_eq!(w.ends(10, &mut first), 1);
+        w.waits(5, &mut second);
+        assert_eq!(w.read("calls").matches("notify-send").count(), 1, "the box is new, the news is not: {}", w.read("calls"));
+        w.press("anyway");
+        assert_eq!(w.ends(20, &mut second), 0);
+    }
+}
+
+/// busctl ends well and prints nothing, other words, or a list that is cut off in the update's entry.
+#[test]
+fn text_that_is_no_list_does_not_end_the_wait() {
+    let Some(mut w) = World::new() else { return };
+    let _l = limit(60, "no list");
+    let mut child = w.start_held("reboot");
+    let copy = r#""shutdown" "Minos" "Copying" "block" 1000 5"#;
+    for odd in ["", "Failed\n", &format!("a(ssssuu) 2 {copy} \"shutdown:sleep\" \"Softwa")] {
+        w.write("holds", odd);
+        w.waits(5, &mut child);
+        assert_eq!(w.read("box").lines().count(), 1, "{odd:?}: {}", w.read("box"));
+        // (an answer in between: a silence of ten seconds the box would say)
+        w.holds(&[UPDATE]);
+        w.waits(3, &mut child);
+    }
 }
 
 /// The login screen may not start on half of the graphics libraries, so signing out is no way on either.
@@ -500,15 +964,49 @@ fn after_an_update_that_broke_off_it_asks_and_without_the_box_a_notice_says_it()
 fn a_log_out_waits_for_a_systems_update_and_asks_after_one_that_broke_off() {
     let Some(mut w) = World::new() else { return };
     let _l = limit(60, "a log-out");
-    let mut child = w.start_held("logout", HALFWAY);
+    let mut child = w.start_held("logout");
     let warning = "Logging out now can end at a black screen and leave this computer unable to start.\tLog out anyway\t";
     assert!(w.read("box").contains(warning), "{}", w.read("box"));
+    w.broken(true);
     w.holds(&[]);
-    w.until(10, "the question", |w| w.read("box").contains("Logging out now can end at a black screen.\tLog out anyway\t"));
+    w.until(10, "the question", |w| {
+        w.read("box").contains(&format!("{BROKEN}Logging out now can end at a black screen.\tLog out anyway\t"))
+    });
+    w.until(5, "a notice of it", |w| w.read("calls").contains("[This computer may not start again]"));
     w.waits(12, &mut child);
-    w.write("answer", "cancel\n");
+    w.press("cancel");
     assert_eq!(w.ends(20, &mut child), 1);
     assert!(w.window.is_some());
+}
+
+/// Hibernate in the start menu asks through this too: a hibernated computer has to start again. Nothing is closed for it.
+#[test]
+fn hibernate_asks_after_an_update_that_broke_off_and_closes_nothing() {
+    let Some(mut w) = World::new() else { return };
+    let _l = limit(90, "hibernate");
+    let mut child = w.start_broken("hibernate");
+    assert!(w.read("box").contains("\tHibernating now can leave this computer unable to start.\tHibernate anyway\t"), "{}", w.read("box"));
+    w.holds(&[UPDATE]);
+    w.until(10, "the repair", |w| w.says("Programs are being updated\t61 of 290 are done. The computer hibernates when it is done."));
+    w.broken(false);
+    w.holds(&[]);
+    w.until(10, "its end", |w| w.says("The update has ended\tThe computer hibernates in a few seconds."));
+    assert_eq!(w.ends(30, &mut child), 0);
+    assert!(w.window.is_some() && !w.close_asked());
+    assert!(w.read("calls").ends_with(" systemctl [hibernate]\n"), "{}", w.read("calls"));
+    // its button, and a film that holds sleep by then: logind refuses, and a notice says why
+    let d = w.comp.dir.display().to_string();
+    w.stand_in("systemctl", &format!("#!/bin/sh\necho \"systemctl $*\" >> '{d}/calls'\nexit 1\n"));
+    let mut child = w.start_broken("hibernate");
+    w.press("anyway");
+    assert_eq!(w.ends(20, &mut child), 1);
+    let calls = w.read("calls");
+    assert!(calls.contains("\nsystemctl hibernate\n"), "{calls}");
+    assert!(
+        calls.ends_with("notify-send [-a] [Desktop] [-i] [dialog-information] [The computer stays awake] [The system refused it.]\n"),
+        "{calls}"
+    );
+    assert!(w.window.is_some() && !w.close_asked() && w.after_session().is_empty());
 }
 
 /// Sleep in the start menu while an update holds it: logind refuses, and a notice says why.
@@ -578,6 +1076,27 @@ fn an_idle_computer_that_an_update_holds_awake_is_locked_and_sleeps_later() {
     assert!(p.running(), "{}", p.log());
 }
 
+/// While something is left to repair, an idle computer sleeps and does not hibernate: it would have to start again.
+#[test]
+fn an_idle_computer_only_suspends_while_something_is_left_to_repair() {
+    let (Some(w), Some(idle)) = (World::new(), program("YGGDRASIL_TEST_IDLE")) else { return };
+    let _l = limit(60, "idle, and something to repair");
+    std::fs::write(w.path("home/.config/yggdrasil/idle.conf"), "mode = act\nhibernate = 2\nlights_off = no\n").unwrap();
+    w.broken(true);
+    let (path, note) = (w.path("bin").display().to_string(), w.path("note.json").display().to_string());
+    let no_bus = format!("unix:path={}", w.path("no-system-bus").display());
+    let env = [("PATH", path.as_str()), ("DBUS_SYSTEM_BUS_ADDRESS", &no_bus), ("YGGDRASIL_HOLD_NOTE", &note)];
+    let mut p = App::start(&w.comp, &idle, None, &env);
+    wait_for(&w.comp, &mut p, 30, "the sleep", |_| w.read("calls").contains(" systemctl ["));
+    assert!(w.read("calls").contains(" systemctl [suspend]\n"), "{}", w.read("calls"));
+    let log = std::fs::read_to_string(w.path("home/.local/state/yggdrasil/idle.log")).unwrap();
+    assert!(log.contains("suspend instead of hibernate: This computer may not start again"), "{log}");
+    // repaired: it hibernates again
+    w.broken(false);
+    w.comp.must("pointer 100 100");
+    wait_for(&w.comp, &mut p, 20, "the hibernation", |_| w.read("calls").contains(" systemctl [hibernate]\n"));
+}
+
 /// The box itself, drawn: it shows what is waited for, Enter alone does nothing, its button answers and Escape cancels.
 #[test]
 fn the_box_shows_what_is_waited_for_and_answers() {
@@ -589,7 +1108,7 @@ fn the_box_shows_what_is_waited_for_and_answers() {
             w.comp.screenshot("HEADLESS-1").save(&Path::new(&dir).join(format!("{name}.png")));
         }
     };
-    let drawn = |w: &World| w.comp.window("yggdrasil-logout").is_some_and(|b| b.size == (480, 270));
+    let drawn = |w: &World| w.comp.window("yggdrasil-logout").is_some_and(|b| b.size == SIZE);
     // it writes down what it says to the compositor
     let wire = format!("exec '{}' \"$@\" 2>> '{}'", polkit.display(), w.path("wire").display());
     w.stand_in("yggdrasil-polkit", &format!("#!/bin/sh\nexport WAYLAND_DEBUG=client\n{wire}\n"));
@@ -602,12 +1121,15 @@ fn the_box_shows_what_is_waited_for_and_answers() {
     w.waits(3, &mut child);
     // nothing new to say, nothing drawn
     let pictures = |w: &World| w.read("wire").matches(".commit()").count();
-    let before = pictures(&w);
-    w.waits(8, &mut child);
-    assert_eq!(pictures(&w) - before, 0, "{}", w.read("wire").lines().rev().take(20).collect::<Vec<_>>().join("\n"));
+    let still = |w: &mut World, child: &mut Child| {
+        let before = pictures(w);
+        w.waits(8, child);
+        assert_eq!(pictures(w) - before, 0, "{}", w.read("wire").lines().rev().take(20).collect::<Vec<_>>().join("\n"));
+    };
+    still(&mut w, &mut child);
     // the button at the bottom left: the box goes, polkit is asked (no password here), and the box is back
     let at = w.comp.window("yggdrasil-logout").unwrap().at;
-    w.comp.must(&format!("pointer {} {}", at.0 + 70, at.1 + 230));
+    w.comp.must(&format!("pointer {} {}", at.0 + 70, at.1 + SIZE.1 - 40));
     w.comp.must("click left");
     w.until(20, "polkit is asked", |w| w.read("calls").contains("pkcheck"));
     w.until(60, "the box again", drawn);
@@ -615,18 +1137,69 @@ fn the_box_shows_what_is_waited_for_and_answers() {
     let why = "why ".repeat(100);
     w.holds(&[&format!(r#""shutdown" "Another program with quite a long name for itself, much too long" "{why}" "block" 1000 99"#)]);
     shot(&w, "hold-other");
-    w.write("pacman.log", HALFWAY);
+    w.broken(true);
     w.holds(&[]);
     // the dock and Alt+Tab show the window by its title
     let titled = |w: &World, title: &str| w.comp.window("yggdrasil-logout").is_some_and(|b| b.title == title);
-    w.until(10, "the box's title", |w| titled(w, "The update may not have finished"));
-    w.waits(12, &mut child);
-    shot(&w, "hold-broke-off");
-    w.write("pacman.log", COMPLETED);
-    w.until(20, "the box's title at the end", |w| titled(w, "The update has ended"));
+    w.until(10, "the box's title", |w| titled(w, "This computer may not start again"));
+    w.waits(3, &mut child);
+    still(&mut w, &mut child);
+    shot(&w, "hold-broken");
+    // more than there is room for: nothing is drawn while it stands still, and the buttons stay
+    w.write("note.json", &NOTE.replace("what linux starts", &format!("what {}linux starts", "linux-with-a-long-name, ".repeat(30))));
+    w.waits(3, &mut child);
+    still(&mut w, &mut child);
+    shot(&w, "hold-broken-long");
+    w.broken(false);
+    w.until(20, "the box's title at the end", |w| titled(w, "Nothing is in the way any more"));
     shot(&w, "hold-ended");
     // cancelled in the last seconds
     w.comp.must("key Escape");
     assert_eq!(w.ends(20, &mut child), 1);
     assert!(w.window.is_some() && w.after_session().is_empty());
+}
+
+/// The largest text there is, where there is room for it, on a laptop's screen and on one that is too small for it: both buttons
+/// are in sight and answer, below a note with its command too.
+#[test]
+fn the_boxs_buttons_are_on_the_screen_with_the_largest_text() {
+    let whole = (f64::from(SIZE.0), f64::from(SIZE.1));
+    for (width, height) in [(1920.0, 1080.0), (1280.0, 720.0), (800.0, 480.0)] {
+        let (Some(mut w), Some(polkit)) = (World::on(&format!("{width}x{height}")), program("YGGDRASIL_TEST_POLKIT")) else { return };
+        let _l = limit(120, "the largest text");
+        std::fs::write(w.path("home/.config/yggdrasil/panel.conf"), "text_scale = 250\n").unwrap();
+        let wire = w.path("wire");
+        let text = format!("#!/bin/sh\nexport WAYLAND_DEBUG=client\nexec '{}' \"$@\" 2>> '{}'\n", polkit.display(), wire.display());
+        w.stand_in("yggdrasil-polkit", &text);
+        w.holds(&[UPDATE]);
+        let mut child = w.start("reboot");
+        for answer in ["anyway", "cancel"] {
+            w.until(60, "the box", |w| w.comp.window("yggdrasil-logout").is_some_and(|b| b.size.0 > 0));
+            w.waits(3, &mut child);
+            if let Some(dir) = std::env::var_os("YGGDRASIL_TEST_SHOTS") {
+                w.comp.screenshot("HEADLESS-1").save(&Path::new(&dir).join(format!("hold-250-{width}x{height}-{answer}.png")));
+            }
+            let b = w.comp.window("yggdrasil-logout").unwrap();
+            let [x, y, bw, bh] = [b.at.0, b.at.1, b.size.0, b.size.1].map(f64::from);
+            assert!(x >= 0.0 && y >= 0.0 && x + bw <= width && y + bh <= height, "{bw}x{bh} at {x},{y} on {width}x{height}");
+            // all of it is as large as fits; the middle of each button, from the bottom left and the bottom right
+            let drawn = f64::min(bw / whole.0, bh / whole.1);
+            let across = if answer == "anyway" { x + 96.0 * drawn } else { x + bw - 74.0 * drawn };
+            w.comp.must(&format!("pointer {} {}", across.round(), (y + bh - 38.0 * drawn).round()));
+            w.comp.must("click left");
+            if answer == "anyway" {
+                w.until(20, "polkit is asked", |w| w.read("calls").contains("pkcheck"));
+                w.broken(true);
+                w.holds(&[]);
+            } else {
+                assert_eq!(w.ends(20, &mut child), 1);
+            }
+        }
+        // where there is room it has that size from its first frame on
+        let wire = w.read("wire");
+        let mut sizes = wire.lines().filter(|l| l.contains("set_window_geometry")).peekable();
+        assert!(sizes.peek().is_some(), "nothing on the wire");
+        let other = sizes.find(|l| !l.contains(&format!("(0, 0, {}, {})", whole.0 * 2.5, whole.1 * 2.5)));
+        assert!(other.is_none() || height < 1080.0, "another size: {other:?}");
+    }
 }

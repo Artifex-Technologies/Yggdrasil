@@ -315,36 +315,65 @@ fn what_the_menu_starts_in_the_desktop_does_not_end_with_the_menus_window() {
     assert!(w.log("power").is_empty(), "the restart is the careful log-out's, once every window has closed");
 }
 
-/// On a console without the desktop: a restart that an update holds is refused, and the menu says why and stays. With a logind
-/// that does not answer it says that, and not that nothing holds.
+/// The menu on a console without the desktop, with these answers typed into it: what it said.
+fn menu(w: &World, typed: &[u8]) -> String {
+    use std::io::Write;
+    let mut c = Command::new(ME);
+    c.arg("menu")
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", w.dir.join("bin").display()))
+        .env("HOME", w.dir.join("home"))
+        .env("XDG_RUNTIME_DIR", w.dir.join("run"))
+        .env("YGGDRASIL_SAFE_KEPT", w.dir.join("kept"))
+        .env("YGGDRASIL_SYSTEMCTL", w.dir.join("bin/fake-power"))
+        .env("YGGDRASIL_HOLD_PROGRESS", w.dir.join("log/state.json"))
+        .env("YGGDRASIL_HOLD_NOTE", w.dir.join("log/note.json"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let mut c = start(&mut c);
+    c.stdin.take().unwrap().write_all(typed).unwrap();
+    String::from_utf8_lossy(&c.wait_with_output().unwrap().stdout).into_owned()
+}
+
+/// What the operating system leaves when this computer may not start again.
+const NOTE: &str = r#"{"command":"run0 labyrinth-package-hold repair","packages":["linux"],"text":"The last update did not finish what linux starts with.","title":"This computer may not start again"}"#;
+
+/// A restart from there that an update holds is refused, and the menu says why and stays, also while the note of the last update is
+/// there. With a logind that does not answer it says that, and not that nothing holds.
 #[test]
 fn a_restart_from_the_console_that_an_update_holds_says_so() {
-    use std::io::Write;
     for (name, why) in [("menu-held", "Programs are being updated."), ("menu-silent", "The system does not answer.")] {
         let w = World::new(name, true);
         w.write("holds", "a(ssssuu) 1 \"shutdown:sleep\" \"Software update\" \"Busy\" \"block\" 0 4711\n");
         if name == "menu-silent" {
             w.tool("bin", "busctl", "#!/bin/sh\nexit 1\n");
+        } else {
+            w.write("note.json", NOTE);
         }
-        let mut c = Command::new(ME);
-        c.arg("menu")
-            .env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", w.dir.join("bin").display()))
-            .env("HOME", w.dir.join("home"))
-            .env("XDG_RUNTIME_DIR", w.dir.join("run"))
-            .env("YGGDRASIL_SAFE_KEPT", w.dir.join("kept"))
-            .env("YGGDRASIL_SYSTEMCTL", w.dir.join("bin/fake-power"))
-            .env("YGGDRASIL_HOLD_PROGRESS", w.dir.join("log/state.json"))
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped());
-        let mut c = start(&mut c);
-        c.stdin.take().unwrap().write_all(b"5\nq\n").unwrap();
-        let out = c.wait_with_output().unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
+        let text = menu(&w, b"5\nq\n");
         assert_eq!(w.log("power"), ["reboot"]);
         assert!(text.contains(&format!("Not restarted. {why}\n")), "{text}");
         assert_eq!(text.matches("Your choice: ").count(), 2, "the menu stays: {text}");
     }
+}
+
+/// The last update left something to repair: the menu says so, with the command to copy by hand, and restarts only on a yes.
+#[test]
+fn a_restart_from_the_console_asks_after_an_update_that_broke_off() {
+    let w = World::new("menu-broken", true);
+    w.write("note.json", NOTE);
+    let text = menu(&w, b"5\n\nq\n");
+    let words = "This computer may not start again. The last update did not finish what linux starts with.\n\
+                 To repair it, run this in a terminal:\n\n    run0 labyrinth-package-hold repair\n\n\
+                 Type yes to restart all the same: ";
+    assert!(text.contains(words), "{text}");
+    assert!(w.log("power").is_empty() && text.matches("Your choice: ").count() == 2, "{text}");
+    menu(&w, b"5\nyes\n");
+    assert_eq!(w.log("power"), ["reboot"]);
+    // refused for another reason than the note
+    w.tool("bin", "fake-power", "#!/bin/sh\nexit 1\n");
+    let text = menu(&w, b"5\nyes\nq\n");
+    assert!(text.contains("Not restarted. The system refused it.\n"), "{text}");
 }
 
 /// With "Connect before sign-in" off, Heimdall's gate holds networking off until a sign-in and switches it on a moment

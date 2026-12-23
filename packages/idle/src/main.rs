@@ -265,14 +265,23 @@ impl App {
                 Some(p) => p.set(&self.globals, &self.qh, false),
                 None => log("cannot turn the displays off: the compositor lacks output-power management"),
             },
-            Step::Suspend | Step::Hibernate => match hold::sleep(step.name()) {
-                Ok(()) if again.is_some() => log(&format!("{}, now that nothing holds it", step.name())),
-                Ok(()) => {}
-                Err(held) => {
-                    self.later = again;
-                    self.stays_awake(step, &held.why());
+            Step::Suspend | Step::Hibernate => {
+                // what the last update left: a hibernated computer would have to start again
+                let left = if step == Step::Hibernate { hold::only_suspend(std::path::Path::new("/")) } else { None };
+                let verb = if left.is_some() { "suspend" } else { step.name() };
+                let instead = left.map(|note| format!("suspend instead of hibernate: {}", note.title));
+                if let (Some(line), None) = (&instead, &again) {
+                    log(line);
                 }
-            },
+                match hold::sleep(verb) {
+                    Ok(()) if again.is_some() => log(&format!("{}, now that nothing holds it", instead.as_deref().unwrap_or(verb))),
+                    Ok(()) => {}
+                    Err(why) => {
+                        self.later = again;
+                        self.stays_awake(step, &why);
+                    }
+                }
+            }
             Step::Dim => match self.dimmer.as_mut() {
                 Some(d) => d.show(&self.globals, &self.qh, dim::alpha_for(self.conf.dim_level)),
                 None => log("cannot dim: the compositor lacks layer-shell or viewporter"),
