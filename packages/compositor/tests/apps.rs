@@ -3577,7 +3577,8 @@ impl Asked {
         while !done(self) {
             if !self.p.running() || Instant::now() > deadline {
                 self.shot(std::thread::current().name().unwrap_or("question"));
-                panic!("{what}: cards {:?}, layers {:?}\nthe panel's log:\n{}", self.cards(), self.comp.layers(), self.p.log());
+                let (cards, sounds) = (self.cards(), self.sounds());
+                panic!("{what}: cards {cards:?}, {sounds} sounds, layers {:?}\nthe panel's log:\n{}", self.comp.layers(), self.p.log());
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -3683,6 +3684,8 @@ struct Caller {
     serial: u32,
     /// the panel's signals to it: which, about which notification, and what it says
     heard: Vec<(String, u32, String)>,
+    /// what its questions sound like: a file of the test's (the panel's own sound is not installed everywhere)
+    sound: String,
 }
 
 /// A number and a text as D-Bus writes them: from the next multiple of 4, the text after its length and before a zero.
@@ -3705,7 +3708,9 @@ impl Drop for Caller {
 
 impl Caller {
     fn new(bus: &Bus) -> Caller {
-        let mut s = UnixStream::connect(bus.address.strip_prefix("unix:path=").unwrap()).unwrap();
+        let socket = Path::new(bus.address.strip_prefix("unix:path=").unwrap());
+        let sound = socket.with_file_name("ding.oga").display().to_string();
+        let mut s = UnixStream::connect(socket).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let uid: String = unsafe { libc::getuid() }.to_string().bytes().map(|b| format!("{b:02x}")).collect();
         s.write_all(format!("\0AUTH EXTERNAL {uid}\r\n").as_bytes()).unwrap();
@@ -3713,7 +3718,7 @@ impl Caller {
         bus.read_line(&mut answer).unwrap();
         assert!(answer.starts_with("OK "), "{answer}");
         bus.get_mut().write_all(b"BEGIN\r\n").unwrap();
-        let mut c = Caller { bus, serial: 0, heard: vec![] };
+        let mut c = Caller { bus, serial: 0, heard: vec![], sound };
         c.on_bus("Hello", "", vec![]);
         c
     }
@@ -3809,13 +3814,19 @@ impl Caller {
         buttons.iter().flat_map(|b| b.split('=')).for_each(|t| put_text(&mut actions, t));
         put_num(&mut m, actions.len() as u32);
         m.extend(actions);
-        // no question is a quiet one (its urgency: 0)
-        put_num(&mut m, if waits { 0 } else { 16 });
-        m.resize(m.len().next_multiple_of(8), 0);
-        if !waits {
-            put_text(&mut m, "urgency");
-            m.extend([1, b'y', 0, 0]);
+        let mut hints = vec![];
+        if waits {
+            put_text(&mut hints, "sound-file");
+            hints.extend([1, b's', 0]);
+            put_text(&mut hints, &self.sound);
+        } else {
+            // no question is a quiet one (its urgency: 0)
+            put_text(&mut hints, "urgency");
+            hints.extend([1, b'y', 0, 0]);
         }
+        put_num(&mut m, hints.len() as u32);
+        m.resize(m.len().next_multiple_of(8), 0);
+        m.extend(hints);
         put_num(&mut m, if waits { 0 } else { u32::MAX });
         let answer = self.call([NOTIFICATIONS, "/org/freedesktop/Notifications"], "Notify", "susssasa{sv}i", m);
         u32::from_le_bytes(answer.try_into().unwrap())
