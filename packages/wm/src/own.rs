@@ -78,6 +78,11 @@ impl Own {
         screens
     }
 
+    pub fn shown_for(&self, screen: &str) -> Option<Duration> {
+        let answer = plain_word(screen).then(|| self.ask(&format!("shown {screen}")).ok())??;
+        answer.first()?.parse().ok().map(Duration::from_millis)
+    }
+
     pub fn cursor(&self) -> Option<(f64, f64)> {
         let l = self.ask("cursor").ok()?;
         let (x, y) = l.first()?.split_once(' ')?;

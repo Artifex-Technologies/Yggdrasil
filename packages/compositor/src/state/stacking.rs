@@ -105,18 +105,26 @@ impl App {
         let on_layer = |layer: Layer| {
             let map = layer_map_for_output(&output);
             let local = pos - origin.to_f64();
-            let l = map.layer_under(layer, local)?;
-            let geo = map.layer_geometry(l)?;
-            let (s, p) = l.surface_under(local - geo.loc.to_f64(), WindowSurfaceType::ALL)?;
-            Some(Under::Layer(l.clone(), layer, s, (p + geo.loc + origin).to_f64()))
+            // (one that lets the pointer through there leaves it to the next one under it)
+            let mut from_the_front = map.layers_on(layer).rev();
+            from_the_front.find_map(|l| {
+                let geo = map.layer_geometry(l)?;
+                let (s, p) = l.surface_under(local - geo.loc.to_f64(), WindowSurfaceType::ALL)?;
+                Some(Under::Layer(l.clone(), layer, s, (p + geo.loc + origin).to_f64()))
+            })
         };
         if let Some(u) = on_layer(Layer::Overlay).or_else(|| if full { None } else { on_layer(Layer::Top) }) {
             return Some(u);
         }
-        if let Some(u) = self.space.elements().rev().find_map(|w| self.window_part(w, pos)) {
+        if let Some(u) = self.window_under(pos) {
             return Some(u);
         }
         if full { on_layer(Layer::Top) } else { None }.or_else(|| on_layer(Layer::Bottom)).or_else(|| on_layer(Layer::Background))
+    }
+
+    /// The part of the frontmost window at `pos`, whatever lies over the windows there.
+    pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<Under> {
+        self.space.elements().rev().find_map(|w| self.window_part(w, pos))
     }
 
     /// The part of one window at `pos`: its controls (drawn over its picture), its picture or menus, its grips (outside it).

@@ -244,14 +244,20 @@ fn expand(p: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(p.replace("%h", &home))
 }
 
-/// The folders the integration files of the add-ons and the assistant are read from: the system's, or only the one
+/// The folders the integration files (the add-ons' and the ones `integration` finds) are read from: the system's, or only the one
 /// `YGGDRASIL_PANEL_ADDONS` names (the tests' own: a panel under test never runs the computer's add-ons, which may reach the
-/// network, nor its assistant).
-pub fn integration_dirs() -> Vec<std::path::PathBuf> {
+/// network, nor hears its security monitor).
+fn integration_dirs() -> Vec<std::path::PathBuf> {
     match std::env::var_os("YGGDRASIL_PANEL_ADDONS") {
         Some(dir) => vec![dir.into()],
         None => vec![yggdrasil_conf::dirs::system_data().join("integrations"), yggdrasil_conf::dirs::system_config().join("integrations")],
     }
+}
+
+/// The operating system's integration of `kind` that the panel uses itself: its security monitor ("security"), its assistant, its
+/// app launcher ("apps").
+pub fn integration(kind: &str) -> Option<yggdrasil_conf::integrations::Integration> {
+    yggdrasil_conf::integrations::all_in(&integration_dirs()).into_iter().find(|i| i.kind == kind)
 }
 
 /// The installed add-ons, less the ones hidden in Settings.

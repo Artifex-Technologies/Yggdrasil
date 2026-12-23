@@ -30,12 +30,14 @@
 //! (`closest_mode`): Settings writes 60 for a panel's 60.003 Hz.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use smithay::desktop::{layer_map_for_output, LayerSurface};
 use smithay::output::{Mode, Output, Scale};
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::wayland_server::backend::GlobalId;
 use smithay::utils::{Logical, Point, Rectangle, Transform};
+use smithay::wayland::shell::wlr_layer::Layer;
 
 use crate::state::{self, App};
 
@@ -52,6 +54,8 @@ pub struct Head {
     pub fixed_at: Option<Point<i32, Logical>>,
     /// on although Settings' file has it off, since no other screen had a link (`stand_in`)
     stands_in: bool,
+    /// since when it shows the session; None: it does not (`note_shown`)
+    pub shown_since: Option<Instant>,
 }
 
 /// What one screen is to be.
@@ -358,7 +362,7 @@ impl App {
     /// out first, at the left: also when it comes back after the lid.
     pub fn add_output(&mut self, output: Output, default_scale: f64) {
         let name = output.name();
-        let mut new = Head { output, enabled: false, global: None, default_scale, fixed_at: None, stands_in: false };
+        let mut new = Head { output, enabled: false, global: None, default_scale, fixed_at: None, stands_in: false, shown_since: None };
         let mut to_be = self.as_they_are();
         let at = match to_be.iter().position(|(h, _)| h.output.name() == name) {
             Some(i) => {
@@ -393,6 +397,27 @@ impl App {
                 app.stand_in(&o);
                 TimeoutAction::Drop
             });
+        }
+    }
+
+    /// After every pass of the loop: since when each screen shows the session (`shown` on the control socket). It does not while it
+    /// is off or another terminal has it, or covered by the lock screen or by a program of ours that covers all of it: the idle watch
+    /// (dimmed or black), the splash (after sign-in, or as the screensaver), and the screenshot and the colour picker, which show it
+    /// frozen. Nor does it with something drawn over every panel (`scene`): the window switcher, its hint, the question of an empty
+    /// desktop, what is being dragged, or an X11 menu where it lies over the Overlay layer (alerts; some menus stay for hours).
+    pub fn note_shown(&mut self) {
+        let covers =
+            |l: &LayerSurface| matches!(l.namespace(), "yggdrasil-dim" | "yggdrasil-splash" | "yggdrasil-shot" | "yggdrasil-colorpicker");
+        let away = self.locked || self.session_paused || self.drag_icons().next().is_some();
+        let own = [self.switcher.as_ref().map(|s| &s.output), self.hint.as_ref().map(|h| &h.output), self.chooser.map(|_| &self.output)];
+        let menus: Vec<_> = self.overlays.iter().filter(|x| x.wl_surface().is_some()).map(|x| x.last_configure()).collect();
+        for h in &mut self.heads.list {
+            let lit = h.enabled && self.power.is_on(&h.output);
+            let (map, at) = (layer_map_for_output(&h.output), h.output.current_location());
+            let alerts = || map.layers_on(Layer::Overlay).filter_map(|l| map.layer_geometry(l));
+            let under_menu = || alerts().any(|a| menus.iter().any(|m| m.overlaps(Rectangle::new(a.loc + at, a.size))));
+            let shows = lit && !away && !own.contains(&Some(&h.output)) && !map.layers().any(covers) && !under_menu();
+            h.shown_since = shows.then(|| h.shown_since.unwrap_or_else(Instant::now));
         }
     }
 

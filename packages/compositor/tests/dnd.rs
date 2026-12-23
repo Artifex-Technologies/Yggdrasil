@@ -568,12 +568,14 @@ fn a_finger_drag_the_touchscreen_cancels_ends_with_its_icon() {
     s.roundtrip();
     assert_eq!(icon_at(&comp, RGB_RED), Some((x, y)), "the drag's icon under the finger");
     assert_eq!(comp.must("pointer-look"), pointer, "the pointer as it was, not a drag's closed hand");
+    assert_eq!(comp.must("shown HEADLESS-1"), ["0"], "the icon lies over every panel: none counts as seen meanwhile");
 
     // the touchscreen cancels the finger: the drag ends, and its icon with it
     comp.must("touch-cancel");
     until(&mut [&mut s], "the dragging program told its drag is cancelled", |l| l.cancelled);
     assert_eq!(icon_at(&comp, RGB_RED), None, "the icon gone with the drag");
     assert_eq!(comp.must("pointer-look"), pointer, "the pointer still as it was");
+    assert_ne!(comp.must("shown HEADLESS-1"), ["0"], "the panels in sight again");
 }
 
 /// The session locks in the middle of a drag, made with the mouse or with a finger: the drag ends there. The dragging program is
