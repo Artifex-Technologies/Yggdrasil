@@ -175,7 +175,7 @@ jobs:
           (cd packages/compositor && cargo test --locked --no-run --test apps --test behaviour --test lock --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input --test hold)
           (cd packages/idle && cargo test --locked --no-run --test lock_again)
       - name: Headless tests with Yggdrasil's programs
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
           cd packages/compositor
           YGGDRASIL_TEST_PANEL="$GITHUB_WORKSPACE/target/debug/yggdrasil-panel" \

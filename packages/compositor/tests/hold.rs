@@ -22,16 +22,6 @@ use common::*;
 const UPDATE: &str =
     r#""shutdown:sleep:handle-lid-switch" "Software update" "Programs are being installed, updated or removed." "block" 0 4711"#;
 
-/// The program a variable names; None (a skipped test) without it, unless YGGDRASIL_TEST_APPS_REQUIRED is set.
-fn program(var: &str) -> Option<PathBuf> {
-    let p = std::env::var_os(var).map(PathBuf::from);
-    assert!(p.is_some() || std::env::var_os("YGGDRASIL_TEST_APPS_REQUIRED").is_none(), "{var} is not set");
-    if p.is_none() {
-        eprintln!("skipped: {var} is not set");
-    }
-    p
-}
-
 /// A session with one window, whose program closes when it is asked to, and the made-up system around yggdrasil-logout.
 struct World {
     comp: Compositor,
