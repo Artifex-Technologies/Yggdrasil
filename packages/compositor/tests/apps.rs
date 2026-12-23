@@ -12,6 +12,7 @@
 //!   YGGDRASIL_TEST_CLOSE     target/debug/yggdrasil-close (packages/wm)
 //!   YGGDRASIL_TEST_LOGOUT    target/debug/yggdrasil-logout (packages/wm); it runs with stand-ins for systemd-cat, notify-send,
 //!                            loginctl and systemctl as its only PATH, so it never locks or stops anything of the real desktop
+//!   YGGDRASIL_TEST_IDLE      target/debug/yggdrasil-idle
 //!   YGGDRASIL_TEST_ARGUS_APP, YGGDRASIL_TEST_FLIPPER_FAKE
 //!                            the Argus repository's argus-app and flipper-fake (argus-tools/target/debug); the smoke test of the
 //!                            Argus app runs against the fake Flipper on a Unix socket only. Both are optional even in CI (they come
@@ -788,6 +789,34 @@ fn the_lock_screen_covers_both_outputs_and_unlocks_with_the_password() {
     c.roundtrip();
     assert_eq!(c.state.keys.len(), 2, "typing reaches the window again");
     assert!(comp.screenshot("HEADLESS-1").count((0, 0, 1280, 720), RGB_BLUE) > 0);
+}
+
+/// yggdrasil-idle turns off every screen that is there after the idle time, also one plugged in after it started (a dock's), and
+/// all of them on again at the first input. What a run that ended had turned off, the next one turns on.
+#[test]
+fn a_screen_plugged_in_later_goes_off_and_on_with_the_others() {
+    let Some(bin) = program("YGGDRASIL_TEST_IDLE") else { return };
+    let comp = Compositor::start(&[]);
+    let conf = comp.dir.join("home/.config/yggdrasil");
+    std::fs::create_dir_all(&conf).unwrap();
+    // the screens after two seconds and nothing else (the lights would be the computer's own)
+    std::fs::write(conf.join("idle.conf"), "mode = act\ndisplay_off = 2\nlights_off = no\n").unwrap();
+    // no system bus: the program under test holds nothing and hears nothing of the computer's own sleep and lock
+    let no_bus = format!("unix:path={}", comp.dir.join("no-system-bus").display());
+    let start = || App::start(&comp, &bin, None, &[("DBUS_SYSTEM_BUS_ADDRESS", &no_bus)]);
+    let off = |comp: &Compositor| comp.must("outputs").iter().filter(|l| l.contains(" power=off")).count();
+    let mut idle = start();
+    wait_for(&comp, &mut idle, 20, "the first screen to go off", |c| off(c) == 1);
+    comp.must("add-output 1280x720");
+    comp.must("pointer 100 100");
+    wait_for(&comp, &mut idle, 10, "both screens to be on", |c| off(c) == 0);
+    wait_for(&comp, &mut idle, 20, "both screens to go off", |c| off(c) == 2);
+    comp.must("pointer 200 200");
+    wait_for(&comp, &mut idle, 10, "both screens to come on again", |c| off(c) == 0);
+    wait_for(&comp, &mut idle, 20, "both screens to go off once more", |c| off(c) == 2);
+    drop(idle);
+    let mut idle = start();
+    wait_for(&comp, &mut idle, 10, "the next run to turn them on", |c| off(c) == 0);
 }
 
 /// Settings > Accessibility reaches the bar (YGG-29): at a text size of 150 % it is half as tall again and reserves that, high

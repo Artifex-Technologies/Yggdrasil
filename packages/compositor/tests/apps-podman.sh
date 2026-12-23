@@ -9,9 +9,10 @@
 #   packages/compositor/tests/apps-podman.sh [cargo test filters...]
 #
 # Builds what it needs first (debug): the compositor and its tests, the panel, Settings, yggdrasil-snap, yggdrasil-close and
-# yggdrasil-logout (packages/wm), and the lock screen with --features test-auth in a folder of its own (target/test-auth), so
-# the normal build of the lock is never the test one; and draws Yggdrasil's cursor theme with ygg-cursors (packages/theme) into
-# target/test-cursors, for the pointer test. YGGDRASIL_TEST_SHOTS=FOLDER keeps the panel's screenshots there to look at.
+# yggdrasil-logout (packages/wm), yggdrasil-idle, and the lock screen with --features test-auth in a folder of its own
+# (target/test-auth), so the normal build of the lock is never the test one; and draws Yggdrasil's cursor theme with ygg-cursors
+# (packages/theme) into target/test-cursors, for the pointer test. YGGDRASIL_TEST_SHOTS=FOLDER keeps the panel's screenshots
+# there to look at.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,6 +29,7 @@ command -v podman >/dev/null || { echo "apps-podman: podman is not installed" >&
 (cd "$repo/packages/panel" && cargo build --locked)
 (cd "$repo/packages/settings" && cargo build --locked)
 (cd "$repo/packages/wm" && cargo build --locked)
+(cd "$repo/packages/idle" && cargo build --locked)
 (cd "$repo/packages/lock" && cargo build --locked --features test-auth --target-dir "$target/test-auth" --bin yggdrasil-lock)
 (cd "$repo/packages/theme" && cargo build --locked --bin ygg-cursors)
 [ -f "$target/test-cursors/Yggdrasil/cursors/default" ] || "$target/debug/ygg-cursors" "$target/test-cursors/Yggdrasil" >/dev/null
@@ -74,6 +76,7 @@ for t in $tests; do
         -e YGGDRASIL_TEST_SNAP=/target/debug/yggdrasil-snap \
         -e YGGDRASIL_TEST_CLOSE=/target/debug/yggdrasil-close \
         -e YGGDRASIL_TEST_LOGOUT=/target/debug/yggdrasil-logout \
+        -e YGGDRASIL_TEST_IDLE=/target/debug/yggdrasil-idle \
         -e YGGDRASIL_TEST_CURSORS=/target/test-cursors \
         -e YGGDRASIL_TEST_APPS_REQUIRED=1 "${shots[@]}" \
         "$image" "/target/$rel" --test-threads=2 "$@" || status=1
