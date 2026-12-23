@@ -595,6 +595,12 @@ fn critical_alerts_from_before_the_sign_in_pop_up_once() {
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 
+/// What `pid` started that has ended and was not collected (/proc/PID/stat).
+fn uncollected(pid: u32) -> Vec<String> {
+    let all = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok());
+    all.filter(|s| s.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with(&format!("Z {pid} ")))).collect()
+}
+
 /// YGG-320: while a full-screen window (a game's stand-in) has the focus, a notification is kept without a pop-up and without its
 /// sound, and a pop-up on screen when it goes full screen is put away; a critical one and a question that waits for an answer
 /// come all the same, with their sound. Leaving full screen shows nothing old and keeps a question that is still up. A game on
@@ -719,6 +725,9 @@ fn a_full_screen_window_keeps_notifications_quiet() {
     comp.wait(10, "the window with the keyboard", |c| c.focus() == "window\ttest.game\tGame");
     assert!(comp.window("test.other").is_some_and(|w| w.has("fullscreen")));
     shows(&mut p, "while I work beside it", "1", &[], "-1");
+    // none of the players keeps its place in the list of processes
+    let pid = p.child.id();
+    wait_for(&comp, &mut p, 5, "every player that ended collected", |_| uncollected(pid).is_empty());
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 

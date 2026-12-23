@@ -99,7 +99,9 @@ held key, the dock's peek over a full-screen window, a drag to the notch, the do
 the clock wakes on the minute (every second only while seconds show), on a wall-clock timer armed each time for the first
 minute after the time shown, and reads the time from that timer's own clock (`packages/panel/src/clock.rs`: time(2) reads a
 coarser copy a kernel tick behind it, which kept the bar a minute late); the desktops, network and Bluetooth are read again when
-the compositor or NetworkManager and BlueZ signal a change; the add-ons, the volume and the brightness wait for theirs.
+the compositor or NetworkManager and BlueZ signal a change; the add-ons, the volume and the brightness wait for theirs. A
+program the panel starts and leaves alone (an app, a notification's sound) wakes it once, when it ends, to be collected
+(`packages/panel/src/started.rs`).
 Measured headless (the compositor's `--headless`, a private D-Bus, voluntary context switches from /proc): all its threads
 wake about 200 times a minute (about 100 with the screen-reader support off).
 `the_panel_ticks_only_while_something_goes_on` (`packages/compositor/tests/apps.rs`) holds it there. What still wakes it:
