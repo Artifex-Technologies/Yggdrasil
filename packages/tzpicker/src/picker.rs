@@ -4,6 +4,9 @@
 //! To screen readers: the search field "Search time zones", the list "Time zones" whose items are the rows (named after the
 //! zone, its UTC offset, cities and time the description, the chosen one selected), and the zoom buttons "Zoom in" and "Zoom
 //! out". The map is for the pointer only (no stop for Tab, nothing to a reader): the list and the search do what it does.
+//!
+//! With the keyboard: Enter in the search field picks the first zone it found and goes to it in the list, which is one stop for
+//! Tab (the arrow keys go from row to row, Enter or Space picks).
 
 use std::sync::Arc;
 
@@ -11,6 +14,7 @@ use eframe::egui::{
     self, text::LayoutJob, vec2, Align, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle,
     TextureOptions,
 };
+use yggdrasil_ui::focus;
 use yggdrasil_ui::theme::Palette;
 
 use crate::catalog::{utc_offset, Catalog};
@@ -50,6 +54,8 @@ pub struct Picker {
     texture: Option<(Drawn, TextureHandle)>,
     /// The zone chosen when last shown: the list scrolls to it and the map follows it when it changes.
     shown: Option<String>,
+    /// The search box has the keyboard once it is drawn (`take_keyboard`).
+    keyboard: bool,
 }
 
 const ROW: f32 = 46.0;
@@ -58,7 +64,12 @@ const AXIS: f32 = 38.0;
 
 impl Picker {
     pub fn new(catalog: Arc<Catalog>) -> Picker {
-        Picker { catalog, view: View::default(), search: String::new(), texture: None, shown: None }
+        Picker { catalog, view: View::default(), search: String::new(), texture: None, shown: None, keyboard: false }
+    }
+
+    /// The search box has the keyboard, for a page that just opened.
+    pub fn take_keyboard(&mut self) {
+        self.keyboard = true;
     }
 
     pub fn catalog(&self) -> &Catalog {
@@ -341,9 +352,17 @@ impl Picker {
                 .accessible_name("Search time zones")
             });
         let (search, search_h) = (search.inner, search.response.rect.height());
+        if std::mem::take(&mut self.keyboard) {
+            search.request_focus();
+        }
         let rows = cat.search(&self.search);
-        if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.search.trim().is_empty() {
-            picked = rows.first().map(|&(_, m)| cat.zones[m].id.clone());
+        let list = ui.scope_id();
+        let row_id = |g: usize| list.with(("tz-row", g));
+        if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            let typed = !self.search.trim().is_empty();
+            let to = rows.iter().find(|(g, _)| typed || Some(*g) == cur_group);
+            ui.memory_mut(|m| m.request_focus(to.map_or(search.id, |(g, _)| row_id(*g))));
+            picked = to.filter(|_| typed).map(|&(_, m)| cat.zones[m].id.clone());
         }
         ui.add_space(6.0);
         // the rows, under a heading for each offset
@@ -375,62 +394,87 @@ impl Picker {
             inner.add_space(10.0);
             inner.label(egui::RichText::new("No time zone matches").color(pal.dim));
         }
-        egui::ScrollArea::vertical().id_salt("tz-list").auto_shrink([false, false]).show_viewport(&mut inner, |ui, viewport| {
-            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
-                node.set_role(egui::Role::ListBox);
-                node.set_label("Time zones");
-            });
-            let width = ui.available_width();
-            let (all, _) = ui.allocate_exact_size(vec2(width, total), Sense::hover());
-            let origin = all.min;
-            if let Some(y) = scroll_to {
-                ui.scroll_to_rect(Rect::from_min_size(origin + vec2(0.0, y), vec2(width, ROW)), Some(Align::Center));
-            }
-            let first = items.partition_point(|(y, ..)| *y + ROW < viewport.min.y);
-            for &(y, row, off) in items[first.saturating_sub(1)..].iter().take_while(|(y, ..)| *y <= viewport.max.y) {
-                let r = Rect::from_min_size(origin + vec2(0.0, y), vec2(width, if row.is_some() { ROW } else { HEADER }));
-                let p = ui.painter();
-                let Some((g, m)) = row else {
-                    p.text(r.left_bottom() + vec2(8.0, -7.0), Align2::LEFT_BOTTOM, utc_offset(off), FontId::monospace(11.5), pal.dim);
-                    continue;
-                };
-                let gr = &cat.groups[g];
-                let chosen = cur_group == Some(g);
-                // the zone in use is what its row shows, unless a search found another city of it
-                let shows = if chosen && self.search.trim().is_empty() { cur.unwrap_or(m) } else { m };
-                let resp = ui.interact(r, ui.scope_id().with(("tz-row", g)), if opts.enabled { Sense::click() } else { Sense::hover() });
-                let body = r.shrink2(vec2(0.0, 2.0));
-                if chosen {
-                    p.rect_filled(body, CornerRadius::same(8), pal.select);
-                    p.rect_filled(
-                        Rect::from_min_size(body.min + vec2(0.0, 8.0), vec2(3.0, body.height() - 16.0)),
-                        CornerRadius::same(2),
-                        pal.highlight,
-                    );
-                } else if resp.hovered() && opts.enabled {
-                    p.rect_filled(body, CornerRadius::same(8), pal.hover);
-                }
-                let time = local_time(&cat.zones[shows].id, opts.clock_24h);
-                let detail = cat.row_detail(g, shows, 4);
-                // to screen readers an item of the list, named after the zone, the offset heading over it, the cities and the
-                // time the description, the chosen one selected
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListBoxOption, opts.enabled, &gr.name));
-                resp.ctx.accesskit_node_builder(resp.id, |node| {
-                    node.set_selected(chosen);
-                    node.set_description(row_said(off, &detail, &time));
+        let shown =
+            egui::ScrollArea::vertical().id_salt("tz-list").auto_shrink([false, false]).show_viewport(&mut inner, |ui, viewport| {
+                ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                    node.set_role(egui::Role::ListBox);
+                    node.set_label("Time zones");
                 });
-                let tg = one_line(ui, &time, FontId::monospace(12.0), pal.dim, 90.0);
-                let text_w = width - 30.0 - tg.size().x;
-                let t1 = one_line(ui, &gr.name, FontId::proportional(14.0), pal.text, text_w);
-                let t2 = one_line(ui, &detail, FontId::proportional(12.0), pal.dim, text_w);
-                p.galley(body.min + vec2(14.0, 5.0), t1, pal.text);
-                p.galley(body.min + vec2(14.0, 24.0), t2, pal.dim);
-                p.galley(Pos2::new(body.right() - 10.0 - tg.size().x, body.center().y - tg.size().y / 2.0), tg, pal.dim);
-                if resp.clicked() && (!chosen || shows != cur.unwrap_or(m)) {
-                    picked = Some(cat.zones[shows].id.clone());
+                let width = ui.available_width();
+                let (all, _) = ui.allocate_exact_size(vec2(width, total), Sense::hover());
+                let origin = all.min;
+                if let Some(y) = scroll_to {
+                    ui.scroll_to_rect(Rect::from_min_size(origin + vec2(0.0, y), vec2(width, ROW)), Some(Align::Center));
                 }
-            }
-        });
+                // the stop for Tab: the row that has the keyboard, else the one chosen; it is there out of sight too
+                let held = ui.memory(|m| m.focused());
+                let at = rows.iter().position(|(g, _)| held == Some(row_id(*g)));
+                let at = at.or_else(|| rows.iter().position(|(g, _)| Some(*g) == cur_group)).unwrap_or(0);
+                let stop = rows.get(at).map(|(g, _)| *g);
+                let mut stopped = None;
+                let first = items.partition_point(|(y, ..)| *y + ROW < viewport.min.y);
+                let seen = first.saturating_sub(1)..items.partition_point(|(y, ..)| *y <= viewport.max.y);
+                let stop_item = items.iter().position(|(_, row, _)| row.is_some_and(|(g, _)| Some(g) == stop));
+                for i in seen.clone().chain(stop_item.filter(|i| !seen.contains(i))) {
+                    let (y, row, off) = items[i];
+                    let r = Rect::from_min_size(origin + vec2(0.0, y), vec2(width, if row.is_some() { ROW } else { HEADER }));
+                    let p = ui.painter();
+                    let Some((g, m)) = row else {
+                        p.text(r.left_bottom() + vec2(8.0, -7.0), Align2::LEFT_BOTTOM, utc_offset(off), FontId::monospace(11.5), pal.dim);
+                        continue;
+                    };
+                    let gr = &cat.groups[g];
+                    let chosen = cur_group == Some(g);
+                    // the zone in use is what its row shows, unless a search found another city of it
+                    let shows = if chosen && self.search.trim().is_empty() { cur.unwrap_or(m) } else { m };
+                    let sense = match (opts.enabled, Some(g) == stop) {
+                        (true, true) => Sense::click(),
+                        (true, false) => Sense::CLICK,
+                        _ => Sense::hover(),
+                    };
+                    let resp = ui.interact(r, row_id(g), sense);
+                    let body = r.shrink2(vec2(0.0, 2.0));
+                    if chosen {
+                        p.rect_filled(body, CornerRadius::same(8), pal.select);
+                        p.rect_filled(
+                            Rect::from_min_size(body.min + vec2(0.0, 8.0), vec2(3.0, body.height() - 16.0)),
+                            CornerRadius::same(2),
+                            pal.highlight,
+                        );
+                    } else if resp.hovered() && opts.enabled {
+                        p.rect_filled(body, CornerRadius::same(8), pal.hover);
+                    }
+                    let time = local_time(&cat.zones[shows].id, opts.clock_24h);
+                    let detail = cat.row_detail(g, shows, 4);
+                    // to screen readers an item of the list, named after the zone, the offset heading over it, the cities and the
+                    // time the description, the chosen one selected
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListBoxOption, opts.enabled, &gr.name));
+                    resp.ctx.accesskit_node_builder(resp.id, |node| {
+                        node.set_selected(chosen);
+                        node.set_description(row_said(off, &detail, &time));
+                    });
+                    let tg = one_line(ui, &time, FontId::monospace(12.0), pal.dim, 90.0);
+                    let text_w = width - 30.0 - tg.size().x;
+                    let t1 = one_line(ui, &gr.name, FontId::proportional(14.0), pal.text, text_w);
+                    let t2 = one_line(ui, &detail, FontId::proportional(12.0), pal.dim, text_w);
+                    p.galley(body.min + vec2(14.0, 5.0), t1, pal.text);
+                    p.galley(body.min + vec2(14.0, 24.0), t2, pal.dim);
+                    p.galley(Pos2::new(body.right() - 10.0 - tg.size().x, body.center().y - tg.size().y / 2.0), tg, pal.dim);
+                    if resp.clicked() && (!chosen || shows != cur.unwrap_or(m)) {
+                        picked = Some(cat.zones[shows].id.clone());
+                    }
+                    if Some(g) == stop {
+                        stopped = Some(resp);
+                    }
+                }
+                if let Some(to) = stopped.and_then(|r| focus::line(&r, at, rows.len())) {
+                    ui.memory_mut(|m| m.request_focus(row_id(rows[to].0)));
+                }
+                focus::follow(ui)
+            });
+        if shown.inner {
+            ui.scroll_to_rect(outer, None);
+        }
         picked
     }
 }
@@ -464,6 +508,47 @@ pub fn local_time(id: &str, h24: bool) -> String {
 mod tests {
     use super::*;
     use egui::accesskit::{Action, Role};
+
+    /// The picker with the keyboard alone (YGG-283): the search field has it, Enter picks the first zone found and goes to its
+    /// row, the arrow keys go from row to row and pick nothing, Enter picks, and for Tab the list is one stop.
+    #[test]
+    fn a_zone_is_found_and_picked_with_the_keyboard() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let pal = yggdrasil_ui::theme::palette(true);
+        let mut picker = Picker::new(Arc::new(crate::catalog::tests::sample()));
+        picker.take_keyboard();
+        let mut zone = "America/Denver".to_string();
+        // the events, the frames until the list has scrolled, and then what has the keyboard
+        let mut after = |events: Vec<egui::Event>| {
+            let mut events = Some(events);
+            let mut at = String::new();
+            for _ in 0..4 {
+                let events = events.take().unwrap_or_default();
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 700.0)));
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+                    if let Some(picked) = picker.show(ui, &pal, &zone, Options::default()) {
+                        zone = picked;
+                    }
+                });
+                out.textures_delta.clear();
+                let update = out.platform_output.accesskit_update.expect("AccessKit is on");
+                let node = update.nodes.iter().find(|(id, _)| *id == update.focus);
+                at = node.and_then(|(_, n)| n.label()).unwrap_or_default().to_string();
+            }
+            (at, zone.clone())
+        };
+        let key = |key| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }];
+        let said = |at: &str, zone: &str| (at.to_string(), zone.to_string());
+        assert_eq!(after(vec![]), said("Search time zones", "America/Denver"));
+        after(vec![egui::Event::Text("utc+05".into())]);
+        assert_eq!(after(key(egui::Key::Enter)), said("India, Sri Lanka", "Asia/Kolkata"));
+        assert_eq!(after(key(egui::Key::ArrowDown)), said("Kathmandu", "Asia/Kolkata"));
+        assert_eq!(after(key(egui::Key::ArrowDown)), said("Kathmandu", "Asia/Kolkata"), "the last row found");
+        assert_eq!(after(key(egui::Key::Enter)), said("Kathmandu", "Asia/Kathmandu"));
+        assert_eq!(after(key(egui::Key::Home)), said("India, Sri Lanka", "Asia/Kathmandu"));
+        assert_eq!(after(key(egui::Key::Tab)), said("Zoom in", "Asia/Kathmandu"), "round to the first control");
+    }
 
     /// The picker to screen readers (YGG-269): the search field, the zoom buttons and the list "Time zones" by name, each row
     /// an item named after its zone, its offset, cities and time the description, the chosen one selected; the map is not in

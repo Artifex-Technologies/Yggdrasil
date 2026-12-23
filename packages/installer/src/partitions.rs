@@ -7,7 +7,10 @@ use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense, Stroke, Str
 use install_system::conf::Loader;
 use install_system::esp;
 use install_system::plan::BOOT_ROLE;
+use yggdrasil_ui::focus;
 use yggdrasil_ui::theme::Palette;
+
+use crate::keyboard::{entered, steady};
 
 const MIB: u64 = 1024 * 1024;
 const GB: u64 = 1024 * 1024 * 1024;
@@ -657,7 +660,10 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
 
     // the pieces as rows, to choose one: to screen readers the items of a list "Partitions", each named after its device (or
     // "New partition", "Free space") and size, what is on it and what it is used as the description, the one chosen selected
-    egui::ScrollArea::vertical().id_salt("parts").max_height(170.0).show(ui, |ui| {
+    // (each with an id after what it is: pieces come and go above it, and the keyboard stays with the piece)
+    let list = ui.scope_id();
+    let row = |key: &str| list.with(("piece", key));
+    let shown = egui::ScrollArea::vertical().id_salt("parts").max_height(170.0).show(ui, |ui| {
         crate::readers::list(ui, "Partitions");
         if let Some(p) = &problem {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| node.set_description(p.as_str()));
@@ -676,7 +682,8 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
                 .map(|u| format!("as {}{}", u.mount, if u.format.is_some() { ", formatted" } else { ", kept" }))
                 .unwrap_or_default();
             let on = m.selected.as_deref() == Some(&key);
-            let (r, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
+            let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+            let resp = ui.interact(r, row(&key), Sense::click());
             crate::readers::item(&resp, &format!("{what}, {}", size_text(size)), on);
             crate::readers::describe(&resp, &if role.is_empty() { sub.clone() } else { format!("{sub}, {role}") });
             if on {
@@ -714,29 +721,39 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
                 }
             }
         }
+        focus::follow(ui)
     });
+    if shown.inner {
+        ui.scroll_to_rect(shown.inner_rect, None);
+    }
     if let Some(p) = problem {
         ui.add_space(4.0);
         ui.add(egui::Label::new(RichText::new(p).color(pal.amber)).wrap());
     }
     ui.add_space(8.0);
 
+    // the place on the disk of a button that goes away with what it did
+    let mut gone: Option<u64> = None;
     // what can be done to the one selected
     match segs.iter().find(|s| Some(s.key()) == m.selected) {
         Some(Seg::Free { start, size }) => {
             let (start, size) = (*start, *size);
             ui.label(RichText::new("New partition in this free space").strong());
+            let mut sized = false;
             ui.horizontal(|ui| {
                 let label = ui.label("Size");
                 // the exact size of the gap is the most: "All of it" really takes all of it (not the whole GB below it)
                 let max = (size as f64 / GB as f64).max(0.3);
-                ui.add(egui::DragValue::new(&mut m.form_size).range(0.3..=max).speed(1.0).suffix(" GB").max_decimals(1))
-                    .labelled_by(label.id);
+                let field = ui.add(egui::DragValue::new(&mut m.form_size).range(0.3..=max).speed(1.0).suffix(" GB").max_decimals(1));
+                sized = entered(&field.labelled_by(label.id));
                 if ui.small_button("All of it").clicked() {
                     m.form_size = size as f64 / GB as f64;
                 }
             });
-            use_choice(ui, "new-use", &mut m.form_use, &mut m.form_fs, true, loader);
+            let uses = use_choice(ui, "new-use", &mut m.form_use, &mut m.form_fs, true, loader);
+            if sized {
+                uses.request_focus();
+            }
             if ui.button("Add this partition").clicked() {
                 let all = m.form_size >= size as f64 / GB as f64 - 0.05;
                 let bytes = if all { size } else { ((m.form_size * GB as f64) as u64 / MIB * MIB).min(size) };
@@ -746,6 +763,7 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
                 let u = (!m.form_use.is_empty()).then(|| Use { mount: m.form_use.clone(), format: Some(m.form_fs.clone()) });
                 m.set_use(&format!("new:{id}"), u);
                 m.selected = Some(format!("new:{id}"));
+                gone = Some(start);
             }
         }
         Some(Seg::New(n)) => {
@@ -761,6 +779,7 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
                 let id = n.id.clone();
                 m.create.retain(|c| c.id != id);
                 m.set_use(&key, None);
+                gone = Some(n.start);
             }
         }
         Some(Seg::Existing(p)) => {
@@ -795,6 +814,7 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
                     m.delete.push(p.number);
                     m.set_use(&p.path, None);
                     m.selected = None;
+                    gone = Some(p.start);
                 }
             }
         }
@@ -805,65 +825,91 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
         }
     }
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        let label = if m.new_table { "Keep the partition table" } else { "New partition table (erases the whole disk)" };
-        if ui.button(label).clicked() {
-            m.new_table = !m.new_table;
-            m.delete.clear();
-            m.create.clear();
-            m.uses.clear();
-            m.selected = None;
-        }
-        let deleted: Vec<String> = m.delete.iter().filter_map(|n| parts.iter().find(|p| p.number == *n).map(|p| p.path.clone())).collect();
-        if !deleted.is_empty() && ui.button(format!("Undo deleting {}", deleted.join(", "))).clicked() {
-            m.delete.clear();
-        }
+    steady(ui, "table", |ui| {
+        ui.horizontal(|ui| {
+            let label = if m.new_table { "Keep the partition table" } else { "New partition table (erases the whole disk)" };
+            if ui.button(label).clicked() {
+                m.new_table = !m.new_table;
+                m.delete.clear();
+                m.create.clear();
+                m.uses.clear();
+                m.selected = None;
+            }
+            let deleted: Vec<String> =
+                m.delete.iter().filter_map(|n| parts.iter().find(|p| p.number == *n).map(|p| p.path.clone())).collect();
+            if !deleted.is_empty() && ui.button(format!("Undo deleting {}", deleted.join(", "))).clicked() {
+                m.delete.clear();
+                gone = Some(0);
+            }
+        })
     });
+    // the keyboard goes to the piece that is in that place now
+    if let Some(at) = gone {
+        let segs = m.segments(disk_size, parts);
+        if let Some(s) = segs.iter().rfind(|s| s.start() <= at).or(segs.first()) {
+            ui.memory_mut(|mem| mem.request_focus(row(&s.key())));
+        }
+    }
+}
+
+/// A drop-down of the form's. Closed, it has the keyboard again, which egui leaves with the line that was picked. (A line picked
+/// closes it with `Ui::close`: by itself it closes only after a click of the mouse.)
+fn drop_down(ui: &mut egui::Ui, id: impl egui::AsIdSalt, width: f32, shown: &str, lines: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    let list = egui::ComboBox::from_id_salt(id).selected_text(shown).width(width).show_ui(ui, lines);
+    let button = list.response;
+    if list.inner.is_some() && !egui::ComboBox::is_open(ui.ctx(), button.id) {
+        button.request_focus();
+    }
+    button
 }
 
 /// "Use as" and, when it is made new, the file system. To screen readers the drop-downs are combo boxes named after the label
 /// before them ("Use as", "File system if formatted") or, beside "Use as", "File system". The uses are those for the OS's
-/// boot loader (`uses_for`).
-fn use_choice(ui: &mut egui::Ui, id: &str, mount: &mut String, fs: &mut String, formatting: bool, loader: Loader) {
-    ui.horizontal(|ui| {
+/// boot loader (`uses_for`). "Use as" is returned.
+fn use_choice(ui: &mut egui::Ui, id: &str, mount: &mut String, fs: &mut String, formatting: bool, loader: Loader) -> egui::Response {
+    let uses = ui.horizontal(|ui| {
         let label = ui.label("Use as");
         let shown = USES.iter().find(|(m, _, _)| m == mount).map(|(_, l, _)| *l).unwrap_or("Not used");
-        let combo = egui::ComboBox::from_id_salt(id).selected_text(shown).width(260.0).show_ui(ui, |ui| {
+        let uses = drop_down(ui, id, 260.0, shown, |ui| {
             for (m, label, opts) in uses_for(loader) {
                 if ui.selectable_label(*mount == m, label).clicked() {
                     *mount = m.to_string();
                     if !opts.contains(&fs.as_str()) {
                         *fs = opts.first().unwrap_or(&"").to_string();
                     }
+                    ui.close();
                 }
             }
         });
-        combo.response.labelled_by(label.id);
         let opts = fs_options(mount);
         if formatting && opts.len() > 1 {
-            let combo = egui::ComboBox::from_id_salt((id, "fs")).selected_text(fs_name(fs)).show_ui(ui, |ui| {
+            let combo = drop_down(ui, (id, "fs"), ui.spacing().combo_width, fs_name(&fs.clone()), |ui| {
                 for o in opts {
                     if ui.selectable_label(fs == o, fs_name(o)).clicked() {
                         *fs = o.to_string();
+                        ui.close();
                     }
                 }
             });
-            combo.response.accessible_name("File system");
+            combo.accessible_name("File system");
         }
+        uses.labelled_by(label.id)
     });
     if !formatting && fs_options(mount).len() > 1 {
         ui.horizontal(|ui| {
             let label = ui.label("File system if formatted");
-            let combo = egui::ComboBox::from_id_salt((id, "fs2")).selected_text(fs_name(fs)).show_ui(ui, |ui| {
+            let combo = drop_down(ui, (id, "fs2"), ui.spacing().combo_width, fs_name(&fs.clone()), |ui| {
                 for o in fs_options(mount) {
                     if ui.selectable_label(fs == o, fs_name(o)).clicked() {
                         *fs = o.to_string();
+                        ui.close();
                     }
                 }
             });
-            combo.response.labelled_by(label.id);
+            combo.labelled_by(label.id);
         });
     }
+    uses.inner
 }
 
 #[cfg(test)]

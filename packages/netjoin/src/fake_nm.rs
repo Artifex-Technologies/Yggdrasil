@@ -4,9 +4,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use zbus::blocking::Connection;
+use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
-use crate::join::Offer;
+use crate::join::{Offer, DEACTIVATED, FAILED, NO_SECRETS};
 
 pub const NM_PATH: &str = "/org/freedesktop/NetworkManager";
 pub const WIFI: u32 = 2;
@@ -14,8 +15,19 @@ pub const ACTIVATED: u32 = 2;
 
 pub type Asked = Arc<Mutex<Vec<(HashMap<String, HashMap<String, OwnedValue>>, String, String)>>>;
 
+/// The states a new connection goes through, and the reason its adapter fails with when it does.
+type Course = Arc<Mutex<(Vec<u32>, u32)>>;
+
 struct Nm {
     asked: Asked,
+    course: Course,
+    home: Offer,
+}
+
+/// Whether the real NetworkManager (1.58.1, read in a virtual machine with simulated Wi-Fi) takes this password. WPA2, WPA2 with
+/// WPA3, and a network out of sight: 8 to 63 bytes, or the 64 hex digits of a key. WPA3 alone: any.
+pub fn takes(password: &str, wpa3_alone: bool) -> bool {
+    wpa3_alone || matches!(password.len(), 8..=63) || (password.len() == 64 && password.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 #[zbus::interface(name = "org.freedesktop.NetworkManager")]
@@ -30,13 +42,20 @@ impl Nm {
         device: OwnedObjectPath,
         specific_object: OwnedObjectPath,
     ) -> (OwnedObjectPath, OwnedObjectPath) {
+        let ap = specific_object.as_str();
+        let wpa3_alone = matches!(ap, "/ap/1" | "/ap/2" | "/ap/5") && self.home == WPA3;
+        let password = connection.get("802-11-wireless-security").and_then(|s| s.get("psk")).and_then(|v| <&str>::try_from(v).ok());
+        if password.is_some_and(|p| !takes(p, wpa3_alone)) {
+            // no error for the caller: the profile is made, and its activation fails at once for want of a password
+            *self.course.lock().unwrap() = (vec![1, DEACTIVATED], NO_SECRETS);
+        }
         self.asked.lock().unwrap().push((connection, device.to_string(), specific_object.to_string()));
         (OwnedObjectPath::try_from("/s/new").unwrap(), OwnedObjectPath::try_from("/a/new").unwrap())
     }
 }
 
-/// An adapter: its type, last state reason, interface name, current address, driver and udev path.
-struct Device(u32, (u32, u32), &'static str, &'static str, &'static str, &'static str);
+/// An adapter: its type, interface name, current address, driver and udev path.
+struct Device(u32, &'static str, &'static str, &'static str, &'static str);
 
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Device")]
 impl Device {
@@ -44,25 +63,23 @@ impl Device {
     fn device_type(&self) -> u32 {
         self.0
     }
-    #[zbus(property)]
-    fn state_reason(&self) -> (u32, u32) {
-        self.1
-    }
+    #[zbus(signal)]
+    async fn state_changed(to: &SignalEmitter<'_>, new: u32, old: u32, reason: u32) -> zbus::Result<()>;
     #[zbus(property)]
     fn interface(&self) -> String {
-        self.2.into()
+        self.1.into()
     }
     #[zbus(property)]
     fn hw_address(&self) -> String {
-        self.3.into()
+        self.2.into()
     }
     #[zbus(property)]
     fn driver(&self) -> String {
-        self.4.into()
+        self.3.into()
     }
     #[zbus(property)]
     fn path(&self) -> String {
-        self.5.into()
+        self.4.into()
     }
 }
 
@@ -127,19 +144,26 @@ impl Ap {
     }
 }
 
-struct Active(Arc<Mutex<Vec<u32>>>);
+struct Active(Course, Asked);
 
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Connection.Active")]
 impl Active {
-    /// each read gives the next state of the list (the last one stays)
+    /// Each read gives the next state of the list (the last one stays). Before a failure is read its adapter has said why, in a
+    /// signal, and is disconnected again: as with the real one, that signal is the only place with the reason.
     #[zbus(property)]
-    fn state(&self) -> u32 {
-        let mut s = self.0.lock().unwrap();
-        if s.len() > 1 {
-            s.remove(0)
-        } else {
-            s[0]
+    async fn state(&self, #[zbus(connection)] bus: &zbus::Connection) -> u32 {
+        let (next, reason) = {
+            let mut course = self.0.lock().unwrap();
+            let next = if course.0.len() > 1 { course.0.remove(0) } else { course.0[0] };
+            (next, course.1)
+        };
+        if next == DEACTIVATED {
+            let device = self.1.lock().unwrap().last().unwrap().1.clone();
+            let to = SignalEmitter::new(bus, device).unwrap();
+            Device::state_changed(&to, FAILED, 60, reason).await.unwrap();
+            Device::state_changed(&to, 30, FAILED, 0).await.unwrap();
         }
+        next
     }
 }
 
@@ -153,11 +177,14 @@ impl Profile {
 }
 
 pub const WPA2: Offer = Offer { flags: 1, wpa_flags: 0, rsn_flags: 0x188 };
+pub const WPA3: Offer = Offer { flags: 1, wpa_flags: 0, rsn_flags: 0x488 };
+/// WPA2 and WPA3 at once.
+pub const MIXED: Offer = Offer { flags: 1, wpa_flags: 0, rsn_flags: 0x588 };
 
 /// A NetworkManager with a wired adapter and two Wi-Fi adapters (a built-in one, and a USB one plugged in after it). The
 /// built-in one hears two access points named "Home" (the second stronger), one "Other" and a weak "Far"; the USB one a
-/// weaker "Home", "Far" strongly and "Usb-Only". The new connection goes through `states`, and the adapters' last reason is
-/// `reason`.
+/// weaker "Home", "Far" strongly and "Usb-Only". The new connection goes through `states`, and fails with `reason` when it does;
+/// a password the real one does not take fails whatever they say.
 pub struct World {
     pub bus: Connection,
     _server: Connection,
@@ -174,22 +201,23 @@ pub fn world(states: Vec<u32>, reason: u32, home: Offer) -> World {
     let deleted = Arc::new(Mutex::new(false));
     let scans: Scans = Arc::default();
     let (asked2, deleted2, scans2) = (asked.clone(), deleted.clone(), scans.clone());
+    let course: Course = Arc::new(Mutex::new((states, reason)));
     let server = std::thread::spawn(move || {
         zbus::blocking::connection::Builder::unix_stream(a)
             .server(zbus::Guid::generate())
             .unwrap()
             .p2p()
-            .serve_at(NM_PATH, Nm { asked: asked2 })
+            .serve_at(NM_PATH, Nm { asked: asked2.clone(), course: course.clone(), home })
             .unwrap()
-            .serve_at("/d/eth", Device(1, (100, 0), "eth0", "02:00:00:00:00:10", "e1000e", "pci-0000:00:1f.6"))
+            .serve_at("/d/eth", Device(1, "eth0", "02:00:00:00:00:10", "e1000e", "pci-0000:00:1f.6"))
             .unwrap()
             .serve_at("/d/eth", Wired("02:00:00:00:00:10"))
             .unwrap()
-            .serve_at("/d/wlan", Device(WIFI, (30, reason), "wlan0", "02:00:00:00:00:99", "iwlwifi", "pci-0000:00:14.3"))
+            .serve_at("/d/wlan", Device(WIFI, "wlan0", "02:00:00:00:00:99", "iwlwifi", "pci-0000:00:14.3"))
             .unwrap()
             .serve_at("/d/wlan", Wireless(vec!["/ap/1", "/ap/2", "/ap/3", "/ap/4"], "02:00:00:00:00:01", "/d/wlan", scans2.clone(), false))
             .unwrap()
-            .serve_at("/d/usb", Device(WIFI, (30, reason), "wlan1", "02:00:00:00:00:98", "rtw88_8812au", "pci-0000:00:14.0-usb-0:2:1.0"))
+            .serve_at("/d/usb", Device(WIFI, "wlan1", "02:00:00:00:00:98", "rtw88_8812au", "pci-0000:00:14.0-usb-0:2:1.0"))
             .unwrap()
             .serve_at("/d/usb", Wireless(vec!["/ap/5", "/ap/6", "/ap/7"], "02:00:00:00:00:02", "/d/usb", scans2, true))
             .unwrap()
@@ -207,7 +235,7 @@ pub fn world(states: Vec<u32>, reason: u32, home: Offer) -> World {
             .unwrap()
             .serve_at("/ap/3", Ap(b"Other", 90, WPA2))
             .unwrap()
-            .serve_at("/a/new", Active(Arc::new(Mutex::new(states))))
+            .serve_at("/a/new", Active(course, asked2))
             .unwrap()
             .serve_at("/s/new", Profile(deleted2))
             .unwrap()
