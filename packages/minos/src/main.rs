@@ -5174,7 +5174,7 @@ impl eframe::App for App {
                 }
             };
             // an archive that is being read is not read a second time for its preview
-            let reading = self.panes[self.focus].cur().pending.is_some();
+            let reading = self.panes[self.focus].cur().pending.as_ref().is_some_and(|p| archive::split(&p.dir).is_some());
             if self.pv.key.as_ref() != Some(&want) && !reading {
                 self.pv.key = Some(want.clone());
                 // A drive selected in "This PC" gets a usage summary instead of a folder listing.

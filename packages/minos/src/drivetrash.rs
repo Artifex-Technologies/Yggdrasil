@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use eframe::egui::{self, RichText};
 use minos_core::fileops;
+use minos_core::places;
 use minos_core::trash::{self, Elsewhere};
 
 use crate::{Action, Palette};
@@ -40,10 +41,6 @@ fn lock(found: &Mutex<Found>) -> MutexGuard<'_, Found> {
     found.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn mounts() -> String {
-    std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default()
-}
-
 impl DriveTrashes {
     /// Once a frame, told whether the home trash is on the screen.
     pub fn tick(&mut self, ctx: &egui::Context, shown: bool) {
@@ -54,10 +51,10 @@ impl DriveTrashes {
         }
         if look {
             self.changed = false;
-            let far = trash::tops(&mounts()).1;
+            let far = trash::tops(&places::mountinfo()).1;
             // a folder that is gone takes its line along
             lock(&self.found).trashes.retain(|at, _| at.as_ref().is_none_or(|p| far.contains(p)));
-            self.look(ctx, None, |_| trash::elsewhere(&trash::tops(&mounts()).0));
+            self.look(ctx, None, |_| trash::elsewhere(&trash::tops(&places::mountinfo()).0));
             for p in far {
                 self.look(ctx, Some(p), |at| trash::elsewhere(at.as_slice()));
             }

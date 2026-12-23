@@ -504,6 +504,18 @@ fn with_a_slow_drive(d: &Path) {
     w.step("Properties", |w| w.act(vec![Action::Properties(0)]), |w| w.says("6 B (6 bytes)"));
     w.app.props = None;
     w.step("Refresh", |w| w.act(vec![Action::Reload]), |w| w.lists(&all));
+    w.step(
+        "a file chosen while the folder is read again",
+        |w| {
+            w.act(vec![Action::Reload]);
+            w.click(w.row(&start), Primary);
+            std::thread::sleep(later::MOMENT);
+            w.draw(vec![]);
+            let words: Vec<&str> = w.words.iter().map(|(w, _)| w.as_str()).collect();
+            assert!(w.says("Loading..."), "the preview goes on showing the file before: {words:?}");
+        },
+        |w| w.lists(&all) && w.says("Only in Proton Drive"),
+    );
     let (old, packed) = (letters.join("old"), letters.join("old/box.zip"));
     let in_it = packed.join("inside.txt");
     w.step("a folder with an archive", |w| w.act(vec![Action::Go(0, old.clone())]), |w| w.lists(&["bin", "box.zip"]));

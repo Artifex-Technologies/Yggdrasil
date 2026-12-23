@@ -1539,6 +1539,8 @@ pub(crate) mod tests {
                 false,
                 FileState::Failed("Heimdall's file guard could not unpack it: x".into()),
             ),
+            // all of it is there, and so is the note on what was not fully scanned
+            (Err(fileops::UNWRITTEN.to_string()), false, FileState::Unwritten),
             // a refusal's reason is in the pop-up only
             (Err("Heimdall refused it: too large when unpacked".to_string()), true, FileState::Failed("Not unpacked".into())),
         ] {
@@ -1552,12 +1554,14 @@ pub(crate) mod tests {
                 done: 4,
                 state: FileState::Copying,
             });
+            let there = result.is_ok() || want == FileState::Unwritten;
+            *j.prog.unscanned.lock().unwrap() = if there { vec!["/x/out/film.mkv".into()] } else { vec![] };
             j.finish_extract(&result, refused);
             let log = j.prog.log.lock().unwrap();
             let e = log.row(0).unwrap();
             assert_eq!(e.state, want);
-            assert_eq!(log.failures, u64::from(result.as_ref().is_err_and(|m| m != archive::STOPPED)));
-            assert_eq!(e.done == e.size, result.is_ok());
+            assert_eq!(log.failures, u64::from(matches!(want, FileState::Failed(_))));
+            assert_eq!((e.done == e.size, log.unscanned), (there, u64::from(there)), "{want:?}");
         }
     }
 
@@ -1726,22 +1730,24 @@ pub(crate) mod tests {
         assert_eq!(std::fs::metadata(d.join("out/f3.bin")).unwrap().len(), 1000);
         assert_eq!(t.q.iter().next().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state, FileState::Done);
         t.q.dismiss_finished();
-        // onto a stick: unpacked, and not done before it is written; Cancel ends the wait
-        let (answer, drive) = slow_stick();
-        let mut s = spec(&d, "x.zip");
-        s.dest = d.join("stick/new");
-        t.q.push(Job { drive, ..Job::extraction(s) });
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !t.totals().writing {
-            assert!(t.poll(&ctx).is_empty() && Instant::now() < deadline, "it did not wait for the drive");
-            std::thread::sleep(Duration::from_millis(5));
+        // onto a stick, extracted or pasted: unpacked, and not done before it is written; Cancel ends the wait
+        for put in [Put::Here, Put::Paste] {
+            let (answer, drive) = slow_stick();
+            let dest = d.join(format!("stick/{put:?}"));
+            t.q.push(Job { drive, ..Job::extraction(ExtractSpec { put, dest: dest.clone(), ..spec(&d, "x.zip") }) });
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !t.totals().writing {
+                assert!(t.poll(&ctx).is_empty() && Instant::now() < deadline, "{put:?} did not wait for the drive");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            cancel(&mut t);
+            let out = run_all(&mut t, &ctx);
+            assert!(out[0].stopped && dest.join("f3.bin").exists());
+            assert!(out[0].extracted.as_ref().unwrap().said().ends_with(fileops::EJECT_FIRST));
+            assert_eq!(t.q.iter().next().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state, FileState::Unwritten);
+            drop(answer);
+            t.q.dismiss_finished();
         }
-        cancel(&mut t);
-        let out = run_all(&mut t, &ctx);
-        assert!(out[0].stopped && d.join("stick/new/f3.bin").exists());
-        assert_eq!(t.q.iter().next().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state, FileState::Unwritten);
-        drop(answer);
-        t.q.dismiss_finished();
         // stopped: slow, into a folder it makes; the user's file next to it stays
         std::env::set_var("GUARD_FILES", "200");
         std::env::set_var("GUARD_PAUSE", "0.2");

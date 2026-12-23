@@ -849,15 +849,6 @@ fn move_free(from: &Path, to: &Path) -> Result<PathBuf, String> {
     crate::fileops::move_to_free_name(from, dir, &name).map_err(|e| format!("{}: {e}", to.display()))
 }
 
-/// The free space on the filesystem of `dir` for this user, when it can be read.
-fn free_space(dir: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-    // SAFETY: a valid NUL-terminated path and a zeroed struct statvfs fills in
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    (unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0).then(|| (st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
-}
-
 /// Refuses an allowed (large) extraction that does not fit: `need` from the listing (0 when unknown, then it goes ahead
 /// and the guard stops at a full disk as before), `free` on the destination.
 fn fits(need: u64, free: Option<u64>, dest: &Path) -> Result<(), String> {
@@ -1017,7 +1008,7 @@ pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -
     clear_stale_staging(dest);
     let stage = staging(dest);
     // an allowed run may unpack far more than the ordinary limits: refused at once when the listing says it cannot fit
-    let room = if x.allow_large { fits(bytes, free_space(dest), dest) } else { Ok(()) };
+    let room = if x.allow_large { fits(bytes, crate::places::space(dest).map(|(_, free)| free), dest) } else { Ok(()) };
     let unpacked = room.and_then(|()| match guard {
         None if list.stream() => sevenzip_single(archive, &stage, prog).map(|()| Unpacked::default()),
         None => sevenzip_extract(archive, &inner, &stage, prog).map(|()| Unpacked::default()),
@@ -1552,8 +1543,6 @@ pub(crate) mod tests {
         assert!(fits(5 << 30, Some(5 << 30), d).is_ok());
         assert!(fits(0, Some(0), d).is_ok(), "an unknown total goes ahead");
         assert!(fits(1, None, d).is_ok(), "so does an unreadable filesystem");
-        let s = Scratch::new("free-space");
-        assert!(free_space(&s.0).is_some_and(|f| f > 0));
     }
 
     #[test]

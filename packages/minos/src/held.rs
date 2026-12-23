@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek};
-use std::os::fd::{AsRawFd, IntoRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -110,7 +110,7 @@ fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     let _ = fs::remove_file(&half);
     let mut file = File::open(from)?;
     let seen = at_rest(&file)?;
-    copy(&mut file, &half, seen.at).and_then(close).and_then(|()| fs::rename(&half, to)).inspect_err(|_| {
+    copy(&mut file, &half, seen.at).and_then(fileops::close).and_then(|()| fs::rename(&half, to)).inspect_err(|_| {
         let _ = fs::remove_file(&half);
     })?;
     // the new name has to be on the disk before the old one goes
@@ -130,15 +130,6 @@ fn copy(from: &mut File, to: &Path, at: SystemTime) -> io::Result<File> {
     to.set_modified(at)?;
     to.sync_all()?;
     Ok(to)
-}
-
-/// Closes a file that was written. Some file systems say only then that it failed, and a handle that is dropped keeps that to itself.
-fn close(f: File) -> io::Result<()> {
-    // SAFETY: the handle was given up here, nothing else closes it
-    match unsafe { libc::close(f.into_raw_fd()) } {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
 }
 
 /// Removes the folders that `gone` left empty, up to `base` and with it.
@@ -846,7 +837,7 @@ impl<'a, D: Drive> Run<'a, D> {
         // asked again: the copy may have taken minutes, and the rename would replace what came there meanwhile
         let (name, there) = self.name_for(root, item, file, seen)?;
         // closed only now: from then on rclone may upload it, under the name it has
-        close(copied)?;
+        fileops::close(copied)?;
         if there.is_some() {
             fs::remove_file(&half)?;
             return Ok((name, there));

@@ -77,8 +77,7 @@ pub fn dropped(items: &[PathBuf], dest: &Path) -> Option<Vec<PathBuf>> {
 
 /// Sends `items` to the trash of their drive; `home` is where the home trash is. What is gone already is passed over.
 pub fn to_trash(items: &[PathBuf], home: &Path) -> Trashed {
-    let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-    to_trash_on(&Now { mounts, disks: OnceCell::new() }, items, home)
+    to_trash_on(&Now { mounts: places::mountinfo(), disks: OnceCell::new() }, items, home)
 }
 
 fn to_trash_on(drives: &dyn Drives, items: &[PathBuf], home: &Path) -> Trashed {

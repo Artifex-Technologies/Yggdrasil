@@ -61,7 +61,7 @@ pub struct Drives;
 
 impl Drive for Drives {
     fn place(&self, dir: &Path) -> Place {
-        let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        let mountinfo = places::mountinfo();
         let real = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         let kind = kind_in(&mountinfo, &real, &places::disks);
         // rclone answers at once and keeps a file on this computer until it is uploaded: that copy is the one to be sure of

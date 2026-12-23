@@ -533,11 +533,10 @@ fn copy_file(
     Ok(Copied { was, file: Some(w) })
 }
 
-/// Closes a copy. A network folder says only here that it could not keep it (a full quota); nobody hears that when a file is just
-/// dropped.
-fn close(file: Option<Arc<File>>) -> io::Result<()> {
+/// Closes a file that was written. A network folder says only here that it could not keep it (a full quota); nobody hears that when
+/// a file is just dropped.
+pub(crate) fn close(f: File) -> io::Result<()> {
     use std::os::fd::IntoRawFd;
-    let Some(f) = file.and_then(Arc::into_inner) else { return Ok(()) };
     // SAFETY: the descriptor was given up by its owner just now, so it is closed once
     if unsafe { libc::close(f.into_raw_fd()) } != 0 {
         return Err(io::Error::last_os_error());
@@ -958,7 +957,13 @@ impl Run<'_> {
         }
         let time = copied.was.modified.filter(|_| later && copied.file.is_some());
         let kept = if alone { copied.file.clone() } else { None };
-        let ready = close(copied.file.take()).and_then(|()| if over && !waits { std::fs::rename(&to, dst) } else { Ok(()) });
+        let ready = copied.file.take().and_then(Arc::into_inner).map_or(Ok(()), close).and_then(|()| {
+            if over && !waits {
+                std::fs::rename(&to, dst)
+            } else {
+                Ok(())
+            }
+        });
         if let Err(e) = ready {
             let _ = std::fs::remove_file(&to);
             return Err(e);
@@ -1395,7 +1400,8 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 fn copy_new(src: &Path, dst: &Path, prog: &Progress) -> io::Result<()> {
     let m = std::fs::symlink_metadata(src)?;
     if !m.is_dir() {
-        return close(copy_file(src, dst, prog, true, &mut |_, _| Ok(()))?.file);
+        let copied = copy_file(src, dst, prog, true, &mut |_, _| Ok(()))?;
+        return copied.file.and_then(Arc::into_inner).map_or(Ok(()), close);
     }
     std::fs::create_dir(dst)?;
     for e in std::fs::read_dir(src)? {
