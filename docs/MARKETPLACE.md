@@ -3,7 +3,12 @@
 An app store laid out like the macOS one: **Discover** (featured cards, then picks for Create, Work, Play and Develop), the four tabs, **Categories** (every sub-category with its count), **Updates**, search, and an app page with a Get / Open button, the source, review notes and what installing will run.
 
 ## How installing works
-No hidden installs. **Get** opens a terminal (Ghostty) and runs the command shown on the app's page: `sudo pacman -S --needed ...` (Arch repositories), `yay -S --needed ...` (the AUR: `yay` is the AUR helper installed on this system), `flatpak install -y flathub ...`, or the operating system's component command (its own components). The password prompt and all output are visible there; when the window closes the app's button changes to Open. **Remove** and **Update all** (`yay -Syu`) work the same way. Passwords never pass through the Marketplace.
+No hidden installs: an app's page says what Get runs, `sudo pacman -S --needed ...` (Arch repositories), `yay -S --needed ...` (the AUR: `yay` is the AUR helper installed on this system), `flatpak install -y flathub ...`, or the operating system's component command (its own components). Where it runs depends on whose app it is:
+
+- **Reviewed apps** (the operating system's own catalog) are installed, reinstalled and removed inside Agora, and so is everything **Update all** does: with a progress card, the output under "Show details" and the desktop's own password box ("Install progress, reinstall" below).
+- **Apps from repositories you added** open a terminal (Ghostty) that runs the command, for Get and for Remove, so the prompts and all output can be read there before saying yes; when the window closes the app's button changes to Open.
+
+Passwords never pass through Agora.
 
 ## Sources
 - **The operating system's catalog** (reviewed): the file named by `catalog` in its `packages` integration (see INTEGRATIONS.md; Labyrinth's is `/usr/share/labyrinth/agora/catalog.json` in its own repository), with apps in Create, Work, Play, Develop, Security, Internet and Utilities, each with a sub-category. Components can only appear in this catalog, and only when the integration names a `component` command. Without an integration Agora lists only the sources you add.
@@ -170,6 +175,43 @@ the same name cannot replace it. Each such package has two choices:
   and is not asked about again.
 
 Held-back updates are not counted in the Updates badge.
+
+**New in the system** ("New in Labyrinth OS"). An update brings newer versions of what is installed, never a package that is
+new to the system, so what became part of the operating system later would not come by itself. The `joined` command of the
+`packages` integration names the packages that belong to the system and are not on this computer
+([INTEGRATIONS.md](INTEGRATIONS.md)). The page lists them above the updates, each with the app's name and line from the system's
+catalog, or with the package's own name and description when the catalog does not have it. They are counted neither in the badge
+nor in "N packages can be updated". When there is no update, Settings > General > Software Update says how many wait.
+
+- **Update all installs them after the update**, as the last step of the same job: one `pacman -S --needed` with their names,
+  through the same root helper, so the password is asked once, and as packages installed on purpose. What joined is asked
+  again when that step begins, because the list comes with the update; most of the time there is nothing.
+- **To undo it, all of that is one update.** When the update changed something, the last step takes no snapshots of its own (it
+  runs with snap-pac's `SNAP_PAC_SKIP=y`), so Safe Mode's **Undo the last update** goes back to before the update and not to
+  between the two. pacman's log says whether it changed something. When it did not, the new packages have snapshots of their own,
+  as any install has.
+- **With nothing to update**, the button says "Install what is new". It starts the same job, the full update first, so nothing
+  new is installed onto a system that is half updated.
+- **One that cannot be installed keeps none of the others away.** When they do not go in together, each is tried by itself. The
+  update before them is done and stays done. The card and the notification name what stayed out, with pacman's own short reason:
+  "not all that is new in Labyrinth OS could be installed: Limbo (conflicting files)". The page still lists it, and the next
+  update tries it again. After a password box that was dismissed nothing more is tried, nor after two of them by
+  themselves that no server answered: with the network gone, each further one would only wait for all of them again.
+- **An AUR app that does not build does not keep them away.** It ends yay's run with an error, and the card says that the update
+  could not be completed. The new packages still go in when the repositories' part of the update is through: pacman's log says
+  that a full update began in this job, which it writes once it has the newest package lists, and by those lists `pacman -Qu`
+  knows no update that waits, without the ones `/etc/pacman.conf` ignores.
+- **After an update in a terminal**, the next look for updates finds them.
+- **One that is not wanted** is removed afterwards like any app: the operating system's command leaves out what was removed
+  here, so it does not come back. A name in `IgnorePkg` in `/etc/pacman.conf` keeps it out from the start.
+
+Without the key the page has no such group. Tested in `packages/market/src/install.rs`, with a stand-in for pacman that answers
+and writes its log as the real one does (after the update and asked for at that moment, with snapshots of their own or without,
+each by itself, pacman's reason, a refused password, a network that is gone, after a failure in the AUR's part and not when an
+update still waits, one install that `pkg-root` accepts; once also in a namespace of its own (`unshare -rm`) with a made-up
+`/usr/share` and `/var/log`, so that the files Agora really reads are covered), in `src/catalog.rs` (a look for updates asks
+whichever `packages` file has the key, and whose words describe them) and in `src/main.rs` (the group on the page, the button
+and the two steps it runs, the card, the notification).
 
 A component (the operating system's own optional software) asks once as well: the sudo stand-in sends every pacman
 command through `pkg-root`, whoever started it, and the component's own root steps (setup commands, groups, services) are one

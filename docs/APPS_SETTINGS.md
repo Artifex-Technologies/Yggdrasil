@@ -31,7 +31,9 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   (12- or 24-hour as the panel's clock), and Check for updates. When the list is not the update servers' own, the line says why
   (one did not answer, the refresh failed here, they were not asked, or another check was still running), and an empty one reads
   "No updates known", without the green check; Agora's Updates page says the same, and "Not checked yet" while updates are
-  paused and it has not looked. Checking needs no root and never touches pacman's own
+  paused and it has not looked. When only packages that joined the operating system wait (the `joined` command of its `packages`
+  integration, [INTEGRATIONS.md](INTEGRATIONS.md)), it reads "1 new package available" with the accent dot, and Available Updates
+  counts them and has a button to Agora, which installs them. Checking needs no root and never touches pacman's own
   databases: it is Agora's checker, moved into `packages/updates` (yggdrasil-updates) so both use one, which refreshes a
   private pacman database with `fakeroot pacman -Sy --dbpath`, as checkupdates does, and asks `pacman -Sup` for each package's
   download size and repository. The private database is kept between checks in the session's runtime folder

@@ -379,10 +379,10 @@ impl App {
             let badge = egui::Rect::from_center_size(rect.right_bottom() - egui::vec2(14.0, 14.0), egui::vec2(26.0, 26.0));
             let (fill, mark) = if approved {
                 (pal.accent, Some(Icon::Shield))
-            } else if s.updates.is_empty() && s.checked > 0 && s.asked == yggdrasil_updates::Asked::Answered {
-                (pal.green, Some(Icon::Check))
-            } else if !s.updates.is_empty() {
+            } else if !s.updates.is_empty() || s.joined > 0 {
                 (pal.accent, None)
+            } else if s.checked > 0 && s.asked == yggdrasil_updates::Asked::Answered {
+                (pal.green, Some(Icon::Check))
             } else {
                 (egui::Color32::TRANSPARENT, None)
             };
@@ -425,7 +425,9 @@ impl App {
                 _ if s.download == 0 => format!("{n} to install, already downloaded"),
                 _ => format!("{n} to install, {} to download", sysupdate::size(s.download)),
             };
-            if option_row(ui, pal, true, Icon::Info, "Available Updates", Some(&sub), &n.to_string()) {
+            // as the head: without an update, the new packages are what waits
+            let waiting = if n == 0 { s.joined } else { n };
+            if option_row(ui, pal, true, Icon::Info, "Available Updates", Some(&sub), &waiting.to_string()) {
                 go = Some(sysupdate::Sub::Available);
             }
             let (title, sub) = match paused {
@@ -511,7 +513,13 @@ impl App {
     fn page_available_updates(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let Some(s) = self.data.sys_updates.clone() else { return loading(ui) };
         if s.updates.is_empty() {
-            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, sysupdate::none_line(&s), s.asked.note(), |_| {}));
+            ui::group(ui, pal, None, |ui| {
+                ui::row(ui, pal, true, sysupdate::none_line(&s), s.asked.note(), |ui| {
+                    if s.joined > 0 && ui::action(ui, pal, "Update in Agora").clicked() {
+                        open_updates();
+                    }
+                });
+            });
             return;
         }
         ui::group(ui, pal, None, |ui| {
@@ -631,6 +639,40 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// YGG-353: with only packages that joined the operating system waiting, Software Update does not say up to date, and its
+    /// list of updates leads to Agora, which installs them.
+    #[test]
+    fn software_update_says_that_new_packages_wait() {
+        let ctx = egui::Context::default();
+        let pal = yggdrasil_ui::theme::palette_with(true, None, false);
+        let page = |sub, joined| {
+            let mut app = App::bare();
+            app.upd_sub = sub;
+            let checked = yggdrasil_updates::pause::now();
+            app.data.sys_updates = Some(sysupdate::State { checked, joined, ..Default::default() });
+            let mut ticks = 0;
+            let mut out = ctx.run_ui(Default::default(), |ui| app.page_software_update(ui, &pal, &ctx));
+            out.textures_delta.clear();
+            let mut texts = vec![];
+            for s in out.shapes {
+                match s.shape {
+                    egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
+                    egui::Shape::Circle(c) if c.fill == pal.green => ticks += 1,
+                    _ => {}
+                }
+            }
+            (texts, ticks)
+        };
+        let has = |texts: &[String], text: &str| texts.iter().any(|t| t == text);
+        let (texts, ticks) = page(sysupdate::Sub::Main, 0);
+        assert!(has(&texts, "You're up to date") && ticks == 1, "{texts:?}");
+        let (texts, ticks) = page(sysupdate::Sub::Main, 1);
+        assert!(has(&texts, "1 new package available") && ticks == 0, "{texts:?}");
+        assert!(has(&texts, "1") && !has(&texts, "0"), "the row counts what its head does: {texts:?}");
+        assert!(has(&page(sysupdate::Sub::Available, 1).0, "Update in Agora"));
+        assert!(!has(&page(sysupdate::Sub::Available, 0).0, "Update in Agora"), "nothing waits");
+    }
 
     #[test]
     fn df_lists_each_disk_once_system_first() {

@@ -40,6 +40,7 @@
 //! `yggdrasil-updates` is removed and the folder made. Either way the download sizes are asked.
 
 pub mod history;
+pub mod joined;
 pub mod pause;
 
 use std::ffi::OsString;

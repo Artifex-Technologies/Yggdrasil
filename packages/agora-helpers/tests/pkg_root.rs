@@ -184,6 +184,22 @@ fn test_options_after_the_separator_are_not_options() {
     assert_eq!(code(&y.go(&["--noconfirm", "--", "-S", "krita"])), 2, "no operation before --");
 }
 
+/// YGG-353: snap-pac's hooks read its word in the environment they have from pacman; an install without it leaves theirs alone.
+#[test]
+fn an_install_without_snapshots_tells_snap_pac_so() {
+    let y = yay();
+    let said = "#!/bin/sh\n[ \"$1\" = -Qq ] && exit 0\necho \"${SNAP_PAC_SKIP-unset} $*\" >> ";
+    write_script(&y.d.join("pacman"), &format!("{said}{}\n", y.log.display()));
+    let path = format!("{}:{}", y.d.display(), std::env::var("PATH").unwrap_or_default());
+    for words in [&["SNAP_PAC_SKIP=y", "pacman"][..], &["pacman"]] {
+        let mut c = Command::new(BIN);
+        c.arg(GOOD).args(words).args(["-S", "--needed", "krita"]).env("PKEXEC_UID", "1000").env("PATH", &path);
+        let r = c.env_remove("SNAP_PAC_SKIP").output().unwrap();
+        assert_eq!(code(&r), 0, "{}", err(&r));
+    }
+    assert_eq!(y.log(), "y -S --needed krita\nunset -S --needed krita\n");
+}
+
 // ---- more: pacman's own exit code, and a cancel
 
 #[test]
@@ -238,7 +254,8 @@ fn cancel_world() -> PathBuf {
     write_script(
         &w.join("bin/pacman"),
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = -Qq ]; then cat {wd}/installed; exit 0; fi\necho \"pacman $*\" >> {wd}/calls\n\
+            "#!/bin/sh\nif [ \"$1\" = -Qq ]; then cat {wd}/installed; exit 0; fi\n\
+             echo \"${{SNAP_PAC_SKIP:+no snapshots: }}pacman $*\" >> {wd}/calls\n\
              case \"$1\" in -Rns) exit 0 ;; esac\necho newpkg >> {wd}/installed\necho x > /var/cache/pacman/pkg/newpkg-1-1-x86_64.pkg.tar.zst\n\
              echo x > /var/cache/pacman/pkg/other.pkg.tar.zst.part\nexec sleep 30\n"
         ),
@@ -246,19 +263,17 @@ fn cancel_world() -> PathBuf {
     w
 }
 
-#[test]
-fn a_cancel_stops_pacman_and_undoes_the_install() {
-    if !namespaces() {
-        eprintln!("skipped: no user namespaces here");
-        return;
-    }
+/// An install stopped while pacman is at it, asked for with `words`: what pacman was started for.
+fn cancelled_install(words: &[&str]) -> String {
     let w = cancel_world();
     let sandbox = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sandbox.sh");
     let path = format!("{}:/usr/bin:/bin", w.join("bin").display());
     let child = Command::new("unshare")
         .args(["-rm", "sh", sandbox])
         .arg(&w)
-        .args([BIN, GOOD, "pacman", "-S", "--noconfirm", "newpkg"])
+        .args([BIN, GOOD])
+        .args(words)
+        .args(["-S", "--noconfirm", "newpkg"])
         .env("PKEXEC_UID", "1000")
         .env("PATH", &path)
         .stdout(std::process::Stdio::piped())
@@ -272,13 +287,25 @@ fn a_cancel_stops_pacman_and_undoes_the_install() {
     assert!(start.elapsed().as_secs() < 10, "pacman was stopped, not waited for");
     assert_eq!(o.status.code(), Some(130), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(String::from_utf8_lossy(&o.stdout), "Removing what this install added: newpkg\n");
-    let calls = fs::read_to_string(w.join("calls")).unwrap();
-    assert_eq!(calls, "pacman -S --noconfirm newpkg\npacman -Rns --noconfirm newpkg\n");
     let mut left: Vec<String> =
         fs::read_dir(w.join("cache")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     left.sort();
     assert_eq!(left, vec!["old-1-1-x86_64.pkg.tar.zst".to_string()], "only this run's downloads go");
+    let calls = fs::read_to_string(w.join("calls")).unwrap();
     let _ = fs::remove_dir_all(&w);
+    calls
+}
+
+#[test]
+fn a_cancel_stops_pacman_and_undoes_the_install() {
+    if !namespaces() {
+        eprintln!("skipped: no user namespaces here");
+        return;
+    }
+    assert_eq!(cancelled_install(&["pacman"]), "pacman -S --noconfirm newpkg\npacman -Rns --noconfirm newpkg\n");
+    // an install without snapshots is undone without any (YGG-353)
+    let calls = cancelled_install(&["SNAP_PAC_SKIP=y", "pacman"]);
+    assert_eq!(calls, "no snapshots: pacman -S --noconfirm newpkg\nno snapshots: pacman -Rns --noconfirm newpkg\n");
 }
 
 #[test]
