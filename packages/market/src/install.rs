@@ -679,19 +679,17 @@ fn full_update(foreign: &[String], skip: &[String]) -> Vec<String> {
     a
 }
 
-/// Why yay could not ask the AUR what is new there, in the job's note's words; None when it said nothing of the kind. Its lines (yay
-/// 13.1, English in every language): "-> request failed: Get "https://...": dial tcp: ...", "-> AUR is unavailable at this moment",
-/// "-> response decoding failed: ..." and "-> status 429: Rate limit reached".
+/// Why yay, which ended with an error, could not ask the AUR what is new there, in the job's note's words; None when it stopped at
+/// something else. Its lines (yay 13.1, English in every language): "-> request failed: Get "https://...": dial tcp: ...", "-> AUR is
+/// unavailable at this moment", "-> response decoding failed: ..." and "-> status 429: Rate limit reached". Only its last word counts:
+/// it says the same when a question about a dependency got no answer, asks again and goes on.
 fn aur_silent(said: &[String]) -> Option<&'static str> {
-    let of = |l: &String| {
-        let l = l.strip_prefix("-> ")?;
-        if l.starts_with("status 429") {
-            return Some("it takes no more questions from this internet connection for now");
-        }
-        let silent = ["request failed: ", "AUR is unavailable", "response decoding failed", "status "];
-        silent.iter().any(|s| l.starts_with(s)).then_some("it did not answer")
-    };
-    said.iter().rev().find_map(of)
+    let last = said.iter().rev().find_map(|l| l.strip_prefix("-> "))?;
+    if last.starts_with("status 429") {
+        return Some("it takes no more questions from this internet connection for now");
+    }
+    let silent = ["request failed: ", "AUR is unavailable", "response decoding failed", "status "];
+    silent.iter().any(|s| last.starts_with(s)).then_some("it did not answer")
 }
 
 /// The overall progress from what is known: downloading and installing are two stretches (when there was a download, each is half).
@@ -1035,6 +1033,7 @@ fn run_on(
         let since = Since::now(&system.log);
         let run = |step: Step| run_step(&j, step, &cancel_file, socket, &repaint);
         let mut end = Ok(Some(0));
+        let mut unchecked = None;
         let last = steps.len().saturating_sub(1);
         for (n, step) in steps.into_iter().enumerate() {
             // cancelled between two steps: the next one never starts
@@ -1054,8 +1053,12 @@ fn run_on(
                 break;
             }
             end = run(step);
+            let mut g = j.lock().unwrap();
+            // (an app's install may begin with a full update as well, and the app is not there when the AUR does not answer)
+            if g.op == Op::UpdateAll && g.aur_started == 0 && matches!(end, Ok(Some(c)) if ![0, 126, 127].contains(&c)) {
+                unchecked = aur_silent(&g.log);
+            }
             if end == Ok(Some(0)) {
-                let mut g = j.lock().unwrap();
                 g.names.step_done();
                 // it ended well: the job is on the next one from here, whatever happens before that one starts (`Job::rest`)
                 if n < last {
@@ -1068,13 +1071,11 @@ fn run_on(
         }
         let cancelled = j.lock().unwrap().cancel_requested;
         // the repositories' part is in, and nothing of the AUR's had begun: that is an update, with a word about the rest
-        if matches!(end, Ok(Some(c)) if ![0, 126, 127].contains(&c)) && !cancelled && since.upgraded() && !update_waits(&system.pacman) {
+        if let Some(why) = unchecked.filter(|_| !cancelled && since.upgraded() && !update_waits(&system.pacman)) {
             let mut g = j.lock().unwrap();
-            if let Some(why) = aur_silent(&g.log).filter(|_| g.aur_started == 0) {
-                let rest = if g.note.is_empty() { String::new() } else { format!("; {}", g.note) };
-                g.note = format!("the apps from the AUR could not be checked: {why}{rest}");
-                end = Ok(Some(0));
-            }
+            let rest = if g.note.is_empty() { String::new() } else { format!("; {}", g.note) };
+            g.note = format!("the apps from the AUR could not be checked: {why}{rest}");
+            end = Ok(Some(0));
         }
         let status = if cancelled {
             // what the administrator helper could not reach: the build folders in the user's cache, a Flatpak
@@ -1968,6 +1969,11 @@ log '[ALPM] transaction started'
         /// `joined` is what joined the operating system, of which `known` was found before. The job as it ended, what was done in
         /// which order, and every place the bar was at.
         fn update(&self, aur: u8, known: &[&str], joined: &[&str]) -> (Job, Vec<String>, Vec<Option<f32>>) {
+            self.press(Op::UpdateAll, aur, known, joined)
+        }
+
+        /// `update` as a job that does something else.
+        fn press(&self, op: Op, aur: u8, known: &[&str], joined: &[&str]) -> (Job, Vec<String>, Vec<Option<f32>>) {
             self.has("did", "");
             let (pacman, said) = (self.0.join("pacman"), self.0.join("aur-says"));
             let full: Step = (
@@ -1991,7 +1997,7 @@ log '[ALPM] transaction started'
                 pacman,
                 log: self.0.join("pacman.log"),
             };
-            let job = queued("joined", "All updates", Op::UpdateAll);
+            let job = queued("joined", "All updates", op);
             let bar = Arc::new(Mutex::new(vec![]));
             let (drawn, at) = (job.clone(), bar.clone());
             let steps = vec![full, joined_step(known.iter().map(|n| n.to_string()).collect())];
@@ -2241,8 +2247,25 @@ log '[ALPM] transaction started'
             c.update(1, &[], &["notes"]).0.note,
             unchecked("it takes no more questions from this internet connection for now") + &out
         );
-        // an update still waits, a build began, or yay stopped at something else
+        // however much is printed after yay has ended
+        let long: String = (0..500).map(|n| format!("notes: /usr/share/notes/{n} exists in filesystem\n")).collect();
+        c.has("no-notes", &format!("{long}error: failed to commit transaction (conflicting files)\n"));
+        assert_eq!(c.update(1, &[], &["notes"]).0.status, Status::Done);
+        // an app that is installed on a system without package lists comes after a full update too, and it is not there
         let failed = Status::Failed("it stopped with an error (code 1)".into());
+        for op in [Op::Install, Op::Remove] {
+            assert_eq!(c.press(op, 1, &[], &[]).0.status, failed);
+        }
+        // yay asked again and got further: what it stopped at is its last word, and makepkg's are in the session's language
+        for further in [
+            "1 aur/spotify 1-1 -> 2-1\n-> could not find all required packages: dep-a",
+            "-> error fetching spotify: Cloning into 'spotify'...",
+            "==> Erstelle Paket: spotify 2-1\n-> error making: spotify-exit status 4\n-> Failed to install the following packages",
+        ] {
+            c.has("aur-says", &format!("-> status 429: Rate limit reached\n{further}"));
+            assert_eq!(c.update(1, &[], &[]).0.status, failed, "{further}");
+        }
+        // an update still waits, a build began, or yay stopped at something else
         c.has("waits", "mesa 2-1 -> 3-1\n");
         c.has("no-update", "");
         assert_eq!(c.update(1, &[], &[]).0.status, failed);
@@ -2444,7 +2467,7 @@ log '[ALPM] transaction started'
         assert!(!a.iter().any(|x| x == "sudo" || x == "-c"), "no shell, no plain sudo");
     }
 
-    /// YGG-552: the AUR hears only from a computer that has something of it.
+    /// YGG-552: an update asks the AUR only on a computer that has something of it.
     #[test]
     fn the_aur_is_asked_only_when_something_came_from_it() {
         let v = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
