@@ -114,8 +114,6 @@ pub struct Model {
     pub link: Link,
     /// the ops the host answers, from its hello: a view or control that needs another is not shown
     pub ops: Vec<String>,
-    /// the op that deletes a conversation, as the contract names it (`proto::DELETE_OP`: none yet)
-    pub delete_op: Option<&'static str>,
     next_id: u64,
     pending: HashMap<u64, Pending>,
     /// the lines to send (the window hands them to the link)
@@ -126,6 +124,8 @@ pub struct Model {
     replay: Option<(String, i64)>,
     /// the host has no conversation open yet: the newest saved one is shown once the list comes
     open_newest: bool,
+    /// the conversation shown was deleted and the host has another one open: that one is shown once the state comes
+    reopen: bool,
     /// a resync is being handled (the host's `missed` answer and its `resync` line are one gap); cleared by the next event
     resyncing: bool,
     /// the link dropped on a line past the cap: the next connection follows from past it
@@ -150,6 +150,8 @@ pub struct Model {
     pub access_tier: Option<i64>,
     pub may_write: bool,
     pub may_shell: bool,
+    /// the folder Sarina works in ("" not known yet)
+    pub workspace: String,
     pub sessions: Vec<SessionRow>,
     pub query: String,
     pub memory: Vec<MemoryEntry>,
@@ -170,13 +172,13 @@ impl Model {
         Model {
             link: Link::Connecting,
             ops: Vec::new(),
-            delete_op: proto::DELETE_OP,
             next_id: 1,
             pending: HashMap::new(),
             outbox: Vec::new(),
             last_seq: None,
             replay: None,
             open_newest: false,
+            reopen: false,
             resyncing: false,
             skip_overlong: false,
             reread_after_run: false,
@@ -192,6 +194,7 @@ impl Model {
             access_tier: None,
             may_write: false,
             may_shell: false,
+            workspace: String::new(),
             sessions: Vec::new(),
             query: String::new(),
             memory: Vec::new(),
@@ -226,11 +229,6 @@ impl Model {
     /// Whether the host answers `op` (its hello lists it).
     pub fn offers(&self, op: &str) -> bool {
         self.link == Link::Up && self.ops.iter().any(|o| o == op)
-    }
-
-    /// The op that deletes a conversation, when the contract names one and the host answers it.
-    pub fn delete_offered(&self) -> Option<&'static str> {
-        self.delete_op.filter(|op| self.offers(op))
     }
 
     /// Whether a message can be sent: up, nothing running and nothing starting.
@@ -356,8 +354,17 @@ impl Model {
                 self.access_tier = st.access_tier;
                 self.may_write = st.may_write;
                 self.may_shell = st.may_shell;
+                self.workspace = st.workspace.clone();
                 for a in &st.pending {
                     self.card(a.clone());
+                }
+                // nothing else was opened since the shown conversation was deleted: what the host has open, else the newest
+                if std::mem::take(&mut self.reopen) && !first && self.session_id.is_empty() && self.chosen.is_none() {
+                    if !st.session_id.is_empty() {
+                        self.ask(Req::Session { id: st.session_id.clone() }, Pending::Session);
+                    } else if st.run.is_none() {
+                        self.open_newest = true;
+                    }
                 }
                 if first {
                     if !st.session_id.is_empty() {
@@ -412,10 +419,8 @@ impl Model {
             }
             Pending::Tiers => self.tiers = Some(proto::parse_tiers(&v)),
             Pending::Delete(id) => {
-                self.sessions.retain(|s| s.id != id);
-                if self.chosen.as_deref() == Some(id.as_str()) {
-                    self.chosen = None;
-                }
+                let was_current = v.get("was_current").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                self.deleted(&id, was_current)
             }
         }
     }
@@ -453,6 +458,21 @@ impl Model {
             Pending::MemoryReview(_) => {
                 self.notice = Some(format!("Sarina did not take that: {}", e.message));
                 self.ask_memory();
+            }
+            Pending::Delete(_) if e.busy() => {
+                // a run whose conversation is not named yet holds every one of them
+                self.notice = Some(
+                    "Nothing was deleted: Sarina is working and may be using that conversation. Stop the run, or wait for it to finish."
+                        .into(),
+                )
+            }
+            Pending::Delete(id) if e.code == "not_found" => {
+                self.notice = Some("That conversation was already gone.".into());
+                self.deleted(&id, false);
+            }
+            Pending::Delete(_) => {
+                self.notice = Some(format!("The conversation could not be deleted: {}.", e.message.trim_end_matches('.')));
+                self.ask_sessions();
             }
             _ => self.notice = Some(e.message),
         }
@@ -505,13 +525,13 @@ impl Model {
         self.ask(Req::Session { id: id.to_owned() }, Pending::Session);
     }
 
+    /// Deletes a saved conversation and its notes, when the host answers that. The host refuses one a run is using.
     pub fn delete_session(&mut self, id: &str) {
-        if self.run.is_some() && self.session_id == id {
-            self.notice = Some("A conversation cannot be deleted while Sarina works in it.".into());
+        if !self.offers(proto::OP_SESSION_DELETE) {
             return;
         }
-        let Some(op) = self.delete_offered() else { return };
-        self.ask(Req::DeleteSession { op, id: id.to_owned() }, Pending::Delete(id.to_owned()));
+        self.notice = None;
+        self.ask(Req::DeleteSession { id: id.to_owned() }, Pending::Delete(id.to_owned()));
     }
 
     pub fn search(&mut self, query: &str) {
@@ -524,10 +544,32 @@ impl Model {
         if !self.offers(proto::OP_MEMORY_REVIEW) {
             return;
         }
+        self.notice = None;
         self.ask(Req::MemoryReview { entry: id.to_owned(), keep }, Pending::MemoryReview(id.to_owned()));
     }
 
     // ---- what is shown ------------------------------------------------------------------------------------------------
+
+    /// A conversation is gone: out of the list, and off the window when it was the one shown. `was_current`: it was the one
+    /// the host had open, so the next message begins a new one and the window stays empty. Otherwise the next message
+    /// goes to the one the host still has open, so that one is shown.
+    fn deleted(&mut self, id: &str, was_current: bool) {
+        self.sessions.retain(|s| s.id != id);
+        if self.chosen.as_deref() == Some(id) {
+            self.chosen = None;
+        }
+        if self.session_id == id {
+            self.items.clear();
+            self.cards.retain(|_, c| c.resolved.is_none());
+            self.session_id.clear();
+            self.origin = Origin::App;
+            if !was_current {
+                self.reopen = true;
+                self.ask(Req::State, Pending::State { first: false, starting: false });
+            }
+        }
+        self.ask_sessions();
+    }
 
     fn show_transcript(&mut self, t: proto::Transcript) {
         // a run of this conversation going on now (replayed) stays below its saved turns

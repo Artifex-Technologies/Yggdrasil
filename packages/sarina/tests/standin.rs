@@ -342,15 +342,13 @@ fn another_major_version_is_refused() {
     assert!(matches!(app.model.link, Link::Down(Down::Refused(_))));
 }
 
-/// The conversations list: spoken ones marked, search, continue (the next message goes to it), delete; memory kept and
-/// dropped; the tiers read.
+/// The conversations list: spoken ones marked, search, continue (the next message goes to it); memory kept and dropped;
+/// the tiers read.
 #[test]
-fn the_lists_search_continue_delete_and_review() {
+fn the_lists_search_continue_and_review() {
     let rt = Runtime::new("lists");
-    let host = StandIn::start(&rt.socket(), Options { delete: Some("test_delete"), ..Default::default() }).unwrap();
+    let host = StandIn::start(&rt.socket(), Options::default()).unwrap();
     let mut app = App::new(&rt);
-    // the contract names no delete op yet: this test names one for both ends
-    app.model.delete_op = Some("test_delete");
     app.up();
     let tea = app.model.sessions.iter().find(|s| s.id == "s-tea").unwrap();
     assert_eq!(tea.origin, Origin::Voice);
@@ -365,9 +363,6 @@ fn the_lists_search_continue_delete_and_review() {
     assert_eq!(start["session_id"], "s-tea", "the picked conversation is continued: {start}");
     app.model.search("");
     app.until("the whole list", |m| m.sessions.len() == 3);
-    app.model.delete_session("s-backup");
-    app.until("the delete", |m| m.sessions.len() == 2);
-    assert!(host.requests().iter().any(|r| r["op"] == "test_delete" && r["session_id"] == "s-backup"));
     assert_eq!(app.model.memory.len(), 2);
     app.model.review_memory("m1", true);
     app.until("the review", |m| m.memory.len() == 1 && m.memory[0].id == "m2");
@@ -380,8 +375,59 @@ fn the_lists_search_continue_delete_and_review() {
     // nothing outside protocol 1.0's ops was asked
     for r in host.requests() {
         let op = r["op"].as_str().unwrap_or("");
-        assert!(proto::HOST_OPS.contains(&op) || op == "test_delete", "{r}");
+        assert!(proto::HOST_OPS.contains(&op), "{r}");
     }
+}
+
+/// Deleting the conversation the host has open leaves an empty window, and the next message begins a new one; one shown but not open
+/// at the host gives way to the one the next message goes to; one from the list changes nothing else.
+#[test]
+fn a_deleted_conversation_leaves_the_list_and_the_window() {
+    let rt = Runtime::new("delete");
+    let host = StandIn::start(&rt.socket(), Options::default()).unwrap();
+    let mut app = App::new(&rt);
+    app.up();
+    app.until("the open conversation", |m| m.session_id == "s-build" && !m.items.is_empty() && m.sessions.len() == 3);
+    // shown, but the host has s-build open: that one is where the next message goes, so it is shown
+    app.model.continue_session("s-tea");
+    app.until("the spoken conversation", |m| m.session_id == "s-tea" && m.items.len() == 4 && m.origin == Origin::Voice);
+    app.model.delete_session("s-tea");
+    app.until("the host's open one", |m| m.session_id == "s-build" && !m.items.is_empty() && m.sessions.len() == 2);
+    assert_eq!((app.model.chosen.as_deref(), app.model.origin), (None, Origin::App));
+
+    // the host's open one: nothing takes its place, and one deleted from the list changes nothing either
+    app.model.delete_session("s-build");
+    app.until("an empty window", |m| m.session_id.is_empty() && m.items.is_empty() && m.sessions.len() == 1);
+    let since = Instant::now();
+    app.until("a moment", |_| since.elapsed() > Duration::from_millis(300));
+    assert!(app.model.session_id.is_empty() && app.model.items.is_empty(), "{:?}", app.model.items);
+    app.model.delete_session("s-backup");
+    app.until("the one from the list gone", |m| m.sessions.is_empty());
+    assert!(app.model.session_id.is_empty() && app.model.items.is_empty() && app.model.notice.is_none(), "{:?}", app.model.items);
+    app.send("hello again");
+    app.until("the new conversation's run", |m| idle(m) && texts(m).last().is_some_and(|t| t.starts_with("Hello.")));
+    let start = host.requests().into_iter().find(|r| r["op"] == "start").unwrap();
+    assert_eq!(start.get("session_id"), None, "no conversation is named: {start}");
+}
+
+/// What the host refuses is said in plain words, and nothing leaves the list; one deleted elsewhere meanwhile leaves it.
+#[test]
+fn a_refused_delete_says_why() {
+    let rt = Runtime::new("refused");
+    let _host = StandIn::start(&rt.socket(), Options { preplay: true, not_own: Some("s-tea"), ..Default::default() }).unwrap();
+    let mut app = App::new(&rt);
+    app.until("the run on its card", |m| m.waiting_cards() == 1 && m.sessions.len() == 3);
+    app.model.delete_session("s-build");
+    app.until("busy", |m| m.notice.as_deref().is_some_and(|n| n.contains("Sarina is working")));
+    assert_eq!((app.model.sessions.len(), app.model.session_id.as_str()), (3, "s-build"));
+    app.model.delete_session("s-tea");
+    app.until("conflict", |m| m.notice.as_deref().is_some_and(|n| n.contains("not a file of this account's own")));
+    assert_eq!(app.model.sessions.len(), 3);
+    app.model.delete_session("s-elsewhere");
+    app.until("gone already", |m| m.notice.as_deref() == Some("That conversation was already gone."));
+    app.model.delete_session("s-backup");
+    app.until("another one deleted while the run goes on", |m| m.sessions.len() == 2 && m.notice.is_none());
+    assert!(app.model.run.is_some() && app.model.waiting_cards() == 1);
 }
 
 /// A host whose hello lists none of the optional ops (the first host): nothing is asked of it that it did not list, and a
@@ -393,14 +439,13 @@ fn a_host_is_asked_only_what_its_hello_lists() {
     let mut app = App::new(&rt);
     app.until("the link and the list", |m| m.link == Link::Up && !m.sessions.is_empty() && !m.items.is_empty());
     assert!(app.model.ops.iter().all(|o| !standin::OPTIONAL_OPS.contains(&o.as_str())), "{:?}", app.model.ops);
-    app.model.delete_op = Some("test_delete");
     app.model.delete_session("s-backup");
     app.model.review_memory("m1", true);
     app.model.refresh_lists();
     app.until("the requests sent", |_| true);
     std::thread::sleep(Duration::from_millis(300));
     let asked: Vec<String> = host.requests().iter().map(|r| r["op"].as_str().unwrap_or("").to_owned()).collect();
-    for op in ["memory", "memory_review", "tiers", "test_delete"] {
+    for op in ["memory", "memory_review", "tiers", "session_delete"] {
         assert!(!asked.iter().any(|a| a == op), "{op} was asked: {asked:?}");
     }
     assert!(app.model.tiers.is_none());
