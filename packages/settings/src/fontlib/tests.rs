@@ -27,6 +27,8 @@ scan)
 extract)
   archive=$5; out=$6
   [ -e "$out" ] && { echo "outdir exists" >&2; exit 2; }
+  if grep -q READONLY "$archive"; then printf '{"files":[],"kind":"write","refused":"%s could not be made: Read-only file system (os error 30)","skipped":[]}\n' "$out"; exit 2; fi
+  if grep -q FULL "$archive"; then printf '{"files":[],"kind":"write","refused":"the files could not be written: No space left on device (os error 28)","skipped":[]}\n'; exit 1; fi
   if grep -q BOMB "$archive"; then printf '{"files":[],"skipped":[],"refused":"too large when unpacked"}\n'; exit 1; fi
   mkdir "$out"; cp "$FONT" "$out/inner.ttf"
   printf '{"files":[{"name":"dir/Inner Font.ttf","path":"%s/inner.ttf","size":1,"verdict":"ok","reasons":[],"clamav":"clean"}],"skipped":[{"name":"readme.exe","reason":"not a font"}],"refused":null}\n' "$out" ;;
@@ -176,10 +178,12 @@ fn files_and_archives_are_checked_before_anything_is_installed() {
     std::fs::write(src.join("notes.txt"), b"x").unwrap();
     std::fs::write(src.join("pack.zip"), b"PK archive").unwrap();
     std::fs::write(src.join("bomb.zip"), b"PK BOMB").unwrap();
+    std::fs::write(src.join("full.zip"), b"PK FULL").unwrap();
+    std::fs::write(src.join("readonly.zip"), b"PK READONLY").unwrap();
     let g = guard(&d, &font);
     let stage = d.join("stage");
     std::fs::create_dir_all(&stage).unwrap();
-    let names = ["My Font.ttf", "warned.otf", "evil.ttf", "fake.ttf", "notes.txt", "pack.zip", "bomb.zip"];
+    let names = ["My Font.ttf", "warned.otf", "evil.ttf", "fake.ttf", "notes.txt", "pack.zip", "bomb.zip", "full.zip", "readonly.zip"];
     let list = bring_in(&g, &names.map(|n| src.join(n)), &stage).unwrap();
     let by = |n: &str| list.iter().find(|i| i.name == n).unwrap_or_else(|| panic!("{n}: {list:#?}"));
     assert!(by("My Font.ttf").clean());
@@ -192,6 +196,10 @@ fn files_and_archives_are_checked_before_anything_is_installed() {
     assert!(by("pack.zip: dir/Inner Font.ttf").clean());
     assert!(by("pack.zip: readme.exe").problem.as_deref() == Some("not a font"));
     assert_eq!(by("bomb.zip").problem.as_deref(), Some("too large when unpacked"));
+    // work the guard could not do (kind "write"): its reason, also when it could not make the folder (exit 2, nothing on stderr)
+    assert_eq!(by("full.zip").problem.as_deref(), Some("the files could not be written: No space left on device (os error 28)"));
+    let readonly = by("readonly.zip").problem.as_deref().unwrap();
+    assert!(readonly.starts_with("the file guard failed: ") && readonly.contains("Read-only file system"), "{readonly}");
     // installing: a safe name, the same file twice is one file, another file of that name gets a number
     let fonts = d.join("fonts");
     let to = install(by("My Font.ttf"), &fonts).unwrap();

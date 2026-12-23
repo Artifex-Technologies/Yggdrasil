@@ -1983,7 +1983,8 @@ fi
     /// Secure Boot's keys and signatures inside the new system (step 9): `sbctl create-keys`, one `sbctl sign` for each boot
     /// file (on GRUB `secure_boot::files`, each with -s; on systemd-boot `secure_boot::systemd_boot_files`), then `sbctl verify
     /// --json` of every signed file, whose JSON must say every one is signed. Every failure is one WARN, with what sbctl said,
-    /// and the system starts as before (Secure Boot stays off in the firmware and nothing is checked); the install goes on. The
+    /// and the system starts as before (Secure Boot stays off in the firmware and nothing is checked); the install goes on. With
+    /// every file signed, the certificate is left for programs without root (`signed_with`), before the snapshot is taken. The
     /// number of files signed when it is all done: the first start's enrollment is armed later (`secure_boot_arm`), once the
     /// OS's last checks have passed.
     fn secure_boot_prepare(&mut self, fallback: bool) -> R<Option<usize>> {
@@ -2026,9 +2027,33 @@ fi
             Err(_) => Err("sbctl verify could not be run".to_string()),
         };
         match missing {
-            Ok(m) if m.is_empty() => Ok(Some(wanted.len())),
+            Ok(m) if m.is_empty() => self.signed_with().map(|()| Some(wanted.len())),
             Ok(m) => failed(self, format!("not signed: {}", m.join(", "))),
             Err(why) => failed(self, secure_boot::with_said(&why, &r)),
+        }
+    }
+
+    /// Leaves the certificate every boot file was found signed with where each account can read it
+    /// (`yggdrasil_conf::secure_boot::SIGNED_WITH`): with it, a program without root can ask the firmware whether it would start
+    /// this system. Settings alone reads it, so a failure is one WARN and Secure Boot is set up all the same.
+    fn signed_with(&mut self) -> R<()> {
+        use yggdrasil_conf::secure_boot::{certificate, SBCTL_CERTIFICATE, SIGNED_WITH};
+        let (from, to) = (self.t(SBCTL_CERTIFICATE), self.t(SIGNED_WITH));
+        let written = (|| -> R<()> {
+            let pem = py::read_text(&from)?;
+            certificate(&pem).ok_or_else(|| Fail::Stop(format!("{SBCTL_CERTIFICATE} holds no certificate")))?;
+            if let Some(dir) = std::path::Path::new(&to).parent().map(|d| d.to_string_lossy()) {
+                py::makedirs(&dir)?;
+                py::chmod(&dir, 0o755)?;
+            }
+            write_text(&to, &pem)?;
+            py::chmod(&to, 0o644)
+        })();
+        match written {
+            Ok(()) => Ok(()),
+            Err(Fail::Stop(m) | Fail::Crash(m)) => {
+                self.say("WARN", &format!("The certificate the boot files are signed with could not be left for Settings: {m}"))
+            }
         }
     }
 
