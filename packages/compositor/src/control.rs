@@ -7,6 +7,9 @@
 //!                                off (wlr-output-power) and " disabled" for one switched off (Settings, wlr-output-management)
 //!   scale NAME S                 change an output's scale
 //!   power NAME on|off            switch an output on or off (as wlr-output-power does)
+//!   shown NAME                   how long an output has shown the session, in milliseconds: 0 while it is off, another terminal's,
+//!                                or covered by the lock screen, another program of ours or something the compositor draws over the
+//!                                panels, the window switcher for one (outputs.rs `note_shown`)
 //!   pointer-look, windows, focus, free, workspace, lock   what is shown and who has the keyboard (headless.rs lists them)
 //!   main                         the main screen's name (outputs.rs: windows maximize and the switcher shows there; X11's
 //!                                primary)
@@ -200,6 +203,12 @@ fn command(words: &[&str], app: &mut App, extra: Extra, usage: &str) -> Result<V
             };
             app.set_output_power(&o, on);
             Ok(vec![])
+        }
+        ["shown", name] => {
+            // (a command before this one, in the same pass of the loop, may have changed it)
+            app.note_shown();
+            let since = app.head(name).ok_or_else(|| format!("no output {name}"))?.shown_since;
+            Ok(vec![since.map_or(0, |t| t.elapsed().as_millis()).to_string()])
         }
         ["quit"] => {
             app.quit();

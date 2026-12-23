@@ -23,7 +23,7 @@ unset CARGO_TARGET_DIR # the container is given the checkout's own target folder
 image=localhost/yggdrasil-headless-test
 # what the programs load and the tests start, as in CI's compositor-headless job without what only builds there. libinput and
 # seatd (libseat): the compositor links them for its hardware backend and does not start without them, headless neither
-packages="pixman wayland libxkbcommon libinput seatd fontconfig ttf-dejavu dbus mesa libglvnd grim"
+packages="pixman wayland libxkbcommon libinput seatd fontconfig ttf-dejavu dbus libnotify mesa libglvnd grim"
 
 command -v podman >/dev/null || { echo "apps-podman: podman is not installed" >&2; exit 2; }
 

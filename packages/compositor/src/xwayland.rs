@@ -592,6 +592,7 @@ impl XwmHandler for App {
         }
         // the X window as the program made it (with the shadow it draws, if any)
         let geo = window.last_configure();
+        state::x11_took(&window, geo);
         if helper {
             let _ = window.configure(geo);
             if !self.overlays.iter().any(|x| same(x, &window)) {
@@ -739,9 +740,11 @@ impl XwmHandler for App {
         }
     }
 
-    /// Something moved or changed size in the X server. Managed windows are placed by the compositor and already known; menus
-    /// and tooltips are drawn from their own geometry (Smithay's), so only a new frame is needed.
-    fn configure_notify(&mut self, _xwm: XwmId, _window: X11Surface, _geometry: Rectangle<i32, Logical>, _above: Option<u32>) {
+    /// Something moved or changed size in the X server. Managed windows are placed by the compositor and already known (what is
+    /// new is that the X server has them there); menus and tooltips are drawn from their own geometry (Smithay's), so only a new
+    /// frame is needed.
+    fn configure_notify(&mut self, _xwm: XwmId, window: X11Surface, geometry: Rectangle<i32, Logical>, _above: Option<u32>) {
+        state::x11_took(&window, geometry);
         self.wake();
     }
 

@@ -15,6 +15,7 @@ pub mod sock;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::time::Duration;
 
 pub use own::Own;
 
@@ -179,6 +180,13 @@ impl Desk {
     /// The screen that has the focus.
     pub fn focused_screen(&self) -> Option<Screen> {
         self.screens().into_iter().find(|s| s.focused)
+    }
+
+    /// How long this screen has shown the desktop: no time while it is off, or covered by the lock screen, the idle watch (dimmed or
+    /// black), the splash, the screensaver, the frozen picture of a screenshot or something the compositor draws over the panels (its
+    /// window switcher for one). None: the compositor does not say.
+    pub fn shown_for(&self, screen: &str) -> Option<Duration> {
+        self.0.shown_for(screen)
     }
 
     /// Where the pointer is (global logical pixels).

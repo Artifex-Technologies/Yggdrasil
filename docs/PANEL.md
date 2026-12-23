@@ -220,7 +220,9 @@ size.
     and until when, with a link to Settings > Appearance > Notifications. Then the notifications grouped by app, the app with
     the newest first: each group shows its newest, and "+4 notifications" opens it out ("Show fewer" folds it again). A click
     on a notification opens it as a click on its pop-up does; pointed at, an x puts it away, and the x beside the app's name
-    clears all of that app's. The wheel scrolls a long list. They are the same notifications as Fylgja's list and the
+    clears all of that app's. A question that waits for an answer shows its buttons, reached with Tab and the arrows too, and
+    always has room: where the screen is small or the text large the month below makes way for it, then the whole calendar card
+    ([NOTIFICATIONS.md](NOTIFICATIONS.md)). The wheel scrolls a long list. They are the same notifications as Fylgja's list and the
     right-hand pane (`notify.rs`): what is cleared, Do not disturb and an opened group are theirs too, and the centre open
     marks them read (the bell's count goes).
   - **Calendar**: today's date (a click goes back to this month) with a caret that folds the month away and back, and the
@@ -239,8 +241,8 @@ size.
   entries, the edges radio buttons with the current one checked and "Lock the taskbar" a check box with its state, each a reader
   can choose. The date and time button reads the time, the date and the unread count (and "Do not disturb on"); the
   notification centre is a dialog, "Notification centre", whose buttons all have names: each notification by its app and title,
-  a group's "+N notifications" or "show fewer", Do not disturb with its state, Notification settings, the month's arrows, the
-  minutes, "Focus for 30 minutes" and "End focus, 24 min left". Quick settings is a dialog, "Quick settings": each tile named
+  a question's buttons by their labels, a group's "+N notifications" or "show fewer", Do not disturb with its state,
+  Notification settings, the month's arrows, the minutes, "Focus for 30 minutes" and "End focus, 24 min left". Quick settings is a dialog, "Quick settings": each tile named
   with its state ("Wi-Fi, on, connected to" the network, "Bluetooth, off", "Night light, on"), each arrow where it leads ("Wi-Fi
   networks", "Sound output"), the dots "Tiles, page 1 of 2, shown", the media buttons with what plays, and the brightness and
   the volumes as sliders with their level ("Volume, 64%"), which a reader sets (AT-SPI's value) or steps by 5 %, never by a
@@ -271,9 +273,9 @@ edge, the clicks and what they write; `appearance:taskbar`), the installer (the 
 yggdrasil-install-system (the account's panel.conf written for Windows-style, none for macOS-style, an unknown layout refused),
 the compositor's table (Win+A), `tests/a11y/panel_a11y.sh` (quick settings over AT-SPI, its Wi-Fi page opened by a reader) and
 `tests/a11y/settings_a11y.sh` (Windows-style chosen and the Taskbar page opened by a reader), `centre.rs` (the groups
-folded and opened out, the list's scrolling, Focus's minutes and countdown, the note, the cards' heights, what can be clicked,
-the centre beside the taskbar on each edge, auto-hidden or not), yggdrasil-conf (Focus started, ended by time and by hand, kept
-in panel.conf), `quick.rs` (the networks, devices, radios and power profile read, the tiles
+folded and opened out, the list's scrolling, the room for a question on small screens, Focus's minutes and countdown, the note,
+the cards' heights, what can be clicked, the centre beside the taskbar on each edge, auto-hidden or not), yggdrasil-conf
+(Focus started, ended by time and by hand, kept in panel.conf), `quick.rs` (the networks, devices, radios and power profile read, the tiles
 and sliders only for what there is, the pages' heights), and on the headless compositor
 `quick_settings_opens_beside_the_taskbar_with_its_pages` (the status button, the Wi-Fi page and back, Escape, its readings
 only while open), `the_notification_centre_opens_beside_the_taskbar_and_focus_ends_by_itself` (the date and time button, the
@@ -291,7 +293,8 @@ quick settings open reads every second, as Fylgja's open card does.
 
 Known limitations: Quick settings has no spatial sound and no
 brightness for external monitors (DDC), and its Wi-Fi page lists seven networks at most. Fylgja, opened by its keys, hangs from
-the screen's top edge without its section titles (the top bar draws them). The notification centre shows no app's buttons and
-no reply field (as Fylgja's list), counts Focus down in whole minutes, cannot be moved through with the keyboard beyond Escape,
-and forgets the month folded away and the minutes chosen when the panel restarts (a running Focus is kept).
+the screen's top edge without its section titles (the top bar draws them). The notification centre shows no reply field, and
+buttons only on a question that waits (as Fylgja's list), counts Focus down in whole minutes, cannot be moved through with the
+keyboard beyond those buttons and Escape, and forgets the month folded away and the minutes chosen when the panel restarts (a
+running Focus is kept).
 

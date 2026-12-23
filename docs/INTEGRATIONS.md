@@ -193,7 +193,9 @@ are installed as packages (Agora lists them under Plugins), so removing the pack
 program (`command`, `open`, `act`, `settings`) that is not there is left out of the bar and of Settings. Settings > Appearance > Top bar
 and dock lists every add-on with a switch: one switched off is hidden and its program is not run, without removing it (the ids are
 in `~/.config/yggdrasil/bar-hidden`, one per line; the panel reads the list again when it changes). A panel started with
-`YGGDRASIL_PANEL_ADDONS=FOLDER` reads its add-ons and the assistant from that folder alone (the tests give one of their own).
+`YGGDRASIL_PANEL_ADDONS=FOLDER` reads the integration files it uses from that folder alone: its add-ons, the security monitor, the
+assistant and the app launcher (the tests give one of their own, so neither a program nor a warning of the computer they run on
+gets into a test).
 
 A `command` add-on can also name folders to watch, so it is run when something changes instead of on a short interval:
 

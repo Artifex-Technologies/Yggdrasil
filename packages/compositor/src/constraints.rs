@@ -5,7 +5,8 @@
 //! - **A lock** (a first-person game): while it is active the pointer stays where it is and only the relative motion goes on.
 //!   **A confinement** (a strategy game's edge scrolling): the pointer stays inside the window (or the region it asked for).
 //! - A constraint becomes active when the pointer is over its window, inside the region it gave, as other compositors do;
-//!   Smithay ends it when the pointer leaves the window (its focus changes: another window raised, Alt+Tab, the lock screen).
+//!   Smithay ends it when the pointer leaves the window (its focus changes: another window raised, Alt+Tab, the lock screen). A
+//!   pop-up that comes up there leaves it alone while the game's window has the keyboard (`App::pointer_target`).
 //!   A lock's position hint (where the game drew its own pointer) is where the pointer is put when the lock ends.
 //!
 //! The hardware backend moves the pointer through `pointer_moved_by`; the headless backend's `pointer-move DX DY` (its virtual
@@ -31,7 +32,7 @@ impl App {
     /// program under the pointer is told the relative motion, and the pointer moves unless a constraint holds it.
     pub fn pointer_moved_by(&mut self, delta: Point<f64, Logical>, raw: Point<f64, Logical>, time: smithay::backend::input::InputTime) {
         let pointer = self.pointer.clone();
-        let under = self.target_under(self.pointer_location);
+        let under = self.pointer_target();
         pointer.relative_motion(self, under.clone(), &RelativeMotionEvent { delta, delta_unaccel: raw, time });
         let to = self.pointer_location + delta;
         let to = self.nearest_on_screens(to).unwrap_or(to);
@@ -93,11 +94,15 @@ impl App {
         });
     }
 
+    /// Whether this surface's lock or confinement is active.
+    pub fn holds_pointer(&self, surface: &WlSurface) -> bool {
+        with_pointer_constraint(surface, &self.pointer, |c| c.is_some_and(|c| c.is_active()))
+    }
+
     /// Whether a pointer lock is active (`ctl pointer-look`'s word for it, and the tests).
     pub fn pointer_held(&self) -> Option<&'static str> {
-        let pointer = self.pointer.clone();
-        let (surface, _) = self.surface_under(self.pointer_location)?;
-        with_pointer_constraint(&surface, &pointer, |c| match c.filter(|c| c.is_active()).as_deref() {
+        let (focus, _) = self.pointer_target()?;
+        with_pointer_constraint(focus.surface(), &self.pointer, |c| match c.filter(|c| c.is_active()).as_deref() {
             Some(PointerConstraint::Locked(_)) => Some("locked"),
             Some(PointerConstraint::Confined(_)) => Some("confined"),
             None => None,
@@ -116,8 +121,8 @@ impl PointerConstraintsHandler for App {
         if !with_pointer_constraint(surface, pointer, |c| c.is_some_and(|c| c.is_active())) {
             return;
         }
-        if let Some((s, origin)) = self.surface_under(self.pointer_location) {
-            if &s == surface {
+        if let Some((focus, origin)) = self.pointer_target() {
+            if focus.surface() == surface {
                 self.pointer_location = origin + location;
             }
         }

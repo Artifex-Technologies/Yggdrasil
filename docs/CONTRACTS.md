@@ -260,6 +260,17 @@ through that socket are offered no privileged global (the list is in [packages/c
 "Sandboxed programs"). The compositor stops listening when the sandbox closes the other end of the close fd.
 Used by: Flatpak; Limbo's Wine sandbox.
 
+### Notifications that ask (`org.freedesktop.Notifications`)
+
+A notification with two buttons or more and `expire_timeout` 0 (`notify-send -t 0 -A KEY=LABEL -A KEY=LABEL`) is a question: it
+stays on screen, and in the list with its buttons, until it is answered, closed by its program, or that program's connection ends.
+With one button, or another expiry, it goes after its time as any other. While it waits it belongs to the connection that asked:
+`ActionInvoked` and `NotificationClosed` go to that one alone, a `Notify` with its number from another connection gets a new number,
+and a `CloseNotification` from another does nothing. A question that finds 200 waiting is closed at once with reason 4. Anything else
+is replaced and closed by its number from any connection, and its signals go to everyone. The whole rule:
+[NOTIFICATIONS.md](NOTIFICATIONS.md), "A question that waits for an answer".
+Used by: Labyrinth OS (the firewall's "Let this program out?" and the malware scan's "Malware quarantined", both by `notify-send`).
+
 ### The screen reader switch (`/usr/bin/yggdrasil-screen-reader`) and the session's autostart target
 
 The program Super+Alt+S runs (package `yggdrasil-session-base`, `packages/session/src/screen_reader.rs`): started with no
