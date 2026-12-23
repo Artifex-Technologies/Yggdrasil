@@ -302,6 +302,8 @@ pub struct Partition {
     /// The filesystem's own name (its volume label), "" when it has none.
     pub volume: String,
     pub fs: String,
+    /// The computer starts from it (an EFI or boot partition): its name says nothing about the drive.
+    pub starts: bool,
     /// Size of the partition in bytes.
     pub size: u64,
     /// Where it is mounted, shortest path first.
@@ -324,8 +326,8 @@ pub struct Disk {
 impl Disk {
     /// The name shown for the drive, as Windows does: the volume label, else "USB Drive" or "Local Disk".
     pub fn display_name(&self) -> String {
-        // the label of a partition with files on it (not swap), the mounted one first
-        let named = |p: &&Partition| !p.volume.is_empty() && p.fs != "swap";
+        // the label of a partition with files on it (not swap, not one to start from), the mounted one first
+        let named = |p: &&Partition| !p.volume.is_empty() && p.fs != "swap" && !p.starts;
         if let Some(p) = self.parts.iter().filter(named).find(|p| !p.mounts.is_empty()).or_else(|| self.parts.iter().find(named)) {
             return p.volume.clone();
         }
@@ -424,11 +426,16 @@ pub fn parse_lsblk(json: &str, usage: &dyn Fn(&Path) -> Option<(u64, u64)>) -> V
                 .into_iter()
                 .find(|s| !s.is_empty())
                 .unwrap_or_else(|| "Partition".to_string());
+            // the EFI partition and systemd's extended boot loader partition, on GPT and (0xef) on the old partition table
+            let boots = ["c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "bc13c2ff-59e6-4262-a352-b275fd6f7172", "0xef"];
+            let starts = boots.contains(&str_of(&c["parttype"]).to_lowercase().as_str())
+                || mounts.iter().any(|m| m.starts_with("/boot") || m == Path::new("/efi"));
             parts.push(Partition {
                 name: pname.clone(),
                 label: format!("{plabel} ({pname})"),
                 volume: str_of(&c["label"]),
                 fs: str_of(&c["fstype"]),
+                starts,
                 size: num_of(&c["size"]),
                 mounts,
                 usage,
@@ -448,7 +455,7 @@ pub fn parse_lsblk(json: &str, usage: &dyn Fn(&Path) -> Option<(u64, u64)>) -> V
 /// Proton Drive's mount answered over a slow line (2026-11-22).
 pub fn disks() -> Vec<Disk> {
     let out = std::process::Command::new("lsblk")
-        .args(["-J", "-b", "-o", "NAME,TYPE,SIZE,MODEL,FSTYPE,LABEL,PARTLABEL,MOUNTPOINTS,RM,HOTPLUG,TRAN"])
+        .args(["-J", "-b", "-o", "NAME,TYPE,SIZE,MODEL,FSTYPE,LABEL,PARTLABEL,PARTTYPE,MOUNTPOINTS,RM,HOTPLUG,TRAN"])
         .output();
     let Ok(out) = out else { return vec![] };
     parse_lsblk(&String::from_utf8_lossy(&out.stdout), &space)
@@ -777,11 +784,38 @@ mod tests {
     #[test]
     fn the_computer_name_replaces_this_pc_only_once_it_is_set() {
         assert_eq!(display_name("OptiPlex", "someos"), "OptiPlex");
-        assert_eq!(display_name("Matthews-PC", "someos"), "Matthews-PC");
+        assert_eq!(display_name("Annas-PC", "someos"), "Annas-PC");
         for unnamed in ["", "someos", "SomeOS", "someos-os", "archiso", "localhost"] {
             assert_eq!(display_name(unnamed, "someos"), "This PC");
         }
         assert_eq!(display_name("someos", ""), "someos", "with no os-release ID only the generic names count");
+    }
+
+    /// An installed system: its own drive was called "EFI", as the start-up partition was the only mounted one with a name.
+    #[test]
+    fn a_start_up_partition_does_not_name_the_drive() {
+        let shown = |disk: &str| parse_lsblk(&format!(r#"{{"blockdevices":[{disk}]}}"#), &|_| None)[0].display_name();
+        let efi = |mount: &str| {
+            format!(
+                r#"{{"name":"vda1","type":"part","fstype":"vfat","label":"EFI","partlabel":"EFI",
+                "parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","mountpoints":[{mount}]}}"#
+            )
+        };
+        let system =
+            |label: &str| format!(r#"{{"name":"vda2","type":"part","fstype":"btrfs","label":{label},"mountpoints":["/","/home"]}}"#);
+        let disk = |parts: &[String]| format!(r#"{{"name":"vda","type":"disk","children":[{}]}}"#, parts.join(","));
+        assert_eq!(shown(&disk(&[efi(r#""/boot""#), system("null")])), "Local Disk");
+        assert_eq!(shown(&disk(&[efi(r#""/boot""#), system(r#""Labyrinth""#)])), "Labyrinth");
+        assert_eq!(shown(&disk(&[efi("null"), system(r#""Labyrinth""#).replace(r#""/","/home""#, "null")])), "Labyrinth");
+        // told by where it is mounted alone, on a computer whose lsblk names no type
+        let boot = r#"{"name":"vda1","type":"part","fstype":"ext4","label":"BOOT","mountpoints":["/boot"]}"#;
+        assert_eq!(shown(&disk(&[boot.into(), system("null")])), "Local Disk");
+        // a stick to install from: the other one, or none
+        let stick = |parts: &str| format!(r#"{{"name":"sdb","type":"disk","tran":"usb","children":[{parts}]}}"#);
+        let old = r#"{"name":"sdb2","type":"part","fstype":"vfat","label":"ARCHISO_EFI","parttype":"0xef","mountpoints":[null]}"#;
+        let files = r#"{"name":"sdb1","type":"part","fstype":"iso9660","label":"LABYRINTH","parttype":"0x0","mountpoints":[null]}"#;
+        assert_eq!(shown(&stick(&format!("{old},{files}"))), "LABYRINTH");
+        assert_eq!(shown(&stick(old)), "USB Drive");
     }
 
     #[test]
