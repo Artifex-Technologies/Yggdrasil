@@ -112,8 +112,6 @@ pub struct Job {
     stopped: bool,
     /// An extraction instead of a copy or move.
     extract: Option<ExtractSpec>,
-    /// Heimdall's file guard unpacks it, and checks what came out before it is done.
-    checked: bool,
 }
 
 impl Job {
@@ -142,14 +140,12 @@ impl Job {
             all: false,
             stopped: false,
             extract: None,
-            checked: false,
         }
     }
 
     fn extraction(spec: ExtractSpec) -> Self {
         let mut job = Self::new(vec![], spec.dest.clone(), false);
         let (name, items) = (spec.name(), spec.items());
-        job.checked = archive::checked(&spec.archive);
         job.extract = Some(spec);
         job.what = match items {
             Some(items) => format!("{} {items} from {name}", job.verb()),
@@ -177,7 +173,7 @@ impl Job {
     /// All of it came out, and Heimdall still checks it (its virus scanner alone takes seconds to start).
     fn checking(&self) -> bool {
         let (done, total) = (self.prog.done_bytes.load(Relaxed), self.prog.total_bytes.load(Relaxed));
-        self.checked && self.rx.is_some() && total > 0 && done >= total
+        self.prog.checked.load(Relaxed) && self.rx.is_some() && total > 0 && done >= total
     }
 
     /// An extraction starts on a thread of its own; its line in the list is the archive, or the item taken out of it, with the
@@ -1295,8 +1291,9 @@ pub(crate) mod tests {
         let id = t.q.start_next().unwrap().id;
         let (_worker, rx) = channel();
         let job = &mut t.q.get_mut(id).unwrap().job;
-        (job.rx, job.checked) = (Some(rx), true);
+        job.rx = Some(rx);
         let p = job.prog.clone();
+        p.checked.store(true, Relaxed);
         p.total_files.store(1, Relaxed);
         p.total_bytes.store(5000, Relaxed);
         let line = |t: &mut Transfers, done: u64| {
@@ -1307,7 +1304,7 @@ pub(crate) mod tests {
         assert_eq!(line(&mut t, 2000), "Extracting readme.txt from a.zip · 2.0 KB of 4.9 KB");
         assert_eq!(line(&mut t, 5000), "Extracting readme.txt from a.zip · 4.9 KB of 4.9 KB · Heimdall is checking it…");
         // nothing of what 7-Zip unpacks is checked
-        t.q.get_mut(id).unwrap().job.checked = false;
+        p.checked.store(false, Relaxed);
         assert_eq!(line(&mut t, 5000), "Extracting readme.txt from a.zip · 4.9 KB of 4.9 KB");
     }
 

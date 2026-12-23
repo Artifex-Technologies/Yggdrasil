@@ -496,7 +496,11 @@ impl Drop for Pending {
 fn list_folder(dir: &Path, sort: Sort, stop: &fileops::Progress) -> Listing {
     let mut listed = match archive::split_anew(dir) {
         Some((arc, inner)) => archive::children(&arc, &archive::list_until(&arc, stop)?, &inner),
-        None => listing::read_dir(dir).map_err(|e| e.to_string())?,
+        None => {
+            let listed = listing::read_dir(dir).map_err(|e| e.to_string())?;
+            archive::note_listed(&listed, places::may_stall(dir));
+            listed
+        }
     };
     // here, because of very many it takes a while
     listing::sort_entries(&mut listed, sort);
@@ -5428,6 +5432,45 @@ mod out_of_archive_tests {
         settle(&mut app);
         assert_eq!(app.status, format!("Extracted to {}", d.join("quick").display()));
         assert!(d.join("quick/note.txt").is_file() && d.join("quick/docs/deep.txt").is_file() && !d.join("quick (2)").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An archive that is gone while Minos is in it, and is there again, opens like any other. A folder that takes its name is a
+    /// folder.
+    #[test]
+    fn an_archive_that_was_gone_can_be_entered_again() {
+        let Some((d, mut app)) = window("gone", &["x.zip"]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let (zip, kept) = (d.join("x.zip"), d.join("kept"));
+        let do_it = |app: &mut App, a: Action| {
+            quick(app, a);
+            settle(app);
+        };
+        for (what, a) in
+            [("a double-click", Action::Go(0, zip.clone())), ("Open", Action::OpenFile(zip.clone())), ("Enter", Action::KeyOpen(0))]
+        {
+            do_it(&mut app, Action::OpenTab(0, zip.clone()));
+            assert_eq!(names(&mut app), ["docs", "note.txt"]);
+            std::fs::rename(&zip, &kept).unwrap();
+            do_it(&mut app, Action::Reload);
+            assert!(app.panes[0].cur().error.is_some(), "it is gone");
+            do_it(&mut app, Action::Up(0));
+            std::fs::rename(&kept, &zip).unwrap();
+            do_it(&mut app, Action::Reload);
+            app.panes[0].cur().selected = [zip.clone()].into();
+            do_it(&mut app, a);
+            assert_eq!((app.panes[0].cur().error.clone(), names(&mut app)), (None, vec!["docs".into(), "note.txt".into()]), "{what}");
+        }
+        std::fs::remove_file(&zip).unwrap();
+        std::fs::create_dir(&zip).unwrap();
+        std::fs::write(zip.join("note.txt"), "real").unwrap();
+        // the folder it is in is listed again
+        do_it(&mut app, Action::Up(0));
+        app.panes[0].cur().navigate(d.join("to"), Sort::default(), false);
+        app.clipboard = Some((vec![zip.join("note.txt")], false));
+        do_it(&mut app, Action::Paste(0));
+        assert_eq!(std::fs::read_to_string(d.join("to/note.txt")).ok().as_deref(), Some("real"), "{}", app.status);
+        do_it(&mut app, Action::Move(vec![d.join("src/docs/deep.txt")], zip.clone()));
+        assert!(zip.join("deep.txt").is_file(), "{}", app.status);
         let _ = std::fs::remove_dir_all(&d);
     }
 

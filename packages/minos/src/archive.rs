@@ -14,6 +14,7 @@
 //! each file checked (ClamAV included), and on a refusal keeps nothing. It unpacks into a new folder only, so the result
 //! is unpacked into a hidden folder inside the destination and then moved into place, a name that is taken getting
 //! "name (2)" as 7-Zip's own renaming did. 7z, RAR and the rest still go to 7-Zip, as when the file guard is not installed.
+//! Which of the two it is goes by the name and by what 7-Zip takes the file for ([`Listing`]): either is enough for the guard.
 //! What is pasted or opened (opening.rs) out of an archive goes the same way (YGG-527): of one file the guard unpacks only that
 //! one (`--file`, HEI-118), of several items the whole archive, once, because its virus scanner alone takes seconds to start.
 //! Three answers of the guard are kept apart: a refusal (a verdict on the archive, see [`Refusal`]), a failure to do the work
@@ -40,27 +41,49 @@ pub fn is_archive_name(p: &Path) -> bool {
     p.extension().map(|e| e.to_string_lossy().to_lowercase()).is_some_and(|e| EXTENSIONS.contains(&e.as_str()))
 }
 
-/// What the paths named like an archive turned out to be so far: a file (true), or a folder (`x.zip` can be one). The window asks
-/// it with every step inside an archive, and must not wait for the archive's drive each time (YGG-378).
-static LOOKED: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
+/// What the listings found at paths named like an archive. The window asks with every step inside an archive and must not wait for
+/// a slow drive each time (YGG-378), so for a drive that may stall it is whether a file was there (`x.zip` can be a folder too). Any
+/// other drive is asked each time, and here is only that it can be: what was there once may be something else by now.
+static LOOKED: Mutex<BTreeMap<PathBuf, Option<bool>>> = Mutex::new(BTreeMap::new());
+
+/// Where nothing is (`file` is None), nothing is remembered.
+fn remember(a: &Path, file: Option<bool>, slow: bool) {
+    let Ok(mut looked) = LOOKED.lock() else { return };
+    match file {
+        Some(file) => looked.insert(a.to_path_buf(), slow.then_some(file)),
+        None => looked.remove(a),
+    };
+}
 
 /// `split` by what the drive says now, for the thread that lists a folder.
 pub fn split_anew(path: &Path) -> Option<(PathBuf, String)> {
-    for a in path.ancestors().filter(|a| is_archive_name(a)) {
-        let file = a.is_file();
-        if let Ok(mut looked) = LOOKED.lock() {
-            looked.insert(a.to_path_buf(), file);
-        }
+    split_by(path, |a| {
+        let file = std::fs::metadata(a).ok().map(|m| m.is_file());
+        remember(a, file, crate::places::may_stall(a));
+        file == Some(true)
+    })
+}
+
+/// What the listing of a folder says of the archives, and of the folders named like one, in it. `slow`: its drive may stall.
+pub fn note_listed(listed: &[Entry], slow: bool) {
+    for e in listed.iter().filter(|e| slow && is_archive_name(&e.path)) {
+        remember(&e.path, Some(!e.is_dir), true);
     }
-    split(path)
 }
 
 /// `(archive file, folder inside it)` when `path` is inside an archive; `inner` is "" for the top. Of a slow drive that has not
 /// said yet, the name has to do.
 pub fn split(path: &Path) -> Option<(PathBuf, String)> {
     let known = |a: &Path| LOOKED.lock().ok().and_then(|l| l.get(a).copied());
-    let archive =
-        path.ancestors().find(|a| is_archive_name(a) && known(a).unwrap_or_else(|| crate::places::may_stall(a) || a.is_file()))?;
+    split_by(path, |a| match known(a) {
+        Some(Some(file)) => file,
+        Some(None) => a.is_file(),
+        None => crate::places::may_stall(a) || a.is_file(),
+    })
+}
+
+fn split_by(path: &Path, is_file: impl Fn(&Path) -> bool) -> Option<(PathBuf, String)> {
+    let archive = path.ancestors().find(|a| is_archive_name(a) && is_file(a))?;
     let inner = path.strip_prefix(archive).ok()?.components().filter_map(|c| match c {
         Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
         _ => None,
@@ -174,6 +197,29 @@ pub fn parse_listing(text: &str) -> Vec<ArcEntry> {
     }
     flush(&mut cur, &mut out);
     out
+}
+
+/// An archive as 7-Zip sees it.
+#[derive(Clone, Default)]
+pub(crate) struct Listing {
+    /// What it takes the file for ("zip", "Rar5"), and so what it would unpack. The file's first bytes do not say that: it finds a ZIP
+    /// under any name, also behind bytes of something else.
+    pub(crate) kind: String,
+    pub(crate) entries: Vec<ArcEntry>,
+}
+
+impl Listing {
+    /// A kind that the file guard unpacks: ZIP, tar, and tar or a single file compressed with gzip, xz, zstd or bzip2.
+    fn guarded(&self) -> bool {
+        matches!(self.kind.as_str(), "zip" | "tar" | "gzip" | "xz" | "zstd" | "bzip2")
+    }
+
+    /// A tar or a single file compressed as one stream. 7-Zip lists such an archive as the one file inside the stream (`x.tar`), and
+    /// the size of a gzip one from its last four bytes: neither the file count nor the total of the listing says what unpacking will
+    /// give, so both are unknown.
+    fn stream(&self) -> bool {
+        matches!(self.kind.as_str(), "gzip" | "xz" | "zstd" | "bzip2" | "lzma" | "lzma86" | "Z")
+    }
 }
 
 /// The immediate children of `inner` (a folder inside the archive) as listing entries. Folders that
@@ -310,7 +356,7 @@ fn os(s: &str) -> std::ffi::OsString {
     s.into()
 }
 
-/// `list`, remembering the last archive so moving around inside one does not re-run 7-Zip every
+/// What is in an archive. The last one is remembered, so moving around inside it does not re-run 7-Zip every
 /// click. Keyed by path, modification time and size, so a changed archive is re-read.
 pub fn list_cached(archive: &Path) -> Result<Vec<ArcEntry>, String> {
     list_until(archive, &Progress::default())
@@ -318,8 +364,13 @@ pub fn list_cached(archive: &Path) -> Result<Vec<ArcEntry>, String> {
 
 /// `list_cached`, given up (as [`STOPPED`]) when `prog.cancel` is set.
 pub fn list_until(archive: &Path, prog: &Progress) -> Result<Vec<ArcEntry>, String> {
+    listing(archive, prog).map(|l| l.entries)
+}
+
+/// `list_until`, with what 7-Zip takes the archive for.
+pub(crate) fn listing(archive: &Path, prog: &Progress) -> Result<Listing, String> {
     // the archive, its modification time and size, and what it holds
-    type Listed = (PathBuf, Option<SystemTime>, u64, Vec<ArcEntry>);
+    type Listed = (PathBuf, Option<SystemTime>, u64, Listing);
     static CACHE: Mutex<Option<Listed>> = Mutex::new(None);
     let meta = std::fs::metadata(archive).ok();
     let key = (archive.to_path_buf(), meta.as_ref().and_then(|m| m.modified().ok()), meta.map(|m| m.len()).unwrap_or(0));
@@ -337,19 +388,24 @@ pub fn list_until(archive: &Path, prog: &Progress) -> Result<Vec<ArcEntry>, Stri
     Ok(v)
 }
 
-fn list(archive: &Path, prog: &Progress) -> Result<Vec<ArcEntry>, String> {
-    let args = vec![os("l"), os("-slt"), os("-ba"), os("-sccUTF-8"), os("--"), archive.into()];
+fn list(archive: &Path, prog: &Progress) -> Result<Listing, String> {
+    // -spd: a "*" in the archive's name is a star, and does not stand for the ones beside it
+    let args = vec![os("l"), os("-slt"), os("-spd"), os("-sccUTF-8"), os("--"), archive.into()];
     let ran = run_counting(command(args, None)?, "7-Zip", None, prog)?;
     if !ran.ok {
         return Err(failure(&ran.out, &ran.err));
     }
-    let mut v = parse_listing(&ran.out);
-    // of the one file in an .xz, .zst or .bz2 it says everything but the name
-    if v.is_empty() && stream_compressed(archive) && !ran.out.trim().is_empty() {
-        let size = ran.out.lines().find_map(|l| l.strip_prefix("Size = ")?.parse().ok()).unwrap_or(0);
-        v.push(ArcEntry { path: single_name(archive), size, is_dir: false, encrypted: false, modified: None });
+    // it tells about the archive first, and its comment can hold any lines: the first "Type" and the last line of dashes are 7-Zip's
+    let (about, items) = ran.out.rsplit_once("\n----------\n").unwrap_or(("", &ran.out));
+    let kind = about.lines().find_map(|l| l.strip_prefix("Type = ")).unwrap_or_default().to_string();
+    let mut l = Listing { kind, entries: parse_listing(items) };
+    if l.stream() {
+        // 7-Zip says the name the header of a .gz stores, and none for the other kinds
+        let size = items.lines().find_map(|l| l.strip_prefix("Size = ")?.parse().ok()).unwrap_or(0);
+        let modified = l.entries.first().and_then(|e| e.modified);
+        l.entries = vec![ArcEntry { path: single_name(archive), size, is_dir: false, encrypted: false, modified }];
     }
-    Ok(v)
+    Ok(l)
 }
 
 /// A name inside an archive is safe to extract by itself if it is relative and has no `..`.
@@ -374,34 +430,30 @@ pub fn fileguard() -> Option<PathBuf> {
     std::env::var_os("PATH")?.to_str()?.split(':').map(|d| Path::new(d).join("heimdall-fileguard")).find(|p| p.is_file())
 }
 
-/// The formats the file guard unpacks itself: ZIP, tar, and tar or a single file compressed with gzip, xz, zstd or bzip2.
+/// A name that stands for a format the file guard unpacks itself: ZIP (which .jar, .apk and .cbz files are too), tar, and tar or a
+/// single file compressed with gzip, xz, zstd or bzip2.
 pub fn guarded_format(p: &Path) -> bool {
     let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    [".zip", ".tar", ".tgz", ".txz", ".tzst", ".tbz2", ".gz", ".xz", ".zst", ".bz2"].iter().any(|e| n.ends_with(e))
+    let endings = [".zip", ".jar", ".apk", ".cbz", ".tar", ".tgz", ".txz", ".tzst", ".tbz2", ".gz", ".xz", ".zst", ".bz2"];
+    endings.iter().any(|e| n.ends_with(e))
 }
 
-/// Whether Heimdall checks what comes out of `archive`: 7-Zip unpacks the other formats, and nothing of them is checked.
+/// Whether Heimdall is sure to check what comes out of `archive`, by its name alone (see `take_out`).
 pub fn checked(archive: &Path) -> bool {
     guarded_format(archive) && fileguard().is_some()
 }
 
-/// A tar or a single file compressed as one stream (gzip, xz, zstd, bzip2, lzma, compress). 7-Zip lists such an archive as
-/// the one file inside the stream (`x.tar`), and its size from the stream's trailer, which gzip keeps modulo 4 GiB: neither
-/// the file count nor the total of the listing says what unpacking will give, so both are unknown.
-pub fn stream_compressed(p: &Path) -> bool {
-    let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    [".gz", ".tgz", ".xz", ".txz", ".zst", ".tzst", ".bz2", ".tbz2", ".lzma", ".z"].iter().any(|e| n.ends_with(e))
-}
-
-/// The one file in such an archive, by the archive's own name as 7-Zip and the file guard give it: `notes.txt` for
-/// notes.txt.gz, `pack.tar` for pack.tgz.
+/// The name of the one file in a `Listing::stream`, by the archive's own as the file guard gives it: `notes.txt` for notes.txt.gz,
+/// `pack.tar` for pack.tgz. The guard checks the file under this name (a program that is called a .pdf is refused), so it gets no
+/// other one afterwards.
 fn single_name(archive: &Path) -> String {
     let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (stem, ending) = name.rsplit_once('.').unwrap_or((&name, ""));
     match ending.to_ascii_lowercase().as_str() {
         _ if stem.is_empty() => format!("{name}.out"),
         "tgz" | "txz" | "tbz2" | "tzst" => format!("{stem}.tar"),
-        _ => stem.to_string(),
+        "gz" | "xz" | "zst" | "bz2" | "lzma" | "z" => stem.to_string(),
+        _ => format!("{name}.out"),
     }
 }
 
@@ -530,7 +582,7 @@ pub struct Refusal {
     /// The guard's own words.
     pub why: String,
     /// What the whole archive unpacks to by Minos's own reading of its listing, when that can be trusted (not for a
-    /// compressed tar, see `stream_compressed`), for the size to show.
+    /// compressed tar, see `Listing::stream`), for the size to show.
     pub listed: Option<u64>,
 }
 
@@ -747,6 +799,14 @@ fn sevenzip_extract(archive: &Path, inner: &[&str], fresh: &Path, prog: &Progres
     }
 }
 
+/// The one file in a `Listing::stream`, unpacked with 7-Zip into `fresh`: 7-Zip knows it by another name than the list shows.
+fn sevenzip_single(archive: &Path, fresh: &Path, prog: &Progress) -> Result<(), String> {
+    sevenzip_extract(archive, &[], fresh, prog)?;
+    let made = std::fs::read_dir(fresh).and_then(|mut d| d.next().transpose()).map_err(|e| crate::fileops::reason(&e))?;
+    let made = made.ok_or("7-Zip failed")?;
+    std::fs::rename(made.path(), fresh.join(single_name(archive))).map_err(|e| crate::fileops::reason(&e))
+}
+
 const STAGING: &str = ".minos-extracting-";
 
 /// A folder inside `dest` for the file guard to unpack into (hidden, and not there yet).
@@ -905,36 +965,39 @@ fn folder_name(archive: &Path) -> String {
 
 /// Takes everything or some items out of an archive, as `x` says, and tells `prog` how it goes: the totals from the archive's
 /// listing first (`scanning` while that is read; left at 0 when it cannot be), then the bytes and files unpacked so far. The work
-/// is unpacked into a hidden folder inside `x.dest` (made if needed; through Heimdall's file guard for the formats it unpacks,
-/// else 7-Zip) and then moved into place, a name that is taken getting "name (2)" (never over anything; a move that fails partway
-/// names what was already moved). `prog.cancel` stops it, the reading of the listing too: the tool and what it started are killed,
-/// that folder is removed, nothing else is touched, and the error is [`STOPPED`]. The hidden folder goes in any case, and on any
-/// failure so does `x.dest` when this call made it and nothing is in it. Hidden folders a killed Minos left in `x.dest` are
-/// cleared first; an allowed (large) run whose listed total does not fit on that filesystem is refused before it starts. The
-/// files the virus scanner did not check in full are left in `prog.unscanned`, by where they were put. What comes back is where
-/// it went: the one item that came out, or the folder.
+/// is unpacked into a hidden folder inside `x.dest` (made if needed; through Heimdall's file guard for what it unpacks, by the
+/// archive's name or by what 7-Zip takes it for, and then never past it; else 7-Zip) and then moved into place, a name that is
+/// taken getting "name (2)" (never over anything; a move that fails partway names what was already moved). `prog.cancel` stops it,
+/// the reading of the listing too: the tool and what it started are killed, that folder is removed, nothing else is touched, and
+/// the error is [`STOPPED`]. The hidden folder goes in any case, and on any failure so does `x.dest` when this call made it and
+/// nothing is in it. Hidden folders a killed Minos left in `x.dest` are cleared first; an allowed (large) run whose listed total
+/// does not fit on that filesystem is refused before it starts. The files the virus scanner did not check in full are left in
+/// `prog.unscanned`, by where they were put. What comes back is where it went: the one item that came out, or the folder.
 pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -> Result<PathBuf, String> {
     let (archive, dest) = (x.archive.as_path(), x.dest.as_path());
     let inner: Vec<&str> = x.inner.iter().map(|i| i.trim_end_matches(['/', '\\'])).collect();
     if let Some(bad) = inner.iter().find(|i| !safe_inner(i)) {
         return Err(format!("refusing unsafe name inside archive: {bad}"));
     }
-    let guard = guard.filter(|_| guarded_format(archive));
     prog.scanning.store(true, Relaxed);
-    // one that cannot be listed may unpack all the same; how much that is stays unknown
-    let list = list_until(archive, prog).unwrap_or_default();
-    let (all, wanted) = (files_under(&list, &[]), files_under(&list, &inner));
-    // one file by itself: the guard unpacks only that one, by the name it knows it by
+    let by_name = guarded_format(archive);
+    let list = match listing(archive, prog) {
+        // the guard may unpack it all the same; how much that is stays unknown
+        Err(_) if by_name => Listing::default(),
+        l => l?,
+    };
+    let guard = guard.filter(|_| by_name || list.guarded());
+    prog.checked.store(guard.is_some(), Relaxed);
+    let (all, wanted) = (files_under(&list.entries, &[]), files_under(&list.entries, &inner));
+    // one file by itself: the guard unpacks only that one
     let alone = match (inner.as_slice(), wanted.as_slice()) {
-        ([one], [e]) if guard.is_some() && e.path == *one => {
-            Some(if stream_compressed(archive) { single_name(archive) } else { e.path.clone() })
-        }
+        ([one], [e]) if guard.is_some() && e.path == *one => Some(e.path.clone()),
         _ => None,
     };
     // what the bar counts to: all of the archive when the guard unpacks all of it. A compressed tar's listing is one .tar with a
     // size that may have wrapped: unknown, and the bar only moves
     let count = |files: &[&ArcEntry]| {
-        let files = if stream_compressed(archive) { &[] } else { files };
+        let files = if list.stream() { &[] } else { files };
         let bytes = files.iter().map(|e| e.size).sum::<u64>();
         prog.total_bytes.store(bytes, Relaxed);
         prog.total_files.store(files.len() as u64, Relaxed);
@@ -954,6 +1017,7 @@ pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -
     // an allowed run may unpack far more than the ordinary limits: refused at once when the listing says it cannot fit
     let room = if x.allow_large { fits(bytes, free_space(dest), dest) } else { Ok(()) };
     let unpacked = room.and_then(|()| match guard {
+        None if list.stream() => sevenzip_single(archive, &stage, prog).map(|()| Unpacked::default()),
         None => sevenzip_extract(archive, &inner, &stage, prog).map(|()| Unpacked::default()),
         Some(g) => {
             let run = |file, bytes| guard_extract(g, archive, &stage, prog, x.allow_large, Some(bytes).filter(|&b| b > 0), file);
@@ -972,7 +1036,7 @@ pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -
             Some(one) => vec![one],
             None => inner.iter().map(PathBuf::from).collect(),
         };
-        put_down(x, &stage, items, &mut moved).map(|at| (at, u.unscanned))
+        put_down(x, &stage, items, list.stream(), &mut moved).map(|at| (at, u.unscanned))
     });
     let _ = std::fs::remove_dir_all(&stage);
     match &r {
@@ -994,15 +1058,21 @@ pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -
 }
 
 /// Moves what was unpacked out of the hidden folder `stage` to where `x` wants it: the items of `x`, which are at `items` in there,
-/// or everything when it names none. They keep the names they were unpacked under: the guard cleans what it writes. `moved` is
-/// told what went where.
-fn put_down(x: &ExtractSpec, stage: &Path, items: Vec<PathBuf>, moved: &mut BTreeMap<PathBuf, PathBuf>) -> Result<PathBuf, String> {
+/// or everything when it names none. They keep the names they were unpacked under: the guard cleans what it writes. `stream`: it is a
+/// `Listing::stream`. `moved` is told what went where.
+fn put_down(
+    x: &ExtractSpec,
+    stage: &Path,
+    items: Vec<PathBuf>,
+    stream: bool,
+    moved: &mut BTreeMap<PathBuf, PathBuf>,
+) -> Result<PathBuf, String> {
     let mut moves: Vec<(PathBuf, PathBuf)> = vec![];
     for (from, inner) in items.into_iter().zip(&x.inner) {
         let to = match std::fs::symlink_metadata(stage.join(&from)) {
             Ok(m) if x.put == Put::Paste && !m.is_dir() => from.file_name().unwrap_or_default().into(),
             Ok(_) => from.clone(),
-            Err(_) if stream_compressed(&x.archive) => {
+            Err(_) if stream => {
                 // an older guard unpacks what is in a compressed tar, never the tar itself
                 return Err("Heimdall has to be updated to take a tar out as it is. Extract unpacks what is in it".into());
             }
@@ -1539,23 +1609,21 @@ pub(crate) mod tests {
 
     #[test]
     fn a_compressed_tar_has_an_unknown_total() {
-        for n in ["a.tar.gz", "a.tgz", "a.tar.xz", "a.tar.zst", "a.tar.bz2", "notes.txt.gz", "A.TAR.GZ"] {
-            assert!(stream_compressed(Path::new(n)), "{n}");
-        }
-        for n in ["a.zip", "a.tar", "a.7z", "gz"] {
-            assert!(!stream_compressed(Path::new(n)), "{n}");
-        }
-        // a real listing under a compressed tar's name: the totals stay unknown (7-Zip would say 1 file, a size that may wrap)
+        // 7-Zip says 1 file, and a size that may have wrapped: the totals stay unknown
         let s = Scratch::new("progress-tgz");
-        let Some(zip) = made_up(&s.0) else { return eprintln!("SKIPPED: 7-Zip not installed") };
-        let tgz = s.0.join("pack.tar.gz");
-        std::fs::copy(&zip, &tgz).unwrap();
-        assert_eq!(expected(&tgz, ""), (1_600_000, 8), "7-Zip reads it by what it holds");
-        let (prog, dest) = (Arc::new(Progress::default()), s.0.join("out"));
-        let (seen, r) = watched(Some(slow_guard(&s.0)), &tgz, "", &dest, &prog);
-        r.unwrap();
-        assert_eq!((prog.total_bytes.load(Relaxed), prog.total_files.load(Relaxed)), (0, 0));
-        assert!(seen.iter().all(|s| s.1 == 0));
+        if made_up(&s.0).is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
+        made_by(&s.0, "tar czf pack.tar.gz -C src pack && cp pack.tar.gz pack.cbr");
+        for name in ["pack.tar.gz", "pack.cbr"] {
+            let tgz = s.0.join(name);
+            assert_eq!(expected(&tgz, "").1, 1, "{name}");
+            let (prog, dest) = (Arc::new(Progress::default()), s.0.join("out"));
+            let (seen, r) = watched(Some(slow_guard(&s.0)), &tgz, "", &dest, &prog);
+            r.unwrap();
+            assert_eq!((prog.total_bytes.load(Relaxed), prog.total_files.load(Relaxed)), (0, 0), "{name}");
+            assert!(seen.iter().all(|s| s.1 == 0), "{name}");
+        }
     }
 
     /// A fresh folder under the temp dir, removed when dropped.
@@ -1804,6 +1872,130 @@ pub(crate) mod tests {
         assert_eq!(e, Err("Heimdall's file guard failed".into()));
     }
 
+    /// The files of `src`, packed in `d` by the shell line `made`.
+    fn made_by(d: &Path, made: &str) {
+        assert!(Command::new("sh").args(["-c", made]).current_dir(d).status().unwrap().success(), "{made}");
+    }
+
+    /// 7-Zip opens a ZIP, a tar and a compressed file under any name, also behind bytes of something else.
+    #[test]
+    fn what_the_guard_unpacks_goes_through_it_under_any_name() {
+        let s = Scratch::new("any-name");
+        if find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
+        packed(&s.0, "a.zip", &[("note.txt", "n")]);
+        packed(&s.0, "real.7z", &[("note.txt", "n")]);
+        made_by(
+            &s.0,
+            "cp src-a.zip/note.txt . && tar cf t.tar note.txt && tar czf t.tgz note.txt && gzip -nk note.txt && xz -k note.txt \
+             && cp a.zip z.7z && cp a.zip z.rar && cp a.zip z.iso && cp a.zip z.cbr && cp t.tar t.7z && cp t.tgz tgz.cpio && cp note.txt.xz x.rar \
+             && { printf PK00; cat a.zip; } > pk00.7z && { echo MZ; cat a.zip; } > stub.cbr && cp real.7z r.rar && cp real.7z r.cbr",
+        );
+        let to = s.0.join("to");
+        let run = |guard: &Path, name: &str, inner: &[&str]| {
+            let prog = Progress::default();
+            let r = take_out(Some(guard), &spec(&s.0.join(name), inner, Put::Paste, &to), &prog);
+            let _ = std::fs::remove_dir_all(&to);
+            (r.is_ok(), std::fs::read_to_string(s.0.join("calls")).unwrap_or_default().lines().count())
+        };
+        let guard = stand_in(&s.0);
+        for (n, name) in ["z.7z", "z.rar", "z.iso", "z.cbr", "t.7z", "tgz.cpio", "x.rar", "pk00.7z", "stub.cbr"].iter().enumerate() {
+            assert_eq!(run(&guard, name, &[]), (true, n + 1), "all of {name}");
+        }
+        let guard = one_file_guard(&s.0);
+        for (n, name) in ["z.7z", "z.rar", "z.iso", "z.cbr", "t.7z", "pk00.7z", "stub.cbr"].iter().enumerate() {
+            assert_eq!(run(&guard, name, &["note.txt"]), (true, n + 1), "one file of {name}");
+        }
+        // what it does not unpack stays 7-Zip's
+        for name in ["real.7z", "r.rar", "r.cbr"] {
+            assert_eq!((run(&guard, name, &[]), run(&guard, name, &["note.txt"])), ((true, 7), (true, 7)), "{name}");
+        }
+    }
+
+    /// What is named like a ZIP, a tar or a compressed file and is something else is refused, and 7-Zip does not get it.
+    #[test]
+    fn a_name_that_heimdall_vouches_for_is_never_unpacked_past_it() {
+        let s = Scratch::new("vouched");
+        if find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
+        packed(&s.0, "real.7z", &[("note.txt", "n")]);
+        let refuses = "#!/bin/sh\necho '{\"files\":[],\"refused\":\"Heimdall does not open 7z archives\",\"kind\":\"other\"}'; exit 1\n";
+        let guard = script(&s.0, "refuses", refuses);
+        for ending in ["zip", "tar", "tar.gz", "jar", "apk", "cbz"] {
+            let a = s.0.join(format!("a.{ending}"));
+            std::fs::copy(s.0.join("real.7z"), &a).unwrap();
+            for inner in [&[][..], &["note.txt"]] {
+                let prog = Progress::default();
+                let r = take_out(Some(&guard), &spec(&a, inner, Put::Paste, &s.0.join("to")), &prog);
+                assert_eq!(r, Err("Heimdall refused it: Heimdall does not open 7z archives".into()), "{ending}");
+                assert!(prog.refused.lock().unwrap().is_some() && !s.0.join("to").exists(), "{ending}: the pop-up says it");
+            }
+        }
+    }
+
+    /// The header of a .gz can store another name. In the list, opened and extracted, the file in it has the archive's own.
+    #[test]
+    fn the_file_in_a_gz_has_one_name() {
+        let s = Scratch::new("gz-name");
+        if find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
+        made_by(
+            &s.0,
+            "echo pdf > report.pdf && gzip report.pdf && mv report.pdf.gz download.gz && cp download.gz odd.cbr \
+             && tar cf y.tar download.gz && gzip y.tar && mv y.tar.gz x.tgz",
+        );
+        let guard = one_file_guard(&s.0);
+        for (name, one) in [("download.gz", "download"), ("odd.cbr", "odd.cbr.out"), ("x.tgz", "x.tar")] {
+            let a = s.0.join(name);
+            assert_eq!(names(&children(&a, &list_cached(&a).unwrap(), "")), [(one.to_string(), false)], "{name}");
+            let _ = std::fs::remove_file(s.0.join("calls"));
+            for (guard, inner) in [(Some(&guard), &[one][..]), (None, &[one]), (None, &[])] {
+                let to = s.0.join("to");
+                let r = take_out(guard.map(PathBuf::as_path), &spec(&a, inner, Put::Paste, &to), &Progress::default());
+                assert_eq!(r, Ok(to.join(one)), "{name}, guarded {}, {inner:?}", guard.is_some());
+                std::fs::remove_dir_all(&to).unwrap();
+            }
+            let calls = std::fs::read_to_string(s.0.join("calls")).unwrap();
+            assert!(calls.starts_with(&format!("extract --json --file {one} -- ")), "{calls}");
+        }
+    }
+
+    /// 7-Zip takes a "*" in the archive's own name for others beside it, unless it is told not to.
+    #[test]
+    fn an_archive_with_a_star_in_its_name_is_listed_alone() {
+        let s = Scratch::new("star");
+        if find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
+        packed(&s.0, "a!.7z", &[("other.txt", "o")]);
+        std::fs::rename(packed(&s.0, "b.zip", &[("mine.txt", "m")]), s.0.join("a*.7z")).unwrap();
+        let list = list_cached(&s.0.join("a*.7z")).unwrap();
+        assert_eq!(list.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["mine.txt"]);
+    }
+
+    /// The comment of a ZIP is text of its maker, and 7-Zip prints it in front of the list.
+    #[test]
+    fn a_comment_lists_nothing() {
+        let s = Scratch::new("comment");
+        if find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
+        let comment = b"\n----------\nPath = fake.txt\nSize = 3\n\n--\nType = 7z\n";
+        let mut zip = zip_claiming("real.txt", b"r", 1);
+        let end = zip.len() - 2;
+        zip[end] = comment.len() as u8;
+        zip.extend(comment);
+        std::fs::write(s.0.join("a.cbr"), zip).unwrap();
+        let list = list_cached(&s.0.join("a.cbr")).unwrap();
+        assert_eq!(list.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["real.txt"]);
+        let guard = stand_in(&s.0);
+        take_out(Some(&guard), &spec(&s.0.join("a.cbr"), &[], Put::Here, &s.0.join("to")), &Progress::default()).unwrap();
+        assert!(s.0.join("calls").exists(), "it is a ZIP all the same");
+    }
+
     /// A Heimdall from before HEI-118 ends with 2 and its help on stderr when it is asked for one file. Then all of the archive
     /// goes through it, and the file is picked from that: 7-Zip is never asked to unpack.
     #[test]
@@ -1940,25 +2132,47 @@ pub(crate) mod tests {
         }
     }
 
-    /// YGG-378: the window asks what is inside an archive again and again. Once its listing was read, the drive is not asked.
+    /// YGG-378: the window asks what is inside an archive again and again. A drive that may stall is not asked for that: what the
+    /// last listing found there counts, and where it found nothing the name.
     #[test]
     fn what_is_in_an_archive_is_told_without_its_drive() {
         let s = Scratch::new("looked");
-        let (zip, folder) = (s.0.join("a.zip"), s.0.join("folder.zip"));
+        let (one, two) = (s.0.join("a.zip"), s.0.join("b.zip"));
+        for (zip, folder) in [(&one, &two), (&two, &one)] {
+            std::fs::write(zip, "PK").unwrap();
+            std::fs::create_dir(folder).unwrap();
+            note_listed(&crate::listing::read_dir(&s.0).unwrap(), true);
+            // from here on it does not answer
+            std::fs::remove_file(zip).unwrap();
+            std::fs::remove_dir(folder).unwrap();
+            assert_eq!((split(&zip.join("docs")), split(&folder.join("x"))), (Some((zip.clone(), "docs".into())), None));
+            assert!(inside(&zip.join("docs")) && !inside(zip) && opens(zip) && !opens(&zip.join("in.zip")));
+            assert_eq!(item(&zip.join("docs/in.zip")), Some((zip.clone(), "docs/in.zip".into())));
+        }
+        // it was asked for them again, and nothing was there
+        assert_eq!((split_anew(&one), split_anew(&two)), (None, None));
+        let looked = LOOKED.lock().unwrap();
+        assert!(!looked.contains_key(&one) && !looked.contains_key(&two));
+    }
+
+    /// On a disk of this computer what is there now counts, whatever was there before: the archive that is gone, that is there
+    /// again, and the folder that took its name.
+    #[test]
+    fn an_archive_that_went_and_came_back_is_one_again() {
+        let s = Scratch::new("back");
+        let (zip, note) = (s.0.join("a.zip"), s.0.join("a.zip/note.txt"));
+        for _ in 0..2 {
+            std::fs::write(&zip, "PK").unwrap();
+            assert_eq!(split_anew(&zip), Some((zip.clone(), String::new())));
+            assert!(inside(&note));
+            std::fs::remove_file(&zip).unwrap();
+            assert_eq!((split(&zip), split_anew(&zip), split(&zip)), (None, None, None), "gone");
+        }
         std::fs::write(&zip, "PK").unwrap();
-        std::fs::create_dir(&folder).unwrap();
-        let sub = Some((zip.clone(), "docs".to_string()));
-        assert_eq!((split_anew(&zip.join("docs")), split_anew(&folder.join("x"))), (sub.clone(), None));
-        // gone since, as a drive that no longer answers
+        assert_eq!((split(&zip), item(&note)), (Some((zip.clone(), String::new())), Some((zip.clone(), "note.txt".into()))), "back");
         std::fs::remove_file(&zip).unwrap();
-        std::fs::remove_dir(&folder).unwrap();
-        std::fs::write(&folder, "PK").unwrap();
-        assert_eq!((split(&zip.join("docs")), split(&folder.join("x"))), (sub, None));
-        assert!(inside(&zip.join("docs")) && !inside(&zip) && opens(&zip) && !opens(&zip.join("in.zip")));
-        assert_eq!(item(&zip.join("docs/in.zip")), Some((zip.clone(), "docs/in.zip".into())));
-        // the next listing asks it
-        assert_eq!((split_anew(&zip), split_anew(&folder)), (None, Some((folder.clone(), String::new()))));
-        assert_eq!((split(&zip), split(&folder)), (None, Some((folder, String::new()))));
+        std::fs::create_dir(&zip).unwrap();
+        assert_eq!((split(&zip), item(&note)), (None, None), "a folder now");
     }
 
     #[test]

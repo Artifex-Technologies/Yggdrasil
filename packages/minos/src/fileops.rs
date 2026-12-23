@@ -88,6 +88,8 @@ pub struct Progress {
     pub current: Mutex<String>,
     /// Every file the worker has reached and what became of it (the transfer panel's list).
     pub log: Mutex<FileLog>,
+    /// Heimdall's file guard unpacks it, and checks what came out before it is done (set by `archive`).
+    pub checked: AtomicBool,
     /// An extraction that Heimdall's file guard refused: why (for a window to explain; set by `archive`).
     pub refused: Mutex<Option<crate::archive::Refusal>>,
     /// The files of an extraction that the virus scanner did not check in full, by where they were put (set by `archive`).

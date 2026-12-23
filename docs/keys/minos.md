@@ -147,7 +147,7 @@ come out so far: the worker thread measures the hidden folder the tool unpacks i
 never walks it. When the listing cannot be read the total is unknown: the bar then only slides, and the line shows the bytes
 so far and the time elapsed. A compressed tar (`.tar.gz`, `.tgz`, `.tar.xz`, `.tar.zst`, `.tar.bz2`, and a single compressed
 file) always has an unknown total: 7-Zip lists it as the one `.tar` inside, with a size gzip keeps modulo 4 GiB. The work goes through Heimdall's file guard for ZIP, tar and the single-file compressions, else
-7-Zip, always into that hidden folder and then moved into place (a name that is taken gets "name (2)"; each move is made with
+7-Zip (see below), always into that hidden folder and then moved into place (a name that is taken gets "name (2)"; each move is made with
 `renameat2(RENAME_NOREPLACE)`, so nothing that appears there meanwhile, not even a link that points nowhere, is replaced; a
 move that fails partway names what was already moved). Cancel kills the tool and everything it started (it runs as a process
 group of its own), removes the hidden folder, and removes the new folder when Extract to a new folder made it and it is still
@@ -170,15 +170,30 @@ total, and all of it counts against the limits. It is one run because the virus 
 one where its service (clamd) is not running, which takes about ten seconds; when everything is out and it still looks, the bar
 says "Heimdall is checking it…". A Heimdall from before HEI-118 cannot take out one file: it unpacks the whole archive with the
 same checks, and Minos keeps the one file. (Only the tar inside a compressed tar cannot be had from it: Minos then says that
-Heimdall has to be updated.) The other formats (7z, RAR, ISO and more) go to 7-Zip, and nothing of them is checked, as with
-Extract; without Heimdall that is so for all of them. Code: `take_out` and `guard_extract` in `src/archive.rs`.
+Heimdall has to be updated.) Code: `take_out` and `guard_extract` in `src/archive.rs`.
+
+**Which archives Heimdall checks.** Heimdall's file guard unpacks ZIP, tar, and a tar or a single file compressed with gzip, xz,
+zstd or bzip2. It gets everything that is named like one of those, .jar, .apk and .cbz included (they are ZIPs), and everything
+that is one under another name, such as a .cbr or .7z that is really a ZIP. For that Minos goes by what 7-Zip takes the file
+for (the `Type` in its listing), because 7-Zip opens a ZIP under any name, also behind a few bytes of something else. What the
+guard then cannot open is refused with its pop-up and never handed to 7-Zip: a .zip or .cbz that is really a 7z ("Heimdall does
+not open 7z archives"), or a ZIP behind other bytes ("it is not an archive Heimdall can open"). Given its right ending, such a
+7z or RAR goes to 7-Zip like the other formats (ISO, deb, rpm and more), and nothing of those is checked; without Heimdall that
+is so for all of them. Office documents (.docx, .odt) are ZIPs too, but Minos does not go into them: they open in their program.
+Code: `Listing` and `guarded_format` in `src/archive.rs`.
+
+**The file in a .gz** (or .xz, .zst, .bz2) is named after the archive: `notes.txt` for notes.txt.gz, `pack.tar` for pack.tgz, in
+the list, when it is opened and when it is extracted. The header of a .gz can store another name, which 7-Zip would use. Minos
+does not: the guard checks the file under the archive's name (a program that is called a .pdf is refused), so a name put on it
+afterwards would not have been checked.
 
 **Opening a file in an archive** (a double-click, Enter, or right-click > Open) takes it out in the same way and opens the copy.
 Each opening has a new folder of its own (`~/.cache/yggdrasil/minos-open/PID/N`), so it is always the file out of this archive
 that opens and never one of the same name out of another (YGG-534). The copy can only be read and nothing can be saved beside
 it, so a program that is asked to save offers another place; the status line says "readme.txt is a read-only copy out of a.zip:
 to keep changes, save them as a file of your own". A file that unpacks to more than 256 MiB is not opened from inside the
-archive (Extract is there for it). The copies of a Minos that has ended are removed the next time something is opened out of an
+archive (Extract is there for it). The size is the one in the archive's listing; for a .gz that is only its last four bytes, which
+can be anything, so there the guard counts what comes out. The copies of a Minos that has ended are removed the next time something is opened out of an
 archive. One that somebody changed all the same is kept: Minos writes down what it put into the folder (`N.was` beside it: the
 file's number, size and time), and when the file was written over or replaced, or another one is beside it, the folder is moved
 to `minos-open/kept-PID-N`, the status line says so once, and Minos never removes it. A Minos from before this put everything it
@@ -190,10 +205,13 @@ failure and the note in amber stay). Code: `src/opening.rs`, `push_aside` in `sr
 **The window goes on while an archive is read** (YGG-378). An archive is listed on a thread of its own, as every folder is, and
 what is taken out of one is a transfer. For half a second nothing is said; after that the list says "Reading the archive: PATH" (for a folder on a slow drive
 "Waiting for the drive to answer: PATH") with **Cancel**, which goes back to where you were and stops that 7-Zip. The listing of
-the last archive is kept until its file changes, so going around in it does not run 7-Zip again. A made-up archive of 200,000
+the last archive is kept until its file changes, so going around in it does not run 7-Zip again. Whether `x.zip` is an archive or a
+folder of that name is asked of the disk each time, so an archive that was gone and is there again opens, and a folder that takes
+its name is a folder. Only a network or cloud drive is not asked by the window: there what its last listing found counts, and
+before that the name. A made-up archive of 200,000
 files was there after about a second; the window was held for 0.2 seconds, once, to draw it. Code: `Pending` and `list_folder` in
 `src/main.rs`, `list_until` and `split` in `src/archive.rs`. Tests: `cargo test out_of_archive` (a stand-in for 7-Zip that takes
-ten seconds, and an archive of 50,000 files).
+ten seconds, an archive of 50,000 files, and one that was gone for a while).
 
 **When the file guard could not do the work** (YGG-515), that is a failure and not a refusal: no pop-up, and never "Heimdall
 refused it". It is a full disk or too little room on it, a folder that could not be made, a sandbox or a decompressor (xz, zstd,

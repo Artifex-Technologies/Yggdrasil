@@ -32,10 +32,13 @@ fn not_too_large(size: u64, x: &ExtractSpec) -> Result<(), String> {
 pub(crate) fn unpack(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -> Result<Out, String> {
     let changed = clear_stale(&x.dest);
     prog.scanning.store(true, Relaxed);
-    let list = archive::list_until(&x.archive, prog)?;
-    let file = list.iter().find(|e| !e.is_dir && x.inner == [e.path.as_str()]);
+    let list = archive::listing(&x.archive, prog)?;
+    let file = list.entries.iter().find(|e| !e.is_dir && x.inner == [e.path.as_str()]);
     let size = file.ok_or_else(|| format!("{} is not in the archive", x.inner.join(", ")))?.size;
-    not_too_large(size, x)?;
+    // of a .gz it is the last four bytes, whatever they are: the guard counts what really comes out, 7-Zip alone would not stop
+    if guard.is_none() || list.kind != "gzip" {
+        not_too_large(size, x)?;
+    }
     let dir = fresh(&x.dest).map_err(|e| fileops::reason(&e))?;
     let copy = ExtractSpec { put: Put::Paste, dest: dir.clone(), ..x.clone() };
     let opened = archive::take_out(guard, &copy, prog).and_then(|at| seal(&at, &dir, x).map(|()| at));
@@ -289,6 +292,21 @@ mod tests {
         assert_eq!(names(&mine), [""; 0]);
         let x = ExtractSpec { allow_large: true, ..spec(&a, &["a"], Put::Open, &s.0.join("open")) };
         assert_eq!(fs::metadata(unpack(Some(&guard), &x, &Progress::default()).unwrap().at).unwrap().len(), 300 << 20);
+    }
+
+    /// The size 7-Zip lists for a .gz is its last four bytes, whatever they are. Heimdall counts what really comes out.
+    #[test]
+    fn the_size_a_gz_claims_refuses_nothing() {
+        let s = Scratch::new("open-gz-size");
+        if archive::find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
+        let a = s.0.join("garb.txt.gz");
+        let made = "echo text | gzip -n > \"$0\" && printf 'garbage!abcd' >> \"$0\"";
+        assert!(std::process::Command::new("sh").args(["-c", made]).arg(&a).status().unwrap().success());
+        let guard = crate::archive::tests::one_file_guard(&s.0);
+        let at = open(&s.0, Some(&guard), &a, "garb.txt").unwrap().at;
+        assert!(at.ends_with("garb.txt"), "{}", at.display());
     }
 
     /// A link that comes out is not opened, and what it leads to stays as it is.
