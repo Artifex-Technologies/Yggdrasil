@@ -91,6 +91,7 @@
 //!   protocol-error lock|NAME     the lock screen's program, or the one with the panel (its namespace) or window (its app id)
 //!                                NAME, is told that it made a mistake in the protocol, which ends its connection, as one of its
 //!                                own would: for tests that a program of ours ends then
+//!   cut lock|NAME                the same without a word: all the program sees when it writes at that moment (a broken pipe)
 //!   power NAME on|off            switch an output on or off (as wlr-output-power does)
 //!   clock [stop|run|+MS]         the clock the animations run on: stop it, move a stopped one on, let it run again; without
 //!                                a word: "running" or "stopped" and its time (ms). For tests: a frame in an animation
@@ -434,7 +435,7 @@ const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, 
                      replug NAME [WxH[@S[@HZ]] [unreadable]], lid open|closed, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
                      lock, switcher, hint, frames, key COMBO..., key-down COMBO, key-up COMBO, type TEXT, pointer X Y, click [BUTTON], \
                      press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], input, leds, touch-down ID X Y, \
-                     touch-move ID X Y, touch-up ID, touch-cancel, protocol-error lock|NAME, clock [stop|run|+MS], watch, frame-times NAME, quit; for the \
+                     touch-move ID X Y, touch-up ID, touch-cancel, protocol-error lock|NAME, cut lock|NAME, clock [stop|run|+MS], watch, frame-times NAME, quit; for the \
                      tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, finger-move ID, \
@@ -443,7 +444,7 @@ const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, 
                      transform [NAME N], mounted, exit";
 
 /// This backend's own commands (`own_command`; the touch ones are `touch_command`'s).
-const OWN: [&str; 26] = [
+const OWN: [&str; 27] = [
     "resize",
     "add-output",
     "remove-output",
@@ -468,6 +469,7 @@ const OWN: [&str; 26] = [
     "input",
     "leds",
     "protocol-error",
+    "cut",
     "clock",
     "frames",
 ];
@@ -1542,9 +1544,10 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
             let on = |l: Option<bool>| if l == Some(true) { "on" } else { "off" };
             Ok(vec![format!("num={} caps={} scroll={}", on(app.leds.num), on(app.leds.caps), on(app.leds.scroll))])
         }
-        ["protocol-error", name] => {
+        [how @ ("protocol-error" | "cut"), name] => {
             use smithay::reexports::wayland_server::{backend::protocol::ProtocolError, Client, Resource};
             let message = "a mistake in the protocol, for a test";
+            let told = *how == "protocol-error";
             // a mistake in a request ends its program at once. Without that libwayland would still take one more request from
             // it, and a bind among them ends the compositor (wayland-server's "Dead client in bind")
             let end = |app: &mut App, c: Option<Client>, object: String| {
@@ -1556,7 +1559,9 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
             if *name == "lock" {
                 let lock = app.locker().ok_or("no lock screen")?;
                 let c = lock.client();
-                lock.post_error(0u32, message);
+                if told {
+                    lock.post_error(0u32, message);
+                }
                 return end(app, c, "lock".into());
             }
             let panel = app.space.outputs().find_map(|o| {
@@ -1567,7 +1572,9 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
             let window = || app.all_windows().iter().find(|(w, _)| state::title_app(w).1 == *name).and_then(|(w, _)| state::surface_of(w));
             let s = panel.or_else(window).ok_or_else(|| format!("no panel or window {name}"))?;
             let c = s.client();
-            s.post_error(0u32, message);
+            if told {
+                s.post_error(0u32, message);
+            }
             end(app, c, (*name).into())
         }
         ["clock"] => Ok(vec![format!("{} {}", if app.clock.running() { "running" } else { "stopped" }, app.clock.now().as_millis())]),

@@ -1229,9 +1229,31 @@ fn ends_after_a_protocol_error(var: &str, name: &str, args: &[&str], code: i32) 
     assert!(comp.child.try_wait().unwrap().is_none(), "the compositor goes on");
 }
 
+/// The panel tells the two ends of its connection apart: thrown out, also while it writes and so sees no more than a broken
+/// pipe, it fails and its unit starts it again; with the compositor gone it ends quietly.
 #[test]
-fn the_panel_ends_after_a_protocol_error() {
-    ends_after_a_protocol_error("YGGDRASIL_TEST_PANEL", "yggdrasil-panel", &[], 1);
+fn the_panel_fails_when_it_is_thrown_out_and_not_when_the_session_ends() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "the two ends of the panel's connection");
+    let mut comp = Compositor::start(&["--size", "1280x720"]);
+    let bus = Bus::start(&comp.dir);
+    let nowhere = format!("unix:path={}/no-bus", comp.dir.display());
+    let env = [("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil"), ("DBUS_SYSTEM_BUS_ADDRESS", nowhere.as_str())];
+    let start = |comp: &Compositor| {
+        let mut p = App::start_with(comp, &panel, Some(&bus), &env, &[]);
+        wait_for(comp, &mut p, 60, "the bar", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|l| l.size.0 > 0));
+        p
+    };
+    // (the error that says why is read, or was lost behind a broken pipe)
+    for how in ["protocol-error", "cut"] {
+        let mut p = start(&comp);
+        comp.must(&format!("{how} yggdrasil-panel"));
+        assert_eq!(p.wait_exit(10), Some(1), "{how}: {}", p.log());
+    }
+    let mut p = start(&comp);
+    comp.child.kill().unwrap();
+    comp.child.wait().unwrap();
+    assert_eq!(p.wait_exit(10), Some(0), "with the compositor gone: {}", p.log());
 }
 
 #[test]

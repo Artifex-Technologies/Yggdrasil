@@ -6727,13 +6727,15 @@ fn main() {
         }
     });
     if let Err(e) = ran {
+        if !gone_compositor(&format!("{e:?}")) {
+            panic!("event loop run: {e:?}");
+        }
         // the compositor went away (a log-out): end quietly instead of a crash report every time
-        if gone_compositor(&format!("{e:?}")) {
+        if !compositor_answers() {
             return;
         }
-        panic!("event loop run: {e:?}");
     }
-    // the loop is stopped for nothing else: a failure, so the panel's unit starts it again
+    // thrown out by a compositor that goes on (the loop is stopped for nothing else): a failure, so the panel's unit starts it again
     std::process::exit(1);
 }
 
@@ -7082,9 +7084,18 @@ fn look_every_4s(handle: &calloop::LoopHandle<'static, State>, e: std::io::Error
     });
 }
 
-/// An event-loop error that only means the Wayland connection closed (the session ended).
+/// An event-loop error that only means the Wayland connection closed.
 fn gone_compositor(err: &str) -> bool {
     err.contains("BrokenPipe") || err.contains("ConnectionReset") || err.contains("Connection reset")
+}
+
+/// Whether the compositor still answers a program that starts now. It tells the end of the session from an end of this program's
+/// connection alone: thrown out while it writes, the panel only sees a broken pipe and never reads the error that says why.
+fn compositor_answers() -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(Connection::connect_to_env().is_ok_and(|c| c.roundtrip().is_ok())));
+    // (one on its way out may take the connection and not answer any more)
+    rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
 }
 
 #[cfg(test)]
