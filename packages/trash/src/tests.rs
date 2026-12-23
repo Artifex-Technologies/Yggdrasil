@@ -3,6 +3,7 @@
 
 use super::dir::{leads_down, remove_tree, Dir, Sweep, Tally};
 use super::*;
+use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
@@ -705,7 +706,7 @@ fn what_goes_into_the_trash_and_out_of_it_waits_for_its_turn() {
     }
     let ways: [(&str, &(dyn Fn() + Sync)); 4] = [
         ("put", &|| bin.put(&t.dir(""), n("new.txt"), &t.0.join("new.txt")).unwrap()),
-        ("forget", &|| forget(&t.0.join("Trash"), n("left.txt"))),
+        ("forget", &|| forget(&t.dir("").turn().unwrap(), &t.0.join("Trash"), n("left.txt"))),
         ("put back", &|| bin.put_back(n("old.txt"), &t.dir(""), Path::new("old.txt")).unwrap()),
         ("delete", &|| assert_eq!(delete_from_trash(&t.0.join("Trash"), &[Asked::about(t.0.join("Trash/files/new.txt"))]).removed, 1)),
     ];
@@ -724,6 +725,141 @@ fn what_goes_into_the_trash_and_out_of_it_waits_for_its_turn() {
         });
         assert_eq!(there(), after, "{what}");
     }
+}
+
+/// Some drives say that a move failed although they made it (a cloud folder whose answer came too late). An item without its record
+/// could not be put back.
+#[test]
+fn a_move_that_was_made_although_it_failed_keeps_its_record() {
+    let t = Tmp::new("lies");
+    let bin = Bin::make(t.dir("").make(Path::new("Trash")).unwrap()).unwrap();
+    let from = t.file("a.txt", 3);
+    dir::LIES.set(true);
+    let put = bin.put(&t.dir(""), n("a.txt"), &from);
+    dir::LIES.set(false);
+    assert!(put.is_ok(), "{put:?}");
+    assert!(!from.exists() && t.0.join("Trash/files/a.txt").exists());
+    assert!(bin.record(n("a.txt")).unwrap().contains("a.txt"));
+    // one that was not made leaves none, and what is in the trash without a record gets none by it
+    fs::write(t.0.join("Trash/files/b.txt"), "whose is it").unwrap();
+    assert_eq!(bin.put(&t.dir(""), n("b.txt"), &t.0.join("b.txt")).unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert_eq!(fs::read_dir(t.0.join("Trash/info")).unwrap().count(), 1);
+}
+
+/// Another window puts items back while this one empties the trash or deletes some of it: as long as that goes on they stay.
+#[test]
+fn what_is_being_restored_is_not_deleted() {
+    let t = Tmp::new("claimed");
+    let root = t.0.join("Trash");
+    for i in ["a.txt", "dir/f", "no-record"] {
+        t.file(&format!("Trash/files/{i}"), 1);
+    }
+    let restores = ["a.txt", "dir"].map(|i| fs::File::create(t.file(&format!("Trash/info/{i}.trashinfo"), 1)).unwrap());
+    restores.iter().for_each(|r| r.try_lock().unwrap());
+    let stays = |i: &str| format!("{i}: it is being restored just now, in this window or another, so it stays");
+    let r = empty_trash(&root, &trash_items(&root));
+    assert_eq!((r.removed, r.failed.iter().collect::<HashSet<_>>()), (1, [stays("a.txt"), stays("dir")].iter().collect()));
+    let r = delete_from_trash(&root, &["a.txt", "dir/f"].map(|i| Asked::about(root.join("files").join(i))));
+    assert_eq!((r.removed, r.failed), (0, vec![stays("a.txt"), stays("dir")]));
+    let bin = Bin::at(&root).unwrap();
+    let mut go = || true;
+    let mut s = Sweep::new(&mut go);
+    assert!(!bin.remove(n("a.txt"), &mut s) && s.left_count == 1, "Free up space in Settings");
+    assert!(root.join("files/a.txt").exists() && root.join("files/dir/f").exists());
+    // two that delete are not in each other's way, and a restore waits for neither of them
+    restores.iter().for_each(|r| r.unlock().and_then(|()| r.lock_shared()).unwrap());
+    let why = |r: io::Result<Claim>| r.map(drop).map_err(|e| dir::why(&e));
+    let busy = "it is being restored, moved or deleted just now, in this window or another, so nothing was done with it";
+    assert_eq!(why(bin.restores(n("dir"))), Err(busy.into()));
+    assert_eq!(empty_trash(&root, &trash_items(&root)), Emptied { removed: 2, failed: vec![] });
+    assert_eq!(why(bin.restores(n("dir"))), Err("it is not there any more".into()));
+}
+
+/// Whoever opened a record right before the other one was done with it had the lock on one that is gone, which keeps nobody away.
+#[test]
+fn a_claim_is_on_the_record_that_is_there() {
+    let t = Tmp::new("claim-race");
+    let bin = Bin::make(t.dir("").make(Path::new("Trash")).unwrap()).unwrap();
+    let record = t.0.join("Trash/info/a.trashinfo");
+    std::thread::scope(|s| {
+        for _ in 0..3 {
+            s.spawn(|| {
+                for _ in 0..5000 {
+                    let _ = fs::File::create_new(&record);
+                    if let Ok(claim) = bin.restores(n("a")) {
+                        assert_eq!(claim.0.metadata().unwrap().nlink(), 1);
+                        fs::remove_file(&record).unwrap();
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// NTFS, network and cloud folders do not know when a file was made: another one with the length and the time of the first.
+#[test]
+fn without_a_birth_time_a_small_file_is_told_by_what_is_in_it() {
+    let t = Tmp::new("unborn");
+    dir::UNBORN.set(true);
+    let at = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let write = |name: &str, bytes: &[u8]| {
+        let _ = fs::remove_file(t.0.join(name));
+        fs::write(t.0.join(name), bytes).unwrap();
+        fs::File::options().write(true).open(t.0.join(name)).unwrap().set_modified(at).unwrap();
+    };
+    let ask = || ["small", "folder", "same"].map(|f| Asked::about(t.0.join(f)));
+    for len in [13, 64 << 10] {
+        write("small", &vec![b'3'; len]);
+        write("same", b"same");
+        t.file("folder/a", 1);
+        let asked = ask();
+        write("small", &vec![b'4'; len]);
+        write("same", b"same");
+        // it is still the folder that was asked about
+        t.file("folder/b", 1);
+        let r = delete_for_good(&asked);
+        assert_eq!((r.removed, r.failed), (2, vec!["small: it is another one by now, so it stays".to_string()]), "{len} bytes");
+        assert_eq!(fs::read(t.0.join("small")).unwrap(), vec![b'4'; len]);
+    }
+    dir::UNBORN.set(false);
+}
+
+/// rclone makes the number of a folder from its path: the last copy of a folder went for the one that was asked about.
+#[test]
+fn a_folder_is_not_told_by_a_number_made_from_its_path() {
+    let t = Tmp::new("by-path");
+    dir::UNBORN.set(true);
+    dir::BY_PATH.set(true);
+    t.file("docs/a", 1);
+    t.file("same/a", 1);
+    let asked = Asked::all(["docs", "same"].map(|f| t.0.join(f)));
+    fs::rename(t.0.join("docs"), t.0.join("put back")).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    t.file("docs/thesis", 1);
+    let r = delete_for_good(&asked);
+    assert_eq!((r.removed, r.failed), (1, vec!["docs: it is another one by now, so it stays".to_string()]));
+    assert!(t.0.join("docs/thesis").exists() && !t.0.join("same").exists());
+    dir::BY_PATH.set(false);
+    dir::UNBORN.set(false);
+}
+
+/// The question about 200 small files in a cloud folder came after 50 seconds, each fetched for it.
+#[test]
+fn contents_are_read_for_a_second_and_the_rest_told_by_length_and_time() {
+    let t = Tmp::new("reads");
+    dir::UNBORN.set(true);
+    let mut reads = dir::Reads::default();
+    let slow = || {
+        std::thread::sleep(Duration::from_millis(600));
+        Some(1)
+    };
+    assert_eq!([reads.read(slow), reads.read(slow), reads.read(slow)], [Some(1), Some(1), None]);
+    let files = ["same", "longer"].map(|f| t.file(f, 3));
+    let [same, longer] = files.map(|p| Asked::one_of(p, &mut reads));
+    t.file("longer", 4);
+    let r = delete_for_good(&[same, longer]);
+    assert_eq!((r.removed, r.failed), (1, vec!["longer: it is another one by now, so it stays".to_string()]));
+    dir::UNBORN.set(false);
 }
 
 /// While the question is open another window puts an item back, and something else gets its name.
@@ -785,13 +921,14 @@ fn a_record_goes_once_its_item_has_left() {
     let t = Tmp::new("forget");
     let root = on_a_drive(&t, "Trash");
     let record = root.join("info/a.txt.trashinfo");
-    forget(&root, n("a.txt"));
+    let forget = |root: &Path| forget(&t.dir("").turn().unwrap(), root, n("a.txt"));
+    forget(&root);
     assert!(record.exists(), "the item is still there");
     fs::rename(root.join("files/a.txt"), t.0.join("a.txt")).unwrap();
-    forget(&root, n("a.txt"));
+    forget(&root);
     assert!(!record.exists());
-    forget(&root, n("a.txt"));
-    forget(&t.0.join("no trash"), n("a.txt"));
+    forget(&root);
+    forget(&t.0.join("no trash"));
 }
 
 /// YGG-361: on a stick there is no trash, so what is deleted there goes for good, once the user said so.

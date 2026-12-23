@@ -811,12 +811,23 @@ fn sevenzip_single(archive: &Path, fresh: &Path, prog: &Progress) -> Result<(), 
 }
 
 /// Moves `from` to `to`'s folder under `to`'s name, or "name (2)" when that is taken (never over anything, see
-/// `fileops::move_to_free_name`); where it went.
-fn move_free(from: &Path, to: &Path) -> Result<PathBuf, String> {
+/// `fileops::move_unpacked`); where it went.
+fn move_free(prog: &Progress, from: &Path, to: &Path) -> Result<PathBuf, String> {
     let dir = to.parent().ok_or("no folder")?;
-    crate::fileops::make_dirs(dir).map_err(|e| e.to_string())?;
+    crate::fileops::make_dirs(prog, dir).map_err(|e| why(&e))?;
     let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or("no name")?;
-    crate::fileops::move_to_free_name(from, dir, &name).map_err(|e| format!("{}: {e}", to.display()))
+    crate::fileops::move_unpacked(prog, from, dir, &name).map_err(|e| match e.kind() {
+        std::io::ErrorKind::Interrupted => why(&e),
+        _ => format!("{}: {e}", to.display()),
+    })
+}
+
+/// Why something could not be put in its place: [`STOPPED`] when Cancel ended the waiting for that.
+fn why(e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::Interrupted {
+        return STOPPED.into();
+    }
+    crate::fileops::reason(e)
 }
 
 /// Refuses an allowed (large) extraction that does not fit: `need` from the listing (0 when unknown, then it goes ahead
@@ -972,7 +983,7 @@ pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -
     if guard.is_some() && wanted.iter().any(|e| e.encrypted) {
         return Err(NEEDS_PASSWORD.into());
     }
-    let made = crate::fileops::make_dirs(dest).map_err(|e| crate::fileops::reason(&e))?;
+    let made = crate::fileops::make_dirs(prog, dest).map_err(|e| why(&e))?;
     // what a Minos killed mid-extraction left here
     hidden::clean(dest);
     let stage = hidden::path(dest, None).map_err(|e| crate::fileops::reason(&e))?;
@@ -998,7 +1009,7 @@ pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -
             Some(one) => vec![one],
             None => inner.iter().map(PathBuf::from).collect(),
         };
-        put_down(x, &stage, items, list.stream(), &mut moved).map(|at| (at, u.unscanned))
+        put_down(prog, x, &stage, items, list.stream(), &mut moved).map(|at| (at, u.unscanned))
     });
     let _ = std::fs::remove_dir_all(&stage);
     match &r {
@@ -1023,6 +1034,7 @@ pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -
 /// or everything when it names none. They keep the names they were unpacked under: the guard cleans what it writes. `stream`: it is a
 /// `Listing::stream`. `moved` is told what went where.
 fn put_down(
+    prog: &Progress,
     x: &ExtractSpec,
     stage: &Path,
     items: Vec<PathBuf>,
@@ -1050,12 +1062,12 @@ fn put_down(
     let dest = match x.put {
         // by what came out: the listing of a compressed tar does not say it
         Put::NewFolder if !x.inner.is_empty() || moves.len() > 1 => {
-            crate::fileops::make_folder(&x.dest, &folder_name(&x.archive)).map_err(|e| crate::fileops::reason(&e))?
+            crate::fileops::make_folder(prog, &x.dest, &folder_name(&x.archive)).map_err(|e| why(&e))?
         }
         _ => x.dest.clone(),
     };
     for (from, to) in moves {
-        match move_free(&stage.join(&from), &dest.join(&to)) {
+        match move_free(prog, &stage.join(&from), &dest.join(&to)) {
             Ok(went) => moved.insert(from, went),
             Err(e) if moved.is_empty() => {
                 if dest != x.dest {
@@ -2144,6 +2156,26 @@ pub(crate) mod tests {
         std::fs::write(&zip, zip_claiming("b.txt", b"b", 1)).unwrap();
         assert_eq!(take_out(None, &spec(&zip, &[], Put::Here, &s.0.join("to")), &prog), Err(STOPPED.into()));
         assert!(!s.0.join("to").exists());
+    }
+
+    #[test]
+    fn an_extraction_that_waits_for_its_turn_can_be_stopped() {
+        let s = Scratch::new("turn-stopped");
+        if find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
+        let (zip, prog) = (packed(&s.0, "a.zip", &[("a.txt", "a")]), Progress::default());
+        let turn = yggdrasil_trash::turn::Turn::at(&s.0).unwrap();
+        let (out, start) = (s.0.join("out"), Instant::now());
+        let stopped = std::thread::scope(|t| {
+            let took = t.spawn(|| take_out(None, &spec(&zip, &[], Put::Here, &out), &prog));
+            std::thread::sleep(Duration::from_millis(500));
+            prog.stop();
+            took.join().unwrap()
+        });
+        assert_eq!((stopped, out.exists()), (Err(STOPPED.into()), false));
+        assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
+        drop(turn);
     }
 
     #[test]

@@ -103,6 +103,12 @@ pub(crate) fn path(dir: &Path, ext: Option<&OsStr>) -> io::Result<PathBuf> {
     Ok(dir.join(name))
 }
 
+/// Whether `p` is a hidden file of this run or in a hidden folder of it: nobody else comes there.
+pub(crate) fn mine(p: &Path) -> bool {
+    let of = |name: &OsStr| Maker::of(name.to_str()?);
+    p.iter().filter_map(of).any(|maker| Maker::me().is_ok_and(|me| maker == *me))
+}
+
 /// Deletes what runs of Minos left hidden in `dir` which are over: they were killed, or the drive was pulled out.
 pub(crate) fn clean(dir: &Path) {
     let (Ok(me), Ok(entries)) = (Maker::me(), std::fs::read_dir(dir)) else { return };

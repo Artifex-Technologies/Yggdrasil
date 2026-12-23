@@ -10,12 +10,15 @@ pub mod dir;
 pub mod turn;
 
 use std::ffi::{OsStr, OsString};
+use std::fs::{File, TryLockError};
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dir::{uid, Dir, Meta, Sweep};
+use dir::{uid, Dir, Reads, Seen, Sweep};
+use turn::Turn;
 
 /// How old a record without an item must be before emptying removes it: whoever puts something in the trash writes the record
 /// first and moves the item after it, so a younger one may belong to an item being trashed right now.
@@ -33,6 +36,17 @@ pub struct Bin {
     files: Option<Dir>,
     info: Option<Dir>,
     pub refused: Vec<String>,
+}
+
+/// An item of the trash that somebody works on ([`Bin::restores`], [`Bin::keeps`]): the lock on its record.
+#[derive(Debug)]
+pub struct Claim(File);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        // not only closed: a program that is being started at this moment has the open file too
+        let _ = self.0.unlock();
+    }
 }
 
 /// The two places this user's trash can have on a drive, below its top: in a folder for everybody that whoever runs the
@@ -127,14 +141,59 @@ impl Bin {
         day.bytes().enumerate().all(shape).then(|| day.to_string())
     }
 
+    /// The item for one restore alone, from before anything of it is looked at until it is gone: nobody else restores or deletes it
+    /// until the answer is dropped. `ResourceBusy` when somebody does so now; nobody waits for that.
+    pub fn restores(&self, item: &OsStr) -> io::Result<Claim> {
+        self.claim(item, true)
+    }
+
+    /// Keeps every restore of `item` away until the answer is dropped. An error (`ResourceBusy`) only when one is going on: an item can
+    /// lack its record, and where a record cannot be locked nothing is restored by copying, which is what takes its time.
+    pub fn keeps(&self, item: &OsStr) -> io::Result<Option<Claim>> {
+        match self.claim(item, false) {
+            Err(e) if e.kind() == io::ErrorKind::ResourceBusy => Err(e),
+            claim => Ok(claim.ok()),
+        }
+    }
+
+    fn claim(&self, item: &OsStr, alone: bool) -> io::Result<Claim> {
+        let info = self.info.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        // NFS locks a file for one alone only when it is open for writing; and a pipe of that name would wait for a writer
+        let record = info.file(&record_name(item), libc::O_NONBLOCK | if alone { libc::O_RDWR } else { libc::O_RDONLY })?;
+        let busy = |why| Err(io::Error::new(io::ErrorKind::ResourceBusy, why));
+        match if alone { record.try_lock() } else { record.try_lock_shared() } {
+            // whoever had it before has put the item back or deleted it
+            Ok(()) if record.metadata()?.nlink() == 0 => Err(io::ErrorKind::NotFound.into()),
+            Ok(()) => Ok(Claim(record)),
+            Err(TryLockError::WouldBlock) if alone => {
+                busy("it is being restored, moved or deleted just now, in this window or another, so nothing was done with it")
+            }
+            Err(TryLockError::WouldBlock) => busy("it is being restored just now, in this window or another, so it stays"),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
+    }
+
     /// One item for good, then its record. True when nothing of it is left.
     pub fn remove(&self, item: &OsStr, sweep: &mut Sweep) -> bool {
         let Some(files) = &self.files else { return false };
-        let gone = sweep.remove(files, item);
-        if gone {
-            self.drop_record(item);
+        self.unless_restored(item, sweep, |sweep| {
+            let gone = sweep.remove(files, item);
+            if gone {
+                self.drop_record(item);
+            }
+            gone
+        })
+    }
+
+    /// `remove` for `item` or something in it: while it is being restored all of it stays.
+    fn unless_restored(&self, item: &OsStr, sweep: &mut Sweep, remove: impl FnOnce(&mut Sweep) -> bool) -> bool {
+        match self.keeps(item) {
+            Ok(_claim) => remove(sweep),
+            Err(e) => {
+                sweep.leave(item.into(), &e);
+                false
+            }
         }
-        gone
     }
 
     /// Drops the record of an item that is gone, unless another one has its name by now.
@@ -143,8 +202,14 @@ impl Bin {
     }
 
     fn drop_older(&self, item: &OsStr, age: Option<Duration>) {
+        if let Some(Ok(turn)) = self.info.as_ref().map(Dir::turn) {
+            self.drop_in(&turn, item, age);
+        }
+    }
+
+    fn drop_in(&self, _turn: &Turn, item: &OsStr, age: Option<Duration>) {
         let (Some(info), Some(files)) = (&self.info, &self.files) else { return };
-        let (record, Ok(_turn)) = (record_name(item), info.turn()) else { return };
+        let record = record_name(item);
         let gone = matches!(files.meta(item), Err(e) if e.kind() == io::ErrorKind::NotFound);
         let old = |age: Duration| info.meta(&record).is_ok_and(|m| now() - m.modified >= age.as_secs() as i64);
         if gone && age.is_none_or(old) {
@@ -181,6 +246,10 @@ impl Bin {
             let item = numbered(name, n);
             let kept = record_name(&item);
             let turn = files.turn()?;
+            // an item without a record has its name too
+            if files.meta(&item).is_ok() {
+                continue;
+            }
             // the record first: it takes the name, for every program that follows the specification
             match info.write_new(&kept, record.as_bytes()) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -188,11 +257,19 @@ impl Bin {
             }
             match from.move_in(&turn, name, files, &item) {
                 Ok(()) => return Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => drop(info.unlink(&kept, 0)),
                 Err(e) => {
-                    let _ = info.unlink(&kept, 0);
-                    if e.kind() != io::ErrorKind::AlreadyExists {
-                        return Err(e);
+                    // a drive can say that a move failed and have made it. The kernel can still answer for a name with what was there
+                    // before, for a list it asks the drive
+                    let listed = |dir: &Dir, name: &OsStr| dir.names().map(|all| all.iter().any(|n| n == name));
+                    match listed(files, &item) {
+                        Ok(true) if listed(from, name).is_ok_and(|there| !there) => return Ok(()),
+                        Ok(false) if files.meta(&item).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) => {
+                            let _ = info.unlink(&kept, 0);
+                        }
+                        _ => {}
                     }
+                    return Err(e);
                 }
             }
         }
@@ -270,7 +347,7 @@ pub struct Emptied {
 
 impl Emptied {
     /// Removes one item, which `was` this; what of it had to stay is one line.
-    fn one(&mut self, was: Meta, remove: impl FnOnce(&mut Sweep) -> bool) {
+    fn one(&mut self, was: Seen, remove: impl FnOnce(&mut Sweep) -> bool) {
         let mut go = || true;
         let mut sweep = Sweep::new(&mut go);
         sweep.was = Some(was);
@@ -287,14 +364,25 @@ impl Emptied {
 pub struct Asked {
     pub path: PathBuf,
     /// What it is, or why nobody can tell.
-    was: Result<Meta, String>,
+    was: Result<Seen, String>,
 }
 
 impl Asked {
     /// `path` as it is now.
     pub fn about(path: PathBuf) -> Self {
-        let was = beside(&path).and_then(|(dir, name)| dir.meta(name)).map_err(|e| dir::why(&e));
+        Self::one_of(path, &mut Reads::default())
+    }
+
+    /// The same of one that is asked about with others, for which there are these `reads`.
+    pub fn one_of(path: PathBuf, reads: &mut Reads) -> Self {
+        let was = beside(&path).and_then(|(dir, name)| dir.look_in(name, reads)).map_err(|e| dir::why(&e));
         Asked { path, was }
+    }
+
+    /// `paths` as they are now, for one question.
+    pub fn all(paths: impl IntoIterator<Item = PathBuf>) -> Vec<Self> {
+        let mut reads = Reads::default();
+        paths.into_iter().map(|p| Self::one_of(p, &mut reads)).collect()
     }
 }
 
@@ -308,14 +396,14 @@ pub fn beside(path: &Path) -> io::Result<(Dir, &OsStr)> {
 /// these and nothing that was trashed after the question.
 pub fn trash_items(root: &Path) -> Vec<Asked> {
     let Ok(bin) = Bin::at(root) else { return Vec::new() };
-    bin.names().into_iter().map(|n| Asked::about(root.join("files").join(n))).collect()
+    Asked::all(bin.names().into_iter().map(|n| root.join("files").join(n)))
 }
 
 /// Drops the record of `item` in the trash at `root`, when the item has left it by another way than being put back or deleted
-/// (dragged into a folder): the next item of that name would not get one of its own.
-pub fn forget(root: &Path, item: &OsStr) {
+/// (dragged into a folder): the next item of that name would not get one of its own. `turn` is one on the drive of that trash.
+pub fn forget(turn: &Turn, root: &Path, item: &OsStr) {
     if let Ok(bin) = Bin::at(root) {
-        bin.drop_record(item);
+        bin.drop_in(turn, item, None);
     }
 }
 
@@ -376,7 +464,10 @@ fn delete(root: &Path, items: &[Asked], all: bool) -> Emptied {
             (Err(e), _) if all && e.kind() == io::ErrorKind::NotFound => {}
             (Err(e), _) => out.failed.push(format!("{label}: {}", dir::why(&e))),
             (_, Err(why)) => out.failed.push(format!("{label}: {why}")),
-            (Ok(Some(d)), Ok(was)) => out.one(*was, |s| s.remove(&d, name)),
+            (Ok(Some(d)), Ok(was)) => {
+                let top = rel.iter().next().unwrap_or(name);
+                out.one(*was, |s| bin.unless_restored(top, s, |s| s.remove(&d, name)))
+            }
             (Ok(None), Ok(was)) => out.one(*was, |s| bin.remove(name, s)),
         }
     }

@@ -119,7 +119,7 @@ pub(crate) fn sync(what: What, at: &File) -> io::Result<()> {
 }
 
 /// Whether an open file is in a folder that a program keeps (FUSE), and not on a drive of its own (NTFS through ntfs-3g).
-fn kept_by_a_program(at: &File) -> io::Result<bool> {
+pub(crate) fn kept_by_a_program(at: &File) -> io::Result<bool> {
     let mut s = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: a descriptor that is held open; `s` is read only when fstatfs has filled it
     let kind = unsafe {

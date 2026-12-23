@@ -374,8 +374,8 @@ struct Totals {
     /// The running one: "Copying", "Moving", "Extracting" or "Opening", its speed, and its own bytes left.
     running: Option<(&'static str, f64, u64)>,
     stopped: bool,
-    /// The running one has copied everything and waits for the drive.
-    writing: bool,
+    /// What the running one waits for: its turn on the drive, or the drive itself once everything is copied.
+    waits: Option<&'static str>,
     /// The running one is an extraction, and how long it has run when its total is not known (the bar then only moves).
     extracting: bool,
     unknown: Option<u64>,
@@ -628,7 +628,7 @@ impl Transfers {
             if s.phase == Phase::Running {
                 t.bytes_done += bd;
                 t.scanning = p.scanning.load(Relaxed);
-                t.writing = p.writing.load(Relaxed);
+                t.waits = p.waits();
                 t.running = Some((s.job.verb(), s.job.speed, bt.saturating_sub(bd)));
                 t.extracting = s.job.extract.is_some();
                 t.checking = s.job.checking();
@@ -684,7 +684,7 @@ impl Transfers {
             toggle |= r.on_hover_text(NOT_FULLY_SCANNED).clicked();
         }
         let line = match t.running {
-            Some(_) if t.writing => fileops::WRITING.to_string(),
+            Some(_) if t.waits.is_some() => t.waits.unwrap_or_default().to_string(),
             Some((verb, ..)) if t.bytes_total == 0 && t.scanning => {
                 format!("{verb} · {}", if t.extracting { "reading the archive…" } else { "counting files…" })
             }
@@ -779,7 +779,7 @@ impl Transfers {
                             if let Some(s) = self.current() {
                                 ui.add_space(6.0);
                                 let mut line = match t.unknown {
-                                    _ if t.writing => fileops::WRITING.to_string(),
+                                    _ if t.waits.is_some() => t.waits.unwrap_or_default().to_string(),
                                     Some(secs) => format!(
                                         "{} so far  ·  {} elapsed  ·  {}/s",
                                         listing::human_size(t.bytes_done),
@@ -794,12 +794,12 @@ impl Transfers {
                                         listing::human_size(s.job.speed as u64)
                                     ),
                                 };
-                                if s.job.fspeed > 0.0 && !t.writing {
+                                if s.job.fspeed > 0.0 && t.waits.is_none() {
                                     line += &format!("  ·  {:.1} files/s", s.job.fspeed);
                                 }
                                 if t.checking {
                                     line += CHECKING;
-                                } else if let Some(left) = t.left().filter(|_| !t.writing) {
+                                } else if let Some(left) = t.left().filter(|_| t.waits.is_none()) {
                                     line += "  ·  ";
                                     line += &left;
                                 }
@@ -952,8 +952,7 @@ fn job_row(ui: &mut egui::Ui, pal: &Palette, s: &Slot<Job>, log: &fileops::FileL
     p.rect_filled(rect, 0.0, pal.strip);
     let (icon, col, state) = match s.phase {
         Phase::Queued => (Icon::Waiting, pal.dim, "Waiting its turn".to_string()),
-        Phase::Running if s.job.prog.writing.load(Relaxed) => (Icon::Waiting, pal.accent, fileops::WRITING.to_string()),
-        Phase::Running => (Icon::Waiting, pal.accent, "Running".to_string()),
+        Phase::Running => (Icon::Waiting, pal.accent, s.job.prog.waits().unwrap_or("Running").to_string()),
         Phase::Finished if log.failures > 0 => (Icon::Failed, pal.red, format!("{} failed", log.failures)),
         Phase::Finished if s.job.stopped => (Icon::Skipped, pal.amber, "Stopped".to_string()),
         Phase::Finished => (Icon::Tick, pal.green, "Done".to_string()),
@@ -1225,7 +1224,7 @@ pub(crate) mod tests {
         let mut t = Transfers::default();
         t.q.push(Job { drive, ..Job::new(vec![d.join("a.txt")], d.join("stick"), true) });
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !t.totals().writing {
+        while t.totals().waits.is_none() {
             assert!(t.poll(ctx).is_empty(), "called done before the drive had it");
             assert!(Instant::now() < deadline, "it never waited for the drive");
             std::thread::sleep(Duration::from_millis(5));
@@ -1272,6 +1271,40 @@ pub(crate) mod tests {
         assert_eq!((ended.len(), ended[0].stats.copied, ended[0].stopped), (2, 1, false));
         assert!(!d.join("a.txt").exists() && d.join("stick/a.txt").exists() && d.join("stick/b.txt").exists());
         assert_eq!(t.title(&t.totals()), "All transfers done");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Another job has the turn on the drive: the lines say so, and Cancel ends it.
+    #[test]
+    fn a_transfer_that_waits_for_its_turn_says_so() {
+        let d = tmp("turn");
+        // not on the drive of the other tests, which would wait too
+        let to = Path::new("/dev/shm").join(d.file_name().unwrap());
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(d.join("a.txt"), "a").unwrap();
+        let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette_with(true, None, false));
+        let mut t = Transfers::default();
+        let turn = Turn::at(&to).unwrap();
+        t.push(&ctx, vec![d.join("a.txt")], to.clone(), false);
+        let start = Instant::now();
+        while t.totals().waits.is_none() {
+            assert!(t.poll(&ctx).is_empty() && start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(start.elapsed() >= Duration::from_secs(2), "{:?}", start.elapsed());
+        t.expanded = true;
+        let bar = drawn(&ctx, None, false, |ui| t.bar(ui, &pal));
+        let panel = drawn(&ctx, None, false, |ui| {
+            t.panel(ui.ctx(), &pal, 28.0);
+        });
+        for lines in [bar, panel] {
+            assert!(lines.iter().any(|(s, _)| s == "Waiting for the drive, which another job uses…"), "{lines:?}");
+        }
+        cancel(&mut t);
+        assert!(run_all(&mut t, &ctx)[0].stopped);
+        drop(turn);
+        assert!(!to.join("a.txt").exists());
+        let _ = std::fs::remove_dir_all(&to);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1749,7 +1782,7 @@ pub(crate) mod tests {
             let dest = d.join(format!("stick/{put:?}"));
             t.q.push(Job { drive, ..Job::extraction(ExtractSpec { put, dest: dest.clone(), ..spec(&d, "x.zip") }) });
             let deadline = Instant::now() + Duration::from_secs(20);
-            while !t.totals().writing {
+            while t.totals().waits.is_none() {
                 assert!(t.poll(&ctx).is_empty() && Instant::now() < deadline, "{put:?} did not wait for the drive");
                 std::thread::sleep(Duration::from_millis(5));
             }

@@ -40,8 +40,8 @@ chosen first), loads no file window, and on OK deletes the counted items with th
 deleted, the pop-up stays open, names each item with the reason, and **OK** closes it. In the trash, **Delete** (the key, the
 trash button on the bar and the right-click entry) deletes the selected items for good after one ask in the same style (Cancel
 chosen first; "Delete N items for good? This cannot be undone", and one item is named), removing each item and its record (what has
-its name by then and is not what I was asked about stays, and the status line says so);
-links are removed as links, never followed, and a `files` or `info` folder that is itself a link is refused. A read-only item (a folder without the write bit, or without read or search permission, that you own) is deleted too: the permission is given back to that folder first, only inside `Trash/files` and never through a link; a folder owned by someone else is named with its owner and left. **Restore** (a
+its name by then and is not what I was asked about stays, and the status line says so). **A folder that is deleted for good goes with
+everything in it, also what came into it while the question was open**; links are removed as links, never followed, and a `files` or `info` folder that is itself a link is refused. A read-only item (a folder without the write bit, or without read or search permission, that you own) is deleted too: the permission is given back to that folder first, only inside `Trash/files` and never through a link; a folder owned by someone else is named with its owner and left. **Restore** (a
 button on the bar and an entry in the right-click menu, there only: elsewhere it is not shown) puts each selected item back
 where its `Trash/info/<name>.trashinfo` says (`Path=`, percent-decoded; a relative one is against the top of the trash's own drive, as the
 freedesktop trash specification has it), makes missing folders on the way and removes the record after each
@@ -52,7 +52,10 @@ links, permissions and times kept), checked against the original, written to the
 the place in one step that fails if the place is taken, the whole drive flushed (its name and every folder made for it are on it
 then), and only then, when the copy is still there as it was made, removed from the trash with its record; if any step fails, only that copy is removed (read-only folders in it
 too, and a copy that cannot be removed is named; what was changed in it or put into it meanwhile stays, and the line says so), the
-trashed item stays whole, and whatever is at the place is never touched. A
+trashed item stays whole, and whatever is at the place is never touched. Only one window restores an item: it locks the item's record
+until it is done, and as long as that takes another window that is to restore, empty, delete or drag out the same item leaves it
+alone and says so. Where a drive cannot lock files, only what goes back in one step is restored; what would have to be copied to
+another drive stays in the trash, and the line says why. A
 record is read up to 64 KiB, and one that cannot be a record is refused in a few words. If the item is back in its place but could
 not be taken out of the trash, the status line says so and **Restore** once more finishes it: Minos sees that what is at the
 place is the same, byte for byte, and only takes it out of the trash. A folder opened from the trash shows what was inside it: there **Delete** also deletes
@@ -99,17 +102,40 @@ packed, not after. A change of capital letters only ("report" to "Report") works
 
 **Two Minos windows take turns on a drive.** To look at a name and then act on it are two steps, and two windows could both look
 first. So a window takes the drive's lock before it looks and keeps it until it has acted: for every new name, and before
-something is replaced, taken back, or deleted because its copy is safe, and for what goes into the trash and out of it. The locks are
-empty files in `$XDG_RUNTIME_DIR/minos-drives`, one for each drive, so they work on every kind of drive, and a drive that hangs
-holds up only what goes to it. A lock is never kept while something is copied, written out or asked. Nobody waits for one while
-holding another, so two windows cannot block each other. When the others do not let go for 10 seconds, nothing is done and the
-line says "another Minos window keeps the drive busy, try again". Without a folder for what runs (a session without systemd) the
-locks are in `/tmp/minos-drives-<uid>`; where none can be made, Minos says so and changes nothing. Settings takes the same locks
-when it moves old downloads to the trash. **Known limitations:** other programs, other users, other computers and a Minos in a
-container do not know these locks. What one of them puts at a name between the look and the rename, a fraction of a millisecond on a
-disk and longer on a slow drive, is replaced: by Replace on every drive, by a new name only where the kernel has no such step. In
-an rclone folder Minos tells a copy it is making from a file that another window put in its place meanwhile only by the length. Code:
-`packages/trash/src/turn.rs`, `put_over` and `rename_no_replace` in `src/fileops.rs`, `move_in` in `packages/trash/src/dir.rs`.
+something is replaced, taken back, or deleted because its copy is safe, and for what goes into the trash and out of it. The locks
+are empty files in `$XDG_RUNTIME_DIR/minos-drives`, one for each drive, so they work on every kind of drive, and a drive that
+hangs holds up only what goes to it. A lock is never kept while something is copied, written out or asked, only while a copy that
+is to be taken back is compared with its original (see below). Nobody waits for one while holding another, so two windows cannot
+block each other. A transfer that has waited for 2 seconds says "Waiting for the drive, which another job uses…", and Cancel ends
+the wait: what is in its place by then stays, and if it was not written out yet the list says so. When the others do not let go
+for 60 seconds, nothing is done and the line says "another job keeps the drive busy, in this window or another, try again". A
+transfer ends there, as it does after a flush that failed; it does not wait again for each file. A move within a drive is copied
+only when the drive says that it cannot do it in one step; after any other error nothing is copied and the line says why. Without
+a folder for what runs (a session without systemd) the locks are in `/tmp/minos-drives-<uid>`; where none can be made, Minos says
+so and changes nothing. Settings takes the same locks when it moves old downloads to the trash. **Known limitations:** other
+programs, other users, other computers and a Minos in a container do not know these locks. What one of them puts at a name between
+the look and the rename, a fraction of a millisecond on a disk and longer on a slow drive, is replaced: by Replace on every drive,
+by a new name only where the kernel has no such step. Code: `packages/trash/src/turn.rs`, `put_over` and `rename_no_replace` in
+`src/fileops.rs`, `move_in` in `packages/trash/src/dir.rs`.
+
+**Is it still the same file?** Before Minos replaces, takes back or deletes something for good, it looks whether that is still
+what it made or asked about: by its length, its time and the time it was made. NTFS through ntfs-3g, rclone and most network
+folders do not keep the last one, and there another file can have the rest (two "VERSION" files out of two archives). So there
+Minos also reads a file of up to 64 KB when it asks, and once more right before it acts. In a cloud folder each of them has to be
+fetched for that, so a question or a transfer reads for about a second in all, and goes by length and time for the rest: 200 small
+files in the trash of a slow cloud folder kept the question waiting for 50 seconds before. A copy that it takes back there (after a
+flush that failed) it compares with the original, whatever its size: only what has the same in it goes, anything else stays and the
+line says so. For a big file that takes a while, and a second Cancel ends it: the copy stays then. The half copy of a transfer that
+stopped, in a folder that a program keeps, such as rclone, it tells by its length and by 16 pieces of 1 MB all over it, so that
+Cancel and closing the window are quick. A copy whose original is gone by then stays too. A folder is the same one as long as it has
+the same number, whatever was put into it; not in rclone and other folders that a program keeps, where whatever has the name has
+the number: there a folder that something came into while the question was open stays, and the line says so. **Known limitation:** on
+such a drive a file of more than 64 KB, one that Minos may not read, or one that it had no time to read, that took the place of
+another one of the same length and time while the question was open is replaced or deleted as if it were that one.
+
+**What rclone does wrong and Minos cannot see.** With rclone 1.76.1 two moves within a cloud folder can go wrong after rclone said they
+were done, and Minos then says "Done" too. A file that gets the name of a folder deleted just before is empty and never reaches the
+cloud. And when a big file replaces one that was written a moment ago, now and then the old content is back shortly after.
 
 **Copies and moves are safe before anything is deleted.** A program that writes a file only hands it to the kernel, which puts it
 on the drive within the next half minute. A move to another drive therefore deletes an original only after the drive has said that
@@ -141,10 +167,10 @@ list says so.
 - **To a network folder** nothing is flushed, as that could wait for the network: the server has a file when closing it went
   well, and an error there (such as a full quota) counts as a failed copy. **To a cloud folder** (rclone) the copy to be sure of
   is the one in rclone's cache on this computer; the upload goes on after that.
-- **Cancel** stops copying, and what is copied already is still written out, so no file is lost. Cancel again, or while the
-  list already says "Writing to the drive…", ends the wait: the originals of a move stay ("Copied, and the original is still
-  there"), a copy says "Maybe not written to the drive yet", and one that was still to replace a file is removed again ("Stopped"),
-  with the old file untouched. Closing the window gives the drive up to 3 seconds and then does the same.
+- **Cancel** stops copying, and what is copied already is still written out, so no file is lost. Cancel again, or while it already
+  waits for another job or for the drive to write, ends the wait: the originals of a move stay ("Copied, and the original is
+  still there"), a copy says "Maybe not written to the drive yet", and one that was still to replace a file is removed again
+  ("Stopped"), with the old file untouched. Closing the window gives the drive up to 3 seconds and then does the same.
 - The window never waits for a drive, and transfers behind the one that waits keep their turn.
 
 An original that changed while it was copied stays, and the list says so. A drive with an Eject button is one that `lsblk` calls

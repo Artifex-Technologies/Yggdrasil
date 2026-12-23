@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
-use yggdrasil_trash::dir::{why, Dir};
+use yggdrasil_trash::dir::{why, Dir, Reads};
 use yggdrasil_trash::{drive_roots, drive_top, Asked, Bin};
 
 use crate::fileops::{self, items_word};
@@ -81,10 +81,10 @@ pub fn to_trash(items: &[PathBuf], home: &Path) -> Trashed {
 }
 
 fn to_trash_on(drives: &dyn Drives, items: &[PathBuf], home: &Path) -> Trashed {
-    let mut out = Trashed::default();
+    let (mut out, mut reads) = (Trashed::default(), Reads::default());
     // what is chosen mostly lies in one folder: where its things go is looked up once
     for group in items.chunk_by(|a, b| a.parent() == b.parent()) {
-        if let Err(e) = out.folder(drives, group, home) {
+        if let Err(e) = out.folder(drives, group, home, &mut reads) {
             out.failed.extend(group.iter().map(|i| line(i, &why(&e))));
         }
     }
@@ -93,7 +93,7 @@ fn to_trash_on(drives: &dyn Drives, items: &[PathBuf], home: &Path) -> Trashed {
 
 impl Trashed {
     /// All of `items` lie in one folder. The error is why none of them can go.
-    fn folder(&mut self, drives: &dyn Drives, items: &[PathBuf], home: &Path) -> io::Result<()> {
+    fn folder(&mut self, drives: &dyn Drives, items: &[PathBuf], home: &Path, reads: &mut Reads) -> io::Result<()> {
         let folder = items[0].parent().ok_or_else(|| io::Error::other("it is a whole drive"))?.canonicalize()?;
         // nobody is asked about what cannot be deleted anyway
         changeable(&folder)?;
@@ -101,10 +101,11 @@ impl Trashed {
         let way = match Way::find(drives, &folder, home) {
             Ok(way) => way,
             Err(no) => {
-                self.refuse(no, items);
+                self.refuse(no, items, reads);
                 return Ok(());
             }
         };
+        let missing = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
         let mut taken = 0;
         for item in items {
             let Some(name) = item.file_name() else {
@@ -118,10 +119,10 @@ impl Trashed {
             }
             match way.bin.put(&from, name, &way.recorded.join(name)) {
                 Ok(()) => taken += 1,
-                Err(_) if from.meta(name).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) => {}
+                Err(e) if missing(&e) && from.meta(name).is_err_and(|e| missing(&e)) => {}
                 // the record needs a little room; deleting for good needs none
                 Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT)) => {
-                    self.refuse(NoTrash::Unusable(drive_top(&way.root).map(PathBuf::from), why(&e)), std::slice::from_ref(item))
+                    self.refuse(NoTrash::Unusable(drive_top(&way.root).map(PathBuf::from), why(&e)), std::slice::from_ref(item), reads)
                 }
                 Err(e) => self.failed.push(line(item, &why(&e))),
             }
@@ -135,8 +136,8 @@ impl Trashed {
         Ok(())
     }
 
-    fn refuse(&mut self, no: NoTrash, items: &[PathBuf]) {
-        let asked = items.iter().cloned().map(Asked::about);
+    fn refuse(&mut self, no: NoTrash, items: &[PathBuf], reads: &mut Reads) {
+        let asked = items.iter().map(|p| Asked::one_of(p.clone(), reads));
         match self.refused.iter_mut().find(|(r, _)| *r == no) {
             Some((_, all)) => all.extend(asked),
             None => self.refused.push((no, asked.collect())),
@@ -423,7 +424,14 @@ mod tests {
         );
         assert_eq!(names(&t.home().join("files")), ["a.txt", "old"]);
         assert_eq!(names(&t.home().join("info")), ["a.txt.trashinfo"]);
-        assert_eq!(to_trash_on(&t, &[a], &t.home()), Trashed::default(), "Delete pressed twice");
+        assert_eq!(to_trash_on(&t, std::slice::from_ref(&a), &t.home()), Trashed::default(), "Delete pressed twice");
+        if uid() != 0 {
+            // that it is not there does not hide why the trash failed
+            mode(&t.home().join("info"), 0o555);
+            let r = to_trash_on(&t, &[a], &t.home());
+            mode(&t.home().join("info"), 0o755);
+            assert_eq!(r, Trashed { failed: vec!["a.txt: permission denied".into()], ..Default::default() });
+        }
     }
 
     /// YGG-368: what was dropped on a trash was moved into it without a record, over what had the same name there.

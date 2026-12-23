@@ -3497,7 +3497,7 @@ impl App {
         if items.iter().any(|p| archive::inside(p)) {
             self.status = IN_ARCHIVE_STAYS.into();
         } else if let Some(root) = items.first().and_then(|p| fileops::trash_of(p)) {
-            let look = move || items.into_iter().map(Asked::about).collect();
+            let look = move || Asked::all(items);
             let what = format!("Looking into the {}", trash::name(&root, self.st.layout.trash_name()));
             self.ask_drive(ctx, &what, look, move |app, items| app.trash_ask = Some(TrashAsk::Items(root, items)));
         }

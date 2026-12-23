@@ -4,7 +4,8 @@
 //! rename without replacing. So every Minos of this user takes a lock before it looks and keeps it until it has acted, and so does
 //! Settings, which puts things in the trash too. The locks are files in the folder for what runs, one for each drive: they work
 //! whatever a drive can do, and one that hangs holds up only its own. A turn is never kept while something is copied, flushed or
-//! asked. Other programs, other users and other computers know nothing of it.
+//! asked, only while a copy that is to be deleted is compared with its original. Other programs, other users and other computers know
+//! nothing of it.
 //!
 //! Nobody waits for a turn while they have one, so no two can wait for each other.
 
@@ -17,12 +18,16 @@ use std::time::{Duration, Instant};
 
 use crate::dir::uid;
 
-/// How long to wait for the others: a cloud folder can take seconds for one step.
-const PATIENCE: Duration = Duration::from_secs(10);
+/// How long to wait for the others: a cloud folder can take many seconds for one step.
+pub const PATIENCE: Duration = Duration::from_secs(60);
+
+const BUSY: &str = "another job keeps the drive busy, in this window or another, try again";
 
 thread_local! {
     /// Whether this thread has a turn.
     static MINE: Cell<bool> = const { Cell::new(false) };
+    /// The drive this thread waited for in vain. What it has to do there next, as with the rest of a hundred files, waits no more.
+    static IN_VAIN: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// A turn on a drive, until it is dropped.
@@ -36,13 +41,32 @@ impl Turn {
         Turn::on(std::fs::metadata(dir)?.dev(), PATIENCE)
     }
 
+    /// The same for one that waits up to `patience` and can be told to stop: while it waits, `go_on` is asked with how long it has
+    /// waited, and false ends it (`Interrupted`).
+    pub fn wait(dir: &Path, patience: Duration, go_on: &mut dyn FnMut(Duration) -> bool) -> io::Result<Turn> {
+        Turn::when(std::fs::metadata(dir)?.dev(), patience, go_on)
+    }
+
     pub(crate) fn on(drive: u64, patience: Duration) -> io::Result<Turn> {
+        Turn::when(drive, patience, &mut |_| true)
+    }
+
+    fn when(drive: u64, patience: Duration, go_on: &mut dyn FnMut(Duration) -> bool) -> io::Result<Turn> {
         debug_assert!(!MINE.get(), "a second turn");
-        let (locks, end) = (locks()?, Instant::now() + patience);
+        let (locks, start) = (locks()?, Instant::now());
+        let mut wait = || match start.elapsed() {
+            t if t >= patience || IN_VAIN.get() == Some(drive) => {
+                IN_VAIN.set(Some(drive));
+                Err(io::Error::new(io::ErrorKind::ResourceBusy, BUSY))
+            }
+            t if go_on(t) => Ok(()),
+            _ => Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled")),
+        };
         // whoever waits is the next: one with thousands of files to bring lets the others in between
-        let next = lock(&locks.join(format!("{drive:x}-next")), end)?;
-        let turn = Turn(lock(&locks.join(format!("{drive:x}-now")), end)?);
+        let next = lock(&locks.join(format!("{drive:x}-next")), &mut wait)?;
+        let turn = Turn(lock(&locks.join(format!("{drive:x}-now")), &mut wait)?);
         drop(next);
+        IN_VAIN.set(None);
         MINE.set(true);
         Ok(turn)
     }
@@ -56,19 +80,17 @@ impl Drop for Turn {
     }
 }
 
-/// The file at `path`, open and locked. Each open file excludes the others, those of the same program too.
-fn lock(path: &Path, end: Instant) -> io::Result<File> {
+/// The file at `path`, open and locked. Each open file excludes the others, those of the same program too. An error of `wait` ends it.
+fn lock(path: &Path, wait: &mut dyn FnMut() -> io::Result<()>) -> io::Result<File> {
     let file = File::options().write(true).create(true).truncate(false).open(path).map_err(|e| no_lock(path, &e))?;
     let mut nap = Duration::from_micros(50);
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) if Instant::now() < end => std::thread::sleep(nap),
-            Err(TryLockError::WouldBlock) => {
-                return Err(io::Error::new(io::ErrorKind::ResourceBusy, "another Minos window keeps the drive busy, try again"));
-            }
+            Err(TryLockError::WouldBlock) => wait()?,
             Err(TryLockError::Error(e)) => return Err(no_lock(path, &e)),
         }
+        std::thread::sleep(nap);
         nap = (nap * 2).min(Duration::from_millis(10));
     }
 }
@@ -148,12 +170,31 @@ mod tests {
                 let e = Turn::on(it, short).unwrap_err();
                 assert!(start.elapsed() >= short);
                 assert_eq!(e.kind(), io::ErrorKind::ResourceBusy);
-                assert_eq!(crate::dir::why(&e), "another Minos window keeps the drive busy, try again");
+                assert_eq!(crate::dir::why(&e), BUSY);
+                // the next of many things to do there
+                let start = Instant::now();
+                assert!(Turn::on(it, PATIENCE).is_err() && start.elapsed() < PATIENCE / 2);
             });
         });
         drop(held);
         drop(Turn::on(it, Duration::ZERO).unwrap());
         gone(it);
+    }
+
+    #[test]
+    fn whoever_waits_can_be_told_to_stop() {
+        let held = Turn::at(Path::new("/")).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut asked = 0;
+                let e = Turn::wait(Path::new("/"), Duration::from_secs(60), &mut |_| {
+                    asked += 1;
+                    asked < 3
+                });
+                assert_eq!((e.unwrap_err().kind(), asked), (io::ErrorKind::Interrupted, 3));
+            });
+        });
+        drop(held);
     }
 
     /// A run that takes one turn after another, as with thousands of files on a slow drive, keeps nobody out.
