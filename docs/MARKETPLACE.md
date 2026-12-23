@@ -195,7 +195,8 @@ nor in "N packages can be updated". When there is no update, Settings > General 
 - **One that cannot be installed keeps none of the others away.** When they do not go in together, each is tried by itself. The
   update before them is done and stays done. The card and the notification name what stayed out, with pacman's own short reason:
   "not all that is new in Labyrinth OS could be installed: Limbo (conflicting files)". The page still lists it, and the next
-  update tries it again. After a password box that was dismissed nothing more is tried.
+  update tries it again. After a password box that was dismissed nothing more is tried, nor after two of them by
+  themselves that no server answered: with the network gone, each further one would only wait for all of them again.
 - **An AUR app that does not build does not keep them away.** It ends yay's run with an error, and the card says that the update
   could not be completed. The new packages still go in when the repositories' part of the update is through: pacman's log says
   that a full update began in this job, which it writes once it has the newest package lists, and by those lists `pacman -Qu`
@@ -206,10 +207,11 @@ nor in "N packages can be updated". When there is no update, Settings > General 
 
 Without the key the page has no such group. Tested in `packages/market/src/install.rs`, with a stand-in for pacman that answers
 and writes its log as the real one does (after the update and asked for at that moment, with snapshots of their own or without,
-each by itself, pacman's reason, a refused password, after a failure in the AUR's part and not when an update still waits, one
-install that `pkg-root` accepts), in `src/catalog.rs` (a look for updates asks whichever `packages` file has the key, and whose
-words describe them) and in `src/main.rs` (the group on the page, the button and the two steps it runs, the card, the
-notification).
+each by itself, pacman's reason, a refused password, a network that is gone, after a failure in the AUR's part and not when an
+update still waits, one install that `pkg-root` accepts; once also in a namespace of its own (`unshare -rm`) with a made-up
+`/usr/share` and `/var/log`, so that the files Agora really reads are covered), in `src/catalog.rs` (a look for updates asks
+whichever `packages` file has the key, and whose words describe them) and in `src/main.rs` (the group on the page, the button
+and the two steps it runs, the card, the notification).
 
 A component (the operating system's own optional software) asks once as well: the sudo stand-in sends every pacman
 command through `pkg-root`, whoever started it, and the component's own root steps (setup commands, groups, services) are one

@@ -501,6 +501,17 @@ fn pacmans_reason(said: &[String], error: &str) -> Option<String> {
     reason.filter(|r| !r.is_empty()).map(str::to_string)
 }
 
+/// Whether a try failed because no server answered. pacman has a line for each file and server, with the reason in curl's own words,
+/// which are English in every language; no other error names a package's file without its folder.
+fn no_answer(said: &[String], error: &str) -> bool {
+    let file = |l: &&String| {
+        let end = l.find(".pkg.tar").filter(|_| !error.is_empty() && l.contains(error));
+        end.is_some_and(|end| !l[..end].rsplit([' ', '\'', '"']).next().is_some_and(|name| name.contains('/')))
+    };
+    let failed: Vec<_> = said.iter().filter(file).collect();
+    !failed.is_empty() && !failed.iter().any(|l| l.contains("The requested URL returned error"))
+}
+
 /// What the brackets at the end of a line hold, others inside them kept ("invalid or corrupted package (checksum)").
 fn in_brackets(line: &str) -> Option<&str> {
     let line = line.trim_end_matches('.').strip_suffix(')')?;
@@ -517,8 +528,8 @@ fn in_brackets(line: &str) -> Option<&str> {
 }
 
 /// The step of `joined_step`: what joined the operating system goes in, all in one go. When that fails each is tried by itself,
-/// so that one that cannot be installed keeps none of the others away; the job's note names what stayed out, and why. `run` runs
-/// a command of the job.
+/// so that one that cannot be installed keeps none of the others away, until three tries in a row had no answer from any server:
+/// each waits for every one of them, and the first by itself may be the only one with that trouble. The job's note names what stayed out, and why. `run` runs a command of the job.
 fn install_joined(j: &Shared, system: &System, since: &Since, run: impl Fn(Step) -> Result<Option<i32>, String>) {
     let joined = (system.joined)();
     if joined.is_empty() {
@@ -527,6 +538,7 @@ fn install_joined(j: &Shared, system: &System, since: &Since, run: impl Fn(Step)
     let (all, os) = (joined.len(), crate::catalog::system_name());
     let mut tries = vec![joined];
     let mut out: Vec<(String, String)> = vec![];
+    let mut unanswered = 0;
     while let Some(group) = tries.pop() {
         let heading = match &group[..] {
             [p] if all > 1 => format!("Installing {} by itself...", p.name),
@@ -545,7 +557,10 @@ fn install_joined(j: &Shared, system: &System, since: &Since, run: impl Fn(Step)
             return;
         }
         let (reason, hopeless) = match end {
-            Ok(Some(0)) => continue,
+            Ok(Some(0)) => {
+                unanswered = 0;
+                continue;
+            }
             // another try would only ask for the password again, or not start either
             Ok(code @ Some(126 | 127)) => (why(code), true),
             Err(e) => (e, true),
@@ -553,7 +568,9 @@ fn install_joined(j: &Shared, system: &System, since: &Since, run: impl Fn(Step)
                 let error = error_word(&system.pacman);
                 let g = j.lock().unwrap();
                 let from = g.log.iter().rposition(|l| *l == heading).map_or(0, |i| i + 1);
-                (pacmans_reason(&g.log[from..], &error).unwrap_or_else(|| why(code)), false)
+                let said = &g.log[from..];
+                unanswered = if no_answer(said, &error) { unanswered + 1 } else { 0 };
+                (pacmans_reason(said, &error).unwrap_or_else(|| why(code)), unanswered > 2)
             }
         };
         if !hopeless && group.len() > 1 {
@@ -2051,6 +2068,91 @@ log '[ALPM] transaction started'
             c.update(0, &[], &["limbo", "gimp"]).0.note,
             format!("{none}: LIMBO (conflicting files); GIMP (it stopped with an error (code 1))")
         );
+    }
+
+    /// YGG-353: with the network gone every try waits for every server again (24 of them, ten seconds each), so the tries end with
+    /// the second by itself that fails like that. A server that answers is no reason to stop, nor is a package that is broken.
+    #[test]
+    fn without_a_network_the_tries_end() {
+        let c = Computer::new("no-network");
+        let os = crate::catalog::system_name();
+        // as the real one says it: no answer, no name found, not on that server, a broken package
+        let file =
+            |name: &str, why: &str| format!("error: failed retrieving file '{name}-1-1-any.pkg.tar.zst' from mirror.example : {why}\n");
+        let slow = "Operation too slow. Less than 1 bytes/sec transferred the last 10 seconds";
+        let end = "warning: failed to retrieve some files\nerror: failed to commit transaction";
+        let all = ["limbo", "notes", "viewer"];
+        let tried =
+            |c: &Computer| c.update(0, &[], &all).1[2..].iter().map(|l| l.rsplit(' ').next().unwrap().to_string()).collect::<Vec<_>>();
+        for (why, reason) in [(slow, "download library error"), ("Could not resolve host: mirror.example", "invalid url for server")] {
+            all.iter().for_each(|n| c.has(&format!("no-{n}"), &format!("{}{end} ({reason})\n", file(n, why))));
+            let (j, did, _) = c.update(0, &[], &all);
+            assert_eq!(did[2..], ["limbo notes viewer", "limbo", "notes"].map(|names| installs(names, true)), "{why}");
+            assert_eq!((&j.status, j.note), (&Status::Done, format!("what is new in {os} could not be installed: {reason}")));
+        }
+        // it went away only after the first of them
+        c.has("no-limbo", "error: failed to commit transaction (conflicting files)\n");
+        assert_eq!(tried(&c), ["viewer", "limbo", "notes", "viewer"], "the network went away after the first of them");
+        // only the first has the trouble (its server is gone, or sends more than the list says)
+        c.has("no-limbo", &format!("{}{end} (download library error)\n", file("limbo", "Maximum file size exceeded")));
+        ["notes", "viewer"].iter().for_each(|n| std::fs::remove_file(c.0.join(format!("no-{n}"))).unwrap());
+        assert_eq!(tried(&c), ["viewer", "limbo", "notes", "viewer"], "the others are tried");
+        for go_on in [
+            format!("{}{end} (failed to retrieve some files)\n", file("limbo", "The requested URL returned error: 404")),
+            "error: could not open file /var/cache/pacman/pkg/limbo-1-1-any.pkg.tar.zst: Unrecognized archive format\n\
+             error: failed to commit transaction (invalid or corrupted package)\n"
+                .into(),
+        ] {
+            all.iter().for_each(|n| c.has(&format!("no-{n}"), &go_on));
+            assert_eq!(tried(&c), ["viewer", "limbo", "notes", "viewer"], "{go_on}");
+        }
+        // one server without an answer and one that has it not: the network is there
+        let mixed = file("limbo", slow) + &file("limbo", "The requested URL returned error: 404");
+        assert!(!no_answer(&mixed.lines().map(String::from).collect::<Vec<_>>(), "error:"));
+        let german = format!("Fehler: Konnte Datei 'limbo-1-1-any.pkg.tar.zst' nicht von mirror.example übertragen: {slow}");
+        assert!(no_answer(&[german], "Fehler:"));
+        assert!(!no_answer(&[], "error:") && !no_answer(&[file("limbo", slow)], ""));
+    }
+
+    /// YGG-353: `run` and the look for updates ask the computer itself: what its own integration files name is found and
+    /// installed, and its own pacman log says that the update changed packages. The test runs itself again in a user and mount
+    /// namespace (`unshare -rm`) with a /usr/share, /var/log and /etc/yggdrasil of its own, where stand-ins are the only programs
+    /// to find. Left out where that is not allowed (some containers).
+    #[test]
+    fn what_joined_the_system_is_asked_of_the_computer_itself() {
+        let name = "install::tests::what_joined_the_system_is_asked_of_the_computer_itself";
+        if std::env::var_os("AGORA_MADE_UP").is_none() {
+            let d = std::env::temp_dir().join(format!("agora-made-up-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            program(&d, "pacman", "#!/bin/sh\n[ \"$1\" != -Si ] || printf 'Name        : %s\\nDescription : Notes\\n' \"$2\"\n");
+            let log = "transaction started\n[ALPM] upgraded mesa (1-1 -> 2-1)\n[ALPM] transaction completed\n";
+            let log = format!("[ALPM] {log}").replace("[ALPM]", "[2026-12-22T10:00:00+0100] [ALPM]");
+            program(&d, "pkexec", &format!("#!/bin/sh\necho \"$*\" >> \"$HOME/did\"\nprintf '%s' '{log}' >> /var/log/pacman.log\n"));
+            let own = "blank() { /usr/bin/mkdir -p \"$1\" && /usr/bin/mount -t tmpfs tmpfs \"$1\" || exit 77; }\n\
+                       blank /usr/share; blank /var/log; [ ! -e /etc/yggdrasil ] || blank /etc/yggdrasil\nexec \"$0\" \"$@\"";
+            let mut again = Command::new("/usr/bin/unshare");
+            again.args(["-rm", "/bin/sh", "-c", own]).arg(std::env::current_exe().unwrap()).args(["--exact", name, "--nocapture"]);
+            let out = again.env_clear().envs([("PATH", &d), ("HOME", &d)]).env("AGORA_MADE_UP", "1").output();
+            let _ = std::fs::remove_dir_all(&d);
+            match out {
+                Ok(o) if o.status.success() => assert!(String::from_utf8_lossy(&o.stdout).contains("1 passed"), "{o:?}"),
+                // a test that fails ends with 101
+                Ok(o) if o.status.code() == Some(101) => panic!("{}", String::from_utf8_lossy(&[o.stdout, o.stderr].concat())),
+                other => eprintln!("no computer of its own here, left out: {other:?}"),
+            }
+            return;
+        }
+        std::fs::create_dir_all("/usr/share/yggdrasil/integrations").unwrap();
+        std::fs::write("/usr/share/yggdrasil/integrations/os.conf", "kind = packages\njoined = /bin/echo notes\n").unwrap();
+        let found: Vec<String> = crate::catalog::check_updates().joined.into_iter().map(|p| p.package).collect();
+        assert_eq!(found, ["notes"], "the look for updates");
+        let job = queued("made-up", "All updates", Op::UpdateAll);
+        run(job.clone(), vec![("pkexec".into(), vec!["update".into()]), joined_step(found)], Undo::default(), || {}, |_| {});
+        let j = wait(&job);
+        let did = std::fs::read_to_string(Path::new(&std::env::var_os("HOME").unwrap()).join("did")).unwrap();
+        let last = did.lines().last().unwrap();
+        assert!(did.lines().count() == 2 && last.ends_with(&installs("notes", false)), "{did} {:?} {}", j.status, j.note);
     }
 
     /// YGG-353: without administrator rights, or without the helper, no further package is tried, which would ask for the

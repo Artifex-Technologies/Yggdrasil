@@ -425,7 +425,9 @@ impl App {
                 _ if s.download == 0 => format!("{n} to install, already downloaded"),
                 _ => format!("{n} to install, {} to download", sysupdate::size(s.download)),
             };
-            if option_row(ui, pal, true, Icon::Info, "Available Updates", Some(&sub), &n.to_string()) {
+            // as the head: without an update, the new packages are what waits
+            let waiting = if n == 0 { s.joined } else { n };
+            if option_row(ui, pal, true, Icon::Info, "Available Updates", Some(&sub), &waiting.to_string()) {
                 go = Some(sysupdate::Sub::Available);
             }
             let (title, sub) = match paused {
@@ -667,6 +669,7 @@ mod tests {
         assert!(has(&texts, "You're up to date") && ticks == 1, "{texts:?}");
         let (texts, ticks) = page(sysupdate::Sub::Main, 1);
         assert!(has(&texts, "1 new package available") && ticks == 0, "{texts:?}");
+        assert!(has(&texts, "1") && !has(&texts, "0"), "the row counts what its head does: {texts:?}");
         assert!(has(&page(sysupdate::Sub::Available, 1).0, "Update in Agora"));
         assert!(!has(&page(sysupdate::Sub::Available, 0).0, "Update in Agora"), "nothing waits");
     }
