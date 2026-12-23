@@ -16,7 +16,7 @@ mod screencast;
 mod screenshot;
 mod settings;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -56,20 +56,63 @@ fn opt_path(o: &Options, k: &str) -> Option<String> {
     o.get(k).and_then(|v| Vec::<u8>::try_from(v.clone()).ok()).map(bytes_text).filter(|s| !s.is_empty())
 }
 
-/// Globs for a MIME type, from the system's shared-mime-info table (`weight:type:glob` lines).
-fn mime_globs(table: &str, mime: &str) -> Vec<String> {
-    table
-        .lines()
-        .filter_map(|l| {
-            let mut p = l.splitn(3, ':');
-            let (_, m, g) = (p.next()?, p.next()?, p.next()?);
-            (m == mime && g.starts_with("*.")).then(|| g.to_string())
-        })
-        .collect()
+/// What the system knows about file types (shared-mime-info).
+struct Types {
+    /// `weight:type:glob` lines, some with `:flags` after them
+    globs: String,
+    /// `other-name type` lines
+    aliases: String,
+    /// `type what-it-is-a-kind-of` lines
+    subclasses: String,
 }
 
-/// The `--filter` arguments for the filters an application sent.
-fn filter_args(filters: &Filters, mime_table: &str) -> Vec<String> {
+impl Types {
+    fn read() -> Types {
+        let file = |name: &str| std::fs::read_to_string(format!("/usr/share/mime/{name}")).unwrap_or_default();
+        Types { globs: file("globs2"), aliases: file("aliases"), subclasses: file("subclasses") }
+    }
+
+    /// The names files of a type have, `image/*` meaning every picture. As in GTK's and Qt's own dialogs a type takes in those
+    /// that are a kind of it (a script is a text), and may be asked for by another name it has.
+    fn globs(&self, mime: &str) -> Vec<String> {
+        if matches!(mime, "*/*" | "application/octet-stream") {
+            return vec!["*".to_string()];
+        }
+        let own_name = |m| self.aliases.lines().filter_map(|l| l.split_once(' ')).find(|(other, _)| *other == m).map_or(m, |(_, own)| own);
+        let mime = own_name(mime);
+        let media = if mime == "text/plain" { Some("text/") } else { mime.strip_suffix('*').filter(|m| m.ends_with('/')) };
+        let asked = |t: &str| t == mime || media.is_some_and(|m| t.starts_with(m));
+        let named: Vec<(&str, &str)> = self
+            .globs
+            .lines()
+            .filter_map(|l| {
+                let mut p = l.split(':');
+                let (_, t, g) = (p.next()?, p.next()?, p.next()?);
+                Some((t, g))
+            })
+            .collect();
+        let kinds: Vec<(&str, &str)> = self.subclasses.lines().filter_map(|l| l.split_once(' ')).map(|(t, of)| (t, own_name(of))).collect();
+        let mut wanted: HashSet<&str> =
+            named.iter().map(|n| n.0).chain(kinds.iter().flat_map(|k| [k.0, k.1])).filter(|t| asked(t)).collect();
+        loop {
+            let before = wanted.len();
+            for (t, of) in &kinds {
+                if wanted.contains(of) {
+                    wanted.insert(t);
+                }
+            }
+            if wanted.len() == before {
+                break;
+            }
+        }
+        let mut seen = HashSet::new();
+        named.into_iter().filter(|(t, g)| wanted.contains(t) && seen.insert(*g)).map(|(_, g)| g.to_string()).collect()
+    }
+}
+
+/// The `--filter` arguments for the filters an application sent. Minos shows every file for one without a pattern, so one whose
+/// types have no known names says that it does.
+fn filter_args(filters: &Filters, types: &Types) -> Vec<String> {
     let mut a = vec![];
     for (label, pats) in filters {
         let mut globs: Vec<String> = vec![];
@@ -77,11 +120,12 @@ fn filter_args(filters: &Filters, mime_table: &str) -> Vec<String> {
             if *kind == 0 {
                 globs.push(pat.clone());
             } else {
-                globs.extend(mime_globs(mime_table, pat));
+                globs.extend(types.globs(pat));
             }
         }
+        let every = if globs.is_empty() { " (every file)" } else { "" };
         a.push("--filter".to_string());
-        a.push(format!("{label}|{}", globs.join(";")));
+        a.push(format!("{label}{every}|{}", globs.join(";")));
     }
     a
 }
@@ -204,7 +248,6 @@ impl Chooser {
     ) -> (u32, Results) {
         let key = program_key(app_id, &title);
         let _ = server.at(handle.as_str(), Request { handle: handle.to_string(), running: self.running.clone() }).await;
-        let table = std::fs::read_to_string("/usr/share/mime/globs2").unwrap_or_default();
         let filters: Filters = o.get("filters").and_then(|v| Filters::try_from(v.clone()).ok()).unwrap_or_default();
         let mut args = vec![mode.to_string(), "--title".into(), title.clone()];
         if opt_bool(&o, "multiple") {
@@ -234,7 +277,7 @@ impl Chooser {
             args.push("--folder".into());
             args.push(f);
         }
-        args.extend(filter_args(&filters, &table));
+        args.extend(filter_args(&filters, &Types::read()));
         if let Some((label, _)) = o.get("current_filter").and_then(|v| <(String, Vec<(u32, String)>)>::try_from(v.clone()).ok()) {
             if let Some(i) = filters.iter().position(|f| f.0 == label) {
                 args.push("--filter-index".into());
@@ -355,17 +398,47 @@ mod tests {
         assert_eq!(uri("/home/a b/ü.txt"), "file:///home/a%20b/%C3%BC.txt");
     }
 
+    fn types() -> Types {
+        Types {
+            globs: "# made by update-mime-database\n50:image/png:*.png\n50:image/jpeg:*.jpg\n10:image/jpeg:*.jpeg\n\
+                    50:image/svg+xml:*.svg\n50:audio/vnd.wave:*.wav\n50:text/x-readme:readme*\n50:text/x-c++src:*.C:cs\n\
+                    50:text/plain:*.txt\n50:application/xml:*.xml\n50:application/x-shellscript:*.sh\n50:text/x-again:*.sh\n"
+                .into(),
+            aliases: "audio/x-wav audio/vnd.wave\ntext/xml application/xml\n".into(),
+            subclasses: "image/svg+xml text/xml\napplication/xml text/plain\napplication/x-shellscript application/x-executable\n\
+                         application/x-shellscript text/plain\napplication/x-loop application/x-loop\n"
+                .into(),
+        }
+    }
+
     #[test]
-    fn mime_types_become_globs() {
-        let t = "50:image/png:*.png\n50:image/jpeg:*.jpg\n10:image/jpeg:*.jpeg\n50:text/x-readme:README\n";
-        assert_eq!(mime_globs(t, "image/jpeg"), vec!["*.jpg", "*.jpeg"]);
-        assert!(mime_globs(t, "text/x-readme").is_empty());
+    fn a_type_becomes_the_names_its_files_have() {
+        let t = types();
+        assert_eq!(t.globs("image/jpeg"), ["*.jpg", "*.jpeg"]);
+        assert_eq!(t.globs("text/x-readme"), ["readme*"]);
+        assert_eq!(t.globs("text/x-c++src"), ["*.C"], "without its flags");
+        assert_eq!(t.globs("audio/x-wav"), ["*.wav"], "another name of the type");
+        assert!(t.globs("application/x-loop").is_empty() && t.globs("video/*").is_empty() && t.globs("image").is_empty());
+    }
+
+    #[test]
+    fn a_type_takes_in_the_kinds_of_it() {
+        let t = types();
+        assert_eq!(t.globs("image/*"), ["*.png", "*.jpg", "*.jpeg", "*.svg"], "pictures only");
+        assert_eq!(t.globs("application/xml"), ["*.svg", "*.xml"], "its parent is written with another name");
+        assert_eq!(t.globs("application/x-executable"), ["*.sh"], "a type without a name of its own");
+        let texts = ["*.svg", "readme*", "*.C", "*.txt", "*.xml", "*.sh"];
+        assert_eq!(t.globs("text/plain"), texts, "every text, a name once, a kind of a kind too");
+        assert_eq!((t.globs("*/*"), t.globs("application/octet-stream")), (vec!["*".to_string()], vec!["*".to_string()]));
     }
 
     #[test]
     fn filters_turn_into_arguments() {
-        let f: Filters = vec![("Images".into(), vec![(1, "image/png".into())]), ("Text".into(), vec![(0, "*.txt".into())])];
-        assert_eq!(filter_args(&f, "50:image/png:*.png\n"), vec!["--filter", "Images|*.png", "--filter", "Text|*.txt"]);
+        let of = |label: &str, pats: &[(u32, &str)]| (label.to_string(), pats.iter().map(|(k, p)| (*k, p.to_string())).collect());
+        let f: Filters =
+            vec![of("Pictures", &[(1, "image/*"), (1, "image/x-unknown")]), of("Text", &[(0, "*.txt")]), of("Videos", &[(1, "video/*")])];
+        let says = ["--filter", "Pictures|*.png;*.jpg;*.jpeg;*.svg", "--filter", "Text|*.txt", "--filter", "Videos (every file)|"];
+        assert_eq!(filter_args(&f, &types()), says);
     }
 
     #[test]
