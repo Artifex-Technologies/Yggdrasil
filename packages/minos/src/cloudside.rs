@@ -269,9 +269,13 @@ impl ProtonWatch {
             (0, 0)
         } else if self.mount.is_some() {
             let queue = cloud::upload_queue().unwrap_or_default();
-            (queue.iter().filter(|i| cloud::queue_state(i) == cloud::Avail::Failed).count(), 0)
+            // a file that was set aside stays there until it is uploaded: it is counted there
+            let refused =
+                |i: &&cloud::QueueItem| cloud::queue_state(i) == cloud::Avail::Failed && !held::waits(&waiting, Path::new(&i.name));
+            (queue.iter().filter(refused).count(), 0)
         } else {
-            (held::count(&folder), *self.cached.get_or_insert_with(cloud::proton_waiting_uploads))
+            let cached = || cloud::cache_root().map_or(0, |c| held::only_in_cache(&c.join("vfsMeta").join("proton"), &waiting));
+            (held::count(&folder), *self.cached.get_or_insert_with(cached))
         };
         let not_in = held::not_in_drive(&waiting, &folder, here, cached);
         // a count that takes long, over many files, is made less often

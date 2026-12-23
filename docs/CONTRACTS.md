@@ -179,7 +179,7 @@ folder) are rclone remotes; `[folder NAME]` sections (`path`) are folders a sync
 Drive's remote `proton`, which uses `proton-drive.service` shipped with Minos. Format and rules: [packages/clouddrives/README.md](../packages/clouddrives/README.md).
 `~/ProtonDrive` belongs to that service. Whether the drive is on is read from the mount table (`fuse.rclone`, source `proton:`),
 never from files in the folder: what a program saves there while it is off goes into the drive at the next start, and waits
-in `~/.local/share/minos/proton-waiting` until it is in (or in `.ProtonDrive waiting` beside the folder, when that is on another
+in `~/.local/share/minos/proton-waiting` until it is uploaded (or in `.ProtonDrive waiting` beside the folder, when that is on another
 disk). How: [keys/minos.md](keys/minos.md).
 Used by: Minos, Settings.
 

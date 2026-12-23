@@ -10,29 +10,35 @@
 //! Both happen before rclone starts (`minos-cloud park-uploads`, ExecStartPre). After a start that failed the folder's files go back
 //! to where they were saved (`put_back`, ExecStopPost). Once the drive is on, `bring_in` puts everything into it (`minos-cloud
 //! resume-uploads`, ExecStartPost), where rclone queues it like any other upload, and one notification says what became of the files.
-//! Nothing is deleted: a file leaves the waiting place only after its copy went through the mount.
+//! Nothing is lost: a file leaves the waiting place only once it is uploaded, and only if it still is the one that was copied.
+//! rclone's cache under ~/.cache is no place for the only copy: a cleaning tool may empty it, and a file the cloud refuses stays there.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
+use std::io::{self, ErrorKind, Read, Seek};
+use std::os::fd::{AsRawFd, IntoRawFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
+use yggdrasil_trash::dir::{self, Dir, FileId};
 
-use crate::cloud::{self, Avail, QueueItem};
+use crate::cloud::{self, QueueItem};
 use crate::{fileops, places};
 
 /// More waiting uploads than this are parked at start; a handful are left to rclone, which checks them quickly.
 pub const PARK_ABOVE: usize = 50;
 
-/// Files put into the drive per round. Until it is uploaded a file is only in rclone's cache under ~/.cache, so no more than about
-/// this many are on their way at a time.
-const BATCH: usize = 20;
-const BATCH_PAUSE: Duration = Duration::from_secs(5);
+/// How many files are on their way into the drive at a time, and how many bytes (beside them one file that is bigger than that alone):
+/// until it is uploaded a file is on the disk twice. No more files than rclone keeps at a start, so it goes on with them itself.
+const BATCH: usize = PARK_ABOVE;
+const BATCH_BYTES: u64 = 1 << 30;
+
+/// How long it takes until the first look at what was uploaded: a little longer than rclone waits before it starts (5 s).
+const PAUSE: Duration = Duration::from_secs(6);
 
 /// What could not go in is tried again after the first pause, then after twice as long each time.
 const RETRY_FIRST: Duration = Duration::from_secs(30);
@@ -103,19 +109,36 @@ fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     let half = to.with_file_name(HALF);
     let _ = fs::remove_file(&half);
     let mut file = File::open(from)?;
-    let at = file.metadata()?.modified()?;
-    copy(&mut file, &half, at).and_then(|()| fs::rename(&half, to)).inspect_err(|_| {
+    let seen = at_rest(&file)?;
+    copy(&mut file, &half, seen.at).and_then(close).and_then(|()| fs::rename(&half, to)).inspect_err(|_| {
         let _ = fs::remove_file(&half);
     })?;
+    // the new name has to be on the disk before the old one goes
+    let synced = to.parent().map_or(Ok(()), |dir| File::open(dir)?.sync_all());
+    if let Err(e) = synced.and_then(|()| at_rest(&File::open(from)?)).and_then(|now| seen.still(&now)) {
+        let _ = fs::remove_file(to);
+        return Err(e);
+    }
     fs::remove_file(from)
 }
 
 /// Copies `from` to a new file with the time `at`, out to the disk where the file system knows how.
-fn copy(from: &mut File, to: &Path, at: SystemTime) -> io::Result<()> {
+fn copy(from: &mut File, to: &Path, at: SystemTime) -> io::Result<File> {
     let mut to = File::create_new(to)?;
+    from.rewind()?;
     io::copy(from, &mut to)?;
     to.set_modified(at)?;
-    to.sync_all()
+    to.sync_all()?;
+    Ok(to)
+}
+
+/// Closes a file that was written. Some file systems say only then that it failed, and a handle that is dropped keeps that to itself.
+fn close(f: File) -> io::Result<()> {
+    // SAFETY: the handle was given up here, nothing else closes it
+    match unsafe { libc::close(f.into_raw_fd()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// Removes the folders that `gone` left empty, up to `base` and with it.
@@ -280,8 +303,8 @@ pub trait Drive {
     fn root(&self) -> Option<File>;
     /// Bytes free on the disk of rclone's cache.
     fn room(&self) -> u64;
-    /// Writes rclone's copy of the drive's file `rel` out to the disk (a sync through the mount does nothing).
-    fn flush(&self, rel: &Path);
+    /// Where rclone keeps its copy of the drive's file `rel`, and its record of it.
+    fn cached(&self, rel: &Path) -> [PathBuf; 2];
     /// rclone's upload queue, when it can be asked.
     fn queue(&self) -> Option<Vec<QueueItem>>;
     fn wait(&self, time: Duration);
@@ -309,10 +332,8 @@ impl Drive for ProtonDrive {
         places::space(&self.cache).map_or(u64::MAX, |(_, free)| free)
     }
 
-    fn flush(&self, rel: &Path) {
-        for part in ["vfs", "vfsMeta"] {
-            let _ = File::open(self.cache.join(part).join("proton").join(rel)).and_then(|f| f.sync_all());
-        }
+    fn cached(&self, rel: &Path) -> [PathBuf; 2] {
+        ["vfs", "vfsMeta"].map(|part| self.cache.join(part).join("proton").join(rel))
     }
 
     fn queue(&self) -> Option<Vec<QueueItem>> {
@@ -324,12 +345,14 @@ impl Drive for ProtonDrive {
     }
 
     fn tell(&self, text: &str) -> bool {
-        let args = ["-a", "Minos", "-i", "minos", "Proton Drive", text];
+        // the text can start with a file's name, and that with a "-"
+        let args = ["-a", "Minos", "-i", "minos", "--", "Proton Drive", text];
         Command::new("notify-send").args(args).stdin(Stdio::null()).status().is_ok_and(|s| s.success())
     }
 }
 
 /// One waiting file (or folder that holds nothing).
+#[derive(Clone)]
 struct Item {
     from: PathBuf,
     /// The folder of everything set aside with it, and its path below that: the one it has in the drive.
@@ -338,16 +361,44 @@ struct Item {
     /// A change made in the drive itself, so it may take the place of the older file there. A file saved while the drive was off never
     /// does: whoever saved it did not see what the drive has under that name.
     upload: bool,
+    len: u64,
 }
 
-/// What became of an item.
-enum Fate {
-    /// In the drive under this name.
-    Put(PathBuf),
-    /// The drive had the same file.
-    Same,
-    /// An empty folder, made there.
-    Folder,
+/// A waiting file as it was when it was looked at.
+#[derive(Clone, Copy, PartialEq)]
+struct Seen {
+    id: FileId,
+    len: u64,
+    at: SystemTime,
+}
+
+impl Seen {
+    /// An error when it is another file `now`, or was changed.
+    fn still(&self, now: &Seen) -> io::Result<()> {
+        if self == now {
+            return Ok(());
+        }
+        Err(io::Error::other("changed meanwhile"))
+    }
+}
+
+/// A file that was put into the drive. It waits here as well until it is uploaded.
+struct Going {
+    item: Item,
+    seen: Seen,
+    /// Its name in the drive, and the time of the file there.
+    name: PathBuf,
+    at: SystemTime,
+    /// Whether it went in next to a different file of its name.
+    beside: bool,
+}
+
+impl Going {
+    /// Whether the drive's file is still the one that was put there. The cloud may keep whole seconds only.
+    fn is(&self, there: &fs::Metadata) -> bool {
+        let apart = |t: SystemTime| t.duration_since(self.at).unwrap_or_else(|e| e.duration());
+        there.is_file() && there.len() == self.seen.len && there.modified().is_ok_and(|t| apart(t) < Duration::from_secs(2))
+    }
 }
 
 /// Something that did not go in: the waiting place it is in, why, and whether another try can help.
@@ -368,11 +419,20 @@ struct Tally {
     beside: usize,
     /// Files an earlier version set aside that are not whole.
     incomplete: usize,
-    /// How many could not go in when that was last told: told again only when it is more.
+    /// How many could not go in or were refused when that was last told: told again only when it is more.
     left: usize,
 }
 
 impl Tally {
+    /// One more file is uploaded.
+    fn count(&mut self, g: &Going) {
+        self.beside += usize::from(g.beside);
+        if !g.item.upload {
+            self.saved += 1;
+            self.name = g.item.rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        }
+    }
+
     fn load(place: &Path) -> Tally {
         fs::read(place.join(TALLY)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
     }
@@ -383,8 +443,9 @@ impl Tally {
             if *self == Tally::default() { fs::remove_file(file) } else { fs::write(file, serde_json::to_vec(self).unwrap_or_default()) };
     }
 
-    /// The notification's text; None when there is nothing new to say.
-    fn words(&self, left: &[Left], place: &Path) -> Option<String> {
+    /// The notification's text; None when there is nothing new to say. `refused`: how many the cloud did not take so
+    /// far, with what waits behind them, and where they are kept.
+    fn words(&self, left: &[Left], (refused, kept): &(usize, String), place: &Path) -> Option<String> {
         let mut out = vec![];
         match self.saved {
             0 => {}
@@ -392,14 +453,19 @@ impl Tally {
             n => out.push(format!("{n} files are in the drive now. You saved them while it was off.")),
         }
         if self.beside > 0 {
-            out.push(format!("{} got \"conflict\" in the name: the drive had a different file of that name.", files(self.beside)));
+            out.push(format!("{} got \"conflict\" in the name: the drive had something else of that name.", files(self.beside)));
         }
-        if left.len() > self.left {
+        let more = left.len() + refused > self.left;
+        if more && !left.is_empty() {
             let why: BTreeSet<&str> = left.iter().map(|l| l.why.as_str()).collect();
             let why = why.into_iter().collect::<Vec<_>>().join(", ");
             let next = if left.iter().any(|l| l.again) { " and tried again while the drive is on" } else { "" };
             let n = files(left.len());
             out.push(format!("{n} could not go in ({why}). {} kept in {}{next}.", they_are(left.len()), short(&left[0].place)));
+        }
+        if more && *refused > 0 {
+            let (n, are) = (files(*refused), they_are(*refused));
+            out.push(format!("{n} could not be uploaded yet. {are} kept in {kept} and tried again."));
         }
         if self.incomplete > 0 {
             let (n, are) = (files(self.incomplete), they_are(self.incomplete));
@@ -430,49 +496,32 @@ fn short(p: &Path) -> String {
 }
 
 /// The names a waiting file may get in the drive: its own, then "name (conflict from 2026-12-08 13.21).ext" with the file's own time
-/// (UTC), then with " (2)", " (3)" ... behind that.
+/// (UTC), then with " (2)", " (3)" ... behind that. A long name is cut for it: rclone's cache holds no name of more than 255 bytes.
 fn names(rel: &Path, at: SystemTime) -> impl Iterator<Item = PathBuf> {
     let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (stem, ext) = match name.rfind('.') {
-        Some(i) if i > 0 => name.split_at(i),
+        // what is longer is a part of the name
+        Some(i) if i > 0 && name.len() - i <= 32 => name.split_at(i),
         _ => (name.as_str(), ""),
     };
     // a colon is refused by some file systems and by Windows, where the drive may be synced too
-    let first = format!("{stem} (conflict from {})", crate::fmt::datetime(at).replace(':', "."));
-    let (rel, ext) = (rel.to_path_buf(), ext.to_string());
-    (0..).map(move |n| match n {
-        0 => rel.clone(),
-        1 => rel.with_file_name(format!("{first}{ext}")),
-        n => rel.with_file_name(format!("{first} ({n}){ext}")),
+    let mark = format!(" (conflict from {})", crate::fmt::datetime(at).replace(':', "."));
+    let (rel, stem, ext) = (rel.to_path_buf(), stem.to_string(), ext.to_string());
+    // a file under way has the name `HALF`, so none can keep it
+    (usize::from(rel.ends_with(HALF))..).map(move |n| {
+        let end = match n {
+            0 => return rel.clone(),
+            1 => format!("{mark}{ext}"),
+            n => format!("{mark} ({n}){ext}"),
+        };
+        rel.with_file_name(format!("{}{end}", &stem[..stem.floor_char_boundary(255 - end.len())]))
     })
 }
 
-/// The name for a waiting file in the drive, so that nothing there is overwritten: the first one that is free, or the file's own when
-/// it is an upload and the drive's file is not newer. None when the drive has the same file already.
-fn name_for(root: &Path, item: &Item, at: SystemTime) -> io::Result<Option<PathBuf>> {
-    for name in names(&item.rel, at) {
-        let to = root.join(&name);
-        let there = match fs::symlink_metadata(&to) {
-            Ok(m) => m,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Some(name)),
-            // the drive could not say, which is not the same as free
-            Err(e) => return Err(e),
-        };
-        if there.is_file() {
-            if same(&item.from, &to)? {
-                return Ok(None);
-            }
-            if item.upload && name == item.rel && there.modified()? <= at {
-                return Ok(Some(name));
-            }
-        }
-    }
-    unreachable!("unbounded range")
-}
-
-/// Whether two files hold the same bytes. The drive's one is downloaded for that, so only when it has the same size.
-fn same(a: &Path, b: &Path) -> io::Result<bool> {
-    let (mut a, mut b) = (File::open(a)?, File::open(b)?);
+/// Whether two files hold the same bytes. The drive's one, `b`, is downloaded for that, so only when it has the same size.
+fn same(a: &mut File, b: &Path) -> io::Result<bool> {
+    let mut b = File::open(b)?;
+    a.rewind()?;
     if a.metadata()?.len() != b.metadata()?.len() {
         return Ok(false);
     }
@@ -486,10 +535,10 @@ fn same(a: &Path, b: &Path) -> io::Result<bool> {
     }
 }
 
-/// A file's size and time, refused while a program has it open for writing (a download, an editor): what is in it is not all yet.
+/// What a waiting file is now, refused while a program has it open for writing (a download, an editor): what is in it is not all yet.
 /// Such a program keeps others from getting a lease on the file. A lease is given back at once; a file system without them never
 /// refuses.
-fn at_rest(f: &File) -> io::Result<(u64, SystemTime)> {
+fn at_rest(f: &File) -> io::Result<Seen> {
     // SAFETY: a plain call on an open handle
     let lease = |kind: i32| unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETLEASE, kind) };
     let mut tries = 0;
@@ -503,65 +552,55 @@ fn at_rest(f: &File) -> io::Result<(u64, SystemTime)> {
     }
     lease(libc::F_UNLCK);
     let m = f.metadata()?;
-    Ok((m.len(), m.modified()?))
+    Ok(Seen { id: (m.dev(), m.ino()), len: m.len(), at: m.modified()? })
 }
 
-/// Puts one item into the drive and removes it here.
-fn put(root: &File, drive: &impl Drive, item: &Item) -> io::Result<Fate> {
-    // through the open handle: were the drive gone, nothing would land in the plain folder behind it
-    let root = PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd()));
-    let kind = fs::symlink_metadata(&item.from)?.file_type();
-    let fate = if kind.is_dir() {
-        // one that cannot be read is no empty one
-        fs::read_dir(&item.from)?;
-        fs::create_dir_all(root.join(&item.rel))?;
-        fs::remove_dir(&item.from)?;
-        Fate::Folder
-    } else if kind.is_file() {
-        let name = copy_in(&root, drive, item).inspect_err(|_| {
-            let _ = fs::remove_file(root.join(HALF));
-        })?;
-        fs::remove_file(&item.from)?;
-        name.map_or(Fate::Same, Fate::Put)
-    } else {
-        return Err(io::Error::new(ErrorKind::Unsupported, "links cannot be kept there"));
-    };
+/// Opens a waiting file in the folder it was found in. A folder on the way that is a link by now leads out of the waiting place: what
+/// is behind it is no waiting file.
+fn open_waiting(item: &Item) -> io::Result<(File, Seen)> {
+    let file = File::options().read(true).custom_flags(libc::O_NOFOLLOW).open(&item.from)?;
+    let seen = at_rest(&file)?;
+    let there = real_folder(item)?.meta(item.from.file_name().unwrap_or_default())?;
+    if there.id != seen.id {
+        return Err(io::Error::other("changed meanwhile"));
+    }
+    Ok((file, seen))
+}
+
+/// The folder a waiting item is in, with no link between it and the waiting place.
+fn real_folder(item: &Item) -> io::Result<Dir> {
+    let place = item.base.parent().unwrap_or(&item.base);
+    let folder = item.from.parent().and_then(|d| d.strip_prefix(place).ok()).unwrap_or(Path::new(""));
+    Dir::root(place)?.open(folder).map_err(|e| match e.kind() {
+        ErrorKind::NotFound => e,
+        kind => io::Error::new(kind, dir::why(&e)),
+    })
+}
+
+/// Deletes a waiting file whose content is in the drive, if it still is the file that was copied and no program writes it.
+fn remove(item: &Item, seen: &Seen) -> io::Result<()> {
+    seen.still(&open_waiting(item)?.1)?;
+    // A program may save in this very moment. So the file is taken to where none looks for it, and deleted when it is the right one
+    // there. That is a waiting folder as well: a run that is cut off here leaves nothing behind that is not found again.
+    let name = item.base.file_name().unwrap_or_default().to_string_lossy();
+    let base = fileops::unique_path(item.base.parent().unwrap_or(&item.base), &format!("{name} out"));
+    let out = Item { from: base.join(&item.rel), base, ..item.clone() };
+    fs::create_dir_all(out.from.parent().unwrap_or(&out.base))?;
+    let done =
+        fs::rename(&item.from, &out.from).and_then(|()| seen.still(&open_waiting(&out)?.1)).and_then(|()| fs::remove_file(&out.from));
+    if done.is_err() {
+        // when something has its name by now, it waits where it is
+        let _ = fileops::rename_no_replace(&out.from, &item.from);
+    }
+    prune(&out.from, &out.base);
+    done?;
     prune(&item.from, &item.base);
-    Ok(fate)
+    Ok(())
 }
 
-/// Copies an item's file into the drive, where it gets its name when it is whole. None when the drive has the same file already.
-fn copy_in(root: &Path, drive: &impl Drive, item: &Item) -> io::Result<Option<PathBuf>> {
-    let mut file = File::open(&item.from)?;
-    let (len, at) = at_rest(&file)?;
-    if name_for(root, item, at)?.is_none() {
-        return Ok(None);
-    }
-    if drive.room() < len.saturating_add(KEEP_FREE) {
-        return Err(io::Error::other("not enough free space on this computer"));
-    }
-    fs::create_dir_all(root.join(&item.rel).parent().unwrap_or(root))?;
-    let half = root.join(HALF);
-    // left by a run that was cut off
-    let _ = fs::remove_file(&half);
-    copy(&mut file, &half, at)?;
-    if fs::metadata(&half)?.len() != len || at_rest(&file)? != (len, at) {
-        return Err(io::Error::other("changed while it was copied"));
-    }
-    // asked again: the copy may have taken minutes, and the rename would replace what came there meanwhile
-    let name = name_for(root, item, at)?;
-    match &name {
-        Some(name) => {
-            fs::rename(&half, root.join(name))?;
-            drive.flush(name);
-        }
-        None => fs::remove_file(&half)?,
-    }
-    Ok(name)
-}
-
-/// Everything that waits: uploads before saved files, and of each the last set aside first, so the newest gets the name in the drive.
-fn items(places: &[PathBuf]) -> Vec<Item> {
+/// Everything that waits, but what is on its way: uploads before saved files, and of each the last set aside first, so the newest gets
+/// the name in the drive.
+fn items(places: &[PathBuf], going: &BTreeMap<PathBuf, Going>) -> VecDeque<Item> {
     let mut out = vec![];
     for kind in [UPLOADS, SAVED] {
         let mut bases: Vec<PathBuf> = places.iter().filter_map(|p| fs::read_dir(p).ok()).flatten().flatten().map(|e| e.path()).collect();
@@ -570,31 +609,45 @@ fn items(places: &[PathBuf]) -> Vec<Item> {
         for base in bases {
             for rel in files_in(&base) {
                 let from = base.join(&rel);
-                if rel.ends_with(HALF) {
+                let upload = kind == UPLOADS;
+                if upload && rel.ends_with(HALF) {
                     // `move_file` was cut off: the file itself is still where it was
                     let _ = fs::remove_file(from);
-                } else {
-                    out.push(Item { from, base: base.clone(), rel, upload: kind == UPLOADS });
+                } else if !going.contains_key(&from) {
+                    let len = fs::symlink_metadata(&from).map_or(0, |m| if m.is_file() { m.len() } else { 0 });
+                    out.push(Item { from, base: base.clone(), rel, upload, len });
                 }
             }
         }
     }
-    out
+    // big files last, so that they hold up no small one. Those of one path stay in their order, whatever their sizes
+    let mut weight = HashMap::new();
+    for i in &out {
+        weight.entry(i.rel.clone()).or_insert(i.len / (BATCH_BYTES / BATCH as u64));
+    }
+    out.sort_by_key(|i| weight[&i.rel]);
+    out.into()
 }
 
 /// One run of `bring_in`.
 struct Run<'a, D> {
     drive: &'a D,
     places: &'a [PathBuf],
+    /// What still has to go in, what is in and not known to be uploaded, by its place here, and what could not go in.
+    todo: VecDeque<Item>,
+    going: BTreeMap<PathBuf, Going>,
+    left: Vec<Left>,
+    /// What went in and was saved again here before it was uploaded.
+    resaved: BTreeMap<PathBuf, Going>,
     tally: Tally,
+    /// Whether it was told that files are on their way, and what became of them.
+    started: bool,
     told: bool,
-    /// What it put into the drive, by the names rclone's queue has, and how many of them since the last pause.
-    mine: BTreeSet<String>,
-    round: usize,
+    waited: Duration,
 }
 
-/// Puts everything that waits in `places` into the drive, and tells the person once what became of it. What could not go in is
-/// tried again after longer and longer pauses, for as long as the drive is on; the rest waits for the next start.
+/// Puts everything that waits in `places` into the drive, and tells the person what became of it. What could not go in is tried again
+/// after longer and longer pauses, for as long as the drive is on; the rest waits for the next start.
 pub fn bring_in(places: &[PathBuf], drive: &impl Drive) {
     let Some(place) = places.first() else { return };
     let _ = fs::create_dir_all(place);
@@ -608,106 +661,340 @@ pub fn bring_in(places: &[PathBuf], drive: &impl Drive) {
             eprintln!("cannot keep what was set aside in {}: {e}", p.display());
         }
     }
-    Run { drive, places, tally: Tally::load(place), told: false, mine: BTreeSet::new(), round: 0 }.all();
+    Run::new(places, drive).all();
     for p in places {
         let _ = fs::remove_dir(p);
     }
 }
 
-impl<D: Drive> Run<'_, D> {
-    fn all(&mut self) {
-        let (mut pause, mut last, mut refusal_told) = (RETRY_FIRST, (0, 0), false);
-        while let Some(left) = self.pass() {
-            self.tell(&left);
-            let (going, refused) = self.on_their_way();
-            if going == 0 && refused > 0 && !refusal_told {
-                let are = they_are(refused);
-                self.say(&format!(
-                    "{} could not be uploaded yet. {are} in the drive's folder, marked red, and tried again.",
-                    files(refused)
-                ));
-                refusal_told = true;
-            }
-            if going == 0 && !left.iter().any(|l| l.again) {
-                return;
-            }
-            // something moves: soon again
-            if last != (self.mine.len(), going) {
-                (pause, last) = (RETRY_FIRST, (self.mine.len(), going));
-            }
-            self.drive.wait(pause);
-            pause = (pause * 2).min(RETRY_MOST);
+impl<'a, D: Drive> Run<'a, D> {
+    fn new(places: &'a [PathBuf], drive: &'a D) -> Self {
+        Run {
+            drive,
+            places,
+            todo: items(places, &BTreeMap::new()),
+            going: BTreeMap::new(),
+            left: vec![],
+            resaved: BTreeMap::new(),
+            tally: Tally::load(&places[0]),
+            started: false,
+            told: false,
+            waited: Duration::ZERO,
         }
     }
 
-    /// Goes through everything that waits once. Returns what could not go in; None when the drive went away.
-    fn pass(&mut self) -> Option<Vec<Left>> {
-        let mut left = vec![];
-        for item in items(self.places) {
-            let fate = put(&self.drive.root()?, self.drive, &item);
-            match fate {
-                Ok(fate) => self.count(&item, fate),
-                // the failure of a drive that went away is none of the file's
-                Err(_) if self.drive.root().is_none() => return None,
-                // somebody took it out of here
-                Err(e) if e.kind() == ErrorKind::NotFound && fs::symlink_metadata(&item.from).is_err() => {}
-                Err(e) => {
-                    let (why, place) = (fileops::reason(&e), item.base.parent().unwrap_or(&item.base).to_path_buf());
-                    eprintln!("not in the drive: {}: {why}", item.from.display());
-                    left.push(Left { place, why, again: e.kind() != ErrorKind::Unsupported });
+    /// None when the drive went away before everything was in it.
+    fn all(&mut self) -> Option<()> {
+        // nothing is on its way into a drive that is not there
+        self.drive.root()?;
+        if self.todo.len() > BATCH || self.todo.iter().map(|i| i.len).sum::<u64>() > BATCH_BYTES {
+            self.tell_start();
+        }
+        let (mut pause, mut retry, mut retry_at, mut one_more) = (PAUSE, RETRY_FIRST, None, false);
+        loop {
+            let uploaded = self.fill(one_more)?;
+            let refused = self.refused();
+            let moving = self.going.len() > refused;
+            let next = self.left.iter().any(|l| l.again).then(|| *retry_at.get_or_insert(self.waited + retry));
+            if self.going.is_empty() && self.todo.is_empty() && next.is_none() {
+                self.tell();
+                return Some(());
+            }
+            if moving && self.waited >= RETRY_FIRST {
+                self.tell_start();
+            }
+            // a refusal is told when it lasts
+            let still = if refused > 0 { self.waited >= RETRY_FIRST } else { self.todo.is_empty() };
+            if !moving && still && !self.told {
+                self.tell();
+            }
+            if uploaded {
+                pause = PAUSE;
+            }
+            let most = if moving { RETRY_FIRST } else { RETRY_MOST };
+            let until = next.map(|n| n.saturating_sub(self.waited));
+            self.wait(match until {
+                Some(until) if self.going.is_empty() => until,
+                _ => pause.min(most).min(until.unwrap_or(most)),
+            });
+            pause = (pause * 2).min(most.max(pause));
+            // refused files keep their places, or all of a crowd would lie in rclone's cache as well. One more goes in after each pause:
+            // the cloud may take that one
+            one_more = !moving;
+            if next.is_some_and(|n| self.waited >= n) {
+                (retry, retry_at) = ((retry * 2).min(RETRY_MOST), None);
+                self.left.clear();
+                self.todo = items(self.places, &self.going);
+            }
+        }
+    }
+
+    /// Puts in what there is room for, and with `one_more` one file beyond that. Returns whether a file was uploaded; None when the
+    /// drive went away.
+    fn fill(&mut self, mut one_more: bool) -> Option<bool> {
+        let mut uploaded = false;
+        while let Some(len) = self.todo.front().map(|i| i.len) {
+            if !self.fits(len) {
+                if self.settle()? {
+                    uploaded = true;
+                    continue;
+                }
+                if !std::mem::take(&mut one_more) {
+                    break;
                 }
             }
-            if self.round >= BATCH {
-                self.round = 0;
-                self.pace();
+            let (root, item) = (self.drive.root()?, self.todo.pop_front()?);
+            match self.put(&through(&root), &item) {
+                Ok(Some(going)) => {
+                    self.going.insert(item.from, going);
+                }
+                Ok(None) => {}
+                // the failure of a drive that went away is none of the file's
+                Err(_) if self.drive.root().is_none() => return None,
+                Err(e) => self.leave(&item, &e),
             }
         }
-        Some(left)
+        Some(self.settle()? || uploaded)
     }
 
-    fn count(&mut self, item: &Item, fate: Fate) {
-        if let Fate::Put(name) = &fate {
-            self.mine.insert(name.to_string_lossy().into_owned());
-            self.round += 1;
+    /// Whether there is room for `len` more bytes on the way.
+    fn fits(&self, len: u64) -> bool {
+        let (big, small): (Vec<u64>, Vec<u64>) = self.going.values().map(|g| g.seen.len).partition(|l| *l > BATCH_BYTES);
+        let room = if len > BATCH_BYTES { big.is_empty() } else { small.iter().sum::<u64>() + len <= BATCH_BYTES };
+        room && self.going.len() < BATCH
+    }
+
+    /// Puts one item into the drive, or finds it there. None for an empty folder, which is through with that.
+    fn put(&self, root: &Path, item: &Item) -> io::Result<Option<Going>> {
+        let kind = fs::symlink_metadata(&item.from)?.file_type();
+        if kind.is_dir() {
+            real_folder(item)?;
+            // one that cannot be read is no empty one
+            fs::read_dir(&item.from)?;
+            fs::create_dir_all(root.join(&item.rel))?;
+            fs::remove_dir(&item.from)?;
+            prune(&item.from, &item.base);
+            return Ok(None);
         }
-        if self.told || matches!(fate, Fate::Folder) {
+        if !kind.is_file() {
+            return Err(io::Error::new(ErrorKind::Unsupported, "links cannot be kept there"));
+        }
+        let (mut file, seen) = open_waiting(item)?;
+        let (name, there) = match self.name_for(root, item, &mut file, &seen)? {
+            (_, None) => self.copy_in(root, item, &mut file, &seen).inspect_err(|_| {
+                let _ = fs::remove_file(root.join(HALF));
+            })?,
+            found => found,
+        };
+        let beside = name != item.rel;
+        let name = self.spelled(root, name)?;
+        let [data, record] = self.drive.cached(&name);
+        if there.is_none() {
+            // rclone says the rename went well even when its own copy kept the old name, and then it never uploads it
+            let taken = fs::metadata(data).is_ok_and(|m| m.len() == seen.len);
+            if !taken || self.drive.cached(Path::new(HALF)).iter().any(|p| p.exists()) {
+                return Err(io::Error::other("rclone did not take it"));
+            }
+        } else if seen.len > 0 && !record.exists() {
+            // it would never be known to be uploaded. An empty file that is not in rclone's cache has none
+            return Err(io::Error::other("rclone has no record of it"));
+        }
+        Ok(Some(Going { item: item.clone(), seen, name, at: there.unwrap_or(seen.at), beside }))
+    }
+
+    /// The name as the drive spells it, which is the one in rclone's cache: rclone finds a file or folder also by a name whose accents
+    /// are written another way, as a Mac does. Which one it found then shows by the file. When two could be it, the name stays.
+    fn spelled(&self, root: &Path, name: PathBuf) -> io::Result<PathBuf> {
+        if self.drive.cached(&name).iter().any(|p| p.exists()) {
+            return Ok(name);
+        }
+        let mut out = PathBuf::new();
+        for (i, part) in name.iter().enumerate() {
+            let dir = root.join(&out);
+            let all = fs::read_dir(&dir)?.map(|e| e.map(|e| e.file_name())).collect::<io::Result<Vec<_>>>()?;
+            if all.iter().any(|n| n == part) {
+                out.push(part);
+                continue;
+            }
+            let file = |n: &OsStr| {
+                let m = fs::symlink_metadata(dir.iter().chain([n]).chain(name.iter().skip(i + 1)).collect::<PathBuf>())?;
+                Ok::<_, io::Error>((m.len(), m.modified()?))
+            };
+            let found = file(part)?;
+            let mut like = all.iter().filter(|n| file(n).is_ok_and(|f| f == found));
+            match (like.next(), like.next()) {
+                (Some(n), None) => out.push(n),
+                _ => return Ok(name),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Copies a file into the drive, where it gets its name when it is whole. Returns that, as `name_for` does.
+    fn copy_in(&self, root: &Path, item: &Item, file: &mut File, seen: &Seen) -> io::Result<(PathBuf, Option<SystemTime>)> {
+        if self.drive.room() < seen.len.saturating_add(KEEP_FREE) {
+            return Err(io::Error::other("not enough free space on this computer"));
+        }
+        fs::create_dir_all(root.join(&item.rel).parent().unwrap_or(root))?;
+        let half = root.join(HALF);
+        // left by a run that was cut off
+        let _ = fs::remove_file(&half);
+        let copied = copy(file, &half, seen.at)?;
+        // a sync through the mount does nothing: without this one a power cut leaves a hole in rclone's cache, and rclone uploads that
+        File::open(&self.drive.cached(Path::new(HALF))[0])?.sync_all()?;
+        seen.still(&open_waiting(item)?.1)?;
+        // asked again: the copy may have taken minutes, and the rename would replace what came there meanwhile
+        let (name, there) = self.name_for(root, item, file, seen)?;
+        // closed only now: from then on rclone may upload it, under the name it has
+        close(copied)?;
+        if there.is_some() {
+            fs::remove_file(&half)?;
+            return Ok((name, there));
+        }
+        fs::rename(&half, root.join(&name)).map(|()| (name, None))
+    }
+
+    /// The name for a waiting file in the drive, so that nothing there is overwritten: the first one that is free, or the file's own when
+    /// it is an upload and the drive's file is older. When the drive has the same file already, its name and its time.
+    fn name_for(&self, root: &Path, item: &Item, file: &mut File, seen: &Seen) -> io::Result<(PathBuf, Option<SystemTime>)> {
+        // saved again here since it went in: that one is replaced, as long as nobody changed it there
+        let before = self.resaved.get(&item.from).filter(|g| fs::symlink_metadata(root.join(&g.name)).is_ok_and(|m| g.is(&m)));
+        if let Some(g) = before {
+            return Ok((g.name.clone(), same(file, &root.join(&g.name))?.then_some(g.at)));
+        }
+        for name in names(&item.rel, seen.at) {
+            // rclone cannot keep a file where its cache has a folder, not even when that is gone from the drive
+            let mut free = true;
+            for p in self.drive.cached(&name) {
+                match fs::symlink_metadata(p) {
+                    Ok(m) => free &= !m.is_dir(),
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            let to = root.join(&name);
+            let there = match fs::symlink_metadata(&to) {
+                Ok(m) => m,
+                Err(e) if e.kind() == ErrorKind::NotFound && free => return Ok((name, None)),
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                // the drive could not say, which is not the same as free
+                Err(e) => return Err(e),
+            };
+            if !there.is_file() {
+                continue;
+            }
+            let at = there.modified()?;
+            if same(file, &to)? {
+                return Ok((name, Some(at)));
+            }
+            // older by a second at least, as the cloud may keep whole seconds only, and not another waiting file's that is on its way
+            let older = at + Duration::from_secs(1) <= seen.at && !self.going.values().any(|g| g.name == name);
+            if item.upload && name == item.rel && older && free {
+                return Ok((name, None));
+            }
+        }
+        unreachable!("unbounded range")
+    }
+
+    /// Deletes what waits here of each file that is uploaded, and returns whether there was one. None when the drive went away.
+    fn settle(&mut self) -> Option<bool> {
+        let (root, mut uploaded) = (self.drive.root()?, false);
+        for (from, g) in std::mem::take(&mut self.going) {
+            match self.uploaded(&through(&root), &g) {
+                None => {
+                    self.going.insert(from, g);
+                }
+                // looked for in the drive again, and put in once more when it is not there
+                Some(false) => self.todo.push_front(g.item),
+                Some(true) => match remove(&g.item, &g.seen) {
+                    Ok(()) => {
+                        self.tally.count(&g);
+                        uploaded = true;
+                    }
+                    Err(e) => {
+                        self.leave(&g.item, &e);
+                        self.resaved.insert(from, g);
+                    }
+                },
+            }
+        }
+        if uploaded {
+            self.tally.save(&self.places[0]);
+        }
+        Some(uploaded)
+    }
+
+    /// Whether a file that was put in is uploaded and in the drive as it was. None while rclone still has to upload it.
+    fn uploaded(&self, root: &Path, g: &Going) -> Option<bool> {
+        let record = match fs::read(&self.drive.cached(&g.name)[1]) {
+            // rclone may be writing it just now
+            Ok(text) => serde_json::from_slice::<serde_json::Value>(&text).ok()?,
+            Err(e) if e.kind() == ErrorKind::NotFound && g.seen.len > 0 => return Some(false),
+            Err(e) if e.kind() == ErrorKind::NotFound => serde_json::json!({ "Dirty": false, "Fingerprint": "none" }),
+            Err(_) => return None,
+        };
+        if record.get("Dirty")?.as_bool()? {
+            return None;
+        }
+        // rclone also drops an upload whose data somebody deleted from its cache. It never got the cloud's fingerprint then
+        let known = record.get("Fingerprint").and_then(|f| f.as_str()).is_some_and(|f| !f.is_empty());
+        match fs::symlink_metadata(root.join(&g.name)) {
+            Ok(there) => Some(known && g.is(&there)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Some(false),
+            Err(_) => None,
+        }
+    }
+
+    /// How many of the files on their way were refused so far (rclone goes on trying those).
+    fn refused(&self) -> usize {
+        let queue = if self.going.is_empty() { None } else { self.drive.queue() }.unwrap_or_default();
+        // the first try counts as one while it runs
+        let refused: BTreeSet<&str> = queue.iter().filter(|i| i.tries > u64::from(i.uploading)).map(|i| i.name.as_str()).collect();
+        self.going.values().filter(|g| refused.contains(&*g.name.to_string_lossy())).count()
+    }
+
+    fn leave(&mut self, item: &Item, e: &io::Error) {
+        // somebody took it out of here
+        if e.kind() == ErrorKind::NotFound && fs::symlink_metadata(&item.from).is_err() {
             return;
         }
-        self.tally.beside += usize::from(matches!(fate, Fate::Put(name) if name != item.rel));
-        if !item.upload {
-            self.tally.saved += 1;
-            self.tally.name = item.rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        }
-        self.tally.save(&self.places[0]);
+        let (why, place) = (fileops::reason(e), item.base.parent().unwrap_or(&item.base).to_path_buf());
+        eprintln!("not in the drive: {}: {why}", item.from.display());
+        self.left.push(Left { place, why, again: e.kind() != ErrorKind::Unsupported });
     }
 
-    /// Lets rclone upload: a pause after each round, and longer ones until fewer than a round's files are on their way.
-    fn pace(&self) {
-        let mut pause = BATCH_PAUSE;
-        loop {
-            self.drive.wait(pause);
-            if self.on_their_way().0 < BATCH || self.drive.root().is_none() {
-                return;
-            }
-            pause = (pause * 2).min(RETRY_FIRST);
-        }
+    fn wait(&mut self, time: Duration) {
+        self.drive.wait(time);
+        self.waited += time;
     }
 
-    /// How many of this run's files are still being uploaded, and how many were refused so far (rclone goes on trying those).
-    fn on_their_way(&self) -> (usize, usize) {
-        let queue = self.drive.queue().unwrap_or_default();
-        let mine: Vec<Avail> = queue.iter().filter(|i| self.mine.contains(&i.name)).map(cloud::queue_state).collect();
-        let refused = mine.iter().filter(|a| **a == Avail::Failed).count();
-        (mine.len() - refused, refused)
+    /// Says that files are on their way, once, when that takes longer. It is tried again with the next look when there is no desktop yet.
+    fn tell_start(&mut self) {
+        if self.started || self.told {
+            return;
+        }
+        let (n, place) = self.on_the_way();
+        let (is, they_are) = if n == 1 { ("is", "it is") } else { ("are", "they are") };
+        // what was refused the last time already is no news
+        self.started = n <= self.tally.left
+            || self.drive.tell(&format!("{} {is} being uploaded to the drive. Until that is done {they_are} kept in {place}.", files(n)));
     }
 
-    /// The one notification, after the first pass. What could not be told is kept, for the next pass or the next start.
-    fn tell(&mut self, left: &[Left]) {
-        if !self.told {
-            self.told = self.tally.words(left, &self.places[0]).is_none_or(|text| self.say(&text));
-        }
+    /// How many files are not uploaded yet, but the ones that could not go in, and where they wait.
+    fn on_the_way(&self) -> (usize, String) {
+        let items = self.going.values().map(|g| &g.item).chain(self.todo.iter().filter(|i| !i.from.is_dir()));
+        let mut places = items.map(|i| i.base.parent().unwrap_or(&i.base)).peekable();
+        let place = short(places.peek().unwrap_or(&self.places[0].as_path()));
+        (places.count(), place)
+    }
+
+    /// Says what became of the files: once nothing moves any more, and what came after that at the end. What could not be told is kept,
+    /// for the next look or the next start.
+    fn tell(&mut self) {
+        let refused = self.on_the_way();
+        self.told = self.tally.words(&self.left, &refused, &self.places[0]).is_none_or(|text| self.say(&text));
         if self.told {
-            self.tally = Tally { left: left.len(), ..Tally::default() };
+            self.tally = Tally { left: self.left.len() + refused.0, ..Tally::default() };
         }
         self.tally.save(&self.places[0]);
     }
@@ -722,6 +1009,22 @@ impl<D: Drive> Run<'_, D> {
             said
         })
     }
+}
+
+/// The folder of an open handle as a path. Were the drive gone, nothing would land in the plain folder behind it.
+fn through(root: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd()))
+}
+
+/// Whether a file of the drive's path `rel` waits in one of `places`.
+pub fn waits(places: &[PathBuf], rel: &Path) -> bool {
+    let bases = places.iter().filter_map(|p| fs::read_dir(p).ok()).flatten().flatten();
+    bases.map(|b| b.path().join(rel)).any(|p| fs::symlink_metadata(p).is_ok())
+}
+
+/// How many uploads rclone's cache holds that wait in none of `places` as well.
+pub fn only_in_cache(meta_dir: &Path, places: &[PathBuf]) -> usize {
+    waiting(meta_dir).iter().filter(|rel| !waits(places, rel)).count()
 }
 
 /// Files that are not in the drive yet: how many, and a folder that holds some of them (None when all are changes in rclone's cache).
@@ -794,8 +1097,8 @@ mod tests {
         all.into_iter().next().unwrap()
     }
 
-    /// A drive that is an ordinary folder. Its clock does not wait: each pause is written down in seconds, and `then` may change
-    /// something during it.
+    /// A drive that is an ordinary folder, and rclone's cache with it: the data are the drive's own files, and what is not in the queue
+    /// is uploaded. Its clock does not wait: each pause is written down in seconds, and `then` may change something during it.
     struct Fake {
         folder: PathBuf,
         on: Cell<bool>,
@@ -805,9 +1108,14 @@ mod tests {
         waited: RefCell<Vec<u64>>,
         told: RefCell<Vec<String>>,
         then: Box<dyn Fn(&Fake)>,
-        /// What another program writes while the first file is copied, and where.
-        meanwhile: RefCell<Option<(PathBuf, &'static str)>>,
+        /// What another program does while the first file is copied.
+        meanwhile: RefCell<Option<Box<dyn Fn()>>>,
+        /// The record of a file that is not in the queue, and the name rclone's cache does not take.
+        record: RefCell<&'static str>,
+        stuck: RefCell<PathBuf>,
     }
+
+    const CLEAN: &str = r#"{"Dirty":false,"Fingerprint":"1"}"#;
 
     impl Fake {
         fn new(root: &Path, then: impl Fn(&Fake) + 'static) -> Fake {
@@ -823,7 +1131,14 @@ mod tests {
                 told: Default::default(),
                 then: Box::new(then),
                 meanwhile: Default::default(),
+                record: RefCell::new(CLEAN),
+                stuck: Default::default(),
             }
+        }
+
+        /// The files of these names are in rclone's queue, after so many tries.
+        fn queued(&self, names: impl IntoIterator<Item = String>, tries: u64) {
+            *self.queue.borrow_mut() = names.into_iter().map(|name| QueueItem { id: 1, name, tries, uploading: false }).collect();
         }
 
         fn read(&self, rel: &str) -> String {
@@ -837,13 +1152,23 @@ mod tests {
         }
         fn room(&self) -> u64 {
             // asked right before a file is copied
-            if let Some((p, text)) = self.meanwhile.take() {
-                write(&p, text);
+            if let Some(change) = self.meanwhile.take() {
+                change();
             }
             self.room.get()
         }
-        fn flush(&self, rel: &Path) {
-            assert!(self.folder.join(rel).is_file(), "flushed under its own name");
+        fn cached(&self, rel: &Path) -> [PathBuf; 2] {
+            let records = self.folder.with_file_name("records");
+            let (data, record) = (self.folder.join(rel), records.join(rel));
+            let _ = fs::remove_file(&record);
+            if rel != Path::new(HALF) && data.is_file() {
+                let queued = self.queue.borrow().iter().any(|i| Path::new(&i.name) == rel);
+                write(&record, if queued { r#"{"Dirty":true,"Fingerprint":""}"# } else { *self.record.borrow() });
+            }
+            if rel == *self.stuck.borrow() {
+                return [records.join("nothing"), record];
+            }
+            [data, record]
         }
         fn queue(&self) -> Option<Vec<QueueItem>> {
             Some(self.queue.borrow().clone())
@@ -957,7 +1282,7 @@ mod tests {
         for i in 0..45 {
             assert_eq!(d.read(&format!("Docs/f{i}.txt")), format!("file {i}"));
         }
-        assert_eq!(*d.waited.borrow(), [5, 5], "a pause after each round");
+        assert!(d.waited.borrow().is_empty(), "no pause while they are uploaded as fast as they come");
         assert!(!place.exists(), "nothing waits, nothing stays");
         assert!(d.told.borrow().is_empty(), "nothing to say when all went well");
         let _ = fs::remove_dir_all(&root);
@@ -985,7 +1310,7 @@ mod tests {
         assert_eq!(d.read("Docs/f1.txt"), "file 1", "an older copy is replaced");
         assert_eq!(d.read("Docs/f2.txt"), "file 2");
         assert_eq!(fs::metadata(d.folder.join("Docs/f2.txt")).unwrap().modified().unwrap(), parked_at, "with its own time");
-        assert_eq!(*d.told.borrow(), ["1 file got \"conflict\" in the name: the drive had a different file of that name."]);
+        assert_eq!(*d.told.borrow(), ["1 file got \"conflict\" in the name: the drive had something else of that name."]);
         assert!(!place.exists());
         let _ = fs::remove_dir_all(&root);
     }
@@ -1010,7 +1335,7 @@ mod tests {
         assert_eq!(d.read("folder (conflict from 1970-01-12 00.00).txt"), "a folder there");
         assert_eq!(files_in(&d.folder).len(), 6, "the same file is not there twice: {:?}", files_in(&d.folder));
         let told = "4 files are in the drive now. You saved them while it was off. \
-                    3 files got \"conflict\" in the name: the drive had a different file of that name.";
+                    3 files got \"conflict\" in the name: the drive had something else of that name.";
         assert_eq!(*d.told.borrow(), [told]);
         // a run that was cut off before it removed the file here: the next one finds it done
         write_at(&place.join("saved 2026-12-21 10-00/a.txt"), "second", day(11));
@@ -1023,23 +1348,144 @@ mod tests {
     fn a_file_that_comes_into_the_drive_during_the_copy_is_not_replaced() {
         let root = tmp("meanwhile");
         let (place, d) = (root.join("place"), Fake::new(&root, |_| {}));
-        *d.meanwhile.borrow_mut() = Some((d.folder.join("a.txt"), "came meanwhile"));
+        let there = d.folder.join("a.txt");
+        *d.meanwhile.borrow_mut() = Some(Box::new(move || write(&there, "came meanwhile")));
         write_at(&place.join("saved 2026-12-20 10-00/a.txt"), "saved", UNIX_EPOCH);
         bring_in(from_ref(&place), &d);
         assert_eq!((d.read("a.txt"), d.read("a (conflict from 1970-01-01 00.00).txt")), ("came meanwhile".into(), "saved".into()));
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Saves a file as most programs do: a new one, renamed over the old one.
+    fn save(p: &Path, text: &str) {
+        write(&p.with_extension("new"), text);
+        fs::rename(p.with_extension("new"), p).unwrap();
+    }
+
     #[test]
     fn a_file_that_changes_during_the_copy_is_copied_again() {
-        let root = tmp("changes");
+        for how in [write, save] {
+            let root = tmp("changes");
+            let (place, d) = (root.join("place"), Fake::new(&root, |_| {}));
+            let a = place.join("saved 2026-12-20 10-00/a.txt");
+            write(&a, "first");
+            *d.meanwhile.borrow_mut() = Some(Box::new(move || how(&a, "changed later")));
+            bring_in(from_ref(&place), &d);
+            assert_eq!((d.read("a.txt"), files_in(&d.folder).len()), ("changed later".into(), 1));
+            assert_eq!(
+                *d.told.borrow(),
+                [
+                    format!(
+                        "1 file could not go in (changed meanwhile). It is kept in {} and tried again while the drive is on.",
+                        place.display()
+                    ),
+                    "a.txt is in the drive now. You saved it while the drive was off.".into()
+                ]
+            );
+            assert!(!place.exists());
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_saved_again_while_it_is_uploaded_goes_in_again_under_its_name() {
+        for how in [write, save] {
+            let root = tmp("resaved");
+            let place = root.join("place");
+            let a = place.join("saved 2026-12-20 10-00/a.txt");
+            write_at(&a, "first", UNIX_EPOCH);
+            write(&place.join("saved 2026-12-20 10-00/b.txt"), "b");
+            let d = Fake::new(&root, move |d| match d.waited.borrow().len() {
+                1 => how(&a, "saved again"),
+                2 => d.queued([], 0),
+                _ => {}
+            });
+            d.queued(["a.txt".into(), "b.txt".into()], 0);
+            bring_in(from_ref(&place), &d);
+            assert_eq!((d.read("a.txt"), d.read("b.txt"), files_in(&d.folder).len()), ("saved again".into(), "b".into(), 2));
+            assert!(!place.exists());
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_saved_while_it_is_compared_is_kept() {
+        let root = tmp("compared");
         let (place, d) = (root.join("place"), Fake::new(&root, |_| {}));
         let a = place.join("saved 2026-12-20 10-00/a.txt");
-        write(&a, "first");
-        *d.meanwhile.borrow_mut() = Some((a, "changed later"));
+        write(&a, "the same");
+        write(&d.folder.join("a.txt"), "the same");
+        let mut run = Run::new(from_ref(&place), &d);
+        let item = run.todo.pop_front().unwrap();
+        let going = run.put(&d.folder, &item).unwrap().unwrap();
+        save(&a, "THE NEWEST");
+        run.going.insert(a.clone(), going);
+        assert_eq!(run.settle(), Some(false));
+        assert_eq!((read(&a), run.left.len()), ("THE NEWEST".into(), 1));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_file_is_deleted_only_as_the_one_that_was_copied() {
+        let root = tmp("remove");
+        let item = |rel: &str| {
+            let base = root.join("place/saved 2026-12-20 10-00");
+            Item { from: base.join(rel), base, rel: rel.into(), upload: false, len: 0 }
+        };
+        let a = item("Docs/a.txt");
+        write(&a.from, "first");
+        let seen = open_waiting(&a).unwrap().1;
+        // a program has it open for writing
+        let program = File::options().append(true).open(&a.from).unwrap();
+        assert_eq!(remove(&a, &seen).unwrap_err().to_string(), "still open in a program");
+        drop(program);
+        // the same size and time, but another file
+        fs::rename(&a.from, root.join("first")).unwrap();
+        write_at(&a.from, "other", seen.at);
+        assert_eq!(remove(&a, &seen).unwrap_err().to_string(), "changed meanwhile");
+        assert_eq!((read(&a.from), files_in(&root.join("place")).len()), ("other".into(), 1), "back under its name");
+        fs::rename(root.join("first"), &a.from).unwrap();
+        remove(&a, &seen).unwrap();
+        assert_eq!(files_in(&root.join("place")).len(), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_file_that_moves_to_another_disk_goes_whole_or_stays() {
+        let (root, shm) = (tmp("disks"), PathBuf::from(format!("/dev/shm/minos-held-{}", std::process::id())));
+        if fs::create_dir_all(&shm).is_err() || fs::metadata(&shm).unwrap().dev() == fs::metadata(&root).unwrap().dev() {
+            let _ = (fs::remove_dir(&root), fs::remove_dir(&shm));
+            return eprintln!("skipped: no second disk");
+        }
+        let (from, to) = (shm.join("a.txt"), root.join("Docs/a.txt"));
+        write_at(&from, "whole", UNIX_EPOCH);
+        let program = File::options().append(true).open(&from).unwrap();
+        assert_eq!(move_file(&from, &to).map_err(|e| e.to_string()), Err("still open in a program".into()));
+        assert_eq!((read(&from), files_in(&root)), ("whole".into(), vec!["Docs".into()]));
+        drop(program);
+        move_file(&from, &to).unwrap();
+        assert_eq!((read(&to), fs::metadata(&to).unwrap().modified().unwrap(), from.exists()), ("whole".into(), UNIX_EPOCH, false));
+        assert_eq!(files_in(&root), [PathBuf::from("Docs/a.txt")]);
+        let _ = (fs::remove_dir_all(&root), fs::remove_dir_all(&shm));
+    }
+
+    #[test]
+    fn a_folder_that_became_a_link_leads_nowhere() {
+        let root = tmp("swapped");
+        let (place, d, docs) = (root.join("place"), Fake::new(&root, |_| {}), root.join("Documents"));
+        write(&docs.join("two.txt"), "a private file of another folder");
+        let base = place.join("saved 2026-12-20 10-00");
+        write(&base.join("a.txt"), "a");
+        write(&base.join("z/two.txt"), "two");
+        let (z, to) = (base.join("z"), docs.clone());
+        *d.meanwhile.borrow_mut() = Some(Box::new(move || {
+            fs::remove_dir_all(&z).unwrap();
+            std::os::unix::fs::symlink(&to, &z).unwrap();
+        }));
         bring_in(from_ref(&place), &d);
-        assert!(d.told.borrow()[0].starts_with("1 file could not go in (changed while it was copied). "), "{:?}", d.told.borrow());
-        assert_eq!((d.read("a.txt"), files_in(&d.folder).len()), ("changed later".into(), 1));
+        assert_eq!(read(&docs.join("two.txt")), "a private file of another folder", "neither moved nor deleted");
+        assert_eq!(files_in(&d.folder), [PathBuf::from("a.txt")], "nor uploaded");
+        assert!(d.told.borrow()[0].contains("1 file could not go in (it is a link to somewhere else)"), "{:?}", d.told.borrow());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1082,7 +1528,7 @@ mod tests {
         assert_eq!(files_in(&d.folder), [PathBuf::from("Docs/a/x.txt"), "Docs/b.txt".into()]);
         assert_eq!(*d.waited.borrow(), [30, 60, 120], "longer and longer pauses, and none for a link, which can never go in");
         let told = d.told.borrow().clone();
-        assert_eq!(told.len(), 1, "one notification: {told:?}");
+        assert_eq!(told.len(), 1, "an upload that went in later is no news: {told:?}");
         assert!(told[0].starts_with("2 files could not go in ("), "{told:?}");
         assert!(told[0].contains("links cannot be kept there"), "{told:?}");
         assert!(told[0].ends_with(&format!("They are kept in {} and tried again while the drive is on.", place.display())), "{told:?}");
@@ -1119,7 +1565,8 @@ mod tests {
         assert!(told[0].starts_with("small is in the drive now. You saved it while the drive was off. 1 file could not go in"), "{told:?}");
         assert!(told[0].contains("(not enough free space on this computer)"), "{told:?}");
         assert_eq!(d.read("big"), "more than ten bytes", "once there is room");
-        assert_eq!((d.waited.borrow().len(), told.len(), place.exists()), (1, 1, false));
+        assert_eq!(told[1..], ["big is in the drive now. You saved it while the drive was off."]);
+        assert_eq!((d.waited.borrow().len(), place.exists()), (1, false));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1152,17 +1599,23 @@ mod tests {
     fn a_drive_that_goes_away_half_way_leaves_the_rest_and_the_next_run_tells_all() {
         let root = tmp("away");
         let place = root.join("place");
-        let d = Fake::new(&root, |d| d.on.set(false));
+        let d = Fake::new(&root, |d| d.on.set(d.waited.borrow().len() < 2));
         for i in 0..30 {
             write(&place.join(format!("saved 2026-12-20 10-00/f{i:02}")), &format!("file {i}"));
         }
         // cut off by an earlier run while it was copied: never taken for the file
         write(&d.folder.join(HALF), "fil");
+        d.queued((10..30).map(|i| format!("f{i:02}")), 0);
         bring_in(from_ref(&place), &d);
-        assert_eq!((files_in(&d.folder).len(), count(&place)), (20, 11), "ten files and the tally wait");
+        assert_eq!((files_in(&d.folder).len(), count(&place)), (30, 21), "what is not uploaded yet waits here as well, with the tally");
         assert!(d.told.borrow().is_empty(), "not half of it");
+        // the next start: what rclone still has to upload is not copied again
         d.on.set(true);
+        d.waited.borrow_mut().clear();
+        let before = fs::metadata(d.folder.join("f29")).unwrap().ino();
+        d.queued([], 0);
         bring_in(from_ref(&place), &d);
+        assert_eq!(fs::metadata(d.folder.join("f29")).unwrap().ino(), before);
         assert_eq!(*d.told.borrow(), ["30 files are in the drive now. You saved them while it was off."]);
         assert_eq!(files_in(&d.folder).len(), 30);
         assert!(!place.exists());
@@ -1191,24 +1644,141 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// YGG-330's own case. Whoever empties ~/.cache takes the drive's copies of them.
     #[test]
-    fn uploads_proton_refuses_are_told() {
+    fn what_the_cloud_refuses_stays_in_the_waiting_place() {
         let root = tmp("refused");
         let place = root.join("place");
-        let item = |name: &str, tries, uploading| QueueItem { id: 1, name: name.into(), tries, uploading };
-        let d = Fake::new(&root, move |d| match d.waited.borrow().len() {
-            // the first round is 20 files: all of them are on their way, then two are left, then those are refused
-            1 => *d.queue.borrow_mut() = (0..20).map(|i| item(&format!("f{i:02}"), 0, false)).collect(),
-            2 => *d.queue.borrow_mut() = vec![item("f03", 1, true), item("f04", 1, false), item("somebody else's", 0, false)],
-            4 => *d.queue.borrow_mut() = vec![item("f03", 1, false), item("f04", 2, false)],
-            _ => {}
+        let name = |i: i32| format!("f{i:03}");
+        let d = Fake::new(&root, move |d| {
+            let looks = d.waited.borrow().len();
+            if looks == 8 {
+                let there = files_in(&d.folder).len();
+                assert!((BATCH..BATCH + 8).contains(&there), "not the whole crowd lies in rclone's cache as well: {there}");
+                assert_eq!(files_in(&d.folder.with_file_name("place/uploads 2026-12-20 10-00")).len(), 120);
+                d.queued([], 0);
+            }
         });
-        for i in 0..21 {
-            write(&place.join(format!("uploads 2026-12-20 10-00/f{i:02}")), &format!("file {i}"));
+        d.queued((0..120).map(name), 1);
+        for i in 0..120 {
+            write(&place.join(format!("uploads 2026-12-20 10-00/{}", name(i))), &format!("file {i}"));
         }
         bring_in(from_ref(&place), &d);
-        assert_eq!(*d.waited.borrow(), [5, 10, 30, 60], "the last file waits until fewer than 20 are on their way");
-        assert_eq!(*d.told.borrow(), ["2 files could not be uploaded yet. They are in the drive's folder, marked red, and tried again."]);
+        assert_eq!((files_in(&d.folder).len(), place.exists()), (120, false), "all of them once the cloud takes them");
+        let kept = place.display();
+        assert_eq!(
+            *d.told.borrow(),
+            [
+                format!("120 files are being uploaded to the drive. Until that is done they are kept in {kept}."),
+                format!("120 files could not be uploaded yet. They are kept in {kept} and tried again."),
+            ]
+        );
+        assert_eq!(d.waited.borrow()[..8], [6, 12, 24, 48, 96, 192, 384, 768], "longer and longer pauses");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn nothing_is_called_in_the_drive_before_it_is_uploaded() {
+        let root = tmp("words");
+        let place = root.join("place");
+        let d = Fake::new(&root, |d| {
+            if d.waited.borrow().len() == 5 {
+                assert_eq!(read(&d.folder.with_file_name("place/saved 2026-12-20 10-00/a.txt")), "a", "it waits until then");
+                d.queued([], 0);
+            }
+        });
+        d.queued(["a.txt".into()], 0);
+        write(&place.join("saved 2026-12-20 10-00/a.txt"), "a");
+        bring_in(from_ref(&place), &d);
+        assert_eq!(*d.waited.borrow(), [6, 12, 24, 30, 30], "a look every half a minute while something moves");
+        assert_eq!(
+            *d.told.borrow(),
+            [
+                format!("1 file is being uploaded to the drive. Until that is done it is kept in {}.", place.display()),
+                "a.txt is in the drive now. You saved it while the drive was off.".into()
+            ]
+        );
+        assert!(!place.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_upload_that_got_lost_goes_in_again() {
+        let root = tmp("lost");
+        let place = root.join("place");
+        let d = Fake::new(&root, |d| *d.record.borrow_mut() = CLEAN);
+        // rclone drops an upload whose data are gone from its cache: no longer to do, and never done
+        *d.record.borrow_mut() = r#"{"Dirty":false,"Fingerprint":""}"#;
+        let a = place.join("saved 2026-12-20 10-00/a.txt");
+        write(&a, "a");
+        let kept = a.clone();
+        *d.meanwhile.borrow_mut() = Some(Box::new(move || assert!(kept.is_file())));
+        bring_in(from_ref(&place), &d);
+        assert_eq!((d.read("a.txt"), d.waited.borrow().len(), place.exists()), ("a".into(), 1, false));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_name_that_rclones_cache_does_not_take_keeps_the_file() {
+        let root = tmp("stuck");
+        let (place, d) = (root.join("place"), Fake::new(&root, |d| d.on.set(false)));
+        *d.stuck.borrow_mut() = "a.txt".into();
+        write(&place.join("saved 2026-12-20 10-00/a.txt"), "a");
+        write(&place.join("saved 2026-12-20 10-00/b.txt"), "b");
+        // a folder that is gone from the drive, and still in the cache
+        fs::create_dir_all(root.join("records/Notes/Old")).unwrap();
+        write_at(&place.join("saved 2026-12-20 10-00/Notes"), "notes", UNIX_EPOCH);
+        bring_in(from_ref(&place), &d);
+        assert_eq!(read(&place.join("saved 2026-12-20 10-00/a.txt")), "a");
+        assert_eq!((d.read("b.txt"), d.read("Notes (conflict from 1970-01-01 00.00)")), ("b".into(), "notes".into()));
+        let told = "2 files are in the drive now. You saved them while it was off. 1 file got \"conflict\" in the name: \
+                    the drive had something else of that name. 1 file could not go in (rclone did not take it). ";
+        assert!(d.told.borrow()[0].starts_with(told), "{:?}", d.told.borrow());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_upload_does_not_replace_another_one_that_is_on_its_way() {
+        let root = tmp("two");
+        let place = root.join("place");
+        let d = Fake::new(&root, |d| d.queued([], 0));
+        d.queued(["a.txt".into()], 0);
+        let day = |n: u64| UNIX_EPOCH + Duration::from_secs(n * 86_400);
+        // set aside first, though its own time is later
+        write_at(&place.join("uploads 2026-12-20 10-00/a.txt"), "set aside first", day(11));
+        write_at(&place.join("uploads 2026-12-21 10-00/a.txt"), "set aside last", day(10));
+        bring_in(from_ref(&place), &d);
+        assert_eq!(d.read("a.txt"), "set aside last");
+        assert_eq!(d.read("a (conflict from 1970-01-12 00.00).txt"), "set aside first");
+        assert!(!place.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn so_many_bytes_go_in_at_a_time_and_big_files_last() {
+        let root = tmp("bytes");
+        let (place, d) = (root.join("place"), Fake::new(&root, |_| {}));
+        let base = place.join("saved 2026-12-20 10-00");
+        // the files take no room: they are all hole
+        for (name, len) in [("a big one", BATCH_BYTES + 1), ("b", 500 << 20), ("c", 600 << 20), ("small", 5)] {
+            write(&base.join(name), "");
+            File::options().write(true).open(base.join(name)).unwrap().set_len(len).unwrap();
+        }
+        // the newest of a path stays before an older one, however small that is
+        write(&place.join("saved 2026-12-19 10-00/c"), "an older one");
+        let all = items(from_ref(&place), &BTreeMap::new());
+        let names: Vec<String> = all.iter().map(|i| i.from.strip_prefix(&place).unwrap().display().to_string()[6..].to_string()).collect();
+        let day = |n, name| format!("2026-12-{n} 10-00/{name}");
+        assert_eq!(names, [day(20, "small"), day(20, "b"), day(20, "c"), day(19, "c"), day(20, "a big one")]);
+        let going = |i: &Item| {
+            let seen = Seen { len: i.len, ..open_waiting(i).unwrap().1 };
+            (i.from.clone(), Going { item: i.clone(), seen, name: i.rel.clone(), at: seen.at, beside: false })
+        };
+        let mut run = Run::new(from_ref(&place), &d);
+        run.going.extend(all.iter().take(2).map(going));
+        assert_eq!([5, 600 << 20, BATCH_BYTES + 1].map(|len| run.fits(len)), [true, false, true]);
+        run.going.extend(all.iter().skip(4).map(going));
+        assert_eq!([5, BATCH_BYTES + 1].map(|len| run.fits(len)), [true, false], "a big one holds up no small one");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1296,6 +1866,11 @@ mod tests {
         write(&place.join("saved 2026-12-20 10-00/b.txt"), "b");
         write(&place.join(TALLY), "{}");
         assert_eq!(count_all(0), not_in(2, Some(&place)), "not the note of what is to be told");
+        // what waits until it is uploaded is in rclone's cache as well
+        for name in ["b.txt", "c.txt"] {
+            write(&root.join("vfsMeta").join(name), r#"{"Dirty":true}"#);
+        }
+        assert_eq!(only_in_cache(&root.join("vfsMeta"), from_ref(&place)), 1);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1310,5 +1885,12 @@ mod tests {
         // without an extension the mark is at the end
         assert_eq!(two("Makefile"), with("Makefile (conflict from 1970-01-01 00.00)", "Makefile (conflict from 1970-01-01 00.00) (2)"));
         assert_eq!(two(".bashrc"), with(".bashrc (conflict from 1970-01-01 00.00)", ".bashrc (conflict from 1970-01-01 00.00) (2)"));
+        // a long one is cut, between two letters
+        let long = two(&format!("{}.txt", "д".repeat(120)));
+        assert_eq!(long[0], PathBuf::from(format!("{} (conflict from 1970-01-01 00.00).txt", "д".repeat(109))));
+        assert!(long[1].as_os_str().len() <= 255 && long[1] != long[0], "{long:?}");
+        assert_eq!(two(&format!("a.{}", "b".repeat(250)))[0].as_os_str().len(), 255);
+        // the name of a file under way is nobody's own
+        assert!(!names(Path::new(HALF), UNIX_EPOCH).next().unwrap().ends_with(HALF));
     }
 }

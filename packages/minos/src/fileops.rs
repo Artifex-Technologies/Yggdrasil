@@ -793,7 +793,7 @@ fn taken(dest: &Path) -> String {
 /// Move `from` to `to` only if nothing is at `to`, in one step the kernel makes (`renameat2` with `RENAME_NOREPLACE`): a file
 /// created there a moment ago is never replaced, not even an empty folder. A name that is taken is `AlreadyExists`; another
 /// filesystem is `CrossesDevices`.
-fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let c = |p: &Path| {
         std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a name with a NUL in it"))

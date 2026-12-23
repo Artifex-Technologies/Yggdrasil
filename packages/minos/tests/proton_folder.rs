@@ -3,7 +3,8 @@
 //! service, rclone configuration or cache is touched, everything is in a temporary folder.
 //!
 //! The stand-in rclone refuses a folder that is not empty, as the real one does, and "mounts" by putting the drive's files into
-//! the folder and a line into the copy of the mount table that MINOS_MOUNTINFO names.
+//! the folder and a line into the copy of the mount table that MINOS_MOUNTINFO names. Its cache is the folder itself, the data and
+//! the records: every file is its own record, and says that it is uploaded.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -33,10 +34,16 @@ cp -a "$dir/." "$STANDIN/drive/"; find "$dir" -mindepth 1 -delete
 : > "$MINOS_MOUNTINFO"
 "#;
 
+// as the real one, it takes what starts with "-" for an option of its own up to a "--"
 const NOTIFY: &str = r#"#!/bin/bash
-[ -e "$STANDIN/no-desktop" ] && exit 1
+[[ "$5" = -- || "$6" != -* ]] || { echo "Unknown option $6" >&2; exit 1; }
 { for a in "$@"; do printf '[%s]' "$a"; done; echo; } >> "$STANDIN/told"
 "#;
+
+/// What a file with `text` holds, so that it is a record of rclone's as well.
+fn holds(text: &str) -> String {
+    format!(r#"{{"Dirty":false,"Fingerprint":"1","text":"{text}"}}"#)
+}
 
 struct World {
     dir: PathBuf,
@@ -53,6 +60,10 @@ impl World {
             write_script(&dir.join("bin").join(prog), body);
         }
         fs::write(dir.join("mountinfo"), "").unwrap();
+        for part in ["vfs", "vfsMeta"] {
+            fs::create_dir_all(dir.join("home/.cache/rclone").join(part)).unwrap();
+            std::os::unix::fs::symlink(dir.join("home/ProtonDrive"), dir.join("home/.cache/rclone").join(part).join("proton")).unwrap();
+        }
         let w = World { dir };
         w.remote(true);
         w
@@ -79,17 +90,17 @@ impl World {
     fn save(&self, rel: &str, text: &str) {
         let p = self.folder().join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, text).unwrap();
+        fs::write(p, holds(text)).unwrap();
     }
 
     fn on_the_drive(&self, rel: &str, text: &str) {
         let p = self.standin("drive").join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, text).unwrap();
+        fs::write(p, holds(text)).unwrap();
     }
 
-    fn read(&self, rel: &str) -> String {
-        fs::read_to_string(self.folder().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}, the folder has {:?}", tree(&self.folder())))
+    fn has(&self, rel: &str, text: &str) -> bool {
+        fs::read_to_string(self.folder().join(rel)).is_ok_and(|t| t == holds(text))
     }
 
     /// Runs the unit's lines of one kind in order; false when one without a leading "-" failed.
@@ -204,22 +215,30 @@ fn files_saved_while_the_drive_was_off_are_in_it_once_it_is_on() {
 
     assert!(w.start(), "the drive comes up though something was saved in its folder");
     let told = w.told(1);
-    assert_eq!(w.read("there.txt"), "on the drive");
-    assert_eq!(w.read("Docs/new.txt"), "new");
-    assert_eq!(w.read("Docs/report.txt"), "the drive's report", "nothing on the drive is replaced");
+    assert!(w.has("there.txt", "on the drive"));
+    assert!(w.has("Docs/new.txt", "new"));
+    assert!(w.has("Docs/report.txt", "the drive's report"), "nothing on the drive is replaced");
     let beside: Vec<String> = tree(&w.folder()).into_iter().filter(|n| n.contains("(conflict from ")).collect();
     assert_eq!(beside.len(), 1, "only the file that differs is there twice: {beside:?}");
-    assert_eq!(w.read(&beside[0]), "my report");
+    assert!(w.has(&beside[0], "my report"));
     assert!(w.folder().join("Empty/Folder").is_dir(), "whole, with its folders");
     assert!(told[0].contains("[Proton Drive]") && told[0].contains("3 files"), "{told:?}");
     // nothing is left aside, and nothing of it is in the way of the next start
     w.nothing_aside();
     assert!(w.lines("ExecStartPre"));
-    assert_eq!(w.read("there.txt"), "on the drive", "a drive that is on is no folder to be emptied");
+    assert!(w.has("there.txt", "on the drive"), "a drive that is on is no folder to be emptied");
     w.stop();
     assert!(w.start());
-    assert_eq!(w.read("Docs/new.txt"), "new");
+    assert!(w.has("Docs/new.txt", "new"));
     w.told(1);
+}
+
+#[test]
+fn a_file_whose_name_looks_like_an_option_is_told_too() {
+    let w = World::new("dash");
+    w.save("-notes.txt", "my notes");
+    assert!(w.start());
+    assert!(w.told(1)[0].ends_with("[-notes.txt is in the drive now. You saved it while the drive was off.]"));
 }
 
 #[test]
@@ -235,18 +254,18 @@ fn a_start_that_fails_leaves_the_files_where_they_were_saved() {
     fs::remove_file(w.standin("no-login")).unwrap();
     assert!(w.start());
     w.told(1);
-    assert_eq!(w.read("Docs/report.txt"), "my report");
+    assert!(w.has("Docs/report.txt", "my report"));
 }
 
 #[test]
 fn a_file_saved_during_a_start_goes_in_with_the_next_one() {
     let w = World::new("late");
     w.save("first.txt", "first");
-    fs::write(w.standin("late"), "late").unwrap();
+    fs::write(w.standin("late"), holds("late")).unwrap();
     assert!(!w.start(), "rclone finds the folder not empty again");
     assert!(w.start());
     let told = w.told(1);
-    assert_eq!((w.read("first.txt"), w.read("late.txt")), ("first".into(), "late".into()));
+    assert!(w.has("first.txt", "first") && w.has("late.txt", "late"));
     assert!(told[0].contains("2 files"), "{told:?}");
 }
 

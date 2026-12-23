@@ -107,17 +107,24 @@ that is still working through the uploads in its cache says so in Minos instead 
 **How they get into the drive.** What was set aside waits in `~/.local/share/minos/proton-waiting`, which cleaning tools leave alone
 and backups keep, or in `.ProtonDrive waiting` beside the drive's folder when that is on another disk. An earlier version kept it
 in `~/.cache/minos-parked-uploads`; the next start moves what is there. Once the drive is on, `minos-cloud resume-uploads` copies it
-in, about 20 files on their way at a time, and a file leaves the waiting place only after its copy is written.
+in: 50 files or 1 GB on their way at a time (and one file that is bigger than that alone), small files first.
 
+- **A file leaves the waiting place only once it is uploaded.** Until then rclone has only a copy in `~/.cache`, which a cleaning
+  tool may empty, and a file that Proton refuses would stay there. rclone's own record of the file has to say that it is uploaded,
+  and the drive has to show it. Right before it is deleted here it is looked at once more: a file that was saved again meanwhile, or
+  that a program has open, stays and goes in again under the same name.
 - **Nothing in the drive is lost.** A file saved while the drive was off never replaces one that is there: a different file of that
   name stays, and the saved one goes next to it as "name (conflict from 2026-12-08 13.21).ext" (its own time, UTC). An upload
   replaces the older version, as it would have, but not one that was changed since. When the drive has the same file already,
-  nothing is added. A file deleted from the drive after it was set aside cannot be told apart from one that never got there, so it
+  nothing is added. A file deleted from the drive before it is uploaded cannot be told apart from one that never got there, so it
   comes back.
 - **A file that does not go in does not stop the others.** It is tried again after 30 seconds, then after longer and longer pauses,
-  half an hour at most, for as long as the drive is on, and again at the next start.
-- **One notification** says how many went in, how many got "conflict" in the name, and how many could not go in, why and where they
-  are.
+  half an hour at most, for as long as the drive is on, and again at the next start. Files that Proton refuses keep their place among
+  the 50, and one more goes in after each pause.
+- **Notifications.** With more than 50 files or 1 GB, or when it takes longer than 30 seconds, the first one says how many are being
+  uploaded and where they are kept until then. The last one says how many are in the drive, how many got "conflict" in the name, and
+  how many could not go in or could not be uploaded yet, why and where they are. No file is called "in the drive" before it is
+  uploaded.
 
 Code: `src/held.rs` and `src/bin/minos-cloud.rs`, tested with a made-up drive, cache and service start (`cargo test held`,
 `cargo test --test proton_folder`).

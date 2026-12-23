@@ -519,8 +519,6 @@ fn with_a_slow_drive(d: &Path) {
         },
         |w| w.says("File already exists"),
     );
-    // a window that has not asked the drive about the two files yet
-    w.ctx = Window::look();
     w.step("what it asks", |w| w.draw(vec![]), |w| w.says("Already there:  12 B, ") && w.says("Coming in:  6 B, "));
     let skip = w.words.iter().find(|(t, _)| t == "Skip").unwrap().1.center();
     w.step("the answer", |w| w.click(skip, Primary), |w| w.says("Done: skipped 1") && w.lists(&all));

@@ -279,17 +279,22 @@ fn rc_socket() -> Option<PathBuf> {
 }
 
 fn rc_call(cmd: &str, body: &str) -> Option<String> {
+    rc_call_at(&rc_socket()?, cmd, body)
+}
+
+fn rc_call_at(socket: &Path, cmd: &str, body: &str) -> Option<String> {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
-    let mut s = UnixStream::connect(rc_socket()?).ok()?;
+    let mut s = UnixStream::connect(socket).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
     s.set_write_timeout(Some(Duration::from_secs(3))).ok()?;
-    let req = format!("POST /{cmd} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    // 1.0, because rclone cuts a longer answer (a queue of some 20 files) into chunks for 1.1, with their lengths in between
+    let req = format!("POST /{cmd} HTTP/1.0\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
     s.write_all(req.as_bytes()).ok()?;
     let mut out = String::new();
     s.read_to_string(&mut out).ok()?;
-    let status_ok = out.starts_with("HTTP/1.1 200");
+    let status_ok = out.split(' ').nth(1) == Some("200");
     let body = out.split_once("\r\n\r\n")?.1;
     status_ok.then(|| body.to_string())
 }
@@ -1175,6 +1180,31 @@ mod tests {
         assert_eq!(queue_state(&q[1]), Avail::Failed);
         assert_eq!(queue_state(&q[2]), Avail::Syncing);
         assert!(parse_queue("nonsense").is_empty());
+    }
+
+    /// A web server's answer as rclone's is: long ones come in chunks, but only to who speaks HTTP/1.1.
+    #[test]
+    fn a_long_queue_is_read_whole() {
+        use std::io::{Read, Write};
+        let at = std::env::temp_dir().join(format!("minos-rc-{}", std::process::id()));
+        let _ = std::fs::remove_file(&at);
+        let server = std::os::unix::net::UnixListener::bind(&at).unwrap();
+        let one = |n: usize| format!(r#"{{"id":{n},"name":"f{n}.txt","tries":2,"uploading":false}}"#);
+        let queue = format!(r#"{{"queue":[{}]}}"#, (0..50).map(one).collect::<Vec<_>>().join(","));
+        let thread = std::thread::spawn(move || {
+            let (mut s, mut asked) = (server.accept().unwrap().0, [0; 1000]);
+            let n = s.read(&mut asked).unwrap();
+            let (head, tail) = queue.split_at(2048);
+            let _ = if String::from_utf8_lossy(&asked[..n]).contains(" HTTP/1.1\r\n") {
+                let chunks = format!("{:x}\r\n{head}\r\n{:x}\r\n{tail}\r\n0\r\n\r\n", head.len(), tail.len());
+                write!(s, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{chunks}")
+            } else {
+                write!(s, "HTTP/1.0 200 OK\r\n\r\n{queue}")
+            };
+        });
+        assert_eq!(rc_call_at(&at, "vfs/queue", "{}").map(|b| parse_queue(&b).len()), Some(50));
+        thread.join().unwrap();
+        let _ = std::fs::remove_file(&at);
     }
 
     #[test]
