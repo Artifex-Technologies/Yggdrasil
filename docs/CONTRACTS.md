@@ -50,15 +50,16 @@ A packages integration may say `joined`, a command that prints the packages that
 system does not have and that an update shall bring: one name a line, exit code 0; any other exit code means it could not tell,
 and nothing counts. It runs as the signed-in user and changes nothing. It leaves out what must stay away: what was removed on
 this system, also when it would come back because another package needs it, and what `/etc/pacman.conf` ignores. Agora lists what
-it prints on its Updates page and installs it at the end of a full update; Settings > General > Software Update says that it
-waits when there is no update ([INTEGRATIONS.md](INTEGRATIONS.md), "packages"). The key is read from the first `packages` file
+it prints on its Updates page and installs it with a full update, after the repositories' packages; Settings > General >
+Software Update says that it waits when there is no update ([INTEGRATIONS.md](INTEGRATIONS.md), "packages"). The key is read from the first `packages` file
 that has it, so it may come in a file of its own. An older Yggdrasil ignores the key: its updates bring nothing new. Used by:
 Labyrinth OS (`labyrinth-tools.conf`, with `labyrinth-apps joined`, both of its `labyrinth-tools` package).
 
 For whoever undoes an update: a press of Agora's Update all is one update. When its first part changed something, the install of
 what joined runs with snap-pac's `SNAP_PAC_SKIP=y`, so no snapshot is taken between the two, and the one from before the update
 is also from before the new packages. When there was nothing to update, that install has snapshots of its own, as any install
-has. Used by: Labyrinth OS's `labyrinth-rollback last-update` (Safe Mode's **Undo the last update**).
+has, and so has each install of an app from the AUR, which comes last. Used by: Labyrinth OS's `labyrinth-rollback last-update`
+(Safe Mode's **Undo the last update**).
 
 The recovery integration may say `rollback`, a program that takes `list`, a restore point's number and `undo`, and `boot_menu`,
 in words, which restore points the boot menu of a system that starts through systemd-boot offers as older versions; Settings >

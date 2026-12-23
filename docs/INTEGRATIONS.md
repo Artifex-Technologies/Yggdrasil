@@ -112,8 +112,8 @@ system, a package that would bring something removed back because it needs it, a
 tell, it says why on standard error and ends with an exit code other than 0, and nothing it printed counts. Agora runs it
 directly, as the signed-in user, at each look for updates and again after a full update, because the command and what it knows
 come with updates too. Of what it prints, plain package names that a repository has count; Agora's Updates page lists them and
-its full update installs them last ([MARKETPLACE.md](MARKETPLACE.md), "Updates"). Settings runs it with each check of Software
-Update and says how many wait when there is no update. The key may stand in a `packages` file of its own beside the one that
+its full update installs them after the repositories' packages ([MARKETPLACE.md](MARKETPLACE.md), "Updates"). Settings runs it
+with each check of Software Update and says how many wait when there is no update. The key may stand in a `packages` file of its own beside the one that
 names the catalog, for an OS whose command comes with another package than that file (Labyrinth's is `labyrinth-tools.conf`): the
 first file that has the key counts, and Agora reads the other keys from the first `packages` file, so this one is named to sort
 after it.
