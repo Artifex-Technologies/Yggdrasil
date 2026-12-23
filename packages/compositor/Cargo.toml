@@ -52,8 +52,8 @@ opt-level = 2
 lto = "thin"
 
 # Smithay's main branch (907cdaa7, merged in by 43889d30; its version is still 0.7.0, so it stands in for the 0.7 above) with
-# twenty-two commits of ours and six taken from Smithay's open pull requests:
-# our fork, github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit (43889d30).
+# twenty-three commits of ours and six taken from Smithay's open pull requests:
+# our fork, github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit (835b3094).
 #   514b9ae1  the X11 sockets bound apart from starting XWayland (X11Sockets, XWayland::spawn_with_sockets), so XWayland
 #             starts on the first X11 program (xwayland.rs)
 #   3c8ca3a4  close left an X11 client that cannot be asked running without its window, and now ends it with XKillClient (its
@@ -91,6 +91,8 @@ lto = "thin"
 #             first, and under seatd the GPU then refused to take Night Light's tint off on a switch made from elsewhere)
 #   2cdd3e2b  XWayland's commits of an X11 window held while its frame and then the window are resized (before, a window of a
 #             picked resolution made smaller could disconnect XWayland, a wp_viewport error, and end every X11 program)
+#   22150559  an X11 window that is unmapped no longer waits for the surface of that mapping (before, one hidden and shown again
+#             while that surface was on its way got it as well as its own, and the panel kept an icon for it for good)
 # For tearing (YGG-157), from Smithay's open pull requests with their authors kept (merged in by eee1f0c1):
 #   35a8a6e7  #1948 (Christian Meissl, PolyMeilex): asynchronous page flips in DrmCompositor, and the pending and queued
 #   9874628f  frames readable (with_pending_frame); frame_submitted returns an error when no frame is pending
@@ -105,4 +107,4 @@ lto = "thin"
 #             does nothing; before, it could panic the compositor)
 #   fbc8f512  a surface's render element reports the program's tearing hint (presentation_mode Async)
 [patch.crates-io]
-smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "43889d3037777640271a3b9d5c4d6d39a0669346" }
+smithay = { git = "https://github.com/Artifex-Technologies/smithay-yggdrasil", rev = "835b3094d03a56b538610d67d4a43456642c660d" }
