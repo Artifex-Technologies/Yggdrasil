@@ -22,9 +22,9 @@
 //!
 //! Each program runs with nothing of the running desktop: an empty environment but for PATH=/usr/bin, the compositor's private
 //! runtime folder and home, its Wayland socket, a session bus of the test's own (no service activation), and empty folders in
-//! place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice) and of /proc for the wallpaper
-//! slideshow's game-time check (YGGDRASIL_PANEL_PROC: a game running on the computer does not hold a test's slideshow). It dies
-//! with the test.
+//! place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice) and of /proc for the panel's
+//! game-time check and its watch on nearly full drives (YGGDRASIL_PANEL_PROC: a game running on the computer does not hold a
+//! test's slideshow, and its full drive brings no pop-up). It dies with the test.
 
 mod common;
 
@@ -330,6 +330,71 @@ fn a_reply_typed_into_a_notifications_pop_up_goes_to_its_app() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(comp.focus(), "window\ttest.terminal\tTerminal", "the pop-up drawn again keeps no keyboard");
     assert!(signal("NotificationReplied", id2).is_none(), "nothing sent on Escape or a click away: {}", monitor.log());
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
+/// A drive under 10 % free (YGG-510) brings one pop-up, and its button "Free up space" opens Settings on Storage. Signing in
+/// again with the drive as full brings none. The drive is made up: its mount in the folder that stands for /proc, its numbers in
+/// the panel's fixture; Settings is a stand-in that writes down what it was asked to open.
+#[test]
+fn a_nearly_full_drive_is_told_once_and_its_button_opens_storage() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "a nearly full drive");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let bus = Bus::start(&comp.dir);
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    // a warning of this computer's own security monitor, or a word on its system bus, would be a pop-up too
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/panel.conf"), "security_alerts = off\n").unwrap();
+    let no_system_bus = format!("unix:path={}/no-system-bus", comp.dir.display());
+    std::fs::create_dir_all(comp.dir.join("proc/self")).unwrap();
+    std::fs::write(comp.dir.join("proc/self/mountinfo"), "22 1 0:20 /@ / rw - btrfs /dev/made-up rw\n").unwrap();
+    let fixture = comp.dir.join("fixture.json");
+    std::fs::write(&fixture, r#"{"space": {"/": [31000000000, 500000000000]}}"#).unwrap();
+    let icons = comp.dir.join("home/.local/share/icons/Liki/devices/scalable");
+    std::fs::create_dir_all(&icons).unwrap();
+    let blue = r##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="#0000ff"/></svg>"##;
+    std::fs::write(icons.join("drive-harddisk.svg"), blue).unwrap();
+    let (bin, opened) = (comp.dir.join("bin"), comp.dir.join("opened"));
+    std::fs::create_dir_all(&bin).unwrap();
+    let settings = bin.join("yggdrasil-settings");
+    std::fs::write(&settings, format!("#!/bin/sh\necho \"$@\" >> {}\n", opened.display())).unwrap();
+    std::fs::set_permissions(&settings, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin", bin.display());
+    let env = [
+        ("YGGDRASIL_A11Y", "off"),
+        ("XDG_CURRENT_DESKTOP", "Yggdrasil"),
+        ("PATH", path.as_str()),
+        ("YGGDRASIL_PANEL_FIXTURE", fixture.to_str().unwrap()),
+        ("DBUS_SYSTEM_BUS_ADDRESS", no_system_bus.as_str()),
+    ];
+    let bar = |c: &Compositor| layer(&c.layers(), "yggdrasil-panel").is_some_and(|x| x.size.0 > 0);
+    let toast = |c: &Compositor| layer(&c.layers(), "yggdrasil-toast").filter(|l| l.size.0 > 0).cloned();
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, 60, "the bar", bar);
+    wait_for(&comp, &mut p, 10, "the pop-up", |c| toast(c).is_some());
+
+    // the pointer on the button, along the bottom of the card (it holds the pop-up); the drive's icon at the card's left (it is
+    // 114 px high, at the bottom of the pop-ups' surface)
+    let t = toast(&comp).unwrap();
+    comp.must(&format!("pointer {} {}", t.at.0 + 100, t.at.1 + t.size.1 - 29));
+    let icon = ((t.at.0 + 32) as usize, (t.at.1 + t.size.1 - 114 + 32) as usize);
+    comp.wait(10, "the drive's icon", |c| c.screenshot("HEADLESS-1").at(icon.0, icon.1) == RGB_BLUE);
+    comp.must("click");
+    let asked = || std::fs::read_to_string(&opened).unwrap_or_default();
+    comp.wait(10, "Settings asked for a page", |_| asked().ends_with('\n'));
+    assert_eq!(asked(), "storage:cleanup\n");
+    wait_for(&comp, &mut p, 10, "the pop-up gone", |c| toast(c).is_none());
+
+    // the next sign-in
+    drop(p);
+    comp.wait(10, "the first panel gone", |c| layer(&c.layers(), "yggdrasil-panel").is_none());
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, 60, "the bar again", bar);
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        assert!(toast(&comp).is_none(), "the same drive is not told again: {}", p.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 

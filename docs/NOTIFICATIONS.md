@@ -12,8 +12,9 @@ Yggdrasil's own notification service lives in the panel (`packages/panel/src/not
   **goes to the app**: it sends the app its `default` action (apps like chat and mail clients use that to open the right
   conversation or message), then brings the app's window forward, or starts the app. The notification is then removed.
 - **Pop-ups**: a new notification slides in at the bottom right of the main screen for 7 s (14 s if critical, and it stays while the
-  pointer is on it); up to three stack. Low-urgency ones skip the pop-up, and so do most while a full-screen window has the focus
-  (below). Clicking the pop-up opens it; the x puts it away but keeps it in the list.
+  pointer is on it), counted from when it is first drawn, so one that comes while the desktop starts is seen; up to three stack.
+  Low-urgency ones skip the pop-up, and so do most while a full-screen window has the focus (below). Clicking the pop-up opens it;
+  the x puts it away but keeps it in the list.
 - **Security alerts** (Heimdall's, or any security monitor's: the OS's `security` integration, docs/INTEGRATIONS.md) arrive as
   notifications under its name (from its local API's `GET /v1/alerts/wait`, [PANEL.md](PANEL.md); warnings and critical by default).
   A blocked app that connected opens its page in Settings > Apps when clicked. What is already in Heimdall's list when the
@@ -101,6 +102,29 @@ GetCapabilities, which is how such an app knows it may.
   heard on the bus before `NotificationClosed`; the keyboard back on the window that had it; Escape and a click on the window
   sending nothing; the panel not waking while the field waits.
 
+## When a drive is nearly full
+The panel tells me before a drive is full (`packages/panel/src/lowspace.rs`): "The system drive is nearly full", "31 GB of 500 GB
+left.", with the button **Free up space**. It opens that page in Settings > General > Storage when my home folder is on the drive,
+and Storage itself for another drive; a click on the notification does the same.
+- **Once.** It comes when a drive falls under 10 % free, and again only after more than 15 % of it was free. What was told is kept
+  in `~/.local/state/yggdrasil/low-space.json`, so signing in or a panel restart does not tell it again.
+- It is an ordinary notification: Do not disturb, quiet hours and the switch for "Storage" under Pop-ups by app keep it from
+  popping up, and it waits in the list.
+- **When hardly anything is left** (under 3 %, or under 3 GB on a drive that is under 10 %) one more comes, "Running out of space".
+  It is critical, so it pops up through Do not disturb. It comes again when the drive had over 10 % free in between. On a drive
+  under 32 GB, such as a Raspberry Pi's card, 10 % is already under 3 GB, so this one is the only one.
+- **Which drives:** the ones with the system and my home folder, whatever they are, and every other one that stays in the
+  computer: not a stick, a card, a USB or Thunderbolt drive, a mounted disc image or a partition under 8 GB such as `/boot`. Never
+  one that cannot be written to, nor a network or cloud mount. A btrfs drive counts once, however often it is mounted; an
+  encrypted drive counts as the drive it is on. A drive is named after the folder it is opened at, which has its label; one
+  without a label is "Another drive".
+- **Light:** the one look every ten minutes the panel made before for the system and home folders, one `statvfs` for each drive;
+  nothing is scanned. During a game it looks at nothing (docs/GAME_TIME.md).
+- Tested with made-up drives in `lowspace.rs` (the limits, once, the restart, the drives chosen, one read each, none during a
+  game, Do not disturb), and on the headless compositor with the test's own bus
+  (`a_nearly_full_drive_is_told_once_and_its_button_opens_storage` in `packages/compositor/tests/apps.rs`): the pop-up at
+  sign-in, its button, and no pop-up at the next sign-in.
+
 ## Known limitations
 - A reply is typed on the pop-up only: the kept list (Fylgja's section, the pane and the Windows-style notification centre)
   shows no reply field, as it shows no buttons either.
@@ -109,6 +133,9 @@ GetCapabilities, which is how such an app knows it may.
 - Heimdall's alerts can show twice when Heimdall replays its session's alerts after a restart.
 - A notification sent while I am signed in on a text console alone (no desktop session) is neither shown nor kept: the panel,
   which keeps them, runs only in a graphical session.
+- A drive on USB that never leaves the computer (a backup disk) is not looked at: it cannot be told from a stick.
+- With not a byte left on the drive of the home folder, what was told cannot be written down, so the critical notification comes
+  again at the next sign-in. A drive opened at another folder than before is told once more.
 
 ## The Windows-style layout's notification centre
 The taskbar's date and time button carries a bell with the unread count; it, and Super+N, open the notification centre beside

@@ -52,7 +52,9 @@ pub fn drive_from(ifaces: &Props) -> Option<Drive> {
 pub fn size_text(bytes: u64) -> String {
     const GB: f64 = 1_000_000_000.0;
     let b = bytes as f64;
-    if b >= GB {
+    if b >= 1000.0 * GB {
+        format!("{:.1} TB", b / (1000.0 * GB))
+    } else if b >= GB {
         format!("{:.0} GB", b / GB)
     } else {
         format!("{:.0} MB", b / 1_000_000.0)
@@ -153,6 +155,7 @@ mod tests {
 
     #[test]
     fn sizes_read_naturally() {
+        assert_eq!(size_text(2_000_000_000_000), "2.0 TB");
         assert_eq!(size_text(32_000_000_000), "32 GB");
         assert_eq!(size_text(500_000_000), "500 MB");
     }

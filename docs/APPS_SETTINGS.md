@@ -23,7 +23,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
 - **General** is the page Settings opens on: About, Software Update (below; the system's version beside it), Storage (each disk's use, read when the page opens, and Free up space: [The pages](#the-pages)), Date & Time, Keyboard (Peripherals > Keyboard) and
   Language & Region (`localectl`: the system's language for every account, and a separate format region when there is one).
   About and Date & Time moved here from the sidebar; the search still finds them, and `yggdrasil-settings about`,
-  `datetime`, `storage` and `language` open them inside General. A page inside another is marked by `parent()` in main.rs.
+  `datetime`, `storage` and `language` open them inside General (the panel's notification about a nearly full drive opens
+  `storage`: [NOTIFICATIONS.md](NOTIFICATIONS.md)). A page inside another is marked by `parent()` in main.rs.
   **Software Update** (`src/sysupdate.rs`; laid out like Windows 11's Windows Update page, drawn in
   Yggdrasil's look) has a big update icon with a badge (a green check when up to date, an accent dot when updates wait, a
   shield when the assistant approved them), "You're up to date" or "6 updates available" with "Last checked: Today, 21:20"

@@ -45,6 +45,8 @@ wake about 200 times a minute (about 100 with the screen-reader support off).
 - **Security alerts**: the panel waits on the security monitor's `GET /v1/alerts/wait` (Heimdall's docs/CONTRACTS.md), which
   answers when an alert is raised: one request a minute while nothing happens. A monitor without that call is asked every
   few seconds.
+- **How full the drives are**: one thread looks every ten minutes, at nothing while a game runs ([NOTIFICATIONS.md](NOTIFICATIONS.md),
+  "When a drive is nearly full"): about 3 ms on my PC, nearly all of it the look for a game.
 - **Night Light** (yggdrasil-conf, shared with Settings) sleeps until the clock next changes the light (a turn-on or
   turn-off, each minute of a fade, the end of a hand switch, at most an hour ahead) on a wall-clock timer, or until the other
   program writes its files or the time zone changes (inotify); without a schedule it does not wake at all.
