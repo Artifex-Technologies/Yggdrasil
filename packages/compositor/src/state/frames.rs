@@ -164,10 +164,8 @@ impl App {
         for l in layer_map_for_output(output).layers() {
             l.with_surfaces(take(output, states, &stays));
         }
-        for (o, ls) in &self.lock_surfaces {
-            if o == output {
-                with_surfaces_surface_tree(ls.wl_surface(), take(output, states, &stays));
-            }
+        if let Some(s) = self.lock_surface_on(output) {
+            with_surfaces_surface_tree(s, take(output, states, &stays));
         }
         // a drag icon goes with the pointer
         let under = self.output_at(self.pointer_location);
@@ -194,10 +192,8 @@ impl App {
         for l in layer_map_for_output(output).layers() {
             l.send_frame(output, t, throttle, surface_primary_scanout_output);
         }
-        for (o, ls) in &self.lock_surfaces {
-            if o == output {
-                send_frames_surface_tree(ls.wl_surface(), output, t, throttle, surface_primary_scanout_output);
-            }
+        if let Some(s) = self.lock_surface_on(output) {
+            send_frames_surface_tree(s, output, t, throttle, surface_primary_scanout_output);
         }
         for (icon, _, _) in self.drag_icons() {
             send_frames_surface_tree(icon, output, t, throttle, surface_primary_scanout_output);
@@ -246,7 +242,7 @@ impl App {
             || self.minimized.iter().any(window_asks)
             || self.parked.iter().any(|(w, _, _)| window_asks(w))
             || self.space.outputs().any(|o| layer_map_for_output(o).layers().any(|l| asks(l.wl_surface())))
-            || self.lock_surfaces.iter().any(|(_, ls)| asks(ls.wl_surface()))
+            || self.lock_surfaces().any(|(_, s)| asks(s))
             || self.overlays.iter().any(|x| x.wl_surface().is_some_and(|s| asks(&s)))
     }
 
@@ -281,8 +277,8 @@ impl App {
                 l.send_frame(o, t, throttle, no_screen);
             }
         }
-        for (o, ls) in &self.lock_surfaces {
-            send_frames_surface_tree(ls.wl_surface(), o, t, throttle, no_screen);
+        for (o, s) in self.lock_surfaces() {
+            send_frames_surface_tree(s, o, t, throttle, no_screen);
         }
         for x in &self.overlays {
             if let Some(s) = x.wl_surface() {

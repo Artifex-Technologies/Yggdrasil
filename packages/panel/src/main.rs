@@ -6688,7 +6688,12 @@ fn main() {
     state.handle = Some(event_loop.handle());
     state.slideshow_update();
     state.arm_timers();
+    let stop = event_loop.get_signal();
     let ran = event_loop.run(None, &mut state, |st| {
+        // ended by the compositor for a mistake in the protocol: the Wayland source tells the loop only of the socket's errors
+        if conn.protocol_error().is_some() {
+            return stop.stop();
+        }
         st.arm_timers();
         if st.layout_stale {
             st.layout_stale = false;
@@ -6717,6 +6722,8 @@ fn main() {
         }
         panic!("event loop run: {e:?}");
     }
+    // the loop is stopped for nothing else: a failure, so the panel's unit starts it again
+    std::process::exit(1);
 }
 
 /// The panel's short timers: each runs only while what it is for goes on, and is dropped when that ends.

@@ -5,10 +5,10 @@
 # locked", the password field (whose password; never what was typed) and a log of what it says, read out as it comes. This runs
 # the lock's test build (feature test-auth: a stand-in password check, and keys typed by themselves) on Yggdrasil's compositor in
 # its headless mode with an accessibility bus of its own, switched on as a screen reader does; the lock types a wrong password,
-# and the tree is read from the registry's desktop down (walk_atspi.py). It checks the window, the field, and both
-# announcements: "Screen locked. Enter your password" and "Wrong password". Then the on-screen keyboard (YGG-32): a reader's
-# click on its button shows it, its keys are buttons named after the key, and a reader's clicks on the keys type the right
-# password, which unlocks; what was typed is never in the tree.
+# whose check takes long, and the tree is read from the registry's desktop down (walk_atspi.py). It checks the window, the field,
+# and the announcements: "Screen locked. Enter your password", "Checking" and "Wrong password". Then the on-screen keyboard
+# (YGG-32): a reader's click on its button shows it, its keys are buttons named after the key, and a reader's clicks on the keys
+# type the right password, which unlocks; what was typed is never in the tree.
 #
 #   tests/a11y/lock_a11y.sh [path/to/yggdrasil-lock]
 #       default: target/debug/yggdrasil-lock built with `cargo build --features test-auth` in packages/lock (never a release
@@ -101,16 +101,22 @@ done
 
 # a screen reader is running: accessibility is on before the lock starts, so the lock joins the registry at once
 bus set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
+# (a password's check waits for the file "answer")
 "${in_test[@]}" USER=example WAYLAND_DISPLAY="$sock" YGGDRASIL_LOCK_TEST_PASSWORD=right YGGDRASIL_LOCK_TEST_KEYS=$'wrong\n' \
-    "$lock" > "$W/lock.log" 2>&1 &
+    YGGDRASIL_LOCK_TEST_GATE="$W/answer" "$lock" > "$W/lock.log" 2>&1 &
 lock_pid=$!
 pids+=($!)
 # AccessKit names the application after the program's file
 walk() { "${in_test[@]}" AT_SPI_BUS_ADDRESS="$A" python3 -I "$here/walk_atspi.py" "$(basename "$lock")" "$@"; }
-for _ in $(seq 100); do
-    walk > "$W/tree" 2> "$W/walk.log" && grep -q '"Wrong password"' "$W/tree" && break
-    sleep 0.2
-done
+said() { # said WORDS: the tree once it has them
+    for _ in $(seq 100); do
+        walk > "$W/tree" 2> "$W/walk.log" && grep -q "\"$1\"" "$W/tree" && break
+        sleep 0.2
+    done
+}
+said "Checking"
+touch "$W/answer"
+said "Wrong password"
 echo "What a screen reader finds of the lock screen:"
 cat "$W/tree"
 [ -s "$W/walk.log" ] && tail -5 "$W/walk.log"
@@ -126,6 +132,7 @@ check "the window" grep -qxF '  frame "Screen locked"' "$W/tree"
 check "the password field, whose password it is" grep -qxF '    password text "Password for example"' "$W/tree"
 check "the log of what it says" grep -qxF '    log "Lock screen messages"' "$W/tree"
 check "it said the screen is locked" grep -qxF '      list item "Screen locked. Enter your password"' "$W/tree"
+check "it said that it is checking the password" grep -qxF '      list item "Checking"' "$W/tree"
 check "it said the password was wrong" grep -qxF '      list item "Wrong password"' "$W/tree"
 check "nothing typed is in the tree" bash -c "! grep -q wrong '$W/tree'"
 check "the on-screen keyboard's button" grep -qxF '    button "Show the on-screen keyboard" actions=click' "$W/tree"

@@ -15,7 +15,7 @@
 //! or a tap presses (the login screen cannot know whether a 2-in-1 is folded: the button only).
 //! By touch (picker.rs, YGG-92): from the first touch on, drop-downs top left for the session (the list F2 goes through) and,
 //! with several accounts, the account; a tap opens the list, a tap on a name picks it.
-//! Exit status: 0 the session was started (greetd takes over), 2 setup problem.
+//! Exit status: 0 the session was started (greetd takes over), 1 the compositor ended the connection, 2 setup problem.
 
 // shared with the lock screen, which also reads its own lock.conf, wallpaper and avatar
 mod a11y;
@@ -1258,6 +1258,10 @@ fn main() {
         .unwrap_or_else(|_| die("no timer"));
     let status = loop {
         if event_loop.dispatch(Some(Duration::from_millis(200)), &mut app).is_err() {
+            break 1;
+        }
+        // ended by the compositor for a mistake in the protocol (the Wayland source tells the loop only of the socket's errors)
+        if conn.protocol_error().is_some() {
             break 1;
         }
         if let Some(code) = app.done {

@@ -19,9 +19,11 @@
 //!   set on the CRTC at the next frame (a mode within half a hertz of the one asked: 60 for a panel's 60.003 Hz); one the
 //!   screen cannot have then (its GPU refuses it, at the first modeset or later, or it is not one of its modes) leaves the CRTC
 //!   as it is, and the screen is put back at that mode, so programs and Settings never see a mode it does not run. A screen unplugged gives its CRTC
-//!   back (its DrmCompositor goes, which switches the CRTC off) but stays a screen for 2 s (outputs.rs, UNPLUG_GRACE): a monitor
-//!   whose link bounces comes back with its windows and panels, only its CRTC set up again; one plugged in is set up once its
-//!   link has stayed for 0.7 s (SETTLE). A connector
+//!   back (its DrmCompositor goes, which switches the CRTC off) but stays a screen for 2 s (outputs.rs, UNPLUG_GRACE), the last
+//!   one until it is back or another screen is on: a monitor whose link bounces, or that drops it for as long as it sleeps,
+//!   comes back with its windows and panels, only its CRTC set up again. Another monitor on that connector (`monitor_on`: its
+//!   EDID names another make, model or serial number) is another screen. One plugged in is set up once its link has stayed for
+//!   0.7 s (SETTLE). A connector
 //!   that appears later (a DisplayPort hub or dock, MST, makes new connectors) has the device reset first: Smithay learns a
 //!   connector's properties only then (every screen is drawn whole again).
 //! - **The lid** (laptop.rs): closed while another screen is on, the laptop's screen leaves its CRTC as if unplugged; opened, it
@@ -133,6 +135,7 @@ use smithay::wayland::dmabuf::DmabufFeedback;
 
 use crate::input::{DeviceInfo, Kind as InputKind};
 use crate::laptop::Switches;
+use crate::outputs::Monitor;
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::reexports::wayland_server::Display;
 use smithay::utils::{DeviceFd, Logical, Physical, Rectangle, Size, Transform};
@@ -191,8 +194,9 @@ type DumbOut = DrmOutput<Rc<RefCell<DumbAllocator>>, DrmDeviceFd, FrameMeta, Drm
 
 /// What a queued frame carries to its page flip (`frame_submitted`), for the frame-times stream (frametimes.rs): the full
 /// screen window's commits when it was queued (`game.last`, its last commit, gives commit_us), whether the frame has a new
-/// one of them, whether a window went to the screen directly, and whether variable refresh was on; and the presentation
-/// feedback the flip answers (present.rs; a frame that is never shown drops it, and each is told it was discarded).
+/// one of them, whether a window went to the screen directly, and whether variable refresh was on; the presentation
+/// feedback the flip answers (present.rs; a frame that is never shown drops it, and each is told it was discarded); and what the
+/// frame is of the session lock (`App::lock_frame`), whose locker is told `locked` once every screen has shown one of it.
 #[derive(Debug)]
 struct FrameMeta {
     game: GameCommits,
@@ -200,6 +204,7 @@ struct FrameMeta {
     direct: bool,
     vrr: bool,
     feedback: Vec<OutputPresentationFeedback>,
+    lock: Option<u64>,
 }
 
 /// A GPU's way of drawing and its screens' manager.
@@ -402,6 +407,10 @@ fn more_since(n: u32) -> String {
     }
 }
 
+/// A screen that could not be switched off is tried again this often (a frame that failed: at the next refresh). Soon enough for
+/// a lock that waits for it (`ANSWER` in state/lock.rs), and no work to speak of for a GPU that never does it.
+const DARK_AGAIN: Duration = Duration::from_millis(100);
+
 /// How long a screen just plugged in waits before its first modeset: a monitor that is hunting between its inputs (or a cable
 /// pushed in) drops its link again within this, and is then never set up and torn down for nothing.
 const SETTLE: Duration = Duration::from_millis(700);
@@ -497,7 +506,7 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
     found.sort_by_key(|(n, _)| !same_gpu(*n, primary));
     let mut outputs = vec![];
     for (node, path) in &found {
-        match device_added(&udev, &handle, *node, path) {
+        match device_added(&udev, &handle, *node, path, &[]) {
             Ok(mut o) => outputs.append(&mut o),
             Err(e) => eprintln!("yggdrasil-compositor: {}: {e}", path.display()),
         }
@@ -515,8 +524,9 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
     crate::screencopy::create_global(&dh);
     crate::capture::create_globals(&dh);
     let mut app = App::new(&dh, first, handle.clone(), event_loop.get_signal(), ping);
-    // the session is ours: logind hears when it locks and unlocks
+    // the session is ours: logind hears when it locks and unlocks, and is asked for a lock screen when a locker died
     app.tell_logind = true;
+    app.lock.asks_logind = true;
     for o in outputs {
         let scale = default_scale_of(&o);
         app.add_output(o, scale);
@@ -615,6 +625,8 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
             // nothing is shown now: a game's fifo updates and the feedback asked for go by the slow pass (present.rs)
             app.session_paused = true;
             app.arm_frame_fallback();
+            // nor is a frame of the lock waited for
+            app.settle_lock();
         }
         SessionEvent::ActivateSession => {
             {
@@ -671,12 +683,9 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
         UdevEvent::Added { device_id, path } => {
             let Ok(node) = DrmNode::from_dev_id(device_id) else { return };
             let h = app.loop_handle.clone();
-            match device_added(&u, &h, node, &path) {
+            match device_added(&u, &h, node, &path, &app.leaving_outputs()) {
                 Ok(outputs) => {
-                    for o in outputs {
-                        let scale = default_scale_of(&o);
-                        app.add_output(o, scale);
-                    }
+                    app.connectors_changed(with_scale(outputs), &[], &[]);
                     // the lid may want the laptop's screen off now
                     device_changed(&u, app, node);
                 }
@@ -768,7 +777,7 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
 
     let u = udev.clone();
     event_loop.run(None, &mut app, |app| {
-        let _ = app.display_handle.flush_clients();
+        app.turn_done();
         control.borrow_mut().tell_watchers(app);
         // input.conf changed (read again when the config files' watch saw it change, or on Settings' `reload`): the devices are
         // set up again
@@ -963,7 +972,7 @@ const USAGE: &str = "outputs, scale NAME S, power NAME on|off, switches, lid ope
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, finger-move ID, \
                      cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, \
-                     paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, ctm, \
+                     paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, locker, ctm, \
                      transform [NAME N], mounted, exit";
 
 /// Two nodes of the same GPU (its card and its render node).
@@ -1133,8 +1142,14 @@ fn has_screen(gpu: &Path, sysfs: &Path) -> bool {
 }
 
 /// A GPU appeared (at start, or plugged in): open it through the seat, choose how it draws, and set up its connected screens.
-/// The new outputs are returned (the caller hands them to the App).
-fn device_added(udev: &Rc<RefCell<Udev>>, handle: &LoopHandle<'static, App>, node: DrmNode, path: &Path) -> Result<Vec<Output>, String> {
+/// Their outputs are returned (the caller hands them to the App); `kept` as in `scan`.
+fn device_added(
+    udev: &Rc<RefCell<Udev>>,
+    handle: &LoopHandle<'static, App>,
+    node: DrmNode,
+    path: &Path,
+    kept: &[Output],
+) -> Result<Vec<Output>, String> {
     let mut b = udev.borrow_mut();
     if b.devices.contains_key(&node) {
         return Ok(vec![]);
@@ -1187,7 +1202,7 @@ fn device_added(udev: &Rc<RefCell<Udev>>, handle: &LoopHandle<'static, App>, nod
     };
     b.devices.insert(node, device);
     drop(b);
-    Ok(scan(udev, node, &[], &[], false).0)
+    Ok(scan(udev, node, &[], kept, false).0)
 }
 
 /// A GPU's DRM device.
@@ -1384,8 +1399,8 @@ fn connector_name(c: &connector::Info) -> String {
 }
 
 /// Look at a GPU's connectors: new connected ones become screens (their outputs are returned), screens whose connector went
-/// are given up, and so are the ones named in `off` (the lid's), their CRTC switched off (their names are returned). A screen
-/// in `kept` (its link went a moment ago, outputs.rs' UNPLUG_GRACE) that is connected again gets its CRTC with the same Output.
+/// are given up, and so are the ones named in `off` (the lid's), their CRTC switched off (they are returned). A screen in `kept`
+/// (its link went, `App::leaving_outputs`) whose monitor is connected again gets its CRTC with the same Output.
 /// With `settle`, a connector just plugged in is set up only once its link stayed for SETTLE; the third value is then when to
 /// look again.
 fn scan(
@@ -1394,7 +1409,7 @@ fn scan(
     off: &[String],
     kept: &[Output],
     settle: bool,
-) -> (Vec<Output>, Vec<String>, Option<Duration>) {
+) -> (Vec<Output>, Vec<Output>, Option<Duration>) {
     let mut b = udev.borrow_mut();
     let Some(dev) = b.devices.get_mut(&node) else { return (vec![], vec![], None) };
     // a connector the device did not have (a DisplayPort hub or dock: MST): Smithay maps a connector's properties only when the
@@ -1421,7 +1436,7 @@ fn scan(
     for c in lost {
         if let Some(s) = dev.screens.remove(&c) {
             eprintln!("yggdrasil-compositor: {} unplugged", s.output.name());
-            gone.push(s.output.name());
+            gone.push(s.output);
         }
     }
     let mut added = vec![];
@@ -1430,8 +1445,10 @@ fn scan(
             continue;
         }
         let name = connector_name(&conn);
-        let back = kept.iter().find(|o| o.name() == name).cloned();
-        if settle && back.is_none() {
+        let monitor = monitor_on(gpu_drm(&dev.gpu), conn.handle());
+        let back = crate::outputs::kept_for(kept, &name, monitor.as_ref()).cloned();
+        let is_back = back.is_some();
+        if settle && !is_back {
             let since = match dev.settling.iter().find(|(h, _)| *h == conn.handle()) {
                 Some((_, t)) => Some(*t),
                 None if !was.contains(&conn.handle()) => {
@@ -1459,7 +1476,7 @@ fn scan(
         let modes = conn.modes().to_vec();
         let preferred = modes.iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)).copied().unwrap_or(modes[0]);
         let output = match back {
-            // back within the grace: the same output (its windows, panels and wl_output), at the mode it had where it still can
+            // back: the same output (its windows, panels and wl_output), at the mode it had where it still can
             Some(o) => {
                 for m in &modes {
                     if !o.modes().contains(&Mode::from(*m)) {
@@ -1469,7 +1486,8 @@ fn scan(
                 o
             }
             None => {
-                let (make, model) = edid_names(drm, conn.handle());
+                let unknown = || "Unknown".to_string();
+                let (make, model) = monitor.as_ref().map_or_else(|| (unknown(), unknown()), |m| (m.make.clone(), m.model.clone()));
                 let (w, h) = conn.size().unwrap_or((0, 0));
                 let o = Output::new(
                     name.clone(),
@@ -1501,6 +1519,9 @@ fn scan(
                 o
             }
         };
+        if let Some(m) = monitor {
+            output.user_data().insert_if_missing(|| m);
+        }
         let offered: Vec<Mode> = modes.iter().map(|m| Mode::from(*m)).collect();
         let had = output.current_mode().and_then(|m| crate::outputs::closest_mode(&offered, m));
         // a new screen starts in the mode Settings' file gives it, so it is not set twice (its own preferred first, then
@@ -1512,7 +1533,9 @@ fn scan(
             want.enabled.then(|| crate::outputs::closest_mode(&offered, want.mode)).flatten()
         };
         let start = had.or_else(ruled).and_then(|m| modes.iter().find(|x| Mode::from(**x) == m).copied()).unwrap_or(preferred);
-        if output.current_mode() != Some(Mode::from(start)) {
+        // (one that is back and finds none like its own stays at it until its first frame, which puts it at this one with its
+        // panels and windows: `follow_mode`, `App::mode_kept`)
+        if output.current_mode() != Some(Mode::from(start)) && (had.is_some() || !is_back) {
             // the mode only: a screen keeps its turn (outputs.rs)
             output.change_current_state(Some(Mode::from(start)), None, None, None);
         }
@@ -1644,34 +1667,13 @@ fn set_up(
     }
 }
 
-/// A GPU's connectors changed (a screen plugged in or out, the lid): screens are added and removed to match. The new ones come
-/// first, so the last screen is never gone in between (the lid opened as the monitor is unplugged).
-/// A screen whose connector went is kept for a moment (outputs.rs: `output_unplugged`) and, back within it, keeps its windows and
-/// panels and gets a CRTC again with nothing else rebuilt; one the lid takes off goes at once.
+/// A GPU's connectors changed (a screen plugged in or out, the lid): its screens are set up or given up to match (`scan`), and
+/// what that comes to for the session is outputs.rs' (`connectors_changed`): a screen whose link went is kept and, back, gets a
+/// CRTC again with nothing else rebuilt; one the lid takes off goes at once.
 fn device_changed(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode) {
     let off = lid_plan(udev, app);
-    let kept = app.leaving_outputs();
-    let (added, gone, again) = scan(udev, node, &off, &kept, true);
-    for o in added {
-        if app.output_back(&o.name()) {
-            eprintln!("yggdrasil-compositor: {} came back: kept as it was", o.name());
-            // it may be at another mode now (scan, when the one it had is no longer offered), which Smithay told XWayland as
-            // the screen's own: X11 programs are told the screens in their pixels again (xwayland.rs)
-            app.follow_scale();
-            continue;
-        }
-        let scale = default_scale_of(&o);
-        app.add_output(o, scale);
-    }
-    for name in gone {
-        if off.contains(&name) {
-            if let Err(e) = app.remove_output(&name) {
-                eprintln!("yggdrasil-compositor: {name}: {e}");
-            }
-        } else {
-            app.output_unplugged(&name);
-        }
-    }
+    let (came, gone, again) = scan(udev, node, &off, &app.leaving_outputs(), true);
+    app.connectors_changed(with_scale(came), &gone, &off);
     // a screen settling: looked at again when it has (one timer at a time)
     let pending = udev.borrow().devices.get(&node).is_none_or(|d| d.rescan_pending);
     if let (Some(d), false) = (again, pending) {
@@ -1697,22 +1699,14 @@ fn lid_plan(udev: &Rc<RefCell<Udev>>, app: &App) -> Vec<String> {
     if !b.switches.lid_closed() {
         return vec![];
     }
-    let screens: Vec<(String, bool)> = b
-        .devices
-        .values()
-        .flat_map(connected)
-        .map(|c| {
-            let name = connector_name(&c);
-            let on = match app.head(&name) {
-                Some(h) => h.enabled,
-                None => {
-                    crate::outputs::want_from_rules(&app.heads.rules, &name, Mode { size: (1, 1).into(), refresh: 0 }, &[], 1.0).enabled
-                }
-            };
-            (name, on)
-        })
-        .collect();
+    let screens: Vec<(String, bool)> =
+        b.devices.values().flat_map(connected).map(|c| connector_name(&c)).map(|name| (name.clone(), app.on_once_set_up(&name))).collect();
     crate::laptop::lid_takes_off(true, &screens)
+}
+
+/// Screens that `scan` found, each with its `default_scale_of`.
+fn with_scale(outputs: Vec<Output>) -> Vec<(Output, f64)> {
+    outputs.into_iter().map(|o| (o.clone(), default_scale_of(&o))).collect()
 }
 
 /// The scale a screen gets when Settings' monitors.lua gives it none: from its size and its own mode (laptop.rs).
@@ -1794,6 +1788,17 @@ fn reset_screen(s: &mut Screen) {
     s.off = false;
     s.last_flip = None;
     s.hold = None;
+}
+
+/// The GPU did not take a frame: the screen shows an older one, but Smithay counts what this one changed as shown and would
+/// find nothing to draw in the next pass, which the session lock would take for its answer. So the screen is to be drawn again
+/// whether anything changes or not, and whole: only that frame says what is on it.
+fn not_taken(s: &mut Screen) {
+    match &s.drm {
+        Out::Gles(o) => o.with_compositor(|c| c.reset_buffer_ages()),
+        Out::Pixman(o) => o.with_compositor(|c| c.reset_buffer_ages()),
+    }
+    s.dirty = true;
 }
 
 /// One screen set up anew: its CRTC cleared, and its next frame sets the mode again and is drawn whole (the way a screen
@@ -1905,39 +1910,41 @@ fn command(udev: &Rc<RefCell<Udev>>, words: &[&str], app: &mut App) -> Option<Re
     })
 }
 
-/// A GPU went: its screens go with it.
+/// A GPU went: its screens go with it, at once.
 fn device_removed(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode) {
     let Some(dev) = udev.borrow_mut().devices.remove(&node) else { return };
     app.loop_handle.remove(dev.token);
-    for s in dev.screens.values() {
-        let _ = app.remove_output(&s.output.name());
-    }
+    let gone: Vec<Output> = dev.screens.values().map(|s| s.output.clone()).collect();
+    app.connectors_changed(vec![], &gone, &gone.iter().map(Output::name).collect::<Vec<_>>());
     app.wake();
 }
 
-/// The screen's make and model from its EDID (the manufacturer's three letters and the monitor name, else the product code).
-fn edid_names(drm: &DrmDevice, conn: connector::Handle) -> (String, String) {
-    let blob = property(drm, conn, "EDID").map(|(_, v)| v).filter(|v| *v != 0);
-    let data = blob.and_then(|b| drm.get_property_blob(b).ok());
-    data.as_deref().and_then(parse_edid).unwrap_or_else(|| ("Unknown".into(), "Unknown".into()))
+/// The monitor on a connector, from its EDID; None when it cannot be read.
+fn monitor_on(drm: &DrmDevice, conn: connector::Handle) -> Option<Monitor> {
+    let blob = property(drm, conn, "EDID").map(|(_, v)| v).filter(|v| *v != 0)?;
+    parse_edid(&drm.get_property_blob(blob).ok()?)
 }
 
-/// Make and model from an EDID block: bytes 8-9 are the manufacturer (three letters of 5 bits), 10-11 the product code; one of
-/// the four 18-byte descriptors from byte 54 may be the monitor's name (tag 0xFC).
-pub fn parse_edid(e: &[u8]) -> Option<(String, String)> {
+/// The monitor of an EDID block: bytes 8-9 are the manufacturer (three letters of 5 bits), 10-11 the product code, 12-15 the
+/// serial number; the four 18-byte descriptors from byte 54 may have the monitor's name (tag 0xFC, else the product code stands
+/// for it) and its serial number in words (0xFF).
+fn parse_edid(e: &[u8]) -> Option<Monitor> {
     if e.len() < 128 || e[..8] != [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0] {
         return None;
     }
     let m = u16::from_be_bytes([e[8], e[9]]);
     let letter = |v: u16| char::from(b'A' + ((v & 0x1f) as u8).saturating_sub(1));
     let make: String = [letter(m >> 10), letter(m >> 5), letter(m)].iter().collect();
-    let name = (0..4).find_map(|i| {
-        let d = &e[54 + i * 18..54 + (i + 1) * 18];
-        (d[0] == 0 && d[1] == 0 && d[3] == 0xfc)
-            .then(|| String::from_utf8_lossy(&d[5..]).split('\n').next().unwrap_or("").trim().to_string())
-    });
-    let model = name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("0x{:04X}", u16::from_le_bytes([e[10], e[11]])));
-    Some((make, model))
+    let words = |tag: u8| {
+        let said = (0..4).find_map(|i| {
+            let d = &e[54 + i * 18..54 + (i + 1) * 18];
+            (d[0] == 0 && d[1] == 0 && d[3] == tag)
+                .then(|| String::from_utf8_lossy(&d[5..]).split('\n').next().unwrap_or("").trim().to_string())
+        });
+        said.unwrap_or_default()
+    };
+    let model = Some(words(0xfc)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("0x{:04X}", u16::from_le_bytes([e[10], e[11]])));
+    Some(Monitor { make, model, serial: (u32::from_le_bytes([e[12], e[13], e[14], e[15]]), words(0xff)) })
 }
 
 /// A mouse, touchpad or TrackPoint: input.conf's settings for it (input.rs) as libinput's own; what is not set goes back to
@@ -2529,14 +2536,26 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
                     // and what passes that drew nothing owed is never shown (their fifo updates: the slow pass's, now)
                     screen.empty_feedback.clear();
                     screen.empty_fifo.clear();
+                    screen.frame_errors.clear();
                 }
-                Err(e) if b.session.is_active() => eprintln!("yggdrasil-compositor: {}: not switched off: {e}", screen.output.name()),
-                Err(_) => (screen.dirty, screen.commit_dirty) = (true, by_commit),
+                Err(e) => {
+                    // tried again until it is dark: it goes on showing what it showed
+                    let now = Instant::now();
+                    (screen.dirty, screen.commit_dirty) = (true, by_commit);
+                    screen.hold = Some(crate::pacing::Hold { until: now + DARK_AGAIN, strict: true, by_game: false });
+                    if let Some(more) = b.session.is_active().then(|| screen.frame_errors.failed(now)).flatten() {
+                        eprintln!("yggdrasil-compositor: {}: not switched off, tried again: {e}{}", screen.output.name(), more_since(more));
+                    }
+                }
             }
         }
         // a program on it that asks for its next frame (a video under a screen saver) gets it from the fallback: this screen
         // never flips, and the last fallback tick stopped once nothing asked
         app.arm_frame_fallback();
+        // dark, it shows nothing of the session: that answers a lock
+        if screen.off {
+            app.lock_frame_shown(&screen.output, app.lock_frame());
+        }
         return None;
     }
     if screen.off {
@@ -2609,7 +2628,8 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
         return None;
     }
     let game_frame = game.count != screen.queued_game;
-    let meta = move |direct, feedback| FrameMeta { game, game_frame, direct, vrr: now_vrr, feedback };
+    let lock = app.lock_frame();
+    let meta = move |direct, feedback| FrameMeta { game, game_frame, direct, vrr: now_vrr, feedback, lock };
     let gpu_async = dev.async_flips;
     let result = match (&mut dev.gpu, &mut screen.drm) {
         (Gpu::Gles { renderer, .. }, Out::Gles(out)) => {
@@ -2697,15 +2717,22 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
             screen.hold = Some(crate::pacing::Hold { until, strict: by_commit, by_game });
             screen.callbacks_due = true;
             screen.empty_fifo.extend(app.showing_fifo(&screen.output));
+            // the screen shows already what this frame would
+            app.lock_frame_shown(&screen.output, lock);
         }
-        // the seat was taken away (a switch to another terminal) before its pause reached us: drawn whole when it comes back
-        Err(e) if e.contains("Permission denied") => (screen.dirty, screen.commit_dirty) = (true, by_commit),
+        // the seat was taken away (a switch to another terminal) before its pause reached us: drawn when it comes back
+        Err(e) if e.contains("Permission denied") => {
+            not_taken(screen);
+            screen.commit_dirty = by_commit;
+        }
         Err(e) => {
+            not_taken(screen);
+            screen.commit_dirty = by_commit;
             if b.session.is_active() {
                 let now = Instant::now();
                 if let Some(more) = screen.frame_errors.failed(now) {
                     eprintln!(
-                        "yggdrasil-compositor: {}: the next frame could not be drawn or handed to the GPU (the screen keeps its last picture, the next frame is tried again): {e}{}",
+                        "yggdrasil-compositor: {}: the next frame could not be drawn or handed to the GPU (the screen keeps its last picture and is drawn again at the next refresh): {e}{}",
                         screen.output.name(),
                         more_since(more)
                     );
@@ -2915,7 +2942,7 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
     let now_mono = app.mono_now();
     let (flip_mono, how) = crate::timing::flip_time(meta.as_ref(), now_mono);
     let flipped = Instant::now().checked_sub(now_mono - flip_mono).unwrap_or_else(Instant::now);
-    let (again, output, record) = {
+    let (again, output, record, lock) = {
         let mut b = udev.borrow_mut();
         let Some(dev) = b.devices.get_mut(&node) else { return };
         let Some(screen) = dev.screens.get_mut(&crtc) else { return };
@@ -2931,8 +2958,11 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
         match &done {
             // nothing was pending: a flip this screen did not ask for (none is expected; not a failure)
             Err(None) => {}
-            Err(Some(e)) if !e.contains(&DrmError::DeviceInactive.to_string()) => {
-                if let Some(more) = screen.flip_errors.failed(Instant::now()) {
+            // the frame queued behind the one that flipped was not taken
+            Err(Some(e)) => {
+                not_taken(screen);
+                let told = !e.contains(&DrmError::DeviceInactive.to_string());
+                if let Some(more) = told.then(|| screen.flip_errors.failed(Instant::now())).flatten() {
                     eprintln!(
                         "yggdrasil-compositor: {}: the page flip finished with an error: {e}{}",
                         screen.output.name(),
@@ -2940,7 +2970,6 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
                     );
                 }
             }
-            Err(_) => {}
             Ok(_) => {
                 screen.flip_errors.clear();
                 dev.errors.clear();
@@ -2948,6 +2977,7 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
         }
         let frame = done.ok();
         let game_frame = frame.as_ref().is_some_and(|f| f.game_frame);
+        let lock = frame.as_ref().and_then(|f| f.lock);
         // the frame-times line, only for a screen someone watches (frametimes.rs)
         let record = app.frame_times.watching(&screen.output.name()).then(|| crate::frametimes::Record {
             seq: meta.map_or(0, |m| m.sequence),
@@ -2988,7 +3018,7 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
         screen.stuck_told = None;
         screen.last_flip = Some(flipped);
         screen.callbacks_due = false;
-        let shown = (screen.dirty, screen.output.clone(), record);
+        let shown = (screen.dirty, screen.output.clone(), record, lock);
         // a screen in the watchdog's note is taken out of it once its flip came (or it was reset meanwhile)
         if b.stuck_noted {
             note_stuck(&mut b, Instant::now());
@@ -2997,6 +3027,7 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
     };
     // with the backend let go: a program's answer may come back into it
     app.send_frames_on(&output, flip_mono);
+    app.lock_frame_shown(&output, lock);
     if let Some(r) = record {
         app.frame_times.push(&output.name(), &r);
     }
@@ -3466,17 +3497,20 @@ mod tests {
         assert!(!wanted(&v(&[])));
     }
 
-    /// An EDID made up for the test: manufacturer "YGG", product 0x1234, a monitor name descriptor.
-    fn edid(name: Option<&str>) -> Vec<u8> {
+    /// An EDID made up for the test: manufacturer "YGG", product 0x1234, serial number 77; a monitor name descriptor, and one
+    /// with a serial number in words.
+    fn edid(name: Option<&str>, serial: Option<&str>) -> Vec<u8> {
         let mut e = vec![0u8; 128];
         e[..8].copy_from_slice(&[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
         let code = |c: u8| (c - b'A' + 1) as u16;
         let m = (code(b'Y') << 10) | (code(b'G') << 5) | code(b'G');
         e[8..10].copy_from_slice(&m.to_be_bytes());
         e[10..12].copy_from_slice(&0x1234u16.to_le_bytes());
-        if let Some(n) = name {
-            let d = &mut e[72..90];
-            d[3] = 0xfc;
+        e[12..16].copy_from_slice(&77u32.to_le_bytes());
+        for (tag, said, at) in [(0xfc, name, 72), (0xff, serial, 90)] {
+            let Some(n) = said else { continue };
+            let d = &mut e[at..at + 18];
+            d[3] = tag;
             let mut text = n.as_bytes().to_vec();
             text.push(b'\n');
             text.resize(13, b' ');
@@ -3486,11 +3520,12 @@ mod tests {
     }
 
     #[test]
-    fn make_and_model_come_from_the_edid() {
-        assert_eq!(parse_edid(&edid(Some("Test Screen"))), Some(("YGG".into(), "Test Screen".into())));
-        assert_eq!(parse_edid(&edid(None)), Some(("YGG".into(), "0x1234".into())), "no name: the product code");
+    fn a_monitor_is_told_by_its_edid() {
+        let monitor = |model: &str, words: &str| Monitor { make: "YGG".into(), model: model.into(), serial: (77, words.into()) };
+        assert_eq!(parse_edid(&edid(Some("Test Screen"), Some("A1B2"))), Some(monitor("Test Screen", "A1B2")));
+        assert_eq!(parse_edid(&edid(None, None)), Some(monitor("0x1234", "")), "no name: the product code; no serial in words");
         assert_eq!(parse_edid(&[0u8; 128]), None, "not an EDID");
-        assert_eq!(parse_edid(&edid(None)[..100]), None, "too short");
+        assert_eq!(parse_edid(&edid(None, None)[..100]), None, "too short");
     }
 
     #[test]
