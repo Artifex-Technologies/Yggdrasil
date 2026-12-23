@@ -134,7 +134,8 @@ Heimdall) is shown there as the names with the ID beside them, small. A click on
 `T` and four digits (with `.` and three more for a sub-technique) is dropped, a name is plain text without control or direction
 characters, at most 120 characters, and at most 8 are shown. The panel turns them into notifications under `name`
 (Settings > Notifications chooses how many; a critical one raised before the sign-in too, once, unless `GET /v1/quarantine` lists
-the file it names in `sha256` as `released`); Settings > Security gets a page named `name` with the state, alerts, new connections,
+the file it names in `sha256` as `released`, or as `immune` with a later `confirmed`); a monitor that raises a critical alert again
+for what it already told gives both the same `since` in its fields, or it pops up again; Settings > Security gets a page named `name` with the state, alerts, new connections,
 the quarantine, the scan, what the automatic scans skip (`scan_exclude`: Settings edits the user's own file itself, keeping its
 comment lines, and leaves a file that is not UTF-8 alone), the declared controls and, while the assistant is contained, a "Restore and release" button, and what the monitor holds in its own quarantine with Release and It's malware. Each part appears only when its key is there.
 

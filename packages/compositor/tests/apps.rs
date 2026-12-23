@@ -405,13 +405,19 @@ struct Monitor {
     addr: String,
     alerts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    raised: std::sync::atomic::AtomicU32,
 }
 
 impl Monitor {
     fn start() -> Monitor {
         use std::io::{BufRead, BufReader, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let m = Monitor { addr: l.local_addr().unwrap().to_string(), alerts: Default::default(), asked: Default::default() };
+        let m = Monitor {
+            addr: l.local_addr().unwrap().to_string(),
+            alerts: Default::default(),
+            asked: Default::default(),
+            raised: Default::default(),
+        };
         let (alerts, asked) = (m.alerts.clone(), m.asked.clone());
         std::thread::spawn(move || {
             for mut s in l.incoming().flatten() {
@@ -440,11 +446,21 @@ impl Monitor {
     }
 
     fn raise(&self, severity: &str, detector: &str, summary: &str) {
+        self.raise_with(severity, detector, summary, "{}");
+    }
+
+    fn raise_with(&self, severity: &str, detector: &str, summary: &str, fields: &str) {
         let mut a = self.alerts.lock().unwrap();
-        let time = format!("2026-12-20T08:00:{:02}Z", a.len());
+        // its own moment, as every alert has
+        let time = format!("2026-12-20T08:00:00.{:09}Z", self.raised.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         a.push(format!(
-            r#"{{"time":"{time}","detector_id":"{detector}","severity":"{severity}","summary":"{summary}","event_kind":"x","event_text":"x"}}"#
+            r#"{{"time":"{time}","detector_id":"{detector}","severity":"{severity}","summary":"{summary}","event_kind":"x","event_text":"x","fields":{fields}}}"#
         ));
+    }
+
+    /// The monitor starts again: its list is empty.
+    fn restart(&self) {
+        self.alerts.lock().unwrap().clear();
     }
 
     /// How often the list was read.
@@ -454,7 +470,8 @@ impl Monitor {
 }
 
 /// YGG-536: critical alerts raised while this account was not signed in pop up once at the sign-in, several as one that opens the
-/// security page; what was there at the very first sign-in, a warning, and what popped up before stay silent.
+/// security page; what was there at the very first sign-in, a warning, and what popped up before stay silent. What still stands
+/// when the monitor starts again is no new alert; the same words about a new event are.
 #[test]
 fn critical_alerts_from_before_the_sign_in_pop_up_once() {
     let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
@@ -500,11 +517,17 @@ fn critical_alerts_from_before_the_sign_in_pop_up_once() {
         }
     };
 
-    monitor.raise("critical", "remote-access", "there before this account's first sign-in");
+    let stands = || {
+        let since = r#"{"since":"2026-12-20T07:00:00.5Z"}"#;
+        monitor.raise_with("critical", "remote-access", "there before this account's first sign-in", since);
+    };
+    stands();
     let p = sign_in();
     silent(&p, "the very first sign-in");
     sign_out(p);
 
+    monitor.restart();
+    stands();
     monitor.raise("critical", "file-watch", "a new file appeared in a watched folder: /etc/made-up");
     monitor.raise("warning", "connection-watch", "a warning");
     monitor.raise("critical", "limbo-guest", "guest made-up started with no firewall policy applied first");
@@ -530,6 +553,21 @@ fn critical_alerts_from_before_the_sign_in_pop_up_once() {
     monitor.raise("critical", "crossview", "a process that hides itself");
     wait_for(&comp, &mut p, 10, "a pop-up while signed in", |c| toast(c).is_some());
     comp.wait(10, "kept", |_| kept().contains("Critical · crossview"));
+    // known only once the list has kept it
+    let state = |name: &str| comp.dir.join("home/.local/state/yggdrasil").join(name);
+    let known = || std::fs::read_to_string(state("security-alerts.json")).unwrap_or_default().matches(',').count() + 1;
+    comp.wait(10, "known", |_| known() == 4);
+    let written = |name: &str| std::fs::metadata(state(name)).unwrap().modified().unwrap();
+    assert!(written("notifications.json") < written("security-alerts.json"));
+    wait_for(&comp, &mut p, 30, "the pop-up gone", |c| toast(c).is_none());
+    // the monitor starts again while the panel runs
+    monitor.restart();
+    stands();
+    silent(&p, "it still stands");
+    monitor.raise("critical", "crossview", "a process that hides itself");
+    wait_for(&comp, &mut p, 10, "the same words about a new event", |c| toast(c).is_some());
+    comp.wait(10, "kept", |_| kept().matches("Critical · crossview").count() == 2);
+    comp.wait(10, "known", |_| known() == 5);
     sign_out(p);
     let p = sign_in();
     silent(&p, "announced twice");

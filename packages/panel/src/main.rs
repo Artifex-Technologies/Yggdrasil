@@ -2827,32 +2827,40 @@ impl State {
     fn on_notif(&mut self, msg: notify::NMsg) {
         match msg {
             notify::NMsg::New(n) => {
-                let n = *n;
-                let (id, urgency) = (n.id, n.urgency);
-                // the app is noted so Settings can offer to mute it
-                let key = n.group_key();
-                yggdrasil_conf::notifyrules::remember_app(&key, if n.app.is_empty() { &key } else { &n.app });
-                let pops = self.pops_up(&n);
-                let sound = n.sound.clone();
-                self.model.notifs.add(n);
-                if self.model.conf.notify_toasts && urgency > 0 && pops {
-                    if self.model.conf.notify_sound {
-                        if let Some(cmd) = notify::sound_command(&sound, notify::sound_player()) {
-                            run(&cmd.iter().map(String::as_str).collect::<Vec<_>>());
-                        }
-                    }
-                    self.toasts.retain(|t| *t != id);
-                    self.toasts.push(id);
-                    while self.toasts.len() > 3 {
-                        self.toasts.remove(0);
-                    }
-                    self.toasts_new.push(id);
-                    self.sync_toasts();
-                }
-                self.dirty = true;
+                self.take_in(*n);
+            }
+            notify::NMsg::Alert(n, kept) => {
+                let _ = kept.send(self.take_in(*n));
             }
             notify::NMsg::Close(id) => self.remove_notif(id, 3),
         }
+    }
+
+    /// Keeps a notification in the list and pops it up; whether the list is written.
+    fn take_in(&mut self, n: notify::Notif) -> bool {
+        let (id, urgency) = (n.id, n.urgency);
+        // the app is noted so Settings can offer to mute it
+        let key = n.group_key();
+        yggdrasil_conf::notifyrules::remember_app(&key, if n.app.is_empty() { &key } else { &n.app });
+        let pops = self.pops_up(&n);
+        let sound = n.sound.clone();
+        let kept = self.model.notifs.add(n);
+        if self.model.conf.notify_toasts && urgency > 0 && pops {
+            if self.model.conf.notify_sound {
+                if let Some(cmd) = notify::sound_command(&sound, notify::sound_player()) {
+                    run(&cmd.iter().map(String::as_str).collect::<Vec<_>>());
+                }
+            }
+            self.toasts.retain(|t| *t != id);
+            self.toasts.push(id);
+            while self.toasts.len() > 3 {
+                self.toasts.remove(0);
+            }
+            self.toasts_new.push(id);
+            self.sync_toasts();
+        }
+        self.dirty = true;
+        kept
     }
 
     /// Takes a notification away for good (reason 2: the user did it, 3: the app asked) and tells its app.
