@@ -574,12 +574,19 @@ impl App {
                     ui.separator();
                 }
                 let counts: Vec<String> = t.counts().iter().map(|(c, n)| format!("{n} {}", c.word())).collect();
-                let mut head = format!("{}  ·  {}", t.started.get(..16).unwrap_or(&t.started).replace('T', " "), counts.join(", "));
-                match t.outcome {
-                    yggdrasil_updates::history::Outcome::Completed => {}
-                    yggdrasil_updates::history::Outcome::Failed => head.push_str("  ·  failed"),
-                    yggdrasil_updates::history::Outcome::Unfinished => head.push_str("  ·  did not finish"),
-                }
+                let when = t.started.get(..16).unwrap_or(&t.started).replace('T', " ");
+                let ended = match t.outcome {
+                    yggdrasil_updates::history::Outcome::Completed => "",
+                    yggdrasil_updates::history::Outcome::Failed => "failed",
+                    yggdrasil_updates::history::Outcome::Unfinished => "did not finish",
+                };
+                let head = |dot: &str, comma: &str| {
+                    let parts = [when.clone(), counts.join(comma), ended.to_string()];
+                    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(dot)
+                };
+                // (egui does not wrap it)
+                let one = head("  ·  ", ", ");
+                let head = if ui::width_of(ui, &one, 14.0) + 30.0 < ui.available_width() { one } else { head("\n", ",\n") };
                 egui::CollapsingHeader::new(RichText::new(head).strong()).id_salt(("upd-hist", i)).show(ui, |ui| {
                     if !t.command.is_empty() {
                         ui.label(RichText::new(&t.command).monospace().size(12.0).color(pal.dim));
@@ -610,13 +617,21 @@ impl App {
         let mut pick: Option<String> = None;
         ui::group(ui, pal, None, |ui| {
             ui::row(ui, pal, true, "Language and region", Some(&l.lang), |ui| {
-                egui::ComboBox::from_id_salt("lang").selected_text(locale_name(&l.lang)).width(260.0).height(360.0).show_ui(ui, |ui| {
-                    for c in &l.available {
-                        if ui.selectable_label(*c == l.lang, format!("{}  ·  {c}", locale_name(c))).clicked() && *c != l.lang {
-                            pick = Some(c.clone());
+                if l.available.is_empty() {
+                    return;
+                }
+                egui::ComboBox::from_id_salt("lang")
+                    .selected_text(locale_name(&l.lang))
+                    .width(260.0_f32.min(ui.available_width()))
+                    .height(360.0)
+                    .show_ui(ui, |ui| {
+                        ui::long_names(ui);
+                        for c in &l.available {
+                            if ui.selectable_label(*c == l.lang, format!("{}  ·  {c}", locale_name(c))).clicked() && *c != l.lang {
+                                pick = Some(c.clone());
+                            }
                         }
-                    }
-                });
+                    });
             });
             if let Some(f) = &l.formats {
                 ui::row(ui, pal, false, "Dates and times", Some(f), |ui| {

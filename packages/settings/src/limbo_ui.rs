@@ -579,8 +579,10 @@ impl Panel {
             let sub = "For a guest whose description names none. 0 is Limbo's own: 2 processors, 4096 MiB";
             ui::row(ui, pal, false, "New guests get", Some(sub), |ui| {
                 ui.add_enabled_ui(!self.busy, |ui| {
-                    ui.add(egui::DragValue::new(&mut cpus).range(0..=64).suffix(" processors"));
-                    ui.add(egui::DragValue::new(&mut mem).range(0..=1 << 20).speed(64).suffix(" MiB"));
+                    ui.add(egui::DragValue::new(&mut cpus).range(0..=64).suffix(" processors"))
+                        .accessible_name("Processors of a new guest");
+                    ui.add(egui::DragValue::new(&mut mem).range(0..=1 << 20).speed(64).suffix(" MiB"))
+                        .accessible_name("Memory of a new guest");
                     let changed = (cpus, mem) != (status.default_cpus, status.default_memory_mb);
                     match defaults_args(cpus, mem) {
                         Ok(args) => {
@@ -718,7 +720,7 @@ impl Panel {
                     ui::line(ui, |ui| {
                         ui.add_space(24.0);
                         let text = self.allow_text.entry(i.name.clone()).or_default();
-                        ui::field(ui, pal, text, "1.1.1.1:udp:53", 240.0, false);
+                        ui::field(ui, pal, text, "1.1.1.1:udp:53", 240.0, false).accessible_name(format!("Addresses {} may reach", i.name));
                         let label = if listed { "Add address" } else { "Use listed addresses" };
                         if ui.add_enabled(editable && !text.trim().is_empty(), egui::Button::new(label)).clicked() {
                             match parse_allowed(text) {
@@ -788,8 +790,8 @@ impl Panel {
             if self.adding {
                 ui::line(ui, |ui| {
                     ui.add_space(12.0);
-                    ui::field(ui, pal, &mut self.lic_name, "A name, e.g. Windows 11 Pro", 220.0, false);
-                    ui::field(ui, pal, &mut self.lic_key, "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX", 300.0, true);
+                    ui::field(ui, pal, &mut self.lic_name, "A name, e.g. Windows 11 Pro", 220.0, false).accessible_name("Name");
+                    ui::field(ui, pal, &mut self.lic_key, "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX", 300.0, true).accessible_name("License key");
                     let ok = !self.lic_name.trim().is_empty() && self.lic_key.trim().len() >= 29 && !self.busy;
                     if ui.add_enabled(ok, egui::Button::new("Add")).clicked() {
                         // the key goes on stdin, never on a command line (every account can read those)
@@ -857,7 +859,7 @@ impl Panel {
                         ui.label("No snapshots yet.");
                     }
                     for sn in l {
-                        ui.horizontal(|ui| {
+                        ui::line(ui, |ui| {
                             ui.label(taken_text(&sn.taken));
                             if ui.add_enabled(!self.busy, egui::Button::new("Go back…")).clicked() {
                                 self.snap_confirm = Some((name.clone(), sn.id.clone(), true));
@@ -869,7 +871,7 @@ impl Panel {
                     }
                     ui.add_space(6.0);
                     let full = l.len() >= MAX_SNAPSHOTS;
-                    ui.horizontal(|ui| {
+                    ui::line(ui, |ui| {
                         let take = ui.add_enabled(!self.busy && !full, egui::Button::new("Take a snapshot now"));
                         let take = if full { take.on_disabled_hover_text("It keeps 8 at most: forget one first") } else { take };
                         if take.clicked() {

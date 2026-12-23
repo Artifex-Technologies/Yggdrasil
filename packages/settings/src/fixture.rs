@@ -42,6 +42,20 @@ pub struct Fixture {
     /// Settings > General > Storage > Free up space: what there is to remove.
     #[serde(default)]
     pub cleanup: Vec<CleanupFixture>,
+    /// Settings > Wi-Fi & Network: the network adapters, whose addresses the windows for joining a network show.
+    #[serde(default)]
+    pub adapters: Vec<AdapterFixture>,
+}
+
+/// One network adapter.
+#[derive(Clone, Debug, Deserialize)]
+pub struct AdapterFixture {
+    /// `wlan0`
+    pub device: String,
+    /// `wifi` or `ethernet`
+    pub kind: String,
+    /// its hardware address
+    pub address: String,
 }
 
 /// One thing that can go: an app's cache, an item of the trash, an old download.
@@ -109,6 +123,17 @@ impl Fixture {
             other => other.to_string(),
         })
     }
+
+    pub fn adapters(&self) -> Vec<yggdrasil_netjoin::mac::Adapter> {
+        let real = |a: &AdapterFixture| yggdrasil_netjoin::mac::Adapter {
+            device: a.device.clone(),
+            kind: a.kind.clone(),
+            address: a.address.clone(),
+            permanent: a.address.clone(),
+            ..Default::default()
+        };
+        self.adapters.iter().map(real).collect()
+    }
 }
 
 #[cfg(test)]
@@ -150,5 +175,8 @@ mod tests {
             // locally administered addresses, or the documentation-style ones below: none from a real place
             assert!(heimdall_macvendor::is_local(&b.bssid) || b.bssid[3..5] == [0xd0, 0xc5], "{}", yggdrasil_wifiscan::mac_text(&b.bssid));
         }
+        // a computer with Wi-Fi has an adapter, whose address is made up too
+        assert!(f.adapters().iter().any(|a| a.kind == "wifi"));
+        assert!(f.adapters().iter().all(|a| a.address.contains(":D0:C5:")), "{:?}", f.adapters);
     }
 }

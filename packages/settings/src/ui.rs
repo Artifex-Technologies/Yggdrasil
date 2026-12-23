@@ -37,7 +37,7 @@ pub fn footnote(ui: &mut egui::Ui, pal: &Palette, text: &str) {
 /// One row: title (and subtitle) on the left, `control` on the right. The control is laid out
 /// first and the text wraps in the space left, so narrow windows never overlap the two. Rows
 /// after the first in a group get a hairline above them. Screen readers hear a control in it that has no name of its own (a
-/// switch, a slider, a drop-down) named after the title (`egui::Ui::name_inputs`: nothing is done while none listens).
+/// switch, a slider, a drop-down, a `field`) named after the title (`egui::Ui::name_inputs`: nothing is done while none listens).
 pub fn row(ui: &mut egui::Ui, pal: &Palette, first: bool, title: &str, subtitle: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
     row_with(
         ui,
@@ -98,7 +98,7 @@ pub fn link_row(
             clicked = r.clicked();
         },
         subtitle,
-        control,
+        |ui| ui.name_inputs(title, control),
     );
     clicked
 }
@@ -353,15 +353,16 @@ pub fn segmented(ui: &mut egui::Ui, pal: &Palette, options: &[&str], selected: u
     let mut clicked = None;
     let rtl = ui.layout().prefer_right_to_left();
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let width = |o: &str| {
+    let width = |o: &&str| {
         let words = ui.painter().layout_no_wrap(o.to_string(), font.clone(), pal.text).size().x;
-        (words + 2.0 * ui.spacing().button_padding.x).max(70.0)
+        (words + 2.0 * ui.spacing().button_padding.x).max(70.0) + GAP
     };
+    let widths: Vec<f32> = options.iter().map(width).collect();
+    own_line(ui, widths.iter().sum::<f32>() + 6.0);
     let room = ui.available_width() - 6.0;
     let mut lines: Vec<Vec<usize>> = vec![];
     let mut left = 0.0;
-    for (i, o) in options.iter().enumerate() {
-        let w = width(o) + GAP;
+    for (i, w) in widths.into_iter().enumerate() {
         match lines.last_mut() {
             Some(line) if w - GAP <= left => line.push(i),
             _ => {
@@ -429,13 +430,14 @@ pub fn dialog<'a>(title: impl Into<String>) -> Dialog<'a> {
     let title = title.into();
     let id = egui::Id::unique(("dialog", &title));
     let window = egui::Window::new(&title).id(id).collapsible(false).resizable(false);
-    Dialog { window, id, title, width: 326.0, lower: 0.0 }
+    Dialog { window, id, title, closes: false, width: 326.0, lower: 0.0 }
 }
 
 pub struct Dialog<'a> {
     window: egui::Window<'a>,
     id: egui::Id,
     title: String,
+    closes: bool,
     width: f32,
     lower: f32,
 }
@@ -443,7 +445,7 @@ pub struct Dialog<'a> {
 impl<'a> Dialog<'a> {
     /// With a close button.
     pub fn open(self, open: &'a mut bool) -> Self {
-        Dialog { window: self.window.open(open), ..self }
+        Dialog { window: self.window.open(open), closes: true, ..self }
     }
 
     /// Lower than the middle, where there is room for that: over another one, which stays in sight.
@@ -457,18 +459,23 @@ impl<'a> Dialog<'a> {
     }
 
     pub fn show(self, ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui)) {
-        let width = self.width.min(ctx.content_rect().width() - 40.0);
-        // a title as wide as the window is no title bar (that has one line): it is the first words inside
+        let room = ctx.content_rect().width() - 40.0;
+        // a title as wide as the window is no title bar (that has one line, cut off where what is under it ends): it is the first
+        // words inside
         let font = egui::TextStyle::Heading.resolve(&ctx.global_style());
-        let title = ctx.fonts_mut(|f| f.layout_no_wrap(self.title.clone(), font, Color32::WHITE)).size().x;
-        let bar = title < ctx.content_rect().width() - 80.0;
+        let title = ctx.fonts_mut(|f| f.layout_no_wrap(self.title.clone(), font, Color32::WHITE)).size();
+        let spacing = ctx.global_style().spacing.item_spacing.x;
+        let bar_width = title.x.ceil() + 2.0 * spacing + if self.closes { title.y + spacing } else { 0.0 };
+        let bar = bar_width < room;
         let below = ctx.memory(|m| m.area_rect(self.id)).map_or(0.0, |r| (ctx.content_rect().height() - r.height()) / 2.0);
         let window = self.window.anchor(egui::Align2::CENTER_CENTER, vec2(0.0, self.lower.min(below).max(0.0)));
         window.title_bar(bar).show(ctx, |ui| {
             // its title and its edges
             over_page(ui, 80.0, |ui| {
-                ui.set_max_width(width);
-                if !bar {
+                ui.set_max_width(self.width.min(room));
+                if bar {
+                    ui.set_min_width(bar_width);
+                } else {
                     ui.heading(self.title);
                 }
                 add(ui);
@@ -517,9 +524,22 @@ pub fn words(ui: &mut egui::Ui, text: RichText) {
         ui.label(text);
         return;
     }
+    if !ui.layout().main_wrap() {
+        // (`line` sees how long it is, and goes on more)
+        ui.add(egui::Label::new(text).extend());
+        return;
+    }
     ui.end_row();
     ui.vertical(|ui| ui.add(egui::Label::new(text).wrap()));
     ui.end_row();
+}
+
+/// In a line that wraps, what is `width` wide goes on the next one rather than over the end of this one, or in what is left there.
+fn own_line(ui: &mut egui::Ui, width: f32) {
+    let left = ui.available_size_before_wrap().x;
+    if ui.layout().main_wrap() && left < width && left < ui.available_width() - 1.0 {
+        ui.end_row();
+    }
 }
 
 /// What stands beside each other where there is room for it, and one under the other where there is not.
@@ -587,6 +607,18 @@ pub fn icon_button(ui: &mut egui::Ui, pal: &Palette, icon: crate::icons::Icon, t
 /// A quiet button for secondary actions.
 pub fn quiet(ui: &mut egui::Ui, pal: &Palette, label: &str) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(label)).fill(pal.hover).corner_radius(CornerRadius::same(8)).min_size(vec2(80.0, 28.0)))
+}
+
+/// A button with `words` on it that opens a menu, whose items are in `add`. To screen readers it is named `name`, and has a menu.
+pub fn menu(ui: &mut egui::Ui, name: &str, words: RichText, add: impl FnOnce(&mut egui::Ui)) {
+    let button = ui.menu_button(words, add).response.accessible_name(name);
+    button.ctx.accesskit_node_builder(button.id, |node| node.set_has_popup(egui::accesskit::HasPopup::Menu));
+}
+
+/// In a drop-down's list, for names of any length: one that is wider than the window goes on in a second line.
+pub fn long_names(ui: &mut egui::Ui) {
+    ui.set_max_width(ui.ctx().content_rect().width() - 40.0);
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
 }
 
 /// A 0–100 % slider with a visible track and an accent fill up to the handle.
@@ -678,9 +710,11 @@ pub fn nav_row_with(
     resp.clicked()
 }
 
-/// A text box that can be seen on a card: dark field, hairline border, rounded. `secret` hides what is typed.
+/// A text box that can be seen on a card: dark field, hairline border, rounded. `secret` hides what is typed. To screen readers
+/// `hint` describes it, as an example of what goes in it is no name: that is its row's title, or `accessible_name`.
 pub fn field(ui: &mut egui::Ui, pal: &Palette, text: &mut String, hint: &str, width: f32, secret: bool) -> egui::Response {
-    egui::Frame::new()
+    own_line(ui, width.min(120.0) + 18.0);
+    let field = egui::Frame::new()
         .fill(pal.bg)
         .stroke(Stroke::new(1.0, pal.border))
         .corner_radius(CornerRadius::same(8))
@@ -690,7 +724,12 @@ pub fn field(ui: &mut egui::Ui, pal: &Palette, text: &mut String, hint: &str, wi
             ui.spacing_mut().interact_size.y = 0.0;
             ui.add(egui::TextEdit::singleline(text).password(secret).hint_text(hint).frame(egui::Frame::NONE).desired_width(width))
         })
-        .inner
+        .inner;
+    field.ctx.accesskit_node_builder(field.id, |node| {
+        node.clear_placeholder();
+        node.set_description(hint);
+    });
+    field
 }
 
 /// egui's button for a colour, and its picker over the page. egui's own (`color_edit_button_srgb`) is as high in every window,

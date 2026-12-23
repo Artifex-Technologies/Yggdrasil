@@ -137,13 +137,16 @@ fn settings(ui: &mut egui::Ui, pal: &Palette, d: &Displays, o: &Output, several:
             ScreenMode::Extend => "A part of the desktop of its own",
         };
         ui::row(ui, pal, next(), "Display mode", Some(sub), |ui| {
-            egui::ComboBox::from_id_salt(format!("mode-{}", o.name)).selected_text(label(&mode)).width(220.0).show_ui(ui, |ui| {
-                for c in &choices {
-                    if ui.selectable_label(*c == mode, label(c)).clicked() && *c != mode {
-                        act = Some(Act::Change(Change::Mode(o.name.clone(), c.clone())));
+            egui::ComboBox::from_id_salt(format!("mode-{}", o.name))
+                .selected_text(label(&mode))
+                .width(220.0_f32.min(ui.available_width()))
+                .show_ui(ui, |ui| {
+                    for c in &choices {
+                        if ui.selectable_label(*c == mode, label(c)).clicked() && *c != mode {
+                            act = Some(Act::Change(Change::Mode(o.name.clone(), c.clone())));
+                        }
                     }
-                }
-            });
+                });
         });
         if !o.enabled {
             ui::row(ui, pal, false, "Connect", Some("As a part of the desktop, to the right of the others"), |ui| {

@@ -35,15 +35,21 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   picker over the page is as high as the window at most and scrolls: `ui::dialog`, `ui::modal` and the colour button all go
   through `ui::over_page`, and nothing else in Settings may put a window over a page (the test below looks for that in the
   sources). In a window lower than 280 points the bar of Free up space is the end of its page, which has no room over it.
+  Where the line at the top has no room for the page's whole name, the page begins with it.
   Test: `src/sizes.rs` lays out every page in windows from 1060 x 720 down to 403 x 176 points (a 1024 x 600 screen at 250 %),
-  and in the small ones of a 1366 x 768 and a 1280 x 800 screen with letters as wide as OpenDyslexic's too (egui's own font made
-  1.7 times larger stands in for it: the font's file is not on every computer). It fails, with the page, the size and the thing,
-  when something is cut off or outside the window at a side, is painted over the sidebar or over other words, or cannot be
-  scrolled to, and when something that can be clicked has no name or lies under another. It finds the pages by itself: each in
+  in half of a 1366 x 768 and of a 1920 x 1080 screen at 250 % (273 x 257 and 384 x 390 points, where a window put to one side
+  goes), and in the small ones of a 1366 x 768 and a 1280 x 800 screen with letters as wide as OpenDyslexic's too (egui's own
+  font made 1.7 times larger stands in for it: the font's file is not on every computer; half a screen is tried in the usual font
+  only). It fails, with the page, the size and the thing, when something is cut off or outside the window at a side, is cut short
+  with dots, is painted over the sidebar or over other words, or cannot be seen whole by scrolling, whether it is out of reach or
+  a box, something painted or another control hides it. It also fails when a control is too small to press or has no name for a
+  screen reader: what is set in it, an example of what goes in it and the unit after a number are none. A row names its control
+  after its title; one outside a row gets its name with `accessible_name`. It finds the pages by itself: each in
   `PAGES`, on each made-up system in `tests/fixtures`, then every page that a row or an (i) opens and what every button ending in
-  "…" asks; it unfolds what is folded and opens every drop-down and colour. What nothing of these leads to is listed in `more`
-  there, and a window over a page that was never laid out fails the test too. A test of the test plants things outside the window
-  in each direction and expects each to be found.
+  "…" asks; it unfolds what is folded and opens every drop-down, menu and colour. A page that looks the same on several of the
+  systems is laid out once. What nothing of these leads to is listed in `more` there, the two small windows with the graphics
+  card's and the processor's readings in `readouts`, and a window over a page that was never laid out fails the test too. A test
+  of the test plants things that are out of the window, hidden or without a name, and expects each to be found.
 - **General** is the page Settings opens on: About, Software Update (below; the system's version beside it), Storage (each disk's use, read when the page opens, and Free up space: [The pages](#the-pages)), Date & Time, Keyboard (Peripherals > Keyboard) and
   Language & Region (`localectl`: the system's language for every account, and a separate format region when there is one).
   About and Date & Time moved here from the sidebar; the search still finds them, and `yggdrasil-settings about`,

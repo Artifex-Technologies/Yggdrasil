@@ -117,6 +117,9 @@ pub fn by_letter<'a>(list: &[&'a AppInfo]) -> Vec<(String, Vec<&'a AppInfo>)> {
     out
 }
 
+/// Over an app whose name imitates another one's.
+const LOOKALIKE: &str = "Look-alike name";
+
 impl App {
     /// Apps, as on a tablet: Default Apps (and the system's optional software) on a card at the top, then every
     /// installed app, A to Z under its letter, with a search.
@@ -145,7 +148,7 @@ impl App {
     fn app_list(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         let Some(apps) = self.data.installed.clone() else { return crate::loading(ui) };
         ui.add_space(14.0);
-        ui::field(ui, pal, &mut self.app_filter, "Search apps", ui.available_width() - 22.0, false);
+        ui::field(ui, pal, &mut self.app_filter, "Search apps", ui.available_width() - 22.0, false).accessible_name("Search apps");
         ui.add_space(6.0);
         ui::line(ui, |ui| {
             ui.label(RichText::new("Sort by").color(pal.dim));
@@ -175,66 +178,66 @@ impl App {
     /// The rows of one card of the list: icon, name and what is known, and restart, close and remove on the right.
     fn app_rows(&self, ui: &mut egui::Ui, pal: &Palette, list: &[&AppInfo], action: &mut Option<(String, &'static str)>) {
         {
-            // the name over what is known of it, in the font there is
-            let line = |size| ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(size)));
-            let height = (2.0 + line(14.0) + ui.spacing().item_spacing.y + line(12.0) + 18.0).max(56.0);
+            // the name over what is known of it, as high as they are; in a narrow window the buttons are under them
+            let space = ui.spacing().item_spacing;
+            let under = ui.available_width() < 320.0;
+            let words = ui.available_width() - 34.0 - 8.0 - space.x - if under { 0.0 } else { 120.0 };
+            let high = |ui: &egui::Ui, text: &str, size: f32, width: f32| {
+                ui.painter().layout(text.to_string(), egui::FontId::proportional(size), pal.text, width).size().y
+            };
             for (i, a) in list.iter().enumerate() {
+                let known = self.known_of(a);
+                let mimics = self.lookalike_warn && yggdrasil_ui::lookalike::check(&a.name).suspicious();
+                let name = if mimics { yggdrasil_ui::lookalike::visible(&a.name) } else { a.name.clone() };
+                // (beside the warning, which has a line of its own where there is little room)
+                let warning = if mimics { ui::width_of(ui, LOOKALIKE, 11.0) + space.x } else { 0.0 };
+                let over = if mimics && under { high(ui, LOOKALIKE, 11.0, words) + space.y } else { 0.0 };
+                let beside = if under { words } else { words - warning };
+                let text = 2.0 + over + high(ui, &name, 14.0, beside) + space.y + high(ui, &known, 12.0, words);
+                let height = (text + 18.0).max(56.0);
                 if i > 0 {
                     let r = ui.available_rect_before_wrap();
                     ui.painter().hline(r.left()..=r.right(), r.top(), Stroke::new(1.0, pal.border));
                 }
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), height + if under { 34.0 } else { 0.0 }), Sense::click());
                 ui::opens_page(&resp, &a.name, None);
                 if resp.hovered() {
                     ui.painter().rect_filled(rect.shrink2(vec2(-6.0, 2.0)), CornerRadius::same(8), pal.hover.gamma_multiply(0.6));
                 }
                 let mut left = ui.new_child(
                     UiBuilder::new()
-                        .max_rect(Rect::from_min_size(rect.min + vec2(0.0, 10.0), vec2(rect.width() - 120.0, height - 20.0)))
+                        .max_rect(Rect::from_min_size(rect.min + vec2(0.0, 10.0), vec2(words + 34.0 + 8.0 + space.x, height - 20.0)))
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
                 app_icon(&mut left, pal, a, 34.0);
                 left.add_space(8.0);
                 left.vertical(|ui| {
                     ui.add_space(2.0);
-                    if self.lookalike_warn && yggdrasil_ui::lookalike::check(&a.name).suspicious() {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Look-alike name").size(11.0).strong().color(pal.amber))
-                                .on_hover_text("Its name imitates another one: open it to see the program it really is");
-                            ui.add(egui::Label::new(RichText::new(yggdrasil_ui::lookalike::visible(&a.name)).size(14.0)).truncate());
-                        });
-                    } else {
-                        ui.add(egui::Label::new(RichText::new(&a.name).size(14.0)).truncate());
+                    let warn = |ui: &mut egui::Ui| {
+                        ui.label(RichText::new(LOOKALIKE).size(11.0).strong().color(pal.amber))
+                            .on_hover_text("Its name imitates another one: open it to see the program it really is");
+                    };
+                    let name = |ui: &mut egui::Ui| drop(ui.add(egui::Label::new(RichText::new(&name).size(14.0)).wrap()));
+                    match (mimics, under) {
+                        (true, false) => {
+                            ui.horizontal(|ui| {
+                                warn(ui);
+                                name(ui);
+                            });
+                        }
+                        (true, true) => {
+                            warn(ui);
+                            name(ui);
+                        }
+                        _ => name(ui),
                     }
-                    let size = self.app_sizes.get(&a.id).map(|b| human(*b)).unwrap_or_default();
-                    let mut bits: Vec<String> = vec![];
-                    if !a.running.is_empty() {
-                        bits.push("Running".into());
-                    }
-                    bits.push(if a.launches > 0 {
-                        format!("opened {} time{} here", a.launches, if a.launches == 1 { "" } else { "s" })
-                    } else {
-                        "not opened from here yet".into()
-                    });
-                    if a.seconds >= 60 {
-                        bits.push(format!("used {}", span(a.seconds)));
-                    }
-                    if !size.is_empty() && size != "0 B" {
-                        bits.push(size);
-                    }
-                    if a.net != NetMode::Allow {
-                        bits.push(match a.net {
-                            NetMode::Block => "no network".into(),
-                            NetMode::Ethernet => "Ethernet only".into(),
-                            NetMode::Ask => "asks before connecting".into(),
-                            _ => "Wi-Fi only".into(),
-                        });
-                    }
-                    ui.add(egui::Label::new(RichText::new(bits.join(" · ")).size(12.0).color(pal.dim)).truncate());
+                    ui.add(egui::Label::new(RichText::new(&known).size(12.0).color(pal.dim)).wrap());
                 });
+                let buttons = if under { rect.bottom() - 36.0 } else { rect.center().y - 15.0 };
                 let mut buttons = ui.new_child(
                     UiBuilder::new()
-                        .max_rect(Rect::from_min_size(pos2(rect.right() - 110.0, rect.center().y - 15.0), vec2(110.0, 30.0)))
+                        .max_rect(Rect::from_min_size(pos2(rect.right() - 110.0, buttons), vec2(110.0, 30.0)))
                         .layout(egui::Layout::right_to_left(egui::Align::Center)),
                 );
                 if icon_button(&mut buttons, pal, Icon::Trash, "Remove", true, true).clicked() {
@@ -251,6 +254,35 @@ impl App {
                 }
             }
         }
+    }
+
+    /// What the list says of an app under its name.
+    fn known_of(&self, a: &AppInfo) -> String {
+        let mut bits: Vec<String> = vec![];
+        if !a.running.is_empty() {
+            bits.push("Running".into());
+        }
+        bits.push(if a.launches > 0 {
+            format!("opened {} time{} here", a.launches, if a.launches == 1 { "" } else { "s" })
+        } else {
+            "not opened from here yet".into()
+        });
+        if a.seconds >= 60 {
+            bits.push(format!("used {}", span(a.seconds)));
+        }
+        let size = self.app_sizes.get(&a.id).map(|b| human(*b)).unwrap_or_default();
+        if !size.is_empty() && size != "0 B" {
+            bits.push(size);
+        }
+        if a.net != NetMode::Allow {
+            bits.push(match a.net {
+                NetMode::Block => "no network".into(),
+                NetMode::Ethernet => "Ethernet only".into(),
+                NetMode::Ask => "asks before connecting".into(),
+                _ => "Wi-Fi only".into(),
+            });
+        }
+        bits.join(" · ")
     }
 
     fn app_list_action(&mut self, ctx: &egui::Context, apps: &[AppInfo], action: Option<(String, &'static str)>) {
@@ -508,7 +540,8 @@ impl App {
                         }
                         ui::row(ui, pal, false, "Add a folder", Some("Type or paste its path, for example ~/Documents"), |ui| {
                             let add = ui::action(ui, pal, "Add").clicked();
-                            ui.add(egui::TextEdit::singleline(&mut self.app_folder).hint_text("~/Documents").desired_width(200.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.app_folder).hint_text("~/Documents").desired_width(200.0))
+                                .accessible_name("Folder to add");
                             if add && !self.app_folder.trim().is_empty() {
                                 let raw = self.app_folder.trim().to_string();
                                 let path = if let Some(rest) = raw.strip_prefix("~/") {

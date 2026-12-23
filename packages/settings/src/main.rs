@@ -1623,7 +1623,7 @@ fn tiling_card(ui: &mut egui::Ui, pal: &Palette, c: &mut workspaces::Conf) -> bo
         .inner_margin(egui::Margin::same(14))
         .show(ui, |ui| {
             ui.vertical(|ui| {
-                ui.set_width(170.0);
+                ui.set_width(ui.available_width().min(170.0));
                 ui.set_min_height(120.0);
                 ui.label(RichText::new("Tiling").size(14.0).color(pal.text));
                 let what =
@@ -1740,6 +1740,8 @@ fn start_page() -> Page {
 
 /// Under this width there is no sidebar beside the page.
 const NARROW: f32 = 800.0;
+/// The sidebar's width.
+const SIDEBAR: f32 = 250.0;
 /// Room kept free in a narrow window's top line, to move the window by.
 const DRAG: f32 = 40.0;
 
@@ -1911,7 +1913,7 @@ impl App {
             self.pages_open = false;
             // Sidebar: search, then the pages.
             egui::Panel::left("pages")
-                .default_size(250.0)
+                .default_size(SIDEBAR)
                 .resizable(false)
                 .frame(egui::Frame::new().fill(pal.sidebar).inner_margin(Margin::symmetric(10, 10)))
                 .show(ui, |ui| self.pages_list(ui, &pal, &ctx, false));
@@ -1931,7 +1933,7 @@ impl App {
             .show(ui, |ui| {
                 // the page's path and its Back button, above the scrolling part so they never scroll out of reach
                 let path = self.path();
-                let mut back = false;
+                let (mut back, mut named) = (false, true);
                 ui.horizontal(|ui| {
                     if narrow {
                         // in one line with the window's buttons: a small window has little height too
@@ -1939,7 +1941,7 @@ impl App {
                         list = Some(self.pages_button(ui, &pal));
                         ui.vertical(|ui| {
                             ui.set_max_width(ui.available_width() - chrome::controls_width() - DRAG);
-                            back = App::nav_header(ui, &pal, &path);
+                            (back, named) = App::nav_header(ui, &pal, &path);
                         });
                     }
                     chrome::drag_area(ui, ui.available_width() - chrome::controls_width());
@@ -1948,7 +1950,7 @@ impl App {
                 if !narrow {
                     ui.scope(|ui| {
                         ui.set_max_width((ui.available_width() - 20.0).min(760.0));
-                        back = App::nav_header(ui, &pal, &path);
+                        (back, named) = App::nav_header(ui, &pal, &path);
                     });
                 } else {
                     ui.skip_ahead_auto_ids(1);
@@ -1964,7 +1966,7 @@ impl App {
                 if !went_back {
                     area = area.vertical_scroll_offset(0.0);
                 }
-                self.last_path = path;
+                self.last_path = path.clone();
                 if self.demo_scroll > 0 {
                     // the preview for pictures: start scrolled to the bottom
                     self.demo_scroll -= 1;
@@ -1974,6 +1976,11 @@ impl App {
                 area.show(ui, |ui| {
                     // Room for the scroll bar on the right, so cards are never cut off under it.
                     ui.set_max_width((ui.available_width() - 20.0).min(760.0));
+                    if named {
+                        ui.skip_ahead_auto_ids(1);
+                    } else {
+                        App::page_name(ui, &path);
+                    }
                     if !self.status.is_empty() {
                         ui.colored_label(pal.red, &self.status);
                     }
@@ -2362,7 +2369,8 @@ impl App {
             }
             ui.add_space(6.0);
             ui::beside(ui, |ui| {
-                ui::field(ui, pal, &mut self.boot_pic, "Your picture: /home/you/Pictures/boot.png", 340.0, false);
+                ui::field(ui, pal, &mut self.boot_pic, "Your picture: /home/you/Pictures/boot.png", 340.0, false)
+                    .accessible_name("Your picture");
                 let ok = std::path::Path::new(self.boot_pic.trim()).is_file();
                 if ui.add_enabled(ok && !busy, egui::Button::new("Use this picture")).clicked() {
                     pick = Some(3);
@@ -2458,7 +2466,8 @@ impl App {
             );
             ui.add_space(6.0);
             ui::beside(ui, |ui| {
-                ui::field(ui, pal, &mut self.splash_pic, "Your picture: /home/you/Pictures/start.png", 340.0, false);
+                ui::field(ui, pal, &mut self.splash_pic, "Your picture: /home/you/Pictures/start.png", 340.0, false)
+                    .accessible_name("Your picture");
                 let ok = std::path::Path::new(self.splash_pic.trim()).is_file();
                 if ui.add_enabled(ok, egui::Button::new("Use this picture")).clicked() {
                     write = Some(("picture", self.splash_pic.trim().to_string()));
@@ -2516,9 +2525,10 @@ impl App {
         });
         for (id, name, about) in DESIGNS {
             ui::group(ui, pal, None, |ui| {
-                ui.horizontal(|ui| {
+                let design = |ui: &mut egui::Ui| {
                     let img = cache.join(format!("{id}.png"));
-                    let (r, _) = ui.allocate_exact_size(vec2(224.0, 126.0), Sense::hover());
+                    let width = ui.available_width().min(224.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
                     ui.painter().rect_filled(r, CornerRadius::same(8), pal.bg);
                     if img.is_file() {
                         ui.put(r, egui::Image::new(format!("file://{}", img.display())).fit_to_exact_size(r.size()).corner_radius(8));
@@ -2538,7 +2548,13 @@ impl App {
                             let _ = std::fs::write(&conf, format!("# Which lock screen design yggdrasil-lock draws (set in Settings > Appearance > Lock screen)\ndesign = {id}\n"));
                         }
                     });
-                });
+                };
+                // the words under the picture where there is no room for them beside it
+                if ui.available_width() < 400.0 {
+                    ui.vertical(design);
+                } else {
+                    ui.horizontal(design);
+                }
             });
         }
     }
@@ -2862,11 +2878,17 @@ impl App {
             _ => pal.dim,
         };
         ui::group(ui, pal, None, |ui| {
-            ui.horizontal(|ui| {
+            let summary = |ui: &mut egui::Ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
                 ui.painter().circle_filled(rect.center(), 6.0, colour(&r.verdict));
-                ui.label(RichText::new(&r.summary).size(16.0).strong());
-            });
+                ui.add(egui::Label::new(RichText::new(&r.summary).size(16.0).strong()).wrap());
+            };
+            // (the point is beside the first of its lines)
+            if ui::width_of(ui, &r.summary, 16.0) < ui.available_width() - 24.0 {
+                ui.horizontal(summary);
+            } else {
+                ui.horizontal_top(summary);
+            }
             if r.connected {
                 let l = &r.link;
                 ui.label(
@@ -2986,20 +3008,24 @@ impl App {
                         ui.label(RichText::new(shown).color(pal.dim));
                         return;
                     }
-                    egui::ComboBox::from_id_salt(("device-kind", &d.mac)).selected_text(shown).width(200.0).show_ui(ui, |ui| {
-                        for k in devices::OWNER_KINDS {
-                            if ui.selectable_label(own && d.owner_kind == k, devices::kind_name(k)).clicked() && !(own && d.owner_kind == k)
-                            {
-                                choose = Some(k);
+                    egui::ComboBox::from_id_salt(("device-kind", &d.mac))
+                        .selected_text(shown)
+                        .width(200.0_f32.min(ui.available_width()))
+                        .show_ui(ui, |ui| {
+                            for k in devices::OWNER_KINDS {
+                                if ui.selectable_label(own && d.owner_kind == k, devices::kind_name(k)).clicked()
+                                    && !(own && d.owner_kind == k)
+                                {
+                                    choose = Some(k);
+                                }
                             }
-                        }
-                        if own {
-                            ui.separator();
-                            if ui.selectable_label(false, format!("{}'s guess", l.monitor)).clicked() {
-                                choose = Some("guess");
+                            if own {
+                                ui.separator();
+                                if ui.selectable_label(false, format!("{}'s guess", l.monitor)).clicked() {
+                                    choose = Some("guess");
+                                }
                             }
-                        }
-                    });
+                        });
                 });
             });
             if let Some(k) = choose {
@@ -3481,7 +3507,7 @@ impl App {
                 if ui::action(ui, pal, "Install").clicked() && !self.icon_src.trim().is_empty() {
                     icon_install = Some(self.icon_src.trim().to_string());
                 }
-                ui.add(egui::TextEdit::singleline(&mut self.icon_src).hint_text("~/Downloads/pack.tar.gz, pack.apk or https://...").desired_width((ui.available_width() - 10.0).clamp(160.0, 340.0)));
+                ui.add(egui::TextEdit::singleline(&mut self.icon_src).hint_text("~/Downloads/pack.tar.gz, pack.apk or https://...").desired_width((ui.available_width() - 10.0).clamp(160.0, 340.0))).accessible_name("Icon pack to install");
             });
             });
             ui::group(ui, pal, Some("Pointer"), |ui| {
@@ -4902,17 +4928,17 @@ impl App {
                         }
                     }
                     controls::Value::Choice { options, current } => {
-                        egui::ComboBox::from_id_salt(("choice", c.id.clone())).selected_text(current.as_str()).width(220.0).show_ui(
-                            ui,
-                            |ui| {
+                        egui::ComboBox::from_id_salt(("choice", c.id.clone()))
+                            .selected_text(current.as_str())
+                            .width(220.0_f32.min(ui.available_width()))
+                            .show_ui(ui, |ui| {
                                 for o in options {
                                     if ui.selectable_label(o == current, o).clicked() {
                                         let (c, o) = (c.clone(), o.clone());
                                         todo = Some(Box::new(move || controls::set_choice(&c, &o)));
                                     }
                                 }
-                            },
-                        );
+                            });
                     }
                     controls::Value::Action => {
                         if ui::quiet(ui, pal, "Run").clicked() {
@@ -4942,16 +4968,19 @@ impl App {
                     }
                 });
                 ui::row(ui, pal, n == 0, k.name, Some(k.what), |ui| {
-                    egui::ComboBox::from_id_salt(("default-app", r.kind)).selected_text(shown).width(200.0).show_ui(ui, |ui| {
-                        if r.choices.is_empty() {
-                            ui.label("No installed program says it can open these");
-                        }
-                        for c in &r.choices {
-                            if ui.selectable_label(c.id == r.current, &c.name).clicked() {
-                                pick = Some((r.kind, c.id.clone()));
+                    egui::ComboBox::from_id_salt(("default-app", r.kind))
+                        .selected_text(shown)
+                        .width(200.0_f32.min(ui.available_width()))
+                        .show_ui(ui, |ui| {
+                            if r.choices.is_empty() {
+                                ui.label("No installed program says it can open these");
                             }
-                        }
-                    });
+                            for c in &r.choices {
+                                if ui.selectable_label(c.id == r.current, &c.name).clicked() {
+                                    pick = Some((r.kind, c.id.clone()));
+                                }
+                            }
+                        });
                 });
             }
         });
@@ -5995,7 +6024,8 @@ fn page_shortcuts(ui: &mut egui::Ui, pal: &Palette) {
         let qid = egui::Id::unique("shortcut-search");
         let mut query = ui.data_mut(|d| d.get_temp::<String>(qid)).unwrap_or_default();
         ui::beside(ui, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search shortcuts").desired_width(320.0));
+            let search = egui::TextEdit::singleline(&mut query).hint_text("Search shortcuts").desired_width(320.0);
+            ui.add(search).accessible_name("Search shortcuts");
             ui.label(RichText::new("Win + / shows them all on a card").color(pal.dim));
         });
         ui.data_mut(|d| d.insert_temp(qid, query.clone()));
@@ -6253,9 +6283,9 @@ fn notify_rules(ui: &mut egui::Ui, pal: &Palette) {
         );
         if rules.quiet {
             ui::row(ui, pal, false, "From and to", Some("24-hour times, e.g. 22:00 to 07:00 (past midnight is fine)"), |ui| {
-                let r2 = ui::field(ui, pal, &mut to, "07:00", 60.0, false);
+                let r2 = ui::field(ui, pal, &mut to, "07:00", 60.0, false).accessible_name("To");
                 ui.label("to");
-                let r1 = ui::field(ui, pal, &mut from, "22:00", 60.0, false);
+                let r1 = ui::field(ui, pal, &mut from, "22:00", 60.0, false).accessible_name("From");
                 if r1.lost_focus() || r2.lost_focus() {
                     if let (Some(f), Some(t)) = (parse_time(&from), parse_time(&to)) {
                         (rules.quiet_from, rules.quiet_to) = (f, t);

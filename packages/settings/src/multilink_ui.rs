@@ -475,7 +475,7 @@ impl Panel {
                         ui::line(ui, |ui| {
                             ui.add_space(12.0);
                             let hint = if fam == 4 { "9.9.9.9:443, 1.1.1.1:443" } else { "[2620:fe::fe]:443" };
-                            ui::field(ui, pal, &mut self.probes_text, hint, 320.0, false);
+                            ui::field(ui, pal, &mut self.probes_text, hint, 320.0, false).accessible_name(title);
                             if ui.add_enabled(!self.busy, egui::Button::new("Save")).clicked() {
                                 want = Some(vec!["probes".into(), fam.to_string(), self.probes_text.split_whitespace().collect()]);
                                 self.probes_open = None;

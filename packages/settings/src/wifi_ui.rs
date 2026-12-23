@@ -178,22 +178,23 @@ pub(crate) fn address_choice(ui: &mut egui::Ui, pal: &Palette, r: &mut Request, 
     let seen = yggdrasil_netjoin::mac::seen_by_network(&n.addresses, n.private_wifi, r.real_address);
     let many = seen.len() > 1;
     for (label, mac) in seen {
-        ui.horizontal(|ui| match mac {
-            Some(m) => {
-                let what = if many { format!("{label}: address (MAC) {m}") } else { format!("This computer's Wi-Fi address (MAC): {m}") };
-                ui.label(RichText::new(what).color(pal.dim));
-                if ui::quiet(ui, pal, "Copy").clicked() {
-                    ui.ctx().copy_text(m);
+        let what = match &mac {
+            Some(m) if many => format!("{label}: address (MAC) {m}"),
+            Some(m) => format!("This computer's Wi-Fi address (MAC): {m}"),
+            None if many => format!("{label}: a private address of its own for this network"),
+            None => "A private address of its own for this network (made as it joins)".to_string(),
+        };
+        ui.scope(|ui| {
+            // on one line, wider than the rest of the window, where Settings is wide enough for that
+            ui.set_max_width(ui.ctx().content_rect().width() - 40.0);
+            ui::line(ui, |ui| {
+                ui::words(ui, RichText::new(what).color(pal.dim));
+                if let Some(m) = mac {
+                    if ui::quiet(ui, pal, "Copy").clicked() {
+                        ui.ctx().copy_text(m);
+                    }
                 }
-            }
-            None => {
-                let what = if many {
-                    format!("{label}: a private address of its own for this network")
-                } else {
-                    "A private address of its own for this network (made as it joins)".to_string()
-                };
-                ui.label(RichText::new(what).color(pal.dim));
-            }
+            });
         });
     }
 }

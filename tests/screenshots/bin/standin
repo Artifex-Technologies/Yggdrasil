@@ -5,12 +5,22 @@ case "$(basename "$0") $*" in
 "nvidia-smi --query-gpu=name,utilization.gpu,clocks.gr,memory.used,memory.total --format=csv,noheader,nounits")
   # Fylgja's graphics card: the same made-up GeForce RTX 2080 Ti as the Task Manager's NVML stand-in (tests/screenshots/nvml)
   echo 'NVIDIA GeForce RTX 2080 Ti, 23, 1635, 3277, 11264' ;;
+"nvidia-smi --id=0 --query-gpu=temperature.gpu"*)
+  # three readings of a hot card for Settings' page of it
+  printf '%s\n' "82, 251.30, 260.00, 1905, 7000, 2160, 7000, 98, 10874, 11264, 100, 0x64" "83, 259.71, 260.00, 1890, 7000, 2160, 7000, 100, 10874, 11264, 100, 0x64" \
+    "83, 258.02, 260.00, 1890, 7000, 2160, 7000, 100, 10874, 11264, 100, 0x64" ;;
 "snapper --jsonout -c root list")
   echo '{"root":[{"number":0,"type":"single","date":"","description":"current"},{"number":41,"type":"pre","date":"2026-11-09 18:02:11","description":"pacman -Syu","cleanup":"number"},{"number":42,"type":"post","date":"2026-11-09 18:04:37","description":"pacman -Syu","cleanup":"number"},{"number":43,"type":"single","date":"2026-11-10 21:15:00","description":"Before trying the new driver","cleanup":"","userdata":{"important":"yes"}},{"number":44,"type":"single","date":"2026-11-12 03:00:00","description":"timeline","cleanup":"timeline"}]}' ;;
 "sarina fleet-status --json")
   # the Agents picture's made-up fleet (written by scripts/screenshots.sh's agents_demo); none before it
   [ -f "$HOME/.local/state/agents-demo/fleet.json" ] && exec cat "$HOME/.local/state/agents-demo/fleet.json"
   exit 1 ;;
+"fc-list "*)
+  # the fonts there are: the first one's file is there in the test of every page, the others have no sample to show
+  printf '%s\t%s\t%s\t0\n' "Example Sans" Regular "$HOME/.local/share/fonts/ExampleSans.ttf" "Example Mono" Regular /nonexistent/ExampleMono.ttf \
+    "Example Sans" Bold /nonexistent/ExampleSans-Bold.ttf "Example Serif Condensed with a Rather Long Name" Regular /nonexistent/ExampleSerif.ttf \
+    "Example Handwriting" Regular "$HOME/.local/share/fonts/ExampleHandwriting.ttf" ;;
+"heimdall-fileguard --help") printf '  heimdall-fileguard %s\n' scan extract ;;
 "systemctl "*) exit 0 ;;
 "heimdall-strip --can "*) exit 0 ;;
 *) exit 1 ;;

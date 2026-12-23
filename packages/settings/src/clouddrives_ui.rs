@@ -514,7 +514,8 @@ impl Panel {
                 ui.add_space(8.0);
                 ui.add_enabled_ui(!running, |ui| {
                     let width = 260.0_f32.min(ui.available_width());
-                    egui::ComboBox::from_id_salt("cloud-add-what").selected_text(current).width(width).height(400.0).show_ui(ui, |ui| {
+                    let what = egui::ComboBox::from_id_salt("cloud-add-what").selected_text(current).width(width).height(400.0);
+                    let what = what.show_ui(ui, |ui| {
                         // the providers and rclone's own remotes only with rclone (and a remote not listed yet); without it, the
                         // sync app's folder alone
                         if rclone {
@@ -540,6 +541,7 @@ impl Panel {
                             picked = Some(Choice::Folder);
                         }
                     });
+                    what.response.accessible_name("What to add");
                 });
             });
             match picked {
@@ -582,11 +584,12 @@ impl Panel {
                 let mut pick = cur.clone();
                 ui.horizontal(|ui| {
                     ui.label("Remote");
-                    egui::ComboBox::from_id_salt("cloud-existing").selected_text(pick.clone()).show_ui(ui, |ui| {
+                    let remote = egui::ComboBox::from_id_salt("cloud-existing").selected_text(pick.clone()).show_ui(ui, |ui| {
                         for r in &existing {
                             ui.selectable_value(&mut pick, r.name.clone(), format!("{} ({})", r.name, cd::provider_label(&r.provider)));
                         }
                     });
+                    remote.response.accessible_name("Remote");
                 });
                 if pick != *cur {
                     f.choice = Some(Choice::Existing(pick.clone()));
@@ -595,13 +598,15 @@ impl Panel {
             } else {
                 ui.horizontal(|ui| {
                     ui.label("Name");
-                    ui.add_enabled_ui(!running && !proton, |ui| ui::field(ui, pal, &mut f.name, "Name", 220.0, false));
+                    let name = ui.add_enabled_ui(!running && !proton, |ui| ui::field(ui, pal, &mut f.name, "Name", 220.0, false));
+                    name.inner.accessible_name("Name");
                 });
             }
             ui.horizontal(|ui| {
-                ui.label(if choice == Choice::Folder { "Folder" } else { "Mounted at" });
+                let what = if choice == Choice::Folder { "Folder" } else { "Mounted at" };
+                ui.label(what);
                 let r = ui.add_enabled_ui(!running && !proton, |ui| ui::field(ui, pal, &mut f.folder, "~/Cloud/Name", 320.0, false)).inner;
-                if r.changed() {
+                if r.accessible_name(what).changed() {
                     f.folder_edited = true;
                 }
             });

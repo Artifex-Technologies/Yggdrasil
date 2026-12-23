@@ -655,13 +655,17 @@ impl State {
                 "Layout",
                 Some("For every account on this computer, and the sign-in screen; asks for your password"),
                 |ui| {
-                    egui::ComboBox::from_id_salt("kb-layout").width(240.0).selected_text(name(&now.layout)).show_ui(ui, |ui| {
-                        for (code, desc) in layouts.iter() {
-                            if ui.selectable_label(*code == now.layout, desc).clicked() && *code != now.layout {
-                                chosen = Some((code.clone(), String::new()));
+                    egui::ComboBox::from_id_salt("kb-layout")
+                        .width(240.0_f32.min(ui.available_width()))
+                        .selected_text(name(&now.layout))
+                        .show_ui(ui, |ui| {
+                            ui::long_names(ui);
+                            for (code, desc) in layouts.iter() {
+                                if ui.selectable_label(*code == now.layout, desc).clicked() && *code != now.layout {
+                                    chosen = Some((code.clone(), String::new()));
+                                }
                             }
-                        }
-                    });
+                        });
                 },
             );
             let mine: Vec<&(String, String, String)> = variants.iter().filter(|(_, l, _)| *l == now.layout).collect();
@@ -674,16 +678,20 @@ impl State {
                     }
                 };
                 ui::row(ui, pal, false, "Variant", Some("Dvorak, Colemak, international and the like"), |ui| {
-                    egui::ComboBox::from_id_salt("kb-variant").width(240.0).selected_text(vname(&now.variant)).show_ui(ui, |ui| {
-                        if ui.selectable_label(now.variant.is_empty(), "Standard").clicked() && !now.variant.is_empty() {
-                            chosen = Some((now.layout.clone(), String::new()));
-                        }
-                        for (code, _, desc) in &mine {
-                            if ui.selectable_label(*code == now.variant, desc).clicked() && *code != now.variant {
-                                chosen = Some((now.layout.clone(), code.clone()));
+                    egui::ComboBox::from_id_salt("kb-variant")
+                        .width(240.0_f32.min(ui.available_width()))
+                        .selected_text(vname(&now.variant))
+                        .show_ui(ui, |ui| {
+                            ui::long_names(ui);
+                            if ui.selectable_label(now.variant.is_empty(), "Standard").clicked() && !now.variant.is_empty() {
+                                chosen = Some((now.layout.clone(), String::new()));
                             }
-                        }
-                    });
+                            for (code, _, desc) in &mine {
+                                if ui.selectable_label(*code == now.variant, desc).clicked() && *code != now.variant {
+                                    chosen = Some((now.layout.clone(), code.clone()));
+                                }
+                            }
+                        });
                 });
             }
         });

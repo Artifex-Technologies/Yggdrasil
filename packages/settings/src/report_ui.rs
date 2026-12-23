@@ -71,22 +71,20 @@ impl ReportUi {
 
     fn form(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         ui.label(RichText::new("What is it about?").strong());
-        egui::ComboBox::from_id_salt("report-area").width(300.0_f32.min(ui.available_width())).selected_text(AREAS[self.area]).show_ui(
-            ui,
-            |ui| {
-                for (i, a) in AREAS.iter().enumerate() {
-                    ui.selectable_value(&mut self.area, i, *a);
-                }
-            },
-        );
+        let area = egui::ComboBox::from_id_salt("report-area").width(300.0_f32.min(ui.available_width())).selected_text(AREAS[self.area]);
+        let area = area.show_ui(ui, |ui| {
+            for (i, a) in AREAS.iter().enumerate() {
+                ui.selectable_value(&mut self.area, i, *a);
+            }
+        });
+        area.response.accessible_name("What is it about?");
         ui.add_space(8.0);
         ui.label(RichText::new("What happened?").strong());
-        let text = ui.add(
-            egui::TextEdit::multiline(&mut self.text)
-                .hint_text("What you did, what happened, and what you expected instead")
-                .desired_rows(5)
-                .desired_width(f32::INFINITY),
-        );
+        let text = egui::TextEdit::multiline(&mut self.text)
+            .hint_text("What you did, what happened, and what you expected instead")
+            .desired_rows(5)
+            .desired_width(f32::INFINITY);
+        let text = ui.add(text).accessible_name("What happened?");
         if std::mem::take(&mut self.focus) {
             text.request_focus();
         }
@@ -189,7 +187,8 @@ impl ReportUi {
                     ui.ctx().copy_text(made.message.clone());
                 }
             });
-            ui.add(egui::TextEdit::multiline(&mut made.message.as_str()).desired_rows(4).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::multiline(&mut made.message.as_str()).desired_rows(4).desired_width(f32::INFINITY))
+                .accessible_name("Message");
         } else {
             ui.add(egui::Label::new("Send this file to whoever helps you with this computer.").wrap());
         }
@@ -233,7 +232,7 @@ impl ReportUi {
 fn copy_line(ui: &mut egui::Ui, pal: &Palette, title: &str, value: &str) {
     ui::line(ui, |ui| {
         ui.add_sized(vec2(60.0, 18.0), egui::Label::new(RichText::new(title).color(pal.dim)));
-        ui.add(egui::TextEdit::singleline(&mut &*value).desired_width(280.0));
+        ui.add(egui::TextEdit::singleline(&mut &*value).desired_width(280.0)).accessible_name(title);
         if ui::quiet(ui, pal, "Copy").clicked() {
             ui.ctx().copy_text(value.to_string());
         }
