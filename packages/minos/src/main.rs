@@ -9,6 +9,8 @@ mod cloudside;
 mod icons;
 mod refused;
 mod settings_win;
+#[cfg(test)]
+mod slow_tests;
 mod statusbar;
 mod topbar;
 mod transfers;
@@ -23,6 +25,7 @@ use minos_core::columns::{self, ListColumn};
 use minos_core::commandbar;
 use minos_core::devices;
 use minos_core::grouping::{self, GroupBy};
+use minos_core::later;
 use minos_core::listing::{self, Entry, Sort, SortKey};
 use minos_core::places::{self, CloudPlace, CloudState};
 use minos_core::preview::{self, Body, PreviewData};
@@ -91,6 +94,7 @@ struct StripJob {
 type Probes = Arc<std::sync::Mutex<HashMap<PathBuf, ((u64, Option<std::time::SystemTime>), Option<bool>)>>>;
 const AUDIO_PROBES_ID: &str = "minos-audio-probes";
 const STRIP_PROBES_ID: &str = "minos-strip-probes";
+const RUN_PROBES_ID: &str = "minos-run-probes";
 
 /// The answer `ask` gave for this file as it is now, or None while it is asked (on a thread, the first time).
 fn probe(ui: &egui::Ui, id: &str, path: &Path, stamp: (u64, Option<std::time::SystemTime>), ask: fn(&Path) -> bool) -> Option<bool> {
@@ -115,6 +119,14 @@ fn probe(ui: &egui::Ui, id: &str, path: &Path, stamp: (u64, Option<std::time::Sy
     }
 }
 
+/// A copy that was finished just when its job was stopped goes too (what a failed one left, its own thread took away).
+fn drop_finished_copy<T, E>(r: &Result<T, E>, stopped: bool, out: &Path) {
+    if stopped && r.is_ok() {
+        let out = out.to_path_buf();
+        std::thread::spawn(move || std::fs::remove_file(out));
+    }
+}
+
 /// The Privacy part of a file's menu (privacy.rs): nothing is read until the menu is open on the file; then its first bytes, and
 /// for a video ffprobe (3 s at most), and heimdall-strip --can, on threads. While those run the entries show greyed.
 fn privacy_menu(ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>) {
@@ -123,8 +135,7 @@ fn privacy_menu(ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>) {
     if !scrub && !strip {
         return;
     }
-    let Ok(meta) = std::fs::metadata(&e.path) else { return };
-    let stamp = (meta.len(), meta.modified().ok());
+    let stamp = (e.size, e.modified);
     let has_audio =
         if scrub { probe(ui, AUDIO_PROBES_ID, &e.path, stamp, |p| privacy::has_audio(p, Duration::from_secs(3))) } else { Some(false) };
     let strippable =
@@ -184,9 +195,11 @@ fn uri_list(paths: &[PathBuf]) -> String {
 }
 
 /// The files a clipboard's text names (file:// addresses, or plain absolute paths, one per line; GNOME's "copy"/"cut" first
-/// line is skipped), those that exist. Empty when the text is not a list of files.
+/// line is skipped), those that exist (one on a drive that may stall is not looked for: the copy says when it is gone). Empty
+/// when the text is not a list of files.
 fn paths_from_clipboard(text: &str) -> Vec<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
+    let mounts = places::mountinfo();
     let mut out = Vec::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && *l != "copy" && *l != "cut" && !l.starts_with('#')) {
         let path = if let Some(rest) = line.strip_prefix("file://") {
@@ -212,7 +225,7 @@ fn paths_from_clipboard(text: &str) -> Vec<PathBuf> {
         } else {
             return Vec::new(); // text that is not a list of files
         };
-        if path.exists() {
+        if places::may_stall_in(&mounts, &path) || path.exists() {
             out.push(path);
         }
     }
@@ -221,7 +234,13 @@ fn paths_from_clipboard(text: &str) -> Vec<PathBuf> {
 
 fn same_drive(src: Option<&PathBuf>, dest: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    match (src.and_then(|s| s.parent()).and_then(|p| std::fs::metadata(p).ok()), std::fs::metadata(dest).ok()) {
+    let src = src.and_then(|s| s.parent());
+    let (from, to) = (src.and_then(places::drive_of), places::drive_of(dest));
+    // a drive that may stall is told by where it is mounted
+    if [&from, &to].into_iter().flatten().any(|(_, stalls)| *stalls) {
+        return from == to;
+    }
+    match (src.and_then(|p| std::fs::metadata(p).ok()), std::fs::metadata(dest).ok()) {
         (Some(a), Some(b)) => a.dev() == b.dev(),
         _ => false,
     }
@@ -324,6 +343,8 @@ enum Action {
     ToggleSplit,
     SetView(ViewMode),
     ProtonConnect,
+    /// Connect goes on: whether rclone has the `proton` remote.
+    ProtonStart(bool),
     RetrySync(PathBuf),
     /// Proton Drive: download files and folders to this computer.
     Download(Vec<PathBuf>),
@@ -472,7 +493,13 @@ const LISTING_WAIT: Duration = Duration::from_millis(150);
 
 impl TabView {
     fn new(path: PathBuf, pinned: bool, sort: Sort, hidden: bool) -> Self {
-        let mut t = Self {
+        let mut t = Self::unlisted(path, pinned);
+        t.reload(sort, hidden);
+        t
+    }
+
+    fn unlisted(path: PathBuf, pinned: bool) -> Self {
+        Self {
             tab: Tab { history: History::new(path), pinned },
             entries: vec![],
             error: None,
@@ -494,9 +521,7 @@ impl TabView {
             edit_fresh: false,
             pending: None,
             listed: None,
-        };
-        t.reload(sort, hidden);
-        t
+        }
     }
 
     /// What the list shows: the search results, or the folder's entries.
@@ -531,6 +556,11 @@ impl TabView {
     }
 
     fn reload(&mut self, sort: Sort, _hidden: bool) {
+        self.reload_within(LISTING_WAIT, sort);
+    }
+
+    /// `wait`: how long the window waits for the list; not at all for a tab behind another, whose list comes in later.
+    fn reload_within(&mut self, wait: Duration, sort: Sort) {
         let dir = self.dir();
         self.address = dir.to_string_lossy().into_owned();
         self.pending = None;
@@ -538,10 +568,12 @@ impl TabView {
         if places::is_this_pc(&dir) {
             // The physical disks; with no lsblk, the mounted drives as before.
             let disks = places::disks();
-            self.entries = if disks.is_empty() { listing::drive_entries(&places::drives()) } else { listing::disk_entries(&disks) };
-            self.error = None;
-            self.selected.clear();
-            return;
+            if !disks.is_empty() {
+                self.entries = listing::disk_entries(&disks);
+                self.error = None;
+                self.selected.clear();
+                return;
+            }
         }
         if let Some(name) = places::disk_name(&dir) {
             // One disk: its partitions.
@@ -572,9 +604,10 @@ impl TabView {
         let (tx, rx) = channel();
         let d = dir.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(listing::read_dir(&d));
+            // the mounted drives too: each is asked how full it is
+            let _ = tx.send(if places::is_this_pc(&d) { Ok(listing::drive_entries(&places::drives())) } else { listing::read_dir(&d) });
         });
-        match rx.recv_timeout(LISTING_WAIT) {
+        match rx.recv_timeout(wait) {
             Ok(listed) => self.take_listing(listed, dir, sort),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 // the same folder again (a refresh) keeps what it showed until the new listing is in
@@ -595,7 +628,9 @@ impl TabView {
     fn take_listing(&mut self, listed: std::io::Result<Vec<Entry>>, dir: PathBuf, sort: Sort) {
         match listed {
             Ok(mut e) => {
-                listing::sort_entries(&mut e, sort);
+                if !places::is_virtual(&dir) {
+                    listing::sort_entries(&mut e, sort);
+                }
                 self.entries = e;
                 self.error = None;
             }
@@ -657,19 +692,17 @@ impl TabView {
     fn poll_search(&mut self) {
         let (Some(s), Some(res)) = (&self.search, &mut self.results) else { return };
         let root = self.search_root.clone();
-        while let Ok(p) = s.rx.try_recv() {
-            if let Ok(m) = std::fs::metadata(&p) {
-                res.push(Entry {
-                    name: display_relative(&root, &p),
-                    hidden: false,
-                    is_dir: m.is_dir(),
-                    size: if m.is_dir() { 0 } else { m.len() },
-                    modified: m.modified().ok(),
-                    created: m.created().ok(),
-                    path: p,
-                    usage: None,
-                });
-            }
+        while let Ok((p, m)) = s.rx.try_recv() {
+            res.push(Entry {
+                name: display_relative(&root, &p),
+                hidden: false,
+                is_dir: m.is_dir(),
+                size: if m.is_dir() { 0 } else { m.len() },
+                modified: m.modified().ok(),
+                created: m.created().ok(),
+                path: p,
+                usage: None,
+            });
         }
     }
 }
@@ -690,13 +723,26 @@ impl Pane {
             .iter()
             // a tab on a drive that may stall is kept unasked: looking whether it is still a folder waited on the drive
             .filter(|t| places::may_stall(&t.path) || t.path.is_dir() || places::is_virtual(&t.path))
-            .map(|t| TabView::new(t.path.clone(), t.pinned, sort, hidden))
+            .map(|t| TabView::unlisted(t.path.clone(), t.pinned))
             .collect();
         if tabs.is_empty() {
-            tabs.push(TabView::new(fallback, false, sort, hidden));
+            tabs.push(TabView::unlisted(fallback, false));
         }
         let active = active.min(tabs.len() - 1);
-        Self { tabs, active, sort, watch: None, unwatched: None }
+        let mut pane = Self { tabs, active, sort, watch: None, unwatched: None };
+        pane.reload(hidden, |_| true);
+        pane
+    }
+
+    /// Lists the folders again that `which` says. Only the one shown is waited for, or the waits for a slow drive added up.
+    fn reload(&mut self, hidden: bool, which: impl Fn(&Path) -> bool) {
+        for (i, t) in self.tabs.iter_mut().enumerate().filter(|(_, t)| which(t.tab.history.current())) {
+            if i == self.active {
+                t.reload(self.sort, hidden);
+            } else {
+                t.reload_within(Duration::ZERO, self.sort);
+            }
+        }
     }
 
     fn cur(&mut self) -> &mut TabView {
@@ -973,7 +1019,11 @@ fn entry_interact(
                 ui.close();
             }
             // only for a file you have marked as runnable (double-click never runs anything)
-            if e.usage.is_none() && !archive::inside(&e.path) && run::runnable(&e.path) && ui.button("Run in terminal").clicked() {
+            let runnable = || match places::may_stall(&e.path) {
+                true => probe(ui, RUN_PROBES_ID, &e.path, (e.size, e.modified), run::runnable).unwrap_or(false),
+                false => run::runnable(&e.path),
+            };
+            if e.usage.is_none() && !archive::inside(&e.path) && runnable() && ui.button("Run in terminal").clicked() {
                 actions.push(Action::RunInTerminal(e.path.clone()));
                 ui.close();
             }
@@ -1231,16 +1281,17 @@ fn paint_badge(p: &egui::Painter, center: egui::Pos2, b: Badge, pal: &Palette) {
     }
 }
 
-/// Proton Drive file status: only for files under the mount, and only when Settings has it on.
+/// Proton Drive file status: only for files under rclone's mount (a file in the folder of a drive that is off is on this computer
+/// only), and only when Settings has it on.
 fn drive_avail(st: &State, e: &Entry) -> Option<cloud::Avail> {
     if !st.drive_status || e.usage.is_some() {
         return None;
     }
-    let root = places::proton_drive_candidates().into_iter().find(|r| e.path.starts_with(r))?;
+    let root = st.proton_mount.as_ref().filter(|r| e.path.starts_with(r))?;
     if e.is_dir {
-        cloud::folder_availability(&root, &e.path)
+        cloud::folder_availability(root, &e.path)
     } else {
-        cloud::availability(&root, &e.path, e.size)
+        cloud::availability(root, &e.path, e.size)
     }
 }
 
@@ -1931,8 +1982,7 @@ fn draw_pane(
             // The row, not the name, takes the clicks and drags (see entry_interact below).
             let ectx = ui.ctx().clone();
             // A Status column (like Windows) in Proton Drive folders, while Settings shows Proton Drive's marks.
-            let status_col =
-                st.drive_status && !in_pc && !in_archive && places::proton_drive_candidates().iter().any(|r| dir.starts_with(r));
+            let status_col = st.drive_status && !in_archive && st.proton_mount.as_ref().is_some_and(|r| dir.starts_with(r));
             let name_cell = |ui: &mut egui::Ui, e: &Entry| {
                 ui.horizontal(|ui| {
                     let cut = is_cut(ui.ctx(), &e.path);
@@ -2274,15 +2324,17 @@ struct PreviewState {
     data: Option<Arc<PreviewData>>,
     texture: Option<egui::TextureHandle>,
     loading: bool,
-    tx: Sender<(Vec<PathBuf>, PreviewData)>,
-    rx: Receiver<(Vec<PathBuf>, PreviewData)>,
-    cache: HashMap<(PathBuf, u64), Arc<PreviewData>>,
+    /// Since when the one for `key` is awaited, and where it comes in.
+    rx: Option<(Instant, Receiver<Arc<PreviewData>>)>,
+    cache: Previews,
 }
+
+/// The previews made so far, by the file and when it was changed.
+type Previews = Arc<std::sync::Mutex<HashMap<(PathBuf, u64), Arc<PreviewData>>>>;
 
 impl PreviewState {
     fn new() -> Self {
-        let (tx, rx) = channel();
-        Self { key: None, data: None, texture: None, loading: false, tx, rx, cache: HashMap::new() }
+        Self { key: None, data: None, texture: None, loading: false, rx: None, cache: Default::default() }
     }
 
     fn set(&mut self, ctx: &egui::Context, d: Arc<PreviewData>) {
@@ -2307,58 +2359,78 @@ impl PreviewState {
     }
 
     /// Start (or satisfy from cache) the preview for `want`.
-    fn request(&mut self, ctx: &egui::Context, want: Vec<PathBuf>, drive: Option<PreviewData>) {
+    fn request(&mut self, ctx: &egui::Context, want: Vec<PathBuf>, drive: Option<PreviewData>, proton: Option<&Path>) {
+        self.rx = None;
         if let Some(d) = drive {
             self.set(ctx, Arc::new(d));
             return;
         }
-        if want.len() > 1 {
-            self.set(ctx, Arc::new(preview::summarize(&want)));
-            return;
-        }
         let Some(path) = want.first().cloned() else { return };
-        let ck = (path.clone(), Self::mtime_key(&path));
-        if let Some(hit) = self.cache.get(&ck).cloned() {
-            self.set(ctx, hit);
-            return;
+        // one seen before is there at once, but whether it has changed since takes an answer of its drive
+        if want.len() == 1 && !places::may_stall(&path) {
+            if let Some(hit) = Self::made_before(&self.cache, &(path.clone(), Self::mtime_key(&path))) {
+                self.set(ctx, hit);
+                return;
+            }
+        }
+        let (cache, proton, c) = (self.cache.clone(), proton.map(Path::to_path_buf), ctx.clone());
+        // a summary is made quickly, and shown without a moment of the preview before it
+        let wait = if want.len() > 1 { later::MOMENT } else { Duration::ZERO };
+        match later::ask(wait, move || Self::make(&want, proton.as_deref(), &cache), move || c.request_repaint()) {
+            Ok(d) => self.set(ctx, d),
+            Err(rx) => (self.loading, self.rx) = (true, Some((Instant::now(), rx))),
+        }
+    }
+
+    fn made_before(cache: &Previews, key: &(PathBuf, u64)) -> Option<Arc<PreviewData>> {
+        cache.lock().ok()?.get(key).cloned()
+    }
+
+    fn make(want: &[PathBuf], proton: Option<&Path>, cache: &Previews) -> Arc<PreviewData> {
+        let [path] = want else { return Arc::new(preview::summarize(want)) };
+        let key = (path.clone(), Self::mtime_key(path));
+        if let Some(hit) = Self::made_before(cache, &key) {
+            return hit;
         }
         // a Proton Drive file that is not on this computer would be downloaded just to show it: say so instead
-        if let Some(root) = places::proton_drive_candidates().into_iter().find(|r| path.starts_with(r)) {
-            if let Ok(m) = std::fs::metadata(&path) {
-                if m.is_file() && matches!(cloud::availability(&root, &path, m.len()), Some(cloud::Avail::Cloud | cloud::Avail::Partial)) {
+        if let Some(root) = proton.filter(|r| path.starts_with(r)) {
+            if let Ok(m) = std::fs::metadata(path) {
+                if m.is_file() && matches!(cloud::availability(root, path, m.len()), Some(cloud::Avail::Cloud | cloud::Avail::Partial)) {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.set(
-                        ctx,
-                        Arc::new(preview::message(
-                            &name,
-                            "Only in Proton Drive",
-                            "Open it, or right-click > Download to this computer, to see it here",
-                        )),
-                    );
-                    return;
+                    return Arc::new(preview::message(
+                        &name,
+                        "Only in Proton Drive",
+                        "Open it, or right-click > Download to this computer, to see it here",
+                    ));
                 }
             }
         }
-        self.loading = true;
-        let (tx, c) = (self.tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let d = preview::build(&path, 640);
-            let _ = tx.send((want, d));
-            c.request_repaint();
-        });
+        let made = Arc::new(preview::build(path, 640));
+        if let Ok(mut c) = cache.lock() {
+            if c.len() > 24 {
+                c.clear();
+            }
+            c.insert(key, made.clone());
+        }
+        made
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        while let Ok((key, data)) = self.rx.try_recv() {
-            if self.key.as_ref() == Some(&key) {
-                let d = Arc::new(data);
-                if let Some(p) = key.first() {
-                    if self.cache.len() > 24 {
-                        self.cache.clear();
-                    }
-                    self.cache.insert((p.clone(), Self::mtime_key(p)), d.clone());
-                }
-                self.set(ctx, d);
+        let Some((since, rx)) = &self.rx else { return };
+        if let Ok(d) = rx.try_recv() {
+            self.rx = None;
+            self.set(ctx, d);
+        } else if self.loading {
+            // a drive can take minutes: the pane does not go on showing what was chosen before
+            let left = later::MOMENT.saturating_sub(since.elapsed());
+            if left.is_zero() {
+                let name = match self.key.as_deref() {
+                    Some([p]) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                    k => format!("{} items selected", k.unwrap_or_default().len()),
+                };
+                self.set(ctx, Arc::new(preview::message(&name, "Loading...", "")));
+            } else {
+                ctx.request_repaint_after(left);
             }
         }
     }
@@ -2481,7 +2553,10 @@ struct App {
     /// The folder last published for other windows (see `session`).
     published: PathBuf,
     picker: Option<Picker>,
+    drives_tx: Sender<Vec<places::Drive>>,
     drives_rx: Receiver<Vec<places::Drive>>,
+    /// The mounted drives are asked for (`ask_drives`) and have not all answered; true when one came or went since.
+    drives_asked: Option<bool>,
     disks: Vec<places::Disk>,
     cloud: Option<CloudPlace>,
     links: Vec<Link>,
@@ -2498,9 +2573,6 @@ struct App {
     settings_win: Option<settings_win::SettingsWin>,
     /// Whether Proton Drive was added (cloud::proton_added): read at start, after a sign-in and when Settings changed something.
     proton_added: bool,
-    /// Until when the mount is looked for after a sign-in (every 2 s); never longer, so an added Proton Drive that is simply not
-    /// mounted costs nothing while Minos is open.
-    proton_wait: Option<Instant>,
     dev_tx: Sender<DevEvent>,
     dev_rx: Receiver<DevEvent>,
     /// The watcher's way to wake the window, set on the first frame.
@@ -2524,7 +2596,12 @@ struct App {
     props: Option<topbar::PropsDlg>,
     /// Cloud Storage's drives from Settings (YGG-170).
     cloud_drives: cloudside::CloudDrives,
+    /// What slow drives were asked and have not answered (`ask_drive`).
+    asked: Vec<Receiver<Then>>,
 }
+
+/// What the window does once a drive has answered.
+type Then = Box<dyn FnOnce(&mut App) + Send>;
 
 impl App {
     fn new() -> Self {
@@ -2559,7 +2636,7 @@ impl App {
                 if others.is_empty() { (conf.minos_first_window, None) } else { (conf.minos_more_windows, others.first().cloned()) };
             match (mode, here) {
                 (yggdrasil_conf::StartIn::Last, _) => {}
-                (yggdrasil_conf::StartIn::Here, Some(dir)) if dir.is_dir() || places::is_virtual(&dir) => {
+                (yggdrasil_conf::StartIn::Here, Some(dir)) if places::folder(&dir) || places::is_virtual(&dir) => {
                     st.tabs = vec![SavedTab { path: dir, pinned: false }];
                     st.active = 0;
                     st.right_tabs.clear();
@@ -2582,13 +2659,7 @@ impl App {
         lap("left pane (tabs listed)");
         let pane_r = Pane::from_saved(&st.right_tabs, st.right_active, home, st.show_hidden);
         lap("right pane");
-        // Mounted drives can stall for seconds (statvfs on a cold mount), so the sidebar fills in after the window is up.
         let (drives_tx, drives_rx) = channel();
-        std::thread::spawn(move || {
-            let _ = drives_tx.send(places::drives());
-        });
-        let drives = Vec::new();
-        lap("drives (background)");
         let disks = places::disks();
         lap("disks (lsblk)");
         // Drives plugged in or pulled out while Minos is open: the block devices and mounts are looked at every two seconds.
@@ -2615,6 +2686,7 @@ impl App {
         }
         let proton_added = cloud::proton_added();
         let cloud_place = places::proton_drive(proton_added);
+        st.proton_mount = places::proton_mount();
         lap("proton drive place");
         Self {
             panes: [pane_l, pane_r],
@@ -2637,11 +2709,13 @@ impl App {
             strips: Vec::new(),
             compressing: Vec::new(),
             status: String::new(),
-            drives,
+            drives: Vec::new(),
             closed_tabs: Vec::new(),
             published: PathBuf::new(),
             picker: None,
+            drives_tx,
             drives_rx,
+            drives_asked: None,
             disks,
             cloud: cloud_place,
             links,
@@ -2654,7 +2728,6 @@ impl App {
             proton_busy: false,
             settings_win: None,
             proton_added,
-            proton_wait: None,
             dev_tx,
             dev_rx,
             dev_ctx,
@@ -2670,8 +2743,51 @@ impl App {
             dnd_tried: false,
             ext_hover: None,
             props: None,
-            cloud_drives: cloudside::CloudDrives::new(),
+            cloud_drives: cloudside::CloudDrives::new(proton_added),
+            asked: Vec::new(),
         }
+    }
+
+    /// Does `job`, which waits on a drive, on a thread and goes on with what it said (`then`): at once when that is there within a
+    /// moment, as from a disk, else when a slow drive has answered (`poll_asked`). Meanwhile the status line says `what`, if anything.
+    fn ask_drive<T: Send + 'static>(
+        &mut self,
+        ctx: &egui::Context,
+        what: &str,
+        job: impl FnOnce() -> T + Send + 'static,
+        then: impl FnOnce(&mut App, T) + Send + 'static,
+    ) {
+        let c = ctx.clone();
+        let job = move || {
+            let said = job();
+            Box::new(move |app: &mut App| then(app, said)) as Then
+        };
+        match later::ask(later::MOMENT, job, move || c.request_repaint()) {
+            Ok(then) => then(self),
+            Err(rx) => {
+                if !what.is_empty() {
+                    self.status = format!("{what}...");
+                }
+                self.asked.push(rx);
+            }
+        }
+    }
+
+    fn poll_asked(&mut self) {
+        for rx in std::mem::take(&mut self.asked) {
+            match rx.try_recv() {
+                Ok(then) => then(self),
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.asked.push(rx),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+    }
+
+    /// Proton Drive's row and where it is mounted, read again (from the mount table: the drive is asked nothing).
+    fn read_proton(&mut self) {
+        self.cloud = places::proton_drive(self.proton_added);
+        self.st.proton_mount = places::proton_mount();
+        self.cloud_drives.watch_proton(self.proton_added);
     }
 
     /// Drag and drop with other windows (see dnd.rs): start a drag out when the pointer leaves with files,
@@ -2778,24 +2894,32 @@ impl App {
     /// Right-click > Scrub location sounds: heimdall-scrub writes "name (scrubbed).ext" beside the file (a new name, never over
     /// one) on a thread; its window shows how far it is.
     fn start_scrub(&mut self, ctx: &egui::Context, input: PathBuf) {
-        let out = privacy::scrubbed_path(&input, &|p| p.symlink_metadata().is_ok());
         let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let running = match privacy::Running::start(&input, &out) {
-            Ok(r) => r,
-            Err(e) => {
-                self.status = format!("Could not scrub {name}: {e}");
-                return;
-            }
+        let start = move || {
+            let out = privacy::scrubbed_path(&input, &|p| p.symlink_metadata().is_ok());
+            privacy::Running::start(&input, &out).map(|r| (r, out))
         };
+        let c = ctx.clone();
+        self.ask_drive(ctx, &format!("Scrubbing {name}"), start, move |app, started| match started {
+            Ok((running, out)) => app.watch_scrub(&c, name, out, running),
+            Err(e) => app.status = format!("Could not scrub {name}: {e}"),
+        });
+    }
+
+    fn watch_scrub(&mut self, ctx: &egui::Context, name: String, out: PathBuf, running: privacy::Running) {
         let pid = running.id();
         let frac = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let (tx, rx) = channel();
-        let (f, c) = (frac.clone(), ctx.clone());
+        let (f, c, partial) = (frac.clone(), ctx.clone(), out.clone());
         std::thread::spawn(move || {
             let r = running.finish(&mut |x| {
                 f.store((x * 1000.0) as u32, std::sync::atomic::Ordering::Relaxed);
                 c.request_repaint();
             });
+            if r.is_err() {
+                // a partial copy is not left behind (the name was free when the scrub started, so it is ours)
+                let _ = std::fs::remove_file(partial);
+            }
             let _ = tx.send(r);
             c.request_repaint();
         });
@@ -2813,10 +2937,7 @@ impl App {
         for (i, job) in self.scrubs.iter_mut().enumerate() {
             if job.result.is_none() {
                 if let Ok(r) = job.rx.try_recv() {
-                    if r.is_err() || job.stopped {
-                        // a partial copy is not left behind (the name was free when the scrub started, so it is ours)
-                        let _ = std::fs::remove_file(&job.out);
-                    }
+                    drop_finished_copy(&r, job.stopped, &job.out);
                     let r = if job.stopped { Err("Stopped".to_string()) } else { r };
                     status = Some(match &r {
                         Ok(p) => format!("Scrubbed copy saved: {}", p.file_name().unwrap_or_default().to_string_lossy()),
@@ -2895,20 +3016,29 @@ impl App {
     /// Right-click > Remove hidden info: heimdall-strip writes "name (clean).ext" beside the file (a new name, never over one) on
     /// a thread; its window shows what it removed.
     fn start_strip(&mut self, ctx: &egui::Context, input: PathBuf) {
-        let out = privacy::clean_path(&input, &|p| p.symlink_metadata().is_ok());
         let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let running = match privacy::Stripping::start(&input, &out) {
-            Ok(r) => r,
-            Err(e) => {
-                self.status = format!("Could not clean {name}: {e}");
-                return;
-            }
+        let start = move || {
+            let out = privacy::clean_path(&input, &|p| p.symlink_metadata().is_ok());
+            privacy::Stripping::start(&input, &out).map(|r| (r, out))
         };
+        let c = ctx.clone();
+        self.ask_drive(ctx, &format!("Removing hidden info from {name}"), start, move |app, started| match started {
+            Ok((running, out)) => app.watch_strip(&c, name, out, running),
+            Err(e) => app.status = format!("Could not clean {name}: {e}"),
+        });
+    }
+
+    fn watch_strip(&mut self, ctx: &egui::Context, name: String, out: PathBuf, running: privacy::Stripping) {
         let pid = running.id();
         let (tx, rx) = channel();
-        let c = ctx.clone();
+        let (c, partial) = (ctx.clone(), out.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(running.finish());
+            let r = running.finish();
+            if r.is_err() {
+                // a partial copy is not left behind (the name was free when it started, so it is ours)
+                let _ = std::fs::remove_file(partial);
+            }
+            let _ = tx.send(r);
             c.request_repaint();
         });
         // one counter for both kinds of job: their windows' ids stay apart
@@ -2927,7 +3057,17 @@ impl App {
         } else {
             "Archive".into()
         };
-        let dest = fileops::unique_path(&parent, &format!("{base}.{}", format.ext()));
+        let file = format!("{base}.{}", format.ext());
+        let c = ctx.clone();
+        self.ask_drive(
+            ctx,
+            &format!("Compressing {file}"),
+            move || fileops::unique_path(&parent, &file),
+            move |app, dest| app.compress_into(&c, dest, paths, format),
+        );
+    }
+
+    fn compress_into(&mut self, ctx: &egui::Context, dest: PathBuf, paths: Vec<PathBuf>, format: Format) {
         let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let percent = Arc::new(std::sync::atomic::AtomicU8::new(0));
         let (tx, rx) = channel();
@@ -3000,10 +3140,7 @@ impl App {
         for (i, job) in self.strips.iter_mut().enumerate() {
             if job.result.is_none() {
                 if let Ok(r) = job.rx.try_recv() {
-                    if r.is_err() || job.stopped {
-                        // a partial copy is not left behind (the name was free when it started, so it is ours)
-                        let _ = std::fs::remove_file(&job.out);
-                    }
+                    drop_finished_copy(&r, job.stopped, &job.out);
                     let r = if job.stopped { Err("Stopped".to_string()) } else { r };
                     status = Some(match &r {
                         Ok(privacy::Stripped { wrote: Some(p), .. }) => {
@@ -3119,11 +3256,13 @@ impl App {
                 return;
             }
             if mv {
-                for (src, new) in &done {
-                    if !src.exists() {
-                        self.st.rekey(src, new);
+                let gone = move || done.into_iter().filter(|(src, _)| !src.exists()).collect::<Vec<_>>();
+                self.ask_drive(ctx, "", gone, |app, gone| {
+                    for (src, new) in &gone {
+                        app.st.rekey(src, new);
                     }
-                }
+                    app.dirty = true;
+                });
             }
             let mut parts = vec![];
             if stats.copied > 0 {
@@ -3330,15 +3469,48 @@ impl App {
         }
     }
 
-    fn reload_all(&mut self) {
-        self.drives = places::drives();
+    /// The disks again.
+    fn read_disks(&mut self) {
         self.disks = places::disks();
-        let hidden = self.st.show_hidden;
-        for p in &mut self.panes {
-            let sort = p.sort;
-            for t in &mut p.tabs {
-                t.reload(sort, hidden);
+        self.ask_drives();
+    }
+
+    /// Without lsblk the sidebar has the mounted drives instead of the disks. Each is asked how full it is, which a cloud or network
+    /// drive can take minutes to say: on a thread.
+    fn ask_drives(&mut self) {
+        if !self.disks.is_empty() {
+            return;
+        }
+        if let Some(again) = &mut self.drives_asked {
+            *again = true;
+            return;
+        }
+        self.drives_asked = Some(false);
+        let (tx, ctx) = (self.drives_tx.clone(), self.dev_ctx.lock().ok().and_then(|c| c.clone()));
+        std::thread::spawn(move || {
+            let _ = tx.send(places::drives());
+            if let Some(c) = ctx {
+                c.request_repaint();
             }
+        });
+    }
+
+    fn reload_all(&mut self) {
+        self.read_disks();
+        for p in &mut self.panes {
+            p.reload(self.st.show_hidden, |_| true);
+        }
+    }
+
+    /// A file or folder just made (or why it was not): its name is asked for.
+    fn made(&mut self, what: &str, made: std::io::Result<PathBuf>) {
+        match made {
+            Ok(new) => {
+                self.status = format!("{what} created");
+                self.reload_all();
+                self.rename = Some(RenameDlg { text: new.file_name().unwrap().to_string_lossy().into_owned(), path: new, fresh: true });
+            }
+            Err(e) => self.status = format!("New {} failed: {e}", what.to_lowercase()),
         }
     }
 
@@ -3414,21 +3586,14 @@ impl App {
                         self.status = "Open a normal folder first (archives are read-only here)".into();
                         continue;
                     }
-                    match fileops::new_file(&dir) {
-                        Ok(new) => {
-                            self.status = "File created".into();
-                            self.reload_all();
-                            self.rename =
-                                Some(RenameDlg { text: new.file_name().unwrap().to_string_lossy().into_owned(), path: new, fresh: true });
-                        }
-                        Err(e) => self.status = format!("New file failed: {e}"),
-                    }
+                    self.ask_drive(ctx, "Making the file", move || fileops::new_file(&dir), |app, made| app.made("File", made));
                 }
                 Action::Go(p, path) => {
                     self.focus = p;
                     let sort = self.panes[p].sort;
                     let t = self.panes[p].cur();
-                    if path.is_dir() || places::is_virtual(&path) || archive::split(&path).is_some() {
+                    // whether a slow drive has such a folder is asked on the listing's own thread
+                    if places::may_stall(&path) || path.is_dir() || places::is_virtual(&path) || archive::split(&path).is_some() {
                         t.navigate(path, sort, hidden);
                     } else if let Some(part) = path.to_string_lossy().strip_prefix(places::PART_PREFIX) {
                         queue.push_back(Action::Mount(p, part.to_string()));
@@ -3492,9 +3657,12 @@ impl App {
                 Action::KeyOpen(p) => {
                     let t = self.panes[p].cur();
                     let sel: Vec<PathBuf> = t.selected.iter().cloned().collect();
-                    let dirs: Vec<&PathBuf> =
-                        sel.iter().filter(|s| s.is_dir() || places::is_virtual(s) || archive::split(s).is_some()).collect();
-                    if sel.len() == 1 && !dirs.is_empty() {
+                    // the listing knows its folders; the drive is asked for a linked one
+                    let listed: Vec<&Entry> = t.shown().iter().filter(|e| e.is_dir && t.selected.contains(&e.path)).collect();
+                    let is_dir =
+                        |s: &PathBuf| listed.iter().any(|e| e.path == *s) || places::is_virtual(s) || (!places::may_stall(s) && s.is_dir());
+                    let dirs: BTreeSet<PathBuf> = sel.iter().filter(|s| is_dir(s)).cloned().collect();
+                    if sel.len() == 1 && (!dirs.is_empty() || archive::split(&sel[0]).is_some()) {
                         let sort = self.panes[p].sort;
                         self.panes[p].cur().navigate(sel[0].clone(), sort, hidden);
                     } else {
@@ -3502,7 +3670,7 @@ impl App {
                             if archive::is_archive_file(&f) && f.is_file() {
                                 let sort = self.panes[p].sort;
                                 self.panes[p].cur().navigate(f, sort, hidden);
-                            } else if f.is_dir() {
+                            } else if dirs.contains(&f) {
                                 self.panes[p].tabs.push(TabView::new(f, false, self.panes[p].sort, hidden));
                             } else {
                                 queue.push_back(Action::OpenFile(f));
@@ -3708,10 +3876,17 @@ impl App {
                 Action::Privacy(privacy::Entry::ScrubSounds, p) => self.start_scrub(ctx, p),
                 Action::Privacy(privacy::Entry::RemoveHidden, p) => self.start_strip(ctx, p),
                 Action::RunInTerminal(p) => {
-                    if let Err(e) = run::run_in_terminal(&p) {
-                        self.status =
-                            format!("Could not run {}: {e}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                    }
+                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.ask_drive(
+                        ctx,
+                        &format!("Starting {name}"),
+                        move || run::run_in_terminal(&p),
+                        move |app, started| {
+                            if let Err(e) = started {
+                                app.status = format!("Could not run {name}: {e}");
+                            }
+                        },
+                    );
                 }
                 Action::OpenFile(p) => match archive::split(&p) {
                     None => open_with_system(&p),
@@ -3864,14 +4039,23 @@ impl App {
                     self.status = "Items inside an archive cannot be deleted from here".into();
                 }
                 Action::Trash(paths) => {
-                    let mut errs = vec![];
-                    for p in &paths {
-                        if let Err(e) = fileops::trash(p) {
-                            errs.push(format!("{}: {e}", p.display()));
+                    let trash = move || {
+                        let mut errs = vec![];
+                        for p in &paths {
+                            if let Err(e) = fileops::trash(p) {
+                                errs.push(format!("{}: {e}", p.display()));
+                            }
                         }
-                    }
-                    self.status = if errs.is_empty() { format!("Moved {} item(s) to trash", paths.len()) } else { errs.join("; ") };
-                    self.reload_all();
+                        if errs.is_empty() {
+                            format!("Moved {} item(s) to trash", paths.len())
+                        } else {
+                            errs.join("; ")
+                        }
+                    };
+                    self.ask_drive(ctx, &format!("Moving to the {}", self.st.layout.trash_name()), trash, |app, said| {
+                        app.status = said;
+                        app.reload_all();
+                    });
                 }
                 Action::EmptyTrash => self.ask_empty_trash(),
                 Action::NewFolder(p) => {
@@ -3880,15 +4064,7 @@ impl App {
                         self.status = "Open a normal folder first (archives are read-only here)".into();
                         continue;
                     }
-                    match fileops::new_folder(&dir) {
-                        Ok(new) => {
-                            self.status = "Folder created".into();
-                            self.reload_all();
-                            self.rename =
-                                Some(RenameDlg { text: new.file_name().unwrap().to_string_lossy().into_owned(), path: new, fresh: true });
-                        }
-                        Err(e) => self.status = format!("New folder failed: {e}"),
-                    }
+                    self.ask_drive(ctx, "Making the folder", move || fileops::new_folder(&dir), |app, made| app.made("Folder", made));
                 }
                 Action::ToggleTag(p, t) => {
                     self.st.toggle_tag(&p, &t);
@@ -3952,13 +4128,21 @@ impl App {
                 }
                 Action::CopyPath(p) => ctx.copy_text(p.to_string_lossy().into_owned()),
                 Action::RetrySync(p) => {
-                    if let Some(root) = places::proton_drive_candidates().into_iter().find(|r| p.starts_with(r)) {
+                    if let Some(root) = self.st.proton_mount.clone().filter(|r| p.starts_with(r)) {
                         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                        self.status = match cloud::retry_sync(&root, &p) {
-                            Ok(1) => format!("Uploading {name} to Proton Drive again..."),
-                            Ok(n) => format!("Uploading {n} files in {name} to Proton Drive again..."),
-                            Err(e) => format!("Retry sync: {e}"),
-                        };
+                        let what = format!("Uploading {name} to Proton Drive again");
+                        self.ask_drive(
+                            ctx,
+                            &what,
+                            move || cloud::retry_sync(&root, &p),
+                            move |app, tried| {
+                                app.status = match tried {
+                                    Ok(1) => format!("Uploading {name} to Proton Drive again..."),
+                                    Ok(n) => format!("Uploading {n} files in {name} to Proton Drive again..."),
+                                    Err(e) => format!("Retry sync: {e}"),
+                                };
+                            },
+                        );
                     }
                 }
                 Action::Download(paths) => {
@@ -4004,7 +4188,13 @@ impl App {
                     self.dirty = true;
                 }
                 Action::ProtonConnect => {
-                    if cloud::proton_configured() {
+                    let c = ctx.clone();
+                    self.ask_drive(ctx, "Connecting Proton Drive", cloud::proton_configured, move |app, set_up| {
+                        app.apply(&c, vec![Action::ProtonStart(set_up)])
+                    });
+                }
+                Action::ProtonStart(set_up) => {
+                    if set_up {
                         // signed in already: the mount is just not running
                         self.proton_busy = true;
                         let (tx, c) = (self.proton_tx.clone(), ctx.clone());
@@ -4367,7 +4557,8 @@ impl App {
             }
 
             // Cloud Storage only with something added under it (no heading, no "Manage" link before that: adding starts in Settings)
-            let any_cloud = self.cloud.is_some() || !self.links.is_empty() || !self.cloud_drives.list.is_empty();
+            let any_cloud =
+                self.cloud.is_some() || !self.links.is_empty() || !self.cloud_drives.list.is_empty() || self.cloud_drives.not_in.files > 0;
             if any_cloud {
                 section_heading(ui, pal, "Cloud Storage");
             }
@@ -4405,6 +4596,7 @@ impl App {
                     }
                 }
             }
+            self.not_in_drive_row(ui, pal, actions);
             self.cloud_drive_rows(ui, pal, actions);
             for l in &self.links {
                 let badge = if self.verifying.contains(&l.name) {
@@ -4483,7 +4675,7 @@ impl eframe::App for App {
             // Settings > Cloud Storage writes its list into the same folder (Proton Drive added or removed there too)
             self.cloud_drives.reload_list();
             self.proton_added = cloud::proton_added();
-            self.cloud = places::proton_drive(self.proton_added);
+            self.read_proton();
         }
         let want = (self.st.dark, self.st.accent(), self.st.opacity);
         if self.applied_theme != Some(want) {
@@ -4503,9 +4695,14 @@ impl eframe::App for App {
         }
         while let Ok(d) = self.drives_rx.try_recv() {
             self.drives = d;
+            if self.drives_asked.take() == Some(true) {
+                self.ask_drives();
+            }
         }
+        self.poll_asked();
         let first = self.dev_ctx.lock().map(|mut g| g.replace(ctx.clone()).is_none()).unwrap_or(false);
         if first {
+            self.ask_drives();
             self.open_new_drives(&ctx);
         }
         let mut changed = false;
@@ -4524,13 +4721,9 @@ impl eframe::App for App {
             }
         }
         if changed {
-            self.disks = places::disks();
-            self.drives = places::drives();
+            self.read_disks();
             self.reload_virtual();
             self.open_new_drives(&ctx);
-        }
-        if self.drives.is_empty() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         while let Ok(res) = self.proton_rx.try_recv() {
             self.proton_busy = false;
@@ -4538,35 +4731,28 @@ impl eframe::App for App {
                 Ok(()) => {
                     self.status = "Proton Drive is connecting; its files appear in a few seconds".into();
                     self.proton_form = None;
-                    self.proton_wait = Some(Instant::now() + Duration::from_secs(30));
                 }
                 Err(e) => match e.strip_prefix(cloud::SIGN_IN_AGAIN) {
                     Some(msg) => {
+                        self.proton_form = Some(Default::default());
+                        self.ask_drive(&ctx, "", cloud::proton_username, |app, name| {
+                            if let Some(f) = app.proton_form.as_mut().filter(|f| f[0].is_empty()) {
+                                f[0] = name;
+                            }
+                        });
                         self.status = msg.to_string();
-                        let mut f: [String; 4] = Default::default();
-                        f[0] = cloud::proton_username();
-                        self.proton_form = Some(f);
                     }
                     None => self.status = e,
                 },
             }
             self.proton_added = cloud::proton_added();
-            self.cloud = places::proton_drive(self.proton_added);
-        }
-        let waiting =
-            self.proton_wait.is_some_and(|t| Instant::now() < t) && self.cloud.as_ref().is_some_and(|c| c.state == CloudState::NotMounted);
-        if !waiting {
-            self.proton_wait = None;
-        }
-        if self.proton_busy || waiting {
-            // keep looking while the mount comes up after a sign-in (a file check every 2 s, for 30 s at most)
-            self.cloud = places::proton_drive(self.proton_added);
-            ctx.request_repaint_after(Duration::from_secs(2));
+            self.read_proton();
         }
         if let Some(t) = self.download_status.lock().ok().and_then(|mut g| g.take()) {
             self.status = t;
         }
         let (open, say) = self.cloud_drives.poll(&ctx);
+        self.follow_proton();
         if let Some(path) = open {
             let (f, sort) = (self.focus, self.panes[self.focus].sort);
             self.panes[f].cur().navigate(path, sort, self.st.show_hidden);
@@ -4899,7 +5085,7 @@ impl eframe::App for App {
                         None
                     }
                 };
-                self.pv.request(&ctx, want, drive);
+                self.pv.request(&ctx, want, drive, self.st.proton_mount.as_deref());
             }
             self.pv.poll(&ctx);
             // the width the pane was last dragged to (the narrowest at first), kept for next time once the drag ends
@@ -4937,9 +5123,13 @@ impl eframe::App for App {
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(CUT_ID), cut));
         let focus = self.focus;
         if let Some(pk) = self.picker.as_mut() {
-            let cur = self.panes[focus].tabs[self.panes[focus].active].dir();
+            let t = &self.panes[focus].tabs[self.panes[focus].active];
+            let cur = t.dir();
+            let stalls = places::may_stall(&cur);
+            // as the list has them; the drive is asked for a linked one
+            let is_dir = |e: &Entry| e.is_dir || (!stalls && e.path.is_symlink() && places::folder(&e.path));
             let sel: Vec<(PathBuf, bool)> =
-                self.panes[focus].tabs[self.panes[focus].active].selected.iter().map(|p| (p.clone(), p.is_dir())).collect();
+                t.shown().iter().filter(|e| t.selected.contains(&e.path)).map(|e| (e.path.clone(), is_dir(e))).collect();
             if let Ok(mut g) = PICK_GLOBS.lock() {
                 *g = pk.filters.get(pk.filter).map(|f| f.1.clone()).unwrap_or_default();
             }
@@ -5001,7 +5191,8 @@ impl eframe::App for App {
                         } else {
                             !sel.is_empty() && sel.iter().all(|s| !s.1) && (pk.multiple || sel.len() == 1)
                         };
-                        let label = if pk.save && cur.join(pk.name.trim()).exists() { "Replace".to_string() } else { pk.button() };
+                        let there = pk.save && t.entries.iter().any(|e| e.name == pk.name.trim());
+                        let label = if there { "Replace".to_string() } else { pk.button() };
                         let size = vec2(110.0, 34.0);
                         // the main button first (it sits on the far right), filled with the accent so it is easy to see
                         let main = egui::Button::new(RichText::new(label).size(15.0).strong().color(Color32::WHITE))
@@ -5061,12 +5252,14 @@ impl eframe::App for App {
             if let Some(res) = res {
                 rename_done = Some(res);
             } else if !seen {
-                // the item is not on screen any more (another folder, another view): drop it
-                if self.rename_unseen > 2 {
-                    rename_done = Some(None);
+                // the item is not on screen any more (another folder, another view): drop it (a new one waits for its list)
+                if self.panes[focus].cur().pending.is_none() {
+                    if self.rename_unseen > 2 {
+                        rename_done = Some(None);
+                    }
+                    self.rename_unseen += 1;
+                    ctx.request_repaint();
                 }
-                self.rename_unseen += 1;
-                ctx.request_repaint();
             } else {
                 self.rename_unseen = 0;
                 self.rename = cur;
@@ -5084,15 +5277,23 @@ impl eframe::App for App {
         if let Some(done) = rename_done {
             self.rename = None;
             if let Some((path, name)) = done {
-                match fileops::rename(&path, &name) {
-                    Ok(new) => {
-                        self.st.rekey(&path, &new);
-                        self.dirty = true;
-                        self.status = format!("Renamed to {name}");
-                    }
-                    Err(e) => self.status = format!("Rename failed: {e}"),
-                }
-                self.reload_all();
+                let (from, to) = (path.clone(), name.clone());
+                self.ask_drive(
+                    &ctx,
+                    &format!("Renaming to {name}"),
+                    move || fileops::rename(&from, &to),
+                    move |app, renamed| {
+                        match renamed {
+                            Ok(new) => {
+                                app.st.rekey(&path, &new);
+                                app.dirty = true;
+                                app.status = format!("Renamed to {name}");
+                            }
+                            Err(e) => app.status = format!("Rename failed: {e}"),
+                        }
+                        app.reload_all();
+                    },
+                );
             }
         }
 
@@ -5196,6 +5397,13 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        // a rename or a move to the trash on a slow drive is let finish, for a while
+        let end = Instant::now() + Duration::from_secs(3);
+        for rx in std::mem::take(&mut self.asked) {
+            if let Ok(then) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                then(self);
+            }
+        }
         self.sync_state();
         self.save();
         // an extraction or copy still running is stopped, so it leaves no tool unpacking on and no hidden folder behind
@@ -5437,7 +5645,7 @@ fn since_start(what: &str) {
 /// `--window FOLDER`: the folder of a tab dragged out of another Minos window.
 fn window_arg(argv: &[String]) -> Option<PathBuf> {
     let i = argv.iter().position(|a| a == "--window")?;
-    argv.get(i + 1).map(PathBuf::from).filter(|p| p.is_dir())
+    argv.get(i + 1).map(PathBuf::from).filter(|p| places::folder(p))
 }
 
 fn main() -> eframe::Result {
@@ -5485,7 +5693,7 @@ fn main() -> eframe::Result {
             // `minos FOLDER` (the dock's Trash, "open with"): that folder in a new tab.
             if let Some((pk, folder, _)) = pick.take().flatten() {
                 // choosing a file: no saved tabs, no saved state, starts in the folder asked for
-                let start = folder.filter(|f| f.is_dir()).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
+                let start = folder.filter(|f| places::folder(f)).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
                 let (sort, hidden) = (app.panes[0].sort, app.st.show_hidden);
                 app.panes[0].tabs = vec![TabView::new(start, false, sort, hidden)];
                 app.panes[0].active = 0;
@@ -5501,7 +5709,8 @@ fn main() -> eframe::Result {
                 app.panes[0].active = 0;
                 app.st.split = false;
                 app.detached = true;
-            } else if let Some(p) = std::env::args().nth(1).filter(|a| !a.starts_with("--")).map(|a| start_path(&a)).filter(|p| p.is_dir())
+            } else if let Some(p) =
+                std::env::args().nth(1).filter(|a| !a.starts_with("--")).map(|a| start_path(&a)).filter(|p| places::folder(p))
             {
                 // a folder already open in a tab is shown there, not in a second tab (YGG-183)
                 let open: Vec<PathBuf> = app.panes[0].tabs.iter().map(|t| t.dir()).collect();

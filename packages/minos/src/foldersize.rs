@@ -139,7 +139,7 @@ impl Counter {
         let (c, s) = (cancel.clone(), seen.clone());
         std::thread::spawn(move || {
             lower_priority();
-            let skip = std::fs::read_to_string("/proc/self/mountinfo").map(|t| places::count_skips_in(&t)).unwrap_or_default();
+            let skip = places::count_skips_in(&places::mountinfo());
             if let Some(counted) = count(&dirs, &skip, &c, &s) {
                 if tx.send(counted).is_ok() {
                     wake();

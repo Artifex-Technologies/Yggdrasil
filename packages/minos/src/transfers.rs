@@ -9,13 +9,15 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense};
 use minos_core::archive;
 use minos_core::fileops::{self, FileEntry, FileState, Progress};
+use minos_core::later;
 use minos_core::listing;
+use minos_core::places;
 use minos_core::queue::{Phase, Queue, Slot};
 use yggdrasil_ui::theme::Palette;
 
@@ -912,13 +914,13 @@ fn file_row(ui: &mut egui::Ui, pal: &Palette, e: &FileEntry) -> Option<PathBuf> 
                 ui.ctx().copy_text(format!("{}: {}", e.src.display(), e.state.reason()));
                 ui.close();
             }
-            if let Some(dir) = e.src.parent().filter(|d| d.is_dir()) {
+            if let Some(dir) = e.src.parent().filter(|d| places::folder(d)) {
                 if ui.button("Open its folder").clicked() {
                     open = Some(dir.to_path_buf());
                     ui.close();
                 }
             }
-            if let Some(dir) = e.dst.parent().filter(|d| d.is_dir() && Some(*d) != e.src.parent()) {
+            if let Some(dir) = e.dst.parent().filter(|d| Some(*d) != e.src.parent() && places::folder(d)) {
                 if ui.button("Open the folder it was going to").clicked() {
                     open = Some(dir.to_path_buf());
                     ui.close();
@@ -990,9 +992,23 @@ fn small_button(ui: &mut egui::Ui, pal: &Palette, icon: Icon, tip: &str) -> egui
 fn ask_dialog(ctx: &egui::Context, job: &mut Job) {
     let Some((a, b, _)) = job.ask.clone() else { return };
     let mut answer: Option<Option<fileops::Decision>> = None;
-    let info = |p: &Path| match std::fs::metadata(p) {
-        Ok(m) => format!("{}, {}", listing::human_size(m.len()), m.modified().ok().map(crate::fmt_time).unwrap_or_default()),
-        Err(_) => String::new(),
+    // asked once and on a thread: either can be on a drive that is slow to answer
+    let id = |p: &Path| egui::Id::unique(("minos-exists", p));
+    let info = |p: &Path| {
+        let said = ctx.data_mut(|d| d.get_temp::<Arc<OnceLock<String>>>(id(p))).unwrap_or_else(|| {
+            let said: Arc<OnceLock<String>> = Default::default();
+            ctx.data_mut(|d| d.insert_temp(id(p), said.clone()));
+            let (s, p, c) = (said.clone(), p.to_path_buf(), ctx.clone());
+            let read = move || {
+                if let Ok(m) = std::fs::metadata(p) {
+                    let changed = m.modified().ok().map(crate::fmt_time).unwrap_or_default();
+                    let _ = s.set(format!("{}, {changed}", listing::human_size(m.len())));
+                }
+            };
+            let _ = later::ask(later::MOMENT, read, move || c.request_repaint());
+            said
+        });
+        said.get().cloned().unwrap_or_default()
     };
     let name = b.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let folder = b.parent().map(|p| p.display().to_string()).unwrap_or_default();
@@ -1026,6 +1042,9 @@ fn ask_dialog(ctx: &egui::Context, job: &mut Job) {
     );
     job.all = all;
     if let Some(ans) = answer {
+        for p in [&a, &b] {
+            ctx.data_mut(|d| d.remove::<Arc<OnceLock<String>>>(id(p)));
+        }
         if let Some((_, _, reply)) = job.ask.take() {
             let _ = reply.send(ans);
         }

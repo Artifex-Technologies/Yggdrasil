@@ -13,6 +13,7 @@ pub mod fmt;
 pub mod foldersize;
 pub mod grouping;
 pub mod held;
+pub mod later;
 pub mod listing;
 pub mod opener;
 pub mod places;

@@ -372,7 +372,9 @@ fn plural(n: u64, one: &str) -> String {
 /// status bar's walker (`foldersize`), so both count the same way: links not followed, and network or cloud drives never walked.
 pub(crate) struct PropsDlg {
     paths: Vec<PathBuf>,
-    facts: Result<props::Facts, String>,
+    /// None while a drive that is slow to answer is asked: it comes in at `coming`.
+    facts: Option<Result<props::Facts, String>>,
+    coming: Option<Receiver<Result<props::Facts, String>>>,
     location: String,
     /// The bytes of the files among `paths` (known at once), how many of them are files and how many folders.
     files: u64,
@@ -387,14 +389,22 @@ pub(crate) struct PropsDlg {
     stalls: bool,
 }
 
+/// "1.2 MB (1234567 bytes)".
+fn bytes_line(b: u64) -> String {
+    format!("{} ({b} bytes)", listing::human_size(b))
+}
+
 impl PropsDlg {
     pub(crate) fn open(ctx: &egui::Context, paths: Vec<PathBuf>) -> PropsDlg {
         let first = paths.first().cloned().unwrap_or_default();
         let stalls = paths.iter().any(|p| places::may_stall(p));
-        // on a drive that may stall even the item's own facts can wait on the line: they are read here once, as the list already
-        // read them; only the walk through a folder is left out
-        let facts = props::facts(&first).map_err(|e| e.to_string());
         let location = first.parent().map(|p| p.display().to_string()).unwrap_or_default();
+        let c = ctx.clone();
+        let read = move || props::facts(&first).map_err(|e| e.to_string());
+        let (facts, coming) = match later::ask(later::MOMENT, read, move || c.request_repaint()) {
+            Ok(f) => (Some(f), None),
+            Err(rx) => (None, Some(rx)),
+        };
         let (mut dirs, mut files, mut own) = (Vec::new(), 0u64, (0u64, 0u64));
         if !stalls {
             for p in &paths {
@@ -417,7 +427,7 @@ impl PropsDlg {
             let c = ctx.clone();
             (Some(foldersize::Counter::start(dirs, move || c.request_repaint())), None, None)
         };
-        PropsDlg { paths, facts, location, files, own, counter, total, inside, stalls }
+        PropsDlg { paths, facts, coming, location, files, own, counter, total, inside, stalls }
     }
 
     /// The Contains line: what is inside the folder, or (several chosen) what they are and hold; "so far" while counting.
@@ -440,7 +450,7 @@ impl PropsDlg {
     fn size_line(&self) -> String {
         match self.total {
             Some((b, partial)) => {
-                let mut s = format!("{} ({b} bytes)", listing::human_size(b));
+                let mut s = bytes_line(b);
                 if partial {
                     s.push_str("\nA network or cloud drive inside was not counted");
                 }
@@ -464,12 +474,15 @@ impl PropsDlg {
         if self.counter.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+        if let Some(f) = self.coming.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            (self.facts, self.coming) = (Some(f), None);
+        }
         let mut open = true;
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let title = match (&self.facts, self.paths.len()) {
             (_, n) if n > 1 => format!("{n} items"),
-            (Ok(f), _) => f.name.clone(),
-            (Err(_), _) => "Properties".into(),
+            (Some(Ok(f)), _) => f.name.clone(),
+            _ => self.paths.first().and_then(|p| p.file_name()).map_or("Properties".into(), |n| n.to_string_lossy().into_owned()),
         };
         let size = self.size_line();
         let contains = self.contains_line();
@@ -488,11 +501,15 @@ impl PropsDlg {
                 egui::Grid::new("minos-properties-grid").num_columns(2).spacing([16.0, 8.0]).max_col_width(420.0).show(
                     ui,
                     |ui| match &self.facts {
-                        Err(e) => row(ui, "Error", e.clone()),
-                        Ok(f) if self.paths.len() == 1 => {
+                        Some(Err(e)) => row(ui, "Error", e.clone()),
+                        Some(Ok(f)) if self.paths.len() == 1 => {
                             row(ui, "Name", f.name.clone());
                             row(ui, "Type", f.kind.clone());
-                            let size = if f.is_dir && self.stalls { "Not counted: it is on a network or cloud drive".into() } else { size };
+                            let size = match (self.stalls, f.is_dir) {
+                                (true, true) => "Not counted: it is on a network or cloud drive".into(),
+                                (true, false) => bytes_line(f.size),
+                                (false, _) => size,
+                            };
                             row(ui, "Size", size);
                             if f.is_dir && !self.stalls {
                                 row(ui, "Contains", contains);
@@ -503,7 +520,11 @@ impl PropsDlg {
                             row(ui, "Permissions", format!("{}\n{}", f.mode, f.access));
                             row(ui, "Owner", f.owner.clone());
                         }
-                        Ok(_) => {
+                        None if self.paths.len() == 1 => {
+                            row(ui, "Location", self.location.clone());
+                            row(ui, "", "Waiting for the drive to answer...".into());
+                        }
+                        _ => {
                             row(ui, "Items", format!("{} selected", self.paths.len()));
                             let size = if self.stalls { "Not counted: they are on a network or cloud drive".into() } else { size };
                             row(ui, "Size", size);

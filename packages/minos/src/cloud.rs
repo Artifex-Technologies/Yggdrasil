@@ -10,6 +10,8 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
+use crate::later;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct LsItem {
@@ -292,28 +294,52 @@ fn rc_call(cmd: &str, body: &str) -> Option<String> {
     status_ok.then(|| body.to_string())
 }
 
+/// The upload queue as rclone told it last, how long that took, and the question that is on its way.
+struct Asked {
+    items: Option<Vec<QueueItem>>,
+    at: Option<std::time::Instant>,
+    took: std::time::Duration,
+    next: Option<std::sync::mpsc::Receiver<(Option<Vec<QueueItem>>, std::time::Duration)>>,
+}
+
 /// The upload queue, asked for at most every 2 seconds. None when the mount has no control socket (an older unit): then a changed-but-not-yet-uploaded file just counts as syncing.
+/// The window asks this for its marks, so it is not kept waiting: while rclone thinks, the answer before counts.
 fn queue() -> Option<Vec<QueueItem>> {
-    use std::sync::Mutex;
+    use std::sync::{mpsc::TryRecvError, Mutex};
     use std::time::{Duration, Instant};
-    static LAST: Mutex<Option<(Instant, Option<Vec<QueueItem>>)>> = Mutex::new(None);
-    let mut g = LAST.lock().ok()?;
-    if let Some((t, q)) = g.as_ref() {
-        if t.elapsed() < Duration::from_secs(2) {
-            return q.clone();
+    static LAST: Mutex<Asked> = Mutex::new(Asked { items: None, at: None, took: Duration::ZERO, next: None });
+    let mut q = LAST.lock().ok()?;
+    let answer = match q.next.take() {
+        Some(rx) => match rx.try_recv() {
+            Err(TryRecvError::Empty) => Err(rx),
+            said => Ok(said.unwrap_or_default()),
+        },
+        None if q.at.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) => return q.items.clone(),
+        None => {
+            let ask = || {
+                let t = Instant::now();
+                (upload_queue(), t.elapsed())
+            };
+            // after an answer that took its time the next one is not waited for at all
+            later::ask(if q.took < later::MOMENT { later::MOMENT } else { Duration::ZERO }, ask, || {})
         }
+    };
+    match answer {
+        Ok((items, took)) => (q.items, q.took, q.at) = (items, took, Some(Instant::now())),
+        Err(rx) => q.next = Some(rx),
     }
-    let q = rc_call("vfs/queue", "{}").map(|b| parse_queue(&b));
-    *g = Some((Instant::now(), q.clone()));
-    q
+    q.items.clone()
+}
+
+/// The upload queue as it is now; None as for `queue`.
+pub fn upload_queue() -> Option<Vec<QueueItem>> {
+    rc_call("vfs/queue", "{}").map(|b| parse_queue(&b))
 }
 
 /// Ask rclone to retry a failed upload now (for a folder: every one inside it). Returns how many were retried.
 pub fn retry_sync(drive_root: &Path, path: &Path) -> Result<usize, String> {
     let rel = path.strip_prefix(drive_root).map_err(|_| "not inside Proton Drive".to_string())?.to_string_lossy().to_string();
-    let q = rc_call("vfs/queue", "{}")
-        .map(|b| parse_queue(&b))
-        .ok_or("the Proton Drive mount has no control socket: restart it (systemctl --user restart proton-drive)")?;
+    let q = upload_queue().ok_or("the Proton Drive mount has no control socket: restart it (systemctl --user restart proton-drive)")?;
     let prefix = format!("{rel}/");
     let items: Vec<&QueueItem> =
         q.iter().filter(|i| i.name == rel || i.name.starts_with(&prefix)).filter(|i| queue_state(i) == Avail::Failed).collect();
@@ -564,33 +590,23 @@ pub fn avail_from_meta(meta: Option<&str>, size: u64, on_disk: Option<u64>) -> A
         return Avail::Syncing;
     }
     let Some(on_disk) = on_disk else { return Avail::Cloud };
-    let mut ranges: Vec<(u64, u64)> = v
-        .get("Rs")
-        .and_then(|r| r.as_array())
-        .map(|a| a.iter().filter_map(|r| Some((r.get("Pos")?.as_u64()?, r.get("Size")?.as_u64()?))).collect())
-        .unwrap_or_default();
-    if ranges.is_empty() {
+    match here_from_start(&v) {
+        Some(here) if here >= size => Avail::Local,
+        Some(_) => Avail::Partial,
         // No range list: judge by how much of the file is really on disk (a sparse, partly downloaded file takes less).
-        return if size == 0 || on_disk >= size {
-            Avail::Local
-        } else if on_disk > 0 {
-            Avail::Partial
-        } else {
-            Avail::Cloud
-        };
+        None if size == 0 || on_disk >= size => Avail::Local,
+        None if on_disk > 0 => Avail::Partial,
+        None => Avail::Cloud,
     }
-    ranges.sort();
-    let mut covered = 0u64;
-    for (pos, len) in ranges {
-        if len > 0 && pos <= covered {
-            covered = covered.max(pos + len);
-        }
-    }
-    if covered >= size {
-        Avail::Local
-    } else {
-        Avail::Partial
-    }
+}
+
+/// How many bytes from its start a cached file really holds, by its record's `Rs`: the parts rclone fetched or a program wrote.
+/// The rest of the file is zeros. None when the record lists no part.
+pub fn here_from_start(record: &serde_json::Value) -> Option<u64> {
+    let part = |r: &serde_json::Value| Some((r.get("Pos")?.as_u64()?, r.get("Size")?.as_u64()?));
+    let mut parts: Vec<(u64, u64)> = record.get("Rs")?.as_array()?.iter().filter_map(part).collect();
+    parts.sort();
+    (!parts.is_empty()).then(|| parts.iter().fold(0, |here, (pos, len)| if *pos <= here { here.max(pos + len) } else { here }))
 }
 
 pub fn cache_root() -> Option<PathBuf> {
@@ -982,16 +998,10 @@ pub fn slow_start_message(waiting: usize, active: bool) -> Option<String> {
     })
 }
 
-/// How many uploads of the Proton Drive mount wait: the cache's upload records, and the files parked at start that are still being
-/// written back through the mount (held.rs).
+/// How many uploads rclone looks up before the mount is ready. What was set aside (held.rs) is none of them: counted here, a crowd
+/// of it hid a lapsed sign-in for good, since Minos then never asked for a new one.
 pub fn proton_waiting_uploads() -> usize {
-    let Some(cache) = cache_root() else { return 0 };
-    waiting_uploads(&cache.join("vfsMeta").join("proton"), crate::held::parked_dir().as_deref())
-}
-
-/// The uploads waiting in the cache records under `meta_dir` plus the parked files under `parked`.
-pub fn waiting_uploads(meta_dir: &Path, parked: Option<&Path>) -> usize {
-    crate::held::waiting_count(meta_dir) + parked.map_or(0, crate::held::parked_count)
+    cache_root().map_or(0, |c| crate::held::waiting_count(&c.join("vfsMeta").join("proton")))
 }
 
 /// Whether the mount service is starting or running.
@@ -1039,25 +1049,6 @@ mod tests {
         assert!(slow_start_message(1150, true).unwrap().contains("1150 uploads"));
         assert_eq!(slow_start_message(1150, false), None, "a service that stopped is a failed start");
         assert_eq!(slow_start_message(3, true), None, "a few uploads never delay a start");
-    }
-
-    #[test]
-    fn parked_files_count_as_waiting_uploads() {
-        let root = std::env::temp_dir().join(format!("minos-waiting-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let (meta, parked) = (root.join("vfsMeta"), root.join("parked"));
-        std::fs::create_dir_all(meta.join("Docs")).unwrap();
-        std::fs::create_dir_all(parked.join("Docs/Old")).unwrap();
-        std::fs::write(meta.join("Docs/a.txt"), r#"{"Dirty":true}"#).unwrap();
-        std::fs::write(meta.join("Docs/b.txt"), r#"{"Dirty":false}"#).unwrap();
-        for i in 0..60 {
-            std::fs::write(parked.join(format!("Docs/Old/p{i}")), "x").unwrap();
-        }
-        assert_eq!(waiting_uploads(&meta, Some(&parked)), 61);
-        assert_eq!(waiting_uploads(&meta, None), 1);
-        assert_eq!(waiting_uploads(&meta, Some(&root.join("missing"))), 1);
-        assert!(slow_start_message(waiting_uploads(&meta, Some(&parked)), true).is_some(), "written back, but still waiting");
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -44,19 +44,21 @@ pub fn proton_drive_candidates() -> Vec<PathBuf> {
 }
 
 /// Proton Drive's row under Cloud Storage, when it has one: only once Proton Drive was added (`added`: signed in, or in Settings'
-/// cloud drive list; `MINOS_PROTON_DRIVE` counts as added) or its folder holds a synced copy. Not added, it is not listed at all,
+/// cloud drive list; `MINOS_PROTON_DRIVE` is listed too) or its folder holds a synced copy. Not added, it is not listed at all,
 /// and with nothing else added Cloud Storage is not shown either; Proton Drive is added in Settings > Cloud Storage.
 pub fn proton_drive(added: bool) -> Option<CloudPlace> {
-    proton_place(proton_drive_candidates(), added || std::env::var_os("MINOS_PROTON_DRIVE").is_some_and(|p| !p.is_empty()))
+    let named = std::env::var_os("MINOS_PROTON_DRIVE").is_some_and(|p| !p.is_empty());
+    proton_place(proton_drive_candidates(), added, added || named, &mountinfo())
 }
 
-fn proton_place(cands: Vec<PathBuf>, added: bool) -> Option<CloudPlace> {
+fn proton_place(cands: Vec<PathBuf>, added: bool, listed: bool, mounts: &str) -> Option<CloudPlace> {
     let first = cands.first()?.clone();
-    // the mount's folder stays behind empty when the mount is down (a lapsed sign-in, no network): that is not a working Proton Drive,
-    // and showing it as one hid the way to sign in again. Usable = a mount, or a folder with files in it (a synced copy).
-    let found =
-        cands.into_iter().find(|p| p.is_dir() && (is_mount(p) || std::fs::read_dir(p).map(|mut d| d.next().is_some()).unwrap_or(false)));
-    if found.is_none() && !added {
+    // The mount's folder stays behind when the mount is down (a lapsed sign-in, no network), and what is saved in it then is on
+    // this computer only: once Proton Drive was added, only a mount is it. Not added, a folder with files in it is a synced copy
+    // that another program keeps.
+    let synced = |p: &Path| !added && std::fs::read_dir(p).is_ok_and(|mut d| d.next().is_some());
+    let found = cands.into_iter().find(|p| mounted_at(mounts, p).is_some() || synced(p));
+    if found.is_none() && !listed {
         return None;
     }
     Some(CloudPlace {
@@ -64,6 +66,13 @@ fn proton_place(cands: Vec<PathBuf>, added: bool) -> Option<CloudPlace> {
         state: if found.is_some() { CloudState::Ready } else { CloudState::NotMounted },
         path: found.unwrap_or(first),
     })
+}
+
+/// The folder rclone has the `proton` remote mounted at, if it has: only files in there have a state in rclone's cache (on this
+/// computer, only in Proton Drive, syncing).
+pub fn proton_mount() -> Option<PathBuf> {
+    let mounts = mountinfo();
+    proton_drive_candidates().into_iter().find(|p| mounted_at(&mounts, p).is_some_and(|m| m.is_proton()))
 }
 
 /// The favorites Minos starts with, and Reset favorites gives back: the user's own folders that exist. Home is not one: it is
@@ -77,7 +86,7 @@ pub fn favorites() -> Vec<Place> {
         ("Pictures", dirs::picture_dir()),
         ("Videos", dirs::video_dir()),
     ];
-    items.into_iter().filter_map(|(label, p)| p.filter(|p| p.is_dir()).map(|path| Place { label: label.into(), path })).collect()
+    items.into_iter().filter_map(|(label, p)| p.filter(|p| folder(p)).map(|path| Place { label: label.into(), path })).collect()
 }
 
 /// Saved favorites that are still exactly the old defaults (home, then `defaults`) become `defaults`: Home leaves a list
@@ -441,7 +450,7 @@ pub fn disks() -> Vec<Disk> {
 }
 
 /// A mounted file system's size and free space in bytes (statvfs), as sysinfo counts them.
-fn space(m: &Path) -> Option<(u64, u64)> {
+pub(crate) fn space(m: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(m.as_os_str().as_bytes()).ok()?;
     let mut s = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -456,45 +465,113 @@ fn space(m: &Path) -> Option<(u64, u64)> {
     Some((s.f_blocks as u64 * block, s.f_bavail as u64 * block))
 }
 
+/// The mount table: /proc/self/mountinfo, or the copy `MINOS_MOUNTINFO` names (the tests' stand-in for one).
+pub fn mountinfo() -> String {
+    let file = std::env::var_os("MINOS_MOUNTINFO").unwrap_or_else(|| "/proc/self/mountinfo".into());
+    std::fs::read_to_string(file).unwrap_or_default()
+}
+
 /// Whether `p` is on a file system that can take seconds to answer, or never when its line is down: FUSE (Proton Drive through
 /// rclone, sshfs, the document portal) and network file systems. Read from /proc/self/mountinfo, without touching `p` itself.
 pub fn may_stall(p: &Path) -> bool {
-    std::fs::read_to_string("/proc/self/mountinfo").is_ok_and(|t| stalls_in(&t, p))
-}
-
-fn stalls_in(mountinfo: &str, p: &Path) -> bool {
-    // the deepest mount holding `p`; of two at the same place, the later one (it is the one on top)
-    let mut best: Option<(usize, bool)> = None;
-    for line in mountinfo.lines() {
-        let f: Vec<&str> = line.split(' ').collect();
-        let Some(sep) = f.iter().position(|x| *x == "-") else { continue };
-        let (Some(point), Some(fstype)) = (f.get(4), f.get(sep + 1)) else { continue };
-        let point = unescape_mount(point);
-        if p.starts_with(&point) && best.is_none_or(|(depth, _)| point.len() >= depth) {
-            best = Some((point.len(), slow_fs(fstype)));
-        }
-    }
-    best.is_some_and(|(_, slow)| slow)
+    may_stall_in(&mountinfo(), p)
 }
 
 /// [`may_stall`] for a given copy of /proc/self/mountinfo (read once for many paths).
 pub fn may_stall_in(mountinfo: &str, p: &Path) -> bool {
-    stalls_in(mountinfo, p)
+    drive_in(mountinfo, p).is_some_and(|(_, stalls)| stalls)
+}
+
+/// Whether `p` is a folder to go to, without waiting for the answer: on a file system that may stall it is taken for one, and its
+/// list says when it is none.
+pub fn folder(p: &Path) -> bool {
+    may_stall(p) || p.is_dir()
+}
+
+/// Where the file system that has `p` is mounted, and whether it may stall. The links on the way to `p` are followed (a folder in
+/// home can be one into Proton Drive), and nothing is asked of a file system that may stall: the first one on the way is it.
+pub fn drive_of(p: &Path) -> Option<(PathBuf, bool)> {
+    drive_in(&mountinfo(), p)
+}
+
+fn drive_in(mountinfo: &str, p: &Path) -> Option<(PathBuf, bool)> {
+    let mounts: Vec<Mount> = mounts(mountinfo).collect();
+    let on = |p: &Path| mounts.iter().filter(|m| p.starts_with(&m.point)).max_by_key(|m| m.point.as_os_str().len());
+    let mut path = p.to_path_buf();
+    // as many links as the kernel follows
+    'links: for _ in 0..40 {
+        // from the mount point on: the way to it has no links in it
+        let mut at = on(&path)?.point.clone();
+        let rest = path.strip_prefix(&at).ok()?.to_path_buf();
+        let mut parts = rest.components();
+        loop {
+            let drive = on(&at)?;
+            if slow_fs(drive.fstype) {
+                return Some((drive.point.clone(), true));
+            }
+            if let Ok(to) = std::fs::read_link(&at) {
+                at.pop();
+                path = at.join(to).join(parts.as_path());
+                continue 'links;
+            }
+            match parts.next() {
+                Some(std::path::Component::ParentDir) => _ = at.pop(),
+                Some(part) => at.push(part),
+                None => return Some((drive.point.clone(), false)),
+            }
+        }
+    }
+    None
+}
+
+/// A mount, from its line in /proc/self/mountinfo.
+#[derive(Debug, PartialEq)]
+pub struct Mount<'a> {
+    pub point: PathBuf,
+    pub fstype: &'a str,
+    /// What is mounted there: `/dev/sdb1`, `server:/x`, or a name of the file system's own.
+    pub source: &'a str,
+    /// The device number its files have: `0:45`.
+    pub dev: &'a str,
+}
+
+impl Mount<'_> {
+    /// rclone's mount of the whole `proton` remote (a part of it, `proton:Documents`, keeps its cache under other paths).
+    pub fn is_proton(&self) -> bool {
+        self.fstype == "fuse.rclone" && self.source == "proton:"
+    }
+}
+
+/// The mounts in a copy of /proc/self/mountinfo, in its order: of two at the same place, the later one is on top.
+pub fn mounts(mountinfo: &str) -> impl Iterator<Item = Mount<'_>> {
+    mountinfo.lines().filter_map(|line| {
+        let f: Vec<&str> = line.split(' ').collect();
+        let sep = f.iter().position(|x| *x == "-")?;
+        Some(Mount {
+            point: unescape_mount(f.get(4)?).into(),
+            fstype: f.get(sep + 1)?,
+            source: f.get(sep + 2).copied().unwrap_or(""),
+            dev: f.get(2)?,
+        })
+    })
+}
+
+/// The mount that holds `p`: the deepest one, and of two at the same place the one on top.
+pub fn mount_of<'a>(mountinfo: &'a str, p: &Path) -> Option<Mount<'a>> {
+    mounts(mountinfo).filter(|m| p.starts_with(&m.point)).max_by_key(|m| m.point.as_os_str().len())
+}
+
+/// What is mounted at `p` itself, which may be a link. The drive is not asked anything: resolving the path only reads links, which
+/// the kernel answers for a mount point itself.
+pub fn mounted_at<'a>(mountinfo: &'a str, p: &Path) -> Option<Mount<'a>> {
+    let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    mount_of(mountinfo, &p).filter(|m| m.point == p)
 }
 
 /// The mount points a count of a folder's size must not walk into: file systems that may stall (as [`may_stall`]) and the
 /// kernel's own (/proc, /sys and the like, whose files are not on any disk).
 pub fn count_skips_in(mountinfo: &str) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for line in mountinfo.lines() {
-        let f: Vec<&str> = line.split(' ').collect();
-        let Some(sep) = f.iter().position(|x| *x == "-") else { continue };
-        let (Some(point), Some(fstype)) = (f.get(4), f.get(sep + 1)) else { continue };
-        if slow_fs(fstype) || pseudo_fs(fstype) {
-            out.push(PathBuf::from(unescape_mount(point)));
-        }
-    }
-    out
+    mounts(mountinfo).filter(|m| slow_fs(m.fstype) || pseudo_fs(m.fstype)).map(|m| m.point).collect()
 }
 
 fn pseudo_fs(fstype: &str) -> bool {
@@ -526,6 +603,8 @@ fn slow_fs(fstype: &str) -> bool {
     // fuseblk is a local disk through FUSE (NTFS with ntfs-3g)
     (fstype.starts_with("fuse") && fstype != "fuseblk" && fstype != "fusectl")
         || matches!(fstype, "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "9p" | "davfs" | "ceph" | "glusterfs" | "afs" | "sshfs")
+        // mounted once somebody looks into it, which takes as long as that drive does
+        || fstype == "autofs"
 }
 
 /// mountinfo writes a space, tab, newline and backslash in a path as \040, \011, \012 and \134.
@@ -672,13 +751,6 @@ mod tests {
     }
 }
 
-/// Whether `p` is a mount point: a different device than its parent folder.
-pub fn is_mount(p: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let (Ok(m), Some(parent)) = (std::fs::metadata(p), p.parent()) else { return false };
-    std::fs::metadata(parent).map(|pm| pm.dev() != m.dev()).unwrap_or(false)
-}
-
 #[cfg(test)]
 mod mount_tests {
     use super::*;
@@ -693,7 +765,6 @@ mod mount_tests {
         assert_eq!(proton_drive(false).unwrap().state, CloudState::Ready);
         std::env::remove_var("MINOS_PROTON_DRIVE");
         let _ = std::fs::remove_dir_all(&d);
-        assert!(!is_mount(Path::new("/tmp/does-not-exist-here")));
     }
 
     #[test]
@@ -701,15 +772,62 @@ mod mount_tests {
         let d = std::env::temp_dir().join(format!("minos-pd-added-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         // never added, no folder: no row (and Cloud Storage has nothing from it)
-        assert!(proton_place(vec![d.clone()], false).is_none());
+        assert!(proton_place(vec![d.clone()], false, false, "").is_none());
         // added (signed in or in Settings' list) but not mounted: the row to connect it
-        assert_eq!(proton_place(vec![d.clone()], true).unwrap().state, CloudState::NotMounted);
+        assert_eq!(proton_place(vec![d.clone()], true, true, "").unwrap().state, CloudState::NotMounted);
         // an empty folder left behind is still not added
         std::fs::create_dir_all(&d).unwrap();
-        assert!(proton_place(vec![d.clone()], false).is_none());
-        // a synced copy (the Proton Drive app's folder with files) is listed either way
+        assert!(proton_place(vec![d.clone()], false, false, "").is_none());
+        // without the remote, a folder with files is a synced copy another program keeps: listed and usable
         std::fs::write(d.join("file.txt"), "x").unwrap();
-        assert_eq!(proton_place(vec![d.clone()], false).unwrap().state, CloudState::Ready);
+        assert_eq!(proton_place(vec![d.clone()], false, false, "").unwrap().state, CloudState::Ready);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// /proc/self/mountinfo's line for `source` mounted at `p`.
+    fn mounted(p: &Path, fs: &str, source: &str) -> String {
+        format!("40 22 0:40 / {} rw,nosuid shared:20 - {fs} {source} rw,user_id=1000\n", p.display())
+    }
+
+    #[test]
+    fn with_the_remote_set_up_only_a_mount_is_proton_drive() {
+        let d = std::env::temp_dir().join(format!("minos-pd-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (a, b) = (d.join("ProtonDrive"), d.join("Proton Drive"));
+        for p in [&a, &b] {
+            std::fs::create_dir_all(p).unwrap();
+            std::fs::write(p.join("saved while it was off.txt"), "x").unwrap();
+        }
+        let place = |mounts: &str| proton_place(vec![a.clone(), b.clone()], true, true, mounts).unwrap();
+        let off = place("");
+        assert_eq!((off.state, off.path), (CloudState::NotMounted, a.clone()), "files in the folder do not make it the drive");
+        let on = place(&mounted(&a, "fuse.rclone", "proton:"));
+        assert_eq!((on.state, on.path), (CloudState::Ready, a.clone()));
+        // the folder the drive really is at, when that is not the first
+        let on = place(&mounted(&d.join("Proton\\040Drive"), "fuse.rclone", "proton:"));
+        assert_eq!((on.state, on.path), (CloudState::Ready, b.clone()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_mount_at_a_folder_is_told_by_the_mount_table_alone() {
+        let d = std::env::temp_dir().join(format!("minos-pd-at-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let real = d.join("ProtonDrive");
+        std::fs::create_dir_all(real.join("sub")).unwrap();
+        std::os::unix::fs::symlink(&real, d.join("link")).unwrap();
+        let proton = mounted(&real, "fuse.rclone", "proton:");
+        assert!(mounted_at(&proton, &real).unwrap().is_proton());
+        assert!(mounted_at(&proton, &d.join("link")).unwrap().is_proton(), "a link to the folder");
+        assert_eq!(mounted_at(&proton, &real.join("sub")), None, "in the drive, not the drive");
+        assert_eq!(mounted_at("", &real), None);
+        // the mount on top counts, and files are marked only in rclone's mount of the whole remote
+        let over = format!("{proton}{}", mounted(&real, "ext4", "/dev/sdb1"));
+        let top = Mount { point: real.clone(), fstype: "ext4", source: "/dev/sdb1", dev: "0:40" };
+        assert_eq!(mounted_at(&over, &real), Some(top));
+        for (fs, source) in [("ext4", "/dev/sdb1"), ("fuse.rclone", "proton:Documents"), ("fuse.rclone", "GoogleDrive:")] {
+            assert!(!mounted_at(&mounted(&real, fs, source), &real).unwrap().is_proton(), "{fs} {source}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -722,7 +840,7 @@ mod mount_tests {
 
     #[test]
     fn a_folder_on_fuse_or_the_network_may_stall_and_a_disk_does_not() {
-        let stalls = |p: &str| stalls_in(MOUNTINFO, Path::new(p));
+        let stalls = |p: &str| may_stall_in(MOUNTINFO, Path::new(p));
         assert!(stalls("/home/u/ProtonDrive"));
         assert!(stalls("/home/u/ProtonDrive/Documents/My Games"));
         assert!(stalls("/home/u/Proton Drive/x"), "a space in the mount point (\\040)");
@@ -731,6 +849,32 @@ mod mount_tests {
         assert!(!stalls("/mnt/windows/Games"), "fuseblk is a local disk");
         assert!(!stalls("/home/u/ProtonDrive/local/a"), "a disk mounted inside the FUSE mount");
         assert_eq!(unescape_mount("a\\040b\\134c\\999"), "a b\\c\\999");
+    }
+
+    /// YGG-108: a folder in home that is a link into Proton Drive was asked like one on the disk, and the window waited for it.
+    #[test]
+    fn a_link_into_a_slow_drive_may_stall_too() {
+        let d = std::env::temp_dir().join(format!("minos-pd-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let drive = d.join("ProtonDrive");
+        std::fs::create_dir_all(d.join("Documents")).unwrap();
+        let link = |to: &Path, at: &str| std::os::unix::fs::symlink(to, d.join(at)).unwrap();
+        link(&drive.join("letters"), "Letters");
+        link(Path::new("../Letters"), "Documents/mine");
+        link(&d.join("round"), "round");
+        link(&d.join("Documents"), "Docs");
+        let table = format!("22 1 0:21 / / rw - btrfs /dev/sda2 rw\n{}", mounted(&drive, "fuse.rclone", "proton:"));
+        let on = |p: &str| drive_in(&table, &d.join(p));
+        let (disk, slow) = (Some((PathBuf::from("/"), false)), Some((drive.clone(), true)));
+        for p in ["ProtonDrive", "ProtonDrive/letters/a.txt", "Letters", "Letters/a.txt", "Documents/mine/a.txt", "Docs/mine"] {
+            assert_eq!(on(p), slow, "{p}");
+        }
+        for p in ["Documents", "Docs/not there.txt", "ProtonDrive2", "Documents/../Docs"] {
+            assert_eq!(on(p), disk, "{p}");
+        }
+        assert_eq!(on("round"), None, "links that go round in circles lead nowhere");
+        assert_eq!(drive_in(&table, &this_pc()), None, "no folder on a disk");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
