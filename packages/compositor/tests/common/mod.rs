@@ -316,6 +316,18 @@ impl Drop for Compositor {
     }
 }
 
+/// Does this while a program stands still, as on a computer that is too busy for it: it comes to all of it at once.
+pub fn while_stopped(pid: u32, what: impl FnOnce()) {
+    // SAFETY: signals to a program the test started
+    unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
+    // (it stops a moment after the signal; its state comes after its name, which is in brackets)
+    while !std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap().contains(") T ") {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    what();
+    unsafe { libc::kill(pid as i32, libc::SIGCONT) };
+}
+
 // ------------------------------------------------------------------ X11 programs
 
 /// Whether XWayland is installed: the X11 tests are skipped where it is not.
@@ -1769,6 +1781,41 @@ impl Dispatch<ZwlrOutputConfigurationV1, usize> for State {
 
 // ------------------------------------------------------------------ screenshots
 
+/// One screen copy through wlr-screencopy: the picture, and the copy's events.
+pub fn copy(
+    c: &mut Client,
+    mgr: &ZwlrScreencopyManagerV1,
+    output: usize,
+    region: Option<(i32, i32, i32, i32)>,
+    with_damage: bool,
+) -> (Picture, CopyState) {
+    let i = c.state.copies.len();
+    c.state.copies.push(CopyState::default());
+    let o = c.wl_outputs[output].clone();
+    let frame = match region {
+        None => mgr.capture_output(0, &o, &c.qh, i),
+        Some((x, y, w, h)) => mgr.capture_output_region(0, &o, x, y, w, h, &c.qh, i),
+    };
+    c.until("the copy's buffer size", |s| s.copies[i].buffer_done || s.copies[i].failed);
+    let (fmt, w, h, stride) = c.state.copies[i].buffer.expect("a buffer size");
+    assert_eq!(fmt, 1, "XRGB8888");
+    let (pool, file) = c.pool((stride * h) as i32);
+    let buf = pool.create_buffer(0, w as i32, h as i32, stride as i32, wl_shm::Format::Xrgb8888, &c.qh, ());
+    pool.destroy();
+    if with_damage {
+        frame.copy_with_damage(&buf);
+    } else {
+        frame.copy(&buf);
+    }
+    c.until("the copy", |s| s.copies[i].ready || s.copies[i].failed);
+    assert!(!c.state.copies[i].failed, "the copy failed");
+    let mut data = vec![0u8; (stride * h) as usize];
+    std::os::unix::fs::FileExt::read_exact_at(&file, &mut data, 0).unwrap();
+    frame.destroy();
+    buf.destroy();
+    (Picture::from_xrgb(w as usize, h as usize, stride as usize, &data), c.state.copies[i].clone())
+}
+
 pub struct Picture {
     pub w: usize,
     pub h: usize,
@@ -1902,8 +1949,10 @@ pub fn background(pic: &Picture) -> (u8, u8, u8) {
 //
 // Each program runs with nothing of the running desktop: an empty environment but for PATH=/usr/bin (a test may give its own),
 // the compositor's private runtime folder and home, its Wayland socket, a session bus of the test's own (no service
-// activation), and empty folders in place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice) and
-// of /proc for the panel's game-time check and its watch on nearly full drives (YGGDRASIL_PANEL_PROC). It dies with the test.
+// activation), no system bus (an address where none listens), and empty folders in place of /dev/input (YGGDRASIL_PANEL_INPUT:
+// the panel never reads the computer's mice), of /proc for the panel's game-time check and its watch on nearly full drives
+// (YGGDRASIL_PANEL_PROC) and of the integration files the panel reads (YGGDRASIL_PANEL_ADDONS: it runs none of the computer's
+// add-ons, and a warning of the computer's security monitor is no pop-up in a test). It dies with the test.
 
 /// The dock's file for "nothing pinned": an app that is not installed (the dock leaves it out). A file with no app at all
 /// falls back to the system's default list (/usr/share/yggdrasil/dock), which a machine with Yggdrasil installed has.
@@ -2008,6 +2057,8 @@ impl App {
         std::fs::create_dir_all(&input).unwrap();
         let procs = comp.dir.join("proc");
         std::fs::create_dir_all(&procs).unwrap();
+        let addons = comp.dir.join("addons");
+        std::fs::create_dir_all(&addons).unwrap();
         let mut cmd = Command::new(bin);
         cmd.args(args)
             .env_clear()
@@ -2019,6 +2070,8 @@ impl App {
             .env("XDG_RUNTIME_DIR", comp.dir.join("run"))
             .env("YGGDRASIL_PANEL_INPUT", &input)
             .env("YGGDRASIL_PANEL_PROC", &procs)
+            .env("YGGDRASIL_PANEL_ADDONS", &addons)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", format!("unix:path={}/no-system-bus", comp.dir.display()))
             .env("WAYLAND_DISPLAY", comp.wayland.file_name().unwrap())
             // no bus at all unless the test gives its own: never the desktop's
             .env(

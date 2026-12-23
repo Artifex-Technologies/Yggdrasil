@@ -412,7 +412,10 @@ pub fn resize_edges(ctx: &egui::Context) {
         return;
     }
     let screen = ctx.viewport_rect();
-    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    let Some(now) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    // a press is for the edge it went down on, though a slow picture sees it only where it has gone since
+    let pressed = ctx.input(|i| i.pointer.primary_pressed());
+    let pos = ctx.input(|i| i.pointer.press_origin()).filter(|_| pressed).unwrap_or(now);
     // a fingertip needs a wider edge than a pointer; the top edge stays thin, so the title bar still moves the window
     let side = if touch { TOUCH_EDGE } else { EDGE };
     let (l, r) = (pos.x - screen.left() < side, screen.right() - pos.x < side);
@@ -430,7 +433,7 @@ pub fn resize_edges(ctx: &egui::Context) {
     };
     if let Some((d, cursor)) = dir {
         ctx.set_cursor_icon(cursor);
-        if ctx.input(|i| i.pointer.primary_pressed()) {
+        if pressed {
             if touch {
                 crate::touchmove::begin(
                     crate::touchmove::Edges { left: l, right: r, top: t, bottom: b },
@@ -717,6 +720,25 @@ mod tests {
         assert!(dragged.contains(&ViewportCommand::StartDrag), "{dragged:?}");
         assert_eq!(named_buttons(win, false), ["Minimize", "Maximize", "Close"]);
         assert_eq!(named_buttons(win, true), ["Minimize", "Restore", "Close"]);
+    }
+
+    /// One picture that sees a press and what the pointer did since: the edge it went down on resizes the window, wherever it is by
+    /// then, and one that went down inside does not.
+    #[test]
+    fn a_press_is_for_the_edge_it_went_down_on() {
+        let edge = |from: Pos2, to: Pos2| {
+            let ctx = egui::Context::default();
+            let events = vec![egui::Event::PointerMoved(from), button(from, true), egui::Event::PointerMoved(to)];
+            let input = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| resize_edges(ui.ctx()));
+            out.textures_delta.clear();
+            let asked = out.viewport_output[&egui::ViewportId::ROOT].commands.clone();
+            asked.into_iter().filter(|c| matches!(c, ViewportCommand::BeginResize(_))).collect::<Vec<_>>()
+        };
+        let (left, inside) = (pos2(2.0, 300.0), pos2(80.0, 300.0));
+        assert_eq!(edge(left, left), [ViewportCommand::BeginResize(ResizeDirection::West)]);
+        assert_eq!(edge(left, inside), [ViewportCommand::BeginResize(ResizeDirection::West)], "moved on since");
+        assert_eq!(edge(inside, left), [], "pressed inside");
     }
 
     /// The glyphs: a 10-point line, a 10-point square, or for restore an 8-point square with the corner of one behind it, and an

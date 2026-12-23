@@ -235,7 +235,7 @@ fn notice(drive: &Drive, level: Level, free: u64, total: u64) -> Notif {
         link: if drive.home { "storage:cleanup" } else { "storage" }.into(),
         image: String::new(),
         sound: String::new(),
-        asks: false,
+        asks: None,
         reply: String::new(),
     }
 }
@@ -620,7 +620,8 @@ mod tests {
         let muted = yggdrasil_conf::notifyrules::NotifyRules { muted: ["storage".to_string()].into(), ..Default::default() };
         let drive = |home| Drive { point: "/".into(), name: "The system drive".into(), own: true, home };
         let low = notice(&drive(true), Level::Low, 40 * GB, 500 * GB);
-        let pops = |r: &yggdrasil_conf::notifyrules::NotifyRules, n: &Notif, dnd| r.pops_up(&n.group_key(), n.urgency, n.asks, dnd, 0);
+        let pops =
+            |r: &yggdrasil_conf::notifyrules::NotifyRules, n: &Notif, dnd| r.pops_up(&n.group_key(), n.urgency, n.asks.is_some(), dnd, 0);
         assert!(pops(&rules, &low, false));
         assert!(!pops(&rules, &low, true) && !pops(&muted, &low, false));
         assert!(pops(&rules, &notice(&drive(true), Level::Last, GB, 500 * GB), true));

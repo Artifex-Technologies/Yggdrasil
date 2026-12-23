@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use common::*;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
@@ -947,6 +949,182 @@ fn an_x11_window_shown_again_under_the_resting_pointer_hears_it_move() {
     // the pointer moves within it: heard
     comp.must("pointer 260 200");
     assert!(heard_at((270, 210)), "the program hears the pointer in its window shown again");
+}
+
+/// The mouse lies still and an X11 window moves under it, or comes under it from elsewhere (YGG-516). The X server works out where in
+/// the window a click lands from the window's place as it knows it, so what the pointer is told may not come before that place.
+/// XWayland stands still each time: it then finds the window's new place and the pointer's together, as on a busy computer.
+#[test]
+fn a_click_at_rest_lands_where_it_is_in_an_x11_window_that_came_or_moved() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "clicks at rest in an X11 window");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let mut c = comp.connect();
+    c.input();
+    let below = c.layer_with(0, Layer::Background, "test-below", Anchor::Top | Anchor::Left, (1000, 600), 0, KeyboardInteractivity::None);
+    c.draw_layer(&below, 0xff0000ff);
+    let (conn, screen) = x11rb::connect(Some(&display)).expect("connect to XWayland");
+    let root = conn.setup().roots[screen].root;
+    let win = conn.generate_id().unwrap();
+    let mask = EventMask::POINTER_MOTION | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE;
+    let aux = CreateWindowAux::new().background_pixel(0x00ff00).event_mask(mask);
+    conn.create_window(0, win, root, 0, 0, 300, 200, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"prog\0Prog\0").unwrap();
+    conn.map_window(win).unwrap();
+    conn.flush().unwrap();
+    comp.wait(10, "the window managed", |c| c.window("Prog").is_some());
+    let id = client_of(&comp, "Prog");
+    let place = |x: i32, y: i32| comp.must(&format!("place {id} {x} {y} 300 200"));
+    comp.wait(10, "Prog placed", |c| c.ctl(&format!("place {id} 100 100 300 200")).is_ok());
+    comp.wait(10, "the window drawn", |c| c.screenshot("HEADLESS-1").count((110, 220, 100, 50), (0, 255, 0)) == 100 * 50);
+    comp.must("pointer 250 200");
+    let xwayland = xwayland_of(&comp).expect("an Xwayland");
+    // the motions and presses the program hears until the button is let go, once the X server has the mouse there in its window
+    let clicked = |at: (i16, i16), click: &dyn Fn(), what: &str| {
+        let start = Instant::now();
+        loop {
+            let q = conn.query_pointer(win).unwrap().reply().unwrap();
+            if (q.root_x, q.root_y, q.win_x, q.win_y) == (250, 200, at.0, at.1) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "{what}: the X server has the mouse elsewhere than {at:?}: {q:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        click();
+        let (mut moved, mut pressed) = (vec![], vec![]);
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}: no click, {moved:?} {pressed:?}");
+            match conn.poll_for_event().expect("the X11 connection") {
+                Some(x11rb::protocol::Event::MotionNotify(m)) => moved.push((m.event_x, m.event_y)),
+                Some(x11rb::protocol::Event::ButtonPress(p)) => pressed.push((p.event_x, p.event_y)),
+                Some(x11rb::protocol::Event::ButtonRelease(_)) => return (moved, pressed),
+                Some(_) => {}
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    };
+    let click = || drop(comp.must("click"));
+    clicked((150, 100), &click, "at first");
+
+    // it moves under the mouse, and is maximized and goes back: the X server knows, the program hears nothing but the click
+    while_stopped(xwayland, || drop(place(200, 150)));
+    assert_eq!(clicked((50, 50), &click, "moved"), (vec![], vec![(50, 50)]), "moved");
+    let max = |on: &str| while_stopped(xwayland, || drop(comp.must(&format!("maximize {id} {on}"))));
+    max("on");
+    let at = comp.window("Prog").unwrap().at;
+    let at = (250 - at.0 as i16, 200 - at.1 as i16);
+    assert_eq!(clicked(at, &click, "maximized"), (vec![], vec![at]), "maximized");
+    max("off");
+    assert_eq!(clicked((50, 50), &click, "back"), (vec![], vec![(50, 50)]), "back");
+    // the button held and the mouse moved after that: counted from its new place too
+    while_stopped(xwayland, || drop(place(100, 100)));
+    let drag = || ["press", "pointer 260 210", "release"].iter().for_each(|c| drop(comp.must(c)));
+    assert_eq!(clicked((150, 100), &drag, "dragged"), (vec![(160, 110)], vec![(150, 100)]), "dragged");
+    comp.must("pointer 250 200");
+
+    // it comes under the mouse from elsewhere: the X server takes its place soon, or takes longer than it is waited for, or the
+    // click does not wait (it goes to the window all the same, and the next one lands where it is)
+    for (ms, at_once) in [(20, false), (300, false), (0, true)] {
+        place(600, 380);
+        comp.wait(10, "the window elsewhere", |c| c.screenshot("HEADLESS-1").count((610, 500, 100, 50), (0, 255, 0)) == 100 * 50);
+        c.until("the pointer on what is below", |s| s.pointer_on.is_some());
+        while_stopped(xwayland, || {
+            place(180, 120);
+            std::thread::sleep(Duration::from_millis(ms));
+            if at_once {
+                click();
+            }
+            c.roundtrip();
+            assert!(ms == 20 || c.state.pointer_on.is_none(), "{ms} ms: the pointer is on the window");
+            assert_eq!(c.state.buttons.len(), 0, "what is below hears no click");
+        });
+        if at_once {
+            comp.wait(10, "the click at once", |_| {
+                matches!(conn.poll_for_event().expect("the X11 connection"), Some(x11rb::protocol::Event::ButtonRelease(_)))
+            });
+        }
+        assert_eq!(clicked((70, 80), &click, "from elsewhere").1, [(70, 80)], "from elsewhere, after {ms} ms");
+    }
+}
+
+/// An X11 menu shown under a mouse at rest and moved right after, as the program finds its place: a click lands where the mouse is in
+/// it. The X server had read the pointer's place in the menu for where it was first, so it is told again.
+#[test]
+fn a_click_at_rest_lands_where_it_is_in_an_x11_menu_that_moved_as_it_came() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "clicks at rest in an X11 menu");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    comp.must("pointer 250 200");
+    let (conn, screen) = x11rb::connect(Some(&display)).expect("connect to XWayland");
+    let root = conn.setup().roots[screen].root;
+    let red = |c: &Compositor| c.screenshot("HEADLESS-1").count((190, 130, 180, 180), (255, 0, 0));
+    for n in 1..=12 {
+        let menu = conn.generate_id().unwrap();
+        let aux = CreateWindowAux::new().background_pixel(0xff0000).override_redirect(1).event_mask(EventMask::BUTTON_PRESS);
+        conn.create_window(0, menu, root, 230, 180, 200, 200, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+        conn.map_window(menu).unwrap();
+        conn.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        conn.configure_window(menu, &ConfigureWindowAux::new().x(180).y(120)).unwrap();
+        conn.flush().unwrap();
+        comp.wait(10, "the menu drawn where it went", |c| red(c) == 180 * 180);
+        comp.must("click");
+        let start = Instant::now();
+        let at = loop {
+            if let Some(x11rb::protocol::Event::ButtonPress(p)) = conn.poll_for_event().expect("the X11 connection") {
+                break (p.event_x, p.event_y);
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "menu {n}: no click");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(at, (70, 80), "menu {n}");
+        conn.destroy_window(menu).unwrap();
+        conn.flush().unwrap();
+        comp.wait(10, "the menu gone", |c| red(c) == 0);
+    }
+}
+
+/// X11 menus and tooltips are drawn over every panel: while one lies over an alert (the Overlay layer), the screen does not count as
+/// showing the desktop (YGG-516), and it does from the start once it is gone. One beside it changes nothing.
+#[test]
+fn an_x11_menu_over_an_alert_hides_it() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "an X11 menu over an alert");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let mut c = comp.connect();
+    let alert = c.layer_with(0, Layer::Overlay, "test-alert", Anchor::Top | Anchor::Right, (300, 100), 0, KeyboardInteractivity::None);
+    c.draw_layer(&alert, 0xff0000ff);
+    let shown = |c: &Compositor| c.must("shown HEADLESS-1")[0].parse::<u128>().unwrap();
+    let (conn, screen) = x11rb::connect(Some(&display)).expect("connect to XWayland");
+    let root = conn.setup().roots[screen].root;
+    // 200 px wide and high, its middle below the alert
+    let menu = |x: i32| {
+        let menu = conn.generate_id().unwrap();
+        let aux = CreateWindowAux::new().background_pixel(0xff0000).override_redirect(1);
+        conn.create_window(0, menu, root, x as i16, 50, 200, 200, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+        conn.map_window(menu).unwrap();
+        conn.flush().unwrap();
+        comp.wait(10, "the menu drawn", |c| c.screenshot("HEADLESS-1").count((x + 10, 150, 80, 80), (255, 0, 0)) == 80 * 80);
+        menu
+    };
+    menu(450);
+    assert_ne!(shown(&comp), 0, "beside it");
+    let over = menu(550);
+    assert_eq!(shown(&comp), 0, "over it");
+    let since = Instant::now();
+    conn.destroy_window(over).unwrap();
+    conn.flush().unwrap();
+    comp.wait(10, "the menu gone", |c| shown(c) != 0);
+    assert!(shown(&comp) <= since.elapsed().as_millis(), "from the start");
 }
 
 #[test]

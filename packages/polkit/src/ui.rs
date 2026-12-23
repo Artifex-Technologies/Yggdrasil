@@ -217,11 +217,9 @@ fn padlock(ui: &mut egui::Ui, pal: &theme::Palette, size: f32) {
     p.rect_filled(Rect::from_min_max(pos2(c.x - size * 0.022, hole.y), pos2(c.x + size * 0.022, hole.y + size * 0.12)), 1.0, pal.accent);
 }
 
-fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, answer: &mut Option<Option<String>>) {
-    if ui.input(|i| i.viewport().close_requested()) {
-        *answer = Some(None);
-    }
-    // the top strip: drag the window by it; the red dot cancels
+/// The top strip: drag the window by it; the red dot cancels. True when the box is to close (the dot, or the desktop asks it to).
+pub fn strip(ui: &mut egui::Ui) -> bool {
+    let mut close = ui.input(|i| i.viewport().close_requested());
     ui.horizontal(|ui| {
         chrome::drag_area(ui, ui.available_width() - 26.0);
         let (r, resp) = ui.allocate_exact_size(vec2(18.0, 24.0), Sense::click());
@@ -232,10 +230,15 @@ fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, answer: &mut Op
             ui.painter().line_segment([c - vec2(2.6, 2.6), c + vec2(2.6, 2.6)], ink);
             ui.painter().line_segment([c + vec2(-2.6, 2.6), c + vec2(2.6, -2.6)], ink);
         }
-        if resp.on_hover_text("Cancel").clicked() {
-            *answer = Some(None);
-        }
+        close |= resp.on_hover_text("Cancel").clicked();
     });
+    close
+}
+
+fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, answer: &mut Option<Option<String>>) {
+    if strip(ui) {
+        *answer = Some(None);
+    }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         padlock(ui, pal, 48.0);
