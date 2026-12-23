@@ -45,6 +45,8 @@ struct St {
     ctx: eframe::egui::Context,
     tx: Sender<DndEvent>,
     conn: Connection,
+    /// The seat's mouse, while it has one.
+    pointer: Option<WlPointer>,
     serial: Arc<AtomicU32>,
     down: Arc<AtomicBool>,
     /// Offers announced and not yet taken up by a drag entering (each with the types it offers).
@@ -88,7 +90,6 @@ pub fn init(frame: &eframe::Frame, ctx: &eframe::egui::Context) -> Option<Dnd> {
     let compositor: WlCompositor = globals.bind(&qh, 4..=6, ()).ok()?;
     let shm: WlShm = globals.bind(&qh, 1..=1, ()).ok()?;
     let device = manager.get_data_device(&seat, &qh, ());
-    let _pointer = seat.get_pointer(&qh, ());
     let surface_id = unsafe { ObjectId::from_ptr(WlSurface::interface(), w.surface.as_ptr().cast()) }.ok()?;
     let surface = WlSurface::from_id(&conn, surface_id).ok()?;
 
@@ -101,6 +102,7 @@ pub fn init(frame: &eframe::Frame, ctx: &eframe::egui::Context) -> Option<Dnd> {
         ctx: ctx.clone(),
         tx,
         conn: conn.clone(),
+        pointer: None,
         serial: serial.clone(),
         down: down.clone(),
         offers: HashMap::new(),
@@ -257,7 +259,16 @@ impl Dispatch<wayland_client::protocol::wl_registry::WlRegistry, GlobalListConte
     }
 }
 impl Dispatch<WlSeat, ()> for St {
-    fn event(_: &mut Self, _: &WlSeat, _: wl_seat::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(st: &mut Self, seat: &WlSeat, event: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        let wl_seat::Event::Capabilities { capabilities: WEnum::Value(has) } = event else { return };
+        // (asking a seat that never had a mouse for one ends the connection, and with it the window)
+        if has.contains(wl_seat::Capability::Pointer) {
+            st.pointer.get_or_insert_with(|| seat.get_pointer(qh, ()));
+        } else if let Some(p) = st.pointer.take() {
+            p.release();
+            st.down.store(false, Ordering::Relaxed);
+        }
+    }
 }
 impl Dispatch<WlPointer, ()> for St {
     fn event(st: &mut Self, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
@@ -456,6 +467,56 @@ mod tests {
         out
     }
 
+    fn state(conn: &Connection) -> St {
+        St {
+            ctx: eframe::egui::Context::default(),
+            tx: channel().0,
+            conn: conn.clone(),
+            pointer: None,
+            serial: Default::default(),
+            down: Default::default(),
+            offers: HashMap::new(),
+            entered: None,
+            action: DndAction::empty(),
+            pos: (0.0, 0.0),
+            out_paths: Default::default(),
+            icon: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_mouse_is_asked_for_only_while_the_seat_has_one() {
+        let (ours, mut peer) = UnixStream::pair().unwrap();
+        let conn = Connection::from_socket(ours).unwrap();
+        let mut queue = conn.new_event_queue::<St>();
+        let qh = queue.handle();
+        let registry: WlRegistry = conn.display().get_registry(&qh, ());
+        let seat: WlSeat = registry.bind(1, 5, &qh, ());
+        conn.flush().unwrap();
+        let _ = sent(&mut peer);
+        let mut st = state(&conn);
+        let seat = seat.id().protocol_id();
+        let ask = WlSeat::interface().requests.iter().position(|m| m.name == "get_pointer").unwrap() as u16;
+        let release = WlPointer::interface().requests.iter().position(|m| m.name == "release").unwrap() as u16;
+        // what the seat says it has, and what is sent then
+        let mut says = |st: &mut St, has: wl_seat::Capability| {
+            peer.set_nonblocking(false).unwrap();
+            peer.write_all(&event(seat, wl_seat::EVT_CAPABILITIES_OPCODE, &has.bits().to_ne_bytes())).unwrap();
+            while queue.blocking_dispatch(st).unwrap() == 0 {}
+            conn.flush().unwrap();
+            sent(&mut peer)
+        };
+        let (mouse, finger) = (wl_seat::Capability::Pointer, wl_seat::Capability::Touch);
+        assert_eq!(says(&mut st, finger), [], "a touchscreen alone");
+        assert_eq!(says(&mut st, finger | mouse), [(seat, ask)], "a mouse is plugged in");
+        assert_eq!(says(&mut st, finger | mouse | wl_seat::Capability::Keyboard), [], "it is still there");
+        let pointer = st.pointer.as_ref().unwrap().id().protocol_id();
+        st.down.store(true, Ordering::Relaxed);
+        assert_eq!(says(&mut st, finger), [(pointer, release)], "and pulled out with its button held");
+        assert!(!st.down.load(Ordering::Relaxed), "nothing is held any more");
+        assert_eq!(says(&mut st, mouse), [(seat, ask)], "and another one");
+    }
+
     #[test]
     fn clipboard_offers_are_destroyed() {
         let (ours, mut peer) = UnixStream::pair().unwrap();
@@ -468,20 +529,7 @@ mod tests {
         let device = manager.get_data_device(&seat, &qh, ());
         conn.flush().unwrap();
         let _ = sent(&mut peer);
-        let (tx, _rx) = channel();
-        let mut st = St {
-            ctx: eframe::egui::Context::default(),
-            tx,
-            conn: conn.clone(),
-            serial: Default::default(),
-            down: Default::default(),
-            offers: HashMap::new(),
-            entered: None,
-            action: DndAction::empty(),
-            pos: (0.0, 0.0),
-            out_paths: Default::default(),
-            icon: Default::default(),
-        };
+        let mut st = state(&conn);
         // three copies made in other programs: each a new offer (ids the compositor picks), its type, then the selection
         let dev = device.id().protocol_id();
         let offers: Vec<u32> = (0..3).map(|k| 0xff00_0000 + k).collect();
