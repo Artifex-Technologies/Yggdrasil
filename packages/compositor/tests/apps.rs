@@ -1858,6 +1858,109 @@ fn the_notch_marks_the_wallpaper_in_use_and_the_slideshow_changes_it() {
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 
+/// A game gets the graphics card (YGG-539): the assistant's `rest` command runs when a game's first window appears, once for each
+/// game, and when a conversation during one is over, whether it was answered or given up, but not between its questions. Without
+/// a game, and at the game's other windows, it does not run; and nothing looks on a timer, so a game's process alone changes
+/// nothing. The assistant, the microphone and /proc are stand-ins; animations are off, so the voice island goes at once and not
+/// half a second later.
+#[test]
+fn the_assistant_leaves_the_graphics_card_to_a_game() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(150, "the assistant and a game");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let bus = Bus::start(&comp.dir);
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/panel.conf"), "reduce_motion = yes\n").unwrap();
+    let (bin, addons) = (comp.dir.join("bin"), comp.dir.join("addons"));
+    let (rested, listened) = (comp.dir.join("rested"), comp.dir.join("listened"));
+    let talks = comp.dir.join("run/stand-in");
+    for d in [&bin, &addons, &talks] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    write_script(&bin.join("rest"), &format!("#!/bin/sh\necho rest >> '{}'\n", rested.display()));
+    write_script(&bin.join("pw-record"), &format!("#!/bin/sh\necho listens >> '{}'\nexec sleep 100\n", listened.display()));
+    write_script(&bin.join("ask"), "#!/bin/sh\necho 'Heard: \"is it done?\"'\necho It is done.\n");
+    let talking = talks.join("speaking.pid");
+    write_script(&bin.join("speak"), &format!("#!/bin/sh\necho $$ > '{0}'\ncat > /dev/null\nsleep 1\nrm '{0}'\n", talking.display()));
+    let file: String = ["ask", "speak", "rest"].iter().map(|p| format!("{p} = {}\n", bin.join(p).display())).collect();
+    std::fs::write(addons.join("stand-in.conf"), format!("kind = assistant\nname = Stand-in\nruntime = stand-in\n{file}")).unwrap();
+    let path = format!("{}:/usr/bin", bin.display());
+    let env = [
+        ("YGGDRASIL_A11Y", "off"),
+        ("XDG_CURRENT_DESKTOP", "Yggdrasil"),
+        ("PATH", path.as_str()),
+        ("YGGDRASIL_PANEL_ADDONS", addons.to_str().unwrap()),
+    ];
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, 60, "the bar", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|x| x.size.0 > 0));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !bus.has("org.yggdrasil.Panel") {
+        assert!(Instant::now() < deadline, "the panel's bus name: {}", p.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let lines = |f: &Path| std::fs::read_to_string(f).unwrap_or_default().lines().count();
+    let times = || lines(&rested);
+    let still = |n: usize, what: &str| {
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(times(), n, "{what}");
+    };
+    let runs = |pid: u32| {
+        let dir = comp.dir.join("proc").join(pid.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cmdline"), b"gamescope\0-f\0").unwrap();
+    };
+    let ends = |pid: u32| std::fs::remove_dir_all(comp.dir.join("proc").join(pid.to_string())).unwrap();
+    // the talk key starts a conversation, and again ends it: the voice island comes and goes
+    let tell = |method: &str| bus.call(&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel", method]).expect(method);
+    let talk_key = |p: &mut App, shows: bool| {
+        tell("AskPress");
+        let what = if shows { "it listens" } else { "the conversation is over" };
+        wait_for(&comp, p, 10, what, |c| layer(&c.layers(), "yggdrasil-voice").is_some() == shows);
+    };
+    let mut c = comp.connect();
+    let mut kept = vec![];
+    let mut window = |name: &str| {
+        let w = c.window(name, name);
+        c.draw(&w, (300, 200), BLUE);
+        kept.push(w);
+    };
+
+    window("test.editor");
+    talk_key(&mut p, true);
+    talk_key(&mut p, false);
+    still(0, "no game: neither a window nor a conversation");
+    runs(4242);
+    still(0, "a game's process alone, before it has a window");
+    window("test.game");
+    wait_for(&comp, &mut p, 10, "the game begins", |_| times() == 1);
+    window("test.launcher");
+    still(1, "another window during the game");
+    // a question given up
+    talk_key(&mut p, true);
+    talk_key(&mut p, false);
+    wait_for(&comp, &mut p, 10, "a conversation during the game is over", |_| times() == 2);
+    // one that is answered aloud, after which it listens again by itself
+    let before = lines(&listened);
+    talk_key(&mut p, true);
+    tell("Ask");
+    wait_for(&comp, &mut p, 10, "the answer is said", |_| talking.exists());
+    wait_for(&comp, &mut p, 10, "it listens again", |_| lines(&listened) == before + 2);
+    still(2, "between two questions of a conversation");
+    talk_key(&mut p, false);
+    wait_for(&comp, &mut p, 10, "the longer conversation is over", |_| times() == 3);
+    ends(4242);
+    runs(4300);
+    window("test.next");
+    wait_for(&comp, &mut p, 10, "the next game begins", |_| times() == 4);
+    ends(4300);
+    window("test.after");
+    talk_key(&mut p, true);
+    talk_key(&mut p, false);
+    still(4, "the games are over");
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
 /// How often the panel's event loop woke (its main thread's voluntary context switches, from /proc) over `ms`.
 fn wakeups(p: &App, ms: u64) -> u64 {
     let pid = p.child.id();
