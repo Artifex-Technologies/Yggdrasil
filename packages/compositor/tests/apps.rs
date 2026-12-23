@@ -382,7 +382,7 @@ fn a_nearly_full_drive_is_told_once_and_its_button_opens_storage() {
     comp.must("click");
     let asked = || std::fs::read_to_string(&opened).unwrap_or_default();
     comp.wait(10, "Settings asked for a page", |_| asked().ends_with('\n'));
-    assert_eq!(asked(), "storage\n");
+    assert_eq!(asked(), "storage:cleanup\n");
     wait_for(&comp, &mut p, 10, "the pop-up gone", |c| toast(c).is_none());
 
     // the next sign-in

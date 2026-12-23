@@ -26,6 +26,7 @@ it within 5 minutes of the game ending. Nothing stays running.
 | `labyrinth-publish.service` | user | building and publishing Labyrinth's packages | hours of compiling. Only its start waits: a build already running when a game starts keeps going (at nice 15 and idle disk priority) |
 | `labyrinth-sarina-checkup.service` | user | Sarina's daily check-up | it would load the model onto the graphics card |
 | the wallpaper slideshow | the panel | the next picture (every 5 minutes to once a day; [FYLGJA.md](FYLGJA.md), "Wallpaper") | it loads and scales a whole picture for a wallpaper the game covers. The panel looks through /proc itself (the same check, `yggdrasil-gametime`'s library) and tries again every 5 minutes |
+| counting in Settings > Storage > Free up space | Settings | how much room caches, the trash and old downloads take ([APPS_SETTINGS.md](APPS_SETTINGS.md)) | it reads the names and sizes of many files. Settings looks through /proc itself, with the same check, and goes on by itself within 5 seconds of the game's end |
 | the look at how full the drives are | the panel | the free space of each drive, every 10 minutes ([NOTIFICATIONS.md](NOTIFICATIONS.md), "When a drive is nearly full") | no pop-up over a game and nothing read for it; the panel looks through /proc itself, as above, and 10 minutes later again |
 
 ## What never waits

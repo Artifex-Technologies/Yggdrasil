@@ -13,7 +13,9 @@
 # Network and on a page's row opens that page, and that an on/off switch is a toggle button named after its row whose state
 # a reader's click flips; that Appearance's layouts are radio buttons named after them, macOS-style checked, and that a
 # reader's click on Windows-style chooses it (the test's own panel.conf) and brings the Taskbar page in place of Top bar and
-# dock, whose edges, alignment (Left and Centre on a bottom taskbar), lock and auto-hide are named with their states.
+# dock, whose edges, alignment (Left and Centre on a bottom taskbar), lock and auto-hide are named with their states; that
+# Storage's Free up space, opened by its name (storage:cleanup), has a check box for each kind it finds in the test's own home
+# folder, named, with its size and its state, and one for each thing in its list. Nothing is cleaned up.
 # Then Minos, in the same session, in its gallery: its window named, the files as a list of items named after them (a
 # Chinese and an Arabic name among them), what kind each is as its description, nothing left unnamed, and a reader's click
 # selecting an item.
@@ -54,6 +56,11 @@ chmod 0700 "$W/run"
 # what Minos shows (its home folder, in the gallery, without the preview pane): files with a Latin, a Chinese and an Arabic name
 touch "$W/home/notes.txt" "$W/home/报告.txt" "$W/home/ملاحظات.txt"
 echo '{"view": "Gallery", "preview": false}' > "$W/home/.config/minos/state.json"
+# what Free up space finds there: a preview, and a file in the trash
+mkdir -p "$W/home/.cache/thumbnails/large" "$W/home/.local/share/Trash/files" "$W/home/.local/share/Trash/info"
+echo preview > "$W/home/.cache/thumbnails/large/a.png"
+echo draft > "$W/home/.local/share/Trash/files/Draft.odt"
+printf '[Trash Info]\nPath=%s\nDeletionDate=2025-12-03T10:00:00\n' "$W/home/Draft.odt" > "$W/home/.local/share/Trash/info/Draft.odt.trashinfo"
 S=unix:path=$W/bus
 # an array, not a function: a program started in the background with it has its own pid in $! (a function would run in a
 # subshell of its own, and killing that subshell would leave the program running)
@@ -214,6 +221,25 @@ check "auto-hide, a switch, off" grep -qxE ' +toggle button "Auto-hide" actions=
 no_dock() { ! grep -qE ' +label "Distance from edge"' "$W/tree8"; }
 check "no Dock section there" no_dock
 check "no control without a name on Taskbar" unnamed "$W/tree8"
+# Storage's Free up space, handed to the open window by a second `yggdrasil-settings storage:cleanup`, which ends at once
+"${in_test[@]}" USER=example WAYLAND_DISPLAY="$sock" timeout 20 "$settings" storage:cleanup >> "$W/settings.log" 2>&1
+walk_until "$W/tree9" ' +check box "Trash" - .*'
+check "Free up space, opened by its name" grep -qxE ' +label "General  ›  Storage  ›  Free up space"' "$W/tree9"
+check "a kind that makes itself again, a check box with its size, checked" \
+    grep -qxE ' +check box "Picture previews" - Drawn again when you open a folder [0-9]+ kB \[checked\] actions=click' "$W/tree9"
+check "the trash, not checked" grep -qxE ' +check box "Trash" - 1 item, from 3 December 2025 [0-9]+ kB actions=click' "$W/tree9"
+check "what is gained, and the button" grep -qxE ' +button "Clean up"( - .*)? actions=click' "$W/tree9"
+check "no control without a name on Free up space" unnamed "$W/tree9"
+walk --press "Trash" 2>> "$W/walk.log"
+walk_until "$W/tree10" ' +check box "Trash" - .* \[checked\] actions=click'
+check "a reader's click checks it, and it says so" grep -qxE ' +check box "Trash" - .* \[checked\] actions=click' "$W/tree10"
+walk --press "Choose Trash" 2>> "$W/walk.log"
+walk_until "$W/tree11" ' +check box "Draft.odt" - .*'
+check "its list, a check box for each thing" \
+    grep -qxE ' +check box "Draft.odt" - Put in the trash on 3 December 2025 [0-9]+ kB \[checked\] actions=click' "$W/tree11"
+check "no control without a name in the list" unnamed "$W/tree11"
+untouched() { [ -f "$W/home/.cache/thumbnails/large/a.png" ] && [ -f "$W/home/.local/share/Trash/files/Draft.odt" ]; }
+check "nothing was cleaned up" untouched
 running() { kill -0 "$settings_pid" 2> /dev/null; }
 check "Settings is still running" running
 settings_fails=$fails
