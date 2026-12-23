@@ -126,6 +126,23 @@ fn a_button_held_as_the_lock_begins_ends_there() {
     }
 }
 
+/// A button whose release got lost (a mouse that went with the button down) and that is pressed again counts once: after the next
+/// lock a click is whole.
+#[test]
+fn a_release_that_got_lost_costs_no_click_after_the_lock() {
+    let _l = limit(60, "a release that got lost");
+    let comp = Compositor::start(&["--size", "800x600"]);
+    let mut p = program(&comp);
+    comp.must("press");
+    comp.must("click");
+    p.c.until("both presses and the release", |s| s.buttons == [LEFT, LEFT] && s.released == [LEFT]);
+    let l = locked(&comp);
+    l.unlock(&comp);
+    p.c.until("the pointer on the window again", |s| s.pointer_on.is_some());
+    comp.must("click");
+    p.c.until("a whole click after the unlock", |s| s.buttons == [LEFT; 3] && s.released == [LEFT; 2]);
+}
+
 /// The mouse at rest while the screen under it is replaced, goes, or has its lock surface made anew: the lock surface that is
 /// under it then has the pointer at once, where it is, so a click on the lock screen's own keyboard counts without a move first.
 #[test]

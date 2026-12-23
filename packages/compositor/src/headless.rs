@@ -1543,11 +1543,21 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
             Ok(vec![format!("num={} caps={} scroll={}", on(app.leds.num), on(app.leds.caps), on(app.leds.scroll))])
         }
         ["protocol-error", name] => {
-            use smithay::reexports::wayland_server::Resource;
+            use smithay::reexports::wayland_server::{backend::protocol::ProtocolError, Client, Resource};
             let message = "a mistake in the protocol, for a test";
+            // a mistake in a request ends its program at once. Without that libwayland would still take one more request from
+            // it, and a bind among them ends the compositor (wayland-server's "Dead client in bind")
+            let end = |app: &mut App, c: Option<Client>, object: String| {
+                let _ = app.display_handle.flush_clients();
+                let e = ProtocolError { code: 0, object_id: 0, object_interface: object, message: message.into() };
+                c.ok_or("it is gone")?.kill(&app.display_handle, e);
+                Ok(vec![])
+            };
             if *name == "lock" {
-                app.locker().ok_or("no lock screen")?.post_error(0u32, message);
-                return Ok(vec![]);
+                let lock = app.locker().ok_or("no lock screen")?;
+                let c = lock.client();
+                lock.post_error(0u32, message);
+                return end(app, c, "lock".into());
             }
             let panel = app.space.outputs().find_map(|o| {
                 let map = smithay::desktop::layer_map_for_output(o);
@@ -1555,8 +1565,10 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
                 Some(l.wl_surface().clone())
             });
             let window = || app.all_windows().iter().find(|(w, _)| state::title_app(w).1 == *name).and_then(|(w, _)| state::surface_of(w));
-            panel.or_else(window).ok_or_else(|| format!("no panel or window {name}"))?.post_error(0u32, message);
-            Ok(vec![])
+            let s = panel.or_else(window).ok_or_else(|| format!("no panel or window {name}"))?;
+            let c = s.client();
+            s.post_error(0u32, message);
+            end(app, c, (*name).into())
         }
         ["clock"] => Ok(vec![format!("{} {}", if app.clock.running() { "running" } else { "stopped" }, app.clock.now().as_millis())]),
         ["clock", "stop"] => {

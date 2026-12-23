@@ -23,6 +23,7 @@
 //! it has not come back by then. The last one (a monitor that drops its link while it sleeps) is kept for as long as it takes:
 //! back, it is the screen it was, and it goes, with its windows moved, as soon as another one is on (`Leaving`). Another monitor
 //! on its connector is another screen (`kept_for`) and takes its place in one step, so no two screens ever have one name.
+//! When no screen that is on has a link, one that Settings has off stands in for it: a laptop's own, and one plugged in then.
 //! The backends tell what their connectors did (`connectors_changed`).
 //!
 //! A mode asked for (monitors.lua, wlr-output-management) is matched to the screen's own modes within half a hertz
@@ -49,6 +50,8 @@ pub struct Head {
     pub default_scale: f64,
     /// placed where Settings' file or a program said; None: to the right of the others
     pub fixed_at: Option<Point<i32, Logical>>,
+    /// on although Settings' file has it off, since no other screen had a link (`stand_in`)
+    stands_in: bool,
 }
 
 /// What one screen is to be.
@@ -355,7 +358,7 @@ impl App {
     /// out first, at the left: also when it comes back after the lid.
     pub fn add_output(&mut self, output: Output, default_scale: f64) {
         let name = output.name();
-        let new = Head { output, enabled: false, global: None, default_scale, fixed_at: None };
+        let mut new = Head { output, enabled: false, global: None, default_scale, fixed_at: None, stands_in: false };
         let mut to_be = self.as_they_are();
         let at = match to_be.iter().position(|(h, _)| h.output.name() == name) {
             Some(i) => {
@@ -369,8 +372,13 @@ impl App {
         };
         let preferred = new.preferred();
         let mut want = want_from_rules(&self.heads.rules, &name, preferred, &new.output.modes(), default_scale);
+        if want.enabled {
+            self.stand_ins_off(&mut to_be);
+        }
         // the rules may not switch the only screen off
-        want.enabled |= !to_be.iter().any(|(_, w)| w.enabled);
+        new.stands_in = !want.enabled && !to_be.iter().any(|(_, w)| w.enabled);
+        want.enabled |= new.stands_in;
+        let off = (!want.enabled).then(|| new.output.clone());
         let want = new.fit(want).unwrap_or_else(|e| {
             eprintln!("yggdrasil-compositor: {e}; it keeps its own mode and scale");
             Want { enabled: true, mode: preferred, scale: 1.0, at: None, transform: None }
@@ -378,6 +386,40 @@ impl App {
         to_be.insert(at, (new, want));
         // (never refused: a screen is on)
         let _ = self.set_outputs(to_be, false);
+        // the one that is on may be without a link, and gets its time to come back
+        if let Some(o) = off.filter(|_| !self.heads.leaving.is_empty()) {
+            use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+            let _ = self.loop_handle.insert_source(Timer::from_duration(UNPLUG_GRACE), move |_, _, app| {
+                app.stand_in(&o);
+                TimeoutAction::Drop
+            });
+        }
+    }
+
+    /// `o`, which Settings' file has off, goes on when no screen that is on has a link: nobody could see anything otherwise, nor
+    /// sign in at the lock. It goes off again as soon as one that is to be on is there (`stand_ins_off`).
+    fn stand_in(&mut self, o: &Output) {
+        let without_link = self.leaving_outputs();
+        let mut to_be = self.as_they_are();
+        if without_link.contains(o) || to_be.iter().any(|(h, w)| w.enabled && !without_link.contains(&h.output)) {
+            return;
+        }
+        let Some((h, w)) = to_be.iter_mut().find(|(h, _)| h.output == *o) else { return };
+        eprintln!("yggdrasil-compositor: {} goes on: no other screen is connected", o.name());
+        h.stands_in = true;
+        w.enabled = true;
+        let _ = self.set_outputs(to_be, false);
+    }
+
+    /// (One that Settings switched on meanwhile stays.)
+    fn stand_ins_off(&self, to_be: &mut [(Head, Want)]) {
+        for (h, w) in to_be.iter_mut().filter(|(h, _)| h.stands_in) {
+            w.enabled = self.settings_has_on(h);
+        }
+    }
+
+    fn settings_has_on(&self, h: &Head) -> bool {
+        want_from_rules(&self.heads.rules, &h.output.name(), h.preferred(), &h.output.modes(), h.default_scale).enabled
     }
 
     /// A screen goes: as switched off, then forgotten. The last one that is on stays.
@@ -440,6 +482,11 @@ impl App {
                 eprintln!("yggdrasil-compositor: {name} is gone and the only screen: kept until it is back or another one is on");
                 self.heads.leaving.push(Leaving { output: o.clone(), timer: None });
                 self.settle_lock();
+                // a laptop taken from its dock: its own screen, off while a monitor is used
+                let own = self.heads.list.iter().find(|h| !h.enabled && crate::laptop::is_internal(&h.output.name()));
+                if let Some(own) = own.map(|h| h.output.clone()) {
+                    self.stand_in(&own);
+                }
             }
         }
     }
@@ -448,6 +495,11 @@ impl App {
     fn output_back(&mut self, o: &Output) {
         self.forget_leaving(|x| x == o);
         eprintln!("yggdrasil-compositor: {} came back: kept as it was", o.name());
+        if self.heads.list.iter().any(|h| h.output == *o && h.enabled && !h.stands_in) && self.heads.list.iter().any(|h| h.stands_in) {
+            let mut to_be = self.as_they_are();
+            self.stand_ins_off(&mut to_be);
+            let _ = self.set_outputs(to_be, false);
+        }
         // its mode may be a slightly different one now, which Smithay has told XWayland in the screen's own pixels
         self.follow_scale();
         self.wake();
@@ -577,6 +629,7 @@ impl App {
                 gone.push((h.output.clone(), h.global.take()));
             }
             h.enabled = w.enabled;
+            h.stands_in &= w.enabled;
             self.heads.list.push(h);
         }
         let list: Vec<Output> = self.heads.list.iter().map(|h| h.output.clone()).collect();

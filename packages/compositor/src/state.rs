@@ -4017,6 +4017,8 @@ impl App {
             self.tap = None;
             // the switcher takes the mouse's buttons while it is open, their release too
             let taken = self.switcher.is_some() && !self.locked;
+            // one entry for a button, as Smithay has it: a release that got lost would leave one that takes a later click
+            self.buttons.retain(|b| b.0 != button);
             self.buttons.push((button, taken));
             if taken {
                 self.switcher_click();

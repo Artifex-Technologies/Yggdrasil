@@ -9,7 +9,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use wayland_client::protocol::wl_output::WlOutput;
+use wayland_client::{protocol::wl_output::WlOutput, Proxy};
 use wayland_protocols_wlr::output_management::v1::client::zwlr_output_manager_v1::ZwlrOutputManagerV1;
 
 const RED: u32 = 0xffff0000;
@@ -142,6 +142,18 @@ impl World {
         self.comp.must("type a");
         l.c.roundtrip();
         assert_eq!(l.c.state.keys.len(), heard + 1, "{when}: the lock screen has the keyboard");
+    }
+
+    /// The lock screen gives up what it has on screens that are gone, as ours does: one that is switched off and on again is the
+    /// same to the compositor, which takes one lock surface for it.
+    fn locker_lets_go_of_gone_screens(&mut self) {
+        let Some((l, covered)) = self.locker.as_mut() else { return };
+        l.c.roundtrip();
+        let there = told(&l.c);
+        for ((surface, role), _) in l.surfaces.iter().zip(covered.iter()).filter(|(x, n)| x.1.is_alive() && !there.contains(n)) {
+            role.destroy();
+            surface.destroy();
+        }
     }
 
     /// The bar is still there and drawn (its screen never went).
@@ -355,4 +367,120 @@ fn a_monitor_that_does_not_say_which_it_is_counts_as_the_one_before() {
     w.c.draw_layer(&w.bar, GREEN);
     w.keeps_its_bar("HEADLESS-1", "drawn again");
     w.end();
+}
+
+/// Settings > Displays has the screen `name` off.
+fn off_in_settings(comp: &Compositor, name: &str) {
+    let text = format!("hl.monitor({{ output = \"{name}\", disabled = true }})\n");
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/monitors.lua"), text).unwrap();
+    comp.must("reload");
+}
+
+/// What Settings lists: each screen, and whether it is on.
+fn listed(comp: &Compositor) -> Vec<(String, bool)> {
+    let line = |l: &String| (l.split(' ').next().unwrap().to_string(), !l.ends_with(" disabled"));
+    comp.must("outputs").iter().map(line).collect()
+}
+
+/// The only screen that is on loses its link, and `other`, which Settings has off, is there: it is on until the first is back.
+/// `came`: it is plugged in only then; otherwise it was there all the time (a laptop's own screen).
+fn a_screen_that_is_off_stands_in(other: &str, came: bool, locked: bool) {
+    let (first, small) = ((800, 600), (1280, 800));
+    let mut w = World::new(Compositor::start(&["--size", "800x600"]), "HEADLESS-1", first, locked);
+    off_in_settings(&w.comp, other);
+    let plug = format!("add-output 1280x800 {other}");
+    if !came {
+        w.comp.must(&plug);
+    }
+    for n in ["the first time", "the second time"] {
+        w.comp.must("unplug HEADLESS-1");
+        // a link that is gone for a moment only switches nothing on
+        std::thread::sleep(Duration::from_millis(1000));
+        assert!(!listed(&w.comp).contains(&(other.into(), true)), "{n}: not at once");
+        if came {
+            std::thread::sleep(LONG_GONE - Duration::from_millis(1000));
+            w.comp.must(if n == "the first time" { &plug } else { "replug DP-2" });
+        }
+        w.comp.wait(6, "the other screen on", |c| listed(c) == [(other.to_string(), true)]);
+        w.locker_lets_go_of_gone_screens();
+        w.is_on(other, small, n);
+        w.comp.must("replug HEADLESS-1");
+        w.locker_lets_go_of_gone_screens();
+        let mut both = listed(&w.comp);
+        both.sort();
+        let mut set = [(other.to_string(), false), ("HEADLESS-1".to_string(), true)];
+        set.sort();
+        assert_eq!(both, set, "{n}: as Settings has them");
+        if came {
+            w.comp.must("unplug DP-2");
+            w.comp.wait(5, "the other one gone", |c| c.must("outputs").len() == 1);
+            w.is_on("HEADLESS-1", first, n);
+        }
+    }
+    w.end();
+}
+
+#[test]
+fn a_laptop_taken_from_its_dock_uses_its_own_screen_that_was_off() {
+    let _l = limit(60, "the laptop's own screen stands in");
+    a_screen_that_is_off_stands_in("eDP-1", false, false);
+}
+
+#[test]
+fn a_laptop_taken_from_its_dock_uses_its_own_screen_that_was_off_while_locked() {
+    let _l = limit(60, "the laptop's own screen stands in while locked");
+    a_screen_that_is_off_stands_in("eDP-1", false, true);
+}
+
+#[test]
+fn a_screen_that_is_off_and_plugged_in_when_no_other_is_there_goes_on() {
+    let _l = limit(60, "a screen plugged in stands in");
+    a_screen_that_is_off_stands_in("DP-2", true, false);
+}
+
+#[test]
+fn a_screen_that_is_off_and_plugged_in_when_no_other_is_there_goes_on_while_locked() {
+    let _l = limit(60, "a screen plugged in stands in while locked");
+    a_screen_that_is_off_stands_in("DP-2", true, true);
+}
+
+/// Two monitors at a desk, the second one off in Settings: when the first drops its link in its sleep, the second stays dark.
+#[test]
+fn a_second_monitor_that_is_off_stays_off_while_the_first_one_sleeps() {
+    let _l = limit(60, "the second monitor stays off");
+    let comp = Compositor::start(&["--size", "800x600"]);
+    comp.must("add-output 1024x768 DP-2");
+    off_in_settings(&comp, "DP-2");
+    let both = [("HEADLESS-1".to_string(), true), ("DP-2".to_string(), false)];
+    assert_eq!(listed(&comp), both);
+    comp.must("unplug HEADLESS-1");
+    std::thread::sleep(LONG_GONE + LONG_GONE);
+    assert_eq!(listed(&comp), both);
+    comp.must("replug HEADLESS-1");
+    assert_eq!(listed(&comp), both);
+}
+
+/// The laptop's own screen is off in Settings. It is on while it is the only one, also from the start, and goes off as a monitor
+/// comes, unless Settings has it on by then.
+#[test]
+fn a_screen_that_stands_in_goes_off_again_unless_settings_switched_it_on() {
+    let _l = limit(60, "a screen that stands in");
+    let comp = Compositor::start(&["--size", "800x600"]);
+    off_in_settings(&comp, "eDP-1");
+    let is = |what: &str, expected: &[(&str, bool)]| {
+        let expected: Vec<(String, bool)> = expected.iter().map(|(n, on)| (n.to_string(), *on)).collect();
+        comp.wait(6, what, |c| listed(c) == expected);
+    };
+    comp.must("add-output 1280x800 eDP-1");
+    is("off beside a monitor", &[("eDP-1", false), ("HEADLESS-1", true)]);
+    comp.must("unplug HEADLESS-1");
+    is("on alone", &[("eDP-1", true)]);
+    comp.must("add-output 1024x768 DP-2");
+    is("off as another one comes", &[("eDP-1", false), ("DP-2", true)]);
+    comp.must("unplug DP-2");
+    is("on alone again", &[("eDP-1", true)]);
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/monitors.lua"), "").unwrap();
+    comp.must("reload");
+    comp.must("replug DP-2");
+    is("both on, as Settings has them now", &[("eDP-1", true), ("DP-2", true)]);
 }
