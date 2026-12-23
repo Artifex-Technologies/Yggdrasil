@@ -951,6 +951,53 @@ fn an_x11_window_shown_again_under_the_resting_pointer_hears_it_move() {
     assert!(heard_at((270, 210)), "the program hears the pointer in its window shown again");
 }
 
+/// A program hides a window and shows it again while the compositor is busy with others that open, so it hears of both before it
+/// sees the surface XWayland made for the first showing (YGG-551). That surface must not become the window's: the panel was
+/// told of a window that never closes, and its icon stayed in the dock.
+#[test]
+fn an_x11_window_shown_again_while_others_open_leaves_none_behind_in_the_list() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(90, "an X11 window shown again while others open");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let mut c = comp.connect();
+    let _list = c.toplevel_list();
+    let (conn, screen) = x11rb::connect(Some(&display)).expect("connect to XWayland");
+    let root = conn.setup().roots[screen].root;
+    for _ in 0..5 {
+        let wins: Vec<u32> = (0..20)
+            .map(|_| {
+                let win = conn.generate_id().unwrap();
+                let aux = CreateWindowAux::new().background_pixel(0x00ff00).event_mask(EventMask::VISIBILITY_CHANGE);
+                conn.create_window(0, win, root, 0, 0, 300, 200, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+                conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"prog\0Prog\0").unwrap();
+                win
+            })
+            .collect();
+        for win in &wins {
+            conn.map_window(*win).unwrap();
+        }
+        conn.flush().unwrap();
+        // the first is on the screen for XWayland (its surface is made), the others are still being shown
+        while !matches!(conn.wait_for_event().unwrap(), x11rb::protocol::Event::VisibilityNotify(v) if v.window == wins[0]) {}
+        conn.unmap_window(wins[0]).unwrap();
+        conn.map_window(wins[0]).unwrap();
+        conn.flush().unwrap();
+        comp.wait(20, "every window listed", |c| c.windows().len() == wins.len());
+        std::thread::sleep(Duration::from_millis(200));
+        for win in &wins {
+            conn.destroy_window(*win).unwrap();
+        }
+        conn.flush().unwrap();
+        comp.wait(20, "every window gone", |c| c.windows().is_empty());
+        c.roundtrip();
+    }
+    let left = c.state.listed.iter().filter(|l| !l.closed).count();
+    assert_eq!(left, 0, "windows the panel is still told of when all are gone");
+}
+
 /// The mouse lies still and an X11 window moves under it, or comes under it from elsewhere (YGG-516). The X server works out where in
 /// the window a click lands from the window's place as it knows it, so what the pointer is told may not come before that place.
 /// XWayland stands still each time: it then finds the window's new place and the pointer's together, as on a busy computer.
