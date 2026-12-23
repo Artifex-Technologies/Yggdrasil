@@ -110,9 +110,7 @@ impl Dimmer {
     /// Fade the screens down to `alpha` opacity.
     pub fn show(&mut self, globals: &GlobalList, qh: &QueueHandle<App>, alpha: f32) {
         if self.overlays.is_empty() {
-            let outputs: Vec<(u32, u32)> =
-                globals.contents().with_list(|l| l.iter().filter(|g| g.interface == "wl_output").map(|g| (g.name, g.version)).collect());
-            for (name, version) in outputs {
+            for (name, version) in crate::power::screens(globals) {
                 let out = globals.registry().bind::<wl_output::WlOutput, _, _>(name, version.clamp(1, 4), qh, ());
                 let wl = self.compositor.create_surface(qh, ());
                 let id = self.next_id;

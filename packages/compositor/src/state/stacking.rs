@@ -96,11 +96,7 @@ impl App {
         let output = self.output_at(pos);
         let origin = output.current_location();
         if self.locked {
-            return self
-                .lock_surfaces
-                .iter()
-                .find(|(o, _)| o == &output)
-                .map(|(_, l)| Under::Lock(l.wl_surface().clone(), origin.to_f64()));
+            return self.lock_surface_on(&output).map(|s| Under::Lock(s.clone(), origin.to_f64()));
         }
         if let Some((x, s, p)) = self.overlay_under(pos) {
             return Some(Under::Overlay(x, s, p));

@@ -502,9 +502,11 @@ pub struct State {
     pub pointer_serial: u32,
     /// the serial of the last button press (a drag is started with it)
     pub button_serial: u32,
-    /// where the pointer is on the surface it is on (enter and motion), the buttons pressed and the scrolls (axis, value)
+    /// where the pointer is on the surface it is on (enter and motion), the buttons pressed, those let go, and the scrolls
+    /// (axis, value)
     pub pointer_at: (f64, f64),
     pub buttons: Vec<u32>,
+    pub released: Vec<u32>,
     pub axis: Vec<(u32, f64)>,
     /// the keyboard's repeat (rate, delay) each time it was told, in order: the last one is in force
     pub repeats: Vec<(i32, i32)>,
@@ -1004,6 +1006,73 @@ impl Client {
     }
 }
 
+/// A program that asks to lock, for the tests of the lock (the real lock screen is in tests/apps.rs).
+pub struct Locker {
+    pub c: Client,
+    pub lock: ExtSessionLockV1,
+    pub surfaces: Vec<(WlSurface, ExtSessionLockSurfaceV1)>,
+}
+
+impl Locker {
+    /// Ask to lock, with a lock surface on every screen there is.
+    pub fn ask(comp: &Compositor) -> Locker {
+        let c = comp.connect();
+        let mgr: ExtSessionLockManagerV1 = c.globals.bind(&c.qh, 1..=1, ()).expect("ext-session-lock");
+        let lock = mgr.lock(&c.qh, ());
+        let outputs = c.wl_outputs.clone();
+        let mut l = Locker { surfaces: vec![], lock, c };
+        for o in &outputs {
+            l.cover(o);
+        }
+        l.c.roundtrip();
+        l
+    }
+
+    /// A lock surface on this screen; its size comes as `state.lock_sizes` at its place in `surfaces`.
+    pub fn cover(&mut self, o: &WlOutput) {
+        let s = self.c.compositor.create_surface(&self.c.qh, ());
+        let role = self.lock.get_lock_surface(&s, o, &self.c.qh, self.surfaces.len());
+        self.surfaces.push((s, role));
+    }
+
+    /// A lock surface on the screen that came last.
+    pub fn cover_newest(&mut self) {
+        self.c.roundtrip();
+        let screens = self.c.globals.contents().clone_list().into_iter().filter(|g| g.interface == "wl_output");
+        let g = screens.max_by_key(|g| g.name).unwrap();
+        let o: WlOutput = self.c.globals.registry().bind(g.name, 4, &self.c.qh, 0);
+        self.cover(&o);
+    }
+
+    /// Draw lock surface `i` in one colour.
+    pub fn draw(&mut self, i: usize, argb: u32) {
+        self.c.until("the lock surface's size", |s| s.lock_sizes.contains_key(&i));
+        let (w, h) = self.c.state.lock_sizes[&i];
+        let b = self.c.buffer(w as i32, h as i32, argb);
+        let s = &self.surfaces[i].0;
+        s.attach(Some(&b), 0, 0);
+        s.damage_buffer(0, 0, w as i32, h as i32);
+        s.commit();
+        self.c.roundtrip();
+    }
+
+    /// It was told `locked` by now.
+    pub fn told(&mut self) -> bool {
+        self.c.roundtrip();
+        self.c.state.locked
+    }
+
+    pub fn until_told(&mut self) {
+        self.c.until("locked", |s| s.locked);
+    }
+
+    pub fn unlock(mut self, comp: &Compositor) {
+        self.lock.unlock_and_destroy();
+        self.c.roundtrip();
+        assert_eq!(comp.must("lock"), ["unlocked"]);
+    }
+}
+
 impl Dispatch<WlRegistry, GlobalListContents> for State {
     fn event(
         _: &mut Self,
@@ -1184,6 +1253,7 @@ impl Dispatch<WlPointer, ()> for State {
                 st.button_serial = serial;
                 st.buttons.push(button)
             }
+            wl_pointer::Event::Button { button, state: WEnum::Value(wl_pointer::ButtonState::Released), .. } => st.released.push(button),
             wl_pointer::Event::Axis { axis, value, .. } => st.axis.push((
                 match axis {
                     WEnum::Value(a) => a as u32,

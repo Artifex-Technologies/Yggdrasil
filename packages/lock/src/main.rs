@@ -4,35 +4,45 @@
 //!
 //! It speaks the standard Wayland session-lock protocol (`ext-session-lock-v1`): the compositor shows nothing of the session
 //! except what this program draws, and keeps the session locked even if this program crashes or is killed. A password is checked
-//! through PAM (see auth.rs); Escape only clears what was typed; a few wrong passwords in a row make you wait.
+//! through PAM (see auth.rs), on a thread of its own while the lock screen goes on (check.rs); Escape only clears what was typed;
+//! a few wrong passwords in a row make you wait. Only the right password unlocks: nothing else, no lack of screens either, asks
+//! the compositor to. What the compositor sends is read on another thread (events.rs), whatever this one is at.
+//!
+//! The screens are followed for as long as it runs: one that comes gets a lock surface at once, one that goes takes its own with
+//! it, and with none left the lock waits for the next. What was typed, the message and the on-screen keyboard are the lock's, not
+//! a screen's: they show on whichever is there.
 //!
 //! The on-screen keyboard (osk.rs, YGG-32): the button beside the field shows or hides a keyboard the lock draws itself, whose
 //! keys a click or a tap presses; it shows at once when the screen locks in tablet mode with no keyboard plugged in (the tablet
 //! watcher's answer, `tablet_wants_keyboard`).
 //!
-//! Exit status: 0 unlocked, 1 the compositor refused or ended the lock without an unlock, 2 setup problem.
+//! Exit status: 0 unlocked, 1 the lock ended without an unlock (the compositor refused or ended it), 2 setup problem.
 
 mod a11y;
 // the test build checks passwords with a stand-in: PAM's half is left unused there
 #[cfg_attr(feature = "test-auth", allow(dead_code))]
 mod auth;
+mod check;
 mod design;
 mod draw;
+mod events;
 mod osk;
 mod state;
 
 use std::os::fd::AsFd;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use calloop::channel::{channel, Event as ChanEvent};
 use calloop::timer::{TimeoutAction, Timer};
-use calloop::EventLoop;
-use calloop_wayland_source::WaylandSource;
+use calloop::{EventLoop, LoopHandle};
 use memmap2::MmapMut;
 use tiny_skia::Pixmap;
+use wayland_client::backend::WaylandError;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{
     wl_buffer::{self, WlBuffer},
+    wl_callback::{self, WlCallback},
     wl_compositor::WlCompositor,
     wl_keyboard::{self, WlKeyboard},
     wl_output::WlOutput,
@@ -51,16 +61,27 @@ use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
 use xkbcommon::xkb;
+use zeroize::Zeroizing;
 
 use auth::Authenticator;
+use check::Check;
 use state::{Action, Key, Lock};
 
+/// A screen and its lock surface.
 struct LockSurf {
+    /// What its events and its buffers' know it by: its place in `surfaces` changes when a screen before it goes.
+    id: u64,
+    /// The screen's global in the registry, which says when it goes.
+    name: u32,
+    output: WlOutput,
     wl: WlSurface,
+    role: ExtSessionLockSurfaceV1,
     w: u32,
     h: u32,
+    /// Something changed: it is painted at the end of the loop's turn, once for all that the turn brought.
+    due: bool,
     /// Pictures handed to the compositor that it has not given back yet.
-    in_flight: u32,
+    in_flight: Vec<WlBuffer>,
     /// Where its keyboard button and keys were last drawn, for clicks and taps.
     hits: design::Hits,
 }
@@ -68,14 +89,19 @@ struct LockSurf {
 /// A new picture every second, each in a buffer of its own that is destroyed when the compositor gives it back. One that does not
 /// give them back (a screen switched off may draw nothing until it is on again) would gather a screenful a second all night;
 /// with this many still out, a frame is left out (the next second draws again).
-const MAX_IN_FLIGHT: u32 = 3;
+const MAX_IN_FLIGHT: usize = 3;
 
 struct App {
     qh: QueueHandle<App>,
+    handle: LoopHandle<'static, App>,
     conn: Connection,
+    compositor: WlCompositor,
     shm: WlShm,
     lock: ExtSessionLockV1,
+    /// One for each screen; what is shown to screen readers is the first one's.
     surfaces: Vec<LockSurf>,
+    /// The id the next one gets (never one used before).
+    next_id: u64,
     locked: bool,
     lock_state: Lock,
     xkb: Option<xkb::State>,
@@ -83,11 +109,13 @@ struct App {
     /// The pointer and the touchscreen: only for the on-screen keyboard and its button.
     pointer: Option<WlPointer>,
     touch: Option<WlTouch>,
-    /// The lock surface the pointer is over (its place in `surfaces`), and where.
-    pointer_at: Option<(usize, f64, f64)>,
+    /// The lock surface the pointer is over (its id), and where.
+    pointer_at: Option<(u64, f64, f64)>,
     /// The on-screen keyboard (osk.rs).
     kb: osk::Keyboard,
-    auth: Box<dyn Authenticator>,
+    /// To the thread that checks passwords, and the check it is at (check.rs).
+    passwords: mpsc::Sender<Zeroizing<String>>,
+    checking: Option<Check>,
     user: String,
     /// Drawn in place of a missing account picture.
     initials: Option<String>,
@@ -107,20 +135,28 @@ struct App {
     #[cfg(feature = "test-auth")]
     test_keys: Option<(Instant, String)>,
     /// Tests only (feature `test-auth`): where the first screen's keyboard button and keys are written down as they are drawn
-    /// (`NAME<TAB>X<TAB>Y`, their middles), from YGGDRASIL_LOCK_TEST_KEYMAP, so a test can click them.
+    /// (`NAME<TAB>X<TAB>Y`, their middles), from YGGDRASIL_LOCK_TEST_KEYMAP, so a test can click them, with what the screen says
+    /// (`message<TAB>TEXT`) and how many characters its field shows (`dots<TAB>N`).
     #[cfg(feature = "test-auth")]
     test_keymap: Option<std::path::PathBuf>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for App {
     fn event(
-        _: &mut Self,
-        _: &wl_registry::WlRegistry,
-        _: wl_registry::Event,
+        app: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        e: wl_registry::Event,
         _: &GlobalListContents,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        match e {
+            wl_registry::Event::Global { name, interface, version } if interface == WlOutput::interface().name => {
+                app.screen_came(registry, name, version);
+            }
+            wl_registry::Event::GlobalRemove { name } => app.screen_went(name),
+            _ => {}
+        }
     }
 }
 delegate_noop!(App: WlCompositor);
@@ -130,12 +166,12 @@ delegate_noop!(App: ignore WlSurface);
 delegate_noop!(App: ignore WlOutput);
 delegate_noop!(App: ExtSessionLockManagerV1);
 
-impl Dispatch<wl_buffer::WlBuffer, usize> for App {
-    fn event(app: &mut Self, b: &WlBuffer, e: wl_buffer::Event, idx: &usize, _: &Connection, _: &QueueHandle<Self>) {
+impl Dispatch<wl_buffer::WlBuffer, u64> for App {
+    fn event(app: &mut Self, b: &WlBuffer, e: wl_buffer::Event, id: &u64, _: &Connection, _: &QueueHandle<Self>) {
         if let wl_buffer::Event::Release = e {
             b.destroy(); // each frame has its own buffer: it is done with once the compositor lets go
-            if let Some(s) = app.surfaces.get_mut(*idx) {
-                s.in_flight = s.in_flight.saturating_sub(1);
+            if let Some(s) = app.surfaces.iter_mut().find(|s| s.id == *id) {
+                s.in_flight.retain(|x| x != b);
             }
         }
     }
@@ -166,22 +202,30 @@ impl Dispatch<ExtSessionLockV1, ()> for App {
     }
 }
 
-impl Dispatch<ExtSessionLockSurfaceV1, usize> for App {
+/// The compositor's word that it has seen the unlock (`App::checked`): only now may this program end.
+impl Dispatch<WlCallback, ()> for App {
+    fn event(app: &mut Self, _: &WlCallback, e: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_callback::Event::Done { .. } = e {
+            app.done = Some(0);
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockSurfaceV1, u64> for App {
     fn event(
         app: &mut Self,
         ls: &ExtSessionLockSurfaceV1,
         e: ext_session_lock_surface_v1::Event,
-        idx: &usize,
+        id: &u64,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         if let ext_session_lock_surface_v1::Event::Configure { serial, width, height } = e {
+            let Some(i) = app.surfaces.iter().position(|s| s.id == *id) else { return };
             ls.ack_configure(serial);
-            if let Some(s) = app.surfaces.get_mut(*idx) {
-                s.w = width;
-                s.h = height;
-            }
-            app.draw(*idx);
+            (app.surfaces[i].w, app.surfaces[i].h) = (width, height);
+            app.drop_old_walls();
+            app.surfaces[i].due = true;
         }
     }
 }
@@ -228,7 +272,7 @@ impl Dispatch<WlPointer, ()> for App {
     fn event(app: &mut Self, _: &WlPointer, e: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match e {
             wl_pointer::Event::Enter { surface, surface_x, surface_y, .. } => {
-                app.pointer_at = app.surfaces.iter().position(|s| s.wl == surface).map(|i| (i, surface_x, surface_y));
+                app.pointer_at = app.surfaces.iter().find(|s| s.wl == surface).map(|s| (s.id, surface_x, surface_y));
             }
             wl_pointer::Event::Leave { .. } => app.pointer_at = None,
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
@@ -238,8 +282,8 @@ impl Dispatch<WlPointer, ()> for App {
             }
             // the left button
             wl_pointer::Event::Button { button: 0x110, state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => {
-                if let Some((i, x, y)) = app.pointer_at {
-                    app.click(i, x as f32, y as f32);
+                if let Some((id, x, y)) = app.pointer_at {
+                    app.click(id, x as f32, y as f32);
                 }
             }
             _ => {}
@@ -251,8 +295,8 @@ impl Dispatch<WlTouch, ()> for App {
     fn event(app: &mut Self, _: &WlTouch, e: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         // a tap: the finger down presses what is under it (moves and lifts do nothing)
         if let wl_touch::Event::Down { surface, x, y, .. } = e {
-            if let Some(i) = app.surfaces.iter().position(|s| s.wl == surface) {
-                app.click(i, x as f32, y as f32);
+            if let Some(id) = app.surfaces.iter().find(|s| s.wl == surface).map(|s| s.id) {
+                app.click(id, x as f32, y as f32);
             }
         }
     }
@@ -282,6 +326,44 @@ impl Dispatch<WlKeyboard, ()> for App {
 }
 
 impl App {
+    /// A screen is there, `name` its global: it gets a lock surface, drawn once the compositor has said its size. One that came
+    /// after the list of globals was read is in it and told as well: the second time nothing is done.
+    fn screen_came(&mut self, registry: &wl_registry::WlRegistry, name: u32, version: u32) {
+        if self.surfaces.iter().any(|s| s.name == name) {
+            return;
+        }
+        let output = registry.bind::<WlOutput, _, _>(name, version.min(4), &self.qh, ());
+        let wl = self.compositor.create_surface(&self.qh, ());
+        let id = self.next_id;
+        self.next_id += 1;
+        let role = self.lock.get_lock_surface(&wl, &output, &self.qh, id);
+        self.surfaces.push(LockSurf { id, name, output, wl, role, w: 0, h: 0, due: false, in_flight: vec![], hits: Default::default() });
+    }
+
+    /// A screen went: its lock surface and everything kept for it go too, and the first one left is what screen readers see. With
+    /// none left the session stays locked, and the lock waits for a screen.
+    fn screen_went(&mut self, name: u32) {
+        let Some(i) = self.surfaces.iter().position(|s| s.name == name) else { return };
+        let gone = self.surfaces.remove(i);
+        gone.role.destroy();
+        gone.wl.destroy();
+        for b in gone.in_flight {
+            b.destroy();
+        }
+        if gone.output.version() >= 3 {
+            gone.output.release();
+        }
+        self.pointer_at = self.pointer_at.filter(|p| p.0 != gone.id);
+        self.drop_old_walls();
+        self.redraw_all();
+    }
+
+    /// The wallpaper is kept at the sizes of the screens that are there.
+    fn drop_old_walls(&mut self) {
+        let surfaces = &self.surfaces;
+        self.walls.retain(|size, _| surfaces.iter().any(|s| (s.w, s.h) == *size));
+    }
+
     fn key(&mut self, code: u32) {
         if !self.locked {
             return;
@@ -301,38 +383,70 @@ impl App {
         self.apply_key(k);
     }
 
-    /// What a key does once it is known (shared by the keyboard and the test injection).
+    /// What a key does once it is known (shared by the keyboard, the on-screen one and the test injection). While a password is
+    /// checked it is kept for the next try.
     fn apply_key(&mut self, k: Key) {
-        match self.lock_state.key(k, Instant::now()) {
-            Action::Nothing => {}
-            Action::Redraw => self.redraw_all(),
-            Action::Submit(mut pw) => {
-                let ok = self.auth.check(&self.user, &pw).unwrap_or(false);
-                zeroize::Zeroize::zeroize(&mut pw);
-                self.lock_state.result(ok, Instant::now());
-                if ok {
-                    self.lock.unlock_and_destroy();
-                    let _ = self.conn.roundtrip(); // the compositor must see the unlock before this program ends
-                    self.done = Some(0);
-                } else {
-                    self.a11y.say(a11y::WRONG, "dialog-warning");
-                    self.redraw_all();
-                }
-            }
+        match &mut self.checking {
+            Some(c) => c.key(k),
+            None => match self.lock_state.key(k, Instant::now()) {
+                Action::Nothing => return,
+                Action::Redraw => {}
+                Action::Submit(password) => self.check(Zeroizing::new(password)),
+            },
         }
+        self.redraw_all();
     }
 
-    /// A click or a tap at (x, y) on lock surface `i`: the keyboard's button shows or hides it, a key is pressed.
-    fn click(&mut self, i: usize, x: f32, y: f32) {
+    /// Checks a password, off this thread: `checked` has the answer. One that takes long is told on the screen and to a screen
+    /// reader.
+    fn check(&mut self, password: Zeroizing<String>) {
+        let since = Instant::now();
+        self.checking = Some(Check::new(since));
+        // (it fails only with the thread gone, which ends this program as it is told so)
+        let _ = self.passwords.send(password);
+        let _ = self.handle.insert_source(Timer::from_duration(check::SAID_AFTER), move |_, _, app| {
+            if let Some(c) = app.checking.as_mut().filter(|c| c.since == since) {
+                c.said = true;
+                app.a11y.say(a11y::CHECKING, "dialog-information");
+                app.redraw_all();
+            }
+            TimeoutAction::Drop
+        });
+    }
+
+    /// The answer to the password checked. What was typed meanwhile is typed now: after a wrong one it is the next try.
+    fn checked(&mut self, ok: bool) {
+        // (a lock that has ended is not unlocked)
+        let Some(c) = self.checking.take().filter(|_| self.done.is_none()) else { return };
+        self.lock_state.result(ok, Instant::now());
+        if ok {
+            // the compositor must see the unlock before this program ends, and says so (`Dispatch<WlCallback>`). Until then
+            // nothing is drawn, no key and no click counts
+            self.lock.unlock_and_destroy();
+            self.conn.display().sync(&self.qh, ());
+            self.locked = false;
+            self.surfaces.clear();
+            return;
+        }
+        self.a11y.say(a11y::WRONG, "dialog-warning");
+        c.keys().for_each(|k| self.apply_key(k));
+        self.redraw_all();
+    }
+
+    /// A click or a tap at (x, y) on lock surface `id`: the keyboard's button shows or hides it, a key is pressed.
+    fn click(&mut self, id: u64, x: f32, y: f32) {
         if !self.locked {
             return;
         }
-        let Some(hits) = self.surfaces.get(i).map(|s| &s.hits) else { return };
-        let (bx, by, bw, bh) = hits.osk_button;
+        let Some(s) = self.surfaces.iter().find(|s| s.id == id) else { return };
+        let (bx, by, bw, bh) = s.hits.osk_button;
         if x >= bx && x < bx + bw && y >= by && y < by + bh {
             self.toggle_keyboard();
-        } else if let Some(cap) = self.kb.hit(&hits.keys, x, y) {
-            self.press_cap(cap);
+        } else if self.kb.shown {
+            // the keys as the last press left them, painted yet or not
+            if let Some(cap) = self.kb.hit(&self.kb.layout(s.w as f32, s.h as f32, self.look.text), x, y) {
+                self.press_cap(cap);
+            }
         }
     }
 
@@ -361,14 +475,24 @@ impl App {
     }
 
     fn redraw_all(&mut self) {
-        for i in 0..self.surfaces.len() {
-            self.draw(i);
+        self.surfaces.iter_mut().for_each(|s| s.due = true);
+    }
+
+    /// Paints the screens on which something changed, each handed over as it is ready. The newest first: it may show nothing of
+    /// the lock yet.
+    fn draw_due(&mut self) {
+        for i in (0..self.surfaces.len()).rev() {
+            if std::mem::take(&mut self.surfaces[i].due) {
+                self.draw(i);
+                // (an error stays with the connection: the loop's next flush has it too)
+                let _ = self.conn.flush();
+            }
         }
     }
 
     fn draw(&mut self, idx: usize) {
         let (w, h) = (self.surfaces[idx].w, self.surfaces[idx].h);
-        if w == 0 || h == 0 || self.surfaces[idx].in_flight >= MAX_IN_FLIGHT {
+        if w == 0 || h == 0 || self.surfaces[idx].in_flight.len() >= MAX_IN_FLIGHT {
             return;
         }
         let Some(mut pix) = Pixmap::new(w, h) else { return };
@@ -397,21 +521,22 @@ impl App {
             dst[3] = src[3];
         }
         let pool = self.shm.create_pool(file.as_fd(), size as i32, &self.qh, ());
-        let buf = pool.create_buffer(0, w as i32, h as i32, stride as i32, wl_shm::Format::Argb8888, &self.qh, idx);
-        pool.destroy();
         let s = &mut self.surfaces[idx];
-        s.in_flight += 1;
+        let buf = pool.create_buffer(0, w as i32, h as i32, stride as i32, wl_shm::Format::Argb8888, &self.qh, s.id);
+        pool.destroy();
         s.wl.attach(Some(&buf), 0, 0);
+        s.in_flight.push(buf);
         s.wl.damage_buffer(0, 0, w as i32, h as i32);
         s.wl.commit();
     }
 
-    /// Tests only: the first screen's keyboard button and keys, `NAME<TAB>X<TAB>Y` (their middles), for a test to click.
+    /// Tests only: `test_keymap`'s file, for what was just drawn.
     #[cfg(feature = "test-auth")]
     fn write_test_keymap(&self) {
         let (Some(path), Some(s)) = (&self.test_keymap, self.surfaces.first()) else { return };
         let mid = |r: (f32, f32, f32, f32)| (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
-        let mut text = String::new();
+        let (dots, message, _) = self.field();
+        let mut text = format!("message\t{message}\ndots\t{dots}\n");
         let (x, y) = mid(s.hits.osk_button);
         text.push_str(&format!("button\t{x:.0}\t{y:.0}\n"));
         for p in &s.hits.keys {
@@ -421,6 +546,14 @@ impl App {
         let tmp = path.with_extension("new");
         if std::fs::write(&tmp, text).is_ok() {
             let _ = std::fs::rename(&tmp, path);
+        }
+    }
+
+    /// What the password's field shows: how many characters, the words at it, and whether those are a hint and no problem.
+    fn field(&self) -> (usize, &str, bool) {
+        match &self.checking {
+            Some(c) => (c.dots(), if c.said { a11y::CHECKING } else { "" }, true),
+            None => (self.lock_state.dots(), &self.lock_state.message, false),
         }
     }
 
@@ -434,13 +567,14 @@ impl App {
             }
         }
         let (time, date) = design::clock_text();
+        let (dots, message, hint) = self.field();
         let scene = design::Scene {
             fonts: &self.fonts,
             user: &self.user,
-            dots: self.lock_state.dots(),
+            dots,
             waiting: self.lock_state.waiting(Instant::now()),
-            message: &self.lock_state.message,
-            hint: false,
+            message,
+            hint,
             time,
             date,
             greeting: design::greeting(design::current_hour()),
@@ -530,7 +664,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let (globals, queue) = match registry_queue_init::<App>(&conn) {
+    let (globals, mut queue) = match registry_queue_init::<App>(&conn) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("yggdrasil-lock: {e}");
@@ -543,30 +677,35 @@ fn main() {
     let _seat: WlSeat = globals.bind(&qh, 1..=7, ()).unwrap_or_else(|_| die("no wl_seat"));
     let manager: ExtSessionLockManagerV1 =
         globals.bind(&qh, 1..=1, ()).unwrap_or_else(|_| die("the compositor does not offer ext-session-lock-v1"));
-    let outputs: Vec<WlOutput> = globals.contents().with_list(|l| {
-        l.iter()
-            .filter(|g| g.interface == "wl_output")
-            .map(|g| globals.registry().bind::<WlOutput, _, _>(g.name, g.version.min(4), &qh, ()))
-            .collect()
-    });
     let fonts = draw::Fonts::load().unwrap_or_else(|| die("no fonts found (fc-match sans-serif)"));
 
+    let mut event_loop: EventLoop<'static, App> = EventLoop::try_new().unwrap_or_else(|_| die("no event loop"));
+
     #[cfg(feature = "test-auth")]
-    let authenticator: Box<dyn Authenticator> = Box::new(auth::Fake);
+    let authenticator: Box<dyn Authenticator + Send> = Box::new(auth::Fake);
     #[cfg(not(feature = "test-auth"))]
-    let authenticator: Box<dyn Authenticator> = Box::new(auth::WithDistress {
+    let authenticator: Box<dyn Authenticator + Send> = Box::new(auth::WithDistress {
         inner: auth::Pam { service: std::env::var("YGGDRASIL_LOCK_PAM").unwrap_or_else(|_| "login".into()) },
     });
+    let (answers_tx, answers) = channel::<bool>();
+    let passwords =
+        check::start(authenticator, user_name(), answers_tx).unwrap_or_else(|e| die(&format!("no thread to check passwords: {e}")));
 
-    // Lock first, then cover every output with a lock surface (the compositor says "locked" once they are shown).
+    let events = events::read(conn.clone()).unwrap_or_else(|e| die(&format!("no thread to read the Wayland connection: {e}")));
+
+    // Lock first, then cover every screen with a lock surface. The compositor shows nothing of the session from here on, and says
+    // "locked" once every screen that is on has shown that (a second at most); no key is taken before.
     let lock = manager.lock(&qh, ());
     let (click_tx, clicks) = channel::<a11y::Clicked>();
     let mut app = App {
         qh: qh.clone(),
+        handle: event_loop.handle(),
         conn: conn.clone(),
+        compositor,
         shm,
-        lock: lock.clone(),
+        lock,
         surfaces: vec![],
+        next_id: 0,
         locked: false,
         lock_state: Lock::default(),
         xkb: None,
@@ -575,7 +714,8 @@ fn main() {
         touch: None,
         pointer_at: None,
         kb: osk::Keyboard::default(),
-        auth: authenticator,
+        passwords,
+        checking: None,
         a11y: a11y::A11y::new(a11y::Shown::locked(&user_name()), Some(click_tx)),
         initials: design::initials(&design::full_name(&user_name()), &user_name()),
         user: user_name(),
@@ -591,20 +731,30 @@ fn main() {
         #[cfg(feature = "test-auth")]
         test_keymap: std::env::var_os("YGGDRASIL_LOCK_TEST_KEYMAP").map(std::path::PathBuf::from),
     };
-    for (i, out) in outputs.iter().enumerate() {
-        let wl = compositor.create_surface(&qh, ());
-        lock.get_lock_surface(&wl, out, &qh, i);
-        app.surfaces.push(LockSurf { wl, w: 0, h: 0, in_flight: 0, hits: Default::default() });
-    }
-    if app.surfaces.is_empty() {
-        lock.unlock_and_destroy();
-        let _ = conn.roundtrip();
-        die("no outputs to lock");
+    // the screens there now; the registry's events tell of the others (`Dispatch<WlRegistry>`)
+    let screens = globals.contents().clone_list();
+    for g in screens.iter().filter(|g| g.interface == WlOutput::interface().name) {
+        app.screen_came(globals.registry(), g.name, g.version);
     }
 
-    let mut event_loop: EventLoop<App> = EventLoop::try_new().unwrap_or_else(|_| die("no event loop"));
-    let signal = event_loop.get_signal();
-    WaylandSource::new(conn.clone(), queue).insert(event_loop.handle()).unwrap_or_else(|_| die("cannot watch the Wayland connection"));
+    // the compositor's events; with the connection ended this lock is dead, shown nowhere: it ends, so that another can start
+    event_loop
+        .handle()
+        .insert_source(events, move |e, _, app| {
+            if queue.dispatch_pending(app).is_err() || matches!(e, ChanEvent::Closed) {
+                app.done.get_or_insert(1);
+            }
+        })
+        .unwrap_or_else(|_| die("no channel"));
+    // the password checks' answers; closed, their thread is gone and nobody could unlock with this lock screen any more: it ends,
+    // and yggdrasil-idle starts another
+    event_loop
+        .handle()
+        .insert_source(answers, |e, _, app| match e {
+            ChanEvent::Msg(ok) => app.checked(ok),
+            ChanEvent::Closed => app.done = Some(1),
+        })
+        .unwrap_or_else(|_| die("no channel"));
     // a screen reader's click on the keyboard's button or a key
     event_loop
         .handle()
@@ -643,16 +793,7 @@ fn main() {
                 app.redraw_all();
                 #[cfg(feature = "test-auth")]
                 if let Some((_, keys)) = app.test_keys.take() {
-                    for c in keys.chars() {
-                        let k = if c == '\n' {
-                            Key::Enter
-                        } else if c == '\u{8}' {
-                            Key::Backspace
-                        } else {
-                            Key::Char(c)
-                        };
-                        app.apply_key(k);
-                    }
+                    keys.chars().for_each(|c| app.apply_key(check::key_of(c)));
                 }
             }
             TimeoutAction::ToDuration(Duration::from_secs(1))
@@ -665,7 +806,13 @@ fn main() {
         if let Some(code) = app.done {
             break code;
         }
-        let _ = &signal;
+        match conn.flush() {
+            // the compositor is slow to read: the rest goes with the next turn
+            Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => break 1,
+            Ok(()) => {}
+        }
+        app.draw_due();
     };
     std::process::exit(status);
 }

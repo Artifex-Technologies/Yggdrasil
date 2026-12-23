@@ -431,6 +431,8 @@ struct State {
     dock_peek: Option<(u32, Option<Instant>)>,
     /// The windows changed since `covered` was worked out.
     covered_stale: bool,
+    /// A window appeared since the last look for a game (assistant::rest_for_a_game).
+    new_window: bool,
     cursor: Option<WpCursorShapeDeviceV1>,
     cursor_mgr: Option<WpCursorShapeManagerV1>,
     seat: Option<WlSeat>,
@@ -2297,6 +2299,10 @@ impl State {
         // reduce motion: it is there, or gone, at once
         v.shown = if paint::reduce_motion() { target } else { v.shown + (target - v.shown) * 0.22 };
         if mode.is_none() && v.shown < 0.03 {
+            // the conversation is over, however it ended; one that goes on listens again in a moment
+            if self.listen_at.is_none() {
+                assistant::rest_for_a_game(true);
+            }
             self.viz = None;
             self.viz_alive.store(false, Ordering::Release);
             if let Some(i) = self.surfs.iter().position(|s| s.kind == Kind::Voice) {
@@ -6238,6 +6244,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for State {
                 steam: None,
                 steam_for: String::new(),
             });
+            state.new_window = true;
         }
     }
 
@@ -6477,6 +6484,7 @@ fn main() {
         covered: vec![],
         dock_peek: None,
         covered_stale: false,
+        new_window: false,
         cursor: None,
         cursor_mgr,
         seat: None,
@@ -6990,7 +6998,12 @@ fn main() {
     state.handle = Some(event_loop.handle());
     state.slideshow_update();
     state.arm_timers();
+    let stop = event_loop.get_signal();
     let ran = event_loop.run(None, &mut state, |st| {
+        // ended by the compositor for a mistake in the protocol: the Wayland source tells the loop only of the socket's errors
+        if conn.protocol_error().is_some() {
+            return stop.stop();
+        }
         st.arm_timers();
         if st.layout_stale {
             st.layout_stale = false;
@@ -7018,14 +7031,21 @@ fn main() {
         if st.dirty {
             st.redraw();
         }
+        if std::mem::take(&mut st.new_window) {
+            assistant::rest_for_a_game(false);
+        }
     });
     if let Err(e) = ran {
+        if !gone_compositor(&format!("{e:?}")) {
+            panic!("event loop run: {e:?}");
+        }
         // the compositor went away (a log-out): end quietly instead of a crash report every time
-        if gone_compositor(&format!("{e:?}")) {
+        if !compositor_answers() {
             return;
         }
-        panic!("event loop run: {e:?}");
     }
+    // thrown out by a compositor that goes on (the loop is stopped for nothing else): a failure, so the panel's unit starts it again
+    std::process::exit(1);
 }
 
 /// The panel's short timers: each runs only while what it is for goes on, and is dropped when that ends.
@@ -7375,9 +7395,18 @@ fn look_every_4s(handle: &calloop::LoopHandle<'static, State>, e: std::io::Error
     });
 }
 
-/// An event-loop error that only means the Wayland connection closed (the session ended).
+/// An event-loop error that only means the Wayland connection closed.
 fn gone_compositor(err: &str) -> bool {
     err.contains("BrokenPipe") || err.contains("ConnectionReset") || err.contains("Connection reset")
+}
+
+/// Whether the compositor still answers a program that starts now. It tells the end of the session from an end of this program's
+/// connection alone: thrown out while it writes, the panel only sees a broken pipe and never reads the error that says why.
+fn compositor_answers() -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(Connection::connect_to_env().is_ok_and(|c| c.roundtrip().is_ok())));
+    // (one on its way out may take the connection and not answer any more)
+    rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::{Desktops, Rect, Screen, Window};
+use crate::{Desktops, LockState, Rect, Screen, Window};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 /// The answers are a line per window or output: far below this.
@@ -180,6 +180,10 @@ impl Own {
         self.act("exit")
     }
 
+    pub fn locker(&self) -> Option<LockState> {
+        parse_locker(self.ask("locker").ok()?.first()?)
+    }
+
     pub fn focus_class(&self, class: &str) -> bool {
         plain_word(class) && self.windows().into_iter().find(|w| w.class == class).is_some_and(|w| self.focus_window(&w.id))
     }
@@ -229,6 +233,16 @@ impl Own {
     pub fn snap_active(&self, (x, y, w, h): Rect) -> bool {
         self.act(&format!("place active {x} {y} {w} {h}"))
     }
+}
+
+fn parse_locker(word: &str) -> Option<LockState> {
+    Some(match word {
+        "unlocked" => LockState::Unlocked,
+        "missing" => LockState::Missing,
+        "waiting" => LockState::Waiting,
+        "locked" => LockState::Locked,
+        _ => return None,
+    })
 }
 
 fn pair<T: std::str::FromStr>(s: &str, sep: char) -> Option<(T, T)> {
@@ -365,6 +379,15 @@ pub fn tint_command(m: Option<[f64; 9]>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_holds_the_lock_is_read() {
+        use LockState::*;
+        for (word, l) in [("unlocked", Unlocked), ("missing", Missing), ("waiting", Waiting), ("locked", Locked)] {
+            assert_eq!(parse_locker(word), Some(l));
+        }
+        assert_eq!(parse_locker("Locked"), None, "a word that is none of them is no answer");
+    }
 
     #[test]
     fn the_turns_are_read() {

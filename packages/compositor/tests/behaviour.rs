@@ -821,22 +821,22 @@ fn a_locker_that_dies_leaves_the_screen_locked() {
     assert!(comp.screenshot("HEADLESS-1").count((0, 0, 800, 600), RGB_BLUE) > 0);
 }
 
-/// A lock given up (`destroy`) never unlocks the session. The compositor confirms a lock as it is asked for, so a program that
-/// gives its lock up without waiting for `locked` has a confirmed one: a protocol error, and the session stays locked with
-/// nothing of it shown. The next locker takes over and can unlock, and the session is usable again. A refused locker's lock
-/// given up leaves the lock another program holds alone.
+/// A lock given up (`destroy`) once it was confirmed never unlocks the session: a protocol error, and the session stays locked
+/// with nothing of it shown. The next locker takes over and can unlock, and the session is usable again. A refused locker's lock
+/// given up leaves the lock another program holds alone. (One given up before `locked`: tests/lock.rs.)
 #[test]
-fn a_lock_given_up_never_unlocks_the_session() {
+fn a_confirmed_lock_given_up_never_unlocks_the_session() {
     let _l = limit(60, "a lock given up");
     let comp = Compositor::start(&["--size", "800x600"]);
     let mut c = comp.connect();
     let w = c.window("test.secret", "Secret");
     c.draw(&w, (400, 300), BLUE);
     c.roundtrip();
-    // asked for and given up in one go, before `locked` can be read
     let mut a = comp.connect();
     let mgr: ExtSessionLockManagerV1 = a.globals.bind(&a.qh, 1..=1, ()).expect("ext-session-lock");
-    mgr.lock(&a.qh, ()).destroy();
+    let lock = mgr.lock(&a.qh, ());
+    a.until("locked", |s| s.locked);
+    lock.destroy();
     // (the lock object is gone on this side, so the error names none: only its code tells)
     let e = a.protocol_error("a confirmed lock given up");
     assert_eq!(e.code, 0, "invalid_destroy: {e:?}");

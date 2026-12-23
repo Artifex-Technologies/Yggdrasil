@@ -47,6 +47,7 @@ name = Sarina                      # shown in the panel, Fylgja and Settings
 ask = /usr/bin/labyrinth-sarina-ask              # talk key (tap to talk hands-free, tap again to end): the recording's path is added as the last argument; prints the answer
 speak = /usr/bin/labyrinth-sarina-speak          # reads text aloud (text on standard input); `--stop` stops it
 warm = /usr/bin/labyrinth-sarina-warm            # optional: wake the model while you are still talking
+rest = /usr/bin/labyrinth-sarina-rest            # optional: leave the graphics card to a game, below
 runtime = labyrinth-sarina         # folder in $XDG_RUNTIME_DIR where it reports speaking.pid and conversations (conv-ID.session)
 shortcut = Super+S                 # the talk key Yggdrasil registers, a tap starts a hands-free conversation, a tap ends it (Ctrl+Alt+S is a second way in)
 question = /usr/local/bin/labyrinth-ask-sarina --voice   # optional: a typed question, added as the last argument; prints the answer; should only read
@@ -58,6 +59,11 @@ With `update_verdict`, Settings > General > Software Update reads the file each 
 `approved` or `held`, then one `name old -> new` line per update the assistant tried in a Limbo guest. It counts only when
 those lines are exactly the updates available now; "approved" turns Check for updates into Install updates (which opens
 Agora's Updates). Without the key the page says nothing about it.
+
+A game gets the graphics card. While one runs (game time, docs/GAME_TIME.md), the panel runs `rest` once, when the game's first
+window appears, and again when a spoken question is over, however it ended; between the questions of one conversation it does not.
+The command gives back at once what the assistant holds of the card's memory; its next question may load it again. The panel only
+looks when a window appears or a conversation ends, never on a timer.
 
 Yggdrasil owns the key, the recording, Fylgja's listening and speaking animation and the answer card; the assistant owns the rest.
 Its settings are declared with the controls below and appear on Settings' Assistant page.
