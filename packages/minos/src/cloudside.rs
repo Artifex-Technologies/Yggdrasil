@@ -245,8 +245,8 @@ fn proton_folder() -> (PathBuf, Vec<PathBuf>) {
 #[derive(Default)]
 struct ProtonWatch {
     mount: Option<PathBuf>,
-    /// The changes in rclone's cache. They are counted once when the drive goes away: until it is back they stay as they are.
-    cached: Option<usize>,
+    /// The changes in rclone's cache. They are read once when the drive goes away: until it is back there come no others.
+    cached: Option<Vec<PathBuf>>,
     not_in: held::NotIn,
     count_at: Option<Instant>,
 }
@@ -265,17 +265,18 @@ impl ProtonWatch {
             return news;
         }
         let (folder, waiting) = proton_folder();
+        // a file that was set aside is counted there, until it is uploaded
+        let aside = held::waiting_names(&waiting);
         let (here, cached) = if !added {
             (0, 0)
         } else if self.mount.is_some() {
             let queue = cloud::upload_queue().unwrap_or_default();
-            // a file that was set aside stays there until it is uploaded: it is counted there
-            let aside = held::waiting_names(&waiting);
             let refused = |i: &&cloud::QueueItem| cloud::queue_state(i) == cloud::Avail::Failed && !aside.contains(Path::new(&i.name));
             (queue.iter().filter(refused).count(), 0)
         } else {
-            let cached = || cloud::cache_root().map_or(0, |c| held::only_in_cache(&c.join("vfsMeta").join("proton"), &waiting));
-            (held::count(&folder), *self.cached.get_or_insert_with(cached))
+            let cached = || cloud::cache_root().map_or(vec![], |c| held::waiting(&c.join("vfsMeta").join("proton")));
+            let cached = self.cached.get_or_insert_with(cached);
+            (held::count(&folder), cached.iter().filter(|rel| !aside.contains(*rel)).count())
         };
         let not_in = held::not_in_drive(&waiting, &folder, here, cached);
         // a count that takes long, over many files, is made less often
