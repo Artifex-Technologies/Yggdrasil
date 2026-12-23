@@ -240,7 +240,8 @@ pub fn parse_extract(text: &str, outdir: &Path) -> Result<Unpacked, String> {
     Ok(u)
 }
 
-/// Unpacks the font files of an archive with the guard into `outdir` (which must not exist yet).
+/// Unpacks the font files of an archive with the guard into `outdir` (which must not exist yet). When it could not even start
+/// on it (exit 2: no folder to unpack into, an archive it cannot read), its reason is in the document, not on stderr.
 pub fn extract(prog: &str, archive: &Path, outdir: &Path) -> Result<Unpacked, String> {
     let out = Command::new(prog)
         .args(["extract", "--json", "--only", &KINDS.join(",")])
@@ -249,9 +250,13 @@ pub fn extract(prog: &str, archive: &Path, outdir: &Path) -> Result<Unpacked, St
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("the file guard did not start: {e}"))?;
+    let said = parse_extract(&String::from_utf8_lossy(&out.stdout), outdir);
     match out.status.code() {
-        Some(0 | 1) => parse_extract(&String::from_utf8_lossy(&out.stdout), outdir),
-        _ => Err(format!("the file guard failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
+        Some(0 | 1) => said,
+        _ => {
+            let why = said.ok().and_then(|u| u.refused).unwrap_or_else(|| String::from_utf8_lossy(&out.stderr).trim().to_string());
+            Err(format!("the file guard failed: {why}"))
+        }
     }
 }
 

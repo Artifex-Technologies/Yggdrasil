@@ -169,12 +169,27 @@ impl Job {
     /// The text of an extraction's line that Heimdall refused: the reason is in the pop-up, the one place it is shown.
     pub const NOT_UNPACKED: &'static str = "Not unpacked";
 
-    /// The extraction's line in the list ends well, stopped, or failed with the reason (`refused`: only "Not unpacked").
+    /// The extraction's line in the list ends well, stopped, or failed with the reason (`refused`: only "Not unpacked"). When it
+    /// ended well, the files the virus scanner did not check in full are listed under it.
     fn finish_extract(&mut self, result: &Result<(), String>, refused: bool) {
         let Ok(mut log) = self.prog.log.lock() else { return };
         let Some(mut e) = log.recent.pop_back() else { return };
         match result {
             Ok(()) => {
+                let unscanned = self.prog.unscanned.lock().map(|mut u| std::mem::take(&mut *u)).unwrap_or_default();
+                log.unscanned = unscanned.len() as u64;
+                // the list shows the newest line first: the archive's own is added last, and these in front of it backwards
+                for f in unscanned.into_iter().take(fileops::LOG_CAP - 1).rev() {
+                    log.recent.push_back(FileEntry {
+                        name: f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                        src: e.src.clone(),
+                        dst: f,
+                        is_dir: false,
+                        size: 0,
+                        done: 0,
+                        state: FileState::PartlyScanned,
+                    });
+                }
                 e.done = e.size;
                 e.state = FileState::Done;
                 log.recent.push_back(e);
@@ -278,6 +293,8 @@ struct Totals {
     /// Still counting what the running one has to do.
     scanning: bool,
     failures: u64,
+    /// Files unpacked that the virus scanner did not check in full.
+    unscanned: u64,
     queued: usize,
     /// The running one: "Copying", "Moving" or "Extracting", its speed, and its own bytes left.
     running: Option<(&'static str, f64, u64)>,
@@ -319,6 +336,10 @@ pub fn duration(secs: u64) -> String {
         format!("{secs} s")
     }
 }
+
+/// What the bottom bar's "2 files not fully scanned" means.
+const NOT_FULLY_SCANNED: &str =
+    "Unpacked, but the virus scanner did not check everything (large files are over its limits). Show which files";
 
 /// How tall one line of the panel's list is.
 const ROW_H: f32 = 44.0;
@@ -450,7 +471,7 @@ impl Transfers {
     }
 
     /// The numbers shown: while one runs, its own (as "Copying 477 of 1515" says); when none runs, all the finished ones
-    /// together. The failures are always all of them.
+    /// together. The failures and the files not fully scanned are always all of them.
     fn totals(&self) -> Totals {
         let mut t = Totals { queued: self.q.queued(), ..Default::default() };
         let running = self.q.running().map(|s| s.id);
@@ -461,6 +482,7 @@ impl Transfers {
             let p = &s.job.prog;
             if let Ok(log) = p.log.lock() {
                 t.failures += log.failures;
+                t.unscanned += log.unscanned;
             }
             t.stopped |= s.job.stopped;
             if running.is_some_and(|id| id != s.id) {
@@ -502,8 +524,9 @@ impl Transfers {
         }
     }
 
-    /// The bottom bar's right end: a slim bar, "Copying 477 of 1515 · 2.1 GB of 3.4 GB · about 3 min left", the failures in
-    /// red, and a chevron; a click opens or closes the panel. Drawn right to left (the caller's layout).
+    /// The bottom bar's right end: a slim bar, "Copying 477 of 1515 · 2.1 GB of 3.4 GB · about 3 min left", the files not fully
+    /// scanned in amber, the failures in red, and a chevron; a click opens or closes the panel. Drawn right to left (the
+    /// caller's layout).
     pub fn bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         if self.q.is_empty() {
             return;
@@ -520,6 +543,11 @@ impl Transfers {
         if t.failures > 0 {
             let r = ui.add(egui::Label::new(RichText::new(format!("{} failed", t.failures)).color(pal.red).strong()).sense(Sense::click()));
             toggle |= r.on_hover_text("Show which files failed and why").clicked();
+        }
+        if t.unscanned > 0 {
+            let what = format!("{} file{} not fully scanned", t.unscanned, if t.unscanned == 1 { "" } else { "s" });
+            let r = ui.add(egui::Label::new(RichText::new(what).color(pal.amber).strong()).sense(Sense::click()));
+            toggle |= r.on_hover_text(NOT_FULLY_SCANNED).clicked();
         }
         let line = match t.running {
             Some((verb, ..)) if t.bytes_total == 0 && t.scanning => {
@@ -827,8 +855,9 @@ fn job_row(ui: &mut egui::Ui, pal: &Palette, s: &Slot<Job>, log: &fileops::FileL
     act
 }
 
-/// A file's line: its mark, its name, and what became of it in small text (a failure's reason in red). Right-click on a
-/// failure: copy the error, or open its folder. The folder to open, when chosen.
+/// A file's line: its mark, its name, and what became of it in small text (a failure's reason in red; the pointer on it shows
+/// the whole of a long one, or where a file not fully scanned is). Right-click on a failure: copy the error, or open its
+/// folder. The folder to open, when chosen.
 fn file_row(ui: &mut egui::Ui, pal: &Palette, e: &FileEntry) -> Option<PathBuf> {
     let failed = matches!(e.state, FileState::Failed(_));
     let (rect, r) = ui.allocate_exact_size(vec2(PANEL_W, ROW_H), if failed { Sense::click() } else { Sense::hover() });
@@ -851,7 +880,7 @@ fn file_row(ui: &mut egui::Ui, pal: &Palette, e: &FileEntry) -> Option<PathBuf> 
             icons::paint(&p, ir, Icon::Skipped, pal.dim);
             pal.dim
         }
-        FileState::Stopped => {
+        FileState::Stopped | FileState::PartlyScanned => {
             icons::paint(&p, ir, Icon::Skipped, pal.amber);
             pal.amber
         }
@@ -874,8 +903,10 @@ fn file_row(ui: &mut egui::Ui, pal: &Palette, e: &FileEntry) -> Option<PathBuf> 
         text_line(&p, pos2(x, rect.top() + 25.0), w, e.state.reason(), 11.0, reason_col);
     }
     let mut open = None;
-    if failed {
-        let r = r.on_hover_text(e.src.display().to_string());
+    if e.state == FileState::PartlyScanned {
+        r.on_hover_text(e.dst.display().to_string());
+    } else if failed {
+        let r = r.on_hover_text(format!("{}\n{}", e.src.display(), e.state.reason()));
         r.context_menu(|ui| {
             if ui.button("Copy the error").clicked() {
                 ui.ctx().copy_text(format!("{}: {}", e.src.display(), e.state.reason()));
@@ -1160,27 +1191,149 @@ mod tests {
         }
     }
 
+    /// Draws with `draw` in a window of 1200 by 800, the pointer at `at` when given (and a click there when `click`): the texts
+    /// drawn, and where.
+    fn drawn(ctx: &egui::Context, at: Option<egui::Pos2>, click: bool, mut draw: impl FnMut(&mut egui::Ui)) -> Vec<(String, Rect)> {
+        let button =
+            |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut texts = vec![];
+        // a click is felt a frame after it, and what it opens is laid out in the one after that
+        for frame in 0..4 {
+            let events = match (at, frame) {
+                (Some(at), 0) => vec![egui::Event::PointerMoved(at)],
+                (Some(at), 1) if click => vec![button(at, true), button(at, false)],
+                _ => vec![],
+            };
+            let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, &mut draw);
+            out.textures_delta.clear();
+            texts = out
+                .shapes
+                .into_iter()
+                .filter_map(|c| match c.shape {
+                    egui::Shape::Text(t) => Some((t.galley.job.text.clone(), t.visual_bounding_rect())),
+                    _ => None,
+                })
+                .collect();
+        }
+        texts
+    }
+
+    /// YGG-515: files the virus scanner did not check in full are said once, in the bottom bar, with how many; a click there
+    /// shows which. It is no failure, and without such files nothing is said.
+    #[test]
+    fn files_not_fully_scanned_are_said_once_and_a_click_shows_which() {
+        let pal = yggdrasil_ui::theme::palette_with(true, None, false);
+        let ended = |unscanned: Vec<PathBuf>| {
+            let mut t = Transfers::default();
+            let id = t.q.push(Job::extraction(spec(Path::new("/x"), "holiday.zip")));
+            t.q.start_next();
+            let job = &mut t.q.running_mut().unwrap().job;
+            job.prog.log.lock().unwrap().recent.push_back(FileEntry {
+                name: "holiday.zip".into(),
+                src: "/x/holiday.zip".into(),
+                dst: "/x/out".into(),
+                is_dir: false,
+                size: 10,
+                done: 4,
+                state: FileState::Copying,
+            });
+            *job.prog.unscanned.lock().unwrap() = unscanned;
+            job.finish_extract(&Ok(()), false);
+            t.q.finish(id);
+            t
+        };
+        let ctx = egui::Context::default();
+        let bar = |t: &mut Transfers, click: Option<egui::Pos2>| {
+            drawn(&ctx, click, true, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| t.bar(ui, &pal));
+            })
+        };
+        let mut t = ended(vec!["/x/out/holiday/film.mkv".into(), "/x/out/holiday/show.mkv".into()]);
+        let texts = bar(&mut t, None);
+        let said: Vec<_> = texts.iter().filter(|(s, _)| s.contains("scanned")).collect();
+        assert_eq!(said.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(), ["2 files not fully scanned"], "{texts:?}");
+        assert!(texts.iter().any(|(s, _)| s.starts_with("All transfers done")), "it is no failure: {texts:?}");
+        assert!(!texts.iter().any(|(s, _)| s.contains("failed")));
+        // a click on it opens the panel: the archive's own line, then each of the files in the archive's order
+        assert!(!t.expanded);
+        bar(&mut t, Some(said[0].1.center()));
+        assert!(t.expanded);
+        let texts = drawn(&ctx, None, false, |ui| {
+            t.panel(ui.ctx(), &pal, 28.0);
+        });
+        let list: Vec<_> = texts.iter().map(|(s, _)| s.as_str()).skip_while(|s| *s != "holiday.zip").collect();
+        let partly = "Unpacked, but not fully scanned for viruses";
+        assert_eq!(list, ["holiday.zip", "Done", "film.mkv", partly, "show.mkv", partly]);
+        assert_eq!(bar(&mut ended(vec!["/x/a".into()]), None).iter().filter(|(s, _)| s == "1 file not fully scanned").count(), 1);
+        assert!(!bar(&mut ended(vec![]), None).iter().any(|(s, _)| s.contains("scanned")));
+        // more than the list keeps: all are counted, the archive's line and the first of them are listed
+        let many = ended((0..fileops::LOG_CAP + 5).map(|i| format!("/x/{i}").into()).collect());
+        assert_eq!(many.totals().unscanned as usize, fileops::LOG_CAP + 5);
+        let log = many.q.iter().next().unwrap().job.prog.log.lock().unwrap();
+        assert_eq!(
+            (log.len(), log.row(0).unwrap().name.as_str(), log.row(1).unwrap().name.as_str()),
+            (fileops::LOG_CAP, "holiday.zip", "0")
+        );
+    }
+
+    /// A failure's line is cut to the panel's width; the pointer on it shows the whole reason, with what to do.
+    #[test]
+    fn the_pointer_on_a_failure_shows_the_whole_reason() {
+        let pal = yggdrasil_ui::theme::palette_with(true, None, false);
+        let why =
+            "Heimdall's file guard could not unpack it: the disk is full. Free some space on that disk, or unpack it on one with more room";
+        let e = FileEntry {
+            name: "a.zip".into(),
+            src: "/x/a.zip".into(),
+            dst: "/x/out".into(),
+            is_dir: false,
+            size: 0,
+            done: 0,
+            state: FileState::Failed(why.into()),
+        };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        let line = drawn(&ctx, None, false, |ui| {
+            file_row(ui, &pal, &e);
+        });
+        let (_, at) = line.iter().find(|(s, _)| s == why).expect("its line");
+        assert!(at.width() <= PANEL_W, "cut: {at:?}");
+        let hovered = drawn(&ctx, Some(at.center()), false, |ui| {
+            file_row(ui, &pal, &e);
+        });
+        assert!(hovered.iter().any(|(s, _)| *s == format!("/x/a.zip\n{why}")), "{hovered:?}");
+    }
+
+    /// Makes `body` the script at `p`, in place of Heimdall's file guard (MINOS_FILEGUARD).
+    fn stand_in(p: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(p, body).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // another test's program started meanwhile can hold the file open for writing for a moment ("Text file busy")
+        for _ in 0..200 {
+            match std::process::Command::new(p).arg("settle").output() {
+                Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(Duration::from_millis(10)),
+                _ => break,
+            }
+        }
+        std::env::set_var("MINOS_FILEGUARD", p);
+    }
+
     /// Through the whole queue with a stand-in for Heimdall's file guard (MINOS_FILEGUARD): it finishes with the bytes counted
     /// up to the end, its line done and the folder in place; a second one is stopped by Cancel and leaves nothing of itself,
     /// the user's own file untouched.
     #[test]
     fn extracting_runs_in_the_queue_and_cancel_removes_only_the_fresh_folder() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tmp("extract");
         let guard = d.join("guard");
-        std::fs::write(
+        stand_in(
             &guard,
             "#!/bin/sh\nmkdir \"$5\" || exit 1\ni=1\nwhile [ $i -le ${GUARD_FILES:-3} ]; do head -c 1000 /dev/zero > \"$5/f$i.bin\"; i=$((i+1)); sleep ${GUARD_PAUSE:-0}; done\necho '{\"refused\":null}'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(0o755)).unwrap();
-        for _ in 0..200 {
-            match std::process::Command::new(&guard).arg("settle").output() {
-                Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(Duration::from_millis(10)),
-                _ => break,
-            }
-        }
-        std::env::set_var("MINOS_FILEGUARD", &guard);
+        );
         std::fs::write(d.join("x.zip"), b"not listed").unwrap();
         let ctx = egui::Context::default();
         let mut t = Transfers::default();
@@ -1235,19 +1388,10 @@ mod tests {
         // refused as a bomb: the refusal comes with the result, the pop-up's state offers Allow, and Allow runs the same
         // archive again with --allow-large (then it unpacks); Don't allow would leave nothing
         let bomb = d.join("bombguard");
-        std::fs::write(
+        stand_in(
             &bomb,
             "#!/bin/sh\ncase \"$*\" in *--allow-large*) mkdir \"$6\" && echo big > \"$6/big.bin\"; echo '{\"refused\":null}';; *) echo '{\"files\":[],\"skipped\":[],\"refused\":\"it unpacks to more than 512 MiB in all\",\"kind\":\"bomb\",\"limit\":\"size\",\"value\":7730941133,\"max\":536870912,\"allowable\":true}'; exit 1;; esac\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&bomb, std::fs::Permissions::from_mode(0o755)).unwrap();
-        for _ in 0..200 {
-            match std::process::Command::new(&bomb).arg("settle").output() {
-                Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(Duration::from_millis(10)),
-                _ => break,
-            }
-        }
-        std::env::set_var("MINOS_FILEGUARD", &bomb);
+        );
         t.q.dismiss_finished();
         let mut big = spec(&d, "x.zip");
         big.dest = d.join("bigout");
@@ -1272,6 +1416,20 @@ mod tests {
         let x = out[0].extracted.as_ref().unwrap();
         assert!(x.result.is_ok() && x.refusal.is_none(), "{:?}", x.result);
         assert_eq!(std::fs::read_to_string(d.join("bigout/big.bin")).unwrap(), "big\n");
+        // unpacked, but not fully scanned: no failure, and the count for the bottom bar
+        stand_in(
+            &bomb,
+            "#!/bin/sh\nmkdir \"$5\" && echo f > \"$5/film.mkv\"; echo \"{\\\"files\\\":[{\\\"path\\\":\\\"$5/film.mkv\\\",\\\"clamav\\\":\\\"not-fully-scanned\\\"}],\\\"refused\\\":null,\\\"scan\\\":\\\"partial\\\"}\"\n",
+        );
+        t.q.dismiss_finished();
+        let mut film = spec(&d, "x.zip");
+        film.dest = d.join("filmout");
+        t.push_extract(&ctx, film);
+        let out = run_all(&mut t, &ctx);
+        assert!(out[0].extracted.as_ref().unwrap().result.is_ok());
+        assert_eq!((t.totals().unscanned, t.totals().failures), (1, 0));
+        let row = t.q.iter().last().unwrap().job.prog.log.lock().unwrap().row(1).unwrap().clone();
+        assert_eq!((row.dst, row.state), (d.join("filmout/film.mkv"), FileState::PartlyScanned));
         std::env::remove_var("MINOS_FILEGUARD");
         let _ = std::fs::remove_dir_all(&d);
     }
