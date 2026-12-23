@@ -57,6 +57,19 @@ pub enum WallMenu {
     Every,
 }
 
+// the keys the notch and the notification list take, by their evdev codes, as Wayland sends them
+const ESC: u32 = 1;
+pub const TAB: u32 = 15;
+pub const ENTER: u32 = 28;
+pub const SPACE: u32 = 57;
+pub const KP_ENTER: u32 = 96;
+const HOME: u32 = 102;
+pub const UP: u32 = 103;
+pub const LEFT: u32 = 105;
+pub const RIGHT: u32 = 106;
+const END: u32 = 107;
+pub const DOWN: u32 = 108;
+
 /// What a key does in the notch (`key_act`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyAct {
@@ -77,15 +90,6 @@ pub enum KeyAct {
 /// last; Enter or Space opens the focused section. Escape closes a drop-down that is open over the card, as a click away from
 /// it does, and otherwise the notch. The titles are one row, so Up and Down do nothing.
 pub fn key_act(st: &FyState, titles: bool, key: u32, shift: bool) -> KeyAct {
-    const ESC: u32 = 1;
-    const TAB: u32 = 15;
-    const ENTER: u32 = 28;
-    const SPACE: u32 = 57;
-    const KP_ENTER: u32 = 96;
-    const HOME: u32 = 102;
-    const LEFT: u32 = 105;
-    const RIGHT: u32 = 106;
-    const END: u32 = 107;
     if key == ESC {
         let dropped = (st.section == CONTROLS && (st.picker || st.night)) || (st.section == WALLPAPER && st.wall_menu.is_some());
         return if titles && dropped { KeyAct::CloseDropDown } else { KeyAct::Close };

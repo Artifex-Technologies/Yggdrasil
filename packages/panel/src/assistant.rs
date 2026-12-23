@@ -22,7 +22,7 @@ static ASSISTANT: OnceLock<Option<Assistant>> = OnceLock::new();
 pub fn get() -> Option<&'static Assistant> {
     ASSISTANT
         .get_or_init(|| {
-            let i = yggdrasil_conf::integrations::first("assistant")?;
+            let i = crate::addons::integration("assistant")?;
             Some(Assistant {
                 name: i.get("name").unwrap_or("Assistant").to_string(),
                 ask: i.command("ask")?,

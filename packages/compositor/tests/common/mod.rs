@@ -1813,8 +1813,10 @@ pub fn background(pic: &Picture) -> (u8, u8, u8) {
 //
 // Each program runs with nothing of the running desktop: an empty environment but for PATH=/usr/bin (a test may give its own),
 // the compositor's private runtime folder and home, its Wayland socket, a session bus of the test's own (no service
-// activation), and empty folders in place of /dev/input (YGGDRASIL_PANEL_INPUT: the panel never reads the computer's mice) and
-// of /proc for the panel's game-time check and its watch on nearly full drives (YGGDRASIL_PANEL_PROC). It dies with the test.
+// activation), no system bus (an address where none listens), and empty folders in place of /dev/input (YGGDRASIL_PANEL_INPUT:
+// the panel never reads the computer's mice), of /proc for the panel's game-time check and its watch on nearly full drives
+// (YGGDRASIL_PANEL_PROC) and of the integration files the panel reads (YGGDRASIL_PANEL_ADDONS: it runs none of the computer's
+// add-ons, and a warning of the computer's security monitor is no pop-up in a test). It dies with the test.
 
 /// The dock's file for "nothing pinned": an app that is not installed (the dock leaves it out). A file with no app at all
 /// falls back to the system's default list (/usr/share/yggdrasil/dock), which a machine with Yggdrasil installed has.
@@ -1919,6 +1921,8 @@ impl App {
         std::fs::create_dir_all(&input).unwrap();
         let procs = comp.dir.join("proc");
         std::fs::create_dir_all(&procs).unwrap();
+        let addons = comp.dir.join("addons");
+        std::fs::create_dir_all(&addons).unwrap();
         let mut cmd = Command::new(bin);
         cmd.args(args)
             .env_clear()
@@ -1930,6 +1934,8 @@ impl App {
             .env("XDG_RUNTIME_DIR", comp.dir.join("run"))
             .env("YGGDRASIL_PANEL_INPUT", &input)
             .env("YGGDRASIL_PANEL_PROC", &procs)
+            .env("YGGDRASIL_PANEL_ADDONS", &addons)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", format!("unix:path={}/no-system-bus", comp.dir.display()))
             .env("WAYLAND_DISPLAY", comp.wayland.file_name().unwrap())
             // no bus at all unless the test gives its own: never the desktop's
             .env(

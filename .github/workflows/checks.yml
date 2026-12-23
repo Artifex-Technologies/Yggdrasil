@@ -147,8 +147,8 @@ jobs:
       - name: Tools
         # mesa and libglvnd: Settings draws through EGL in software (llvmpipe); grim: the screenshot tool, through wlr-screencopy;
         # cage: the login screen's compositor (the greeter's three-screen test); at-spi2-core, python-dbus and systemd's busctl:
-        # the screen-reader tests (tests/a11y)
-        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig ttf-dejavu dbus pixman mesa libglvnd libinput pam libxcrypt grim cage seatd at-spi2-core python-dbus systemd
+        # the screen-reader tests (tests/a11y); libnotify: notify-send, which asks the panel's questions in both
+        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig ttf-dejavu dbus pixman mesa libglvnd libinput pam libxcrypt grim cage seatd at-spi2-core python-dbus systemd libnotify
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
         with:
           persist-credentials: false

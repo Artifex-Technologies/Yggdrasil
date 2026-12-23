@@ -47,6 +47,13 @@ const TASKBAR: NodeId = NodeId(7);
 const MENU: NodeId = NodeId(8);
 const CENTRE: NodeId = NodeId(9);
 const QUICK: NodeId = NodeId(10);
+/// The kept notifications' own nodes, and their buttons' (up to four ids each).
+fn kept_id(id: u32) -> NodeId {
+    NodeId(0x2_0000_0000 + u64::from(id))
+}
+fn kept_button_id(id: u32, i: usize) -> NodeId {
+    NodeId(0x3_0000_0000 + 4 * u64::from(id) + i as u64)
+}
 /// How far a reader's step moves one of quick settings' sliders, in percent.
 const SLIDER_STEP: i32 = 5;
 
@@ -113,9 +120,8 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
         }
         Action::ToastSend(_) => button("Send reply".into()),
         Action::ToastButton(id, i) => {
-            let n = m.notifs.get(*id)?;
-            let label = shell_toast_label(n, *i)?;
-            button(label)
+            let (name, desc) = crate::notify::button_words(m.notifs.get(*id)?, *i)?;
+            Some((Role::Button, name, desc))
         }
         Action::Notifications => {
             let n = m.notifs.unread_count();
@@ -150,10 +156,6 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
         // step is only what a reader's Increment or Decrement sends
         Action::Wallpaper(_) | Action::MenuEntry(..) | Action::SlideBy(..) | Action::SlideTo(..) => None,
     }
-}
-
-fn shell_toast_label(n: &crate::notify::Notif, i: usize) -> Option<String> {
-    crate::notify::toast_actions(n).get(i).map(|(_, label)| label.to_string())
 }
 
 /// A stable id for an area, from what it does (the same area keeps its id while the panel redraws).
@@ -257,18 +259,30 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
     let toasts = groups.remove(&(Part::Toasts as u8)).unwrap_or_default();
     let centre = groups.remove(&(Part::Centre as u8)).unwrap_or_default();
     let quick = groups.remove(&(Part::Quick as u8)).unwrap_or_default();
-    // the kept notifications, newest first (what the list shows when it is open)
+    // the kept notifications, newest first (what the list shows when it is open): the first of each app, and every question that
+    // waits for an answer, with its buttons, whether or not the list is open
     let mut list_kids = vec![];
-    for g in m.notifs.groups().into_iter().take(10) {
-        for n in g.items.iter().take(3) {
-            let id = NodeId(0x2_0000_0000 + u64::from(n.id));
+    for (gi, g) in m.notifs.groups().into_iter().enumerate() {
+        for n in g.items.iter().enumerate().filter(|(i, n)| (gi < 10 && *i < 3) || n.asks.is_some()).map(|(_, n)| n) {
             let mut node = Node::new(Role::ListItem);
             node.set_label(format!("{}: {}", n.app, n.summary));
             if !n.body.is_empty() {
                 node.set_description(n.body.clone());
             }
-            nodes.push((id, node));
-            list_kids.push(id);
+            let answers = if n.asks.is_some() { crate::notify::toast_actions(n).len() } else { 0 };
+            for i in 0..answers {
+                let action = Action::ToastButton(n.id, i);
+                let Some((role, name, desc)) = describe(&action, m) else { continue };
+                let mut b = Node::new(role);
+                b.set_label(name);
+                b.set_description(desc);
+                b.add_action(AkAction::Click);
+                nodes.push((kept_button_id(n.id, i), b));
+                table.insert(kept_button_id(n.id, i).0, action);
+            }
+            node.set_children((0..answers).map(|i| kept_button_id(n.id, i)).collect::<Vec<_>>());
+            nodes.push((kept_id(n.id), node));
+            list_kids.push(kept_id(n.id));
         }
     }
     // the layout in use: the top bar and the dock, or the taskbar
@@ -314,7 +328,7 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
     root.set_label("Desktop");
     root.set_children(kids);
     nodes.push((ROOT, root));
-    let focus = focus_of(m.notch_focus, |id| nodes.iter().any(|(i, _)| *i == id));
+    let focus = focus_of(m.notch_focus, m.notifs.focus, |id| nodes.iter().any(|(i, _)| *i == id));
     let mut t = TreeInfo::new(ROOT);
     t.toolkit_name = Some("yggdrasil-panel".into());
     (TreeUpdate { nodes, tree: Some(t), tree_id: TreeId::ROOT, focus }, table)
@@ -346,10 +360,12 @@ fn wallpaper_list(m: &Model) -> Vec<(NodeId, Node, Action)> {
         .collect()
 }
 
-/// Where the reader's focus is: on the notch's section title the keyboard focus is on (`Model::notch_focus`), when the tree has
-/// it; otherwise on the whole (the panel then tells the reader it does not have the focus, see `A11y::sync`).
-fn focus_of(notch_focus: Option<usize>, has: impl Fn(NodeId) -> bool) -> NodeId {
-    notch_focus.map(|i| id_of(&Action::NotchSection(i))).filter(|id| has(*id)).unwrap_or(ROOT)
+/// Where the reader's focus is: on the button of the notification list (`Store::focus`) or the notch's section title
+/// (`Model::notch_focus`) the keyboard focus is on, when the tree has it; otherwise on the whole (the panel then tells the
+/// reader it does not have the focus, see `A11y::sync`).
+fn focus_of(notch_focus: Option<usize>, answer: Option<(u32, usize)>, has: impl Fn(NodeId) -> bool) -> NodeId {
+    let title = notch_focus.map(|i| id_of(&Action::NotchSection(i)));
+    answer.map(|(id, i)| kept_button_id(id, i)).or(title).filter(|id| has(*id)).unwrap_or(ROOT)
 }
 
 struct Activation(Arc<Mutex<Option<TreeUpdate>>>);
@@ -453,9 +469,55 @@ mod tests {
     #[test]
     fn the_readers_focus_follows_the_notchs_keyboard_focus() {
         let today = id_of(&Action::NotchSection(1));
-        assert_eq!(focus_of(Some(1), |id| id == today), today);
-        assert_eq!(focus_of(None, |_| true), ROOT, "no keyboard focus in the notch");
-        assert_eq!(focus_of(Some(4), |id| id == today), ROOT, "a title the bar does not show");
+        assert_eq!(focus_of(Some(1), None, |id| id == today), today);
+        assert_eq!(focus_of(None, None, |_| true), ROOT, "no keyboard focus in the notch");
+        assert_eq!(focus_of(Some(4), None, |id| id == today), ROOT, "a title the bar does not show");
+        let deny = kept_button_id(7, 2);
+        assert_eq!(focus_of(None, Some((7, 2)), |id| id == deny), deny, "a question's button in the list");
+        assert_eq!(focus_of(None, Some((7, 2)), |_| false), ROOT, "gone");
+    }
+
+    /// YGG-516: a question that waits is in the kept list with its buttons, however many newer notifications there are; a
+    /// reader's click on one is the click on its pop-up's. Once its program is gone it has none.
+    #[test]
+    fn a_waiting_questions_buttons_are_in_the_kept_list() {
+        let mut m = crate::quick::tests_model();
+        let note = |id: u32, app: &str| crate::notify::Notif {
+            id,
+            app: app.into(),
+            entry: String::new(),
+            icon: String::new(),
+            summary: format!("Note {id}"),
+            body: String::new(),
+            urgency: 1,
+            time: u64::from(id),
+            actions: vec![],
+            link: String::new(),
+            image: String::new(),
+            sound: String::new(),
+            asks: None,
+            reply: String::new(),
+        };
+        let actions = ["Allow", "Allow all", "Deny"].map(|l| (l.to_lowercase(), l.to_string())).to_vec();
+        m.notifs.add(crate::notify::Notif { actions, asks: Some(":1.5".into()), ..note(1, "Firewall") });
+        (2..=5).for_each(|id| m.notifs.add(note(id, "Firewall")));
+        (6..=20).for_each(|id| m.notifs.add(note(id, &format!("App {id}"))));
+        let kept = |m: &Model| {
+            let (update, actions) = tree(m, &[], None);
+            let node = |id: NodeId| update.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone());
+            let list = node(LIST).unwrap().children().to_vec();
+            let answers: Vec<_> = node(kept_id(1)).map(|n| n.children().to_vec()).unwrap_or_default();
+            let words = |id: &NodeId| node(*id).map(|n| (n.role(), n.label().unwrap().to_string(), n.description().unwrap().to_string()));
+            (list.contains(&kept_id(1)), list.len(), answers.iter().filter_map(words).collect::<Vec<_>>(), actions)
+        };
+        let (there, len, buttons, actions) = kept(&m);
+        assert!(there && len == 11, "ten apps' newest, and the question: {len}");
+        let want = ["Allow", "Allow all", "Deny"].map(|l| (Role::Button, l.to_string(), "Firewall: Note 1".to_string()));
+        assert_eq!(buttons, want);
+        assert_eq!(actions.get(&kept_button_id(1, 2).0), Some(&Action::ToastButton(1, 2)), "a reader's click answers");
+        m.notifs.sender_gone(":1.5");
+        let (there, len, buttons, actions) = kept(&m);
+        assert!(!there && len == 10 && buttons.is_empty() && actions.is_empty(), "an old notification like any other");
     }
 
     #[test]
@@ -499,7 +561,7 @@ mod tests {
             link: String::new(),
             image: String::new(),
             sound: String::new(),
-            asks: false,
+            asks: None,
             reply: "Write to the group".into(),
         });
         let hit = |y: f32, action: Action| Hit { rect: (0.0, y, 10.0, 10.0), action };
@@ -599,7 +661,7 @@ mod tests {
                 link: String::new(),
                 image: String::new(),
                 sound: String::new(),
-                asks: false,
+                asks: None,
                 reply: String::new(),
             });
         }

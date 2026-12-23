@@ -2357,7 +2357,7 @@ mod tests {
                 link: String::new(),
                 image: String::new(),
                 sound: String::new(),
-                asks: false,
+                asks: None,
                 reply: String::new(),
             });
         }

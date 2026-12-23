@@ -281,7 +281,7 @@ pub fn command(exec: &str) -> Vec<String> {
 /// The operating system's app launcher (its apps integration's `launch`), read once.
 fn launcher() -> Option<Vec<String>> {
     static LAUNCH: std::sync::OnceLock<Option<Vec<String>>> = std::sync::OnceLock::new();
-    LAUNCH.get_or_init(|| yggdrasil_conf::integrations::first("apps").and_then(|i| i.command("launch"))).clone()
+    LAUNCH.get_or_init(|| crate::addons::integration("apps").and_then(|i| i.command("launch"))).clone()
 }
 
 pub fn launch(app: &App) {

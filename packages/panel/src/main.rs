@@ -524,7 +524,6 @@ struct State {
     finder_tick_tx: calloop::channel::Sender<()>,
     /// The keyboard shortcuts card, while it is open: what it lists.
     cheat: Option<Vec<yggdrasil_conf::shortcuts::Shortcut>>,
-    /// Notification pop-ups on screen (ids, oldest first), and how their hide timers report.
     /// The Notification Center pane (when on): what can be clicked in its list, and where the list starts.
     pane_hits: Vec<(notify::Rect, notify::NAct)>,
     pane_top: f32,
@@ -534,9 +533,10 @@ struct State {
     centre_cal: centre::Rect,
     centre_max: usize,
     centre_keep: centre::Keep,
-    toasts: Vec<u32>,
-    /// Pop-ups not drawn yet: their time starts when they are.
-    toasts_new: Vec<u32>,
+    /// The notifications' pop-ups; `toast_hide_tx` is how their timers report.
+    toasts: notify::Toasts,
+    /// `toasts_pass` as last seen: the pop-ups of questions go and come back with it.
+    toasts_passed: bool,
     /// The reply field of a pop-up (a notification that takes a typed reply) once it was clicked: what is typed, and whether
     /// typing goes there (the pop-up has the keyboard only then).
     reply: Option<notify::Reply>,
@@ -1088,25 +1088,54 @@ impl State {
         }
     }
 
-    /// No pop-ups but those that must be seen: Do not disturb is on, or a full-screen window (a game, a video) has the focus,
-    /// on whichever screen it is: its sound is heard, and a pop-up seen, beside it too (YGG-320).
+    /// A full-screen window (a game, a video) has the focus, on whichever screen it is: its sound is heard, and a pop-up seen,
+    /// beside it too (YGG-320).
+    fn full_screen(&self) -> bool {
+        self.model.wins.iter().any(Win::fills_the_screen)
+    }
+
+    /// No pop-ups but those that must be seen: Do not disturb is on, or a full-screen window has the focus.
     fn quiet(&self) -> bool {
-        self.model.conf.notify_dnd || self.model.wins.iter().any(Win::fills_the_screen)
+        self.model.conf.notify_dnd || self.full_screen()
     }
 
     /// Whether `n` pops up now (yggdrasil_conf::notifyrules).
     fn pops_up(&self, n: &notify::Notif) -> bool {
         let rules = yggdrasil_conf::notifyrules::NotifyRules::load();
-        rules.pops_up(&n.group_key(), n.urgency, n.asks, self.quiet(), yggdrasil_conf::notifyrules::minute_now())
+        rules.pops_up(&n.group_key(), n.urgency, n.asks.is_some(), self.quiet(), yggdrasil_conf::notifyrules::minute_now())
     }
 
     /// It got quiet: the pop-ups on screen go, but those that would come now all the same.
     fn hush_toasts(&mut self) {
-        let stay: Vec<u32> = self.toasts.iter().copied().filter(|id| self.model.notifs.get(*id).is_some_and(|n| self.pops_up(n))).collect();
-        if stay != self.toasts {
-            self.toasts = stay;
-            self.sync_toasts();
-            self.dirty = true;
+        let up = self.toasts.up();
+        let stay: Vec<u32> = up.iter().copied().filter(|id| self.model.notifs.get(*id).is_some_and(|n| self.pops_up(n))).collect();
+        if stay != up {
+            self.toasts.keep_up(&stay);
+            self.toasts_changed();
+        }
+    }
+
+    /// Where a question's pop-up has only the time of any other, and comes back after (YGG-516): over a full-screen window, where
+    /// it would be in the way of a game for minutes, and while the pane or the notification centre is open, which lie over the
+    /// pop-ups' corner and have its buttons.
+    fn toasts_pass(&self) -> bool {
+        let list = match &self.popup {
+            Some(Popup { kind: PopupKind::Centre(_), .. }) => true,
+            Some(Popup { kind: PopupKind::Calendar { .. }, .. }) => self.model.conf.notify_pane,
+            _ => false,
+        };
+        list || self.full_screen()
+    }
+
+    /// `toasts_pass` changed: the questions on screen go when they had their ordinary time, or the ones put aside come back.
+    fn check_toasts(&mut self) {
+        let pass = self.toasts_pass();
+        if pass != self.toasts_passed {
+            self.toasts_passed = pass;
+            if pass {
+                self.toasts.up().into_iter().for_each(|id| self.time_toast(id));
+            }
+            self.toasts_changed();
         }
     }
 
@@ -1143,6 +1172,7 @@ impl State {
         }
         self.pointer_surface = None;
         self.popup = None;
+        self.model.notifs.focus = None;
         self.bar_move = None;
         let dock_out = self.dock_output();
         let mut sorted = ready;
@@ -1598,10 +1628,12 @@ impl State {
         // 0, not -1: the surface keeps out of the bar's reserved strip. With -1 it is laid out over the bar (what the protocol
         // says), where the notch's card hid Fylgja's section titles.
         layer.set_exclusive_zone(0);
-        // The start menu takes the keyboard at once, so you can type as soon as it opens.
+        // The start menu takes the keyboard at once, so you can type as soon as it opens; the calendar only with the notifications
+        // under it, for the buttons of a question.
         layer.set_keyboard_interactivity(
             if matches!(&kind, PopupKind::Start(_) | PopupKind::Assist(_) | PopupKind::Quick(_) | PopupKind::Centre(_))
                 || matches!(&kind, PopupKind::Fylgja(f) if f.pinned)
+                || matches!(&kind, PopupKind::Calendar { .. } if self.model.conf.notify_pane)
             {
                 KeyboardInteractivity::Exclusive
             } else {
@@ -2588,6 +2620,11 @@ impl State {
                 if self.model.conf.own_wallpaper != old.own_wallpaper {
                     self.slideshow_update(); // the slideshow runs only while the panel draws the wallpaper
                 }
+                // pop-ups switched off: the ones on screen go too, as a question's would stay
+                if old.notify_toasts && !self.model.conf.notify_toasts {
+                    self.toasts = Default::default();
+                    self.sync_toasts();
+                }
                 // an end of Do not disturb that has passed, or that Settings' switch left behind, goes
                 self.expire_dnd();
                 self.model.notifs.dnd = self.model.conf.notify_dnd;
@@ -2829,23 +2866,28 @@ impl State {
                 let pops = self.pops_up(&n);
                 let sound = n.sound.clone();
                 self.model.notifs.add(n);
-                if self.model.conf.notify_toasts && urgency > 0 && pops {
+                if self.model.conf.notify_toasts && urgency > 0 && pops && self.toasts.add(id, &self.model.notifs) {
                     if self.model.conf.notify_sound {
                         if let Some(cmd) = notify::sound_command(&sound, notify::sound_player()) {
                             run(&cmd.iter().map(String::as_str).collect::<Vec<_>>());
                         }
                     }
-                    self.toasts.retain(|t| *t != id);
-                    self.toasts.push(id);
-                    while self.toasts.len() > 3 {
-                        self.toasts.remove(0);
-                    }
-                    self.toasts_new.push(id);
                     self.sync_toasts();
+                } else {
+                    // a question on screen that its app changed into something that does not pop up now
+                    self.time_toast(id);
                 }
                 self.dirty = true;
             }
             notify::NMsg::Close(id) => self.remove_notif(id, 3),
+            notify::NMsg::Gone(sender) => {
+                // its questions are ordinary notifications from now on: a pop-up that had its ordinary time goes at once, another
+                // (its program only sent it and ended) when it had
+                for id in self.model.notifs.sender_gone(&sender) {
+                    self.time_toast(id);
+                    self.dirty = true;
+                }
+            }
         }
     }
 
@@ -2854,15 +2896,50 @@ impl State {
         if self.model.notifs.remove(id).is_some() {
             notify::emit_closed(id, reason);
         }
-        self.toasts.retain(|t| *t != id);
+        self.toasts.remove(id);
         let max = notify::max_scroll(&self.model.notifs);
         self.model.notifs.scroll = self.model.notifs.scroll.min(max);
+        self.toasts_changed();
+    }
+
+    /// The pop-ups changed: the questions put aside come back while there is room and they may stay, and the surface follows.
+    fn toasts_changed(&mut self) {
+        if !self.toasts_pass() {
+            // not from an app muted meanwhile
+            for id in self.toasts.aside() {
+                if !self.model.notifs.get(id).is_some_and(|n| self.pops_up(n)) {
+                    self.toasts.remove(id);
+                }
+            }
+            self.toasts.bring_back(&self.model.notifs);
+        }
         self.sync_toasts();
         self.dirty = true;
     }
 
+    /// Whether pop-up `id` stays by itself: a question that waits.
+    fn toast_stays(&self, id: u32) -> bool {
+        !self.toasts_pass() && self.model.notifs.get(id).is_some_and(|n| n.asks.is_some())
+    }
+
+    /// Starts the timer of pop-up `id` for what is left of its time, if it is on screen and does not stay by itself.
+    fn time_toast(&self, id: u32) {
+        let Some(n) = self.model.notifs.get(id).filter(|_| !self.toast_stays(id)) else { return };
+        let Some(left) = self.toasts.left(id, notify::toast_time(n), Instant::now()) else { return };
+        let tx = self.toast_hide_tx.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(left);
+            let _ = tx.send(id);
+        });
+    }
+
     /// The pop-up's time is up: it goes from the screen, but stays in the Notification Center.
     fn hide_toast(&mut self, id: u32) {
+        // a question that may stay again, and an earlier timer of one that came again
+        let over = self.model.notifs.get(id).and_then(|n| self.toasts.left(id, notify::toast_time(n), Instant::now()));
+        if over != Some(Duration::ZERO) || self.toast_stays(id) {
+            return;
+        }
         // keep it while the pointer is on the pop-ups, or a reply is typed into it
         let hovered = self.surfs.iter().any(|s| s.kind == Kind::Toast && s.hover.is_some());
         let typing = self.reply.as_ref().is_some_and(|r| r.id == id && r.typing);
@@ -2874,21 +2951,19 @@ impl State {
             });
             return;
         }
-        if self.toasts.contains(&id) {
-            self.toasts.retain(|t| *t != id);
-            self.sync_toasts();
-        }
+        self.toasts.time_up(id, &self.model.notifs);
+        self.toasts_changed();
     }
 
     /// Makes the pop-up surface match the list: one while there is anything to show, none otherwise.
     fn sync_toasts(&mut self) {
         // a reply field whose pop-up went goes with it, and gives the keyboard back
-        if self.reply.as_ref().is_some_and(|r| !self.toasts.contains(&r.id)) {
+        if self.reply.as_ref().is_some_and(|r| !self.toasts.is_up(r.id)) {
             self.reply_leave();
             self.reply = None;
         }
         let have = self.surfs.iter().position(|s| s.kind == Kind::Toast);
-        if self.toasts.is_empty() {
+        if self.toasts.up().is_empty() {
             if let Some(i) = have {
                 let s = self.take_surf(i);
                 s.destroy();
@@ -3153,16 +3228,20 @@ impl State {
             NAct::ClearGroup(key) => {
                 for id in self.model.notifs.clear_group(&key) {
                     notify::emit_closed(id, 2);
-                    self.toasts.retain(|t| *t != id);
+                    self.toasts.remove(id);
                 }
-                self.sync_toasts();
+                self.toasts_changed();
             }
             NAct::ClearAll => {
                 for id in self.model.notifs.clear_all() {
                     notify::emit_closed(id, 2);
                 }
-                self.toasts.clear();
+                self.toasts = Default::default();
                 self.sync_toasts();
+            }
+            NAct::Button(id, i) => {
+                self.click(Action::ToastButton(id, i));
+                return;
             }
             NAct::ToggleDnd => {
                 // by hand: on until turned off, and off ends a Focus
@@ -3266,12 +3345,15 @@ impl State {
         self.dirty = true;
     }
 
-    /// The mouse was used: the keyboard's focus ring in the notch goes until a key is pressed again (as desktops show focus).
+    /// The mouse was used: the keyboard's focus ring, on the notch's titles or in the notification list, goes until a key is
+    /// pressed again (as desktops show focus).
     fn notch_mouse(&mut self) {
-        if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut self.popup {
-            if st.focus.take().is_some() {
-                self.dirty = true;
-            }
+        let title = match &mut self.popup {
+            Some(Popup { kind: PopupKind::Fylgja(st), .. }) => st.focus.take().is_some(),
+            _ => false,
+        };
+        if self.model.notifs.focus.take().is_some() || title {
+            self.dirty = true;
         }
     }
 
@@ -3543,6 +3625,7 @@ impl State {
         self.tab_on = false;
         self.drop_popup_surfaces();
         self.popup = None;
+        self.model.notifs.focus = None;
         self.fy_active.store(false, Ordering::Relaxed);
         self.dirty = true;
     }
@@ -3555,6 +3638,7 @@ impl State {
         if matches!(self.fy_anim, Some((_, false))) && matches!(self.popup, Some(Popup { kind: PopupKind::Fylgja(_), .. })) {
             self.start_anim(true);
         }
+        self.notch_mouse();
         match self.popup.as_mut().map(|p| &mut p.kind) {
             Some(PopupKind::Calendar { .. }) if self.model.conf.notify_pane && pointer.1 >= self.pane_top => {
                 let max = notify::max_scroll(&self.model.notifs) as i32;
@@ -3562,7 +3646,6 @@ impl State {
             }
             Some(PopupKind::Calendar { offset }) => *offset = (*offset + by).clamp(-1200, 1200),
             Some(PopupKind::Fylgja(st)) => {
-                st.focus = None; // the mouse is in use: no keyboard focus ring
                 if !st.open {
                     st.open = true; // the wheel opens the full notch at its first section
                     st.section = 0;
@@ -4156,6 +4239,69 @@ impl State {
         self.addon_press(i, &id, Some(text), false);
     }
 
+    /// A key while the notification list shows (Fylgja's section, the pane, the notification centre): it goes to the buttons of
+    /// the questions that wait (`notify::list_key`). From the notch's titles only Down goes there: Tab moves along the titles.
+    /// Whether the key was the list's.
+    fn list_key(&mut self, key: u32, shift: bool) -> bool {
+        let notch = match &self.popup {
+            Some(Popup { kind: PopupKind::Fylgja(st), .. }) if fylgja::titles(st) && st.section == fylgja::NOTIFS => true,
+            Some(Popup { kind: PopupKind::Calendar { .. }, .. }) if self.model.conf.notify_pane => false,
+            Some(Popup { kind: PopupKind::Centre(_), .. }) => false,
+            _ => return false,
+        };
+        let questions = self.model.notifs.questions();
+        let at = self.model.notifs.focus.filter(|f| questions.iter().any(|q| q.0 == f.0));
+        if notch && at.is_none() && key != fylgja::DOWN {
+            return false;
+        }
+        let act = notify::list_key(&questions, at, key, shift);
+        let title = match act {
+            notify::ListKey::Nothing => return false,
+            notify::ListKey::Focus(id, i) => {
+                self.model.notifs.focus = Some((id, i));
+                self.scroll_to_question(id);
+                None
+            }
+            // answered: the keyboard goes back to the title, not on to the next question, so Enter pressed twice answers one
+            notify::ListKey::Leave | notify::ListKey::Press(..) => {
+                self.model.notifs.focus = None;
+                Some(fylgja::NOTIFS)
+            }
+        };
+        if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut self.popup {
+            st.focus = title;
+        }
+        if let notify::ListKey::Press(id, i) = act {
+            self.notif_act(notify::NAct::Button(id, i));
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Scrolls the notification list to question `id`'s buttons when they are not among what is drawn.
+    fn scroll_to_question(&mut self, id: u32) {
+        use notify::NAct;
+        let of = |a: &NAct| matches!(a, NAct::Button(q, _) if *q == id);
+        match &mut self.popup {
+            Some(Popup { kind: PopupKind::Centre(st), .. }) => {
+                if !self.centre_hits.iter().any(|h| matches!(&h.act, centre::CAct::N(a) if of(a))) {
+                    st.first = centre::row_of(&self.model.notifs, id).unwrap_or(st.first);
+                }
+            }
+            Some(Popup { kind, .. }) => {
+                let shown = match kind {
+                    PopupKind::Fylgja(_) => self.fy_hits.iter().any(|h| matches!(&h.act, fylgja::FAct::Notif(a) if of(a))),
+                    _ => self.pane_hits.iter().any(|(_, a)| of(a)),
+                };
+                if !shown {
+                    let list = &mut self.model.notifs;
+                    list.scroll = notify::row_of(list, id).unwrap_or(list.scroll);
+                }
+            }
+            None => {}
+        }
+    }
+
     /// A key was pressed while a popover has the keyboard.
     fn key_pressed(&mut self, key: u32) {
         // the shortcuts card: any key closes it
@@ -4177,16 +4323,24 @@ impl State {
             self.reply_key(key);
             return;
         }
+        let shift = self.xkb.as_ref().is_some_and(|x| x.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE));
+        // the buttons of the questions in the notification list
+        if self.list_key(key, shift) {
+            return;
+        }
         // Fylgja: the arrows move the focus along the section titles, Enter or Space opens one, Escape closes (fylgja::key_act)
         if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &self.popup {
-            let shift = self.xkb.as_ref().is_some_and(|x| x.mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE));
             let act = fylgja::key_act(st, fylgja::titles(st), key, shift);
             let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut self.popup else { return };
             match act {
-                fylgja::KeyAct::Focus(i) => st.focus = Some(i),
+                fylgja::KeyAct::Focus(i) => {
+                    st.focus = Some(i);
+                    self.model.notifs.focus = None;
+                }
                 fylgja::KeyAct::Open(i) => {
                     st.section = i;
                     st.focus = Some(i);
+                    self.model.notifs.focus = None;
                 }
                 fylgja::KeyAct::CloseDropDown => {
                     st.picker = false;
@@ -4505,16 +4659,11 @@ impl State {
                 vec![]
             }
             Kind::Toast => {
-                let list: Vec<notify::Notif> = self.toasts.iter().filter_map(|id| self.model.notifs.get(*id).cloned()).collect();
+                let list: Vec<notify::Notif> = self.toasts.up().iter().filter_map(|id| self.model.notifs.get(*id).cloned()).collect();
                 let hits = notify::paint_toasts(&mut pix, s, &list, hover, self.reply.as_ref(), &self.assets.fonts, &mut self.assets.icons);
                 // their time starts now, not when they came: at sign-in drawing the desktop can take longer than they stay
-                for id in std::mem::take(&mut self.toasts_new) {
-                    let Some(n) = list.iter().find(|n| n.id == id) else { continue };
-                    let (tx, secs) = (self.toast_hide_tx.clone(), if n.urgency == 2 { 14 } else { 7 });
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_secs(secs));
-                        let _ = tx.send(id);
-                    });
+                for id in self.toasts.drawn(Instant::now()) {
+                    self.time_toast(id);
                 }
                 // only the cards take clicks: the rest of this surface is see-through, for whatever is under it
                 let region = self.compositor.create_region(&self.qh, ());
@@ -4915,9 +5064,8 @@ impl State {
                 }
             }
             Action::ToastClose(id) => {
-                self.toasts.retain(|t| *t != id);
-                self.sync_toasts();
-                self.dirty = true;
+                self.toasts.remove(id);
+                self.toasts_changed();
             }
             Action::ToastReply(id) => self.reply_start(id),
             Action::ToastSend(id) => self.reply_send(id),
@@ -6238,8 +6386,8 @@ fn main() {
         centre_cal: (0.0, 0.0, 0.0, 0.0),
         centre_max: 0,
         centre_keep: centre::Keep::default(),
-        toasts: vec![],
-        toasts_new: vec![],
+        toasts: Default::default(),
+        toasts_passed: false,
         reply: None,
         tray_hits: vec![],
         tray_tx: None,
@@ -6703,6 +6851,7 @@ fn main() {
             st.covered_stale = false;
             st.check_covered();
         }
+        st.check_toasts();
         if st.built_for.is_none() {
             st.build_surfaces();
         }
