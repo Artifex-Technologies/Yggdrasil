@@ -1238,7 +1238,8 @@ pub fn trash_of(p: &Path) -> Option<PathBuf> {
 /// Whether what is put into `dir` lands in a trash, also when `dir` is a link that leads into one.
 pub fn leads_into_trash(dir: &Path) -> bool {
     let home = || trash_root().and_then(|r| r.canonicalize().ok());
-    trash_of(dir).is_some() || dir.canonicalize().is_ok_and(|d| trash_of(&d).is_some() || home().is_some_and(|r| d.starts_with(r)))
+    let leads = |d: PathBuf| trash_of(&d).is_some() || home().is_some_and(|r| d.starts_with(r));
+    trash_of(dir).is_some() || (!crate::places::may_stall(dir) && dir.canonicalize().is_ok_and(leads))
 }
 
 /// Whether `dir` is a folder that holds trashed files (the dock's Trash opens the home trash's).

@@ -9,14 +9,16 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense};
 use minos_core::archive;
 use minos_core::fileops::{self, FileEntry, FileState, Progress};
 use minos_core::flush::{Drive, Drives};
+use minos_core::later;
 use minos_core::listing;
+use minos_core::places;
 use minos_core::queue::{Phase, Queue, Slot};
 use yggdrasil_ui::theme::Palette;
 
@@ -66,6 +68,32 @@ pub struct Finished {
     pub extracted: Option<Extracted>,
 }
 
+/// The question about a file that is `there` already: the size and date of the coming one and of that, and where to send the answer.
+struct Question {
+    there: PathBuf,
+    details: [Arc<OnceLock<String>>; 2],
+    reply: Sender<Option<fileops::Decision>>,
+}
+
+impl Question {
+    fn new(ctx: &egui::Context, coming: PathBuf, there: PathBuf, reply: Sender<Option<fileops::Decision>>) -> Self {
+        // asked once and on a thread: either can be on a drive that is slow to answer
+        let details = [&coming, &there].map(|p| {
+            let said: Arc<OnceLock<String>> = Default::default();
+            let (s, p, c) = (said.clone(), p.clone(), ctx.clone());
+            let read = move || {
+                if let Ok(m) = std::fs::metadata(p) {
+                    let changed = m.modified().ok().map(crate::fmt_time).unwrap_or_default();
+                    let _ = s.set(format!("{}, {changed}", listing::human_size(m.len())));
+                }
+            };
+            let _ = later::ask(later::MOMENT, read, move || c.request_repaint());
+            said
+        });
+        Question { there, details, reply }
+    }
+}
+
 /// One copy or move: waiting, running on its own thread, or ended.
 pub struct Job {
     what: String,
@@ -81,8 +109,8 @@ pub struct Job {
     /// Bytes and files a second, from the readings.
     speed: f64,
     fspeed: f64,
-    /// The file the thread is waiting for an answer about: what is coming, what is there, where to send the answer.
-    ask: Option<(PathBuf, PathBuf, Sender<Option<fileops::Decision>>)>,
+    /// The file the thread is waiting for an answer about.
+    ask: Option<Question>,
     /// "Do this for all": the answer given to every later question.
     sticky: Option<fileops::Decision>,
     all: bool,
@@ -249,8 +277,8 @@ impl Job {
     }
 
     fn answer_stop(&mut self) {
-        if let Some((_, _, reply)) = self.ask.take() {
-            let _ = reply.send(None);
+        if let Some(q) = self.ask.take() {
+            let _ = q.reply.send(None);
         }
     }
 
@@ -425,7 +453,7 @@ impl Transfers {
                             Some(d) => {
                                 let _ = reply.send(Some(d));
                             }
-                            None => job.ask = Some((a, b, reply)),
+                            None => job.ask = Some(Question::new(ctx, a, b, reply)),
                         },
                         TEvent::Done { stats, done, stopped } => finished = Some((stats, done, stopped)),
                         TEvent::Extracted(r) => {
@@ -922,13 +950,13 @@ fn file_row(ui: &mut egui::Ui, pal: &Palette, e: &FileEntry) -> Option<PathBuf> 
                 ui.ctx().copy_text(format!("{}: {}", e.src.display(), e.state.reason()));
                 ui.close();
             }
-            if let Some(dir) = e.src.parent().filter(|d| d.is_dir()) {
+            if let Some(dir) = e.src.parent().filter(|d| places::folder(d)) {
                 if ui.button("Open its folder").clicked() {
                     open = Some(dir.to_path_buf());
                     ui.close();
                 }
             }
-            if let Some(dir) = e.dst.parent().filter(|d| d.is_dir() && Some(*d) != e.src.parent()) {
+            if let Some(dir) = e.dst.parent().filter(|d| Some(*d) != e.src.parent() && places::folder(d)) {
                 if ui.button("Open the folder it was going to").clicked() {
                     open = Some(dir.to_path_buf());
                     ui.close();
@@ -998,14 +1026,11 @@ fn small_button(ui: &mut egui::Ui, pal: &Palette, icon: Icon, tip: &str) -> egui
 
 /// The "already exists" question for the file the worker is waiting on (the dialog as it always was).
 fn ask_dialog(ctx: &egui::Context, job: &mut Job) {
-    let Some((a, b, _)) = job.ask.clone() else { return };
+    let Some(Question { there, details: [coming, already], .. }) = &job.ask else { return };
     let mut answer: Option<Option<fileops::Decision>> = None;
-    let info = |p: &Path| match std::fs::metadata(p) {
-        Ok(m) => format!("{}, {}", listing::human_size(m.len()), m.modified().ok().map(crate::fmt_time).unwrap_or_default()),
-        Err(_) => String::new(),
-    };
-    let name = b.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let folder = b.parent().map(|p| p.display().to_string()).unwrap_or_default();
+    let info = |said: &OnceLock<String>| said.get().cloned().unwrap_or_default();
+    let name = there.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = there.parent().map(|p| p.display().to_string()).unwrap_or_default();
     let mut all = job.all;
     egui::Window::new("File already exists").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(
         ctx,
@@ -1013,8 +1038,8 @@ fn ask_dialog(ctx: &egui::Context, job: &mut Job) {
             ui.label(RichText::new(&name).strong());
             ui.label(format!("is already in {folder}"));
             ui.add_space(6.0);
-            ui.label(format!("Already there:  {}", info(&b)));
-            ui.label(format!("Coming in:  {}", info(&a)));
+            ui.label(format!("Already there:  {}", info(already)));
+            ui.label(format!("Coming in:  {}", info(coming)));
             ui.add_space(6.0);
             ui.checkbox(&mut all, "Do this for all remaining files that already exist");
             ui.add_space(4.0);
@@ -1036,8 +1061,8 @@ fn ask_dialog(ctx: &egui::Context, job: &mut Job) {
     );
     job.all = all;
     if let Some(ans) = answer {
-        if let Some((_, _, reply)) = job.ask.take() {
-            let _ = reply.send(ans);
+        if let Some(q) = job.ask.take() {
+            let _ = q.reply.send(ans);
         }
         if job.all {
             job.sticky = ans;
@@ -1179,6 +1204,37 @@ mod tests {
     #[test]
     fn the_transfers_start_collapsed() {
         assert!(!Transfers::default().expanded);
+    }
+
+    /// A copy that was stopped with the question open left the size and date behind, and the next question about that file showed them.
+    #[test]
+    fn the_question_shows_the_file_as_it_is_now() {
+        let d = tmp("question");
+        std::fs::create_dir_all(d.join("dest")).unwrap();
+        std::fs::write(d.join("plan.txt"), "coming").unwrap();
+        let (ctx, mut t) = (egui::Context::default(), Transfers::default());
+        for size in [3, 5000] {
+            std::fs::write(d.join("dest/plan.txt"), "x".repeat(size)).unwrap();
+            t.push(&ctx, vec![d.join("plan.txt")], d.join("dest"), false);
+            let (deadline, want) =
+                (Instant::now() + Duration::from_secs(20), format!("Already there:  {}, ", listing::human_size(size as u64)));
+            let mut words = vec![];
+            while !words.iter().any(|w: &String| w.starts_with(&want)) {
+                assert!(Instant::now() < deadline, "{words:?} does not have {want:?}");
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    t.poll(ui.ctx());
+                });
+                out.textures_delta.clear();
+                words = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().into()) } else { None })
+                    .collect();
+            }
+            t.q.running_mut().unwrap().job.cancel();
+            run_all(&mut t, &ctx);
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

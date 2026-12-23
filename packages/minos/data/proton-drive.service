@@ -14,8 +14,10 @@ StartLimitBurst=3
 Type=notify
 ExecStartPre=-/usr/bin/rm -f %t/rclone-proton.sock
 ExecStartPre=/usr/bin/mkdir -p %h/ProtonDrive
-# uploads Proton keeps refusing would be looked up one by one before rclone says it is ready, longer than systemd waits: a crowd of them
-# is set aside here and written back through the mount once it is up (minos-cloud, held.rs)
+# rclone refuses a folder that is not empty, so what was saved in it while the drive was off is set aside here; so is a crowd of uploads
+# Proton keeps refusing, which rclone would look up one by one before it says it is ready, longer than systemd waits. All of it goes into
+# the drive once that is on (resume-uploads), or back into the folder when this start fails (put-back, which also removes the dead mount
+# an rclone that crashed leaves behind). minos-cloud, held.rs
 ExecStartPre=-/usr/bin/minos-cloud park-uploads
 # an upload Proton refuses with "a draft exists" replaces that draft (replace_existing_draft = true), so it does not wait forever:
 # added to the proton remote when a sign-in made before Minos wrote it lacks it
@@ -23,6 +25,7 @@ ExecStartPre=-/usr/bin/minos-cloud proton-defaults
 ExecStart=/usr/bin/rclone mount proton: %h/ProtonDrive --vfs-cache-mode full --vfs-cache-max-size 20G --dir-cache-time 5m --rc --rc-addr unix://%t/rclone-proton.sock --rc-no-auth
 ExecStartPost=-/usr/bin/minos-cloud resume-uploads
 ExecStop=/usr/bin/fusermount3 -u %h/ProtonDrive
+ExecStopPost=-/usr/bin/minos-cloud put-back
 ExecStopPost=-/usr/bin/rm -f %t/rclone-proton.sock
 Restart=on-failure
 RestartSec=30
