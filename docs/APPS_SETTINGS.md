@@ -31,10 +31,13 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   (12- or 24-hour as the panel's clock), and Check for updates. When the list is not the update servers' own, the line says why
   (one did not answer, the refresh failed here, they were not asked, or another check was still running), and an empty one reads
   "No updates known", without the green check; Agora's Updates page says the same, and "Not checked yet" while updates are
-  paused and it has not looked. Checking needs no root and never touches pacman's own
+  paused and it has not looked. When only packages that joined the operating system wait (the `joined` command of its `packages`
+  integration, [INTEGRATIONS.md](INTEGRATIONS.md)), it reads "1 new package available" with the accent dot, and Available Updates
+  counts them and has a button to Agora, which installs them. Checking needs no root and never touches pacman's own
   databases: it is Agora's checker, moved into `packages/updates` (yggdrasil-updates) so both use one, which refreshes a
   private pacman database with `fakeroot pacman -Sy --dbpath`, as checkupdates does, and asks `pacman -Sup` for each package's
-  download size and repository. The private database is kept between checks in the session's runtime folder
+  download size and repository. A package that takes the place of an old one is an update too, and says which one it replaces.
+  The private database is kept between checks in the session's runtime folder
   (`$XDG_RUNTIME_DIR/yggdrasil-updates`), only when that runtime folder is a real folder (not a link) of the user's with no
   group or other permission bits, and never by root (su or sudo -E can hand root a user's runtime folder). logind's runtime
   folder (`/run/user/UID`) is also in memory and removed at logout, and a sandboxed app cannot reach it unless it is given
@@ -130,8 +133,10 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   which I left out.
 
 - **Wi-Fi & Network** (`src/wifi_ui.rs`): joining goes through `packages/netjoin` (shared with the installer), NetworkManager's
-  AddAndActivateConnection over D-Bus with the password inside the message. A network that joins but gives out no address
-  (NetworkManager's "IP configuration could not be reserved" or "the base network connection was interrupted", as a phone's
+  AddAndActivateConnection over D-Bus with the password inside the message. A password no WPA or WPA2 network can have (under 8
+  bytes, or over 63: a letter with an accent counts as two) is said to be too short or too long at once, and NetworkManager is not
+  asked. A refused password is said in the same place, and the desktop's password box does not open for it.
+  A network that joins but gives out no address (NetworkManager's "IP configuration could not be reserved" or "the base network connection was interrupted", as a phone's
   hotspot does with a weak mobile signal) is said in plain words (`src/noaddress.rs`): the first time "joined but gave no
   address this time", the second in a row "Joined NAME, but it is not giving out an address", with the phone's signal to
   check. Other Networks ends with

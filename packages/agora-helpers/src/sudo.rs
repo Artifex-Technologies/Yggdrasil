@@ -25,12 +25,17 @@ pub fn exit_code(s: std::process::ExitStatus) -> i32 {
 
 pub const PKG_ROOT: &str = "/usr/lib/agora/pkg-root";
 
-/// pkexec's arguments for `rest`: pacman, or the component command's setup or teardown (`component setup|teardown ID...`),
-/// through pkg-root with Agora's cancel file, or without one (unset or empty) a file in the user's runtime folder named after
-/// this process, which nothing makes; anything else as it is.
+/// Before `pacman`, where sudo takes a variable: the install takes no snapshots of its own. It is the word of snap-pac's
+/// manual, and goes as an argument all the way to pkg-root because pkexec hands on nothing of the caller's environment.
+pub const NO_SNAPSHOTS: &str = "SNAP_PAC_SKIP=y";
+
+/// pkexec's arguments for `rest`: pacman (also after `NO_SNAPSHOTS`), or the component command's setup or teardown
+/// (`component setup|teardown ID...`), through pkg-root with Agora's cancel file, or without one (unset or empty) a file in
+/// the user's runtime folder named after this process, which nothing makes; anything else as it is.
 pub fn pkexec_args(rest: &[OsString], cancel: Option<OsString>, component: Option<PathBuf>, uid: u32, pid: u32) -> Vec<OsString> {
     let setup = rest.len() >= 3 && component.is_some_and(|c| rest[0] == c.as_os_str()) && (rest[1] == "setup" || rest[1] == "teardown");
-    if rest[0] != "pacman" && !setup {
+    let program = if rest[0] == NO_SNAPSHOTS { rest.get(1) } else { rest.first() };
+    if program.is_none_or(|p| p != "pacman") && !setup {
         return rest.to_vec();
     }
     let cancel = cancel.filter(|c| !c.is_empty()).unwrap_or_else(|| format!("/run/user/{uid}/agora/sudo-{pid}.cancel").into());
@@ -125,7 +130,13 @@ mod tests {
             assert_eq!(a[1], "/run/user/1000/agora/sudo-42.cancel");
             assert!(crate::valid_cancel_file(&a[1], "1000"), "pkg-root takes it: {}", a[1]);
         }
+        // without snapshots, as snap-pac's manual has sudo asked for it: pkg-root gets the word and checks the rest
+        let a = pkexec(&["SNAP_PAC_SKIP=y", "pacman", "-S", "x"], Some("/run/user/1000/agora/x.cancel"));
+        assert_eq!(a, ["/usr/lib/agora/pkg-root", "/run/user/1000/agora/x.cancel", "SNAP_PAC_SKIP=y", "pacman", "-S", "x"]);
         // anything else is pkexec COMMAND as before
+        for rest in [&["SNAP_PAC_SKIP=y", "sh"][..], &["SNAP_PAC_SKIP=y"], &["LD_PRELOAD=/x.so", "pacman", "-S", "x"]] {
+            assert_eq!(pkexec(rest, None), rest);
+        }
         assert_eq!(pkexec(&["systemctl", "enable", "x.service"], None), ["systemctl", "enable", "x.service"]);
         assert_eq!(pkexec(&["/usr/bin/pacman", "-S", "x"], None), ["/usr/bin/pacman", "-S", "x"]);
     }

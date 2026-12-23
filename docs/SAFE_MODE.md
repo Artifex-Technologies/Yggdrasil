@@ -45,10 +45,10 @@ The session opens a short menu in a terminal (`yggdrasil-safe menu` opens it aga
 
 Not to the desktop kept for Safe Mode: those are two different things.
 
-- **The undo** takes back one step: the last time programs were installed, updated or removed. On Labyrinth OS the whole system
-  goes back to the snapshot from right before that, from the next restart on. When I installed one small program after a bad
-  update, that program is the last step, and only it is taken back. `run0 labyrinth-rollback list` shows the older snapshots,
-  and `run0 labyrinth-rollback NUMBER` goes back to one of them.
+- **The undo** takes back the last update of the whole system. On Labyrinth OS the system goes back to the snapshot from right
+  before that update, from the next restart on, also when I installed single programs since: they go with it. It says which
+  snapshot that is before it asks. `run0 labyrinth-rollback list` shows the other snapshots, and `run0 labyrinth-rollback
+  NUMBER` goes back to one of them.
 - **The kept desktop** is only the desktop's core programs, from the last time somebody had used them for ten minutes when an
   update came to replace them. It runs in Safe Mode and changes nothing on the system.
 

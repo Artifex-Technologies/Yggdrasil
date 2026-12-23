@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
@@ -172,16 +173,15 @@ impl Store {
         st
     }
 
-    pub fn save(&self) {
-        let Some(p) = &self.path else { return };
+    /// Whether it is written.
+    pub fn save(&self) -> bool {
+        let Some(p) = &self.path else { return false };
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let text = serde_json::Value::Array(self.items.iter().map(Notif::to_json).collect()).to_string();
         let tmp = p.with_extension("json.tmp");
-        if std::fs::write(&tmp, text).is_ok() {
-            let _ = std::fs::rename(&tmp, p);
-        }
+        std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, p).is_ok()
     }
 
     pub fn max_id(&self) -> u32 {
@@ -201,8 +201,8 @@ impl Store {
         self.items.iter().find(|n| n.id == id)
     }
 
-    /// Adds a notification; one with the same id (an app updating its own) is replaced in place.
-    pub fn add(&mut self, n: Notif) {
+    /// Adds a notification; one with the same id (an app updating its own) is replaced in place. Whether it is written.
+    pub fn add(&mut self, n: Notif) -> bool {
         self.unread.insert(n.id);
         if let Some(old) = self.items.iter_mut().find(|o| o.id == n.id) {
             if old.image != n.image {
@@ -221,7 +221,7 @@ impl Store {
                 self.forget_empty_groups();
             }
         }
-        self.save();
+        self.save()
     }
 
     /// An opened-out group none of whose notifications is left is forgotten (its key went into `expanded` for good before).
@@ -358,6 +358,8 @@ pub fn ago(then: u64, now: u64) -> String {
 #[derive(Debug)]
 pub enum NMsg {
     New(Box<Notif>),
+    /// The same, and the sender waits to hear whether the list has kept it.
+    Alert(Box<Notif>, std::sync::mpsc::Sender<bool>),
     /// An app asked to take this one away.
     Close(u32),
 }
@@ -666,6 +668,14 @@ fn severity_rank(s: &str) -> u8 {
     }
 }
 
+/// One of an alert's fields: at the top of the monitor's alerts, or under "event" in older ones.
+fn alert_field<'a>(v: &'a serde_json::Value, k: &str) -> Option<&'a str> {
+    v.get("fields")
+        .or_else(|| v.get("event").and_then(|e| e.get("Fields").or_else(|| e.get("fields"))))
+        .and_then(|f| f.get(k))
+        .and_then(|x| x.as_str())
+}
+
 /// The notification for one security alert (a JSON object from the monitor's /v1/alerts), if it is at least `min`
 /// ("info", "warning", "critical"). The summary can quote what a hostile file said, so it is only ever
 /// shown as text.
@@ -674,16 +684,9 @@ pub fn from_alert(v: &serde_json::Value, min: &str, id: u32) -> Option<Notif> {
     if severity_rank(sev) < severity_rank(min) {
         return None;
     }
-    // the alert's fields: at the top of the monitor's alerts, or under "event" in older ones
-    let field = |k: &str| {
-        v.get("fields")
-            .or_else(|| v.get("event").and_then(|e| e.get("Fields").or_else(|| e.get("fields"))))
-            .and_then(|f| f.get(k))
-            .and_then(|x| x.as_str())
-    };
     // Sarina's evals plant hostile files and fake secrets on purpose: the monitor still catches and keeps those alerts (the evals
     // score them) but marks them practice, and they are not popped up as if they were real
-    if field("practice") == Some("1") {
+    if alert_field(v, "practice") == Some("1") {
         return None;
     }
     let detector = v.get("detector_id").and_then(|x| x.as_str()).unwrap_or("alert");
@@ -699,7 +702,7 @@ pub fn from_alert(v: &serde_json::Value, min: &str, id: u32) -> Option<Notif> {
     let link = if detector == "lan-watch" && v.get("event_kind").and_then(|k| k.as_str()) == Some("new_lan_device") {
         "network:devices".to_string()
     } else {
-        field("app")
+        alert_field(v, "app")
             .filter(|a| !a.is_empty() && detector == "connection-watch")
             .map(|a| format!("apps:{a}"))
             .unwrap_or_else(|| "security:monitor".into())
@@ -790,35 +793,261 @@ impl AlertWatch {
     }
 }
 
-/// What makes two alerts the same one: everything but the time. The time is when the monitor saw it, so an alert it
-/// replays from its session after a restart comes back with a new time, and must not be announced again (YGG-22).
+/// What makes an alert the one already known. A critical one is its words and the moment it is about: `since` for something
+/// that stands and that the monitor finds again each time it starts (Heimdall's docs/CONTRACTS.md, "A repeat, or something
+/// new"), else its own time. The same words later are another alert, as a second pop-up does less harm than a lost alert
+/// (YGG-536). Any other is its words alone, so that a monitor that starts again does not repeat its warnings (YGG-22).
 fn alert_key(a: &serde_json::Value) -> String {
     let f = |k: &str| a.get(k).and_then(|x| x.as_str()).unwrap_or("");
-    format!("{}|{}|{}|{}|{}", f("detector_id"), f("event_kind"), f("summary"), f("event_text"), f("session_id"))
+    let words = format!("{}|{}|{}|{}|{}", f("detector_id"), f("event_kind"), f("summary"), f("event_text"), f("session_id"));
+    if !is_critical(a) {
+        return words;
+    }
+    let when = alert_field(a, "since").filter(|s| !s.is_empty()).unwrap_or(f("time"));
+    format!("critical|{when}|{words}")
 }
 
 /// The alerts of one poll not seen before, oldest first (each marked seen). On the first poll nothing is new: what is there
-/// when the panel starts was there before it.
+/// when the panel starts was there before it (`Feed::missed` looks at those).
 fn fresh_alerts(list: &[serde_json::Value], seen: &mut HashSet<String>, first: bool) -> Vec<serde_json::Value> {
     let mut fresh: Vec<serde_json::Value> = list.iter().filter(|a| seen.insert(alert_key(a)) && !first).cloned().collect();
     fresh.sort_by(|a, b| a.get("time").and_then(|x| x.as_str()).cmp(&b.get("time").and_then(|x| x.as_str())));
     fresh
 }
 
+fn is_critical(a: &serde_json::Value) -> bool {
+    a.get("severity").and_then(|x| x.as_str()) == Some("critical")
+}
+
+/// An alert in the file of the known ones: FNV-1a of its key, as an alert's words can quote a conversation.
+fn mark(a: &serde_json::Value) -> String {
+    let hash = alert_key(a).bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+    format!("{hash:016x}")
+}
+
+/// How many alerts a reading asks for: all that Heimdall keeps. A critical one among many others is told too.
+const ALL_ALERTS: usize = 500;
+const KNOWN_MAX: usize = 2 * ALL_ALERTS;
+/// The file of the known alerts is never longer than this (a mark takes 19 bytes).
+const KNOWN_BYTES: u64 = 64 * 1024;
+/// How many notifications one reading makes at most.
+const AT_ONCE: usize = 5;
+
+/// The critical alerts this account was told of, or found there when it first signed in (their marks, the newest last). Kept in
+/// `file`, so that one raised while no panel ran is announced at the next sign-in, once (YGG-536).
+struct Known {
+    file: PathBuf,
+    marks: Vec<String>,
+    /// The file holds them.
+    saved: bool,
+}
+
+impl Known {
+    /// What the file holds, and whether there was none: this account's first start. One that is there and cannot be read as what
+    /// it should be tells nothing: everything is announced once more rather than never.
+    fn load(file: PathBuf) -> (Known, bool) {
+        let text = Known::read(&file);
+        let first = text.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let marks: Option<Vec<String>> = text.ok().and_then(|t| serde_json::from_slice(&t).ok());
+        (Known { file, saved: marks.is_some(), marks: marks.unwrap_or_default() }, first)
+    }
+
+    /// Only a plain file of a sane length: a pipe put in its place would hold up every alert.
+    fn read(file: &std::path::Path) -> std::io::Result<Vec<u8>> {
+        let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(file)?;
+        let m = f.metadata()?;
+        if !m.is_file() || m.len() > KNOWN_BYTES {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let mut text = vec![];
+        f.take(KNOWN_BYTES).read_to_end(&mut text)?;
+        Ok(text)
+    }
+
+    fn has(&self, a: &serde_json::Value) -> bool {
+        self.marks.contains(&mark(a))
+    }
+
+    /// These are known from now on.
+    fn note(&mut self, marks: Vec<String>) {
+        let mut all = self.marks.clone();
+        all.retain(|m| !marks.contains(m));
+        all.extend(marks);
+        all.drain(..all.len().saturating_sub(KNOWN_MAX));
+        if !self.saved || self.marks != all {
+            self.marks = all;
+            self.saved = self.save().is_ok();
+        }
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        if let Some(dir) = self.file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = self.file.with_extension("json.tmp");
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::File::create_new(&tmp)?.write_all(serde_json::json!(self.marks).to_string().as_bytes())?;
+        std::fs::rename(&tmp, &self.file)
+    }
+}
+
+/// A notification of the feed, and the critical alerts it tells of: their marks, known once the list has kept it.
+#[derive(Debug)]
+struct Told {
+    note: Notif,
+    marks: Vec<String>,
+}
+
+impl Told {
+    /// None for an alert that is not announced (`from_alert`).
+    fn of(a: &serde_json::Value, min: &str) -> Option<Told> {
+        Some(Told { note: from_alert(a, min, next_id())?, marks: if is_critical(a) { vec![mark(a)] } else { vec![] } })
+    }
+
+    /// Several critical ones as one that opens their page.
+    fn as_one(several: Vec<Told>, title: String) -> Option<Told> {
+        let marks = several.iter().flat_map(|t| t.marks.clone()).collect();
+        let mut note = several.into_iter().next()?.note;
+        note.summary = title;
+        note.body = "Click to see them in Settings.".into();
+        note.link = "security:monitor".into();
+        Some(Told { note, marks })
+    }
+}
+
+/// What the panel knows of the monitor's alerts, and what it announces of each reading of their list.
+struct Feed {
+    /// Every alert of this run (`alert_key`).
+    seen: HashSet<String>,
+    known: Known,
+    /// The list was read.
+    started: bool,
+    /// What the first reading finds is known without a word: this account never had a panel, or announcements were off.
+    quiet: bool,
+}
+
+impl Feed {
+    fn new(file: PathBuf) -> Feed {
+        let (known, quiet) = Known::load(file);
+        Feed { seen: HashSet::new(), known, started: false, quiet }
+    }
+
+    /// Announcements are switched off. When they were off from the start, what is there once they are switched on stays silent.
+    fn off(&mut self) {
+        self.quiet |= !self.started;
+    }
+
+    /// One reading of the list: what is announced of it, oldest first. The caller hands each on and then notes its marks as
+    /// known. `judged` are the files the monitor held and a person decided about, asked for only when an alert is about a file.
+    fn read(&mut self, list: &[serde_json::Value], min: &str, judged: &dyn Fn() -> Vec<Judged>) -> Vec<Told> {
+        let first = !std::mem::replace(&mut self.started, true);
+        let fresh = fresh_alerts(list, &mut self.seen, first);
+        let mut told: Vec<Told> = if first {
+            let old = list.iter().rev().filter(|a| is_critical(a) && (self.quiet || self.known.has(a))).map(mark).collect();
+            self.known.note(old);
+            self.missed(list, judged).into_iter().collect()
+        } else {
+            fresh.iter().filter(|a| !is_critical(a) || !self.known.has(a)).filter_map(|a| Told::of(a, min)).collect()
+        };
+        if told.len() > AT_ONCE {
+            // a flood of others must not crowd out a critical one, and critical ones past the last place are told as one
+            told.sort_by_key(|t| std::cmp::Reverse(t.note.urgency));
+            let critical = told.iter().filter(|t| t.note.urgency == 2).count();
+            let rest: Vec<Told> = if critical > AT_ONCE { told.drain(AT_ONCE - 1..critical).collect() } else { vec![] };
+            told.truncate(if rest.is_empty() { AT_ONCE } else { AT_ONCE - 1 });
+            let title = format!("{} more critical alerts", rest.len());
+            told.extend(Told::as_one(rest, title));
+        }
+        if self.seen.len() > 2000 {
+            // only what is in the list now can come again in the next one
+            self.seen = list.iter().map(alert_key).collect();
+        }
+        told
+    }
+
+    /// The critical alerts raised since this account last had a panel, as one notification: the alert itself, or how many.
+    /// None for a file a person decided about since.
+    fn missed(&self, list: &[serde_json::Value], judged: &dyn Fn() -> Vec<Judged>) -> Option<Told> {
+        let mut once = HashSet::new();
+        let mut new: Vec<&serde_json::Value> =
+            list.iter().rev().filter(|a| is_critical(a) && !self.known.has(a) && once.insert(alert_key(a))).collect();
+        if new.iter().any(|a| alert_field(a, "sha256").is_some()) {
+            let judged = judged();
+            new.retain(|a| !judged.iter().any(|j| j.settles(a)));
+        }
+        let mut told: Vec<Told> = new.iter().filter_map(|a| Told::of(a, "critical")).collect();
+        if told.len() > 1 {
+            let title = format!("{} critical alerts, raised earlier", told.len());
+            return Told::as_one(told, title);
+        }
+        let mut one = told.pop()?;
+        one.note.summary.push_str(" · raised earlier");
+        Some(one)
+    }
+}
+
+/// A file the monitor held and a person decided about: its SHA-256, and when it was confirmed as malware (None: judged good).
+struct Judged {
+    sha256: String,
+    malware: Option<String>,
+}
+
+impl Judged {
+    /// Whether that decision was about this alert too. One raised after a file was confirmed as malware says it is back.
+    fn settles(&self, a: &serde_json::Value) -> bool {
+        // both in UTC, to the second: such texts sort as their times do
+        let second = |t: &str| t.strip_suffix('Z').and_then(|t| t.get(..19)).map(str::to_string);
+        let raised = a.get("time").and_then(|x| x.as_str()).and_then(second);
+        alert_field(a, "sha256") == Some(self.sha256.as_str())
+            && self.malware.as_ref().is_none_or(|t| second(t).zip(raised).is_some_and(|(judged, raised)| judged > raised))
+    }
+}
+
+/// The monitor's list of alerts, newest first; None when it did not answer with one.
+fn alert_list(addr: &str) -> Option<Vec<serde_json::Value>> {
+    let v: serde_json::Value = serde_json::from_str(&http_get(addr, &format!("/v1/alerts?n={ALL_ALERTS}"))?).ok()?;
+    Some(v.as_array().or_else(|| v.get("alerts").and_then(|a| a.as_array())).cloned().unwrap_or_default())
+}
+
+/// The files the monitor held that a person decided about (`GET /v1/quarantine`): given back (`released`), or confirmed as
+/// malware (`immune`). One that waits for its judgement (`held`, `suspect`) is not among them, nor is `reference`, which the
+/// monitor also writes by itself when ClamAV knows the file: nobody may have looked yet.
+fn judged_files(addr: &str) -> Vec<Judged> {
+    let v: serde_json::Value = http_get(addr, "/v1/quarantine").and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default();
+    let judged = |e: &serde_json::Value| {
+        let f = |k: &str| e.get(k).and_then(|x| x.as_str()).map(str::to_string);
+        let malware = match f("status")?.as_str() {
+            "released" => None,
+            "immune" => Some(f("confirmed")?),
+            _ => return None,
+        };
+        Some(Judged { sha256: f("sha256")?, malware })
+    };
+    v.as_array().into_iter().flatten().filter_map(judged).collect()
+}
+
+/// Hands a notification on and waits until the list has kept it; false when it could not (a full disk, a panel that ends).
+fn hand_on(tx: &calloop::channel::Sender<NMsg>, n: Notif) -> bool {
+    let (kept, answer) = std::sync::mpsc::channel();
+    tx.send(NMsg::Alert(Box::new(n), kept)).is_ok() && answer.recv().unwrap_or(false)
+}
+
 /// The security monitor's alerts, from its local API (its integration's `api`), as notifications. The panel waits on the
 /// monitor for the next alert (`AlertWatch`: one request a minute while nothing happens) and reads the list when one was
-/// raised; a monitor that cannot be waited on is asked every 5 seconds, as before. What is already there when the panel
-/// starts is not announced. Nothing runs when the operating system has no security monitor.
+/// raised; a monitor that cannot be waited on is asked every 5 seconds, as before. Of what is already there when the panel
+/// starts, only critical alerts this account does not know yet are announced (`Feed`). Nothing runs when the operating system
+/// has no security monitor.
 pub fn spawn_security_alerts(tx: calloop::channel::Sender<NMsg>) {
-    let Some(addr) = yggdrasil_conf::integrations::security().and_then(|i| i.loopback("api")) else { return };
+    let api = || yggdrasil_conf::integrations::security().and_then(|i| i.loopback("api"));
+    let Some(addr) = crate::quick::fixture_monitor().or_else(api) else { return };
     std::thread::spawn(move || {
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut first = true;
+        let mut feed = Feed::new(yggdrasil_conf::dirs::state().join("security-alerts.json"));
         let mut watch = AlertWatch::default();
         loop {
             let min = yggdrasil_conf::PanelConf::load().security_alerts.as_str();
             if min == "off" {
                 // switched off in Settings: looked at again in a while, and nothing is asked of the monitor
+                feed.off();
                 std::thread::sleep(Duration::from_secs(30));
                 continue;
             }
@@ -827,25 +1056,16 @@ pub fn spawn_security_alerts(tx: calloop::channel::Sender<NMsg>) {
                 Next::Again => continue,
                 Next::Pause => std::thread::sleep(Duration::from_secs(5)),
             }
-            {
-                if let Some(body) = http_get(&addr, "/v1/alerts?n=60") {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
-                        let list =
-                            v.as_array().cloned().or_else(|| v.get("alerts").and_then(|a| a.as_array()).cloned()).unwrap_or_default();
-                        // oldest first, so they arrive in order
-                        let fresh = fresh_alerts(&list, &mut seen, first);
-                        for a in fresh.iter().take(5) {
-                            if let Some(n) = from_alert(a, min, next_id()) {
-                                let _ = tx.send(NMsg::New(Box::new(n)));
-                            }
-                        }
-                        if seen.len() > 2000 {
-                            seen.clear();
-                            first = true; // do not re-announce the whole history after trimming
-                        } else {
-                            first = false;
-                        }
-                    }
+            let Some(list) = alert_list(&addr) else {
+                // it is read again in a moment, not only at the next alert
+                watch.count = None;
+                std::thread::sleep(Duration::from_secs(5));
+                continue;
+            };
+            for told in feed.read(&list, min, &|| judged_files(&addr)) {
+                // written down as known only now: a panel that ends in between tells it again
+                if hand_on(&tx, told.note) {
+                    feed.known.note(told.marks);
                 }
             }
         }
@@ -1615,6 +1835,349 @@ mod tests {
         let b = fresh_alerts(&[replay[0].clone(), replay[1].clone(), alert("2026-11-24T03:05:00Z", "B")], &mut seen, false);
         assert_eq!(b.len(), 1);
         assert_eq!(b[0]["summary"], "B");
+    }
+
+    /// A folder of a test's own for the file of the known alerts; one place for each sign-in of the same account.
+    struct Account(PathBuf);
+
+    impl Account {
+        fn new(name: &str) -> Account {
+            let dir = std::env::temp_dir().join(format!("ygg-alerts-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            Account(dir)
+        }
+        fn file(&self) -> PathBuf {
+            self.0.join("state/security-alerts.json")
+        }
+        /// The panel starts.
+        fn signs_in(&self) -> Feed {
+            Feed::new(self.file())
+        }
+    }
+
+    impl Drop for Account {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn alert(time: &str, severity: &str, summary: &str) -> serde_json::Value {
+        serde_json::json!({"time": time, "detector_id": "file-watch", "severity": severity, "summary": summary,
+            "event_kind": "file_created", "event_text": "x"})
+    }
+
+    /// One about something that stands since `since`, raised again at `time` by a monitor that started again.
+    fn standing(time: &str, since: &str, summary: &str) -> serde_json::Value {
+        let mut a = alert(time, "critical", summary);
+        a["fields"] = serde_json::json!({"since": since});
+        a
+    }
+
+    /// What a reading of the list (newest first, as the monitor gives it) announces; the list keeps each one.
+    fn read(feed: &mut Feed, list: &[serde_json::Value], min: &str) -> Vec<Notif> {
+        let told = feed.read(list, min, &Vec::new);
+        told.into_iter()
+            .map(|t| {
+                feed.known.note(t.marks);
+                t.note
+            })
+            .collect()
+    }
+
+    /// Each one's title.
+    fn told(feed: &mut Feed, list: &[serde_json::Value]) -> Vec<String> {
+        read(feed, list, "warning").into_iter().map(|n| n.summary).collect()
+    }
+
+    /// YGG-536: a critical alert raised while this account was not signed in is announced at the sign-in, and only then.
+    #[test]
+    fn a_critical_alert_from_before_the_sign_in_is_announced_once() {
+        let me = Account::new("once");
+        let old = alert("2026-12-20T08:00:00Z", "critical", "old");
+        // the first start ever: what is there stays silent, also when the list was empty then
+        assert!(told(&mut me.signs_in(), std::slice::from_ref(&old)).is_empty(), "the first start");
+        let warning = alert("2026-12-20T09:30:00Z", "warning", "W");
+        let new = alert("2026-12-20T09:00:00Z", "critical", "A");
+        let list = [warning, new.clone(), old.clone()];
+        let mut feed = me.signs_in();
+        let notes = read(&mut feed, &list, "warning");
+        assert_eq!(notes.len(), 1, "the critical one, neither the warning nor the one known: {notes:?}");
+        assert_eq!((notes[0].summary.as_str(), notes[0].body.as_str()), ("Critical · file-watch · raised earlier", "A"));
+        assert_eq!((notes[0].urgency, notes[0].link.as_str()), (2, "security:monitor"));
+        assert!(told(&mut feed, &list).is_empty(), "read again");
+        // the panel or the compositor starts again, then the next sign-ins
+        for _ in 0..3 {
+            assert!(told(&mut me.signs_in(), &list).is_empty(), "announced twice");
+        }
+        // one announced while I was signed in is known at the next sign-in too
+        let live = alert("2026-12-20T10:00:00Z", "critical", "B");
+        let list = [live, new, old];
+        assert_eq!(told(&mut feed, &list), ["Critical · file-watch"], "raised while the panel runs");
+        assert!(told(&mut me.signs_in(), &list).is_empty());
+
+        let empty = Account::new("empty");
+        assert!(told(&mut empty.signs_in(), &[]).is_empty());
+        assert_eq!(told(&mut empty.signs_in(), &list[..1]).len(), 1, "nothing was there at the first start: this one is new");
+    }
+
+    #[test]
+    fn several_critical_alerts_from_before_are_one_notification() {
+        let me = Account::new("several");
+        told(&mut me.signs_in(), &[]);
+        let mut list: Vec<_> = (0..7).map(|i| alert("2026-12-20T08:00:00Z", "critical", &format!("A{i}"))).collect();
+        list[3]["fields"] = serde_json::json!({"app": "x"});
+        // the same one twice, a warning, and one of the evals
+        list.push(list[0].clone());
+        list.push(alert("2026-12-20T08:00:00Z", "warning", "W"));
+        list.push(alert("2026-12-20T08:00:00Z", "critical", "planted"));
+        list[9]["fields"] = serde_json::json!({"practice": "1"});
+        let notes = read(&mut me.signs_in(), &list, "critical");
+        assert_eq!(notes.len(), 1);
+        assert_eq!((notes[0].summary.as_str(), notes[0].urgency), ("7 critical alerts, raised earlier", 2));
+        assert_eq!((notes[0].body.as_str(), notes[0].link.as_str()), ("Click to see them in Settings.", "security:monitor"));
+        assert!(told(&mut me.signs_in(), &list).is_empty(), "announced twice");
+    }
+
+    /// Neither the clock nor the monitor's list decides what is new: the time an alert carries may be anything, and the monitor's
+    /// list may be emptied, cut or told again.
+    #[test]
+    fn a_changed_clock_or_a_new_list_announces_nothing_twice() {
+        let me = Account::new("clock");
+        told(&mut me.signs_in(), &[]);
+        let from = "2026-12-20T07:59:59.5Z";
+        let (a, b) = (standing("2026-12-20T08:00:00Z", from, "A"), standing("2026-12-20T09:00:00Z", from, "B"));
+        assert_eq!(told(&mut me.signs_in(), &[b.clone(), a.clone()]).len(), 1);
+        // the monitor starts again and raises them once more, by a clock set back or ahead, one after the sign-in
+        for year in ["1970", "2031"] {
+            let (a, b) = (standing(&format!("{year}-01-01T00:00:01Z"), from, "A"), standing(&format!("{year}-01-01T00:00:02Z"), from, "B"));
+            let mut feed = me.signs_in();
+            assert!(told(&mut feed, &[]).is_empty(), "the list is new and empty");
+            assert!(told(&mut feed, std::slice::from_ref(&a)).is_empty(), "{year}: raised again after the sign-in");
+            assert!(told(&mut me.signs_in(), &[b, a]).is_empty(), "{year}: raised again before it");
+        }
+        // one raised by a clock set back is new all the same
+        let c = alert("1970-01-01T00:00:03Z", "critical", "C");
+        assert_eq!(told(&mut me.signs_in(), &[c, b, a]), ["Critical · file-watch · raised earlier"]);
+    }
+
+    /// Known words never keep a new critical alert silent, live or at the sign-in: a watched file that changed twice, a tool that
+    /// was removed and came back. A monitor that does not say since when something stands is told twice rather than never.
+    #[test]
+    fn the_same_words_later_are_a_new_critical_alert() {
+        let me = Account::new("words");
+        told(&mut me.signs_in(), &[]);
+        let mut first = alert("2026-12-21T08:00:00.1Z", "critical", "watched file changed unexpectedly: /etc/made-up");
+        first["fields"] = serde_json::json!({"new_hash": "aa"});
+        let mut second = first.clone();
+        second["time"] = "2026-12-22T08:00:00.2Z".into();
+        second["fields"]["new_hash"] = "bb".into();
+        assert_eq!(told(&mut me.signs_in(), std::slice::from_ref(&first)).len(), 1);
+        let mut feed = me.signs_in();
+        assert!(told(&mut feed, std::slice::from_ref(&first)).is_empty(), "known");
+        let mut third = second.clone();
+        third["time"] = "2026-12-22T08:00:01Z".into();
+        let list = [third, second, first];
+        assert_eq!(told(&mut feed, &list), ["Critical · file-watch"; 2], "both live");
+        assert!(told(&mut feed, &list).is_empty(), "read again");
+        assert!(told(&mut me.signs_in(), &list).is_empty(), "announced twice");
+        let mut fourth = list[0].clone();
+        fourth["time"] = "2026-12-23T08:00:00Z".into();
+        assert_eq!(told(&mut me.signs_in(), &[fourth]).len(), 1, "at the sign-in");
+
+        let tool = |time: &str, since: &str| standing(time, since, "a made-up remote-access tool is installed");
+        let (monday, friday) = ("2026-12-14T08:00:00Z", "2026-12-18T08:00:00Z");
+        assert_eq!(told(&mut feed, &[tool(monday, monday)]).len(), 1);
+        assert!(told(&mut feed, &[tool("2026-12-15T08:00:00Z", monday)]).is_empty(), "the monitor starts again");
+        assert!(told(&mut me.signs_in(), &[tool("2026-12-16T08:00:00Z", monday)]).is_empty(), "and before a sign-in");
+        assert_eq!(told(&mut feed, &[tool(friday, friday)]).len(), 1, "removed, and installed again");
+
+        // a warning is known by its words, and never by those of a critical one
+        let warning = alert("2026-12-22T09:00:00Z", "warning", "watched file changed unexpectedly: /etc/made-up");
+        assert_eq!(told(&mut feed, std::slice::from_ref(&warning)), ["Warning · file-watch"]);
+        let mut again = warning;
+        again["time"] = "2026-12-22T10:00:00Z".into();
+        assert!(told(&mut feed, &[again]).is_empty());
+    }
+
+    /// What the notification list has not kept is not known: the panel ended first, or the disk is full.
+    #[test]
+    fn an_alert_the_list_did_not_keep_is_announced_again() {
+        let me = Account::new("kept");
+        told(&mut me.signs_in(), &[]);
+        let list = [alert("2026-12-21T08:00:00Z", "critical", "A")];
+        let marks = || std::fs::read_to_string(me.file()).unwrap();
+        for _ in 0..2 {
+            assert_eq!(me.signs_in().read(&list, "warning", &Vec::new).len(), 1);
+            assert_eq!(marks(), "[]", "not before it is kept");
+        }
+        // the panel's side: it answers once the list is written
+        let hands_on = |store: Option<Store>| {
+            let (tx, rx) = calloop::channel::channel();
+            std::thread::spawn(move || {
+                let Ok(NMsg::Alert(n, kept)) = rx.recv() else { panic!("an alert") };
+                if let Some(mut store) = store {
+                    let _ = kept.send(store.add(*n));
+                }
+            });
+            hand_on(&tx, n(1, "Monitor", "A", 1))
+        };
+        assert!(!hands_on(None), "the panel ended");
+        assert!(!hands_on(Some(Store::load(Some(me.file().join("notifications.json"))))), "it could not be written");
+        assert!(hands_on(Some(Store::load(Some(me.0.join("notifications.json"))))));
+        assert!(std::fs::read_to_string(me.0.join("notifications.json")).unwrap().contains("Monitor"));
+    }
+
+    #[test]
+    fn alerts_from_a_time_without_announcements_stay_silent() {
+        let me = Account::new("off");
+        told(&mut me.signs_in(), &[]);
+        let list = [alert("2026-12-20T08:00:00Z", "critical", "A")];
+        // off at the sign-in, then switched on
+        let mut feed = me.signs_in();
+        feed.off();
+        assert!(told(&mut feed, &list).is_empty());
+        assert!(told(&mut me.signs_in(), &list).is_empty(), "nor at the next sign-in");
+    }
+
+    /// An alert about a file that was judged good, or confirmed as malware since, is settled. One about a file that still waits, or
+    /// that came up again after it was confirmed, is not.
+    #[test]
+    fn a_file_somebody_decided_about_is_not_announced() {
+        let me = Account::new("judged");
+        told(&mut me.signs_in(), &[]);
+        let about = |sha: &str, time: &str| {
+            let mut a = alert(time, "critical", &format!("{sha} at {time}"));
+            a["fields"] = serde_json::json!({"sha256": sha});
+            a
+        };
+        let judged = || {
+            let (addr, _) = monitor(vec![(
+                200,
+                r#"[{"sha256":"good","status":"released","released":"2026-12-20T09:00:00Z"},{"sha256":"held","status":"held"},
+                    {"sha256":"bad","status":"immune","confirmed":"2026-12-20T09:00:00Z"},{"sha256":"odd","status":"immune"},
+                    {"sha256":"known","status":"reference","confirmed":"2026-12-20T09:00:00Z"},{"status":"released"}]"#,
+            )]);
+            judged_files(&addr)
+        };
+        let announced = |a: serde_json::Value| !me.signs_in().read(&[a], "warning", &judged).is_empty();
+        assert!(!announced(about("good", "2026-12-20T08:00:00Z")));
+        assert!(!announced(about("bad", "2026-12-20T08:59:59.9Z")), "confirmed since");
+        assert!(announced(about("bad", "2026-12-20T09:00:00.1Z")), "it is back");
+        assert!(announced(about("bad", "2026-12-20T10:00:00+02:00")), "a time that cannot be compared");
+        for waits in ["held", "known", "odd", "never seen"] {
+            assert!(announced(about(waits, "2026-12-20T08:00:00Z")), "{waits}");
+        }
+        // a monitor that keeps no such list, or none that can be reached: nothing counts as settled
+        assert!(judged_files(&monitor(vec![(404, "404 page not found\n")]).0).is_empty());
+    }
+
+    #[test]
+    fn many_alerts_at_once_never_hide_a_critical_one() {
+        let me = Account::new("many");
+        let mut feed = me.signs_in();
+        told(&mut feed, &[]);
+        let mut list = vec![alert("2026-12-20T09:00:00Z", "critical", "A")];
+        list.extend((0..8).map(|i| alert("2026-12-20T08:00:00Z", "info", &format!("I{i}"))));
+        list.extend((0..8).map(|i| alert("2026-12-20T08:00:00Z", "warning", &format!("W{i}"))));
+        let notes = read(&mut feed, &list, "warning");
+        assert_eq!((notes.len(), notes[0].urgency), (5, 2), "{notes:?}");
+        // after thousands the list of the seen starts anew, and still nothing is swallowed or announced twice
+        let flood: Vec<_> = (0..2100).map(|i| alert("2026-12-20T09:00:00Z", "info", &format!("F{i}"))).collect();
+        told(&mut feed, &flood);
+        list.insert(0, alert("2026-12-20T10:00:00Z", "critical", "B"));
+        assert_eq!(told(&mut feed, &list[..2]), ["Critical · file-watch"], "B, and not A again");
+    }
+
+    /// The ones past the last place are told as one, and none counts as known that no notification told of.
+    #[test]
+    fn more_critical_alerts_than_places_are_not_known_unseen() {
+        let me = Account::new("places");
+        told(&mut me.signs_in(), &[]);
+        let mut feed = me.signs_in();
+        told(&mut feed, &[]);
+        let mut list = vec![alert("2026-12-21T09:00:00Z", "warning", "W")];
+        list.extend((0..7).rev().map(|i| alert(&format!("2026-12-21T08:00:0{i}Z"), "critical", &format!("C{i}"))));
+        let told_of = feed.read(&list, "warning", &Vec::new);
+        let bodies: Vec<&str> = told_of.iter().map(|t| t.note.body.as_str()).collect();
+        assert_eq!(bodies, ["C0", "C1", "C2", "C3", "Click to see them in Settings."]);
+        let last = &told_of[4];
+        assert_eq!((last.note.summary.as_str(), last.note.urgency, last.marks.len()), ("3 more critical alerts", 2, 3));
+        assert_eq!(last.note.link, "security:monitor");
+        // the list kept the first four only
+        told_of.into_iter().take(4).for_each(|t| feed.known.note(t.marks));
+        assert_eq!(told(&mut me.signs_in(), &list), ["3 critical alerts, raised earlier"]);
+    }
+
+    #[test]
+    fn the_file_of_the_known_alerts_is_small_and_holds_no_words() {
+        let me = Account::new("file");
+        told(&mut me.signs_in(), &[]);
+        let list: Vec<_> = (0..1500).map(|i| alert("t", "critical", &format!("a word {i}"))).collect();
+        assert_eq!(told(&mut me.signs_in(), &list), ["1500 critical alerts, raised earlier"]);
+        let text = std::fs::read_to_string(me.file()).unwrap();
+        assert!(text.len() < 20_000 && !text.contains("word"), "{}", text.len());
+        assert!(told(&mut me.signs_in(), &list[..500]).is_empty(), "the newest are the ones kept");
+        // what still stands stays known, however many others came after it
+        let stands = |i: u32| standing(&format!("2026-12-2{i}T08:00:00Z"), "2026-12-20T08:00:00Z", "stands");
+        told(&mut me.signs_in(), &[stands(0)]);
+        for i in 1..5 {
+            let mut others: Vec<_> = (0..499).map(|j| alert(&format!("{i}"), "critical", &format!("{j}"))).collect();
+            others.push(stands(i));
+            assert_eq!(told(&mut me.signs_in(), &others), ["499 critical alerts, raised earlier"]);
+        }
+    }
+
+    /// Whatever is put in the file's place holds nothing up and hides nothing: what cannot be read as the known alerts is as if
+    /// nothing were known, and an entry put in before an alert came does not name it.
+    #[test]
+    fn something_else_in_the_place_of_the_known_alerts_hides_nothing() {
+        let me = Account::new("place");
+        told(&mut me.signs_in(), &[]);
+        let (file, tmp) = (me.file(), me.file().with_extension("json.tmp"));
+        let pipe = |at: &std::path::Path| {
+            let _ = std::fs::remove_file(at);
+            let at = std::ffi::CString::new(at.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(at.as_ptr(), 0o600) }, 0);
+        };
+        let a = alert("2026-12-21T08:00:00Z", "critical", "A");
+        let known = serde_json::json!([mark(&a)]).to_string();
+        // a sign-in with A in the list, in a thread that must not hang
+        let sign_in = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (file, a) = (me.file(), a.clone());
+            std::thread::spawn(move || tx.send(told(&mut Feed::new(file), &[a]).len()));
+            rx.recv_timeout(Duration::from_secs(10)).expect("the alerts wait for the file")
+        };
+        std::fs::write(&file, &known).unwrap();
+        assert_eq!(sign_in(), 0, "as it should be");
+        let elsewhere = me.0.join("elsewhere");
+        std::fs::write(&elsewhere, &known).unwrap();
+        let put: [(&str, &dyn Fn()); 5] = [
+            ("a pipe", &|| pipe(&file)),
+            ("a pipe where it is written", &|| {
+                pipe(&tmp);
+                std::fs::write(&file, "[]").unwrap();
+            }),
+            ("a link", &|| {
+                std::fs::remove_file(&file).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+            }),
+            ("damaged", &|| std::fs::write(&file, &known[..9]).unwrap()),
+            ("too long", &|| std::fs::write(&file, known.clone() + &" ".repeat(70_000)).unwrap()),
+        ];
+        for (what, put) in put {
+            put();
+            assert_eq!(sign_in(), 1, "{what}");
+            assert_eq!(sign_in(), 0, "{what}: written anew");
+        }
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), known, "nothing is written through a link");
+
+        // the words of a coming alert are known, its moment is not
+        let guess = |time: &str| mark(&alert(time, "critical", "coming"));
+        std::fs::write(&file, serde_json::json!([guess(""), guess("2026-12-22T08:00:00Z")]).to_string()).unwrap();
+        let mut feed = me.signs_in();
+        told(&mut feed, &[]);
+        assert_eq!(told(&mut feed, &[alert("2026-12-22T08:00:00.123456789Z", "critical", "coming")]).len(), 1);
     }
 
     #[test]

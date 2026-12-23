@@ -498,10 +498,10 @@ fn detached(cmd: &[OsString]) -> bool {
 
 /// Said before the undo asks for the password. The desktop's box asks for one account's; without it (a console) pkexec asks in
 /// the terminal, and where there are several administrators for a number first: the first one's is not always the reader's.
-const UNDO_WORDS: &str = "This goes back to right before programs were last installed, updated\n\
-    or removed. It needs an administrator's password. If accounts are\n\
-    listed with numbers here, type the number of the account whose\n\
-    password you will give, then that password.\n";
+const UNDO_WORDS: &str = "This goes back to right before the last update of the system. What\n\
+    was installed since goes too. It needs an administrator's password.\n\
+    If accounts are listed with numbers here, type the number of the\n\
+    account whose password you will give, then that password.\n";
 
 fn menu() -> i32 {
     let graphical = var("WAYLAND_DISPLAY").is_some();

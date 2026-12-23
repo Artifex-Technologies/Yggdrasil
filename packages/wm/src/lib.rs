@@ -37,6 +37,18 @@ pub fn window_move(line: &str) -> Option<bool> {
 /// A rectangle in logical pixels: x, y, width, height.
 pub type Rect = (i32, i32, i32, i32);
 
+/// The session's lock, and whether a lock screen is there to unlock it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockState {
+    Unlocked,
+    /// Locked, and its lock screen has gone: nobody can unlock it before another starts.
+    Missing,
+    /// A lock screen asked for the lock, and not every screen has shown it yet.
+    Waiting,
+    /// Locked: every screen shows nothing but the lock.
+    Locked,
+}
+
 /// The compositor that runs: Yggdrasil's own, through its control socket.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Desk(pub Own);
@@ -258,6 +270,12 @@ impl Desk {
     /// Brings a window to the front.
     pub fn focus_window(&self, window: &str) -> bool {
         self.0.focus_window(window)
+    }
+
+    /// Whether the session is locked and a lock screen is there to unlock it; None from a compositor that does not answer or
+    /// does not know the question.
+    pub fn locker(&self) -> Option<LockState> {
+        self.0.locker()
     }
 
     /// Ends the session: the compositor exits.

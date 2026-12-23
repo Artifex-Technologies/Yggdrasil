@@ -738,6 +738,10 @@ fn main() {
         if event_loop.dispatch(Some(Duration::from_millis(20)), &mut app).is_err() {
             break;
         }
+        // ended by the compositor for a mistake in the protocol (the Wayland source tells the loop only of the socket's errors)
+        if conn.protocol_error().is_some() {
+            break;
+        }
         let _ = conn.flush();
     }
     if let Some(mut v) = app.draw_ms.take() {

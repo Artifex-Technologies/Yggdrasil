@@ -6,6 +6,7 @@ use std::path::PathBuf;
 /// How many are kept.
 const KEPT: usize = 8;
 
+#[derive(Default)]
 pub struct Recent {
     path: PathBuf,
     pub items: Vec<String>,

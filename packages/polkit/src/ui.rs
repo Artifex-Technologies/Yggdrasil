@@ -93,7 +93,8 @@ impl App {
 
 /// The headline for an administrator request, from what polkit itself vouches for, never from words the caller chose: Agora's
 /// package action (polkit guarantees the program is pkg-root, which accepts only its own fixed argument layout) is put in plain
-/// words; any other pkexec request names the program that will run; anything else is None (the summary stays generic and the
+/// words, and so is the operating system's step after its first sign-in (Labyrinth's, bound to its program in the same way);
+/// any other pkexec request names the program that will run; anything else is None (the summary stays generic and the
 /// details show polkit's message).
 pub fn describe(action_id: &str, program: &str, command_line: &str) -> Option<String> {
     if action_id == "org.yggdrasil.agora.packages" && program == "/usr/lib/agora/pkg-root" {
@@ -113,6 +114,9 @@ pub fn describe(action_id: &str, program: &str, command_line: &str) -> Option<St
         } else {
             "Agora wants to change installed software.".to_string()
         });
+    }
+    if action_id == "org.labyrinth.first-components.install" && program == "/usr/bin/labyrinth-first-components" {
+        return Some("Install the programs you chose in the installer and update the system.".to_string());
     }
     if !program.is_empty() {
         return Some(format!("A program wants to run {program} as administrator."));
@@ -400,6 +404,18 @@ mod tests {
         );
         // the Agora action with any other program (it cannot happen: polkit binds the action to pkg-root) gets no friendly words
         assert_eq!(describe(AGORA, "/bin/sh", spoof).unwrap(), "A program wants to run /bin/sh as administrator.");
+    }
+
+    #[test]
+    fn the_first_sign_ins_installs_are_put_in_words() {
+        let (action, program) = ("org.labyrinth.first-components.install", "/usr/bin/labyrinth-first-components");
+        let said = describe(action, program, "/usr/bin/labyrinth-first-components start").unwrap();
+        assert_eq!(said, "Install the programs you chose in the installer and update the system.");
+        assert_eq!(describe(action, "/bin/sh", "/bin/sh").unwrap(), "A program wants to run /bin/sh as administrator.");
+        assert_eq!(
+            describe("org.freedesktop.policykit.exec", program, program).unwrap(),
+            "A program wants to run /usr/bin/labyrinth-first-components as administrator."
+        );
     }
 
     #[test]

@@ -7,6 +7,9 @@
 //!
 //!   yggdrasil-idle            run in the foreground (autostart it)
 //!
+//! It runs until the compositor ends (exit code 0), and ends with 2 where it cannot work: no Wayland display, or a compositor
+//! without that protocol. Any other end is a failure, after which its unit starts it again (yggdrasil-idle-autostart.conf).
+//!
 //! idle.conf (seconds of inactivity, 0 = never):
 //!   mode = observe            # or: act
 //!   lock = 600
@@ -23,7 +26,8 @@ mod power;
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::process::Command;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
@@ -55,6 +59,11 @@ fn now() -> String {
 }
 
 fn log(line: &str) {
+    // a test's lines are no news of this computer
+    if cfg!(test) {
+        eprintln!("{line}");
+        return;
+    }
     let dir = state_dir();
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("idle.log")) {
@@ -138,7 +147,7 @@ fn lights(op: lights::Op) {
     let mut hooks: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
     hooks.sort();
     for h in hooks {
-        match Command::new(&h).arg(arg).stdin(std::process::Stdio::null()).spawn() {
+        match Command::new(&h).arg(arg).stdin(Stdio::null()).spawn() {
             Ok(mut c) => {
                 std::thread::spawn(move || {
                     let _ = c.wait();
@@ -252,8 +261,18 @@ impl App {
         }
         match step {
             Step::Screensaver => {
-                let child = std::process::Command::new("yggdrasil-splash").arg("--screensaver").stdin(std::process::Stdio::null()).spawn();
-                match child {
+                let mut splash = Command::new("yggdrasil-splash");
+                splash.arg("--screensaver").stdin(Stdio::null());
+                // it takes all input until it is ended, so it goes when this program does, however that ends (started from the
+                // main thread, whose end is the one that counts)
+                // SAFETY: prctl is async-signal-safe and touches nothing of the parent
+                unsafe {
+                    splash.pre_exec(|| {
+                        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                        Ok(())
+                    })
+                };
+                match splash.spawn() {
                     Ok(c) => self.screensaver = Some(c),
                     Err(e) => log(&format!("cannot start the screensaver (yggdrasil-splash): {e}")),
                 }
@@ -347,6 +366,9 @@ fn take_sleep_screens() -> Option<bool> {
     }
 }
 
+/// The exit code where this program cannot work: starting it again changes nothing.
+const CANNOT_WORK: i32 = 2;
+
 fn main() {
     // "please don't sleep" requests from programs, as logind locks (waits while another program still answers them)
     inhibit::spawn();
@@ -359,14 +381,14 @@ fn main() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("yggdrasil-idle: no Wayland display: {e}");
-            std::process::exit(1);
+            std::process::exit(CANNOT_WORK);
         }
     };
     let (globals, mut queue) = match registry_queue_init::<App>(&conn) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("yggdrasil-idle: {e}");
-            std::process::exit(1);
+            std::process::exit(CANNOT_WORK);
         }
     };
     let qh = queue.handle();
@@ -374,7 +396,7 @@ fn main() {
         (globals.bind::<ExtIdleNotifierV1, _, _>(&qh, 1..=2, ()), globals.bind::<wl_seat::WlSeat, _, _>(&qh, 1..=9, ()))
     else {
         eprintln!("yggdrasil-idle: the compositor does not offer ext-idle-notify-v1");
-        std::process::exit(1);
+        std::process::exit(CANNOT_WORK);
     };
     let all = marks(&conf);
     let mut notes: Vec<ExtIdleNotificationV1> =
@@ -403,6 +425,7 @@ fn main() {
         lights_out: false,
         pointer_was: None,
     };
+    // an earlier run may have ended with the user away: the pointer shows again
     if pointer_timeout() == Some(POINTER_HIDDEN) {
         set_pointer_timeout(0.0);
     }
@@ -415,7 +438,7 @@ fn main() {
     let mut last_check = Instant::now();
     loop {
         if queue.dispatch_pending(&mut app).is_err() || conn.flush().is_err() {
-            eprintln!("yggdrasil-idle: the Wayland connection ended");
+            eprintln!("yggdrasil-idle: the Wayland connection broke");
             std::process::exit(1);
         }
         // the machine sleeps (screens off once the lock is up) or has woken (on again, the lock screen in view)
@@ -437,16 +460,15 @@ fn main() {
             let mut pfd = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
             let timeout = if animating { 16 } else { 1000 };
             let n = unsafe { libc::poll(&mut pfd, 1, timeout) };
-            if n > 0 {
-                match guard.read() {
-                    // only the server's own bookkeeping came (the number of an object given back is free again): nothing for this
-                    // program, and no fault. Taken for one, it would end here right after it turned the screens off
-                    Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(e) => {
-                        eprintln!("yggdrasil-idle: the Wayland connection ended: {e}");
-                        std::process::exit(1);
-                    }
-                    Ok(_) => {}
+            match if n > 0 { guard.read() } else { Ok(0) } {
+                Ok(_) => {}
+                // only the server's own bookkeeping came (the number of an object given back is free again): nothing for this
+                // program, and no fault. Taken for one, it would end here right after it turned the screens off
+                Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => {
+                    // the session is over, unless the compositor threw this program out for a mistake in the protocol
+                    eprintln!("yggdrasil-idle: the Wayland connection ended: {e}");
+                    std::process::exit(conn.protocol_error().is_some() as i32);
                 }
             }
         }
