@@ -66,8 +66,9 @@ fn input_conf_is_taken_at_start_and_when_settings_applies_it() {
     assert_eq!(c.state.buttons, [RIGHT, LEFT]);
     // natural scrolling at twice the distance: a turn down scrolls up, twice as far
     comp.must("scroll 10");
-    c.until("the scroll", |s| !s.axis.is_empty());
-    assert_eq!(c.state.axis, [(VERTICAL, -20.0)]);
+    comp.must("wheel 1");
+    c.until("the scroll and a notch of the wheel", |s| s.axis.len() == 2);
+    assert_eq!(c.state.axis, [(VERTICAL, -20.0), (VERTICAL, -30.0)]);
     // the pointer stays on the screens
     comp.must("pointer-move -60000 0");
     assert_eq!(comp.must("cursor")[0].split(' ').next(), Some("0"));

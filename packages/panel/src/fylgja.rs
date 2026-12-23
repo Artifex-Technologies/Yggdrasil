@@ -1068,13 +1068,21 @@ pub fn titles(st: &FyState) -> bool {
     st.open
 }
 
+const NOTIFS_H: f32 = 372.0;
+
+/// How high the notification list is in its card on a surface `h` high: on a small screen with large text the card ends where the
+/// screen does.
+pub fn notifs_h(h: f32) -> f32 {
+    NOTIFS_H.min(h) - 22.0
+}
+
 /// The card's size in logical pixels for what it is showing.
 pub fn card_size(m: &Model, st: &FyState) -> (f32, f32) {
     if st.open {
         return match st.section {
             0 => (440.0, controls_height(m, st)),
             2 => (crate::stats::CARD_W, crate::stats::card_h(m)),
-            NOTIFS => (440.0, 372.0),
+            NOTIFS => (440.0, NOTIFS_H),
             WALLPAPER => (440.0, wallpaper_height(m, st)),
             _ => (440.0, 192.0),
         };
@@ -1859,7 +1867,12 @@ pub fn paint(
     if !visible(m, st) {
         return ((w / 2.0, 0.0, 0.0, 0.0), vec![]);
     }
-    let card = card_rect(w, card_size(m, st), slide);
+    let mut size = card_size(m, st);
+    let list_h = notifs_h(pix.height() as f32 / s);
+    if st.open && st.section == NOTIFS {
+        size.1 = list_h + 22.0;
+    }
+    let card = card_rect(w, size, slide);
     let (cx, cy, cw, ch) = card;
     // pure black, square at the top where it joins the bar, round at the bottom
     paint::fill_rounded(pix, cx * s, (cy - 20.0) * s, cw * s, (ch + 20.0) * s, 20.0 * s, (0, 0, 0, 255));
@@ -1923,8 +1936,9 @@ pub fn paint(
         }
         2 => crate::stats::paint(pix, s, m, card, pointer, fonts, icons, &mut hits),
         NOTIFS => {
-            let area = (x0, cy + 14.0, inner, ch - 22.0);
-            for (rect, act) in crate::notify::paint_list(pix, s, area, &m.notifs, pointer, crate::notify::now_secs(), fonts, icons) {
+            let area = (x0, cy + 14.0, inner, list_h);
+            let now = crate::notify::now_secs();
+            for (rect, act) in crate::notify::paint_list(pix, s, area, &m.notifs, &crate::notify::on_black(), pointer, now, fonts, icons) {
                 hits.push(FHit { rect, act: FAct::Notif(act) });
             }
         }

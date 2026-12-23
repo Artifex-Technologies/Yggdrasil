@@ -769,6 +769,7 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
     let u = udev.clone();
     event_loop.run(None, &mut app, |app| {
         let _ = app.display_handle.flush_clients();
+        app.note_shown();
         control.borrow_mut().tell_watchers(app);
         // input.conf changed (read again when the config files' watch saw it change, or on Settings' `reload`): the devices are
         // set up again
@@ -957,8 +958,8 @@ fn ctm_allowed() -> bool {
 
 /// The commands, for an unknown one's answer: this backend's own (`command`), the common ones (control.rs) and the tools'
 /// (wmctl.rs). `the_usage_names_every_command` holds it complete.
-const USAGE: &str = "outputs, scale NAME S, power NAME on|off, switches, lid open|closed, tablet-mode on|off, resumed, input, main, \
-                     pointer-look, windows, focus, free, workspace, lock, switcher, hint, watch, frame-times NAME, quit; for the \
+const USAGE: &str = "outputs, scale NAME S, power NAME on|off, shown NAME, switches, lid open|closed, tablet-mode on|off, resumed, input, \
+                     main, pointer-look, windows, focus, free, workspace, lock, switcher, hint, watch, frame-times NAME, quit; for the \
                      tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
                      place ID X Y W H, finger-move ID, \

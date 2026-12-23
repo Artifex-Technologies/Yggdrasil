@@ -1,11 +1,37 @@
 //! The compositor for the panel, through yggdrasil-wm (packages/wm): the bar's desktops, the focused screen, and the program
 //! behind a window. The dock's minimize and activate are wlr-foreign-toplevel's (shell.rs).
 
+use std::time::Instant;
+
 use yggdrasil_wm::{Desk, Window};
 
 /// The screen that has the focus: its name.
 pub fn focused_monitor() -> Option<String> {
     Desk::detect()?.focused_screen().map(|s| s.name)
+}
+
+/// Since when this screen shows the desktop: just now, while it is dark or something covers it (`Desk::shown_for`). None: the
+/// compositor does not say.
+pub fn shown_since(screen: &str) -> Option<Instant> {
+    let shown = Desk::detect()?.shown_for(screen)?;
+    Instant::now().checked_sub(shown)
+}
+
+/// Whether the window in front at `place` (logical pixels in the space of all screens) is full screen. None: the compositor cannot
+/// be asked.
+pub fn full_screen_at(place: (i32, i32)) -> Option<bool> {
+    let d = Desk::detect()?;
+    Some(full_in_front(&d.try_windows()?, d.desktops().current(), place))
+}
+
+/// Of `windows`, listed from the back to the front, with desktop `shown` on the screens: is the one in front at `place` full screen?
+fn full_in_front(windows: &[Window], shown: Option<i64>, (x, y): (i32, i32)) -> bool {
+    let there = |w: &&Window| {
+        let (Some(at), Some(size)) = (w.at, w.size) else { return false };
+        let (right, down) = (x as f64 - at.0, y as f64 - at.1);
+        !w.minimized && w.workspace == shown && (0.0..size.0).contains(&right) && (0.0..size.1).contains(&down)
+    };
+    windows.iter().rfind(there).is_some_and(|w| w.fullscreen)
 }
 
 /// The Steam game number of the program behind a window with this app id (from the compositor's window list, which has the
@@ -47,12 +73,36 @@ fn windows_on(windows: &[Window], id: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use yggdrasil_wm::own::parse_client;
+
+    #[test]
+    fn the_window_in_front_at_a_place_decides_whether_it_is_full_screen() {
+        let film = "1\tfilm\t\t0,0\t1600x900\t1\tfloating,fullscreen\tA\t0";
+        let mail = "2\tmail\t\t100,100\t800x600\t1\tactive,floating\tA\t0";
+        let other_screen = "3\tmail\t\t1700,100\t800x600\t1\tactive,floating\tB\t0";
+        let corner = (1400, 750);
+        let at = |lines: &[&str], shown: i64, place| {
+            let windows: Vec<_> = lines.iter().map(|l| parse_client(l).expect(l)).collect();
+            super::full_in_front(&windows, Some(shown), place)
+        };
+        assert!(at(&[film], 1, corner));
+        assert!(at(&[film, other_screen], 1, corner), "the keyboard is on the other screen");
+        assert!(!at(&[film], 1, (1700, 750)), "that is the other screen");
+        assert!(at(&[film, mail], 1, corner), "the window in front does not reach there");
+        assert!(!at(&[film, mail], 1, (400, 400)), "it does here");
+        assert!(at(&[mail, film], 1, (400, 400)), "behind the film");
+        assert!(!at(&[film], 2, corner), "on another desktop");
+        assert!(!at(&[&film.replace("fullscreen", "fullscreen,minimized")], 1, corner));
+        assert!(!at(&[&film.replace(",fullscreen", "")], 1, corner), "the film ended");
+        assert!(!at(&[], 1, corner));
+    }
+
     #[test]
     fn the_windows_of_a_desktop_are_found() {
         // the compositor's `clients` lines: id, app id, title, place, size, workspace, states, output, process id
         let c: Vec<yggdrasil_wm::Window> = [("11", 2), ("12", 1), ("13", 2)]
             .iter()
-            .filter_map(|(id, ws)| yggdrasil_wm::own::parse_client(&format!("{id}\ta\t\t0,0\t800x600\t{ws}\tfloating\tDP-1\t0")))
+            .filter_map(|(id, ws)| parse_client(&format!("{id}\ta\t\t0,0\t800x600\t{ws}\tfloating\tDP-1\t0")))
             .collect();
         assert_eq!(super::windows_on(&c, "2"), ["11", "13"]);
     }

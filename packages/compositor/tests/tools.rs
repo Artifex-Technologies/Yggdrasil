@@ -143,6 +143,61 @@ fn the_tools_read_a_screens_turn() {
     assert_eq!((all[0].width, all[0].height), (1600, 900));
 }
 
+/// How long a screen has shown the desktop, which the panel asks before a press answers a question (YGG-516): no time while it is
+/// off, locked or covered by one of our own programs, and from the start once it shows again. Another program's panel over all of
+/// it changes nothing, nor does what covers another screen.
+#[test]
+fn the_tools_know_how_long_a_screen_has_shown_the_desktop() {
+    let _l = limit(60, "how long a screen shows the desktop");
+    let comp = Compositor::start(&["--output", "800x600", "--output", "640x480"]);
+    let mut c = comp.connect();
+    let d = desk(&comp);
+    let shown = |screen: &str| d.shown_for(screen).unwrap_or_else(|| panic!("{screen}: no answer"));
+    let (one, two) = (|| shown("HEADLESS-1"), || shown("HEADLESS-2"));
+    // it shows again since `at`
+    let again = |at: Instant, what: &str| {
+        assert!(one() <= at.elapsed(), "{what}: from the start");
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(one() >= Duration::from_millis(20), "{what}: it counts");
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    let before = two();
+    assert!(one() >= Duration::from_millis(300) && before >= Duration::from_millis(300));
+    assert_eq!(d.shown_for("HEADLESS-9"), None, "no such screen");
+
+    comp.must("power HEADLESS-1 off");
+    assert_eq!(one(), Duration::ZERO, "off");
+    let at = Instant::now();
+    comp.must("power HEADLESS-1 on");
+    again(at, "lit");
+
+    let ours = ["dim", "splash", "shot", "colorpicker"].map(|n| (format!("yggdrasil-{n}"), true));
+    for (namespace, covers) in ours.iter().chain(&[("test-over".to_string(), false)]) {
+        let (all, still) = (Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right, one());
+        let l = c.layer_with(0, Layer::Overlay, namespace, all, (0, 0), -1, KeyboardInteractivity::None);
+        c.draw_layer(&l, BLUE);
+        assert_eq!(one() == Duration::ZERO, *covers, "{namespace}");
+        let at = Instant::now();
+        l.layer.destroy();
+        l.surface.destroy();
+        c.roundtrip();
+        match covers {
+            true => again(at, namespace),
+            false => assert!(one() > still, "{namespace}: it went on showing"),
+        }
+    }
+    assert!(two() > before + Duration::from_millis(60), "the other screen showed all the time");
+
+    let mgr: ExtSessionLockManagerV1 = c.globals.bind(&c.qh, 1..=1, ()).expect("ext-session-lock");
+    let lock = mgr.lock(&c.qh, ());
+    c.until("locked", |s| s.locked);
+    assert_eq!((one(), two()), (Duration::ZERO, Duration::ZERO), "locked");
+    let at = Instant::now();
+    lock.unlock_and_destroy();
+    c.roundtrip();
+    again(at, "unlocked");
+}
+
 #[test]
 fn the_tools_place_maximize_minimize_and_close_windows() {
     let _l = limit(60, "acting through the layer");

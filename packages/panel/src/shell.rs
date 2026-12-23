@@ -248,6 +248,8 @@ pub enum Action {
     DockWin(String, usize),
     /// A notification pop-up: open it (go to the app), or put the pop-up away.
     ToastOpen(u32),
+    /// A question's pop-up beside its buttons, where a click does nothing.
+    ToastCard(u32),
     ToastClose(u32),
     /// One of a pop-up's buttons: the notification's id and which button.
     ToastButton(u32, usize),
@@ -1256,9 +1258,26 @@ pub fn pane_rect(w: f32, h: f32) -> (f32, f32, f32, f32) {
     (w - 388.0, 0.0, 388.0, h)
 }
 
+/// The calendar card's width and its height, with a month or without.
+const CAL_W: f32 = 372.0;
+fn cal_card_h(month: bool) -> f32 {
+    if month {
+        82.0 + MONTH_H + 12.0
+    } else {
+        46.0
+    }
+}
+
+/// Where the pane's list goes on a surface of `w` by `h`: under the calendar card, down to the pane's foot.
+pub fn pane_list(w: f32, h: f32, month: bool) -> (f32, f32, f32, f32) {
+    let top = 3.0 + cal_card_h(month) + 10.0;
+    (w - CAL_W - 8.0, top, CAL_W, h - top - 10.0)
+}
+
 /// With `pane` the calendar sits at the top of a pane that runs the full height of the right edge (the
-/// Notification Center draws its list below the calendar); the pane's own rectangle is `pane_rect`.
-pub fn paint_calendar(pix: &mut Pixmap, s: f32, m: &Model, offset: i32, fonts: &Fonts, pane: bool) -> (f32, f32, f32, f32) {
+/// Notification Center draws its list below the calendar, `pane_list`); the pane's own rectangle is `pane_rect`. `offset` None:
+/// the date alone, without a month.
+pub fn paint_calendar(pix: &mut Pixmap, s: f32, m: &Model, offset: Option<i32>, fonts: &Fonts, pane: bool) -> (f32, f32, f32, f32) {
     use crate::calendar;
     pix.fill(paint::color((0, 0, 0, 0)));
     let w = pix.width() as f32 / s;
@@ -1270,8 +1289,8 @@ pub fn paint_calendar(pix: &mut Pixmap, s: f32, m: &Model, offset: i32, fonts: &
     } else {
         ((250, 250, 252, 244), (0, 0, 0, 30), (24, 24, 32, 255), (96, 96, 112, 255), (170, 170, 182, 255))
     };
-    let (cw, pad) = (372.0, 16.0);
-    let ch = 82.0 + MONTH_H + 12.0;
+    let (cw, pad) = (CAL_W, 16.0);
+    let ch = cal_card_h(offset.is_some());
     // Under the date pill with the same 6 px the bar's pills have between them, and ending where the pill ends.
     // the surface starts at the bar's 28 px line; the pills end 3 px above it. The Windows-style layout: beside the taskbar, at
     // its clock
@@ -1297,11 +1316,12 @@ pub fn paint_calendar(pix: &mut Pixmap, s: f32, m: &Model, offset: i32, fonts: &
     paint::draw_text(pix, &fonts.bold, 14.0 * s, (cx + cw - pad) * s - tw, (cy + 28.0) * s, text, &m.clock_secs);
 
     // the month being shown
-    let (y, mo) = calendar::shift_month(ty, tm, offset);
-    let label = format!("{} {}", calendar::MONTHS[(mo - 1) as usize], y);
-    paint::draw_text(pix, &fonts.regular, 12.5 * s, (cx + pad) * s, (cy + 54.0) * s, if offset == 0 { dim } else { text }, &label);
-
-    paint_month(pix, s, fonts, (cx + pad, cy + 82.0, cw - 2.0 * pad), (y, mo), m.today, (text, faint), dark);
+    if let Some(offset) = offset {
+        let (y, mo) = calendar::shift_month(ty, tm, offset);
+        let label = format!("{} {}", calendar::MONTHS[(mo - 1) as usize], y);
+        paint::draw_text(pix, &fonts.regular, 12.5 * s, (cx + pad) * s, (cy + 54.0) * s, if offset == 0 { dim } else { text }, &label);
+        paint_month(pix, s, fonts, (cx + pad, cy + 82.0, cw - 2.0 * pad), (y, mo), m.today, (text, faint), dark);
+    }
     (cx, cy, cw, ch)
 }
 
@@ -2364,11 +2384,12 @@ mod tests {
         let s = 1.0;
         let mut pix = Pixmap::new(1720, 1100).unwrap();
         pix.fill(paint::color((60, 80, 120, 255)));
-        let card = paint_calendar(&mut pix, s, &m, 0, &fonts, true);
+        let card = paint_calendar(&mut pix, s, &m, Some(0), &fonts, true);
         let (w, h) = (1720.0, 1100.0);
-        let top = card.1 + card.3 + 10.0;
-        let hits =
-            crate::notify::paint_list(&mut pix, s, (card.0, top, card.2, h - top - 10.0), &m.notifs, (0.0, 0.0), now, &fonts, &mut icons);
+        let list = pane_list(w, h, true);
+        assert_eq!((list.0, list.1, list.2), (card.0, card.1 + card.3 + 10.0, card.2), "under the calendar, as wide as it");
+        let p = crate::quick::pal(m.dark);
+        let hits = crate::notify::paint_list(&mut pix, s, list, &m.notifs, &p, (0.0, 0.0), now, &fonts, &mut icons);
         assert!(!hits.is_empty());
         assert_eq!(pane_rect(w, h).0, w - 388.0);
         if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {

@@ -123,9 +123,10 @@ fails otherwise.
    registry (the bar's buttons and an add-on of the test's own, the dock, a notification's pop-up and the kept list, the
    "click" action on every button), a reader's click on the start button opening the start menu, the reader's focus
    following the arrow keys onto a Fylgja section title, and a waiting question's buttons in the kept list, answered by a
-   reader's click and by the keyboard with the reader's focus following. The panel under test reads only the test's integration files
-   (`YGGDRASIL_PANEL_ADDONS`), never the computer's add-ons or its security monitor. With the panel's screen-reader support
-   off (`YGGDRASIL_A11Y=off`) every check of the tree fails.
+   reader's click on the list's own button (at once, where a mouse waits half a second) and by the keyboard with the reader's
+   focus following. The panel under test reads only the test's integration files (`YGGDRASIL_PANEL_ADDONS`), never the
+   computer's add-ons or its security monitor. With the panel's screen-reader support off (`YGGDRASIL_A11Y=off`) every check
+   of the tree fails.
 2. **The lock screen speaks** (YGG-27; `packages/lock/src/a11y.rs`): a screen reader finds its window
    ("Screen locked"), the password field ("Password for NAME"; never what was typed, nor how much) and a log it reads out as it
    comes: "Screen locked. Enter your password" when the screen locks, "Wrong password" after each wrong one. While a reader

@@ -26,8 +26,9 @@
 //! (`closest_mode`): Settings writes 60 for a panel's 60.003 Hz.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use smithay::desktop::{layer_map_for_output, LayerSurface};
 use smithay::output::{Mode, Output, Scale};
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::wayland_server::backend::GlobalId;
@@ -45,6 +46,8 @@ pub struct Head {
     pub default_scale: f64,
     /// placed where Settings' file or a program said; None: to the right of the others
     pub fixed_at: Option<Point<i32, Logical>>,
+    /// since when it shows the session; None: it does not (`note_shown`)
+    pub shown_since: Option<Instant>,
 }
 
 /// What one screen is to be.
@@ -320,7 +323,7 @@ impl App {
             true => self.heads.list.iter().position(|h| !crate::laptop::is_internal(&h.output.name())).unwrap_or(self.heads.list.len()),
             false => self.heads.list.len(),
         };
-        self.heads.list.insert(at, Head { output, enabled: false, global: None, default_scale, fixed_at: None });
+        self.heads.list.insert(at, Head { output, enabled: false, global: None, default_scale, fixed_at: None, shown_since: None });
         let preferred = self.heads.list[at].preferred();
         let modes = self.heads.list[at].output.modes();
         let want = want_from_rules(&self.heads.rules, &name, preferred, &modes, default_scale);
@@ -343,6 +346,20 @@ impl App {
         self.heads.list.remove(i);
         self.output_list_changed();
         Ok(())
+    }
+
+    /// After every pass of the loop: since when each screen shows the session (`shown` on the control socket). It does not while it
+    /// is off, or covered by the lock screen or by a program of ours that covers all of it: the idle watch (dimmed or black), the
+    /// splash (after sign-in, or as the screensaver), and the screenshot and the colour picker, which show it frozen.
+    pub fn note_shown(&mut self) {
+        let covers =
+            |l: &LayerSurface| matches!(l.namespace(), "yggdrasil-dim" | "yggdrasil-splash" | "yggdrasil-shot" | "yggdrasil-colorpicker");
+        let away = self.locked || self.session_paused;
+        for h in &mut self.heads.list {
+            let lit = h.enabled && self.power.is_on(&h.output);
+            let shows = lit && !away && !layer_map_for_output(&h.output).layers().any(covers);
+            h.shown_since = shows.then(|| h.shown_since.unwrap_or_else(Instant::now));
+        }
     }
 
     /// A screen's link went (its connector disconnected): it stays, with its windows and panels, for UNPLUG_GRACE, and is

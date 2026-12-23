@@ -9,13 +9,15 @@
 //!   * They are shown grouped by app, the groups ordered by their newest notification; a group with several
 //!     opens to show them all. Opening one goes to the app (and asks the app to show what it is about).
 //!   * A pop-up (a "toast") shows a new one at the bottom right for a few seconds; a question that waits for an answer (`asks`)
-//!     stays until it is answered, and the list has its buttons too (`Toasts`, YGG-516).
+//!     stays until it is answered, and the list has its buttons too (`Toasts`, YGG-516). A press there answers it only once it has
+//!     been in that place long enough to be read (`Seen`).
 //!   * An app that offers the `inline-reply` action (chat apps) gets a reply field on the pop-up: what is typed there goes back to
 //!     it as `NotificationReplied`.
 //!
 //! The pure parts (the store, grouping, the text clean-up, times) are tested below; the D-Bus and Wayland
 //! parts are checked on the running desktop.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -26,6 +28,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use resvg::tiny_skia::Pixmap;
 
 use crate::paint::{self, Fonts, Icons, Rgba};
+use crate::quick::{self, Pal};
 
 pub const MAX_KEPT: usize = 200;
 const MAX_TEXT: usize = 400;
@@ -96,6 +99,21 @@ impl Notif {
         self.actions.iter().any(|(k, _)| k == INLINE_REPLY)
     }
 
+    /// Whether a click beside its buttons goes to its app. On a question it does only when the app said what it means (its action
+    /// "default"): a near miss must not throw the question away.
+    fn opens(&self) -> bool {
+        self.asks.is_none() || self.actions.iter().any(|(k, _)| k == "default")
+    }
+
+    /// What a click on its row in a list does.
+    pub fn row_act(&self) -> NAct {
+        if self.opens() {
+            NAct::Open(self.id)
+        } else {
+            NAct::Row(self.id)
+        }
+    }
+
     /// The grey text of the reply field while nothing is typed: the app's own, or "Reply".
     pub fn reply_hint(&self) -> &str {
         if self.reply.is_empty() {
@@ -155,6 +173,8 @@ pub struct Store {
     /// The button the keyboard is on, ringed in the accent: a question's id and which of its buttons. None until a key goes
     /// there, and once the mouse is used.
     pub focus: Option<(u32, usize)>,
+    /// The question the open list keeps in view (`sought`). None: the list stays where the person scrolled it.
+    pub seek: Option<u32>,
     /// Do not disturb is on (copied from the settings; shown on the list's footer button).
     pub dnd: bool,
     /// Arrived since the list was last looked at (in memory only: after a restart everything counts as seen).
@@ -208,27 +228,49 @@ impl Store {
         self.items.iter().find(|n| n.id == id)
     }
 
-    /// Adds a notification; one with the same id (an app updating its own) is replaced in place.
-    pub fn add(&mut self, n: Notif) {
-        self.unread.insert(n.id);
-        if let Some(old) = self.items.iter_mut().find(|o| o.id == n.id) {
+    /// Adds a notification; one with the same id (an app updating its own) is replaced in place, and one with other buttons
+    /// takes the keyboard off them. A full list drops its oldest, but no question that waits. False: `n` is a question and the
+    /// list is full of others, so it is not kept.
+    pub fn add(&mut self, n: Notif) -> bool {
+        let id = n.id;
+        let waiting = |n: &&Notif| n.asks.is_some();
+        if n.asks.is_some() && self.items.iter().filter(waiting).filter(|o| o.id != id).count() >= MAX_KEPT {
+            self.remove(id);
+            drop_image(&n);
+            return false;
+        }
+        self.unread.insert(id);
+        if let Some(old) = self.items.iter_mut().find(|o| o.id == id) {
             if old.image != n.image {
                 drop_image(old);
             }
-            *old = n;
+            let old = std::mem::replace(old, n);
+            if self.focus.is_some_and(|f| f.0 == id)
+                && self.get(id).is_none_or(|n| n.asks.is_none() || toast_actions(n) != toast_actions(&old))
+            {
+                self.focus = None;
+            }
         } else {
             self.items.push(n);
-            if self.items.len() > MAX_KEPT {
-                let drop = self.items.len() - MAX_KEPT;
-                // the oldest, with their pictures, their unread marks and an opened-out group left empty
-                for o in self.items.drain(..drop).collect::<Vec<_>>() {
-                    drop_image(&o);
-                    self.unread.remove(&o.id);
-                }
-                self.forget_empty_groups();
+            while self.items.len() > MAX_KEPT {
+                let Some(oldest) = self.items.iter().position(|o| o.asks.is_none() && o.id != id) else { break };
+                let o = self.items.remove(oldest);
+                self.forget(&o);
             }
+            self.forget_empty_groups();
+        }
+        if self.focus.is_none() && self.get(id).is_some_and(|n| n.asks.is_some()) {
+            self.seek = Some(id);
         }
         self.save();
+        true
+    }
+
+    /// What goes with a notification that left the list: its picture, its unread mark and the keyboard's place on its buttons.
+    fn forget(&mut self, n: &Notif) {
+        drop_image(n);
+        self.unread.remove(&n.id);
+        self.focus.take_if(|f| f.0 == n.id);
     }
 
     /// An opened-out group none of whose notifications is left is forgotten (its key went into `expanded` for good before).
@@ -240,8 +282,7 @@ impl Store {
     pub fn remove(&mut self, id: u32) -> Option<Notif> {
         let i = self.items.iter().position(|n| n.id == id)?;
         let n = self.items.remove(i);
-        drop_image(&n);
-        self.unread.remove(&id);
+        self.forget(&n);
         self.forget_empty_groups();
         self.save();
         Some(n)
@@ -257,26 +298,23 @@ impl Store {
     }
 
     pub fn clear_group(&mut self, key: &str) -> Vec<u32> {
-        let ids: Vec<u32> = self.items.iter().filter(|n| n.group_key() == key).map(|n| n.id).collect();
-        for id in &ids {
-            self.unread.remove(id);
-        }
-        self.items.iter().filter(|n| n.group_key() == key).for_each(drop_image);
-        self.items.retain(|n| n.group_key() != key);
-        self.expanded.remove(key);
-        self.save();
-        ids
+        let (gone, kept): (Vec<Notif>, Vec<Notif>) = std::mem::take(&mut self.items).into_iter().partition(|n| n.group_key() == key);
+        self.items = kept;
+        self.cleared(gone)
     }
 
     pub fn clear_all(&mut self) -> Vec<u32> {
-        let ids = self.items.iter().map(|n| n.id).collect();
-        self.items.iter().for_each(drop_image);
-        self.items.clear();
-        self.unread.clear();
-        self.expanded.clear();
+        let gone = std::mem::take(&mut self.items);
         self.scroll = 0;
+        self.cleared(gone)
+    }
+
+    /// These were cleared from the list: their ids.
+    fn cleared(&mut self, gone: Vec<Notif>) -> Vec<u32> {
+        gone.iter().for_each(|n| self.forget(n));
+        self.forget_empty_groups();
         self.save();
-        ids
+        gone.iter().map(|n| n.id).collect()
     }
 
     /// The groups, the one with the newest notification first; inside a group the newest first too.
@@ -308,6 +346,11 @@ impl Store {
         out
     }
 
+    /// Whether a question in it waits for an answer.
+    pub fn waits(&self) -> bool {
+        self.items.iter().any(|n| n.asks.is_some())
+    }
+
     /// The questions that wait for an answer, in the order the list shows them: each one's id and how many buttons it has.
     pub fn questions(&self) -> Vec<(u32, usize)> {
         self.groups().iter().flat_map(|g| &g.items).filter(|n| n.asks.is_some()).map(|n| (n.id, toast_actions(n).len())).collect()
@@ -317,17 +360,69 @@ impl Store {
     /// notifications from now on. Their ids.
     pub fn sender_gone(&mut self, sender: &str) -> Vec<u32> {
         let its = self.items.iter_mut().filter(|n| n.asks.as_deref() == Some(sender));
-        its.map(|n| {
-            n.asks = None;
-            n.id
-        })
-        .collect()
+        let ids: Vec<u32> = its
+            .map(|n| {
+                n.asks = None;
+                n.id
+            })
+            .collect();
+        self.focus.take_if(|f| ids.contains(&f.0));
+        ids
     }
 
     pub fn toggle_group(&mut self, key: &str) {
         if !self.expanded.remove(key) {
             self.expanded.insert(key.to_string());
         }
+        // the person looks at this group now
+        self.seek = None;
+    }
+
+    /// The wheel turned over the list, by so many rows: it stays where it is put (`settle` keeps it within its rows).
+    pub fn wheel(&mut self, by: i32) {
+        self.scroll = self.scroll.saturating_add_signed(by as isize);
+        self.seek = None;
+    }
+
+    /// A list of these was opened: it shows the first question that waits, wherever it is.
+    pub fn opened(&mut self) {
+        self.seek = self.questions().first().map(|q| q.0);
+    }
+
+    /// The question the open list keeps in view: the one the keyboard is on, else the one that came last; once that is answered
+    /// the first that waits.
+    pub fn sought(&self) -> Option<u32> {
+        let id = self.seek?;
+        if self.get(id).is_some_and(|n| n.asks.is_some()) {
+            return Some(id);
+        }
+        self.questions().first().map(|q| q.0)
+    }
+
+    /// Scrolls the list as `paint_list` draws it, in an area `h` high, to the question it keeps in view.
+    pub fn settle(&mut self, h: f32) {
+        let groups = self.groups();
+        let all = rows(&groups, &self.expanded);
+        self.scroll = self.scroll.min(all.len().saturating_sub(1));
+        let Some(row) = self.sought().and_then(|id| all.iter().position(|r| r.asks().is_some_and(|n| n.id == id))) else { return };
+        let heights: Vec<f32> = all.iter().map(Row::height).collect();
+        let headed = matches!(all[row], Row::Item(_)) && matches!(all[row - 1], Row::Head(_));
+        self.scroll = first_to_show(&heights, self.scroll, h - FOOT_H, row, headed);
+    }
+}
+
+/// The row a list starts at so that `row` is in view, for rows of these heights in `room`: `first`, where it starts now, when
+/// it is already. A row further up comes to the top, under the heading before it (`headed`) when both fit; one further down
+/// comes to the bottom; and one taller than the room is the first, for as much of it as fits.
+pub fn first_to_show(heights: &[f32], first: usize, room: f32, row: usize, headed: bool) -> usize {
+    let fits = |from: usize| heights[from..=row].iter().sum::<f32>() <= room + 0.5;
+    if row >= first {
+        return (first..=row).find(|&from| fits(from)).unwrap_or(row);
+    }
+    if headed && fits(row - 1) {
+        row - 1
+    } else {
+        row
     }
 }
 
@@ -398,7 +493,7 @@ pub fn next_id() -> u32 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Tells the sending app a notification closed (reason 2: dismissed by the user, 3: closed by a call).
+/// Tells the sending app a notification closed (reason 2: dismissed by the user, 3: closed by a call, 4: neither, it was not kept).
 pub fn emit_closed(id: u32, reason: u32) {
     if let Some(c) = CONN.get() {
         let _ = c.emit_signal(
@@ -588,16 +683,16 @@ struct Server {
 }
 
 /// Tells the panel when the program `sender`, which asked something, leaves the bus: it stopped waiting for the answer (the
-/// firewall ends its question's program after five minutes, and that one says nothing more). A thread asleep on the bus's own
-/// word of it, one for each such program however much it asks.
-fn watch_sender(sender: String, tx: calloop::channel::Sender<NMsg>) {
+/// firewall ends its question's program after five minutes, and that one says nothing more). A thread asleep in `until_gone`
+/// (`wait_until_gone`), one for each such program however much it asks.
+fn watch_sender(sender: String, tx: calloop::channel::Sender<NMsg>, until_gone: impl FnOnce(&str) + Send + 'static) {
     static WATCHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let watched = || WATCHED.lock().unwrap_or_else(|e| e.into_inner());
     if !watched().insert(sender.clone()) {
         return;
     }
     std::thread::spawn(move || {
-        let _ = wait_until_gone(&sender);
+        until_gone(&sender);
         watched().remove(&sender);
         let _ = tx.send(NMsg::Gone(sender));
     });
@@ -674,7 +769,7 @@ impl Server {
         let asks = n.asks.clone();
         let _ = self.tx.send(NMsg::New(Box::new(n)));
         if let Some(sender) = asks {
-            watch_sender(sender, self.tx.clone());
+            watch_sender(sender, self.tx.clone(), |s| drop(wait_until_gone(s)));
         }
         id
     }
@@ -927,14 +1022,14 @@ pub enum NAct {
     Toggle(String),
     /// Open this notification (go to the app).
     Open(u32),
+    /// A question's row beside its buttons, where a click does nothing (`Notif::opens`).
+    Row(u32),
     /// Dismiss one without opening it.
     Dismiss(u32),
     ClearGroup(String),
     ClearAll,
     /// Turn Do not disturb on or off.
     ToggleDnd,
-    /// Scroll the list by this many rows.
-    Scroll(i32),
     /// A waiting question's button, as on its pop-up (`Action::ToastButton`).
     Button(u32, usize),
 }
@@ -947,11 +1042,24 @@ fn dim() -> Rgba {
     paint::hc_or((150, 150, 165, 255), paint::HC_DIM)
 }
 const RED: Rgba = (232, 84, 84, 255);
+
+/// The list's colours on the notch's card, which is black whatever the style (`quick::pal` has the pane's, which follow it).
+pub fn on_black() -> Pal {
+    let p = quick::pal(true);
+    if paint::high_contrast() {
+        return p;
+    }
+    let white = |a| (255, 255, 255, a);
+    Pal { bg: (0, 0, 0, 255), text: WHITE, dim: dim(), tile: white(16), hot: white(30), track: white(28), ..p }
+}
+
 const HEAD_H: f32 = 54.0;
 const ITEM_H: f32 = 46.0;
 const FOOT_H: f32 = 34.0;
 /// What a waiting question's buttons add to its row's height, in this list and in the notification centre's.
 pub const BUTTONS_H: f32 = 32.0;
+/// How high the list has to be to show a waiting question whole.
+pub const QUESTION_LIST_H: f32 = HEAD_H + BUTTONS_H + FOOT_H;
 
 enum Row<'a> {
     Head(&'a Group),
@@ -989,11 +1097,6 @@ fn rows<'a>(groups: &'a [Group], expanded: &HashSet<String>) -> Vec<Row<'a>> {
         }
     }
     v
-}
-
-/// The row that shows the buttons of question `id`, for scrolling to it.
-pub fn row_of(store: &Store, id: u32) -> Option<usize> {
-    rows(&store.groups(), &store.expanded).iter().position(|r| r.asks().is_some_and(|n| n.id == id))
 }
 
 /// What a key does among the buttons of the questions in the list (`list_key`).
@@ -1098,14 +1201,16 @@ fn fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String {
     crate::fylgja::fit(font, size, line, max)
 }
 
-/// Draws the grouped list inside `area` (logical px; `s` the scale) and returns what can be clicked,
-/// last drawn on top. The bottom strip holds "Clear all".
+/// Draws the grouped list inside `area` (logical px; `s` the scale) in the colours `p`, from the row it is scrolled to, and
+/// returns what can be clicked, last drawn on top. The first row is cut off where the room ends when it is taller than that; any
+/// other is drawn whole or not at all. The bottom strip holds "Clear all".
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and where
 pub fn paint_list(
     pix: &mut Pixmap,
     s: f32,
     area: Rect,
     store: &Store,
+    p: &Pal,
     pointer: (f32, f32),
     now: u64,
     fonts: &Fonts,
@@ -1117,213 +1222,150 @@ pub fn paint_list(
     if groups.is_empty() {
         let msg = "No notifications";
         let w = paint::text_width(&fonts.regular, 13.0 * s, msg);
-        paint::draw_text(pix, &fonts.regular, 13.0 * s, (ax + aw / 2.0) * s - w / 2.0, (ay + ah / 2.0 - 10.0) * s, dim(), msg);
+        paint::draw_text(pix, &fonts.regular, 13.0 * s, (ax + aw / 2.0) * s - w / 2.0, (ay + ah / 2.0 - 10.0) * s, p.dim, msg);
     }
-    let list_h = ah - FOOT_H;
-    let all = rows(&groups, &store.expanded);
-    let start = store.scroll.min(all.len().saturating_sub(1));
+    let end = ay + ah - FOOT_H;
     let mut y = ay;
-    let mut shown = 0;
-    for row in all.iter().skip(start) {
-        let h = row.height();
-        if y + h > ay + list_h + 0.5 {
+    for row in rows(&groups, &store.expanded).iter().skip(store.scroll) {
+        let cut = y + row.height() > end + 0.5;
+        if cut && (y > ay || end <= y) {
             break;
         }
-        shown += 1;
-        match row {
-            Row::Head(g) => {
-                let r = (ax, y, aw, h - 4.0);
-                let hot = over(pointer, r);
-                paint::fill_rounded(
-                    pix,
-                    r.0 * s,
-                    r.1 * s,
-                    r.2 * s,
-                    r.3 * s,
-                    12.0 * s,
-                    if hot { (255, 255, 255, 30) } else { (255, 255, 255, 16) },
-                );
-                let top = &g.items[0];
-                let urgent = g.items.iter().any(|n| n.urgency == 2);
-                draw_app_icon(pix, s, icons, fonts, &g.name, &g.icon, "", ax + 10.0, y + 9.0, 30.0, urgent, WHITE);
-                let text_x = ax + 50.0;
-                let right = ax + aw - 12.0;
-                let t = ago(top.time, now);
-                let tw = paint::text_width(&fonts.regular, 10.5 * s, &t) / s;
-                paint::draw_text(pix, &fonts.regular, 10.5 * s, (right - tw) * s, (y + 15.0) * s, dim(), &t);
-                let many = g.items.len() > 1;
-                let mut name_right = right - tw - 8.0;
-                if many {
-                    let badge = g.items.len().to_string();
-                    let bw = (paint::text_width(&fonts.bold, 10.5 * s, &badge) / s + 12.0).max(20.0);
-                    paint::fill_rounded(
-                        pix,
-                        (right - bw) * s,
-                        (y + 27.0) * s,
-                        bw * s,
-                        17.0 * s,
-                        8.5 * s,
-                        if urgent { RED } else { paint::accent(255) },
-                    );
-                    let lw = paint::text_width(&fonts.bold, 10.5 * s, &badge);
-                    paint::draw_text(pix, &fonts.bold, 10.5 * s, (right - bw / 2.0) * s - lw / 2.0, (y + 35.5) * s, WHITE, &badge);
-                    name_right = name_right.min(right - 4.0);
-                }
-                paint::draw_text(
-                    pix,
-                    &fonts.bold,
-                    12.5 * s,
-                    text_x * s,
-                    (y + 15.0) * s,
-                    WHITE,
-                    &fit(&fonts.bold, 12.5 * s, &g.name, (name_right - text_x) * s),
-                );
-                let preview = match (top.summary.is_empty(), top.body.is_empty()) {
-                    (false, false) => format!("{}: {}", top.summary, top.body.lines().next().unwrap_or("")),
-                    (true, _) => top.body.clone(),
-                    _ => top.summary.clone(),
-                };
-                let pw = (right - text_x - if many { 30.0 } else { 0.0 }) * s;
-                paint::draw_text(
-                    pix,
-                    &fonts.regular,
-                    11.5 * s,
-                    text_x * s,
-                    (y + 34.0) * s,
-                    dim(),
-                    &fit(&fonts.regular, 11.5 * s, &preview, pw),
-                );
-                hits.push((r, if many { NAct::Toggle(g.key.clone()) } else { NAct::Open(top.id) }));
-                if let Some(n) = row.asks() {
-                    question(pix, s, fonts, n, (text_x, y + HEAD_H - 6.0), right, store, pointer, &mut hits);
-                }
-                if hot {
-                    let x = (right - tw - 22.0, y + 3.0, 14.0, 14.0);
-                    // the small x on the header: clear the group
-                    let hx = over(pointer, x);
-                    paint::draw_text(pix, &fonts.bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, if hx { WHITE } else { dim() }, "×");
-                    hits.push((x, NAct::ClearGroup(g.key.clone())));
-                }
-            }
-            Row::Item(n) => {
-                let r = (ax + 14.0, y, aw - 14.0, h - 4.0);
-                let hot = over(pointer, r);
-                paint::fill_rounded(
-                    pix,
-                    r.0 * s,
-                    r.1 * s,
-                    r.2 * s,
-                    r.3 * s,
-                    10.0 * s,
-                    if hot { (255, 255, 255, 26) } else { (255, 255, 255, 10) },
-                );
-                let right = r.0 + r.2 - 10.0;
-                let t = ago(n.time, now);
-                let tw = paint::text_width(&fonts.regular, 10.0 * s, &t) / s;
-                paint::draw_text(pix, &fonts.regular, 10.0 * s, (right - tw) * s, (y + 13.0) * s, dim(), &t);
-                if n.urgency == 2 {
-                    paint::fill_circle(pix, (r.0 + 9.0) * s, (y + 13.0) * s, 3.0 * s, RED);
-                }
-                let tx = r.0 + 20.0;
-                let title = if n.summary.is_empty() { &n.body } else { &n.summary };
-                paint::draw_text(
-                    pix,
-                    &fonts.bold,
-                    12.0 * s,
-                    tx * s,
-                    (y + 13.0) * s,
-                    WHITE,
-                    &fit(&fonts.bold, 12.0 * s, title, (right - tw - 8.0 - tx) * s),
-                );
-                if !n.summary.is_empty() && !n.body.is_empty() {
-                    paint::draw_text(
-                        pix,
-                        &fonts.regular,
-                        11.0 * s,
-                        tx * s,
-                        (y + 30.0) * s,
-                        dim(),
-                        &fit(&fonts.regular, 11.0 * s, &n.body, (right - tx) * s),
-                    );
-                }
-                hits.push((r, NAct::Open(n.id)));
-                if let Some(n) = row.asks() {
-                    question(pix, s, fonts, n, (tx, y + ITEM_H - 6.0), right, store, pointer, &mut hits);
-                }
-                if hot {
-                    let x = (right - tw - 16.0, y + 3.0, 14.0, 14.0);
-                    let hx = over(pointer, x);
-                    paint::draw_text(pix, &fonts.bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, if hx { WHITE } else { dim() }, "×");
-                    hits.push((x, NAct::Dismiss(n.id)));
-                }
-            }
+        let mut parts = vec![];
+        let mut draw = |pix: &mut Pixmap| paint_row(pix, s, row, (ax, y, aw), store.focus, p, pointer, now, fonts, icons, &mut parts);
+        if cut {
+            paint::above(pix, end * s, draw);
+        } else {
+            draw(pix);
         }
-        y += h;
+        hits.extend(parts.into_iter().filter_map(|(r, act)| Some((cut_off(r, &act, end)?, act))));
+        y += row.height();
     }
-    // scroll hints: rows above or below the ones shown
-    if start > 0 {
-        hits.push(((ax, ay, aw, 0.0), NAct::Scroll(-1)));
-    }
-    let _ = shown;
     // the foot: how many, and "Clear all"
     let fy = ay + ah - FOOT_H + 6.0;
     let count = format!("{} notification{}", store.len(), if store.len() == 1 { "" } else { "s" });
-    paint::draw_text(pix, &fonts.regular, 11.5 * s, (ax + 6.0) * s, (fy + 11.0) * s, dim(), &count);
+    paint::draw_text(pix, &fonts.regular, 11.5 * s, (ax + 6.0) * s, (fy + 11.0) * s, p.dim, &count);
     let dl = "Do not disturb";
     let dw = paint::text_width(&fonts.regular, 11.0 * s, dl) / s + 18.0;
     let db = (ax + aw / 2.0 - dw / 2.0 + 20.0, fy, dw, 22.0);
-    let dhot = over(pointer, db);
-    paint::fill_rounded(
-        pix,
-        db.0 * s,
-        db.1 * s,
-        db.2 * s,
-        db.3 * s,
-        11.0 * s,
-        if store.dnd {
-            paint::accent(255)
-        } else if dhot {
-            (255, 255, 255, 40)
-        } else {
-            (255, 255, 255, 18)
-        },
-    );
-    paint::draw_text(
-        pix,
-        &fonts.regular,
-        11.0 * s,
-        (db.0 + 9.0) * s,
-        (db.1 + 11.0) * s,
-        if store.dnd || dhot { WHITE } else { (210, 210, 222, 255) },
-        dl,
-    );
+    let (ground, ink) = match (store.dnd, over(pointer, db)) {
+        (true, _) => (paint::accent(255), paint::on_accent()),
+        (false, hot) => (if hot { p.hot } else { p.tile }, p.text),
+    };
+    paint::fill_rounded(pix, db.0 * s, db.1 * s, db.2 * s, db.3 * s, 11.0 * s, ground);
+    paint::draw_text(pix, &fonts.regular, 11.0 * s, (db.0 + 9.0) * s, (db.1 + 11.0) * s, ink, dl);
     hits.push((db, NAct::ToggleDnd));
     let label = "Clear all";
     let lw = paint::text_width(&fonts.bold, 11.5 * s, label) / s;
     let b = (ax + aw - lw - 22.0, fy, lw + 20.0, 22.0);
-    let hot = over(pointer, b);
-    paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 11.0 * s, if hot { (255, 255, 255, 40) } else { (255, 255, 255, 18) });
-    paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 10.0) * s, (b.1 + 11.0) * s, if hot { WHITE } else { (210, 210, 222, 255) }, label);
+    let ground = if over(pointer, b) { p.hot } else { p.tile };
+    paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 11.0 * s, ground);
+    paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 10.0) * s, (b.1 + 11.0) * s, p.text, label);
     hits.push((b, NAct::ClearAll));
     hits
 }
 
-/// A waiting question's buttons under its text in the list, from `at` to `right`, and their hits.
-#[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale and fonts, then what to draw and where
-fn question(
+/// What is left of a row's part where the row is cut off at `y`: a button takes a press only when it is drawn whole.
+pub fn cut_off((x, top, w, h): Rect, act: &NAct, y: f32) -> Option<Rect> {
+    let left = h.min(y + 0.5 - top);
+    (left > 0.0 && (left == h || !matches!(act, NAct::Button(..)))).then_some((x, top, w, left))
+}
+
+/// One row of the list from (`x`, `y`), `w` wide, and its parts that can be clicked. `focus`: the question's button the keyboard
+/// is on.
+#[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, colours, fonts and icons, then what to draw and where
+fn paint_row(
     pix: &mut Pixmap,
     s: f32,
-    fonts: &Fonts,
-    n: &Notif,
-    at: (f32, f32),
-    right: f32,
-    store: &Store,
+    row: &Row,
+    (ax, y, aw): (f32, f32, f32),
+    focus: Option<(u32, usize)>,
+    p: &Pal,
     pointer: (f32, f32),
+    now: u64,
+    fonts: &Fonts,
+    icons: &mut Icons,
     hits: &mut Vec<(Rect, NAct)>,
 ) {
-    let focus = store.focus.filter(|f| f.0 == n.id).map(|f| f.1);
-    let places = paint_buttons(pix, s, fonts, &toast_actions(n), at, right - at.0, &ON_BLACK, |_, r| over(pointer, r), focus);
-    hits.extend(places.into_iter().enumerate().map(|(i, r)| (r, NAct::Button(n.id, i))));
+    let h = row.height();
+    // a waiting question's buttons under its text
+    let question = |pix: &mut Pixmap, at: (f32, f32), right: f32, hits: &mut Vec<(Rect, NAct)>| {
+        let Some(n) = row.asks() else { return };
+        let on = focus.filter(|f| f.0 == n.id).map(|f| f.1);
+        let places = paint_buttons(pix, s, fonts, &toast_actions(n), at, right - at.0, &ButtonLook::of(p), |_, r| over(pointer, r), on);
+        hits.extend(places.into_iter().enumerate().map(|(i, r)| (r, NAct::Button(n.id, i))));
+    };
+    match row {
+        Row::Head(g) => {
+            let r = (ax, y, aw, h - 4.0);
+            let hot = over(pointer, r);
+            paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 12.0 * s, if hot { p.hot } else { p.tile });
+            let top = &g.items[0];
+            let urgent = g.items.iter().any(|n| n.urgency == 2);
+            draw_app_icon(pix, s, icons, fonts, &g.name, &g.icon, "", ax + 10.0, y + 9.0, 30.0, urgent, p.text);
+            let text_x = ax + 50.0;
+            let right = ax + aw - 12.0;
+            let t = ago(top.time, now);
+            let tw = paint::text_width(&fonts.regular, 10.5 * s, &t) / s;
+            paint::draw_text(pix, &fonts.regular, 10.5 * s, (right - tw) * s, (y + 15.0) * s, p.dim, &t);
+            let many = g.items.len() > 1;
+            let mut name_right = right - tw - 8.0;
+            if many {
+                let badge = g.items.len().to_string();
+                let bw = (paint::text_width(&fonts.bold, 10.5 * s, &badge) / s + 12.0).max(20.0);
+                let (ground, ink) = if urgent { (RED, WHITE) } else { (paint::accent(255), paint::on_accent()) };
+                paint::fill_rounded(pix, (right - bw) * s, (y + 27.0) * s, bw * s, 17.0 * s, 8.5 * s, ground);
+                let lw = paint::text_width(&fonts.bold, 10.5 * s, &badge);
+                paint::draw_text(pix, &fonts.bold, 10.5 * s, (right - bw / 2.0) * s - lw / 2.0, (y + 35.5) * s, ink, &badge);
+                name_right = name_right.min(right - 4.0);
+            }
+            let name = fit(&fonts.bold, 12.5 * s, &g.name, (name_right - text_x) * s);
+            paint::draw_text(pix, &fonts.bold, 12.5 * s, text_x * s, (y + 15.0) * s, p.text, &name);
+            let preview = match (top.summary.is_empty(), top.body.is_empty()) {
+                (false, false) => format!("{}: {}", top.summary, top.body.lines().next().unwrap_or("")),
+                (true, _) => top.body.clone(),
+                _ => top.summary.clone(),
+            };
+            let preview = fit(&fonts.regular, 11.5 * s, &preview, (right - text_x - if many { 30.0 } else { 0.0 }) * s);
+            paint::draw_text(pix, &fonts.regular, 11.5 * s, text_x * s, (y + 34.0) * s, p.dim, &preview);
+            hits.push((r, if many { NAct::Toggle(g.key.clone()) } else { top.row_act() }));
+            question(pix, (text_x, y + HEAD_H - 6.0), right, hits);
+            if hot {
+                let x = (right - tw - 22.0, y + 3.0, 14.0, 14.0);
+                // the small x on the header: clear the group
+                let ink = if over(pointer, x) { p.text } else { p.dim };
+                paint::draw_text(pix, &fonts.bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, ink, "×");
+                hits.push((x, NAct::ClearGroup(g.key.clone())));
+            }
+        }
+        Row::Item(n) => {
+            let r = (ax + 14.0, y, aw - 14.0, h - 4.0);
+            let hot = over(pointer, r);
+            paint::fill_rounded(pix, r.0 * s, r.1 * s, r.2 * s, r.3 * s, 10.0 * s, if hot { p.hot } else { p.tile });
+            let right = r.0 + r.2 - 10.0;
+            let t = ago(n.time, now);
+            let tw = paint::text_width(&fonts.regular, 10.0 * s, &t) / s;
+            paint::draw_text(pix, &fonts.regular, 10.0 * s, (right - tw) * s, (y + 13.0) * s, p.dim, &t);
+            if n.urgency == 2 {
+                paint::fill_circle(pix, (r.0 + 9.0) * s, (y + 13.0) * s, 3.0 * s, RED);
+            }
+            let tx = r.0 + 20.0;
+            let title = fit(&fonts.bold, 12.0 * s, if n.summary.is_empty() { &n.body } else { &n.summary }, (right - tw - 8.0 - tx) * s);
+            paint::draw_text(pix, &fonts.bold, 12.0 * s, tx * s, (y + 13.0) * s, p.text, &title);
+            if !n.summary.is_empty() && !n.body.is_empty() {
+                let body = fit(&fonts.regular, 11.0 * s, &n.body, (right - tx) * s);
+                paint::draw_text(pix, &fonts.regular, 11.0 * s, tx * s, (y + 30.0) * s, p.dim, &body);
+            }
+            hits.push((r, n.row_act()));
+            question(pix, (tx, y + ITEM_H - 6.0), right, hits);
+            if hot {
+                let x = (right - tw - 16.0, y + 3.0, 14.0, 14.0);
+                let ink = if over(pointer, x) { p.text } else { p.dim };
+                paint::draw_text(pix, &fonts.bold, 13.0 * s, x.0 * s, (x.1 + 7.0) * s, ink, "×");
+                hits.push((x, NAct::Dismiss(n.id)));
+            }
+        }
+    }
 }
 
 /// How an app's buttons look: their text and ground, their outline if they have one, and the text of the one pointed at (its
@@ -1335,8 +1377,13 @@ pub struct ButtonLook {
     pub lit: Rgba,
 }
 
-/// The buttons on the black cards: the pop-ups and this list.
-const ON_BLACK: ButtonLook = ButtonLook { ink: WHITE, ground: (255, 255, 255, 28), line: None, lit: WHITE };
+impl ButtonLook {
+    /// On a card in these colours; outlined with high contrast.
+    pub fn of(p: &Pal) -> ButtonLook {
+        let hc = paint::high_contrast();
+        ButtonLook { ink: p.text, ground: if hc { p.tile } else { p.track }, line: hc.then_some(p.border), lit: paint::on_accent() }
+    }
+}
 
 /// An app's buttons beside each other from `at`, as wide as their labels want within `room` (`button_widths`): where each one
 /// is. `lit`: whether the pointer is on one; `focus`: the one the keyboard is on, with a ring in the accent round it.
@@ -1380,45 +1427,143 @@ pub fn paint_buttons(
     out
 }
 
+// ------------------------------------------------------------------------------------------------ one press, one question
+
+/// How long a question has to be shown in one place before a press there counts (`Seen`).
+fn seen_for() -> Duration {
+    tests_ms("YGGDRASIL_PANEL_SEEN_MS").unwrap_or(Duration::from_millis(500))
+}
+
+/// A time the tests give their panel in place of its own, in milliseconds (packages/compositor/tests/apps.rs); a release build
+/// never looks.
+fn tests_ms(var: &str) -> Option<Duration> {
+    let ms = cfg!(debug_assertions).then(|| std::env::var(var).ok()).flatten()?;
+    ms.parse().ok().map(Duration::from_millis)
+}
+
+/// A question as a surface shows it: what it says, where it and its buttons are, and since when that is so.
+struct Shown {
+    id: u32,
+    says: Vec<String>,
+    places: Vec<Rect>,
+    since: Instant,
+}
+
+/// The waiting questions a surface shows. One press answers one question, and never one that was not there to be read: as one is
+/// answered the next slides into its place, a new one shifts the others, and a program changes what its own says, all of it under a
+/// finger already on its way down. So a question takes a press only when it has been where it is, as it is, for `seen_for`. Nothing
+/// is timed: the press is compared with when that began.
+#[derive(Default)]
+pub struct Seen(Vec<Shown>);
+
+/// A question's words: its app, title and text, and its buttons.
+fn says(n: &Notif) -> Vec<&str> {
+    let buttons = toast_actions(n).into_iter().flat_map(|(k, l)| [k.as_str(), l.as_str()]);
+    [n.app.as_str(), &n.summary, &n.body].into_iter().chain(buttons).collect()
+}
+
+impl Seen {
+    /// The surface was drawn at `now` with these `parts`. (The x is left out: it is there only while its row is pointed at.)
+    pub fn drawn(&mut self, store: &Store, parts: &[(Rect, NAct)], now: Instant) {
+        let mut shown: Vec<Shown> = vec![];
+        for (r, act) in parts {
+            let (NAct::Button(id, _) | NAct::Open(id) | NAct::Row(id)) = act else { continue };
+            if let Some(q) = shown.iter_mut().find(|q| q.id == *id) {
+                q.places.push(*r);
+            } else if let Some(n) = store.get(*id).filter(|n| n.asks.is_some()) {
+                shown.push(Shown { id: *id, says: says(n).into_iter().map(String::from).collect(), places: vec![*r], since: now });
+            }
+        }
+        for q in &mut shown {
+            let before = self.0.iter().find(|b| b.id == q.id && b.says == q.says && b.places == q.places);
+            q.since = before.map_or(now, |b| b.since);
+        }
+        self.0 = shown;
+    }
+
+    /// What lay over the places that are `under` it went at `now`: a question there counts as shown from then on.
+    pub fn uncovered(&mut self, under: impl Fn(Rect) -> bool, now: Instant) {
+        self.0.iter_mut().filter(|q| q.places.iter().any(|r| under(*r))).for_each(|q| q.since = now);
+    }
+
+    /// Whether a press made at `at` on `act` counts. What takes several away at once waits for each question it would take that is
+    /// in view. `screen`: since when the surface's screen shows the desktop at all, asked only about a question (None: not known).
+    pub fn takes(&self, store: &Store, act: &NAct, at: Instant, screen: impl Fn() -> Option<Instant>) -> bool {
+        let long = |since: Instant| at.saturating_duration_since(since) >= seen_for();
+        let screen = LazyCell::new(screen);
+        let read = |n: &Notif| {
+            let q = self.0.iter().find(|q| q.id == n.id);
+            q.map(|q| q.says == says(n) && long(q.since) && screen.is_none_or(long))
+        };
+        let mut waiting = store.items.iter().filter(|n| n.asks.is_some());
+        match act {
+            NAct::Button(id, _) | NAct::Open(id) | NAct::Row(id) | NAct::Dismiss(id) => {
+                waiting.find(|n| n.id == *id).is_none_or(|n| read(n) == Some(true))
+            }
+            NAct::ClearGroup(key) => waiting.filter(|n| &n.group_key() == key).all(|n| read(n) != Some(false)),
+            NAct::ClearAll => waiting.all(|n| read(n) != Some(false)),
+            NAct::Toggle(_) | NAct::ToggleDnd => true,
+        }
+    }
+}
+
+/// When the press with this event time was made (Wayland's, in milliseconds of the computer's monotonic clock, wrapping): the panel
+/// may come to it later, busy drawing. A clock that is not that one is no help: then it is now.
+pub fn pressed_at(time: u32) -> Instant {
+    let late = event_clock().wrapping_sub(time);
+    let late = if late < 10_000 { late } else { 0 };
+    Instant::now().checked_sub(Duration::from_millis(late.into())).unwrap_or_else(Instant::now)
+}
+
+fn event_clock() -> u32 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    (now.tv_sec as u64 * 1000 + now.tv_nsec as u64 / 1_000_000) as u32
+}
+
 // ------------------------------------------------------------------------------------------------ pop-ups
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    /// On screen.
+    Up,
+    /// Without a place on screen: it only just came, or it is a question that waits its turn.
+    Turn,
+    /// A question that had its time where it may not stay, until it may.
+    Past,
+}
 
 /// One notification's pop-up.
 #[derive(Clone, Debug, PartialEq)]
 struct Toast {
     id: u32,
-    /// When it was first drawn: its time counts from there.
+    /// When it was drawn after it came on screen: its time counts from there.
     since: Option<Instant>,
-    /// Put aside: a question without a pop-up for now (`Toasts`).
-    aside: bool,
+    place: Place,
+    /// It has been on screen: it makes no sound when it comes back.
+    shown: bool,
 }
 
-/// The pop-ups, oldest first. At most `TOAST_MAX` are on screen: critical ones first, then the questions that wait, then the
-/// rest, and of two alike the newer, so an ordinary one never takes a question's place. An ordinary one without room is only
-/// kept in the list; a question without room, or whose time is up where it may not stay, is put aside and comes back.
+/// The pop-ups, oldest first. There is room for `TOAST_MAX`, and questions that wait hold at most `TOAST_ASKS` of it, so that they
+/// do not silence everything else for as long as they wait. A question without a place waits its turn and slides in when one is
+/// free; an ordinary notification without one is only kept in the list.
 #[derive(Default)]
 pub struct Toasts(Vec<Toast>);
 
 impl Toasts {
     /// The ones on screen, oldest first.
     pub fn up(&self) -> Vec<u32> {
-        self.0.iter().filter(|t| !t.aside).map(|t| t.id).collect()
-    }
-
-    /// The questions put aside.
-    pub fn aside(&self) -> Vec<u32> {
-        self.0.iter().filter(|t| t.aside).map(|t| t.id).collect()
+        self.0.iter().filter(|t| t.place == Place::Up).map(|t| t.id).collect()
     }
 
     pub fn is_up(&self, id: u32) -> bool {
-        self.0.iter().any(|t| t.id == id && !t.aside)
+        self.0.iter().any(|t| t.id == id && t.place == Place::Up)
     }
 
-    /// A notification of `store` pops up, or pops up again after a change. False: the others leave it no room.
-    pub fn add(&mut self, id: u32, store: &Store) -> bool {
+    /// Notification `id` pops up when there is room (`fill`), or pops up again after a change, in the place it has.
+    pub fn add(&mut self, id: u32) {
+        let place = if self.is_up(id) { Place::Up } else { Place::Turn };
         self.remove(id);
-        self.0.push(Toast { id, since: None, aside: false });
-        self.make_room(store);
-        self.is_up(id)
+        self.0.push(Toast { id, since: None, place, shown: false });
     }
 
     /// This one's pop-up goes and does not come back.
@@ -1426,43 +1571,76 @@ impl Toasts {
         self.0.retain(|t| t.id != id);
     }
 
-    /// Of the ones on screen only these stay.
-    pub fn keep_up(&mut self, stay: &[u32]) {
-        self.0.retain(|t| t.aside || stay.contains(&t.id));
+    /// Of all of them, on screen or not, only these stay. Whether one went.
+    pub fn keep(&mut self, stays: impl Fn(u32) -> bool) -> bool {
+        let before = self.0.len();
+        self.0.retain(|t| stays(t.id));
+        self.0.len() < before
     }
 
-    /// The time of this one is up: it goes, or a question that still waits is put aside.
+    /// The time of this one is up: it goes, and a question that still waits comes back when it may stay (`may_stay`).
     pub fn time_up(&mut self, id: u32, store: &Store) {
         match self.0.iter_mut().find(|t| t.id == id) {
-            Some(t) if store.get(id).is_some_and(|n| n.asks.is_some()) => t.aside = true,
+            Some(t) if store.get(id).is_some_and(|n| n.asks.is_some()) => t.place = Place::Past,
             _ => self.remove(id),
         }
     }
 
-    /// The questions put aside that still wait come back, as many as there is room for.
-    pub fn bring_back(&mut self, store: &Store) {
-        self.0.retain(|t| !t.aside || store.get(t.id).is_some_and(|n| n.asks.is_some()));
-        self.0.iter_mut().for_each(|t| t.aside = false);
-        self.make_room(store);
+    /// Questions may stay on screen now: the ones that had their time wait their turn again.
+    pub fn may_stay(&mut self) {
+        self.0.iter_mut().filter(|t| t.place == Place::Past).for_each(|t| t.place = Place::Turn);
     }
 
-    fn make_room(&mut self, store: &Store) {
-        self.0.retain(|t| store.get(t.id).is_some());
-        let rank = |id: u32| match store.get(id) {
-            Some(n) if n.urgency == 2 => 2,
-            Some(n) if n.asks.is_some() => 1,
-            _ => 0,
-        };
-        while self.up().len() > TOAST_MAX {
-            // the oldest of the least urgent
-            let Some(id) = self.up().into_iter().min_by_key(|id| rank(*id)) else { return };
-            self.time_up(id, store);
+    /// Gives out the places and returns the ones that are on screen for the first time, for their sound. The one a reply is typed
+    /// into (`typing`) keeps its place; then come the critical ones, the questions (critical ones first, then the ones on screen,
+    /// then the one that waited longest), and the rest, the newest first.
+    pub fn fill(&mut self, store: &Store, typing: Option<u32>) -> Vec<u32> {
+        // a question nobody waits for any more does not come back; one that never was on screen is like any other new one
+        self.0.retain(|t| store.get(t.id).is_some_and(|n| n.asks.is_some() || t.place == Place::Up || !t.shown));
+        let asks = |t: &Toast| store.get(t.id).is_some_and(|n| n.asks.is_some());
+        let mut order: Vec<(i32, i32, usize)> = vec![];
+        for (i, t) in self.0.iter().enumerate().filter(|(_, t)| t.place != Place::Past) {
+            let critical = store.get(t.id).is_some_and(|n| n.urgency == 2);
+            let rank = match (asks(t), critical) {
+                _ if typing == Some(t.id) => 0,
+                (false, true) => 1,
+                (true, true) => 2,
+                (true, false) => 3 + i32::from(t.place != Place::Up),
+                (false, false) => 5,
+            };
+            let age = i as i32;
+            order.push((rank, if asks(t) { age } else { -age }, i));
         }
+        order.sort_unstable();
+        let (mut up, mut asking) = (vec![], 0);
+        for (_, _, i) in order {
+            let ask = asks(&self.0[i]);
+            if up.len() < TOAST_MAX && !(ask && asking == TOAST_ASKS) {
+                asking += usize::from(ask);
+                up.push(i);
+            }
+        }
+        let mut new = vec![];
+        for (i, t) in self.0.iter_mut().enumerate() {
+            if up.contains(&i) {
+                if t.place != Place::Up {
+                    t.since = None;
+                }
+                if !t.shown {
+                    new.push(t.id);
+                }
+                (t.place, t.shown) = (Place::Up, true);
+            } else if t.place == Place::Up {
+                t.place = Place::Turn;
+            }
+        }
+        self.0.retain(|t| t.place == Place::Up || asks(t));
+        new
     }
 
-    /// The pop-ups were drawn at `now`: the ones drawn for the first time, whose time starts.
+    /// The pop-ups were drawn at `now`: the ones that came on screen with it, whose time starts.
     pub fn drawn(&mut self, now: Instant) -> Vec<u32> {
-        let new = self.0.iter_mut().filter(|t| !t.aside && t.since.is_none());
+        let new = self.0.iter_mut().filter(|t| t.place == Place::Up && t.since.is_none());
         new.map(|t| {
             t.since = Some(now);
             t.id
@@ -1472,14 +1650,14 @@ impl Toasts {
 
     /// What is left at `now` of the `time` pop-up `id` has on screen; None when it is not there or not drawn yet.
     pub fn left(&self, id: u32, time: Duration, now: Instant) -> Option<Duration> {
-        let since = self.0.iter().find(|t| t.id == id && !t.aside)?.since?;
+        let since = self.0.iter().find(|t| t.id == id && t.place == Place::Up)?.since?;
         Some(time.saturating_sub(now.saturating_duration_since(since)))
     }
 }
 
-/// How long a pop-up stays by itself.
+/// How long a pop-up stays by itself: 7 seconds, a critical one twice that.
 pub fn toast_time(n: &Notif) -> Duration {
-    Duration::from_secs(if n.urgency == 2 { 14 } else { 7 })
+    tests_ms("YGGDRASIL_PANEL_TOAST_MS").unwrap_or(Duration::from_secs(7)) * if n.urgency == 2 { 2 } else { 1 }
 }
 
 pub const TOAST_W: u32 = 360;
@@ -1487,6 +1665,7 @@ const TOAST_H: f32 = 78.0;
 const TOAST_ACTIONS_H: f32 = 36.0;
 const TOAST_GAP: f32 = 8.0;
 const TOAST_MAX: usize = 3;
+const TOAST_ASKS: usize = 2;
 
 /// The buttons a pop-up shows: the app's own actions except "default" (that is a click on the pop-up) and "inline-reply" (that
 /// is the reply field), at most three: a firewall's question has Allow, Allow all and Deny, and none of them may be missing.
@@ -1564,6 +1743,9 @@ fn tail_fit(font: &ab_glyph::FontVec, size: f32, text: &str, max: f32) -> String
     }
     chars[start..].iter().collect()
 }
+
+/// The room two questions' pop-ups take from the corner up: where a question that waits is.
+pub const CORNER_H: f32 = 2.0 * (TOAST_H + TOAST_ACTIONS_H) + TOAST_GAP;
 
 /// Draws the pop-ups (oldest on top, newest at the bottom corner) and returns their hits in physical pixels: first a card's
 /// close button and its action buttons, then the card, so the buttons win where they overlap.
@@ -1657,7 +1839,7 @@ pub fn paint_toasts(
         hits.push(Hit { rect: phys(x), action: Action::ToastClose(n.id) });
         // the app's buttons along the bottom
         let lit = |i: usize, _: Rect| hover == Some(first_hit + 1 + i);
-        let places = paint_buttons(pix, s, fonts, &acts, (tx, y + TOAST_H - 6.0), right - tx, &ON_BLACK, lit, None);
+        let places = paint_buttons(pix, s, fonts, &acts, (tx, y + TOAST_H - 6.0), right - tx, &ButtonLook::of(&on_black()), lit, None);
         hits.extend(places.into_iter().enumerate().map(|(i, b)| Hit { rect: phys(b), action: Action::ToastButton(n.id, i) }));
         // the reply field along the bottom, with its Send button
         if n.takes_reply() {
@@ -1729,14 +1911,21 @@ pub fn paint_toasts(
             paint::draw_text(pix, &fonts.bold, 11.5 * s, (b.0 + 12.0) * s, (b.1 + 13.0) * s, if ready { WHITE } else { dim() }, send);
             hits.push(Hit { rect: phys(b), action: Action::ToastSend(n.id) });
         }
-        hits.push(Hit { rect: phys(r), action: Action::ToastOpen(n.id) });
+        hits.push(Hit { rect: phys(r), action: if n.opens() { Action::ToastOpen(n.id) } else { Action::ToastCard(n.id) } });
     }
     hits
 }
 
-/// How many rows the list can scroll down to (for the wheel).
-pub fn max_scroll(store: &Store) -> usize {
-    rows(&store.groups(), &store.expanded).len().saturating_sub(1)
+/// A pop-up's part as the list's own (`Seen` reads both).
+pub fn toast_part(a: &crate::shell::Action) -> Option<NAct> {
+    use crate::shell::Action;
+    Some(match a {
+        Action::ToastButton(id, i) => NAct::Button(*id, *i),
+        Action::ToastOpen(id) => NAct::Open(*id),
+        Action::ToastCard(id) => NAct::Row(*id),
+        Action::ToastClose(id) => NAct::Dismiss(*id),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -1761,6 +1950,31 @@ mod tests {
             }
         });
         (addr, asked)
+    }
+
+    #[test]
+    fn a_program_that_asks_much_is_watched_once() {
+        use std::sync::mpsc;
+        let (tx, told) = calloop::channel::channel();
+        // each watch as it begins: whose it is, and what ends it when it is dropped
+        let (begins, begun) = mpsc::channel::<(String, mpsc::Sender<()>)>();
+        let asks = |who: &str| {
+            let begins = begins.clone();
+            watch_sender(who.into(), tx.clone(), move |who| {
+                let (end, ended) = mpsc::channel();
+                begins.send((who.into(), end)).unwrap();
+                let _ = ended.recv();
+            });
+        };
+        [":test.1", ":test.1", ":test.2", ":test.1"].into_iter().for_each(asks);
+        let mut watches: Vec<_> = begun.iter().take(2).collect();
+        watches.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(watches.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), [":test.1", ":test.2"]);
+        assert!(begun.recv_timeout(std::time::Duration::from_millis(100)).is_err(), "no third one");
+        // the first program ends: the panel is told, and that alone
+        drop(watches.remove(0));
+        assert!(matches!(told.recv(), Ok(NMsg::Gone(who)) if who == ":test.1"));
+        assert!(told.try_recv().is_err());
     }
 
     #[test]
@@ -1931,7 +2145,6 @@ mod tests {
         };
         let folded = [(4, true, HEAD_H), (3, false, ITEM_H + BUTTONS_H), (2, true, HEAD_H), (1, true, HEAD_H + BUTTONS_H)];
         assert_eq!(shown(&s), folded, "the question under its folded group's heading, and the one that is a group of its own");
-        assert_eq!((row_of(&s, 3), row_of(&s, 1), row_of(&s, 2)), (Some(1), Some(3), None));
         s.toggle_group("backup");
         assert_eq!(shown(&s)[..3], [(4, true, HEAD_H), (4, false, ITEM_H), (3, false, ITEM_H + BUTTONS_H)], "opened out: once");
         s.toggle_group("backup");
@@ -1974,54 +2187,80 @@ mod tests {
         assert_eq!((list_key(&[], None, DOWN, false), list_key(&[], Some((7, 0)), TAB, true)), (Nothing, Nothing), "no question");
     }
 
-    /// At most three pop-ups: an ordinary one never takes a waiting question's place, a critical one does; the question comes
-    /// back when there is room again.
+    /// A click beside a question's buttons does nothing, unless its app said what it means (its action "default"); on any other
+    /// notification it goes to the app.
     #[test]
-    fn a_question_keeps_its_pop_up_beside_ordinary_ones() {
-        let mut s = Store::default();
-        let mut t = Toasts::default();
-        let add = |t: &mut Toasts, s: &mut Store, n: Notif| {
-            let id = n.id;
-            s.add(n);
-            t.add(id, s)
-        };
-        // four ordinary ones, as before: the oldest goes for good
-        for id in 1..=4 {
-            assert!(add(&mut t, &mut s, n(id, "Mail", "x", id as u64)));
-        }
-        assert_eq!((t.up(), t.aside()), (vec![2, 3, 4], vec![]));
-        // a question among them stays while ordinary ones come and go
-        assert!(add(&mut t, &mut s, question(5, "Firewall", 5, ":1.5")));
-        for id in 6..=9 {
-            assert!(add(&mut t, &mut s, n(id, "Mail", "x", id as u64)));
-        }
-        assert_eq!(t.up(), [5, 8, 9]);
-        // three questions: an ordinary one has no room and is only kept, a critical one takes the oldest question's place
-        assert!(add(&mut t, &mut s, question(10, "Firewall", 10, ":1.6")) && add(&mut t, &mut s, question(11, "Firewall", 11, ":1.7")));
-        assert_eq!(t.up(), [5, 10, 11]);
-        assert!(!add(&mut t, &mut s, n(12, "Mail", "x", 12)));
-        assert_eq!((t.up(), t.aside()), (vec![5, 10, 11], vec![]));
-        let critical = Notif { urgency: 2, ..n(13, "Battery", "nearly empty", 13) };
-        assert!(add(&mut t, &mut s, critical));
-        assert_eq!((t.up(), t.aside()), (vec![10, 11, 13], vec![5]));
-        t.time_up(13, &s);
-        t.bring_back(&s);
-        assert_eq!((t.up(), t.aside()), (vec![5, 10, 11], vec![]), "back, where it was");
-        // a fourth question: the newest are seen, and an answer makes room for the oldest
-        assert!(add(&mut t, &mut s, question(14, "Firewall", 14, ":1.8")));
-        assert_eq!((t.up(), t.aside()), (vec![10, 11, 14], vec![5]));
-        s.remove(11);
-        t.remove(11);
-        t.bring_back(&s);
-        assert_eq!((t.up(), t.aside()), (vec![5, 10, 14], vec![]));
-        // put away with its x: not again
-        t.remove(5);
-        t.bring_back(&s);
-        assert_eq!(t.up(), [10, 14]);
+    fn a_click_beside_a_questions_buttons_does_nothing() {
+        let ask = question(1, "Firewall", 1, ":1.5");
+        assert_eq!((ask.row_act(), n(2, "Mail", "x", 2).row_act()), (NAct::Row(1), NAct::Open(2)));
+        let mut opens = ask.clone();
+        opens.actions.push(("default".into(), String::new()));
+        assert_eq!(opens.row_act(), NAct::Open(1));
+        assert_eq!(Notif { asks: None, ..ask }.row_act(), NAct::Open(1), "nobody waits for its answer any more");
     }
 
-    /// A pop-up's time counts from when it was drawn. Over a full-screen window a question's is up like any other's, and it is put
-    /// aside until it comes back, unless its program is gone by then.
+    /// There is room for three pop-ups, and waiting questions hold at most two of the places: an ordinary one always has the third,
+    /// a further question waits its turn, and a critical notification comes before them all.
+    #[test]
+    fn waiting_questions_hold_two_of_the_three_places() {
+        let (mut s, mut t) = (Store::default(), Toasts::default());
+        // what is on screen for the first time once this one came
+        let come = |s: &mut Store, t: &mut Toasts, n: Notif| {
+            t.add(n.id);
+            s.add(n);
+            t.fill(s, None)
+        };
+        // four ordinary ones: the oldest goes for good
+        for id in 1..=4 {
+            assert_eq!(come(&mut s, &mut t, n(id, "Mail", "x", 1)), [id]);
+        }
+        assert_eq!(t.up(), [2, 3, 4]);
+        // a question among them stays while ordinary ones come and go
+        assert_eq!(come(&mut s, &mut t, question(5, "Firewall", 5, ":1.5")), [5]);
+        for id in 6..=9 {
+            assert_eq!(come(&mut s, &mut t, n(id, "Mail", "x", 1)), [id]);
+        }
+        assert_eq!(t.up(), [5, 8, 9]);
+        // a second one has a place, a third waits its turn, and ordinary ones still come
+        assert_eq!(come(&mut s, &mut t, question(10, "Firewall", 10, ":1.6")), [10]);
+        assert!(come(&mut s, &mut t, question(11, "Firewall", 11, ":1.7")).is_empty());
+        assert_eq!(t.up(), [5, 9, 10]);
+        assert_eq!(come(&mut s, &mut t, n(12, "Monitor", "x", 12)), [12]);
+        assert_eq!(t.up(), [5, 10, 12]);
+        // one is answered: the next slides in, and is heard then
+        s.remove(5);
+        t.remove(5);
+        assert_eq!(t.fill(&s, None), [11]);
+        assert_eq!(t.up(), [10, 11, 12]);
+        // critical ones take the ordinary one's place, then the questions', the older question last; those come back unheard
+        let critical = |id| Notif { urgency: 2, ..n(id, "Battery", "nearly empty", 1) };
+        for (id, up) in [(13, [10, 11, 13]), (14, [10, 13, 14]), (15, [13, 14, 15])] {
+            assert_eq!(come(&mut s, &mut t, critical(id)), [id]);
+            assert_eq!(t.up(), up);
+        }
+        [13, 14, 15].iter().for_each(|id| t.time_up(*id, &s));
+        assert!(t.fill(&s, None).is_empty());
+        assert_eq!(t.up(), [10, 11]);
+        // put away with its x: not again
+        t.remove(10);
+        t.fill(&s, None);
+        assert_eq!(t.up(), [11]);
+        // the one a reply is typed into keeps its place whatever comes
+        come(&mut s, &mut t, n(16, "Chat", "x", 1));
+        for id in 17..=19 {
+            t.add(id);
+            s.add(critical(id));
+            t.fill(&s, Some(16));
+        }
+        assert_eq!(t.up(), [16, 18, 19]);
+        // an app was muted
+        assert!(t.keep(|id| id != 18) && !t.keep(|id| id != 18));
+        t.fill(&s, None);
+        assert_eq!(t.up(), [11, 16, 19]);
+    }
+
+    /// A pop-up's time counts from when it was drawn. Where a question may not stay, its time is up like any other's and it is away
+    /// until it may, unless its program is gone by then.
     #[test]
     fn a_question_whose_time_is_up_comes_back_while_it_waits() {
         let mut s = Store::default();
@@ -2029,7 +2268,8 @@ mod tests {
         s.add(question(2, "Firewall", 2, ":1.5"));
         s.add(question(3, "Backup", 3, ":1.6"));
         let mut t = Toasts::default();
-        assert!(t.add(1, &s) && t.add(2, &s) && t.add(3, &s));
+        [1, 2, 3].iter().for_each(|id| t.add(*id));
+        assert_eq!(t.fill(&s, None), [1, 2, 3]);
         let time = toast_time(s.get(2).unwrap());
         assert_eq!(time, Duration::from_secs(7));
         assert_eq!(toast_time(&Notif { urgency: 2, ..n(9, "A", "x", 1) }), Duration::from_secs(14));
@@ -2039,18 +2279,191 @@ mod tests {
         assert_eq!(t.drawn(start), [1, 2, 3]);
         assert!(t.drawn(at(1)).is_empty(), "their time started once");
         assert_eq!((t.left(2, time, at(3)), t.left(2, time, at(60))), (Some(Duration::from_secs(4)), Some(Duration::ZERO)));
-        t.time_up(1, &s);
-        t.time_up(2, &s);
-        t.time_up(3, &s);
-        assert_eq!((t.up(), t.aside(), t.left(2, time, at(9))), (vec![], vec![2, 3], None));
+        [1, 2, 3].iter().for_each(|id| t.time_up(*id, &s));
+        t.fill(&s, None);
+        assert_eq!((t.up(), t.left(2, time, at(9))), (vec![], None));
         s.sender_gone(":1.6");
-        t.bring_back(&s);
-        assert_eq!((t.up(), t.aside()), (vec![2], vec![]), "not the one nobody waits for, nor the ordinary one");
-        assert_eq!(t.left(2, time, at(9)), Some(Duration::ZERO), "its time was up once: it goes at once over the next full-screen window");
-        // changed by its app: it pops up again and has its time again
-        assert!(t.add(2, &s));
-        assert_eq!(t.drawn(at(20)), [2]);
-        assert_eq!(t.left(2, time, at(20)), Some(time));
+        t.may_stay();
+        assert!(t.fill(&s, None).is_empty(), "heard once");
+        assert_eq!(t.up(), [2], "not the one nobody waits for, nor the ordinary one");
+        assert_eq!(t.drawn(at(20)), [2], "on screen again, it has its time again");
+        assert_eq!(t.left(2, time, at(22)), Some(Duration::from_secs(5)));
+        // changed by its app: heard and timed as a new one, where it is
+        t.add(2);
+        assert_eq!(t.fill(&s, None), [2]);
+        assert_eq!((t.up(), t.drawn(at(30)), t.left(2, time, at(30))), (vec![2], vec![2], Some(time)));
+        // its app changed it into something that asks nothing: like any other
+        s.add(n(2, "Firewall", "allowed", 40));
+        t.time_up(2, &s);
+        t.may_stay();
+        t.fill(&s, None);
+        assert!(t.up().is_empty());
+    }
+
+    /// One press answers one question, and none that was not there to be read: a press counts once the question has been in its place,
+    /// as it is, for half a second.
+    #[test]
+    fn a_question_takes_a_press_only_where_it_has_been_to_be_read() {
+        let mut s = Store::default();
+        s.add(question(1, "Firewall", 1, ":1.5"));
+        s.add(question(2, "Backup", 2, ":1.6"));
+        s.add(n(3, "Mail", "x", 3));
+        // a row at `y` with a button on it
+        let row = |id: u32, y: f32| [((0.0, y, 300.0, 80.0), NAct::Row(id)), ((10.0, y + 50.0, 60.0, 26.0), NAct::Button(id, 0))];
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut seen = Seen::default();
+        let takes = |seen: &Seen, s: &Store, act: &NAct, at: Instant| seen.takes(s, act, at, || None);
+        let allow = |id: u32| NAct::Button(id, 0);
+        assert!(!takes(&seen, &s, &allow(1), at(9000)), "not on this surface");
+        seen.drawn(&s, &[row(2, 0.0), row(1, 100.0)].concat(), start);
+        assert!(!takes(&seen, &s, &allow(1), at(499)) && takes(&seen, &s, &allow(1), at(500)));
+        // drawn again where it is, and pointed at (its x is there only then), it goes on counting
+        let hot = [row(2, 0.0), row(1, 100.0)].concat().into_iter().chain([((280.0, 3.0, 14.0, 14.0), NAct::Dismiss(2))]);
+        seen.drawn(&s, &hot.collect::<Vec<_>>(), at(400));
+        assert!(takes(&seen, &s, &NAct::Dismiss(2), at(500)) && !takes(&seen, &s, &NAct::Dismiss(2), at(300)));
+        // the upper one is answered and the other slides into its place
+        s.remove(2);
+        seen.drawn(&s, &row(1, 0.0), at(1000));
+        assert!(!takes(&seen, &s, &allow(1), at(1200)), "the second click of a double click");
+        assert!(!takes(&seen, &s, &allow(1), at(900)), "pressed before it was there");
+        assert!(takes(&seen, &s, &allow(1), at(1500)));
+        // its app changes what it says: it counts from when that is drawn
+        s.add(Notif { summary: "Erase everything?".into(), ..question(1, "Firewall", 4, ":1.5") });
+        assert!(!takes(&seen, &s, &allow(1), at(3000)));
+        seen.drawn(&s, &row(1, 0.0), at(3000));
+        assert!(!takes(&seen, &s, &allow(1), at(3400)) && takes(&seen, &s, &allow(1), at(3500)));
+        // something lay over it, or elsewhere
+        seen.uncovered(|r| r.1 > 90.0, at(4000));
+        assert!(takes(&seen, &s, &allow(1), at(4100)));
+        seen.uncovered(|r| r.1 > 40.0, at(4000));
+        assert!(!takes(&seen, &s, &allow(1), at(4100)) && takes(&seen, &s, &allow(1), at(4500)));
+        // what takes it along with others waits for it too, but not for one that is out of sight
+        s.add(question(5, "Backup", 5, ":1.6"));
+        let group = |key: &str| NAct::ClearGroup(key.into());
+        assert!(!takes(&seen, &s, &NAct::ClearAll, at(4100)) && takes(&seen, &s, &NAct::ClearAll, at(4500)));
+        assert!(!takes(&seen, &s, &group("firewall"), at(4100)) && takes(&seen, &s, &group("backup"), at(4100)));
+        // its screen was dark, or covered, until later
+        let lit = |ms: u64, act: &NAct| seen.takes(&s, act, at(ms), || Some(at(5000)));
+        assert!(!lit(4900, &allow(1)) && !lit(5400, &allow(1)) && !lit(5400, &NAct::ClearAll) && lit(5500, &allow(1)));
+        // ordinary notifications are never held back
+        assert!([NAct::Open(3), NAct::Button(3, 0), NAct::Dismiss(3), group("mail"), NAct::Toggle("mail".into()), NAct::ToggleDnd]
+            .iter()
+            .all(|a| takes(&seen, &s, a, at(4100))));
+    }
+
+    /// A press that the panel comes to late counts from when it was made; a time of another clock is no help.
+    #[test]
+    fn a_press_is_as_old_as_its_event_says() {
+        let age = |by: i32| Instant::now() - pressed_at(event_clock().wrapping_add_signed(-by));
+        assert!(age(4000) >= Duration::from_millis(3990));
+        assert!([0, -5000, 60_000].into_iter().all(|by| age(by) < Duration::from_secs(3)));
+    }
+
+    /// The open list shows a question that waits, however far down it is and however little room there is, until the wheel is turned.
+    #[test]
+    fn the_open_list_shows_a_question_that_waits() {
+        let mut s = Store::default();
+        s.add(question(1, "Firewall", 1, ":1.5"));
+        for id in 2..=20 {
+            s.add(n(id, &format!("App {id}"), "x", id as u64));
+        }
+        let first = |s: &Store| {
+            let groups = s.groups();
+            match rows(&groups, &s.expanded)[s.scroll] {
+                Row::Head(g) => g.items[0].id,
+                Row::Item(n) => n.id,
+            }
+        };
+        s.opened();
+        s.settle(400.0);
+        assert_eq!(first(&s), 6, "it is the last of what fits: 400 less the foot, itself and five headings");
+        s.settle(QUESTION_LIST_H);
+        assert_eq!(first(&s), 1, "room for it alone");
+        s.settle(FOOT_H + 20.0);
+        assert_eq!(first(&s), 1, "less than that: as much of it as fits");
+        // the wheel: it stays where the person put it, within its rows
+        s.wheel(-5);
+        s.settle(QUESTION_LIST_H);
+        assert_eq!(first(&s), 6);
+        s.wheel(100);
+        s.settle(400.0);
+        assert_eq!(first(&s), 1, "the last row");
+        s.wheel(-100);
+        s.settle(400.0);
+        assert_eq!(first(&s), 20);
+        // another comes while the list is open: the list goes to it; the keyboard's place goes before it
+        s.add(question(21, "App 9", 0, ":1.6"));
+        s.settle(400.0);
+        assert_eq!((first(&s), s.sought()), (13, Some(21)), "under its group's heading, the last of what fits");
+        s.focus = Some((21, 0));
+        s.seek = Some(21);
+        s.add(question(22, "App 8", 0, ":1.7"));
+        assert_eq!(s.sought(), Some(21));
+        // answered: the first of the others
+        s.remove(21);
+        assert_eq!(s.sought(), Some(22));
+        // an opened-out group is what the person looks at now
+        s.toggle_group("app 9");
+        assert_eq!(s.sought(), None);
+        s.opened();
+        s.sender_gone(":1.7");
+        assert_eq!(s.sought(), Some(1));
+        s.sender_gone(":1.5");
+        assert_eq!(s.sought(), None);
+    }
+
+    /// A list too low for a question shows as much of it as fits above its foot, and takes no press on a button that is cut off.
+    #[test]
+    fn a_question_taller_than_the_list_is_cut_off() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut s = Store::default();
+        s.add(question(1, "Firewall", 1, ":1.5"));
+        s.add(n(2, "Mail", "newer", 2));
+        s.opened();
+        let p = quick::pal(true);
+        for (h, buttons) in [(QUESTION_LIST_H, 3), (QUESTION_LIST_H - 20.0, 0), (FOOT_H + 30.0, 0)] {
+            let mut pix = Pixmap::new(400, h as u32).unwrap();
+            s.settle(h);
+            let hits = paint_list(&mut pix, 1.0, (0.0, 0.0, 400.0, h), &s, &p, (0.0, 0.0), 9, &fonts, &mut icons);
+            let end = h - FOOT_H;
+            let row = hits.iter().find(|x| x.1 == NAct::Row(1)).expect("the question").0;
+            assert!(row.1 == 0.0 && row.3 > 0.0 && row.3 <= end + 0.5, "{h}: {row:?}");
+            assert_eq!(hits.iter().filter(|x| matches!(x.1, NAct::Button(..))).count(), buttons, "{h}");
+            let drawn = |y: f32| pix.pixel(30, y as u32).unwrap().alpha() > 0;
+            assert!(drawn(end - 5.0) && !drawn(end + 1.0), "{h}: drawn down to the foot, not over it");
+        }
+    }
+
+    /// The keyboard leaves a question whose app gives it other buttons, or asks no more; other words alone do not take it off.
+    #[test]
+    fn the_keyboard_leaves_a_question_that_gets_other_buttons() {
+        let mut s = Store::default();
+        s.add(question(1, "Firewall", 1, ":1.5"));
+        let on = |s: &mut Store, n: Notif| {
+            s.focus = Some((1, 2));
+            s.add(n);
+            s.focus
+        };
+        assert_eq!(on(&mut s, Notif { body: "port 443".into(), ..question(1, "Firewall", 2, ":1.5") }), Some((1, 2)));
+        assert_eq!(on(&mut s, question(2, "Firewall", 2, ":1.5")), Some((1, 2)), "another one");
+        let mut fewer = question(1, "Firewall", 3, ":1.5");
+        fewer.actions.truncate(2);
+        assert_eq!(on(&mut s, fewer.clone()), None);
+        assert_eq!(on(&mut s, Notif { asks: None, ..fewer.clone() }), None);
+        s.add(question(1, "Firewall", 3, ":1.5"));
+        s.focus = Some((1, 2));
+        s.sender_gone(":1.5");
+        assert_eq!(s.focus, None);
+        for gone in
+            [|s: &mut Store| drop(s.remove(1)), |s: &mut Store| drop(s.clear_group("firewall")), |s: &mut Store| drop(s.clear_all())]
+        {
+            s.add(question(1, "Firewall", 3, ":1.5"));
+            s.focus = Some((1, 2));
+            gone(&mut s);
+            assert_eq!(s.focus, None);
+        }
     }
 
     #[test]
@@ -2228,6 +2641,28 @@ mod tests {
         assert_eq!(s.unread_count(), MAX_KEPT);
     }
 
+    /// The full list drops its oldest, but no question that waits; full of those, it keeps no other one, and one ordinary
+    /// notification besides.
+    #[test]
+    fn a_full_list_keeps_the_questions_that_wait() {
+        let mut s = Store::default();
+        let max = MAX_KEPT as u32;
+        s.add(question(1, "Firewall", 1, ":1.5"));
+        (2..=max + 1).for_each(|id| assert!(s.add(n(id, "Mail", "x", id as u64))));
+        assert_eq!((s.len(), s.get(1).is_some(), s.get(2).is_some(), s.get(3).is_some()), (MAX_KEPT, true, false, true));
+        s.sender_gone(":1.5");
+        s.add(n(max + 2, "Mail", "x", 1));
+        assert!(s.get(1).is_none() && s.get(3).is_some(), "nobody waits for it any more: the oldest like any other");
+
+        let mut s = Store::default();
+        (1..=max).for_each(|id| assert!(s.add(question(id, "Firewall", 1, ":1.5"))));
+        assert!(!s.add(question(max + 1, "Firewall", 2, ":1.5")), "no room for it");
+        assert!(s.add(question(max, "Firewall", 2, ":1.5")), "one of them, changed by its app");
+        assert_eq!((s.len(), s.get(max + 1)), (MAX_KEPT, None));
+        assert!(s.add(n(max + 2, "Mail", "x", 3)) && s.add(n(max + 3, "Mail", "x", 3)));
+        assert_eq!((s.len(), s.questions().len(), s.get(max + 2)), (MAX_KEPT + 1, MAX_KEPT, None));
+    }
+
     #[test]
     fn an_opened_out_group_is_forgotten_once_its_last_notification_goes() {
         let mut s = Store::default();
@@ -2308,6 +2743,84 @@ mod tests {
 mod render {
     use super::*;
 
+    /// The list in the right-hand pane follows the style: in the light one, the dark one and with high contrast its texts and
+    /// buttons stand out from what they are drawn on (as much as `yggdrasil_conf::contrast` wants with high contrast).
+    #[test]
+    fn the_list_is_readable_in_every_style() {
+        use yggdrasil_conf::{contrast, PanelConf};
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut s = Store::default();
+        let note = |id: u32, app: &str, asks| Notif {
+            id,
+            app: app.into(),
+            entry: String::new(),
+            icon: String::new(),
+            summary: "browser wants to connect".into(),
+            body: "example.com, port 443".into(),
+            urgency: 1,
+            time: 100 + u64::from(id),
+            actions: ["Allow", "Deny"].map(|l| (l.to_lowercase(), l.to_string())).to_vec(),
+            link: String::new(),
+            image: String::new(),
+            sound: String::new(),
+            asks,
+            reply: String::new(),
+        };
+        s.add(note(1, "Mail", None));
+        s.add(note(2, "Firewall", None));
+        s.add(note(3, "Firewall", Some(":1.5".into())));
+        // how much the lettering in a place stands out: the most any pixel does from the colour most of them have
+        let stands_out = |pix: &Pixmap, (x, y, w, h): Rect| {
+            let mut colours: HashMap<[u8; 3], usize> = HashMap::new();
+            for py in (y * 2.0) as u32..((y + h) * 2.0) as u32 {
+                for px in (x * 2.0) as u32..((x + w) * 2.0) as u32 {
+                    let c = pix.pixel(px, py).unwrap().demultiply();
+                    *colours.entry([c.red(), c.green(), c.blue()]).or_default() += 1;
+                }
+            }
+            let ground = *colours.iter().max_by_key(|c| c.1).unwrap().0;
+            colours.keys().map(|c| contrast::ratio(*c, ground)).fold(0.0, f32::max)
+        };
+        let hc = PanelConf { high_contrast: true, ..PanelConf::default() };
+        for (name, conf, dark) in [("dark", PanelConf::default(), true), ("light", PanelConf::default(), false), ("contrast", hc, false)] {
+            paint::set_access(&conf);
+            // the faintest otherwise: the grey text, the notification centre's, on a row pointed at
+            let least = if paint::high_contrast() { contrast::TEXT } else { 3.8 };
+            let p = quick::pal(dark);
+            for pointer in [(0.0, 0.0), (60.0, 40.0), (60.0, 100.0)] {
+                let mut pix = Pixmap::new(880, 744).unwrap();
+                pix.fill(paint::color((p.bg.0, p.bg.1, p.bg.2, 255)));
+                let area = (20.0, 14.0, 400.0, 350.0);
+                let hits = paint_list(&mut pix, 2.0, area, &s, &p, pointer, 200, &fonts, &mut icons);
+                if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR").filter(|_| pointer.0 == 0.0) {
+                    pix.save_png(std::path::Path::new(&dir).join(format!("list-{name}.png"))).unwrap();
+                }
+                let reads = |place: Rect, what: &str| {
+                    let r = stands_out(&pix, place);
+                    assert!(r >= least, "{name}: {what} stands out {r:.1} to 1 with the pointer at {pointer:?}");
+                };
+                assert_eq!(hits.iter().filter(|h| matches!(h.1, NAct::Button(3, _))).count(), 2);
+                for (r, act) in &hits {
+                    match act {
+                        // the title line, and the text under it, right of the icon
+                        NAct::Toggle(_) | NAct::Open(_) => {
+                            reads((r.0 + 50.0, r.1 + 6.0, 150.0, 16.0), &format!("{act:?}'s title"));
+                            reads((r.0 + 50.0, r.1 + 26.0, 150.0, 16.0), &format!("{act:?}'s text"));
+                        }
+                        NAct::Row(_) => reads((r.0 + 20.0, r.1 + 4.0, 150.0, 34.0), "the question"),
+                        NAct::Button(..) | NAct::ToggleDnd | NAct::ClearAll => {
+                            reads((r.0 + 6.0, r.1 + 4.0, r.2 - 12.0, r.3 - 8.0), &format!("{act:?}"));
+                        }
+                        _ => {}
+                    }
+                }
+                reads((area.0, area.1 + area.3 - 28.0, 90.0, 22.0), "how many there are");
+            }
+        }
+        paint::set_access(&PanelConf::default());
+    }
+
     /// Writes what the list and the pop-ups look like to $NOTIFY_PNG_DIR (run by hand to see them).
     #[test]
     fn draws_the_list_and_toasts() {
@@ -2339,7 +2852,7 @@ mod render {
         let hits = {
             let mut pix = Pixmap::new(880, 744).unwrap();
             pix.fill(paint::color((0, 0, 0, 255)));
-            let h = paint_list(&mut pix, 2.0, (20.0, 14.0, 400.0, 350.0), &s, (0.0, 0.0), now, &fonts, &mut icons);
+            let h = paint_list(&mut pix, 2.0, (20.0, 14.0, 400.0, 350.0), &s, &on_black(), (0.0, 0.0), now, &fonts, &mut icons);
             if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
                 pix.save_png(std::path::Path::new(&dir).join("list.png")).unwrap();
             }
@@ -2357,14 +2870,14 @@ mod render {
         let mut draw = |s: &Store, name: &str| {
             let mut pix = Pixmap::new(880, 744).unwrap();
             pix.fill(paint::color((0, 0, 0, 255)));
-            let h = paint_list(&mut pix, 2.0, (20.0, 14.0, 400.0, 350.0), s, (0.0, 0.0), now, &fonts, &mut icons);
+            let h = paint_list(&mut pix, 2.0, (20.0, 14.0, 400.0, 350.0), s, &on_black(), (0.0, 0.0), now, &fonts, &mut icons);
             if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
                 pix.save_png(std::path::Path::new(&dir).join(name)).unwrap();
             }
             (pix, h)
         };
         let (plain, hits) = draw(&s, "list-question.png");
-        let row = hits.iter().position(|(_, a)| *a == NAct::Open(5)).unwrap();
+        let row = hits.iter().position(|(_, a)| *a == NAct::Row(5)).unwrap();
         let places: Vec<Rect> = (0..3).filter_map(|i| hits[row..].iter().find(|(_, a)| *a == NAct::Button(5, i))).map(|h| h.0).collect();
         assert_eq!(places.len(), 3);
         let card = hits[row].0;

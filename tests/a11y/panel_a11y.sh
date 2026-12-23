@@ -9,8 +9,9 @@
 # the trash; the pop-up and the kept list the notification; every button the "click" action; that a reader's click on the
 # start button opens the start menu; that the reader's focus follows the arrow keys along Fylgja's section titles; that
 # Fylgja's Wallpaper section lists its pictures, the one in use as "current"; that a question which waits for an answer has its
-# buttons in the kept list, where a reader's click and the keyboard answer it, for as long as its program waits; and, in the
-# Windows-style layout, that quick settings (opened by the call Super+A makes) is a dialog whose tiles, arrows and sliders say
+# buttons in the kept list, where a reader's click answers it at once, and the keyboard once it was there to be read
+# (YGGDRASIL_PANEL_SEEN_MS makes that three seconds here; a debug build alone reads it), for as long as its program waits; and, in
+# the Windows-style layout, that quick settings (opened by the call Super+A makes) is a dialog whose tiles, arrows and sliders say
 # what they are and their state, with the made-up Wi-Fi, Bluetooth and sound of tests/screenshots/panel-fixture.json
 # (YGGDRASIL_PANEL_FIXTURE, which only a debug build reads), and that a reader's click on the Wi-Fi arrow opens the Wi-Fi page
 # with its networks.
@@ -120,7 +121,8 @@ printf '%s\n' "$W/home/Walls/b-test.png" > "$W/home/.config/yggdrasil/wallpaper"
 # the bar: one add-on, the test's own, with a fixed text (nothing run)
 printf 'kind = bar-item\nname = Test add-on\ntext = 42\n' > "$W/addons/ygg-a11y-test.conf"
 "${in_test[@]}" WAYLAND_DISPLAY="$sock" YGGDRASIL_PANEL_INPUT="$W/input" YGGDRASIL_PANEL_PROC="$W/proc" YGGDRASIL_PANEL_ADDONS="$W/addons" \
-    YGGDRASIL_PANEL_FIXTURE="$repo/tests/screenshots/panel-fixture.json" XDG_CURRENT_DESKTOP=Yggdrasil "$panel" > "$W/panel.log" 2>&1 &
+    YGGDRASIL_PANEL_FIXTURE="$repo/tests/screenshots/panel-fixture.json" YGGDRASIL_PANEL_SEEN_MS=3000 XDG_CURRENT_DESKTOP=Yggdrasil \
+    "$panel" > "$W/panel.log" 2>&1 &
 panel_pid=$!
 pids+=($!)
 up=""
@@ -228,10 +230,16 @@ tree_until() { # tree_until COMMAND...: reads the tree until the command succeed
     for _ in $(seq 25); do walk > "$W/tree" 2> /dev/null && "$@" && return; sleep 0.2; done
     return 1
 }
+gone() { ! kept "$1"; }
 ask first
 first=$asker
 check "a waiting question's button in the kept list" tree_until kept 'button "Yes" - A11y test: first actions=click'
 check "and its other one" kept 'button "No" - A11y test: first actions=click'
+# in the kept list, not on the pop-up; a reader's click names its button, so it does not have to wait like any other press
+walk --press "Yes" "Kept notifications"
+wait "$first"
+check "a reader's click there answers it at once ($(cat "$W/first"))" [ "$(cat "$W/first")" = yes ]
+check "its buttons are gone" tree_until gone 'button "Yes" - A11y test: first actions=click'
 ask second
 second=$asker
 tree_until kept 'button "No" - A11y test: second actions=click'
@@ -245,15 +253,11 @@ for _ in $(seq 50); do
     sleep 0.1
 done
 check "the reader's focus on the button the keyboard is on (${reader:-nothing})" [ "$reader" = 'button "No"' ]
+sleep 4
 ctl key Return > /dev/null
 wait "$second"
 check "Enter answers it ($(cat "$W/second"))" [ "$(cat "$W/second")" = no ]
 ctl key Escape > /dev/null
-gone() { ! kept "$1"; }
-check "its buttons are gone" tree_until gone 'button "No" - A11y test: second actions=click'
-walk --press "Yes"
-wait "$first"
-check "a reader's click answers the other one ($(cat "$W/first"))" [ "$(cat "$W/first")" = yes ]
 ask third
 tree_until kept 'button "Yes" - A11y test: third actions=click'
 kill "$asker"

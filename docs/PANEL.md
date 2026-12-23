@@ -152,7 +152,8 @@ size.
     and until when, with a link to Settings > Appearance > Notifications. Then the notifications grouped by app, the app with
     the newest first: each group shows its newest, and "+4 notifications" opens it out ("Show fewer" folds it again). A click
     on a notification opens it as a click on its pop-up does; pointed at, an x puts it away, and the x beside the app's name
-    clears all of that app's. A question that waits for an answer shows its buttons, reached with Tab and the arrows too
+    clears all of that app's. A question that waits for an answer shows its buttons, reached with Tab and the arrows too, and
+    always has room: where the screen is small or the text large the month below makes way for it, then the whole calendar card
     ([NOTIFICATIONS.md](NOTIFICATIONS.md)). The wheel scrolls a long list. They are the same notifications as Fylgja's list and the
     right-hand pane (`notify.rs`): what is cleared, Do not disturb and an opened group are theirs too, and the centre open
     marks them read (the bell's count goes).
@@ -204,9 +205,9 @@ edge, the clicks and what they write; `appearance:taskbar`), the installer (the 
 yggdrasil-install-system (the account's panel.conf written for Windows-style, none for macOS-style, an unknown layout refused),
 the compositor's table (Win+A), `tests/a11y/panel_a11y.sh` (quick settings over AT-SPI, its Wi-Fi page opened by a reader) and
 `tests/a11y/settings_a11y.sh` (Windows-style chosen and the Taskbar page opened by a reader), `centre.rs` (the groups
-folded and opened out, the list's scrolling, Focus's minutes and countdown, the note, the cards' heights, what can be clicked,
-the centre beside the taskbar on each edge, auto-hidden or not), yggdrasil-conf (Focus started, ended by time and by hand, kept
-in panel.conf), `quick.rs` (the networks, devices, radios and power profile read, the tiles
+folded and opened out, the list's scrolling, the room for a question on small screens, Focus's minutes and countdown, the note,
+the cards' heights, what can be clicked, the centre beside the taskbar on each edge, auto-hidden or not), yggdrasil-conf
+(Focus started, ended by time and by hand, kept in panel.conf), `quick.rs` (the networks, devices, radios and power profile read, the tiles
 and sliders only for what there is, the pages' heights), and on the headless compositor
 `quick_settings_opens_beside_the_taskbar_with_its_pages` (the status button, the Wi-Fi page and back, Escape, its readings
 only while open), `the_notification_centre_opens_beside_the_taskbar_and_focus_ends_by_itself` (the date and time button, the

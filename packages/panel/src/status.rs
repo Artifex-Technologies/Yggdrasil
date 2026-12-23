@@ -70,6 +70,9 @@ pub struct Status {
     /// The compositor says a window is being moved (its "move" and "moved"): only then does the panel look for a drag to the
     /// notch (YGG-145).
     pub moving: bool,
+    /// How often the compositor said that its desktops changed. A window that goes from one to another may change nothing above,
+    /// but what lies under the pop-ups.
+    pub changes: u32,
 }
 
 /// The most desktops the "+" will make.
@@ -172,7 +175,8 @@ impl Parts {
 
 /// Whether two readings look the same in the bar (the Wi-Fi signal shows in four steps).
 fn looks_same(a: &Status, b: &Status) -> bool {
-    a.desktops == b.desktops && a.current == b.current && a.bt == b.bt && a.net.icon() == b.net.icon() && a.moving == b.moving
+    let bar = |s: &Status| (s.current, s.bt, s.net.icon(), s.moving, s.changes);
+    a.desktops == b.desktops && bar(a) == bar(b)
 }
 
 /// A burst of signals (NetworkManager says several things as a connection comes up) is read once it has been quiet this long,
@@ -210,6 +214,7 @@ pub fn spawn(tx: calloop::channel::Sender<Status>) {
         loop {
             if parts.desktops {
                 (now.desktops, now.current) = desktops(desk.as_ref());
+                now.changes = now.changes.wrapping_add(1);
                 // the desktops go at once: the network and Bluetooth below run programs that can take seconds (bluetoothctl
                 // waits up to 2 s twice), and the bar's desktop buttons do nothing until it knows the desktops (YGG-129)
                 if (parts.net || parts.bt) && !send(&now) {
