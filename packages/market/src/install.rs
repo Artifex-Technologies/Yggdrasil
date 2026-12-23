@@ -5,10 +5,11 @@
 //!
 //! A job is one command, or a few run one after the other (`Step`): removing an app with its add-ons removes the add-ons
 //! first. The first step that does not end well ends the job. A full update's last step installs what joined the operating
-//! system (`JOINED`); the update is done by then, so when that step does not end well the job says so and is still done.
+//! system (`JOINED`, `install_joined`): what it cannot install is said, and the update before it is still done. It also runs
+//! after an update that stopped, when that was in the AUR's part (`update_waits`).
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -16,6 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use pkg_root::{broker, sudo};
+use yggdrasil_updates::history;
 
 use crate::catalog::{Entry, Joined, Source};
 
@@ -122,8 +124,7 @@ pub struct Job {
     /// What a removal in several steps removed, and what it did not yet (YGG-407).
     pub names: Names,
     pub status: Status,
-    /// What a job that is done could not do (a full update: what joined the operating system could not be installed); empty: it
-    /// did everything.
+    /// What a full update could not install of what joined the operating system, and why (`joined_note`); empty: nothing.
     pub note: String,
     /// Progress of the downloading part and of the installing part (pacman does them one after the other).
     pub dl: Option<f32>,
@@ -362,9 +363,10 @@ fn through_own_broker(prog: String, args: Vec<String>, own: bool) -> (String, Ve
     if own && prog == SUDO_WRAPPER && args.len() > 2 && args[0] == "--broker" && args[1] == "--" {
         return (args[2].clone(), args[3..].to_vec());
     }
-    // a repository install, reinstall or removal (`pkexec pkg-root CANCELFILE pacman ...`) runs as the sudo stand-in's pacman,
-    // which asks Agora with the same cancel file (AGORA_CANCEL_FILE): every root step then comes through one place
-    if own && prog == "pkexec" && args.len() > 2 && args[0] == ROOT_HELPER && args[2] == "pacman" {
+    // a repository install, reinstall or removal (`pkexec pkg-root CANCELFILE [SNAP_PAC_SKIP=y] pacman ...`) runs as the sudo
+    // stand-in's pacman, which asks Agora with the same cancel file (AGORA_CANCEL_FILE): every root step then comes through one
+    // place
+    if own && prog == "pkexec" && args.len() > 2 && args[0] == ROOT_HELPER && (args[2] == "pacman" || args[2] == sudo::NO_SNAPSHOTS) {
         return (SUDO_WRAPPER.into(), args[2..].to_vec());
     }
     (prog, args)
@@ -384,7 +386,7 @@ const SUDO_WRAPPER: &str = "/usr/lib/agora/sudo";
 const ROOT_HELPER: &str = "/usr/lib/agora/pkg-root";
 /// Replaced by the job's cancel file when it starts.
 const CANCEL: &str = "{CANCEL}";
-/// Stands for the command that installs what joined the operating system (`joined_step`).
+/// Stands for what installs what joined the operating system (`joined_step`).
 const JOINED: &str = "{JOINED}";
 
 /// One command of a job: the program and its arguments.
@@ -408,20 +410,180 @@ fn remove_steps_with(order: &[(Source, Vec<String>)], component: Option<Vec<Stri
     steps.filter(|s| !s.is_empty()).map(|s| (s, names))
 }
 
-/// The step after a full update: what joined the operating system since this computer was set up (`catalog::joined`) is
+/// The step after a full update: what joined the operating system and this computer does not have (`catalog::joined`) is
 /// installed, in the same job and through the same helper, so with the same password. What that is gets asked when the step's
 /// turn comes, because the update before it may have brought the news; `known` is what was found before, for the bar.
 pub fn joined_step(known: Vec<String>) -> Step {
     (JOINED.into(), known)
 }
 
-/// What that step runs: one install, as of an app that was asked for; None when nothing joined.
-fn joined_install(joined: Vec<Joined>) -> Option<Step> {
-    let names: Vec<String> = joined.into_iter().map(|p| p.name).collect();
-    if names.is_empty() {
+/// `joined_install`, or a test's own.
+type Install = Box<dyn Fn(&[String], bool) -> Option<Step> + Send>;
+
+/// The command that step runs: one install, as of an app that was asked for, with snapshots of its own (snap-pac's) or without.
+fn joined_install(names: &[String], snapshots: bool) -> Option<Step> {
+    let (prog, mut args) = source_command(&Source::Pacman(names.to_vec()), Op::Install, None)?;
+    if !snapshots {
+        args.insert(2, sudo::NO_SNAPSHOTS.into());
+    }
+    Some((prog, args))
+}
+
+/// What the step of `joined_step` needs of this computer; the tests have their own.
+struct System {
+    joined: Box<dyn Fn() -> Vec<Joined> + Send>,
+    install: Install,
+    /// the program asked what waits (`update_waits`) and how it words an error (`error_word`)
+    pacman: PathBuf,
+    /// what pacman writes down of all it does
+    log: PathBuf,
+}
+
+/// pacman's log from where a job began: what the job did to the packages so far.
+struct Since {
+    log: PathBuf,
+    from: u64,
+}
+
+impl Since {
+    fn now(log: &Path) -> Since {
+        Since { log: log.to_path_buf(), from: std::fs::metadata(log).map_or(0, |m| m.len()) }
+    }
+
+    /// What was written since; nothing when the log cannot be read. One shorter than it was has been cleared: all of it is new.
+    fn text(&self) -> String {
+        let read = || {
+            let mut f = std::fs::File::open(&self.log)?;
+            let from = if f.metadata()?.len() < self.from { 0 } else { self.from };
+            f.seek(SeekFrom::Start(from))?;
+            let mut new = vec![];
+            f.read_to_end(&mut new).map(|_| new)
+        };
+        String::from_utf8_lossy(&read().unwrap_or_default()).into_owned()
+    }
+
+    /// Whether packages changed.
+    fn changed(&self) -> bool {
+        !history::parse(&self.text()).is_empty()
+    }
+
+    /// Whether a full update of the repositories' packages began: pacman writes this once it has their newest lists.
+    fn upgraded(&self) -> bool {
+        self.text().lines().any(|l| l.ends_with("[PACMAN] starting full system upgrade"))
+    }
+}
+
+/// Whether an update from the repositories is still to come, by the lists the update before this fetched (`Since::upgraded`)
+/// and without what pacman.conf ignores; also when pacman cannot tell. Nothing new goes in then: it was built for newer
+/// versions of what is installed than this computer has.
+fn update_waits(pacman: &Path) -> bool {
+    let Ok(said) = Command::new(pacman).arg("-Qu").env("LC_ALL", "C").stdin(Stdio::null()).output() else { return true };
+    let (out, err) = (String::from_utf8_lossy(&said.stdout), String::from_utf8_lossy(&said.stderr));
+    out.lines().any(|l| !l.ends_with("[ignored]")) || err.lines().any(|l| l.starts_with("error:"))
+}
+
+/// What pacman's errors begin with in the session's language, which the root helper's pacman speaks too ("error:", "Fehler:"):
+/// the start of its answer about a package no computer has (in French an empty line follows it).
+fn error_word(pacman: &Path) -> String {
+    let said = Command::new(pacman).args(["-Q", "?"]).stdin(Stdio::null()).output();
+    let said = said.map(|o| plain(&String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
+    said.lines().rfind(|l| !l.is_empty()).and_then(|l| l.split_inclusive([':', '：']).next()).unwrap_or_default().to_string()
+}
+
+/// pacman's own short reason in what it printed: what the brackets of its last error hold ("failed to commit transaction
+/// (conflicting files)"), else that error's words ("target not found: x"). An error can follow a question on the same line.
+fn pacmans_reason(said: &[String], error: &str) -> Option<String> {
+    if error.is_empty() {
         return None;
     }
-    source_command(&Source::Pacman(names), Op::Install, None)
+    let errors: Vec<&str> = said.iter().filter_map(|l| l.rsplit_once(error)).map(|(_, words)| words.trim()).collect();
+    let reason = errors.iter().rev().find_map(|e| in_brackets(e)).or(errors.last().copied());
+    reason.filter(|r| !r.is_empty()).map(str::to_string)
+}
+
+/// What the brackets at the end of a line hold, others inside them kept ("invalid or corrupted package (checksum)").
+fn in_brackets(line: &str) -> Option<&str> {
+    let line = line.trim_end_matches('.').strip_suffix(')')?;
+    let mut open = 1;
+    let start = line.char_indices().rev().find(|(_, c)| {
+        open += match c {
+            ')' => 1,
+            '(' => -1,
+            _ => 0,
+        };
+        open == 0
+    });
+    start.map(|(i, _)| &line[i + 1..])
+}
+
+/// The step of `joined_step`: what joined the operating system goes in, all in one go. When that fails each is tried by itself,
+/// so that one that cannot be installed keeps none of the others away; the job's note names what stayed out, and why. `run` runs
+/// a command of the job.
+fn install_joined(j: &Shared, system: &System, since: &Since, run: impl Fn(Step) -> Result<Option<i32>, String>) {
+    let joined = (system.joined)();
+    if joined.is_empty() {
+        return;
+    }
+    let (all, os) = (joined.len(), crate::catalog::system_name());
+    let mut tries = vec![joined];
+    let mut out: Vec<(String, String)> = vec![];
+    while let Some(group) = tries.pop() {
+        let heading = match &group[..] {
+            [p] if all > 1 => format!("Installing {} by itself...", p.name),
+            _ => format!("Installing what is new in {os}..."),
+        };
+        {
+            let mut g = j.lock().unwrap();
+            push_log(&mut g, &heading);
+            g.phase = heading.clone();
+        }
+        let names: Vec<String> = group.iter().map(|p| p.package.clone()).collect();
+        // to undo it, a press of the button is one update: what changed the packages first took the snapshots of all of it
+        let Some(step) = (system.install)(&names, !since.changed()) else { break };
+        let end = run(step);
+        if j.lock().unwrap().cancel_requested {
+            return;
+        }
+        let (reason, hopeless) = match end {
+            Ok(Some(0)) => continue,
+            // another try would only ask for the password again, or not start either
+            Ok(code @ Some(126 | 127)) => (why(code), true),
+            Err(e) => (e, true),
+            Ok(code) => {
+                let error = error_word(&system.pacman);
+                let g = j.lock().unwrap();
+                let from = g.log.iter().rposition(|l| *l == heading).map_or(0, |i| i + 1);
+                (pacmans_reason(&g.log[from..], &error).unwrap_or_else(|| why(code)), false)
+            }
+        };
+        if !hopeless && group.len() > 1 {
+            tries.extend(group.into_iter().rev().map(|p| vec![p]));
+            continue;
+        }
+        let rest = if hopeless { std::mem::take(&mut tries) } else { vec![] };
+        out.extend(group.into_iter().chain(rest.into_iter().rev().flatten()).map(|p| (p.name, reason.clone())));
+    }
+    if !out.is_empty() {
+        j.lock().unwrap().note = joined_note(os, all, &out);
+    }
+}
+
+/// What stayed out (`out`: each one's name and the reason) of the `all` that joined the operating system, in words: those with
+/// one reason together, and only the reason when it is the same for all of several.
+fn joined_note(os: &str, all: usize, out: &[(String, String)]) -> String {
+    let mut reasons: Vec<(&str, Vec<String>)> = vec![];
+    for (name, reason) in out {
+        match reasons.iter_mut().find(|(r, _)| r == reason) {
+            Some((_, names)) => names.push(name.clone()),
+            None => reasons.push((reason, vec![name.clone()])),
+        }
+    }
+    let some: Vec<String> = reasons.iter().map(|(reason, names)| format!("{} ({reason})", listed(names).0)).collect();
+    match &reasons[..] {
+        _ if out.len() < all => format!("not all that is new in {os} could be installed: {}", some.join("; ")),
+        [(reason, names)] if names.len() > 1 => format!("what is new in {os} could not be installed: {reason}"),
+        _ => format!("what is new in {os} could not be installed: {}", some.join("; ")),
+    }
 }
 
 /// A step as it is started: with the job's cancel file, the download limit for yay, and through Agora's own broker (`own`:
@@ -795,15 +957,21 @@ pub fn run(
     repaint: impl Fn() + Send + Sync + 'static,
     done: impl FnOnce(Status) + Send + 'static,
 ) {
-    run_asking(job, steps, undo, || joined_install(crate::catalog::joined()), repaint, done)
+    let system = System {
+        joined: Box::new(crate::catalog::joined),
+        install: Box::new(joined_install),
+        pacman: "pacman".into(),
+        log: history::LOG.into(),
+    };
+    run_on(job, steps, undo, system, repaint, done)
 }
 
-/// `run`; `joined` is asked what the step of `joined_step` runs when its turn comes (None: nothing).
-fn run_asking(
+/// `run` on the computer given.
+fn run_on(
     job: Shared,
     steps: Vec<Step>,
     undo: Undo,
-    joined: impl Fn() -> Option<Step> + Send + 'static,
+    system: System,
     repaint: impl Fn() + Send + Sync + 'static,
     done: impl FnOnce(Status) + Send + 'static,
 ) {
@@ -826,87 +994,40 @@ fn run_asking(
         if socket.is_some() {
             *own::CURRENT.lock().unwrap() = Some(own::Current { job: j.clone(), cancel: cancel_file.clone(), repaint: repaint.clone() });
         }
-        let mut code = Some(0);
+        let since = Since::now(&system.log);
+        let run = |step: Step| run_step(&j, step, &cancel_file, socket, &repaint);
+        let mut end = Ok(Some(0));
         let last = steps.len().saturating_sub(1);
         for (n, step) in steps.into_iter().enumerate() {
             // cancelled between two steps: the next one never starts
             if j.lock().unwrap().cancel_requested {
                 break;
             }
-            let extra = step.0 == JOINED;
-            let Some(step) = (if extra { joined() } else { Some(step) }) else { continue };
-            if extra {
-                j.lock().unwrap().phase = format!("Installing what is new in {}...", crate::catalog::system_name());
-            }
-            let (prog, args) = ready(step, &cancel_file, socket.is_some());
-            let mut c = Command::new(&prog);
-            if let Some(s) = socket {
-                c.env(broker::ENV, s);
-            }
-            let child = c
-                .args(args)
-                .env("AGORA_SUDO", SUDO_WRAPPER)
-                .env("AGORA_CANCEL_FILE", &cancel_file)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .process_group(0)
-                .spawn();
-            let mut child = match child {
-                Ok(c) => c,
-                Err(e) if extra => {
-                    j.lock().unwrap().without_joined(&format!("could not start {prog}: {e}"));
-                    break;
+            let well = end == Ok(Some(0));
+            if step.0 == JOINED {
+                // one yay run updates the repositories' packages and then the AUR's: when it stopped after the first, what joined
+                // the operating system goes in all the same
+                if well || (since.upgraded() && !update_waits(&system.pacman)) {
+                    install_joined(&j, &system, &since, run);
                 }
-                Err(e) => {
-                    *own::CURRENT.lock().unwrap() = None;
-                    let status = {
-                        let mut g = j.lock().unwrap();
-                        g.status = g.failed(format!("could not start {prog}: {e}"));
-                        g.status.clone()
-                    };
-                    repaint();
-                    done(status);
-                    return;
-                }
-            };
-            j.lock().unwrap().pid = Some(child.id() as i32);
-            // cancelled before the process existed
-            if j.lock().unwrap().cancel_requested {
-                unsafe { libc_killpg(child.id() as i32, 15) };
+                continue;
             }
-            let mut readers = vec![];
-            let mut streams: Vec<Box<dyn Read + Send>> = vec![];
-            if let Some(o) = child.stdout.take() {
-                streams.push(Box::new(o));
-            }
-            if let Some(e) = child.stderr.take() {
-                streams.push(Box::new(e));
-            }
-            for st in streams {
-                readers.push(read_into(st, j.clone(), repaint.clone()));
-            }
-            code = child.wait().ok().and_then(|s| s.code());
-            for r in readers {
-                let _ = r.join();
-            }
-            // the step's programs are gone: a cancel from here on signals nothing (the number may be another program's by then)
-            let mut g = j.lock().unwrap();
-            g.pid = None;
-            if code != Some(0) {
-                if extra {
-                    g.without_joined(&why(code));
-                    code = Some(0);
-                }
+            if !well {
                 break;
             }
-            g.names.step_done();
-            // it ended well: the job is on the next one from here, whatever happens before that one starts (`Job::rest`)
-            if n < last {
-                g.next_step();
+            end = run(step);
+            if end == Ok(Some(0)) {
+                let mut g = j.lock().unwrap();
+                g.names.step_done();
+                // it ended well: the job is on the next one from here, whatever happens before that one starts (`Job::rest`)
+                if n < last {
+                    g.next_step();
+                }
             }
         }
-        *own::CURRENT.lock().unwrap() = None;
+        if socket.is_some() {
+            *own::CURRENT.lock().unwrap() = None;
+        }
         let cancelled = j.lock().unwrap().cancel_requested;
         let status = if cancelled {
             // what the administrator helper could not reach: the build folders in the user's cache, a Flatpak
@@ -919,10 +1040,11 @@ fn run_asking(
             Status::Cancelled
         } else {
             let g = j.lock().unwrap();
-            match code {
-                Some(0) => Status::Done,
-                Some(126) | Some(127) => g.failed(format!("Cancelled: {}", why(code))),
-                _ => g.failed(why(code)),
+            match end {
+                Ok(Some(0)) => Status::Done,
+                Ok(code @ Some(126 | 127)) => g.failed(format!("Cancelled: {}", why(code))),
+                Ok(code) => g.failed(why(code)),
+                Err(e) => g.failed(e),
             }
         };
         let _ = std::fs::remove_file(&cancel_file);
@@ -945,6 +1067,52 @@ fn run_asking(
         repaint();
         done(status);
     });
+}
+
+/// Runs one command of a job to its end and reads what it prints into the job: its exit code (None: a signal ended it), or why
+/// it could not start.
+fn run_step(
+    j: &Shared,
+    step: Step,
+    cancel_file: &Path,
+    socket: Option<&Path>,
+    repaint: &Arc<dyn Fn() + Send + Sync>,
+) -> Result<Option<i32>, String> {
+    let (prog, args) = ready(step, cancel_file, socket.is_some());
+    let mut c = Command::new(&prog);
+    if let Some(s) = socket {
+        c.env(broker::ENV, s);
+    }
+    let child = c
+        .args(args)
+        .env("AGORA_SUDO", SUDO_WRAPPER)
+        .env("AGORA_CANCEL_FILE", cancel_file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn();
+    let mut child = child.map_err(|e| format!("could not start {prog}: {e}"))?;
+    let pid = child.id() as i32;
+    j.lock().unwrap().pid = Some(pid);
+    // cancelled before the process existed
+    if j.lock().unwrap().cancel_requested {
+        unsafe { libc_killpg(pid, 15) };
+    }
+    let mut readers = vec![];
+    if let Some(o) = child.stdout.take() {
+        readers.push(read_into(Box::new(o), j.clone(), repaint.clone()));
+    }
+    if let Some(e) = child.stderr.take() {
+        readers.push(read_into(Box::new(e), j.clone(), repaint.clone()));
+    }
+    let code = child.wait().ok().and_then(|s| s.code());
+    for r in readers {
+        let _ = r.join();
+    }
+    // the step's programs are gone: a cancel from here on signals nothing (the number may be another program's by then)
+    j.lock().unwrap().pid = None;
+    Ok(code)
 }
 
 /// makepkg's settings for Agora's yay runs (YGG-194): the system's, read in makepkg's own order (with `--config` it reads
@@ -1013,8 +1181,12 @@ impl Job {
         (self.rest(steps).to_vec(), self.names.clone())
     }
 
-    /// The end of a job that failed because of `why`: with some of a removal done, also what is gone and what is still there.
+    /// The end of a job that failed because of `why`: with some of a removal done, also what is gone and what is still there;
+    /// of an update, also what it could not install (`note`).
     fn failed(&self, why: String) -> Status {
+        if !self.note.is_empty() {
+            return Status::Failed(format!("{why}. Also, {}", self.note));
+        }
         if !self.names.partly() {
             return Status::Failed(why);
         }
@@ -1022,11 +1194,6 @@ impl Job {
         let (left, more) = listed(&self.names.left.concat());
         let (were, are) = (if many { "were" } else { "was" }, if more { "are" } else { "is" });
         Status::Failed(format!("{why}. {gone} {were} removed; {left} {are} still installed."))
-    }
-
-    /// What joined the operating system could not be installed because of `why`: said, and the update before it stays done.
-    fn without_joined(&mut self, why: &str) {
-        self.note = format!("what is new in {} could not be installed: {why}", crate::catalog::system_name());
     }
 
     /// What this job leaves when it is cancelled, in words; with some of a removal done, by name. The step it was stopped in
@@ -1253,6 +1420,14 @@ mod tests {
         assert_eq!(through_own_broker("pkexec".into(), pac.clone(), false), ("pkexec".to_string(), pac));
     }
 
+    /// A small program for a test, written by another one, so no thread here holds it open for writing (ETXTBSY when it is run).
+    fn program(d: &Path, name: &str, body: &str) -> PathBuf {
+        let (text, program) = (d.join(format!("{name}.txt")), d.join(name));
+        std::fs::write(&text, body).unwrap();
+        assert!(Command::new("install").args(["-m", "755"]).args([&text, &program]).status().unwrap().success());
+        program
+    }
+
     /// The tests of Agora's broker share its running install and its kept helper (process-wide): one at a time.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -1266,13 +1441,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("agora-held-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let script = |name: &str, body: &str| {
-            let text = d.join(format!("{name}.txt"));
-            std::fs::write(&text, body).unwrap();
-            let p = d.join(name);
-            assert!(Command::new("install").args(["-m", "755"]).arg(&text).arg(&p).status().unwrap().success());
-            p.to_string_lossy().into_owned()
-        };
+        let script = |name: &str, body: &str| program(&d, name, body).to_string_lossy().into_owned();
         // a stand-in for `pkexec pkg-root --serve`: counts its starts, answers each request with its arguments and code 7
         let serve = script(
             "pkexec",
@@ -1313,11 +1482,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("agora-own-broker-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let fake = d.join("pkexec");
-        let text = d.join("pkexec.txt");
-        std::fs::write(&text, "#!/bin/sh\necho \"asked: $*\"\nexit 3\n").unwrap();
-        // written by another program, so no thread here holds it open for writing (ETXTBSY when it is run)
-        assert!(Command::new("install").args(["-m", "755"]).arg(&text).arg(&fake).status().unwrap().success());
+        let fake = program(&d, "pkexec", "#!/bin/sh\necho \"asked: $*\"\nexit 3\n");
         let args: Vec<OsString> = ["-E", "pacman", "-U", "--", "/tmp/a.pkg.tar.zst"].iter().map(OsString::from).collect();
         assert_eq!(own::answer(fake.to_str().unwrap(), &args, 42), broker::REFUSED, "no install running");
         let job = queued("x", "X", Op::Install);
@@ -1325,9 +1490,15 @@ mod tests {
         *own::CURRENT.lock().unwrap() = Some(own::Current { job: job.clone(), cancel, repaint: Arc::new(|| {}) });
         assert_eq!(own::answer(fake.to_str().unwrap(), &args, 42), 3, "pkexec's exit code");
         assert_eq!(own::answer(fake.to_str().unwrap(), &[OsString::from("-v")], 42), 0, "no command: nothing to do");
+        // an install without snapshots of its own keeps the word that says so (YGG-353)
+        let (_, words) = ready(joined_install(&["notes".to_string()], false).unwrap(), Path::new("x"), true);
+        let words: Vec<OsString> = words.iter().map(OsString::from).collect();
+        assert_eq!(own::answer(fake.to_str().unwrap(), &words, 42), 3);
         *own::CURRENT.lock().unwrap() = None;
         let log = job.lock().unwrap().log.join("\n");
-        assert!(log.contains("asked: /usr/lib/agora/pkg-root /run/user/1000/agora/x-1.cancel pacman -U -- /tmp/a.pkg.tar.zst"), "{log}");
+        let helper = "asked: /usr/lib/agora/pkg-root /run/user/1000/agora/x-1.cancel";
+        assert!(log.contains(&format!("{helper} pacman -U -- /tmp/a.pkg.tar.zst")), "{log}");
+        assert!(log.contains(&format!("{helper} SNAP_PAC_SKIP=y pacman -S --needed --noconfirm notes")), "{log}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1699,94 +1870,331 @@ mod tests {
         assert_eq!(j.whole(), Some(1.0));
     }
 
-    /// A full update of the tests (YGG-353): its steps, then what is said to have joined the operating system when that is
-    /// asked. The job as it ended, what was done in which order, and every place the bar was at.
-    fn update(steps: Vec<Step>, joined: Option<Step>, log: &Path) -> (Job, String, Vec<Option<f32>>) {
-        let _ = std::fs::remove_file(log);
-        let job = queued("joined", "All updates", Op::UpdateAll);
-        let bar = Arc::new(Mutex::new(vec![]));
-        let (asked, drawn, at) = (log.to_path_buf(), job.clone(), bar.clone());
-        run_asking(
-            job.clone(),
-            steps,
-            Undo::default(),
-            move || {
-                let before = std::fs::read_to_string(&asked).unwrap_or_default();
-                std::fs::write(&asked, before + "asked\n").unwrap();
-                joined.clone()
-            },
-            move || at.lock().unwrap().push(drawn.lock().unwrap().whole()),
-            |_| {},
-        );
-        let j = wait(&job);
-        let did = std::fs::read_to_string(log).unwrap_or_default();
-        let _ = std::fs::remove_file(log);
-        let bar = bar.lock().unwrap().clone();
-        (j, did, bar)
+    /// A computer for the tests of a full update (YGG-353): a folder with a stand-in for pacman, which answers and writes its log
+    /// as the real one does. The file `waits` holds the updates that wait, and `did` what changed packages, in order.
+    struct Computer(PathBuf);
+
+    /// The stand-in. A file `no-NAME` holds what it prints instead of installing that package, `no-update` lets a full update
+    /// end with the update still waiting, `no-lists` before it began, and `no-rights` is a dismissed password box.
+    const PACMAN: &str = r#"#!/bin/sh
+cd "$(dirname "$0")"
+log() { echo "[2026-12-22T10:00:00+0100] $*" >> pacman.log; }
+case "$*" in
+"-Q ?") echo "error: package '?' was not found" >&2; exit 1 ;;
+-Qu) cat waits; exit ;;
+esac
+echo "$*" >> did
+[ ! -e no-rights ] || exit 126
+if [ "$1" = -Syu ]; then
+    log '[PACMAN] synchronizing package lists'
+    [ ! -e no-lists ] || exit 1
+    log '[PACMAN] starting full system upgrade'
+    [ -s waits ] || exit 0
+    [ ! -e no-update ] || exit 1
+    : > waits
+else
+    while [ "$1" != --noconfirm ]; do shift; done
+    shift
+    for name; do [ ! -e "no-$name" ] || { cat "no-$name"; exit 1; }; done
+    for name; do echo "(1/$#) installing $name"; done
+fi
+log '[ALPM] transaction started'
+"#;
+
+    impl Computer {
+        fn new(name: &str) -> Computer {
+            let d = std::env::temp_dir().join(format!("agora-computer-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            let c = Computer(d);
+            c.has("pacman.log", "[2026-12-01T10:00:00+0100] [ALPM] transaction started\n");
+            c.has("waits", "");
+            program(&c.0, "pacman", PACMAN);
+            c
+        }
+
+        fn has(&self, file: &str, text: &str) {
+            std::fs::write(self.0.join(file), text).unwrap();
+        }
+
+        /// A press of Update all: pacman's full update, then the AUR's part, which ends with `aur`; then `joined` is what joined
+        /// the operating system, of which `known` was found before. The job as it ended, what was done in which order, and every
+        /// place the bar was at.
+        fn update(&self, aur: u8, known: &[&str], joined: &[&str]) -> (Job, Vec<String>, Vec<Option<f32>>) {
+            self.has("did", "");
+            let pacman = self.0.join("pacman");
+            let full: Step = ("sh".into(), vec!["-c".into(), format!("'{}' -Syu && exit {aur}", pacman.display())]);
+            let joined: Vec<Joined> =
+                joined.iter().map(|p| Joined { package: p.to_string(), name: p.to_uppercase(), line: String::new() }).collect();
+            let (did, stand_in) = (self.0.join("did"), pacman.to_string_lossy().into_owned());
+            let system = System {
+                joined: Box::new(move || {
+                    let before = std::fs::read_to_string(&did).unwrap();
+                    std::fs::write(&did, before + "asked\n").unwrap();
+                    joined.clone()
+                }),
+                // what Agora asks of its helper, asked of the stand-in
+                install: Box::new(move |names, snapshots| {
+                    let (_, args) = joined_install(names, snapshots)?;
+                    Some((stand_in.clone(), args[2..].to_vec()))
+                }),
+                pacman,
+                log: self.0.join("pacman.log"),
+            };
+            let job = queued("joined", "All updates", Op::UpdateAll);
+            let bar = Arc::new(Mutex::new(vec![]));
+            let (drawn, at) = (job.clone(), bar.clone());
+            let steps = vec![full, joined_step(known.iter().map(|n| n.to_string()).collect())];
+            let moved = move || at.lock().unwrap().push(drawn.lock().unwrap().whole());
+            run_on(job.clone(), steps, Undo::default(), system, moved, |_| {});
+            let j = wait(&job);
+            let did = std::fs::read_to_string(self.0.join("did")).unwrap().lines().map(String::from).collect();
+            let bar = bar.lock().unwrap().clone();
+            assert!(bar.windows(2).all(|w| w[0] <= w[1]), "the bar never goes back: {bar:?}");
+            (j, did, bar)
+        }
+    }
+
+    impl Drop for Computer {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The install of these packages as the stand-in for pacman writes it down, with snapshots of its own or without.
+    fn installs(names: &str, snapshots: bool) -> String {
+        format!("{}pacman -S --needed --noconfirm {names}", if snapshots { "" } else { "SNAP_PAC_SKIP=y " })
     }
 
     /// YGG-353: what joined the operating system is installed after a full update, in the same job. What that is gets asked
     /// only then, because the update may have brought the news, and not at all when the update did not go through.
     #[test]
     fn what_joined_the_system_is_asked_for_after_the_update_and_installed_with_it() {
-        let log = std::env::temp_dir().join(format!("agora-joined-{}", std::process::id()));
-        let step = |text: &str, code: u8| -> Step {
-            let script = format!("echo {text} >> '{}'; echo '(1/2) installing a'; echo '(2/2) installing b'; exit {code}", log.display());
-            ("sh".into(), vec!["-c".into(), script])
-        };
-        for known in [vec!["notes".to_string()], vec![]] {
-            let steps = vec![step("update", 0), joined_step(known.clone())];
-            let (j, did, bar) = update(steps, Some(step("install", 0)), &log);
-            assert_eq!(did, "update\nasked\ninstall\n");
+        let c = Computer::new("joined");
+        for known in [&["notes"][..], &[]] {
+            c.has("waits", "mesa 1-1 -> 2-1\n");
+            let (j, did, _) = c.update(0, known, &["notes", "viewer"]);
+            assert_eq!(did, ["-Syu".to_string(), "asked".into(), installs("notes viewer", false)]);
             assert_eq!((&j.status, j.note.as_str(), j.whole()), (&Status::Done, "", Some(1.0)));
             assert_eq!(j.steps, 1 + known.len(), "it has a share of the bar when some of it is known before");
-            assert!(bar.windows(2).all(|w| w[0] <= w[1]), "the bar never goes back: {bar:?}");
         }
         // most updates bring no news
-        let (j, did, _) = update(vec![step("update", 0), joined_step(vec![])], None, &log);
-        assert_eq!((did.as_str(), &j.status, j.note.as_str()), ("update\nasked\n", &Status::Done, ""));
-        let (j, did, _) = update(vec![step("update", 1), joined_step(vec!["notes".into()])], Some(step("install", 0)), &log);
-        assert_eq!((did.as_str(), &j.status), ("update\n", &Status::Failed("it stopped with an error (code 1)".into())));
+        let (j, did, _) = c.update(0, &[], &[]);
+        assert_eq!((did.join(" ").as_str(), &j.status, j.note.as_str()), ("-Syu asked", &Status::Done, ""));
+        c.has("waits", "mesa 2-1 -> 3-1\n");
+        c.has("no-update", "");
+        let (j, did, _) = c.update(0, &["notes"], &["notes"]);
+        assert_eq!((did.join(" ").as_str(), &j.status), ("-Syu", &Status::Failed("it stopped with an error (code 1)".into())));
     }
 
-    /// YGG-353: an update that went through stays done when what joined the operating system could not be installed after it;
-    /// the job says so, here and among the kept outputs.
+    /// YGG-353: to undo it, a press of Update all is one update: what changes the packages first has snap-pac's snapshots and
+    /// what follows none of its own. When only new packages waited, their install is the first.
     #[test]
-    fn what_joined_the_system_failing_does_not_fail_the_update() {
-        let log = std::env::temp_dir().join(format!("agora-joined-fails-{}", std::process::id()));
-        let sh = |code: u8| -> Step { ("sh".into(), vec!["-c".into(), format!("exit {code}")]) };
-        let nowhere: Step = ("/nowhere/pacman".into(), vec![]);
-        for (install, why) in [
-            (sh(1), "it stopped with an error (code 1)"),
-            (sh(126), "administrator rights were not given"),
-            (nowhere, "could not start /nowhere/pacman: No such file or directory (os error 2)"),
+    fn what_joined_the_system_has_snapshots_only_when_the_update_changed_nothing() {
+        let c = Computer::new("snapshots");
+        c.has("waits", "mesa 1-1 -> 2-1\n");
+        assert_eq!(c.update(0, &[], &["notes"]).1[2..], [installs("notes", false)]);
+        assert_eq!(c.update(0, &[], &["notes"]).1[2..], [installs("notes", true)], "only new packages waited");
+        // the first that goes in by itself has them for the others of its press
+        c.has("no-limbo", "error: failed to commit transaction (conflicting files)\n");
+        let (_, did, _) = c.update(0, &[], &["limbo", "notes", "viewer"]);
+        let tried = [("limbo notes viewer", true), ("limbo", true), ("notes", true), ("viewer", false)];
+        assert_eq!(did[2..], tried.map(|(names, snapshots)| installs(names, snapshots)));
+        // a log that was cleared meanwhile still tells; without one that can be read the install has its own
+        let since = Since::now(&c.0.join("pacman.log"));
+        assert!(!since.changed());
+        c.has("pacman.log", "[2026-12-22T10:00:00+0100] [ALPM] transaction started\n");
+        assert!(since.changed());
+        std::fs::remove_file(c.0.join("pacman.log")).unwrap();
+        assert!(!since.changed() && !since.upgraded());
+    }
+
+    /// YGG-353: one new package that cannot be installed keeps none of the others away. The update stays done, and the job says
+    /// what stayed out with pacman's own reason, here and among the kept outputs.
+    #[test]
+    fn one_new_package_that_cannot_be_installed_keeps_no_other_away() {
+        let c = Computer::new("one-by-one");
+        let os = crate::catalog::system_name();
+        c.has(
+            "no-limbo",
+            "error: failed to commit transaction (conflicting files)\nlimbo: /usr/bin/limbo exists in filesystem (owned by here)\n",
+        );
+        c.has("waits", "mesa 1-1 -> 2-1\n");
+        let (j, did, _) = c.update(0, &["limbo", "notes", "viewer"], &["limbo", "notes", "viewer"]);
+        assert_eq!(did[2..], ["limbo notes viewer", "limbo", "notes", "viewer"].map(|names| installs(names, false)));
+        assert_eq!(j.status, Status::Done);
+        assert_eq!(j.note, format!("not all that is new in {os} could be installed: LIMBO (conflicting files)"));
+        assert!(j.log.iter().any(|l| l == "Installing NOTES by itself..."), "the output says which try it is");
+        let d = c.0.join("jobs");
+        keep_output(&j, &d, 1000);
+        assert_eq!(kept_outputs(&d)[0].title, format!("All updates (updating), finished, but {}", j.note));
+        // those with one reason together
+        let needs = ":: Do you want to skip the above package for this upgrade? [y/N] error: failed to prepare transaction \
+                     (could not satisfy dependencies)\n:: unable to satisfy dependency 'x' required by it\n";
+        c.has("no-notes", needs);
+        c.has("no-gimp", needs);
+        let (j, _, _) = c.update(0, &[], &["limbo", "notes", "viewer", "gimp"]);
+        let out = "LIMBO (conflicting files); NOTES and GIMP (could not satisfy dependencies)";
+        assert_eq!(j.note, format!("not all that is new in {os} could be installed: {out}"));
+        // none of it: by name, or the reason alone when it is one for all of several
+        let none = format!("what is new in {os} could not be installed");
+        let (j, did, _) = c.update(0, &[], &["limbo"]);
+        assert_eq!((did.len(), j.note), (3, format!("{none}: LIMBO (conflicting files)")), "one package is one try");
+        assert_eq!(c.update(0, &[], &["notes", "gimp"]).0.note, format!("{none}: could not satisfy dependencies"));
+        assert_eq!(
+            c.update(0, &[], &["limbo", "gimp"]).0.note,
+            format!("{none}: LIMBO (conflicting files); GIMP (could not satisfy dependencies)")
+        );
+        // no word of pacman's: what is known, and not the reason of the try before it
+        c.has("no-gimp", "");
+        assert_eq!(
+            c.update(0, &[], &["limbo", "gimp"]).0.note,
+            format!("{none}: LIMBO (conflicting files); GIMP (it stopped with an error (code 1))")
+        );
+    }
+
+    /// YGG-353: without administrator rights, or without the helper, no further package is tried, which would ask for the
+    /// password once more each; the update before it stays done.
+    #[test]
+    fn a_refused_password_ends_the_tries() {
+        let c = Computer::new("refused");
+        let refused = move |after: usize| {
+            let (job, done) = (queued("refused", "All updates", Op::UpdateAll), std::cell::Cell::new(0));
+            let joined = ["limbo", "notes", "viewer"].map(|p| Joined { package: p.into(), name: p.to_uppercase(), line: String::new() });
+            let system = System {
+                joined: Box::new(move || joined.to_vec()),
+                install: Box::new(joined_install),
+                pacman: c.0.join("pacman"),
+                log: c.0.join("pacman.log"),
+            };
+            install_joined(&job, &system, &Since::now(&system.log), |_| {
+                done.set(done.get() + 1);
+                Ok(Some(if done.get() > after { 126 } else { 1 }))
+            });
+            let note = job.lock().unwrap().note.clone();
+            (done.get(), note)
+        };
+        let none = format!("what is new in {} could not be installed", crate::catalog::system_name());
+        assert_eq!(refused(0), (1, format!("{none}: administrator rights were not given")));
+        // given for the first tries and not after them
+        let late = "LIMBO (it stopped with an error (code 1)); NOTES and VIEWER (administrator rights were not given)";
+        assert_eq!(refused(2), (3, format!("{none}: {late}")));
+    }
+
+    /// YGG-353: an AUR app that does not build does not keep what joined the operating system away: it goes in when the
+    /// repositories' part of the update is through, and not on a computer where one of their updates still waits. The job says
+    /// that the update stopped, and what could not be installed besides.
+    #[test]
+    fn what_joined_the_system_comes_when_only_the_aurs_part_failed() {
+        let c = Computer::new("aur");
+        let failed = |why: &str| Status::Failed(format!("it stopped with an error (code {why}"));
+        c.has("waits", "mesa 1-1 -> 2-1\n");
+        let (j, did, _) = c.update(4, &["notes"], &["notes"]);
+        assert_eq!(did, ["-Syu".to_string(), "asked".into(), installs("notes", false)]);
+        assert_eq!((&j.status, j.step), (&failed("4)"), 0));
+        let (_, did, _) = c.update(4, &[], &["notes"]);
+        assert_eq!(did[1..], ["asked".to_string(), installs("notes", true)], "the repositories had nothing newer");
+        c.has("no-notes", "error: failed to commit transaction (conflicting files)\n");
+        let (j, _, _) = c.update(4, &[], &["notes"]);
+        let os = crate::catalog::system_name();
+        assert_eq!(j.status, failed(&format!("4). Also, what is new in {os} could not be installed: NOTES (conflicting files)")));
+        // the repositories' part did not go through, or its lists could not be fetched
+        c.has("waits", "mesa 2-1 -> 3-1\n");
+        for file in ["no-update", "no-lists"] {
+            c.has(file, "");
+            let (j, did, _) = c.update(0, &["notes"], &["notes"]);
+            assert_eq!((did.join(" ").as_str(), &j.status), ("-Syu", &failed("1)")), "{file}");
+        }
+        c.has("waits", "");
+        assert_eq!(c.update(0, &["notes"], &["notes"]).1, ["-Syu"], "nothing waits by lists that are not the newest");
+    }
+
+    /// YGG-353: an update waits when pacman lists one that it does not ignore, or cannot read its lists.
+    #[test]
+    fn an_update_of_the_repositories_waits_unless_pacman_ignores_it() {
+        let c = Computer::new("waits");
+        for (said, waits) in [
+            ("", false),
+            ("mesa 1-1 -> 2-1", true),
+            ("mesa 1-1 -> 2-1 [ignored]", false),
+            ("krita 1-1 -> 2-1 [ignored]\nmesa 1-1 -> 2-1", true),
         ] {
-            let (j, _, _) = update(vec![sh(0), joined_step(vec![])], Some(install), &log);
-            assert_eq!(j.status, Status::Done);
-            assert_eq!(j.note, format!("what is new in {} could not be installed: {why}", crate::catalog::system_name()));
-            let d = log.with_extension("jobs");
-            keep_output(&j, &d, 1000);
-            assert_eq!(kept_outputs(&d)[0].title, format!("All updates (updating), finished, but {}", j.note));
-            std::fs::remove_dir_all(&d).unwrap();
+            c.has("waits", said);
+            assert_eq!(update_waits(&c.0.join("pacman")), waits, "{said:?}");
+        }
+        let cannot = program(&c.0, "cannot", "#!/bin/sh\necho \"error: could not read db 'os' (Missing type keyword)\" >&2\nexit 1\n");
+        assert!(update_waits(&cannot));
+        assert!(update_waits(Path::new("/nowhere/pacman")));
+    }
+
+    /// YGG-353: pacman's own short reason, from what the real one printed when an install failed: in English and other
+    /// languages, after a question on the same line, before details that end in brackets too, with brackets inside.
+    #[test]
+    fn a_failed_install_gives_pacmans_own_reason() {
+        let c = Computer::new("reason");
+        let word = |said: &str| error_word(&program(&c.0, "word", &format!("#!/bin/sh\nprintf '{said}' >&2\nexit 1\n")));
+        assert_eq!(word("error: package ?? was not found\\n"), "error:");
+        assert_eq!(word("erreur\u{a0}: le paquet « ? » n’a pas été trouvé\\n\\n"), "erreur\u{a0}:");
+        assert_eq!(word("错误：软件包 ? 未找到\\n"), "错误：");
+        assert_eq!((word("").as_str(), error_word(Path::new("/nowhere/pacman")).as_str()), ("", ""));
+        let reason = |said: &str, word: &str| pacmans_reason(&said.lines().map(String::from).collect::<Vec<_>>(), word);
+        for (said, why) in [
+            (
+                "checking for file conflicts...\nerror: failed to commit transaction (conflicting files)\n\
+                 notes: /usr/bin/notes exists in filesystem (owned by here)\nErrors occurred, no packages were upgraded.",
+                "conflicting files",
+            ),
+            (
+                ":: a-1-1 and b-1-1 are in conflict. Remove b? [y/N] error: unresolvable package conflicts detected\n\
+                 error: failed to prepare transaction (conflicting dependencies)\n:: a-1-1 and b-1-1 are in conflict",
+                "conflicting dependencies",
+            ),
+            (
+                ":: Do you want to skip the above package for this upgrade? [y/N] error: failed to prepare transaction (could not \
+                 satisfy dependencies)\n:: unable to satisfy dependency 'nowhere' required by needs",
+                "could not satisfy dependencies",
+            ),
+            (
+                "error: failed to init transaction (unable to lock database)\nerror: could not lock database: File exists\n  if you're \
+                 sure a package manager is not already\n  running, you can remove /var/lib/pacman/db.lck",
+                "unable to lock database",
+            ),
+            (
+                "error: notes: signature from \"X (key) <x@example.org>\" is invalid\nerror: failed to commit transaction (invalid or \
+                 corrupted package (PGP signature))",
+                "invalid or corrupted package (PGP signature)",
+            ),
+            ("error: target not found: notes", "target not found: notes"),
+        ] {
+            assert_eq!(reason(said, "error:").as_deref(), Some(why));
+        }
+        let german = "Fehler: Der Vorgang konnte nicht durchgeführt werden (In Konflikt stehende Dateien)";
+        assert_eq!(reason(german, "Fehler:").as_deref(), Some("In Konflikt stehende Dateien"));
+        // Catalan ends with a full stop
+        assert_eq!(reason("Error: No s’ha pogut fer (fitxers en conflicte).", "Error:").as_deref(), Some("fitxers en conflicte"));
+        for (said, word) in [("agora pkg-root: refused", "error:"), ("error:", "error:"), ("error: x (y)", "")] {
+            assert_eq!(reason(said, word), None, "{said:?} {word:?}");
         }
     }
 
     /// YGG-353: what joined the operating system is one install of plain names that the root helper accepts, asked of the
-    /// same helper as the update's own steps.
+    /// same helper as the update's own steps; without snapshots of its own the word that says so goes with it.
     #[test]
     fn what_joined_the_system_is_one_install_through_the_same_helper() {
-        let joined = ["saga-git", "gparted"].map(|name| Joined { name: name.into(), description: String::new() });
-        let step = joined_install(joined.to_vec()).unwrap();
-        assert_eq!(step.0, "pkexec");
-        assert_eq!(step.1.join(" "), format!("{ROOT_HELPER} {CANCEL} pacman -S --needed --noconfirm saga-git gparted"));
+        let names = ["saga-git", "gparted"].map(String::from);
         let cancel = "/run/user/1000/agora/_update_-1.cancel";
-        let alone = ready(step.clone(), Path::new(cancel), false);
-        let plan = pkg_root::plan(&alone.1[1..], "1000", &|_| false).expect("pkg-root accepts it");
-        assert_eq!(plan.args, ["-S", "--needed", "--noconfirm", "saga-git", "gparted"]);
-        // with Agora's own broker both ask through the sudo stand-in, so the helper that is kept answers both
-        let (prog, args) = ready(step, Path::new(cancel), true);
-        assert_eq!((prog.as_str(), args.join(" ").as_str()), (SUDO_WRAPPER, "pacman -S --needed --noconfirm saga-git gparted"));
-        assert_eq!(joined_install(vec![]), None);
+        for (snapshots, words) in [(true, "pacman"), (false, "SNAP_PAC_SKIP=y pacman")] {
+            let words = format!("{words} -S --needed --noconfirm saga-git gparted");
+            let step = joined_install(&names, snapshots).unwrap();
+            assert_eq!(step.0, "pkexec");
+            assert_eq!(step.1.join(" "), format!("{ROOT_HELPER} {CANCEL} {words}"));
+            let alone = ready(step.clone(), Path::new(cancel), false);
+            let plan = pkg_root::plan(&alone.1[1..], "1000", &|_| false).expect("pkg-root accepts it");
+            assert_eq!(plan.args, ["-S", "--needed", "--noconfirm", "saga-git", "gparted"]);
+            assert_eq!(plan.no_snapshots, !snapshots);
+            // with Agora's own broker both ask through the sudo stand-in, so the helper that is kept answers both
+            assert_eq!(ready(step, Path::new(cancel), true), (SUDO_WRAPPER.into(), words.split(' ').map(String::from).collect()));
+        }
     }
 
     /// YGG-402: removing an app that has installed add-ons: the add-ons' packages go first, in a pacman call the root helper

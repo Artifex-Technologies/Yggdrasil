@@ -17,6 +17,13 @@ keeps (src/serve.rs): requests on its standard input (`R N` and the arguments, e
 pkg-root, what it prints back as `O N` frames and the exit code as `X CODE`; it ends 15 minutes after the last request, 30
 after it started, or when its input closes.
 
+    pkexec /usr/lib/agora/pkg-root CANCELFILE SNAP_PAC_SKIP=y pacman -S OPTIONS... PACKAGES...
+
+is an install for which snap-pac takes no snapshots: the packages Agora installs after a full update belong to that update, and
+its snapshot is the one to go back to (docs/CONTRACTS.md). It is written as snap-pac's manual has it for sudo, and it is an
+argument because pkexec hands on nothing of the caller's environment. pkg-root takes the word only there, with this value and
+only before a plain `-S`; it sets the variable for that pacman and for the one that takes a cancelled install back.
+
     pkexec /usr/lib/agora/pkg-root CANCELFILE component setup|teardown ID...
 
 runs the operating system's component command (its `packages` integration's `component`, docs/INTEGRATIONS.md) as root:
@@ -73,6 +80,9 @@ relative path, a path with arguments or `..`, no integration), the verb and id c
 nothing of the caller's environment (its arguments, environment and exit code written down), a cancel that stops it (130), and
 through the program itself its refusals before anything of the system is read. The sudo stand-in's tests check which commands
 go through pkg-root (pacman always, the component command's setup and teardown) and which do not.
+
+The install without snapshots: only with `-S`, refused with anything else, and the variable reaches pacman, also the one that
+takes a cancelled install back, and no other install.
 
 The broker (`tests/broker.rs`, with a stand-in pkexec that writes down which program started it): a component command that
 asks itself and through a yay under it gets every request made by one program, the broker; each request's exit code goes

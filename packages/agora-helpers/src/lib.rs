@@ -10,6 +10,11 @@
 //! every 0.25 s: on cancel pacman is stopped (SIGTERM to its group, SIGKILL after 15 s), the packages this run installed are
 //! removed, the package files it downloaded deleted, and the exit code is 130. Nothing else is changed.
 //!
+//!   pkexec /usr/lib/agora/pkg-root CANCELFILE SNAP_PAC_SKIP=y pacman -S ...
+//!
+//! is the same for an install that belongs to a full update just made: snap-pac takes no snapshots around it, so the
+//! newest snapshots stay the update's. Nothing but an install (-S) is run so, and no other variable is taken.
+//!
 //!   pkexec /usr/lib/agora/pkg-root CANCELFILE component setup|teardown ID...
 //!
 //! runs the operating system's component command (its `packages` integration's `component`, Yggdrasil's docs/INTEGRATIONS.md)
@@ -81,20 +86,24 @@ pub fn valid_cancel_file(path: &str, pkexec_uid: &str) -> bool {
     pycompat::normpath(path).starts_with(&base) && !path.contains("..")
 }
 
-/// What will run: pacman's arguments (with -S -y made -Syu), and whether it installs (then a cancel removes what it added).
+/// What will run: pacman's arguments (with -S -y made -Syu), whether it installs (then a cancel removes what it added), and
+/// whether snap-pac is told to take no snapshots.
 #[derive(Debug, PartialEq)]
 pub struct Plan {
     pub args: Vec<String>,
     pub installing: bool,
+    pub no_snapshots: bool,
 }
 
 /// The script's checks, in its order. `argv` is everything after the program's name.
 pub fn plan(argv: &[String], pkexec_uid: &str, is_file: &dyn Fn(&str) -> bool) -> Result<Plan, Refused> {
     let refuse = |m: &str| Err(Refused(m.to_string()));
-    if argv.len() < 4 || argv[1] != "pacman" {
+    let no_snapshots = argv.get(1).is_some_and(|word| word == sudo::NO_SNAPSHOTS);
+    let command = argv.get(1 + usize::from(no_snapshots)..).unwrap_or_default();
+    if command.len() < 3 || command[0] != "pacman" {
         return refuse("usage: pkg-root CANCELFILE pacman OPTIONS... PACKAGES... (or CANCELFILE component setup|teardown ID...)");
     }
-    let (cancel_file, mut args) = (&argv[0], argv[2..].to_vec());
+    let (cancel_file, mut args) = (&argv[0], command[1..].to_vec());
     if !valid_cancel_file(cancel_file, pkexec_uid) {
         return refuse("the cancel file must be in the invoking user's runtime folder");
     }
@@ -150,6 +159,9 @@ pub fn plan(argv: &[String], pkexec_uid: &str, is_file: &dyn Fn(&str) -> bool) -
         args = args.into_iter().filter(|a| a != "-y").map(|a| if a == "-S" { "-Syu".to_string() } else { a }).collect();
         ops = vec!["-Syu"];
     }
+    if no_snapshots && ops != ["-S"] {
+        return refuse("only an install (-S) goes without snapshots");
+    }
     if ops.contains(&"-D") && !options.iter().any(|o| o == "--asdeps" || o == "--asexplicit") {
         return refuse("-D only marks packages as dependencies or explicitly installed");
     }
@@ -161,7 +173,7 @@ pub fn plan(argv: &[String], pkexec_uid: &str, is_file: &dyn Fn(&str) -> bool) -
             }
         }
     }
-    Ok(Plan { args, installing: ops[0] == "-S" || ops[0] == "-U" })
+    Ok(Plan { args, installing: ops[0] == "-S" || ops[0] == "-U", no_snapshots })
 }
 
 /// A component's root steps: `COMMAND setup|teardown ID...`.
@@ -335,7 +347,13 @@ fn exit_of(status: std::process::ExitStatus) -> i32 {
 pub fn run(plan: &Plan, cancel_file: &str) -> Result<i32, String> {
     let before = if plan.installing { installed()? } else { BTreeSet::new() };
     let started = now();
-    let mut c = Command::new("pacman");
+    let pacman = || {
+        let mut c = Command::new("pacman");
+        // its hooks, snap-pac's among them, have its environment
+        c.envs(plan.no_snapshots.then(|| sudo::NO_SNAPSHOTS.split_once('=')).flatten());
+        c
+    };
+    let mut c = pacman();
     c.args(&plan.args);
     own_session(&mut c);
     let mut child = c.spawn().map_err(|e| format!("pacman: {e}"))?;
@@ -353,7 +371,7 @@ pub fn run(plan: &Plan, cancel_file: &str) -> Result<i32, String> {
             use std::io::Write;
             println!("Removing what this install added: {}", newly.join(" "));
             let _ = std::io::stdout().flush();
-            let _ = Command::new("pacman").args(["-Rns", "--noconfirm"]).args(&newly).status();
+            let _ = pacman().args(["-Rns", "--noconfirm"]).args(&newly).status();
         }
         clean_cache(started);
     }

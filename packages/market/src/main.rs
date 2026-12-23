@@ -84,7 +84,7 @@ struct App {
     /// AUR updates a full update holds back (YGG-224), and the packages I answered "keep holding it back" for.
     held_list: Vec<catalog::Update>,
     kept_back: Vec<String>,
-    /// What joined the operating system since this computer was set up: a full update installs it too (YGG-353).
+    /// What is part of the operating system and this computer does not have: a full update installs it too (YGG-353).
     joined: Vec<catalog::Joined>,
     checking: bool,
     last_check: Option<Instant>,
@@ -142,27 +142,58 @@ fn run_in_terminal(script: String, id: String, tx: Sender<Msg>, ctx: egui::Conte
 
 impl App {
     fn new(ctx: &egui::Context) -> App {
-        let (tx, rx) = channel();
         let dark = theme::system_dark();
         let accent = theme::system_accent();
         theme::apply(ctx, dark, accent);
         let mut app = App {
-            pal: theme::palette_for(dark, accent),
+            recent: recent::Recent::load(recent::Recent::path()),
+            repos: catalog::load_repos(),
+            installs: history::load(),
+            online: details::online_allowed(),
+            ..App::bare(theme::palette_for(dark, accent))
+        };
+        app.rebuild(ctx, false);
+        app.refresh_installed(ctx);
+        app.auto_check(ctx);
+        // AGORA_PAGE=tab:Create | categories | updates | sources | detail:krita | search:word (for screenshots and tests)
+        if let Ok(p) = std::env::var("AGORA_PAGE") {
+            let (kind, arg) = p.split_once(':').unwrap_or((p.as_str(), ""));
+            app.page = match kind {
+                "tab" => TABS.iter().find(|t| **t == arg).map(|t| Page::Tab(t)).unwrap_or(Page::Discover),
+                "categories" => Page::Categories,
+                "updates" => Page::Updates,
+                "sources" => Page::Sources,
+                "detail" => app.apps.iter().position(|a| a.id == arg).map(Page::Detail).unwrap_or(Page::Discover),
+                "search" => {
+                    app.search = arg.to_string();
+                    Page::Search
+                }
+                _ => Page::Discover,
+            };
+        }
+        app
+    }
+
+    /// The app before anything is read or asked for (the tests start from here).
+    fn bare(pal: Palette) -> App {
+        let (tx, rx) = channel();
+        App {
+            pal,
             page: Page::Discover,
             history: vec![],
             search: String::new(),
-            recent: recent::Recent::load(recent::Recent::path()),
+            recent: Default::default(),
             recent_hover: false,
             queue: Default::default(),
             catalogs: vec![],
-            repos: catalog::load_repos(),
+            repos: vec![],
             repo_status: vec![],
             apps: vec![],
             name_flags: vec![],
             installed: Installed::default(),
             busy: HashSet::new(),
             jobs: vec![],
-            installs: history::load(),
+            installs: vec![],
             update_list: vec![],
             updates_asked: None,
             held_list: vec![],
@@ -188,28 +219,8 @@ impl App {
             details_loading: HashSet::new(),
             images: HashMap::new(),
             img_loading: HashSet::new(),
-            online: details::online_allowed(),
-        };
-        app.rebuild(ctx, false);
-        app.refresh_installed(ctx);
-        app.auto_check(ctx);
-        // AGORA_PAGE=tab:Create | categories | updates | sources | detail:krita | search:word (for screenshots and tests)
-        if let Ok(p) = std::env::var("AGORA_PAGE") {
-            let (kind, arg) = p.split_once(':').unwrap_or((p.as_str(), ""));
-            app.page = match kind {
-                "tab" => TABS.iter().find(|t| **t == arg).map(|t| Page::Tab(t)).unwrap_or(Page::Discover),
-                "categories" => Page::Categories,
-                "updates" => Page::Updates,
-                "sources" => Page::Sources,
-                "detail" => app.apps.iter().position(|a| a.id == arg).map(Page::Detail).unwrap_or(Page::Discover),
-                "search" => {
-                    app.search = arg.to_string();
-                    Page::Search
-                }
-                _ => Page::Discover,
-            };
+            online: None,
         }
-        app
     }
 
     /// Put the built-in catalog and every enabled repository (from its last download; `download` fetches them again) together.
@@ -661,7 +672,7 @@ impl App {
             addon_of: String::new(),
         };
         if let Some(step) = install::command(&dummy, install::Op::UpdateAll) {
-            let joined = install::joined_step(self.joined.iter().map(|p| p.name.clone()).collect());
+            let joined = install::joined_step(self.joined.iter().map(|p| p.package.clone()).collect());
             self.start_job(
                 ctx,
                 "*update*",
@@ -733,7 +744,7 @@ impl App {
                 if status == install::Status::Done && matches!(op, install::Op::Install | install::Op::Reinstall) {
                     history::record(&id, &name, op.done());
                 }
-                let _ = std::process::Command::new("notify-send").args(["-a", "Agora", "-i", "agora", &text]).status();
+                notify(&text);
                 let _ = tx.send(Msg::Finished(id));
                 ctx_b.request_repaint();
             },
@@ -1308,7 +1319,7 @@ impl App {
         ui.add_space(8.0);
         if !self.joined.is_empty() {
             self.section(ui, &format!("New in {}", catalog::system_name()), None);
-            joined_list(ui, &self.pal, self.catalogs.first().map_or(&[], |c| &c.apps), &self.joined);
+            joined_list(ui, &self.pal, &self.joined);
         }
         let mine = catalog::with_updates(&self.apps, &self.installed);
         if !mine.is_empty() {
@@ -2311,20 +2322,33 @@ fn update_button(updates: usize, joined: usize) -> Option<&'static str> {
     }
 }
 
-/// What joined the operating system since this computer was set up, a line each: the app as the system's own catalog (`own`)
-/// has it, else the package.
-fn joined_list(ui: &mut egui::Ui, pal: &Palette, own: &[Entry], joined: &[catalog::Joined]) {
-    let what = "These came to the system after this computer was set up. The next update installs them too; one that you remove \
-                afterwards stays away.";
+/// What is part of the operating system and this computer does not have, a line each.
+fn joined_list(ui: &mut egui::Ui, pal: &Palette, joined: &[catalog::Joined]) {
+    let what = format!(
+        "These belong to {} and this computer does not have them. The next update installs them too; one that you remove afterwards \
+         stays away.",
+        catalog::system_name()
+    );
     ui.label(RichText::new(what).size(12.5).color(pal.dim));
     ui.add_space(4.0);
     for p in joined {
-        let (name, line) = p.shown(own);
         ui.horizontal(|ui| {
-            ui.add_sized([260.0, 20.0], egui::Label::new(RichText::new(name).size(13.0)));
-            ui.add(egui::Label::new(RichText::new(line).size(12.0).color(pal.dim)).truncate());
+            ui.add_sized([260.0, 20.0], egui::Label::new(RichText::new(&p.name).size(13.0)));
+            ui.add(egui::Label::new(RichText::new(&p.line).size(12.0).color(pal.dim)).truncate());
         });
     }
+}
+
+/// Tells the desktop.
+#[cfg(not(test))]
+fn notify(text: &str) {
+    let _ = std::process::Command::new("notify-send").args(["-a", "Agora", "-i", "agora", text]).status();
+}
+
+/// In the tests: kept for them, and the desktop they run on is told nothing.
+#[cfg(test)]
+fn notify(text: &str) {
+    tests::TOLD.lock().unwrap().push(text.to_string());
 }
 
 fn main() -> eframe::Result {
@@ -2375,6 +2399,8 @@ fn desktop_id(e: &Entry) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::egui;
+
     /// YGG-503: every text on Agora's amber-tinted panels reads at 4.5:1 on the tint as drawn over the page, in both styles.
     #[test]
     fn the_amber_panels_read_in_both_styles() {
@@ -2467,30 +2493,85 @@ mod tests {
         assert_eq!(super::update_button(0, 1), Some("Install what is new"));
     }
 
-    /// YGG-353: each package that joined the operating system is a line: the app of the system's catalog or the package's own
-    /// words, cut where the page ends.
-    #[test]
-    fn what_joined_the_system_is_listed_a_line_each() {
+    /// What `notify` was given.
+    pub static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+
+    /// An Agora that looked for updates and found that these packages joined the operating system.
+    fn found(joined: &[(&str, &str, &str)]) -> super::App {
         use super::*;
-        let own = catalog::parse_catalog(catalog::SAMPLE, "Sample", true).unwrap().apps;
-        let krita = own.iter().find(|e| e.id == "krita").unwrap();
-        let long = "a description of many words ".repeat(20);
-        let joined = [("krita", "the package's own words"), ("libexample", long.as_str())];
-        let joined = joined.map(|(name, description)| catalog::Joined { name: name.into(), description: description.into() });
-        let ctx = egui::Context::default();
-        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 500.0));
-        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-        let mut out = ctx.run_ui(input, |ui| joined_list(ui, &theme::palette_with(true, None, false), &own, &joined));
+        let joined =
+            joined.iter().map(|(p, name, line)| catalog::Joined { package: (*p).into(), name: (*name).into(), line: (*line).into() });
+        let mut app = App::bare(theme::palette_with(true, None, false));
+        app.tx.send(Msg::Updates(catalog::Found { joined: joined.collect(), ..Default::default() })).unwrap();
+        app.receive(&egui::Context::default());
+        app
+    }
+
+    /// One frame of the Updates page, 700 wide: its texts, with where each is and whether it was cut.
+    fn updates_page(ctx: &egui::Context, app: &mut super::App, events: Vec<egui::Event>) -> Vec<(String, egui::Rect, bool)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 500.0));
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| app.page_updates(ui, ctx));
         out.textures_delta.clear();
         let texts = out.shapes.iter().filter_map(|s| match &s.shape {
-            egui::Shape::Text(t) => Some(t),
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect(), t.galley.elided)),
             _ => None,
         });
-        let texts: Vec<_> = texts.collect();
-        assert!(texts.iter().all(|t| t.visual_bounding_rect().right() <= screen.right()), "nothing past the page's edge");
-        let said: Vec<&str> = texts.iter().skip(1).map(|t| t.galley.text()).collect();
-        assert_eq!(said, [krita.name.as_str(), krita.subtitle.as_str(), "libexample", long.as_str()]);
-        assert!(texts[4].galley.elided && !texts[2].galley.elided);
+        texts.collect()
+    }
+
+    /// YGG-353: the Updates page lists what a look for updates found to have joined the operating system, a line each, cut
+    /// where the page ends.
+    #[test]
+    fn what_joined_the_system_is_listed_a_line_each() {
+        let long = "a description of many words ".repeat(20);
+        let mut app = found(&[("notes-git", "Notes", "Text in tabs"), ("libexample", "libexample", &long)]);
+        let texts = updates_page(&egui::Context::default(), &mut app, vec![]);
+        assert!(texts.iter().all(|(_, at, _)| at.right() <= 700.0), "nothing past the page's edge");
+        let head = format!("New in {}", super::catalog::system_name());
+        let group = texts.iter().position(|(t, ..)| *t == head).expect("the group's head");
+        let lines: Vec<_> = texts[group + 2..].iter().map(|(t, _, cut)| (t.as_str(), *cut)).collect();
+        assert_eq!(lines, [("Notes", false), ("Text in tabs", false), ("libexample", false), (long.as_str(), true)]);
+    }
+
+    /// YGG-353: the page's button runs one job: the full update, then what joined the operating system.
+    #[test]
+    fn the_updates_button_installs_what_joined_the_system_too() {
+        use super::*;
+        let mut app = found(&[("notes-git", "Notes", "Text in tabs")]);
+        // another job runs, so the press only puts the update in line behind it
+        let other = install::queued("other", "Other", install::Op::Install);
+        other.lock().unwrap().status = install::Status::Running;
+        app.jobs.push(other);
+        let ctx = egui::Context::default();
+        let at = updates_page(&ctx, &mut app, vec![]).iter().find(|(t, ..)| t == "Install what is new").expect("the button").1.center();
+        let button = |pressed| {
+            let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+            vec![egui::Event::PointerButton { pos: at, button, pressed, modifiers }]
+        };
+        for events in [vec![egui::Event::PointerMoved(at)], button(true), button(false)] {
+            updates_page(&ctx, &mut app, events);
+        }
+        let steps = app.queue.next(&[]).expect("the update waits its turn").steps;
+        assert_eq!((steps[0].0.as_str(), &steps[1..]), ("yay", &[install::joined_step(vec!["notes-git".into()])][..]));
+    }
+
+    /// YGG-353: what an update could not install of it is on its card and in the notification of its end.
+    #[test]
+    fn what_could_not_be_installed_is_said_on_the_card_and_to_the_desktop() {
+        use super::*;
+        let note = "not all that is new in OS could be installed: Limbo (conflicting files)";
+        let mut app = App::bare(theme::palette_with(true, None, false));
+        let ctx = egui::Context::default();
+        let job = install::queued("*update*", "The tests' updates", install::Op::UpdateAll);
+        job.lock().unwrap().note = note.into();
+        app.launch(&ctx, install::Pending { job: job.clone(), steps: vec![("true".into(), vec![])], undo: Default::default() });
+        app.jobs.push(job);
+        // sent once the desktop was told
+        assert!(matches!(app.rx.recv_timeout(Duration::from_secs(5)), Ok(Msg::Finished(_))));
+        assert!(TOLD.lock().unwrap().contains(&format!("The tests' updates completed, but {note}")));
+        let texts = updates_page(&ctx, &mut app, vec![]);
+        assert!(texts.iter().any(|(t, ..)| *t == format!("The update is done, but {note}")), "{texts:?}");
     }
 
     #[test]
