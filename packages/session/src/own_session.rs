@@ -8,6 +8,9 @@
 //! that last worked (safe.rs). Its log: the user journal, `journalctl --user -t yggdrasil-compositor-session -t
 //! yggdrasil-compositor`.
 //!
+//! logind refuses that restart while a program holds it, which yggdrasil-logout looks for before it ends the session; one that
+//! began since is waited for here (`power`).
+//!
 //! For a test from inside another desktop: YGGDRASIL_COMPOSITOR (a stand-in for the compositor), YGGDRASIL_SYSTEMCTL (a stand-in for the system's `systemctl reboot|poweroff`),
 //! YGGDRASIL_OWN_PANEL (this session's own panel build) and YGGDRASIL_SESSION_TEST=1 (the user manager is left alone: the
 //! session's units are not stopped at the end).
@@ -24,9 +27,12 @@
 //! `--check` lists what it would set and start and starts nothing.
 
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+use yggdrasil_conf::hold::{self, What};
 
 const ME: &str = "yggdrasil-compositor-session";
 const NVIDIA: &str = "/proc/driver/nvidia/version";
@@ -257,6 +263,65 @@ pub fn check_text(nvidia: bool, own_panel: Option<&Path>, compositor: &str) -> S
     out
 }
 
+/// How often the end of a hold is looked for.
+const LOOK: Duration = Duration::from_secs(2);
+
+/// Restarts or shuts down (`what`), now that the session has ended. When a hold that came in between refuses it, nobody may stand
+/// at a login screen without a word, with the computer still on: this waits, says so on the console the compositor has given back
+/// and in the journal (`say`), and tries again when nothing holds any more. The login session lasts as long as this program, and
+/// with it an update that was started in it. An update is waited for to its end (its hold goes with its process), any other
+/// program for ten minutes. YGGDRASIL_HOLD_PATIENCE: that time in seconds, for a test.
+pub fn power(what: &str, say: fn(&str)) {
+    say(&format!("{what}, now that the session has ended"));
+    let systemctl = var("YGGDRASIL_SYSTEMCTL").unwrap_or_else(|| "systemctl".into());
+    let patience = Duration::from_secs(var("YGGDRASIL_HOLD_PATIENCE").and_then(|s| s.to_str()?.parse().ok()).unwrap_or(600));
+    // one line on the console, written over the last when it says something new
+    let mut last = String::new();
+    let mut show = |line: String| {
+        if line != last {
+            print!("\r\x1b[K{line}");
+            let _ = std::io::stdout().flush();
+            last = line;
+        }
+    };
+    let start = Instant::now();
+    let mut refused = 0;
+    let why = 'refused: loop {
+        if Command::new(&systemctl).arg(what).status().is_ok_and(|s| s.success()) {
+            return;
+        }
+        let Some(mut held) = hold::first(What::Shutdown) else {
+            refused += 1;
+            if refused == 3 {
+                break hold::why(&None);
+            }
+            std::thread::sleep(LOOK);
+            continue;
+        };
+        say(&format!("{what} waits: {}", held.says()));
+        let mut free = 0;
+        // (an update may be several transactions, with a moment between them in which nothing holds)
+        while free < 2 {
+            show(format!("{} {}", held.says(), hold::when_done(what)));
+            if !held.update && start.elapsed() > patience {
+                break 'refused held.says();
+            }
+            std::thread::sleep(LOOK);
+            match hold::first(What::Shutdown) {
+                Some(h) => (held, free) = (h, 0),
+                None => free += 1,
+            }
+        }
+        if held.update && hold::update_broke_off() {
+            break "The update did not finish. Start it again first.".to_string();
+        }
+    };
+    say(&format!("{what} given up: {why}"));
+    show(format!("{why} The computer stays on.\n"));
+    // the login screen takes the console next: time to read it
+    std::thread::sleep(patience.min(Duration::from_secs(20)));
+}
+
 /// The session: the compositor with its autostart, then what comes after it.
 pub fn main() -> ! {
     let asked = std::env::args().nth(1);
@@ -339,9 +404,7 @@ pub fn main() -> ! {
         let _ = std::fs::remove_file(&after_file);
     }
     if let After::Systemctl(what) = after(asked.as_deref()) {
-        say(&format!("{what}, now that the session has ended"));
-        let systemctl = var("YGGDRASIL_SYSTEMCTL").unwrap_or_else(|| "systemctl".into());
-        let _ = Command::new(systemctl).arg(what).status();
+        power(what, say);
     }
     std::process::exit(0)
 }

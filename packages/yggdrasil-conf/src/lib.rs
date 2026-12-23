@@ -20,6 +20,7 @@ pub mod display;
 pub mod dock;
 pub mod fonts;
 pub mod greeter;
+pub mod hold;
 pub mod integrations;
 pub mod keep_running;
 pub mod keyboard;

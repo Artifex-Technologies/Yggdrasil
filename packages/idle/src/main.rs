@@ -36,6 +36,7 @@ use wayland_protocols::ext::idle_notify::v1::client::{
     ext_idle_notification_v1::{self, ExtIdleNotificationV1},
     ext_idle_notifier_v1::ExtIdleNotifierV1,
 };
+use yggdrasil_conf::hold;
 
 fn state_dir() -> std::path::PathBuf {
     yggdrasil_conf::dirs::state()
@@ -101,6 +102,8 @@ pub struct App {
     /// The largest mark that has fired since the user was last active, and when.
     longest: Option<(u32, Instant)>,
     done: HashMap<Step, bool>,
+    /// A sleep that something held or logind refused, and when it is tried again (`stays_awake`).
+    later: Option<(Step, Instant)>,
     /// The screensaver while it runs (it ends when the user is back).
     screensaver: Option<std::process::Child>,
     /// The lights were told to go off and not yet to come back.
@@ -200,6 +203,7 @@ impl Dispatch<ExtIdleNotificationV1, u32> for App {
                 if let Some((m, _)) = app.longest.take() {
                     log(&format!("active again (had been idle {}s or more)  {}", m, context()));
                     app.done.clear();
+                    app.later = None;
                 }
             }
             _ => {}
@@ -216,13 +220,24 @@ impl App {
         let inh = inhibitors();
         let what: Vec<&str> = inh.iter().map(|(_, w)| w.as_str()).collect();
         if blocked_by_inhibitors(step, &what) {
-            log(&format!("{} held back: {}", step.name(), inh.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>().join(", ")));
+            let who = inh.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>().join(", ");
+            // an update or a copy holds only the sleep, so it is made up for; a film holds every step, and when it ends somebody
+            // is likely still there
+            if policy::sleeps(step) && !blocked_by_inhibitors(Step::Lock, &what) {
+                self.stays_awake(step, &who);
+            } else {
+                self.later = None;
+                log(&format!("{} held back: {who}", step.name()));
+            }
             return;
         }
         if self.done.insert(step, true).is_some() {
             return;
         }
-        log(&format!("doing {}", step.name()));
+        let again = self.later.take_if(|(s, _)| *s == step);
+        if again.is_none() {
+            log(&format!("doing {}", step.name()));
+        }
         if policy::hides_pointer(step) && self.pointer_was.is_none() {
             // the pointer is drawn above everything (its own plane), so the dim and black covers never darken it: the compositor hides
             // an unmoved pointer once it has been still this long, and it has been still for the whole idle time already
@@ -250,12 +265,14 @@ impl App {
                 Some(p) => p.set(&self.globals, &self.qh, false),
                 None => log("cannot turn the displays off: the compositor lacks output-power management"),
             },
-            Step::Suspend => {
-                run("systemctl", &["suspend"]);
-            }
-            Step::Hibernate => {
-                run("systemctl", &["hibernate"]);
-            }
+            Step::Suspend | Step::Hibernate => match hold::sleep(step.name()) {
+                Ok(()) if again.is_some() => log(&format!("{}, now that nothing holds it", step.name())),
+                Ok(()) => {}
+                Err(held) => {
+                    self.later = again;
+                    self.stays_awake(step, &hold::why(&held));
+                }
+            },
             Step::Dim => match self.dimmer.as_mut() {
                 Some(d) => d.show(&self.globals, &self.qh, dim::alpha_for(self.conf.dim_level)),
                 None => log("cannot dim: the compositor lacks layer-shell or viewporter"),
@@ -266,6 +283,25 @@ impl App {
             },
         }
     }
+
+    /// A sleep that a program holds or that logind refused: the computer stays awake. It is locked as the sleep would have locked
+    /// it, and the sleep is tried again every minute until it goes or somebody is back. The log says it once.
+    fn stays_awake(&mut self, step: Step, why: &str) {
+        self.done.remove(&step);
+        let again = var_secs("YGGDRASIL_IDLE_AGAIN").unwrap_or(60);
+        let before = self.later.replace((step, Instant::now() + Duration::from_secs(again)));
+        if before.is_none_or(|(s, _)| s != step) {
+            log(&format!("{} held back: {why} (tried again every minute)", step.name()));
+        }
+        if self.done.insert(Step::Lock, true).is_none() {
+            run("loginctl", &["lock-session"]);
+        }
+    }
+}
+
+/// A time in seconds from the environment, for a test that cannot wait as long.
+fn var_secs(name: &str) -> Option<u64> {
+    std::env::var(name).ok()?.parse().ok()
 }
 
 fn read_conf() -> (Config, Option<std::time::SystemTime>) {
@@ -353,6 +389,7 @@ fn main() {
         qh: qh.clone(),
         longest: None,
         done: HashMap::new(),
+        later: None,
         screensaver: None,
         lights_out: false,
         pointer_was: None,
@@ -381,6 +418,9 @@ fn main() {
             }
             let _ = conn.flush();
             SLEEP_SCREENS_DONE.store(true, Ordering::SeqCst);
+        }
+        if let Some((step, _)) = app.later.filter(|(_, at)| Instant::now() >= *at) {
+            app.perform(step);
         }
         let animating = app.dimmer.as_ref().map(|d| d.animating() || d.alpha > 0.0 && !d.is_shown()).unwrap_or(false);
         if let Some(guard) = conn.prepare_read() {
@@ -426,6 +466,7 @@ fn main() {
                     ));
                     app.conf = new;
                     app.done.clear();
+                    app.later = None;
                     app.longest = None;
                 }
             }

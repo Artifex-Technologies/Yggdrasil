@@ -4,7 +4,8 @@
 //!                           unplugged (~/.config/yggdrasil/power.conf: plugged_in = performance, on_battery = balanced by
 //!                           default; `keep` leaves it alone), and every few seconds writes the bar add-on's JSON
 //!                           (~/.local/state/yggdrasil/battery/bar.json, read by yggdrasil-battery.conf) when it changed, and warns
-//!                           when the battery runs low (20 %, 10 %; at 5 % the computer sleeps a minute later unless plugged in).
+//!                           when the battery runs low (20 %, 10 %; at 5 % the computer sleeps a minute later unless plugged in;
+//!                           while a program holds that, an update say, it says so once and tries again every minute).
 //!                           Writes "off" and stops on a computer with no battery.
 //!   battery press ID        a press on the drop-down: profile:NAME (power-profiles-daemon) or limit:N (through pkexec)
 //!   battery json            the battery for Settings > Power: {"present", "percent", "status", "time", "health", "cycles", "limit"}
@@ -15,6 +16,7 @@
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use yggdrasil_conf::hold;
 use yggdrasil_conf::power_supply::plugged_in;
 
 pub const SAVED_LIMIT: &str = "/etc/yggdrasil/charge-limit";
@@ -285,6 +287,8 @@ fn notify(urgency: &str, title: &str, body: &str) {
 pub struct Low {
     pub warned: u32,
     pub sleep_at: Option<Instant>,
+    /// That sleep was refused (a program holds it), which has been said.
+    pub refused: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -317,6 +321,12 @@ impl Low {
             }
         }
         LowAct::Nothing
+    }
+
+    /// The sleep was refused: once more in a minute, for as long as the battery lasts. True the first time, which is when to say so.
+    pub fn refused(&mut self, now: Instant) -> bool {
+        self.sleep_at = Some(now + Duration::from_secs(60));
+        !std::mem::replace(&mut self.refused, true)
     }
 }
 
@@ -377,7 +387,12 @@ fn watch() -> i32 {
                     notify("critical", "Battery almost empty", "The computer goes to sleep in a minute unless it is plugged in.")
                 }
                 LowAct::Sleep => {
-                    let _ = std::process::Command::new("systemctl").arg("suspend").status();
+                    if let Err(held) = hold::sleep("suspend") {
+                        if low.refused(Instant::now()) {
+                            let why = hold::why(&held);
+                            notify("critical", "The computer stays awake", &format!("{why} The battery is almost empty: plug in now."));
+                        }
+                    }
                 }
                 LowAct::Nothing => {}
             }
@@ -616,6 +631,24 @@ mod tests {
         // plugged in: it starts over
         assert_eq!(low.step(false, 4, t), LowAct::Nothing);
         assert_eq!(low.step(true, 15, t), LowAct::Warn(20));
+    }
+
+    #[test]
+    fn a_refused_sleep_is_tried_again_each_minute_and_said_once() {
+        let t = Instant::now();
+        let s = |n: u64| t + Duration::from_secs(n);
+        let mut low = Low::default();
+        assert_eq!(low.step(true, 5, t), LowAct::Warn(5));
+        assert_eq!(low.step(true, 5, s(60)), LowAct::Sleep);
+        assert!(low.refused(s(60)));
+        assert_eq!(low.step(true, 4, s(63)), LowAct::Nothing);
+        assert_eq!(low.step(true, 4, s(120)), LowAct::Sleep);
+        assert!(!low.refused(s(120)), "not every minute");
+        // plugged in: all of it is over, and the next time it is said again
+        assert_eq!(low.step(false, 4, s(130)), LowAct::Nothing);
+        assert_eq!(low.step(true, 4, s(140)), LowAct::Warn(5));
+        assert_eq!(low.step(true, 4, s(200)), LowAct::Sleep);
+        assert!(low.refused(s(200)));
     }
 
     #[test]

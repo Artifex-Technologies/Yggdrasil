@@ -5,7 +5,8 @@
 //! - still closed after `lid_sleep` seconds (300 by default; 0 = never): the computer sleeps. With `lid_hibernate` set (1800 by
 //!   default, counted from closing; 0 = never) it is logind's suspend-then-hibernate, which wakes the computer once to hibernate
 //!   when the system's HibernateDelaySec has passed (Settings keeps that at lid_hibernate - lid_sleep, through the battery
-//!   helper); a `lid_hibernate` no later than `lid_sleep` hibernates straight away;
+//!   helper); a `lid_hibernate` no later than `lid_sleep` hibernates straight away. While a program holds sleep (an update of
+//!   programs) logind refuses: the computer stays awake, locked, and it is tried again every minute;
 //! - opened: whatever was still to come is called off;
 //! - docked (an external screen, logind's Docked): only the lock, the computer stays awake.
 //!
@@ -14,6 +15,8 @@
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use yggdrasil_conf::hold::{self, What};
 
 /// What to do with the lid, from idle.conf (seconds).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,7 +66,12 @@ pub struct Lid {
     closed_at: Option<Instant>,
     locked: bool,
     slept: bool,
+    /// When logind last refused the sleep, since the lid closed or the computer last slept.
+    refused: Option<Instant>,
 }
+
+/// How long after a refused sleep it is tried again.
+const AGAIN: Duration = Duration::from_secs(60);
 
 impl Lid {
     /// One reading: the lid closed or not, docked or not, at `now`.
@@ -78,6 +86,9 @@ impl Lid {
             return Act::Lock;
         }
         if docked || self.slept || c.sleep == 0 || now.duration_since(at) < Duration::from_secs(c.sleep.into()) {
+            return Act::Nothing;
+        }
+        if self.refused.is_some_and(|t| now.duration_since(t) < AGAIN) {
             return Act::Nothing;
         }
         self.slept = true;
@@ -96,7 +107,14 @@ impl Lid {
         if self.closed_at.is_some() {
             self.closed_at = Some(now);
             self.slept = false;
+            self.refused = None;
         }
+    }
+
+    /// The computer did not sleep. True the first time, which is when to say so.
+    pub fn refused(&mut self, now: Instant) -> bool {
+        self.slept = false;
+        self.refused.replace(now).is_none()
     }
 }
 
@@ -160,10 +178,18 @@ pub fn spawn(conf: PathBuf) {
                         Act::Hibernate => "Hibernate",
                         _ => "SuspendThenHibernate",
                     };
-                    crate::log(&format!("lid: closed {} s, {method}", c.sleep));
+                    if lid.refused.is_none() {
+                        crate::log(&format!("lid: closed {} s, {method}", c.sleep));
+                    }
                     // returns once the computer is awake again
-                    let _ = mgr.call_method(method, &(false,));
-                    lid.woke(Instant::now());
+                    if mgr.call_method(method, &(false,)).is_ok() {
+                        lid.woke(Instant::now());
+                    } else if lid.refused(Instant::now()) {
+                        let why = hold::why(&hold::first(What::Sleep));
+                        crate::log(&format!("lid: {method} refused, locked instead and tried again every minute: {why}"));
+                        // the sleep would have locked it, whatever lid_lock says
+                        let _ = std::process::Command::new("loginctl").arg("lock-session").status();
+                    }
                 }
             }
             std::thread::sleep(Duration::from_secs(1));
@@ -227,6 +253,33 @@ mod tests {
         lid.woke(t + Duration::from_secs(1000));
         assert_eq!(lid.step(&c, true, false, t + Duration::from_secs(1200)), Act::Nothing);
         assert_eq!(lid.step(&c, true, false, t + Duration::from_secs(1300)), Act::SuspendThenHibernate);
+    }
+
+    /// A hold on sleep (an update): refused at once, so the computer is awake and the lid still closed.
+    #[test]
+    fn a_refused_sleep_is_tried_again_every_minute_until_it_goes() {
+        let t = Instant::now();
+        let s = |n: u64| t + Duration::from_secs(n);
+        let c = LidConf::default();
+        let mut lid = Lid::default();
+        lid.step(&c, true, false, s(0));
+        assert_eq!(lid.step(&c, true, false, s(300)), Act::SuspendThenHibernate);
+        assert!(lid.refused(s(300)), "said once");
+        assert_eq!(lid.step(&c, true, false, s(301)), Act::Nothing);
+        assert_eq!(lid.step(&c, true, false, s(359)), Act::Nothing);
+        assert_eq!(lid.step(&c, true, false, s(360)), Act::SuspendThenHibernate);
+        assert!(!lid.refused(s(360)));
+        assert_eq!(lid.step(&c, true, true, s(500)), Act::Nothing, "docked meanwhile: it stays awake");
+        assert_eq!(lid.step(&c, true, false, s(501)), Act::SuspendThenHibernate);
+        // it slept and woke with the lid closed: the whole time again, and a later refusal is said again
+        lid.woke(s(1000));
+        assert_eq!(lid.step(&c, true, false, s(1299)), Act::Nothing);
+        assert_eq!(lid.step(&c, true, false, s(1300)), Act::SuspendThenHibernate);
+        assert!(lid.refused(s(1300)));
+        // opened: nothing is left of it
+        lid.step(&c, false, false, s(1310));
+        assert_eq!(lid.step(&c, true, false, s(1320)), Act::Lock);
+        assert_eq!(lid.step(&c, true, false, s(1400)), Act::Nothing);
     }
 
     #[test]

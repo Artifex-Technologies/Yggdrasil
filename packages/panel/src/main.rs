@@ -33,6 +33,7 @@ mod paint;
 mod previews;
 mod quick;
 mod shell;
+mod sleep;
 mod slideshow;
 mod snwatcher;
 mod stats;
@@ -3889,8 +3890,8 @@ impl State {
             StartAct::Cover => return,
             StartAct::Power(p) => match p {
                 PowerAct::Lock => run(&["loginctl", "lock-session"]),
-                PowerAct::Sleep => run(&["systemctl", "suspend"]),
-                PowerAct::Hibernate => run(&["systemctl", "hibernate"]),
+                PowerAct::Sleep => sleep::go("suspend"),
+                PowerAct::Hibernate => sleep::go("hibernate"),
                 // asks first, with a countdown
                 PowerAct::Logout | PowerAct::Restart | PowerAct::Shutdown => self.start_confirm(p),
             },

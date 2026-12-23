@@ -25,6 +25,35 @@ the folders of the icon packs in use (inotify), and takes up a package's burst o
 Folders that are not there yet (Flatpak before its first app) are waited for. Past the inotify watch limit the panel says so
 once in its log and looks every 4 s instead.
 
+## A restart while programs are updated
+
+Restart, Shut down and Log out ask first, with a countdown, and then `yggdrasil-logout` closes the programs and ends the
+session. A computer switched off in the middle of an update may not start any more, so before it closes the first window it
+asks logind whether a program holds the shutdown. Then it closes nothing yet, and a box says what is going on:
+
+- **An update** ("Programs are being updated", how far it is when the operating system says so, "The computer restarts when it
+  is done."). When nothing has held for eight seconds the computer restarts by itself, so I can choose Restart and walk away.
+- **Another program** that keeps the computer on is named with its own words, cut short and without control characters.
+- **Cancel** (or Escape) leaves everything as it is. **Restart anyway** says what it can do to the computer, asks for an
+  administrator's password, and goes past the hold; **Log out anyway** needs no password, since the system itself holds back no
+  log-out. Restart, Shut down or Log out chosen again meanwhile takes the first one's place.
+- **An update that broke off** (pacman's log ends in one that failed or never finished) is the one case that does not go on by
+  itself: that restart may be the one that does not come back, so the box asks.
+- **Logging out** waits for an update too (one started from the desktop ends with the session) and for my own programs that
+  hold the shutdown, such as a copy. What the system itself is doing goes on without the session, so that is not waited for.
+
+A logind that does not answer within two seconds holds nobody up. The box is `yggdrasil-polkit --wait`, so it is there without
+the panel, in Safe Mode, too; should it not open, a notification says the same. An update that begins only after the session has
+ended is waited for on the console before the computer restarts (`yggdrasil-compositor-session`); there any other program is
+given ten minutes.
+
+**Sleep** and **Hibernate** are refused while something holds them. A notification says why, and nothing waits. The idle watch
+and a closed lid lock the computer instead and try again every minute (`packages/idle/README.md`).
+
+Tests: `packages/compositor/tests/hold.rs`, `packages/session/tests/own_session.rs`, `packages/yggdrasil-conf/tests/hold.rs`, all
+with a made-up logind. What broke off after pacman's own part, in its last hooks (a start-up image that could not be made), is
+not known here.
+
 ## Idle when nothing happens
 
 No timer ticks, no program is started, nothing is looked at. The panel's short timers run only during what they are for (a

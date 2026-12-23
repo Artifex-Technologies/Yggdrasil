@@ -32,6 +32,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+use yggdrasil_conf::hold::{self, What};
+
 use crate::known_good::{self, How};
 use crate::own_session::{self, After};
 use crate::run;
@@ -330,9 +332,7 @@ fn session(network: bool) -> i32 {
         let _ = std::fs::remove_file(&after_file);
     }
     if let After::Systemctl(what) = own_session::after(asked.as_deref()) {
-        say(&format!("{what}, now that the session has ended"));
-        let systemctl = var("YGGDRASIL_SYSTEMCTL").unwrap_or_else(|| "systemctl".into());
-        let _ = Command::new(systemctl).arg(what).status();
+        own_session::power(what, say);
     }
     0
 }
@@ -545,10 +545,14 @@ fn menu() -> i32 {
             Some(Choice::Restart) => {
                 // in the desktop: the careful log-out (every window is asked to close first), then the restart
                 let logout = run::which("yggdrasil-logout").filter(|_| graphical);
-                if !logout.is_some_and(|l| detached(&[l.into_os_string(), "reboot".into()])) {
-                    let _ = Command::new(var("YGGDRASIL_SYSTEMCTL").unwrap_or_else(|| "systemctl".into())).arg("reboot").status();
+                if logout.is_some_and(|l| detached(&[l.into_os_string(), "reboot".into()])) {
+                    return 0;
                 }
-                return 0;
+                let systemctl = var("YGGDRASIL_SYSTEMCTL").unwrap_or_else(|| "systemctl".into());
+                if Command::new(systemctl).arg("reboot").status().is_ok_and(|s| s.success()) {
+                    return 0;
+                }
+                println!("Not restarted. {}", hold::why(&hold::first(What::Shutdown)));
             }
             Some(Choice::Close) => return 0,
             None => println!("Not possible: {}", line.trim()),

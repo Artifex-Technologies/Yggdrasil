@@ -4,6 +4,13 @@ Yggdrasil's idle manager: it watches how long you have been away (Wayland `ext-i
 `~/.config/yggdrasil/idle.conf`, dims, blacks out the screen, shows the screensaver, locks, turns the screen off and sleeps.
 Settings > Power writes that file; the program picks up changes without a restart.
 
+## When something holds the sleep
+
+While programs are updated, or another program holds sleep, logind refuses to suspend or hibernate. Then the computer stays
+awake, locked as the sleep would have locked it, and the sleep is tried again every minute until it goes or somebody is back.
+idle.log says it once. A closed lid does the same (`src/lid.rs`). A film is something else: it holds the screen and the lock too,
+and a sleep it held back is not made up for when it ends, since somebody is likely still there.
+
 ## Keyboard and mouse lights
 
 With "Keyboard and mouse lights off while dimmed" (Settings > Peripherals > Keyboard), the lights go off when the screen
