@@ -5,7 +5,8 @@
 //! As with nmcli: the strongest access point with that name is chosen, NetworkManager works out the rest (WPA2, WPA3, the
 //! mixed modes) from what the access point offers, the caller waits until it is connected, and a new profile that did not
 //! connect is deleted again (a mistyped password is not kept). An open network is joined the same way, with no password given.
-//! A password of a length no WPA or WPA2 network takes is told apart first (`never_taken`): NetworkManager is not asked.
+//! A password of a length no WPA or WPA2 network takes is told apart first (`never_taken`): NetworkManager is not asked. A refused
+//! one ends the join at once, and no other password is asked for elsewhere (nobody.rs).
 //!
 //! Used by Settings (Wi-Fi & Network) and the installer's Network step.
 
@@ -45,9 +46,16 @@ const SUPPLICANT_DISCONNECT: u32 = 8;
 
 /// What `join` says when the network refused the password (the installer shows it at the password's field).
 pub const REFUSED: &str = "The password was not accepted.";
-/// What it says of a password of a length no WPA or WPA2 network has (not sent; the installer keeps it at its field).
+/// What it says of a password of a length no WPA or WPA2 network has (not sent; the installer keeps it at its field). Bytes count,
+/// not characters: a number is only named for a password in which they are the same.
 pub const TOO_SHORT: &str = "This password is too short: a Wi-Fi password has at least 8 characters.";
-pub const TOO_LONG: &str = "This password is too long: a Wi-Fi password has at most 63 characters.";
+const TOO_FEW_BYTES: &str = "This password is too short for a Wi-Fi network.";
+const TOO_LONG: &str = "This password is too long for a Wi-Fi network.";
+
+/// Whether `join` said `why` of the password's length.
+pub fn is_length(why: &str) -> bool {
+    [TOO_SHORT, TOO_FEW_BYTES, TOO_LONG].contains(&why)
+}
 
 /// What an access point offers (its flags as NetworkManager reports them).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -146,12 +154,12 @@ pub fn profile(r: &Request, offer: Option<Offer>) -> HashMap<&'static str, HashM
 }
 
 /// What to say of a password whose length NetworkManager never takes: under 8 bytes, or over 63 that are not the 64 hex digits
-/// of a key. Said here, because it does not say so itself: it makes the profile without an error, and then asks the desktop's
-/// password box for another password as if none had been given. WPA3 alone takes any length.
+/// of a key. Said here, because it does not say so itself: it makes the profile without an error, and then asks for
+/// another password as if none had been given. WPA3 alone takes any length.
 fn never_taken(r: &Request, offer: Option<Offer>) -> Option<&'static str> {
     let psk = offer.map_or(!r.hidden || r.secured, |o| (o.wpa_flags | o.rsn_flags) & PSK != 0);
     match r.password.len() {
-        1..=7 if psk => Some(TOO_SHORT),
+        1..=7 if psk => Some(if r.password.is_ascii() { TOO_SHORT } else { TOO_FEW_BYTES }),
         64 if r.password.bytes().all(|b| b.is_ascii_hexdigit()) => None,
         64.. if psk => Some(TOO_LONG),
         _ => None,
@@ -209,6 +217,10 @@ pub fn join_on(bus: &Connection, r: &Request, limit: Duration, every: Duration) 
     };
     if let Some(why) = never_taken(r, offer) {
         return Err(why.into());
+    }
+    if !r.password.is_empty() {
+        // (without it the join works too, and a refused password opens the desktop's box)
+        let _ = crate::nobody::is_asked(bus, &r.ssid);
     }
     let mut changes = state_changes(bus, device.as_str()).map_err(|e| e.to_string())?;
     let (profile, active): (OwnedObjectPath, OwnedObjectPath) =
@@ -335,6 +347,7 @@ mod tests {
             Err("The password was not accepted.".into())
         );
         assert!(*w.deleted.lock().unwrap());
+        assert_eq!(*w.boxes.lock().unwrap(), 0, "nobody is asked for another one: the page with the field says it");
         let w = world(vec![1], 0, WPA2);
         assert_eq!(
             join_on(&w.bus, &Request::new("Home", "hunter22"), Duration::from_millis(20), FAST),
@@ -347,8 +360,8 @@ mod tests {
     fn a_password_of_a_length_networkmanager_never_takes_is_named_so_and_nothing_else_is() {
         let of = |n: usize| "x".repeat(n);
         let mut typed: Vec<String> = [1, 3, 7, 8, 9, 63, 64, 65].map(of).into();
-        // the 64 hex digits of a key; four letters of two bytes each (bytes are counted), and forty of them
-        typed.extend(["0123456789abcdef".repeat(4), "0123456789abcde".repeat(4) + "g", "éééé".into(), "é".repeat(40)]);
+        // the 64 hex digits of a key; three, four and 32 letters of two bytes each (bytes are counted)
+        typed.extend(["0123456789abcdef".repeat(4), "0123456789abcde".repeat(4) + "g", "ééé".into(), "éééé".into(), "é".repeat(32)]);
         for (network, offer, ssid) in
             [("WPA2", WPA2, "Home"), ("mixed", MIXED, "Home"), ("WPA3", WPA3, "Home"), ("out of sight", WPA2, "Quiet")]
         {
@@ -357,21 +370,27 @@ mod tests {
                 let said = join_on(&w.bus, &Request::new(ssid, pw), Duration::from_secs(10), FAST);
                 let expected = match takes(pw, offer == WPA3) {
                     true => Ok(()),
-                    false if pw.len() < 8 => Err("This password is too short: a Wi-Fi password has at least 8 characters.".to_string()),
-                    false => Err("This password is too long: a Wi-Fi password has at most 63 characters.".to_string()),
+                    // (é is two bytes: four of them are enough, and 32 are too long)
+                    false if pw.len() < 8 && pw.is_ascii() => {
+                        Err("This password is too short: a Wi-Fi password has at least 8 characters.".to_string())
+                    }
+                    false if pw.len() < 8 => Err("This password is too short for a Wi-Fi network.".to_string()),
+                    false => Err("This password is too long for a Wi-Fi network.".to_string()),
                 };
                 assert_eq!(said, expected, "{network}: {} bytes, {pw:?}", pw.len());
-                // NetworkManager would not say so: it asks the desktop's password box for another, without a word of why
+                assert_eq!(said.is_err_and(|e| is_length(&e)), expected.is_err());
+                // NetworkManager would not say so: it asks for another, without a word of why
                 assert_eq!(w.asked.lock().unwrap().is_empty(), expected.is_err(), "{network}: {pw:?}");
             }
         }
         // a wrong password a WPA3 network could have: refused, not too short
         let w = world(vec![1, DEACTIVATED], NO_SECRETS, WPA3);
         assert_eq!(join_on(&w.bus, &Request::new("Home", "abc"), Duration::from_secs(10), FAST), Err(REFUSED.into()));
+        assert!(!is_length(REFUSED));
         // no password given: that is NetworkManager's to ask for
         let w = world(vec![1, DEACTIVATED], NO_SECRETS, WPA2);
         assert_eq!(join_on(&w.bus, &Request::new("Home", ""), Duration::from_secs(10), FAST), Err("Could not connect to “Home”.".into()));
-        assert_eq!(w.asked.lock().unwrap().len(), 1);
+        assert_eq!((w.asked.lock().unwrap().len(), *w.boxes.lock().unwrap()), (1, 1));
     }
 
     #[test]

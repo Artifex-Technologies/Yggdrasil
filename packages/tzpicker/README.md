@@ -15,6 +15,8 @@ Settings > Date & time and the installer's time zone page both show this picker.
 
 With the keyboard: Enter in the search field picks the first zone found and goes to it in the list. The list is one stop for Tab;
 the arrow keys, Page Up and Down, Home and End go from row to row, and Enter or Space picks the row they are on.
+The list scrolls to its own rows only: the search field and the zoom buttons do not move it. When Zoom out greys itself out at the
+whole map, the keyboard goes to Zoom in.
 
 For a screen reader the list is "Time zones": each row is an item named after its zone, with its UTC offset,
 cities and time now as the description, and the zone chosen is selected. The search field is "Search time zones" and the zoom
@@ -70,6 +72,9 @@ time that gets set is unaffected: it always comes from the system's tz database.
 - which band a point is in (Denver, Chicago, Berlin, Kolkata, the open Pacific);
 - the view's arithmetic;
 - that only the chosen band is drawn in the highlight colour;
-- the keyboard: a search and Enter, then the list as one stop with its keys (`a_zone_is_found_and_picked_with_the_keyboard`);
+- the keyboard: a search and Enter, then the list as one stop with its keys (`a_zone_is_found_and_picked_with_the_keyboard`),
+  its row in sight in every window (`a_row_the_keyboard_goes_to_is_in_sight_in_every_window`), the list left alone by what is
+  outside it (`what_is_outside_the_list_does_not_move_it`), and never lost
+  (`the_keyboard_is_not_lost_with_a_zoom_button_or_a_narrower_window`);
 - what a screen reader finds: the list, its items and the chosen one, the search field and zoom buttons by name, and no map
   (`the_list_search_and_zoom_are_named_and_the_map_is_left_out`).

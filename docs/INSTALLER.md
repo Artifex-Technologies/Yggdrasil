@@ -365,12 +365,17 @@ connected one marked, Scan again). Choosing a secured network opens a password b
 NetworkManager in a D-Bus message (AddAndActivateConnection, through `packages/netjoin`, the same code as Settings' Wi-Fi join),
 never on a command line, and shows the progress and the outcome: a wrong password says so, and the profile it made is deleted
 again. A password of a length no WPA or WPA2 network has is told apart before NetworkManager is asked: "This password is too short:
-a Wi-Fi password has at least 8 characters.", or too long, over 63 (the 64 hex digits of a key are taken). What was typed stays in
-the field then, to be put right. A network with WPA3 alone takes a password of any length, so there nothing is refused beforehand.
+a Wi-Fi password has at least 8 characters.", or "This password is too long for a Wi-Fi network." The length is counted in bytes, 8 to
+63 (or the 64 hex digits of a key), and a letter with an accent has two, so a short password with such letters is only said to be too
+short, without a number. What was typed stays in the field then, to be put right. A network with WPA3 alone takes a password of any
+length, so there nothing is refused beforehand.
 These are NetworkManager's own rules, read from the real one (1.58.1) with WPA2, WPA3, mixed and hidden networks. It gives no
-error for such a password: it makes the profile, and then asks the desktop's password box for another one without a word of why,
+error for such a password: it makes the profile, and then asks for another one without a word of why,
 so the join says it (`never_taken` in `packages/netjoin/src/join.rs`). Test:
 `a_password_of_a_length_networkmanager_never_takes_is_named_so_and_nothing_else_is`, with a stand-in that answers as the real one did.
+While a join with a password waits, NetworkManager asks nobody for another one: it asks the program that joins first, and that one says no
+(`packages/netjoin/src/nobody.rs`, as nmcli does it). Without that a refused password would open the desktop's password box over the
+page, and the page would wait for it.
 A refused password says so under the password's field, which stays open to try another, marked as on the Account page (the message in
 amber, the field outlined in the same amber) until something is typed in it, and the page scrolls to it; a password field left
 empty asks for the network's password the same way. Enter goes from a hidden network's name to the password, and in the password's field
@@ -539,16 +544,21 @@ holder then killed), `one_install_at_a_time_and_the_window_sees_it` (src/lock.rs
 Every page can be used without a mouse. Whatever has the keyboard has the same ring around it, a line in the accent colour with a
 little room between the two: buttons, fields, disks, Wi-Fi networks, partitions, layout and font cards, the lines of a list, drop-downs
 and the window buttons. It is drawn in one place for the whole page (`packages/yggdrasil-ui/src/focus.rs`; the window buttons draw it
-in `chrome.rs`), so nothing on a page can be without it, and the page scrolls to what has it. Pressing the mouse hides the ring until the next key.
+in `chrome.rs`), so nothing on a page can be without it, and the page scrolls to what has it, also after the window was made
+smaller. A list that scrolls by itself moves only to its own lines. Pressing the mouse hides the ring until the next key.
 
 - **Tab** goes through the page's own controls first, then Back, then Next, then Minimize, Maximize and Close; Shift+Tab the other
   way. A screen reader finds them in that order too.
 - **A list** (languages, keyboards, time zones) is one stop, not one for each of its lines: the arrow keys, Page Up and Down, Home and
   End go through it, Enter or Space picks the line they are on. Going past a line picks nothing.
+- **An open drop-down** closes when Tab goes on from it, so nothing under it is changed unseen. The arrow keys stay in it.
+- **Page Up and Down** scroll the page, and a question longer than the window, where Tab has nothing to stop at (the Summary's
+  list, a long note).
 - **A page opens** with the keyboard where a person begins: the language chosen, the layout chosen, the first Wi-Fi network (Next
   when the computer is online already), the keyboard's arrangement, the time zone search, the disk chosen, "Your name", the first
   browser, the first optional part. What a button takes away with it (a partition removed, a network's form closed) hands the keyboard on
-  to what is there now, never to nothing.
+  to what is there now, never to nothing. Zoom out, greyed out at the whole map, hands it to Zoom in, and a hidden network without
+  a password that could not be joined to its name.
 - **Enter in a text field** goes to the next one. In the last one of the Account page it is Next, in a Wi-Fi password it joins, in the
   time zone search it picks the first zone found.
 - **Enter never erases or installs by itself.** After the encryption password it only goes to Next and does not press it. The question
@@ -557,11 +567,14 @@ in `chrome.rs`), so nothing on a page can be without it, and the page scrolls to
   screen restarts nothing. Enter and Space held down count once, so a key held a moment too long does not run through the pages.
 
 Tests, all with made-up disks, partitions, networks and fonts (`packages/installer/src/keyboard.rs`):
-`everything_the_keyboard_stops_at_shows_it` walks Tab through 30 pages and states of pages until it comes round, in the dark, the
-light and both high contrast looks, and names the page and the control for each one that looks the same with the keyboard as
-without it, is cut off or out of sight, or is greyed out; it checks the order and the first control as well.
+`everything_the_keyboard_stops_at_shows_it` walks Tab through every page, its questions and its other states until it comes
+round, in the dark, the light and both high contrast looks, and in windows of 620x520 (the smallest one), 1100x620, 1366x768 and
+1920x1080 with the text at its normal size and at one and a half times that. It names the page and the control for each one that looks
+the same with the keyboard as without it, is cut off or out of sight, or is greyed out; it checks the order and the first control
+as well, and that a question keeps Tab and the arrow keys on its own buttons. A page that is not in its list does not compile.
 `enter_erases_nothing_by_itself`, `enter_held_down_does_not_run_through_the_pages`,
 `the_arrow_keys_go_through_a_list_and_enter_picks`, `the_keyboard_is_not_lost_with_what_goes_away`,
+`a_failed_join_without_a_password_gives_the_keyboard_back`, `a_drop_down_closes_as_the_keyboard_leaves_it`,
 `a_look_at_the_networks_takes_the_keyboard_from_nothing` and `the_small_windows_show_the_keyboard_too` are the rest.
 
 ### Screen readers

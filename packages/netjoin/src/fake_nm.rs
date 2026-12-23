@@ -144,7 +144,37 @@ impl Ap {
     }
 }
 
-struct Active(Course, Asked);
+/// Takes the agents programs register, which NetworkManager asks for a password it does not have.
+struct AgentManager(Arc<Mutex<Vec<String>>>);
+
+#[zbus::interface(name = "org.freedesktop.NetworkManager.AgentManager")]
+impl AgentManager {
+    fn register(&self, identifier: String) {
+        self.0.lock().unwrap().push(identifier);
+    }
+}
+
+/// What an activation looks at: its course, what was asked for, the agents, and how often the desktop's password box opened.
+struct Active(Course, Asked, Arc<Mutex<Vec<String>>>, Arc<Mutex<u32>>);
+
+impl Active {
+    /// The password was refused, or there is none: the agent of the program that joins is asked first, as the real one does, and
+    /// its "cancelled" ends it. Without that the desktop's agent is, which opens its box.
+    async fn ask(&self, bus: &zbus::Connection) {
+        let agent = !self.2.lock().unwrap().is_empty();
+        let ssid = self.1.lock().unwrap().last().unwrap().0["802-11-wireless"]["ssid"].try_clone().unwrap();
+        let network = HashMap::from([("802-11-wireless", HashMap::from([("ssid", ssid)]))]);
+        let path = OwnedObjectPath::try_from("/s/new").unwrap();
+        let question = (network, path, "802-11-wireless-security", Vec::<String>::new(), 3u32);
+        let to = "/org/freedesktop/NetworkManager/SecretAgent";
+        let answer = match agent {
+            true => bus.call_method(None::<&str>, to, Some("org.freedesktop.NetworkManager.SecretAgent"), "GetSecrets", &question).await,
+            false => return *self.3.lock().unwrap() += 1,
+        };
+        let Err(zbus::Error::MethodError(name, ..)) = &answer else { panic!("{answer:?}") };
+        assert_eq!(name.as_str(), "org.freedesktop.NetworkManager.SecretAgent.UserCanceled");
+    }
+}
 
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Connection.Active")]
 impl Active {
@@ -158,6 +188,9 @@ impl Active {
             (next, course.1)
         };
         if next == DEACTIVATED {
+            if reason == NO_SECRETS {
+                self.ask(bus).await;
+            }
             let device = self.1.lock().unwrap().last().unwrap().1.clone();
             let to = SignalEmitter::new(bus, device).unwrap();
             Device::state_changed(&to, FAILED, 60, reason).await.unwrap();
@@ -191,6 +224,8 @@ pub struct World {
     pub asked: Asked,
     pub deleted: Arc<Mutex<bool>>,
     pub scans: Scans,
+    /// How often the desktop's password box was opened.
+    pub boxes: Arc<Mutex<u32>>,
 }
 
 // unix_stream: deprecated only because a build with zbus's tokio feature would lack it, and this one has no tokio
@@ -200,7 +235,9 @@ pub fn world(states: Vec<u32>, reason: u32, home: Offer) -> World {
     let asked: Asked = Arc::default();
     let deleted = Arc::new(Mutex::new(false));
     let scans: Scans = Arc::default();
-    let (asked2, deleted2, scans2) = (asked.clone(), deleted.clone(), scans.clone());
+    let boxes = Arc::new(Mutex::new(0));
+    let (asked2, deleted2, scans2, boxes2) = (asked.clone(), deleted.clone(), scans.clone(), boxes.clone());
+    let agents: Arc<Mutex<Vec<String>>> = Arc::default();
     let course: Course = Arc::new(Mutex::new((states, reason)));
     let server = std::thread::spawn(move || {
         zbus::blocking::connection::Builder::unix_stream(a)
@@ -235,7 +272,9 @@ pub fn world(states: Vec<u32>, reason: u32, home: Offer) -> World {
             .unwrap()
             .serve_at("/ap/3", Ap(b"Other", 90, WPA2))
             .unwrap()
-            .serve_at("/a/new", Active(course, asked2))
+            .serve_at("/org/freedesktop/NetworkManager/AgentManager", AgentManager(agents.clone()))
+            .unwrap()
+            .serve_at("/a/new", Active(course, asked2, agents, boxes2))
             .unwrap()
             .serve_at("/s/new", Profile(deleted2))
             .unwrap()
@@ -243,5 +282,5 @@ pub fn world(states: Vec<u32>, reason: u32, home: Offer) -> World {
             .unwrap()
     });
     let bus = zbus::blocking::connection::Builder::unix_stream(b).p2p().build().unwrap();
-    World { bus, _server: server.join().unwrap(), asked, deleted, scans }
+    World { bus, _server: server.join().unwrap(), asked, deleted, scans, boxes }
 }

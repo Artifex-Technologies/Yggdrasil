@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, text::LayoutJob, vec2, Align, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle,
+    self, text::LayoutJob, vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle,
     TextureOptions,
 };
 use yggdrasil_ui::focus;
@@ -56,6 +56,9 @@ pub struct Picker {
     shown: Option<String>,
     /// The search box has the keyboard once it is drawn (`take_keyboard`).
     keyboard: bool,
+    /// What its controls' ids begin with: the same with the list beside the map and below it, so that a window made narrower
+    /// does not take the keyboard away.
+    id: egui::Id,
 }
 
 const ROW: f32 = 46.0;
@@ -64,7 +67,7 @@ const AXIS: f32 = 38.0;
 
 impl Picker {
     pub fn new(catalog: Arc<Catalog>) -> Picker {
-        Picker { catalog, view: View::default(), search: String::new(), texture: None, shown: None, keyboard: false }
+        Picker { catalog, view: View::default(), search: String::new(), texture: None, shown: None, keyboard: false, id: egui::Id::NULL }
     }
 
     /// The search box has the keyboard, for a page that just opened.
@@ -80,6 +83,7 @@ impl Picker {
     pub fn show(&mut self, ui: &mut egui::Ui, pal: &Palette, current: &str, opts: Options) -> Option<String> {
         let changed = self.shown.as_deref() != Some(current);
         self.shown = Some(current.to_string());
+        self.id = ui.scope_id();
         let w = ui.available_width();
         let beside = w >= 860.0;
         let list_w = if beside { (w * 0.30).clamp(300.0, 400.0) } else { w };
@@ -244,7 +248,12 @@ impl Picker {
                 let c = Pos2::new(rect.right() - 24.0, rect.bottom() - 58.0 + k as f32 * 34.0);
                 let r = Rect::from_center_size(c, vec2(28.0, 28.0));
                 let off = factor < 1.0 && self.view.zoom <= 1.0;
-                let b = ui.interact(r, ui.scope_id().with(("tz-zoom", k)), if off { Sense::hover() } else { Sense::click() });
+                let id = |k: usize| self.id.with(("tz-zoom", k));
+                // Zoom out goes off with the last step out: the keyboard goes to Zoom in, not to nothing
+                if off && ui.memory(|m| m.focused()) == Some(id(k)) {
+                    ui.memory_mut(|m| m.request_focus(id(0)));
+                }
+                let b = ui.interact(r, id(k), if off { Sense::hover() } else { Sense::click() });
                 let name = if factor > 1.0 { "Zoom in" } else { "Zoom out" };
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !off, name));
                 let fill = if b.hovered() && !off {
@@ -345,6 +354,7 @@ impl Picker {
                 ui.add_enabled(
                     opts.enabled,
                     egui::TextEdit::singleline(&mut self.search)
+                        .id(self.id.with("tz-search"))
                         .hint_text("Search: a city, a country or UTC-07")
                         .desired_width(size.x - 22.0)
                         .frame(egui::Frame::NONE),
@@ -356,8 +366,8 @@ impl Picker {
             search.request_focus();
         }
         let rows = cat.search(&self.search);
-        let list = ui.scope_id();
-        let row_id = |g: usize| list.with(("tz-row", g));
+        let id = self.id;
+        let row_id = |g: usize| id.with(("tz-row", g));
         if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             let typed = !self.search.trim().is_empty();
             let to = rows.iter().find(|(g, _)| typed || Some(*g) == cur_group);
@@ -394,87 +404,81 @@ impl Picker {
             inner.add_space(10.0);
             inner.label(egui::RichText::new("No time zone matches").color(pal.dim));
         }
-        let shown =
-            egui::ScrollArea::vertical().id_salt("tz-list").auto_shrink([false, false]).show_viewport(&mut inner, |ui, viewport| {
-                ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
-                    node.set_role(egui::Role::ListBox);
-                    node.set_label("Time zones");
-                });
-                let width = ui.available_width();
-                let (all, _) = ui.allocate_exact_size(vec2(width, total), Sense::hover());
-                let origin = all.min;
-                if let Some(y) = scroll_to {
-                    ui.scroll_to_rect(Rect::from_min_size(origin + vec2(0.0, y), vec2(width, ROW)), Some(Align::Center));
-                }
-                // the stop for Tab: the row that has the keyboard, else the one chosen; it is there out of sight too
-                let held = ui.memory(|m| m.focused());
-                let at = rows.iter().position(|(g, _)| held == Some(row_id(*g)));
-                let at = at.or_else(|| rows.iter().position(|(g, _)| Some(*g) == cur_group)).unwrap_or(0);
-                let stop = rows.get(at).map(|(g, _)| *g);
-                let mut stopped = None;
-                let first = items.partition_point(|(y, ..)| *y + ROW < viewport.min.y);
-                let seen = first.saturating_sub(1)..items.partition_point(|(y, ..)| *y <= viewport.max.y);
-                let stop_item = items.iter().position(|(_, row, _)| row.is_some_and(|(g, _)| Some(g) == stop));
-                for i in seen.clone().chain(stop_item.filter(|i| !seen.contains(i))) {
-                    let (y, row, off) = items[i];
-                    let r = Rect::from_min_size(origin + vec2(0.0, y), vec2(width, if row.is_some() { ROW } else { HEADER }));
-                    let p = ui.painter();
-                    let Some((g, m)) = row else {
-                        p.text(r.left_bottom() + vec2(8.0, -7.0), Align2::LEFT_BOTTOM, utc_offset(off), FontId::monospace(11.5), pal.dim);
-                        continue;
-                    };
-                    let gr = &cat.groups[g];
-                    let chosen = cur_group == Some(g);
-                    // the zone in use is what its row shows, unless a search found another city of it
-                    let shows = if chosen && self.search.trim().is_empty() { cur.unwrap_or(m) } else { m };
-                    let sense = match (opts.enabled, Some(g) == stop) {
-                        (true, true) => Sense::click(),
-                        (true, false) => Sense::CLICK,
-                        _ => Sense::hover(),
-                    };
-                    let resp = ui.interact(r, row_id(g), sense);
-                    let body = r.shrink2(vec2(0.0, 2.0));
-                    if chosen {
-                        p.rect_filled(body, CornerRadius::same(8), pal.select);
-                        p.rect_filled(
-                            Rect::from_min_size(body.min + vec2(0.0, 8.0), vec2(3.0, body.height() - 16.0)),
-                            CornerRadius::same(2),
-                            pal.highlight,
-                        );
-                    } else if resp.hovered() && opts.enabled {
-                        p.rect_filled(body, CornerRadius::same(8), pal.hover);
-                    }
-                    let time = local_time(&cat.zones[shows].id, opts.clock_24h);
-                    let detail = cat.row_detail(g, shows, 4);
-                    // to screen readers an item of the list, named after the zone, the offset heading over it, the cities and the
-                    // time the description, the chosen one selected
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListBoxOption, opts.enabled, &gr.name));
-                    resp.ctx.accesskit_node_builder(resp.id, |node| {
-                        node.set_selected(chosen);
-                        node.set_description(row_said(off, &detail, &time));
-                    });
-                    let tg = one_line(ui, &time, FontId::monospace(12.0), pal.dim, 90.0);
-                    let text_w = width - 30.0 - tg.size().x;
-                    let t1 = one_line(ui, &gr.name, FontId::proportional(14.0), pal.text, text_w);
-                    let t2 = one_line(ui, &detail, FontId::proportional(12.0), pal.dim, text_w);
-                    p.galley(body.min + vec2(14.0, 5.0), t1, pal.text);
-                    p.galley(body.min + vec2(14.0, 24.0), t2, pal.dim);
-                    p.galley(Pos2::new(body.right() - 10.0 - tg.size().x, body.center().y - tg.size().y / 2.0), tg, pal.dim);
-                    if resp.clicked() && (!chosen || shows != cur.unwrap_or(m)) {
-                        picked = Some(cat.zones[shows].id.clone());
-                    }
-                    if Some(g) == stop {
-                        stopped = Some(resp);
-                    }
-                }
-                if let Some(to) = stopped.and_then(|r| focus::line(&r, at, rows.len())) {
-                    ui.memory_mut(|m| m.request_focus(row_id(rows[to].0)));
-                }
-                focus::follow(ui)
+        let area = egui::ScrollArea::vertical().id_salt("tz-list").auto_shrink([false, false]);
+        focus::list(&mut inner, area, |ui, viewport| {
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                node.set_role(egui::Role::ListBox);
+                node.set_label("Time zones");
             });
-        if shown.inner {
-            ui.scroll_to_rect(outer, None);
-        }
+            let width = ui.available_width();
+            let (all, _) = ui.allocate_exact_size(vec2(width, total), Sense::hover());
+            let origin = all.min;
+            // the stop for Tab: the row that has the keyboard, else the one chosen; it is there out of sight too
+            let held = ui.memory(|m| m.focused());
+            let at = rows.iter().position(|(g, _)| held == Some(row_id(*g)));
+            let at = at.or_else(|| rows.iter().position(|(g, _)| Some(*g) == cur_group)).unwrap_or(0);
+            let stop = rows.get(at).map(|(g, _)| *g);
+            let mut stopped = None;
+            let first = items.partition_point(|(y, ..)| *y + ROW < viewport.min.y);
+            let seen = first.saturating_sub(1)..items.partition_point(|(y, ..)| *y <= viewport.max.y);
+            let stop_item = items.iter().position(|(_, row, _)| row.is_some_and(|(g, _)| Some(g) == stop));
+            for i in seen.clone().chain(stop_item.filter(|i| !seen.contains(i))) {
+                let (y, row, off) = items[i];
+                let r = Rect::from_min_size(origin + vec2(0.0, y), vec2(width, if row.is_some() { ROW } else { HEADER }));
+                let p = ui.painter();
+                let Some((g, m)) = row else {
+                    p.text(r.left_bottom() + vec2(8.0, -7.0), Align2::LEFT_BOTTOM, utc_offset(off), FontId::monospace(11.5), pal.dim);
+                    continue;
+                };
+                let gr = &cat.groups[g];
+                let chosen = cur_group == Some(g);
+                // the zone in use is what its row shows, unless a search found another city of it
+                let shows = if chosen && self.search.trim().is_empty() { cur.unwrap_or(m) } else { m };
+                let sense = match (opts.enabled, Some(g) == stop) {
+                    (true, true) => Sense::click(),
+                    (true, false) => Sense::CLICK,
+                    _ => Sense::hover(),
+                };
+                let resp = ui.interact(r, row_id(g), sense);
+                let body = r.shrink2(vec2(0.0, 2.0));
+                if chosen {
+                    p.rect_filled(body, CornerRadius::same(8), pal.select);
+                    p.rect_filled(
+                        Rect::from_min_size(body.min + vec2(0.0, 8.0), vec2(3.0, body.height() - 16.0)),
+                        CornerRadius::same(2),
+                        pal.highlight,
+                    );
+                } else if resp.hovered() && opts.enabled {
+                    p.rect_filled(body, CornerRadius::same(8), pal.hover);
+                }
+                let time = local_time(&cat.zones[shows].id, opts.clock_24h);
+                let detail = cat.row_detail(g, shows, 4);
+                // to screen readers an item of the list, named after the zone, the offset heading over it, the cities and the
+                // time the description, the chosen one selected
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListBoxOption, opts.enabled, &gr.name));
+                resp.ctx.accesskit_node_builder(resp.id, |node| {
+                    node.set_selected(chosen);
+                    node.set_description(row_said(off, &detail, &time));
+                });
+                let tg = one_line(ui, &time, FontId::monospace(12.0), pal.dim, 90.0);
+                let text_w = width - 30.0 - tg.size().x;
+                let t1 = one_line(ui, &gr.name, FontId::proportional(14.0), pal.text, text_w);
+                let t2 = one_line(ui, &detail, FontId::proportional(12.0), pal.dim, text_w);
+                p.galley(body.min + vec2(14.0, 5.0), t1, pal.text);
+                p.galley(body.min + vec2(14.0, 24.0), t2, pal.dim);
+                p.galley(Pos2::new(body.right() - 10.0 - tg.size().x, body.center().y - tg.size().y / 2.0), tg, pal.dim);
+                if resp.clicked() && (!chosen || shows != cur.unwrap_or(m)) {
+                    picked = Some(cat.zones[shows].id.clone());
+                }
+                if Some(g) == stop {
+                    stopped = Some(resp);
+                }
+            }
+            if let Some(to) = stopped.and_then(|r| focus::line(&r, at, rows.len())) {
+                ui.memory_mut(|m| m.request_focus(row_id(rows[to].0)));
+            }
+            scroll_to.map(|y| Rect::from_min_size(origin + vec2(0.0, y), vec2(width, ROW)))
+        });
         picked
     }
 }
@@ -509,45 +513,158 @@ mod tests {
     use super::*;
     use egui::accesskit::{Action, Role};
 
-    /// The picker with the keyboard alone (YGG-283): the search field has it, Enter picks the first zone found and goes to its
-    /// row, the arrow keys go from row to row and pick nothing, Enter picks, and for Tab the list is one stop.
-    #[test]
-    fn a_zone_is_found_and_picked_with_the_keyboard() {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let pal = yggdrasil_ui::theme::palette(true);
-        let mut picker = Picker::new(Arc::new(crate::catalog::tests::sample()));
-        picker.take_keyboard();
-        let mut zone = "America/Denver".to_string();
-        // the events, the frames until the list has scrolled, and then what has the keyboard
-        let mut after = |events: Vec<egui::Event>| {
+    /// The picker in a page that scrolls and follows the keyboard, as the installer's, with a reader listening.
+    struct Page {
+        ctx: egui::Context,
+        picker: Picker,
+        zone: String,
+        size: egui::Vec2,
+        time: f64,
+        nodes: Vec<egui::accesskit::Node>,
+    }
+
+    impl Page {
+        fn new(size: egui::Vec2) -> Page {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut picker = Picker::new(Arc::new(crate::catalog::tests::sample()));
+            picker.take_keyboard();
+            Page { ctx, picker, zone: "America/Denver".into(), size, time: 0.0, nodes: vec![] }
+        }
+
+        /// The events, the frames until everything has scrolled, and then what has the keyboard ("" when nothing has).
+        fn after(&mut self, events: Vec<egui::Event>) -> String {
+            let pal = yggdrasil_ui::theme::palette(true);
             let mut events = Some(events);
             let mut at = String::new();
-            for _ in 0..4 {
+            for _ in 0..8 {
+                self.time += 0.2;
                 let events = events.take().unwrap_or_default();
-                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 700.0)));
-                let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
-                    if let Some(picked) = picker.show(ui, &pal, &zone, Options::default()) {
-                        zone = picked;
-                    }
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, self.size));
+                let input = egui::RawInput { screen_rect, events, time: Some(self.time), ..Default::default() };
+                let (picker, zone) = (&mut self.picker, &mut self.zone);
+                let mut out = self.ctx.run_ui(input, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        if let Some(picked) = picker.show(ui, &pal, zone, Options { list_height: 250.0, ..Default::default() }) {
+                            *zone = picked;
+                        }
+                        focus::follow(ui);
+                    });
+                    focus::ring(ui.ctx(), &pal);
                 });
                 out.textures_delta.clear();
                 let update = out.platform_output.accesskit_update.expect("AccessKit is on");
                 let node = update.nodes.iter().find(|(id, _)| *id == update.focus);
                 at = node.and_then(|(_, n)| n.label()).unwrap_or_default().to_string();
+                self.nodes = update.nodes.into_iter().map(|(_, n)| n).collect();
             }
-            (at, zone.clone())
-        };
-        let key = |key| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }];
+            at
+        }
+
+        fn press(&mut self, key: egui::Key) -> String {
+            self.after(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }])
+        }
+
+        fn click(&mut self, pos: Pos2) -> String {
+            let click =
+                |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            self.after(vec![egui::Event::PointerMoved(pos), click(true)]);
+            self.after(vec![click(false)])
+        }
+
+        /// Where the rows in the list are, and the field and buttons (`role`).
+        fn places(&self, role: Role) -> Vec<(&str, Rect)> {
+            let place =
+                |n: &egui::accesskit::Node| n.bounds().map(|b| Rect::from_x_y_ranges(b.x0 as f32..=b.x1 as f32, b.y0 as f32..=b.y1 as f32));
+            self.nodes.iter().filter(|n| n.role() == role).filter_map(|n| Some((n.label()?, place(n)?))).collect()
+        }
+
+        /// Whether all of what has the keyboard is in sight.
+        fn in_sight(&self) -> Result<(), String> {
+            let r = self.ctx.memory(|m| m.focused()).and_then(|id| self.ctx.read_response(id)).ok_or("nothing has the keyboard")?;
+            let seen = r.interact_rect.expand(1.0).contains_rect(r.rect);
+            seen.then_some(()).ok_or(format!("{:?} of {:?}", r.interact_rect, r.rect))
+        }
+    }
+
+    /// The picker with the keyboard alone (YGG-283): the search field has it, Enter picks the first zone found and goes to its
+    /// row, the arrow keys go from row to row and pick nothing, Enter picks, and for Tab the list is one stop.
+    #[test]
+    fn a_zone_is_found_and_picked_with_the_keyboard() {
+        use egui::Key;
+        let mut p = Page::new(vec2(1100.0, 700.0));
         let said = |at: &str, zone: &str| (at.to_string(), zone.to_string());
-        assert_eq!(after(vec![]), said("Search time zones", "America/Denver"));
-        after(vec![egui::Event::Text("utc+05".into())]);
-        assert_eq!(after(key(egui::Key::Enter)), said("India, Sri Lanka", "Asia/Kolkata"));
-        assert_eq!(after(key(egui::Key::ArrowDown)), said("Kathmandu", "Asia/Kolkata"));
-        assert_eq!(after(key(egui::Key::ArrowDown)), said("Kathmandu", "Asia/Kolkata"), "the last row found");
-        assert_eq!(after(key(egui::Key::Enter)), said("Kathmandu", "Asia/Kathmandu"));
-        assert_eq!(after(key(egui::Key::Home)), said("India, Sri Lanka", "Asia/Kathmandu"));
-        assert_eq!(after(key(egui::Key::Tab)), said("Zoom in", "Asia/Kathmandu"), "round to the first control");
+        assert_eq!((p.after(vec![]), p.zone.clone()), said("Search time zones", "America/Denver"));
+        p.after(vec![egui::Event::Text("utc+05".into())]);
+        assert_eq!((p.press(Key::Enter), p.zone.clone()), said("India, Sri Lanka", "Asia/Kolkata"));
+        assert_eq!((p.press(Key::ArrowDown), p.zone.clone()), said("Kathmandu", "Asia/Kolkata"));
+        assert_eq!((p.press(Key::ArrowDown), p.zone.clone()), said("Kathmandu", "Asia/Kolkata"), "the last row found");
+        assert_eq!((p.press(Key::Enter), p.zone.clone()), said("Kathmandu", "Asia/Kathmandu"));
+        assert_eq!((p.press(Key::Home), p.zone.clone()), said("India, Sri Lanka", "Asia/Kathmandu"));
+        assert_eq!((p.press(Key::Tab), p.zone.clone()), said("Zoom in", "Asia/Kathmandu"), "round to the first control");
+    }
+
+    /// The list moves for its own rows only: a click into the search field, and Tab to a zoom button, leave it as it is. (It is
+    /// longer than what is seen of it, so all of it reaches over both.)
+    #[test]
+    fn what_is_outside_the_list_does_not_move_it() {
+        let mut p = Page::new(vec2(1100.0, 420.0));
+        p.zone = "Asia/Kathmandu".into();
+        p.after(vec![]);
+        let rows = |p: &Page| {
+            let mut rows: Vec<_> = p.places(Role::ListBoxOption).iter().map(|(n, r)| (r.top() as i32, n.to_string())).collect();
+            rows.sort();
+            rows
+        };
+        let before = rows(&p);
+        let search = p.places(Role::TextInput)[0].1;
+        assert!(before.len() > 2 && before[0].0 < search.bottom() as i32, "{before:?} {search:?}");
+        p.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
+        assert_eq!(p.after(vec![]), "", "the keyboard is nowhere");
+        assert_eq!(p.click(search.center()), "Search time zones");
+        assert_eq!(rows(&p), before, "a click into the search field");
+        p.press(egui::Key::Tab);
+        assert_eq!(p.press(egui::Key::Tab), "Zoom in");
+        assert_eq!(rows(&p), before, "Tab to a button of the map");
+    }
+
+    /// In a small window, where the page scrolls too and the list below the map is out of sight as the page opens: the first Tab
+    /// from the search field goes to the zone chosen, in sight, and so does every key after it.
+    #[test]
+    fn a_row_the_keyboard_goes_to_is_in_sight_in_every_window() {
+        use egui::Key;
+        for (w, h) in [(1920.0, 1080.0), (1100.0, 420.0), (800.0, 600.0), (620.0, 520.0), (620.0, 330.0), (413.0, 250.0), (400.0, 120.0)] {
+            for zone in ["America/Phoenix", "America/Chicago", "Asia/Kathmandu"] {
+                let mut p = Page::new(vec2(w, h));
+                p.zone = zone.into();
+                assert_eq!(p.after(vec![]), "Search time zones");
+                for key in [Key::Tab, Key::ArrowUp, Key::End, Key::ArrowUp, Key::Home, Key::PageDown, Key::Tab, Key::Tab] {
+                    let at = p.press(key);
+                    assert_eq!(p.in_sight(), Ok(()), "{w}x{h}, {zone}, {key:?}: {at}");
+                }
+            }
+        }
+    }
+
+    /// The keyboard keeps a place: Zoom out switches itself off at the whole world and hands it to Zoom in, and a window made
+    /// narrower (the list goes below the map) leaves it where it is.
+    #[test]
+    fn the_keyboard_is_not_lost_with_a_zoom_button_or_a_narrower_window() {
+        use egui::Key;
+        let mut p = Page::new(vec2(1100.0, 700.0));
+        p.after(vec![]);
+        p.press(Key::Tab);
+        assert_eq!(p.press(Key::Tab), "Zoom in");
+        assert_eq!((p.press(Key::Enter), p.picker.view.zoom), ("Zoom in".into(), 2.0));
+        assert_eq!(p.press(Key::Tab), "Zoom out");
+        assert_eq!((p.press(Key::Enter), p.picker.view.zoom), ("Zoom in".into(), 1.0));
+        for at in ["Zoom in", "Search time zones", "Mountain Time (US & Canada)"] {
+            for w in [700.0, 1100.0] {
+                p.size.x = w;
+                assert_eq!(p.after(vec![]), at, "in a window {w} wide");
+            }
+            p.press(Key::Tab);
+        }
     }
 
     /// The picker to screen readers (YGG-269): the search field, the zoom buttons and the list "Time zones" by name, each row

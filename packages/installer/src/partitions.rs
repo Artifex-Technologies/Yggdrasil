@@ -663,7 +663,7 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
     // (each with an id after what it is: pieces come and go above it, and the keyboard stays with the piece)
     let list = ui.scope_id();
     let row = |key: &str| list.with(("piece", key));
-    let shown = egui::ScrollArea::vertical().id_salt("parts").max_height(170.0).show(ui, |ui| {
+    focus::list(ui, egui::ScrollArea::vertical().id_salt("parts").max_height(170.0), |ui, _| {
         crate::readers::list(ui, "Partitions");
         if let Some(p) = &problem {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| node.set_description(p.as_str()));
@@ -721,11 +721,8 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
                 }
             }
         }
-        focus::follow(ui)
+        None
     });
-    if shown.inner {
-        ui.scroll_to_rect(shown.inner_rect, None);
-    }
     if let Some(p) = problem {
         ui.add_space(4.0);
         ui.add(egui::Label::new(RichText::new(p).color(pal.amber)).wrap());
@@ -826,7 +823,7 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, disk_size: u64, part
     }
     ui.add_space(10.0);
     steady(ui, "table", |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let label = if m.new_table { "Keep the partition table" } else { "New partition table (erases the whole disk)" };
             if ui.button(label).clicked() {
                 m.new_table = !m.new_table;
@@ -867,7 +864,7 @@ fn drop_down(ui: &mut egui::Ui, id: impl egui::AsIdSalt, width: f32, shown: &str
 /// before them ("Use as", "File system if formatted") or, beside "Use as", "File system". The uses are those for the OS's
 /// boot loader (`uses_for`). "Use as" is returned.
 fn use_choice(ui: &mut egui::Ui, id: &str, mount: &mut String, fs: &mut String, formatting: bool, loader: Loader) -> egui::Response {
-    let uses = ui.horizontal(|ui| {
+    let uses = ui.horizontal_wrapped(|ui| {
         let label = ui.label("Use as");
         let shown = USES.iter().find(|(m, _, _)| m == mount).map(|(_, l, _)| *l).unwrap_or("Not used");
         let uses = drop_down(ui, id, 260.0, shown, |ui| {
@@ -883,6 +880,9 @@ fn use_choice(ui: &mut egui::Ui, id: &str, mount: &mut String, fs: &mut String, 
         });
         let opts = fs_options(mount);
         if formatting && opts.len() > 1 {
+            if ui.available_width() < ui.spacing().combo_width {
+                ui.end_row();
+            }
             let combo = drop_down(ui, (id, "fs"), ui.spacing().combo_width, fs_name(&fs.clone()), |ui| {
                 for o in opts {
                     if ui.selectable_label(fs == o, fs_name(o)).clicked() {

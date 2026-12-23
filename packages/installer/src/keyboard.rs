@@ -145,21 +145,41 @@ mod tests {
     use crate::*;
     use egui::{Event, Modifiers, Rect};
 
+    /// The window's size in pixels, the text's size, and the colours.
+    #[derive(Clone, Copy, Debug)]
+    struct Look {
+        size: egui::Vec2,
+        text: f32,
+        dark: bool,
+        contrast: bool,
+    }
+
+    /// The window as it opens.
+    const DARK: Look = Look { size: vec2(1100.0, 620.0), text: 1.0, dark: true, contrast: false };
+
     /// The installer's window drawn frame by frame, with a screen reader listening.
     struct Window {
         app: App,
         pal: Palette,
+        /// In pixels.
+        size: egui::Vec2,
         ctx: egui::Context,
         time: f64,
+        /// The last frame asked for another at once: something moves.
+        moving: bool,
         nodes: Vec<(egui::accesskit::NodeId, egui::accesskit::Node)>,
     }
 
     impl Window {
-        fn open(app: App, dark: bool, high_contrast: bool) -> Window {
+        fn open(app: App, look: Look) -> Window {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
-            theme::apply(&ctx, dark, None);
-            let mut w = Window { app, pal: theme::palette_with(dark, None, high_contrast), ctx, time: 0.0, nodes: vec![] };
+            theme::apply(&ctx, look.dark, None);
+            let pal = theme::palette_with(look.dark, None, look.contrast);
+            let mut w = Window { app, pal, size: look.size, ctx, time: 0.0, moving: false, nodes: vec![] };
+            // (the text's size is read in the first frame, and changes the ones after it)
+            w.frame(vec![]);
+            w.ctx.set_zoom_factor(look.text);
             // (a form opened with the page is scrolled to in its first frames)
             w.settle();
             w.settle();
@@ -168,13 +188,13 @@ mod tests {
 
         /// A sample page (`App::demo`) in the dark look.
         fn page(what: &str) -> Window {
-            Window::open(sample(what), true, false)
+            Window::open(sample(what), DARK)
         }
 
         /// One frame, and what it shows.
         fn frame(&mut self, events: Vec<Event>) -> Vec<egui::epaint::ClippedShape> {
-            let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 620.0)));
             self.time += 0.2;
+            let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, self.size / self.ctx.zoom_factor()));
             let input = egui::RawInput { screen_rect, time: Some(self.time), focused: true, events, ..Default::default() };
             let (app, pal) = (&mut self.app, self.pal);
             let mut out = self.ctx.run_ui(input, |ui| {
@@ -183,20 +203,50 @@ mod tests {
                 app.window(ui, pal);
             });
             out.textures_delta.clear();
+            self.moving = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay.is_zero();
             self.nodes = readers::tests::in_order(out.platform_output.accesskit_update.expect("AccessKit is on"));
             out.shapes
         }
 
         /// The frames until what a key set going (a view scrolled) is done.
         fn settle(&mut self) {
-            for _ in 0..4 {
+            for n in 0..20 {
                 self.frame(vec![]);
+                // (a spinner never stops)
+                if n > 2 && !self.moving {
+                    break;
+                }
             }
         }
 
         fn press(&mut self, key: Key) {
+            self.press_with(Modifiers::NONE, key);
+        }
+
+        fn press_with(&mut self, modifiers: Modifiers, key: Key) {
             for pressed in [true, false] {
-                self.frame(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }]);
+                self.frame(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+            }
+            self.settle();
+        }
+
+        /// Tab until `name` has the keyboard.
+        fn go_to(&mut self, name: &str) {
+            for _ in 0..60 {
+                if self.at() == name {
+                    return;
+                }
+                self.press(Key::Tab);
+            }
+            panic!("Tab does not come to {name}");
+        }
+
+        /// Enter, and the wait until the join it began is over.
+        fn join(&mut self) {
+            self.press(Key::Enter);
+            while self.app.net.joining.is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                self.frame(vec![]);
             }
             self.settle();
         }
@@ -233,21 +283,20 @@ mod tests {
 
         /// Tab until it comes round: every element it stops at, by name, from the one that has the keyboard. What is wrong with
         /// one goes to `faults`: it looks the same with the keyboard as without it, it is not (wholly) in sight, it is greyed out.
+        /// The first one is looked at again when Tab comes back to it, from below.
         fn walk(&mut self, faults: &mut Vec<String>) -> Vec<String> {
             let (mut ids, mut names) = (vec![], vec![]);
             let ring = focus::stroke(&self.pal);
             loop {
                 if let Some(id) = self.focused() {
-                    if ids.contains(&id) {
-                        return names;
-                    }
                     let name = self.at();
                     let r = self.ctx.read_response(id).expect("the element is drawn");
                     if !r.enabled() {
                         faults.push(format!("{name}: greyed out"));
                     }
-                    if !r.interact_rect.contains_rect(r.rect) && !["Minimize", "Maximize", "Close"].contains(&name.as_str()) {
-                        faults.push(format!("{name}: cut off, or out of sight"));
+                    // (a point: places are rounded to whole pixels)
+                    if !r.interact_rect.expand(1.0).contains_rect(r.rect) && !["Minimize", "Maximize", "Close"].contains(&name.as_str()) {
+                        faults.push(format!("{name}: cut off, or out of sight: {:?} of {:?}", r.interact_rect, r.rect));
                     }
                     let with = self.picture(r.rect);
                     self.ctx.memory_mut(|m| m.surrender_focus(id));
@@ -260,6 +309,13 @@ mod tests {
                         matches!(s, egui::Shape::Rect(s) if s.stroke == ring) || matches!(s, egui::Shape::Circle(s) if s.stroke == ring)
                     }) {
                         faults.push(format!("{name}: has no ring"));
+                    }
+                    if ids.first() == Some(&id) {
+                        return names;
+                    }
+                    if ids.contains(&id) {
+                        faults.push(format!("Tab goes back to {name} and never to {}", names[0]));
+                        return names;
                     }
                     ids.push(id);
                     names.push(name);
@@ -284,88 +340,174 @@ mod tests {
         app
     }
 
-    /// Every page with made-up data and the states a page can be in: what has the keyboard as it opens, and the buttons at its
-    /// foot that can be pressed (a question over the page has its own two, and no others).
-    const PAGES: [(&str, &str, &[&str]); 30] = [
-        ("welcome", "English (United States)   (en_US.UTF-8)", &["Next"]),
-        ("appearance", "macOS-style", &["Back", "Next"]),
-        ("network", "Example-5G", &["Back", "Skip"]),
-        ("network-hidden", "Password", &["Back", "Skip"]),
-        ("error-network-password-refused", "Password for “Example-5G”", &["Back", "Skip"]),
-        ("error-network-password-short", "Password for “Example-5G”", &["Back", "Skip"]),
-        ("network, Wi-Fi off", "Turn on Wi-Fi", &["Back", "Skip"]),
-        ("keyboard", "QWERTY", &["Back", "Next"]),
-        ("timezone", "Search time zones", &["Back", "Next"]),
-        ("disk", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
-        ("disk-beside", "Sample NVMe 1TB, 1.0 TB", &["Back", "Next"]),
-        ("disk-beside-full", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
-        ("disk-beside-shrink", "Sample NVMe 1TB, 1.0 TB", &["Back", "Next"]),
-        ("disk-beside-shrink-ask", "Cancel", &[]),
-        ("disk-beside-refused", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
-        ("disk-manual", "Sample NVMe 1TB, 1.0 TB", &["Back", "Next"]),
-        ("disk-manual-full", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
-        ("disk-erase", "Cancel", &[]),
-        ("disk-bitlocker", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
-        ("disk-none", "Look again", &["Back"]),
-        ("account", "Your name", &["Back", "Next"]),
-        ("error-account-passwords-differ", "Your name", &["Back"]),
-        ("account, a Wi-Fi adapter plugged in", "Your name", &["Back", "Next"]),
-        ("browsers", "Vivaldi", &["Back", "Next"]),
-        ("extras", "Sarina", &["Back", "Next"]),
-        // never Install, and never Restart now
-        ("summary", "Back", &["Back", "Install"]),
-        ("installing", "", &[]),
-        ("done", "Save the log", &["Restart now"]),
-        ("failed", "Save the log", &["Back"]),
-        ("close", "Keep installing", &[]),
-    ];
+    /// A state of a page, with made-up data (`App::demo`, `, ` and more that `set_up` does): what has the keyboard as it opens,
+    /// and the buttons at its foot that can be pressed. A question has its two, and Tab goes to nothing else.
+    type Sample = (&'static str, &'static str, &'static [&'static str]);
 
-    /// Tab goes round every page, in the dark, the light and the high-contrast looks, and everything it stops at shows it, is in
-    /// sight and can be used. A page opens with the keyboard where a person begins; its own controls come first, then Back, then
-    /// Next, then the window buttons, and a screen reader finds Back before Next too.
+    macro_rules! samples {
+        ($($page:ident: $states:expr,)+) => {
+            const SAMPLES: &[(Page, &[Sample])] = &[$((Page::$page, &$states),)+];
+            /// Every page is walked: one that is not in this list does not compile.
+            const _: fn(Page) = |page| match page {
+                $(Page::$page => (),)+
+            };
+        };
+    }
+
+    samples! {
+        Welcome: [("welcome", "English (United States)   (en_US.UTF-8)", &["Next"])],
+        Appearance: [("appearance", "macOS-style", &["Back", "Next"])],
+        Network: [
+            ("network", "Example-5G", &["Back", "Skip"]),
+            ("network-hidden", "Password", &["Back", "Skip"]),
+            ("error-network-password-refused", "Password for “Example-5G”", &["Back", "Skip"]),
+            ("error-network-password-short", "Password for “Example-5G”", &["Back", "Skip"]),
+            ("network, Wi-Fi off", "Turn on Wi-Fi", &["Back", "Skip"]),
+        ],
+        Keyboard: [("keyboard", "QWERTY", &["Back", "Next"])],
+        TimeZone: [
+            ("timezone", "Search time zones", &["Back", "Next"]),
+            ("timezone, zoomed in", "Search time zones", &["Back", "Next"]),
+        ],
+        Disk: [
+            ("disk", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
+            ("disk-beside", "Sample NVMe 1TB, 1.0 TB", &["Back", "Next"]),
+            ("disk-beside-full", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
+            ("disk-beside-shrink", "Sample NVMe 1TB, 1.0 TB", &["Back", "Next"]),
+            ("disk-beside-shrink-ask", "Cancel", &["Cancel", "Shrink Windows and start copying"]),
+            ("disk-beside-refused", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
+            ("disk-manual", "Sample NVMe 1TB, 1.0 TB", &["Back", "Next"]),
+            ("disk-manual, 3 partitions", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
+            ("disk-manual, 10 partitions", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
+            ("disk-manual-full", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
+            ("disk-erase", "Cancel", &["Cancel", "Erase and start copying"]),
+            ("disk-erase-battery", "Cancel", &["Cancel", "Erase and start copying"]),
+            ("disk-erase, partitions chosen", "Cancel", &["Cancel", "Change and start copying"]),
+            ("disk-erase, beside Windows", "Cancel", &["Cancel", "Install and start copying"]),
+            ("disk-bitlocker-erase", "Cancel", &["Cancel", "Erase and start copying"]),
+            ("disk-bitlocker-erase, on the battery", "Cancel", &["Cancel", "Erase and start copying"]),
+            ("disk-bitlocker", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
+            ("disk-none", "Look again", &["Back"]),
+        ],
+        Account: [
+            ("account", "Your name", &["Back", "Next"]),
+            ("error-account-passwords-differ", "Your name", &["Back"]),
+            ("account, a Wi-Fi adapter plugged in", "Your name", &["Back", "Next"]),
+            ("close", "Keep installing", &["Keep installing", "Stop and close"]),
+            ("close, too late", "Keep installing", &["Keep installing"]),
+        ],
+        Browsers: [("browsers", "Vivaldi", &["Back", "Next"])],
+        Extras: [("extras", "Sarina", &["Back", "Next"])],
+        // never Install, and never Restart now
+        Summary: [("summary", "Back", &["Back", "Install"])],
+        Installing: [("installing", "", &[]), ("failed", "Save the log", &["Back"])],
+        Done: [("done", "Save the log", &["Restart now"])],
+    }
+
+    /// The sample `state` of a page: `App::demo`'s, and what comes after its ", ".
+    fn set_up(state: &str) -> App {
+        let (demo, more) = state.split_once(", ").unwrap_or((state, ""));
+        let mut app = sample(demo);
+        match more {
+            "Wi-Fi off" => {
+                app.net.backend.read = || yggdrasil_netjoin::list::Snapshot { wifi_on: false, ..network::demo_snapshot() };
+                app.net.snap = Some((app.net.backend.read)());
+            }
+            "a Wi-Fi adapter plugged in" => app.net.new_adapter = true,
+            "partitions chosen" => app.way = Way::Manual,
+            "beside Windows" => app.way = Way::Beside,
+            "on the battery" => app.on_battery = true,
+            "too late" => app.close_ask = Some(CloseAsk::CannotStop),
+            _ => {}
+        }
+        if let Some(n) = more.strip_suffix(" partitions").and_then(|n| n.parse().ok()) {
+            // so many, and the last but one chosen
+            const GB: u64 = 1 << 30;
+            let part = |n: u32| partitions::Part {
+                path: format!("/dev/nvme0n1p{n}"),
+                number: n,
+                start: u64::from(n) * GB,
+                size: GB,
+                fstype: "ext4".into(),
+                label: String::new(),
+                efi: false,
+                mounted: false,
+                fs_free: None,
+                ntfs: None,
+            };
+            app.disks[0].parts = (1..=n).map(part).collect();
+            app.manual = partitions::Manual::new(app.boot_loader);
+            app.manual.selected = Some(part(n - 1).path);
+        }
+        if demo == "appearance" {
+            // all the fonts it can offer
+            let fonts = yggdrasil_conf::fonts::SANS.iter().chain(yggdrasil_conf::fonts::MONO);
+            let file = Some("/usr/share/fonts/x.ttf".into());
+            app.font_found = fonts.map(|choice| yggdrasil_ui::fonts::Found { choice, file: file.clone() }).collect();
+        }
+        app
+    }
+
+    /// Tab goes round every page: in the dark, the light and the high-contrast looks, and in the dark one in windows from the
+    /// smallest one on, also with larger text. Everything it stops at shows it, is in sight and can be used. A page opens with
+    /// the keyboard where a person begins; its own controls come first, then Back, then Next, then the window buttons, and a
+    /// screen reader finds Back before Next too.
     #[test]
     fn everything_the_keyboard_stops_at_shows_it() {
-        let looks =
-            [("dark", true, false), ("light", false, false), ("dark, high contrast", true, true), ("light, high contrast", false, true)];
+        assert!(SAMPLES.iter().all(|(_, states)| !states.is_empty()));
+        let mut looks = vec![DARK];
+        looks.extend([(false, false), (true, true), (false, true)].map(|(dark, contrast)| Look { dark, contrast, ..DARK }));
+        for size in [vec2(620.0, 520.0), DARK.size, vec2(1366.0, 768.0), vec2(1920.0, 1080.0)] {
+            looks.extend([1.0, 1.5].map(|text| Look { size, text, ..DARK }).into_iter().filter(|l| (l.size, l.text) != (DARK.size, 1.0)));
+        }
+        let samples = SAMPLES.iter().flat_map(|(page, states)| states.iter().map(|state| (*page, *state)));
+        let walks: Vec<_> = samples.flat_map(|(page, state)| looks.iter().map(move |look| (*look, page, state))).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
         let faults = std::thread::scope(|s| {
-            let walks = looks.map(|(look, dark, contrast)| s.spawn(move || PAGES.map(|page| faults_of(look, dark, contrast, page))));
-            walks.into_iter().flat_map(|walk| walk.join().expect("a look's walk")).flatten().collect::<Vec<_>>()
+            let walker = || {
+                let mine = std::iter::from_fn(|| walks.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+                mine.flat_map(|(look, page, state)| faults_of(*look, *page, *state)).collect::<Vec<_>>()
+            };
+            let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+            let walkers: Vec<_> = (0..threads).map(|_| s.spawn(walker)).collect();
+            walkers.into_iter().flat_map(|w| w.join().expect("the walks of a thread")).collect::<Vec<_>>()
         });
         assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
     }
 
-    /// What is wrong with a page of `PAGES` for the keyboard, in one look.
-    fn faults_of(look: &str, dark: bool, high_contrast: bool, (page, first, foot): (&str, &str, &[&str])) -> Vec<String> {
-        let (demo, state) = page.split_once(", ").unwrap_or((page, ""));
-        let mut app = sample(demo);
-        match (demo, state) {
-            ("appearance", _) => {
-                // all the fonts it can offer
-                let fonts = yggdrasil_conf::fonts::SANS.iter().chain(yggdrasil_conf::fonts::MONO);
-                let file = Some("/usr/share/fonts/x.ttf".into());
-                app.font_found = fonts.map(|choice| yggdrasil_ui::fonts::Found { choice, file: file.clone() }).collect();
-            }
-            (_, "Wi-Fi off") => {
-                app.net.backend.read = || yggdrasil_netjoin::list::Snapshot { wifi_on: false, ..network::demo_snapshot() };
-                app.net.snap = Some((app.net.backend.read)());
-            }
-            (_, "a Wi-Fi adapter plugged in") => app.net.new_adapter = true,
-            _ => {}
-        }
-        let mut w = Window::open(app, dark, high_contrast);
+    /// What is wrong with a sample of `page` for the keyboard, in one look.
+    fn faults_of(look: Look, page: Page, (state, first, foot): Sample) -> Vec<String> {
+        let mut w = Window::open(set_up(state), look);
         let mut wrong = vec![];
+        if w.app.page != page {
+            wrong.push(format!("is a sample of {:?}, not of {page:?}", w.app.page));
+        }
         let opened = w.at();
         if opened != first {
             wrong.push(format!("opens with the keyboard at {opened:?}, not {first:?}"));
         }
+        if state.ends_with("zoomed in") {
+            // (both of the map's buttons can be pressed then)
+            w.go_to("Zoom in");
+            w.press(Key::Enter);
+        }
         let mut stops = w.walk(&mut wrong);
-        let question = matches!(first, "Cancel" | "Keep installing");
-        if !question && page != "installing" {
+        if w.app.confirm_erase || w.app.close_ask.is_some() {
+            if stops != foot {
+                wrong.push(format!("Tab goes {stops:?}, not only {foot:?}"));
+            }
+            for key in [Key::ArrowDown, Key::ArrowRight, Key::ArrowUp, Key::ArrowLeft, Key::ArrowUp, Key::ArrowRight, Key::ArrowDown] {
+                w.press(key);
+                if !foot.contains(&w.at().as_str()) {
+                    wrong.push(format!("{key:?} goes to {:?}, not only {foot:?}", w.at()));
+                }
+            }
+        } else if state != "installing" {
             // the walk began in the middle: from the page's first control
             let after = stops.iter().position(|s| s == "Close").map_or(0, |i| i + 1);
             stops.rotate_left(after);
             // (an install that failed is still unmounting the disk: no window buttons)
-            let buttons: &[&str] = if page == "failed" { &[] } else { &["Minimize", "Maximize", "Close"] };
+            let buttons: &[&str] = if state == "failed" { &[] } else { &["Minimize", "Maximize", "Close"] };
             let end = [foot, buttons].concat();
             if !stops.ends_with(&end.iter().map(|s| s.to_string()).collect::<Vec<_>>()) {
                 wrong.push(format!("Tab goes {stops:?}, not to {end:?} last"));
@@ -381,7 +523,15 @@ mod tests {
                 wrong.push(format!("a screen reader finds {read:?}"));
             }
         }
-        wrong.into_iter().map(|what| format!("{look}, {page}: {what}")).collect()
+        let Look { size, text, dark, contrast } = look;
+        let look = format!(
+            "{}x{}, text {text}, {}{}",
+            size.x,
+            size.y,
+            if dark { "dark" } else { "light" },
+            if contrast { ", high contrast" } else { "" }
+        );
+        wrong.into_iter().map(|what| format!("{look}, {state}: {what}")).collect()
     }
 
     /// Enter goes from each of the Account page's fields to the next one, and in the last one it is Next: with something still
@@ -393,7 +543,7 @@ mod tests {
             text.clear();
         }
         app.login_touched = false;
-        let mut w = Window::open(app, true, false);
+        let mut w = Window::open(app, DARK);
         let fields = ["Your name", "Account name", "Computer's name", "Password", "Password, the same again"];
         for field in fields {
             assert_eq!((w.at().as_str(), w.said_of_it().as_str()), (field, ""), "nothing is said of a field not left yet");
@@ -423,10 +573,8 @@ mod tests {
         let mut app = sample("disk-erase");
         app.confirm_erase = false;
         app.crypt_pw2 = "sample".into();
-        let mut w = Window::open(app, true, false);
-        while w.at() != "Encryption password" {
-            w.press(Key::Tab);
-        }
+        let mut w = Window::open(app, DARK);
+        w.go_to("Encryption password");
         w.press(Key::Enter);
         assert_eq!(w.at(), "Encryption password, the same again");
         w.press(Key::Enter);
@@ -462,9 +610,7 @@ mod tests {
     #[test]
     fn enter_held_down_does_not_run_through_the_pages() {
         let mut w = Window::page("extras");
-        while w.at() != "Next" {
-            w.press(Key::Tab);
-        }
+        w.go_to("Next");
         let enter = || Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         for _ in 0..20 {
             w.frame(vec![enter()]);
@@ -480,14 +626,6 @@ mod tests {
     fn a_network_is_joined_and_a_password_too_short_is_put_right() {
         let mut w = Window::page("network");
         w.app.net.backend.join = |r| if r.password.len() < 8 { Err(TOO_SHORT.into()) } else { Ok(()) };
-        let joined = |w: &mut Window| {
-            w.press(Key::Enter);
-            while w.app.net.joining.is_some() {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-                w.frame(vec![]);
-            }
-            w.settle();
-        };
         let snap = w.app.net.snap.as_mut().expect("the sample networks");
         snap.networks.reverse();
         w.settle();
@@ -495,22 +633,86 @@ mod tests {
         let password = "Password for “Example-5G”";
         w.press(Key::Enter);
         assert_eq!(w.at(), password);
-        while w.at() != "Cancel" {
-            w.press(Key::Tab);
-        }
+        w.go_to("Cancel");
         w.press(Key::Enter);
         assert_eq!((w.at().as_str(), w.app.net.form.is_none()), ("Example-5G", true));
         w.press(Key::Enter);
         w.press(Key::Enter);
         assert_eq!((w.at().as_str(), w.said_of_it().as_str()), (password, "Type the network's password"));
         w.write("sample");
-        joined(&mut w);
+        w.join();
         assert_eq!((w.at().as_str(), w.said_of_it().as_str()), (password, TOO_SHORT));
         assert_eq!(w.app.net.form.as_ref().map(|f| f.password.as_str()), Some("sample"), "to be put right, not typed again");
         w.write("-password");
         assert_eq!((w.at().as_str(), w.said_of_it().as_str()), (password, ""));
-        joined(&mut w);
+        w.join();
         assert_eq!((w.at().as_str(), w.app.net.form.is_none()), ("Skip", true));
+    }
+
+    /// An open network that could not be joined hands the keyboard back, to where Enter tries again: a hidden one to its name,
+    /// one in the list to Join, and one joined from its row (a system without private addresses) to the row.
+    #[test]
+    fn a_failed_join_without_a_password_gives_the_keyboard_back() {
+        let failing = |state: &str| {
+            let mut w = Window::page(state);
+            // (as long as it takes, the form is away, and with it what had the keyboard)
+            w.app.net.backend.join = |_| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                Err("It did not answer.".into())
+            };
+            w
+        };
+        let mut w = failing("network-hidden");
+        w.go_to("None");
+        w.press(Key::Space);
+        assert_eq!(w.app.net.form.as_ref().map(|f| f.secured), Some(false));
+        for _ in 0..2 {
+            w.go_to("Join");
+            w.join();
+            assert_eq!((w.at().as_str(), w.app.net.message.is_some()), ("Network name", true));
+        }
+        for private in [true, false] {
+            let mut w = failing("network");
+            w.app.net.snap.as_mut().expect("the sample networks").private_wifi = private;
+            w.go_to("Example-Guest");
+            if private {
+                w.press(Key::Enter);
+                assert_eq!(w.at(), "Join");
+            }
+            w.join();
+            assert_eq!((w.at().as_str(), w.app.net.message.is_some()), (if private { "Join" } else { "Example-Guest" }, true));
+        }
+    }
+
+    /// Tab does not leave a drop-down open behind it, forwards or back: what it goes to then is not under the list.
+    #[test]
+    fn a_drop_down_closes_as_the_keyboard_leaves_it() {
+        for (state, name) in
+            [("disk-manual", "Use as"), ("disk-manual", "File system"), ("disk-manual, 3 partitions", "File system if formatted")]
+        {
+            for back in [Modifiers::NONE, Modifiers::SHIFT] {
+                let mut w = Window::open(set_up(state), DARK);
+                if name == "File system if formatted" {
+                    // (of a partition that is there, to be the system's)
+                    w.app.manual.uses =
+                        vec![("/dev/nvme0n1p2".into(), partitions::Use { mount: "/".into(), format: Some("btrfs".into()) })];
+                    w.settle();
+                }
+                w.go_to(name);
+                w.press(Key::Enter);
+                assert!(egui::Popup::is_any_open(&w.ctx), "{name}");
+                for n in 0.. {
+                    w.press_with(back, Key::Tab);
+                    let r = w.ctx.read_response(w.focused().expect("something has the keyboard")).expect("it is drawn");
+                    let in_it = w.at() == name || r.layer_id.order == egui::Order::Foreground;
+                    if !egui::Popup::is_any_open(&w.ctx) {
+                        assert!(!in_it, "{name}: at {} with the list closed", w.at());
+                        break;
+                    }
+                    assert!(in_it && n < 20, "{name}: at {} with the list still open, {back:?}", w.at());
+                }
+            }
+        }
     }
 
     /// The buttons that ask the network for something can be pressed at any time: a look of the page's own, every few seconds,
@@ -518,9 +720,7 @@ mod tests {
     #[test]
     fn a_look_at_the_networks_takes_the_keyboard_from_nothing() {
         let mut w = Window::page("network");
-        while w.at() != "Scan again" {
-            w.press(Key::Tab);
-        }
+        w.go_to("Scan again");
         w.app.net.backend.read = || {
             std::thread::sleep(std::time::Duration::from_millis(200));
             network::demo_snapshot()
@@ -541,9 +741,7 @@ mod tests {
         w.app.locale = "sample-3".into();
         w.settle();
         w.press(Key::Tab);
-        while w.at() != "sample-3" {
-            w.press(Key::Tab);
-        }
+        w.go_to("sample-3");
         for (key, line) in
             [(Key::ArrowDown, "sample-4"), (Key::PageDown, "sample-14"), (Key::End, "sample-59"), (Key::ArrowUp, "sample-58")]
         {
@@ -567,21 +765,29 @@ mod tests {
         assert_eq!(w.at(), "Back");
     }
 
+    /// A line that comes above the field with the keyboard (an adapter plugged in while a password is typed) leaves it in sight.
+    #[test]
+    fn a_page_that_grows_keeps_the_keyboard_in_sight() {
+        let mut w = Window::open(sample("account"), Look { size: vec2(620.0, 520.0), ..DARK });
+        w.go_to("Next");
+        w.press_with(Modifiers::SHIFT, Key::Tab);
+        w.press_with(Modifiers::SHIFT, Key::Tab);
+        let place =
+            |w: &Window| w.ctx.read_response(w.focused().expect("a field")).map(|r| (w.at(), r.rect, r.interact_rect)).expect("drawn");
+        let (field, before, _) = place(&w);
+        w.app.net.new_adapter = true;
+        w.settle();
+        let (at, all, seen) = place(&w);
+        assert_eq!(at, field);
+        assert!(seen.expand(1.0).contains_rect(all), "{field}, before at {before:?}: {seen:?} of {all:?}");
+    }
+
     /// What a button takes away with it, or what comes and goes above, does not lose the keyboard: a new partition removed, a
     /// drop-down closed, a browser's "Default browser" line, the question when the window is closed.
     #[test]
     fn the_keyboard_is_not_lost_with_what_goes_away() {
-        let to = |w: &mut Window, name: &str| {
-            for _ in 0..40 {
-                if w.at() == name {
-                    return;
-                }
-                w.press(Key::Tab);
-            }
-            panic!("Tab does not come to {name}");
-        };
         let mut w = Window::page("disk-manual");
-        to(&mut w, "Use as");
+        w.go_to("Use as");
         w.press(Key::Enter);
         w.press(Key::ArrowDown);
         assert_ne!(w.at(), "Use as", "in the list");
@@ -590,24 +796,24 @@ mod tests {
         w.press(Key::Enter);
         w.press(Key::Escape);
         assert_eq!(w.at(), "Use as");
-        to(&mut w, "Remove this new partition");
+        w.go_to("Remove this new partition");
         w.press(Key::Enter);
         assert!(w.at().starts_with("Free space, "), "{}", w.at());
         w.press(Key::Enter);
-        to(&mut w, "Size");
+        w.go_to("Size");
         w.press(Key::Enter);
         assert_eq!(w.at(), "Use as");
-        to(&mut w, "Add this partition");
+        w.go_to("Add this partition");
         w.press(Key::Enter);
         assert!(w.at().starts_with("New partition, "), "{}", w.at());
 
         let mut w = Window::page("browsers");
-        to(&mut w, "Firefox");
+        w.go_to("Firefox");
         w.press(Key::Space);
         assert_eq!((w.at().as_str(), w.app.chosen_browsers.len()), ("Firefox", 2));
 
         let mut w = Window::page("account");
-        to(&mut w, "Computer's name");
+        w.go_to("Computer's name");
         w.app.close_ask = Some(CloseAsk::Ask);
         w.settle();
         assert_eq!(w.at(), "Keep installing");

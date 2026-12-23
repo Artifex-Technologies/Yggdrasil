@@ -1800,7 +1800,8 @@ impl App {
                 egui::FontSelection::Default,
                 Align::Center,
             );
-            let b = egui::Button::new(job).fill(if on { pal.accent } else { pal.field }).min_size(vec2(460.0, 46.0));
+            let b =
+                egui::Button::new(job).fill(if on { pal.accent } else { pal.field }).min_size(vec2(ui.available_width().min(460.0), 46.0));
             let r = steady(ui, &d.path, |ui| ui.add_enabled(d.big_enough, b)).on_disabled_hover_text(TOO_SMALL);
             if d.big_enough && first.as_deref() == Some(d.path.as_str()) {
                 self.keyboard.take(Stop::First, &r);
@@ -1862,7 +1863,7 @@ impl App {
             }
             ways.push((Way::Erase, "Erase the disk", format!("{} gets the whole disk: everything on it is erased", self.os)));
             ways.push((Way::Manual, "Choose partitions", "Make, delete and pick partitions yourself".to_string()));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (way, name, what) in ways {
                     let on = self.mode_chosen && self.way == way;
                     let b = egui::Button::new(RichText::new(name).color(if on { pal.on_accent() } else { pal.text }))
@@ -2155,19 +2156,15 @@ impl App {
         let id = egui::Id::unique("erase-question");
         let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(title.clone()));
         let shown = modal.show(ctx, |ui| {
-            ui.set_width(440.0);
-            ui.label(RichText::new(&title).size(18.0).strong());
-            ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new(&what).color(pal.text)).wrap());
-            ui.add_space(8.0);
-            // in a scope: the note on the battery comes and goes, and must not take the keyboard away from the buttons (egui
-            // tells them apart by their place among the others)
-            ui.scope(|ui| {
+            // (BitLocker's note is long: the dialog is wider for it)
+            question_text(ui, if bitlocker { 640.0 } else { 440.0 }, |ui| {
+                ui.label(RichText::new(&title).size(18.0).strong());
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(RichText::new(&what).color(pal.text)).wrap());
+                ui.add_space(8.0);
                 ui.add(egui::Label::new(RichText::new(&body).color(pal.amber)).wrap());
                 if bitlocker {
                     ui.add_space(8.0);
-                    // (its note is long: the dialog is wider for it)
-                    ui.set_max_width(640.0);
                     bitlocker_note(ui, pal);
                 }
                 if self.on_battery {
@@ -2175,7 +2172,6 @@ impl App {
                     note_panel(ui, pal, BATTERY_NOTE);
                 }
             });
-            ui.add_space(14.0);
             // right-aligned, Cancel on the left and added first (Tab order is the order widgets are added): the row's width
             // from the last frame (the two buttons' smallest widths before that)
             let width_id = ui.scope_id().with("buttons-width");
@@ -2309,7 +2305,7 @@ impl App {
                 } else {
                     format!("{} (on the live system: in memory until the computer restarts)", p.dir.display())
                 };
-                ui.label(RichText::new(where_).color(pal.dim));
+                ui.add(egui::Label::new(RichText::new(where_).color(pal.dim)).wrap());
             });
         }
         if !s.places.iter().any(|p| p.removable) {
@@ -2363,7 +2359,8 @@ impl App {
     fn installing_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         heading(ui, pal, "Installing", "This takes a few minutes. Please keep the computer on.");
         let (n, total, text) = self.step.clone();
-        ui.add(egui::ProgressBar::new(bar(n, total, self.progress)).desired_width(460.0).fill(pal.accent)).accessible_name("Installing");
+        ui.add(egui::ProgressBar::new(bar(n, total, self.progress)).desired_width(ui.available_width().min(460.0)).fill(pal.accent))
+            .accessible_name("Installing");
         ui.add_space(6.0);
         ui.label(if total > 0 { format!("{text} ({n} of {total})") } else { "Starting...".into() });
         if !self.doing.is_empty() {
@@ -2537,11 +2534,11 @@ impl App {
         let id = egui::Id::unique("close-question");
         let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(title));
         let shown = modal.show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.label(RichText::new(title).size(18.0).strong());
-            ui.add_space(8.0);
-            ui.add(egui::Label::new(RichText::new(&body).color(if ask == CloseAsk::Ask { pal.amber } else { pal.text })).wrap());
-            ui.add_space(14.0);
+            question_text(ui, 460.0, |ui| {
+                ui.label(RichText::new(title).size(18.0).strong());
+                ui.add_space(8.0);
+                ui.add(egui::Label::new(RichText::new(&body).color(if ask == CloseAsk::Ask { pal.amber } else { pal.text })).wrap());
+            });
             match ask {
                 CloseAsk::Stopping if waited_too_long => {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2700,6 +2697,21 @@ fn note_panel(ui: &mut egui::Ui, pal: &Palette, text: &str) {
         ui.set_max_width(ui.available_width().min(620.0));
         ui.add(egui::Label::new(RichText::new(text).color(pal.amber)).wrap());
     });
+}
+
+/// What a question over the page says, above its buttons: `width` wide, or as wide as the window has room for. Longer than the
+/// window it scrolls (Page Up and Down do it too), so the buttons are always in sight. Its own part of the dialog: a note that
+/// comes or goes in it does not take the keyboard away from them (egui tells them apart by their place among the others).
+fn question_text(ui: &mut egui::Ui, width: f32, text: impl FnOnce(&mut egui::Ui)) {
+    // the window's edges, and the buttons
+    let room = ui.ctx().content_rect().size() - vec2(40.0, 40.0 + 14.0 + 34.0);
+    ui.set_width(width.min(room.x));
+    always_show_scroll_bars(ui);
+    egui::ScrollArea::vertical().max_height(room.y).show(ui, |ui| {
+        text(ui);
+        focus::follow(ui);
+    });
+    ui.add_space(14.0);
 }
 
 /// The command for the check of the medium: the installer integration's program, when it says `check_medium = yes`.
@@ -2878,11 +2890,11 @@ fn pick_list(
     let held = ui.memory(|m| m.focused());
     let held = ui.data(|d| d.get_temp::<(usize, egui::Id)>(line)).filter(|(i, id)| held == Some(*id) && *i < items.len());
     let at = held.map(|(i, _)| i).or_else(|| items.iter().position(|it| it == chosen)).unwrap_or(0);
-    let shown = steady(ui, name, |ui| {
-        egui::ScrollArea::vertical().id_salt(name).max_height(height).show(ui, |ui| {
+    steady(ui, name, |ui| {
+        focus::list(ui, egui::ScrollArea::vertical().id_salt(name).max_height(height), |ui, _| {
             readers::list(ui, name);
             let mut ids = vec![];
-            let (mut stop, mut centre) = (None, None);
+            let (mut stop, mut middle) = (None, None);
             for (i, it) in items.iter().enumerate() {
                 let on = it == chosen;
                 let text = label(it);
@@ -2897,7 +2909,7 @@ fn pick_list(
                     *chosen = it.clone();
                 }
                 if on && opening {
-                    centre = Some(r.rect);
+                    middle = Some(r.rect);
                 }
                 ids.push(r.id);
                 if i == at {
@@ -2915,16 +2927,9 @@ fn pick_list(
                 let now = to.unwrap_or(at);
                 ui.data_mut(|d| d.insert_temp(line, (now, ids[now])));
             }
-            let moved = focus::follow(ui);
-            if let Some(chosen) = centre {
-                ui.scroll_to_rect(chosen, Some(Align::Center));
-            }
-            moved
-        })
+            middle
+        });
     });
-    if shown.inner {
-        ui.scroll_to_rect(shown.inner_rect, None);
-    }
     ui.ctx().data_mut(|d| d.insert_temp(seen, true));
 }
 
@@ -2998,10 +3003,12 @@ impl App {
             let pages = self.pages();
             if let Some(i) = pages.iter().position(|p| *p == self.page) {
                 ui.add_space(6.0);
+                // (narrower than the window, or the page and its buttons would be as wide as they are)
+                let wide = ((ui.available_width() - 16.0) / pages.len() as f32 - ui.spacing().item_spacing.x).min(44.0);
                 let bars = ui.horizontal(|ui| {
                     for (k, _) in pages.iter().enumerate() {
                         let c = if k <= i { pal.accent } else { pal.border };
-                        let (r, _) = ui.allocate_exact_size(vec2(44.0, 4.0), egui::Sense::hover());
+                        let (r, _) = ui.allocate_exact_size(vec2(wide, 4.0), egui::Sense::hover());
                         ui.painter().rect_filled(r, CornerRadius::same(2), c);
                     }
                 });
@@ -3019,7 +3026,7 @@ impl App {
                 // a USB Wi-Fi adapter plugged in on a later page, while offline: join a network, then come back here
                 if self.net.new_adapter && !self.net.online() && !matches!(self.page, Page::Welcome | Page::Network | Page::Installing | Page::Done) {
                     egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label("A Wi-Fi adapter was plugged in.");
                             if ui.add(egui::Button::new(RichText::new("Join a Wi-Fi network").color(pal.on_accent())).fill(pal.accent)).clicked() {
                                 go = Some(self.open_network(self.page));
@@ -3153,7 +3160,7 @@ impl App {
                                 if r.clicked() {
                                     toggle = Some(b.id.clone());
                                 }
-                                ui.label(RichText::new(&b.note).color(pal.dim));
+                                ui.add(egui::Label::new(RichText::new(&b.note).color(pal.dim)).wrap());
                             }));
                             if on && self.chosen_browsers.len() > 1 {
                                 steady(ui, (&b.id, "default"), |ui| ui.horizontal(|ui| {
@@ -3251,7 +3258,9 @@ impl App {
                         };
                         let extras_title = self.extras_title.clone();
                         let rows: Vec<(&str, String)> = rows.into_iter().chain(std::iter::once((extras_title.as_str(), extras_row))).collect();
-                        egui::Grid::new("summary").num_columns(3).spacing(vec2(24.0, 8.0)).show(ui, |ui| {
+                        // (a long value wraps: beside it are its name and "set")
+                        let widest = (ui.available_width() - 210.0).max(120.0);
+                        egui::Grid::new("summary").num_columns(3).max_col_width(widest).spacing(vec2(24.0, 8.0)).show(ui, |ui| {
                             for (k, v) in rows.into_iter().filter(|(_, v)| !v.is_empty()) {
                                 ui.label(RichText::new(k).color(pal.dim));
                                 ui.label(v);
@@ -3374,11 +3383,13 @@ impl App {
                             }
                         }
                         let missing_now = missing.is_some();
+                        // (in a narrow window its end is cut off, not its beginning)
+                        let beside = |ui: &mut egui::Ui, text: String| ui.add(egui::Label::new(RichText::new(text).color(pal.dim)).truncate());
                         if let Some(m) = missing {
-                            ui.label(RichText::new(m).color(pal.dim));
+                            beside(ui, m);
                         }
                         if let Some(what) = checking {
-                            ui.label(RichText::new(what).color(pal.dim));
+                            beside(ui, what);
                             ui.spinner();
                         }
                         // the disk work under way while the later pages are answered
@@ -3391,7 +3402,7 @@ impl App {
                             } else {
                                 "Preparing the disk…".to_string()
                             };
-                            ui.label(RichText::new(line).color(pal.dim));
+                            beside(ui, line);
                             if !self.ready {
                                 ui.spinner();
                             }
@@ -6040,9 +6051,8 @@ mod tests {
         let (says2, _, _) = close_frame(&ctx, &mut app, false, vec![]);
         assert_eq!(says, says2);
         assert!(says.iter().any(|t| t == "Stop installing?"), "{says:?}");
-        let body = says.iter().find(|t| t.contains("half-written")).expect("what stopping does");
         let doing = format!("{} is being installed onto Sample NVMe 1TB (1.0 TB): preparing the disk (step 2 of 10).", app.os);
-        assert!(body.starts_with(&doing), "{body}");
+        assert!(says.iter().any(|t| t.starts_with(&doing) && t.contains("half-written")), "what stopping does: {says:?}");
         assert!(says.contains(&"Keep installing".to_string()) && says.contains(&"Stop and close".to_string()));
         // Keep installing comes first for Tab, and keeps installing
         close_frame(&ctx, &mut app, false, vec![key(egui::Key::Tab)]);

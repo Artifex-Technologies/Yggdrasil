@@ -11,7 +11,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, vec2, Align2, CornerRadius, FontId, RichText, Sense, Stroke};
-use yggdrasil_netjoin::join::{Request, REFUSED, TOO_LONG, TOO_SHORT};
+use yggdrasil_netjoin::join::{is_length, Request, REFUSED};
 use yggdrasil_netjoin::list::{nmcli, Snapshot, Wifi};
 use yggdrasil_netjoin::mac::{self, Adapter};
 use yggdrasil_ui::theme::Palette;
@@ -449,7 +449,7 @@ impl Net {
                     }
                     Err(e) => {
                         // a password too short or too long never left the page: it stays to be put right
-                        if let Some(f) = self.form.as_mut().filter(|_| e == TOO_SHORT || e == TOO_LONG) {
+                        if let Some(f) = self.form.as_mut().filter(|_| is_length(&e)) {
                             f.password = asked.password;
                         }
                         // the form opens again, and with it what it says of the password: into view, as when it was opened
@@ -559,7 +559,7 @@ fn marks(p: &egui::Painter, rect: egui::Rect, pal: &Palette, w: &Wifi, fg: egui:
 /// The frame of a row, with an id after its `name`: the list is read again every few seconds, and the keyboard stays with the
 /// network, not with its place.
 fn row_frame(ui: &mut egui::Ui, pal: &Palette, name: &str, accent: bool, open: bool) -> (egui::Rect, egui::Response) {
-    let (rect, _) = ui.allocate_exact_size(vec2(460.0, 36.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(460.0), 36.0), Sense::hover());
     let r = ui.interact(rect, ui.scope_id().with(("network", name)), Sense::click());
     let fill = if accent {
         pal.accent
@@ -606,7 +606,7 @@ fn wifi_said(w: &Wifi) -> String {
 
 /// An address with a Copy button beside it.
 fn address_line(ui: &mut egui::Ui, pal: &Palette, text: &str, mac: &str) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(format!("{text} {mac}")).color(pal.dim));
         if ui.small_button("Copy").on_hover_text("Copy the address").clicked() {
             ui.ctx().copy_text(mac.to_string());
@@ -643,7 +643,8 @@ fn form(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, snap: &Snapshot) -> For
                 let r = ui
                     .add(egui::TextEdit::singleline(&mut f.ssid).hint_text("Network name").desired_width(300.0).margin(vec2(8.0, 6.0)))
                     .accessible_name("Network name");
-                if wanted(ui) && f.ssid.is_empty() {
+                // (a name already there is only gone back to when nothing else is to be typed)
+                if wanted(ui) && (f.ssid.is_empty() || !asks) {
                     r.request_focus();
                 }
                 to_password = entered(&r) && asks;
@@ -679,10 +680,9 @@ fn form(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, snap: &Snapshot) -> For
         let mut last = name.clone();
         if asks {
             let hint = if f.hidden || f.ssid.is_empty() { "Password".to_string() } else { format!("Password for “{}”", f.ssid) };
-            let length = |m: &str| m == TOO_SHORT || m == TOO_LONG;
             if fields.given {
-                if let Some((_, m)) = message.take_if(|(ok, m)| !*ok && (m == REFUSED || length(m))) {
-                    fields.wrong = Some(if length(&m) { m } else { not_joined(&m) });
+                if let Some((_, m)) = message.take_if(|(ok, m)| !*ok && (m == REFUSED || is_length(m))) {
+                    fields.wrong = Some(if is_length(&m) { m } else { not_joined(&m) });
                 }
             }
             ui.scope(|ui| {

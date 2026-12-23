@@ -82,7 +82,7 @@ use eframe::egui::{self, vec2, CornerRadius, Margin, RichText, Sense};
 use icons::Icon;
 use theme::Palette;
 use yggdrasil_conf::nightlight;
-use yggdrasil_ui::{chrome, theme};
+use yggdrasil_ui::{chrome, focus, theme};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
@@ -687,6 +687,37 @@ mod visibility_tests {
         {
             assert!(every.iter().any(|t| t == title), "{title:?}: {every:?}");
         }
+    }
+
+    /// An open drop-down closes as Tab goes on from it, whatever page it is on: a key would change what lies under it, unseen.
+    #[test]
+    fn a_drop_down_closes_as_the_keyboard_leaves_it() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::bare();
+        app.page = Page::Accessibility;
+        app.data.access = Some(accessibility::State::default());
+        let mut frame = eframe::Frame::_new_kittest();
+        // some frames after a key: whether a list is open, and whether a drop-down has the keyboard
+        let mut press = |key| {
+            let mut at_one = false;
+            for n in 0..4 {
+                let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 760.0)));
+                let events = if n == 0 { vec![event] } else { vec![] };
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+                    eframe::App::ui(&mut app, ui, &mut frame);
+                });
+                out.textures_delta.clear();
+                let tree = out.platform_output.accesskit_update.expect("AccessKit is on");
+                at_one = tree.nodes.iter().any(|(id, node)| *id == tree.focus && node.role() == egui::accesskit::Role::ComboBox);
+            }
+            (egui::Popup::is_any_open(&ctx), at_one)
+        };
+        assert!((0..150).any(|_| press(egui::Key::Tab).1), "Tab comes to a drop-down");
+        assert_eq!(press(egui::Key::Enter), (true, true), "Enter opens it");
+        // (Tab goes through its lines first)
+        assert!((0..20).any(|_| !press(egui::Key::Tab).0), "Tab went on, and it is still open");
     }
 
     #[test]
@@ -2014,6 +2045,7 @@ impl eframe::App for App {
         self.wifi_dialog(&ctx, &pal);
         // on top of any page: a display change waits for its answer wherever one goes meanwhile
         displays_ui::prompt(&ctx, &pal, &mut self.displays_ui);
+        focus::watch(&ctx);
         chrome::outline(&ctx, &pal);
     }
 
