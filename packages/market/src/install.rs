@@ -657,20 +657,39 @@ fn source_command(source: &Source, op: Op, component: Option<Vec<String>>) -> Op
             // step then comes from the same process, so the password box asks once (polkit keeps it a few minutes for the helper only).
             // Nothing from outside the repositories is taken from the AUR unless it is known to come from there: the operating
             // system's own builds and anything installed by hand keep what they are.
-            let skip = crate::catalog::aur_ignore(
-                &crate::catalog::foreign_packages(),
-                &crate::catalog::aur_allowed(),
-                &crate::catalog::local_builds(),
-            )
-            .join(",");
-            let mut a = s(&["-Syu", "--noconfirm", "--sudo", SUDO_WRAPPER]);
-            if !skip.is_empty() {
-                a.extend(s(&["--ignore", &skip]));
-            }
-            ("yay".into(), a)
+            let foreign = crate::catalog::foreign_packages();
+            let skip = crate::catalog::aur_ignore(&foreign, &crate::catalog::aur_allowed(), &crate::catalog::local_builds());
+            ("yay".into(), full_update(&foreign, &skip))
         }
         (Source::Plugin { .. }, _) | (Source::Component(_), _) => return None,
     })
+}
+
+/// yay's arguments for a full update: `foreign` came from outside the repositories, `skip` of it is not to be taken from the AUR. When
+/// that is all of it the AUR is left out (`--repo`). yay would ask it about every one of them by name, also about what somebody
+/// built for themselves, and an AUR that does not answer would end the update with an error (YGG-552).
+fn full_update(foreign: &[String], skip: &[String]) -> Vec<String> {
+    let mut a = ["-Syu", "--noconfirm", "--sudo", SUDO_WRAPPER].map(String::from).to_vec();
+    if foreign.iter().all(|p| skip.contains(p)) {
+        a.push("--repo".into());
+    }
+    if !skip.is_empty() {
+        a.extend(["--ignore".into(), skip.join(",")]);
+    }
+    a
+}
+
+/// Why yay, which ended with an error, could not ask the AUR what is new there, in the job's note's words; None when it stopped at
+/// something else. Its lines (yay 13.1, English in every language): "-> request failed: Get "https://...": dial tcp: ...", "-> AUR is
+/// unavailable at this moment", "-> response decoding failed: ..." and "-> status 429: Rate limit reached". Only its last word counts:
+/// it says the same when a question about a dependency got no answer, asks again and goes on.
+fn aur_silent(said: &[String]) -> Option<&'static str> {
+    let last = said.iter().rev().find_map(|l| l.strip_prefix("-> "))?;
+    if last.starts_with("status 429") {
+        return Some("it takes no more questions from this internet connection for now");
+    }
+    let silent = ["request failed: ", "AUR is unavailable", "response decoding failed", "status "];
+    silent.iter().any(|s| last.starts_with(s)).then_some("it did not answer")
 }
 
 /// The overall progress from what is known: downloading and installing are two stretches (when there was a download, each is half).
@@ -1014,6 +1033,7 @@ fn run_on(
         let since = Since::now(&system.log);
         let run = |step: Step| run_step(&j, step, &cancel_file, socket, &repaint);
         let mut end = Ok(Some(0));
+        let mut unchecked = None;
         let last = steps.len().saturating_sub(1);
         for (n, step) in steps.into_iter().enumerate() {
             // cancelled between two steps: the next one never starts
@@ -1033,8 +1053,12 @@ fn run_on(
                 break;
             }
             end = run(step);
+            let mut g = j.lock().unwrap();
+            // (an app's install may begin with a full update as well, and the app is not there when the AUR does not answer)
+            if g.op == Op::UpdateAll && g.aur_started == 0 && matches!(end, Ok(Some(c)) if ![0, 126, 127].contains(&c)) {
+                unchecked = aur_silent(&g.log);
+            }
             if end == Ok(Some(0)) {
-                let mut g = j.lock().unwrap();
                 g.names.step_done();
                 // it ended well: the job is on the next one from here, whatever happens before that one starts (`Job::rest`)
                 if n < last {
@@ -1046,6 +1070,13 @@ fn run_on(
             *own::CURRENT.lock().unwrap() = None;
         }
         let cancelled = j.lock().unwrap().cancel_requested;
+        // the repositories' part is in, and nothing of the AUR's had begun: that is an update, with a word about the rest
+        if let Some(why) = unchecked.filter(|_| !cancelled && since.upgraded() && !update_waits(&system.pacman)) {
+            let mut g = j.lock().unwrap();
+            let rest = if g.note.is_empty() { String::new() } else { format!("; {}", g.note) };
+            g.note = format!("the apps from the AUR could not be checked: {why}{rest}");
+            end = Ok(Some(0));
+        }
         let status = if cancelled {
             // what the administrator helper could not reach: the build folders in the user's cache, a Flatpak
             for d in &undo.dirs {
@@ -1934,13 +1965,21 @@ log '[ALPM] transaction started'
             std::fs::write(self.0.join(file), text).unwrap();
         }
 
-        /// A press of Update all: pacman's full update, then the AUR's part, which ends with `aur`; then `joined` is what joined
-        /// the operating system, of which `known` was found before. The job as it ended, what was done in which order, and every
-        /// place the bar was at.
+        /// A press of Update all: pacman's full update, then the AUR's part, which prints the file `aur-says` and ends with `aur`; then
+        /// `joined` is what joined the operating system, of which `known` was found before. The job as it ended, what was done in
+        /// which order, and every place the bar was at.
         fn update(&self, aur: u8, known: &[&str], joined: &[&str]) -> (Job, Vec<String>, Vec<Option<f32>>) {
+            self.press(Op::UpdateAll, aur, known, joined)
+        }
+
+        /// `update` as a job that does something else.
+        fn press(&self, op: Op, aur: u8, known: &[&str], joined: &[&str]) -> (Job, Vec<String>, Vec<Option<f32>>) {
             self.has("did", "");
-            let pacman = self.0.join("pacman");
-            let full: Step = ("sh".into(), vec!["-c".into(), format!("'{}' -Syu && exit {aur}", pacman.display())]);
+            let (pacman, said) = (self.0.join("pacman"), self.0.join("aur-says"));
+            let full: Step = (
+                "sh".into(),
+                vec!["-c".into(), format!("'{}' -Syu && {{ cat '{}' 2>/dev/null; exit {aur}; }}", pacman.display(), said.display())],
+            );
             let joined: Vec<Joined> =
                 joined.iter().map(|p| Joined { package: p.to_string(), name: p.to_uppercase(), line: String::new() }).collect();
             let (did, stand_in) = (self.0.join("did"), pacman.to_string_lossy().into_owned());
@@ -1958,7 +1997,7 @@ log '[ALPM] transaction started'
                 pacman,
                 log: self.0.join("pacman.log"),
             };
-            let job = queued("joined", "All updates", Op::UpdateAll);
+            let job = queued("joined", "All updates", op);
             let bar = Arc::new(Mutex::new(vec![]));
             let (drawn, at) = (job.clone(), bar.clone());
             let steps = vec![full, joined_step(known.iter().map(|n| n.to_string()).collect())];
@@ -2183,6 +2222,60 @@ log '[ALPM] transaction started'
         assert_eq!(refused(2), (3, format!("{none}: {late}")));
     }
 
+    /// YGG-552: when yay cannot ask the AUR it ends with an error, although the repositories' part is in. That is an update, and its
+    /// note says what was not checked.
+    #[test]
+    fn an_aur_that_does_not_answer_does_not_make_the_update_a_failure() {
+        let c = Computer::new("silent-aur");
+        let unchecked = |why: &str| format!("the apps from the AUR could not be checked: {why}");
+        for (said, why) in [
+            ("-> request failed: Get \"https://aur.archlinux.org/rpc?arg%5B%5D=spotify\": dial tcp: no route", "it did not answer"),
+            ("-> AUR is unavailable at this moment", "it did not answer"),
+            ("-> response decoding failed: invalid character '<' looking for beginning of value", "it did not answer"),
+            ("-> status 429: Rate limit reached", "it takes no more questions from this internet connection for now"),
+        ] {
+            c.has("waits", "mesa 1-1 -> 2-1\n");
+            c.has("aur-says", said);
+            let (j, did, _) = c.update(1, &[], &["notes"]);
+            assert_eq!((&j.status, &j.note, j.whole()), (&Status::Done, &unchecked(why), Some(1.0)), "{said}");
+            assert_eq!(did, ["-Syu".to_string(), "asked".into(), installs("notes", false)]);
+        }
+        let os = crate::catalog::system_name();
+        c.has("no-notes", "error: failed to commit transaction (conflicting files)\n");
+        let out = format!("; what is new in {os} could not be installed: NOTES (conflicting files)");
+        assert_eq!(
+            c.update(1, &[], &["notes"]).0.note,
+            unchecked("it takes no more questions from this internet connection for now") + &out
+        );
+        // however much is printed after yay has ended
+        let long: String = (0..500).map(|n| format!("notes: /usr/share/notes/{n} exists in filesystem\n")).collect();
+        c.has("no-notes", &format!("{long}error: failed to commit transaction (conflicting files)\n"));
+        assert_eq!(c.update(1, &[], &["notes"]).0.status, Status::Done);
+        // an app that is installed on a system without package lists comes after a full update too, and it is not there
+        let failed = Status::Failed("it stopped with an error (code 1)".into());
+        for op in [Op::Install, Op::Remove] {
+            assert_eq!(c.press(op, 1, &[], &[]).0.status, failed);
+        }
+        // yay asked again and got further: what it stopped at is its last word, and makepkg's are in the session's language
+        for further in [
+            "1 aur/spotify 1-1 -> 2-1\n-> could not find all required packages: dep-a",
+            "-> error fetching spotify: Cloning into 'spotify'...",
+            "==> Erstelle Paket: spotify 2-1\n-> error making: spotify-exit status 4\n-> Failed to install the following packages",
+        ] {
+            c.has("aur-says", &format!("-> status 429: Rate limit reached\n{further}"));
+            assert_eq!(c.update(1, &[], &[]).0.status, failed, "{further}");
+        }
+        // an update still waits, a build began, or yay stopped at something else
+        c.has("waits", "mesa 2-1 -> 3-1\n");
+        c.has("no-update", "");
+        assert_eq!(c.update(1, &[], &[]).0.status, failed);
+        c.has("waits", "");
+        c.has("aur-says", "==> Making package: spotify 1-1\n-> request failed: Get \"https://aur.archlinux.org/x\"");
+        assert_eq!(c.update(1, &[], &[]).0.status, failed);
+        c.has("aur-says", "-> error installing repo packages");
+        assert_eq!(c.update(1, &[], &[]).0.status, failed);
+    }
+
     /// YGG-353: an AUR app that does not build does not keep what joined the operating system away: it goes in when the
     /// repositories' part of the update is through, and not on a computer where one of their updates still waits. The job says
     /// that the update stopped, and what could not be installed besides.
@@ -2372,6 +2465,17 @@ log '[ALPM] transaction started'
         assert_eq!(p, "yay", "one process asks for every root step, so the password is asked once");
         assert_eq!(&a[..4], &["-Syu", "--noconfirm", "--sudo", SUDO_WRAPPER]);
         assert!(!a.iter().any(|x| x == "sudo" || x == "-c"), "no shell, no plain sudo");
+    }
+
+    /// YGG-552: an update asks the AUR only on a computer that has something of it.
+    #[test]
+    fn the_aur_is_asked_only_when_something_came_from_it() {
+        let v = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let args = |foreign: &[&str], skip: &[&str]| full_update(&v(foreign), &v(skip))[4..].join(" ");
+        assert_eq!(args(&[], &[]), "--repo");
+        assert_eq!(args(&["mine", "own-git"], &["mine", "own-git"]), "--repo --ignore mine,own-git");
+        assert_eq!(args(&["mine", "spotify"], &["mine"]), "--ignore mine");
+        assert_eq!(args(&["spotify"], &[]), "");
     }
 
     #[test]
