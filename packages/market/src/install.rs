@@ -4,7 +4,8 @@
 //! terminal, where the prompts (an AUR package's build file, for instance) can be read before saying yes.
 //!
 //! A job is one command, or a few run one after the other (`Step`): removing an app with its add-ons removes the add-ons
-//! first. The first step that does not end well ends the job.
+//! first. The first step that does not end well ends the job. A full update's last step installs what joined the operating
+//! system (`JOINED`); the update is done by then, so when that step does not end well the job says so and is still done.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use pkg_root::{broker, sudo};
 
-use crate::catalog::{Entry, Source};
+use crate::catalog::{Entry, Joined, Source};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
@@ -121,6 +122,9 @@ pub struct Job {
     /// What a removal in several steps removed, and what it did not yet (YGG-407).
     pub names: Names,
     pub status: Status,
+    /// What a job that is done could not do (a full update: what joined the operating system could not be installed); empty: it
+    /// did everything.
+    pub note: String,
     /// Progress of the downloading part and of the installing part (pacman does them one after the other).
     pub dl: Option<f32>,
     pub inst: Option<f32>,
@@ -380,6 +384,8 @@ const SUDO_WRAPPER: &str = "/usr/lib/agora/sudo";
 const ROOT_HELPER: &str = "/usr/lib/agora/pkg-root";
 /// Replaced by the job's cancel file when it starts.
 const CANCEL: &str = "{CANCEL}";
+/// Stands for the command that installs what joined the operating system (`joined_step`).
+const JOINED: &str = "{JOINED}";
 
 /// One command of a job: the program and its arguments.
 pub type Step = (String, Vec<String>);
@@ -400,6 +406,40 @@ fn remove_steps_with(order: &[(Source, Vec<String>)], component: Option<Vec<Stri
     let steps: Option<Vec<Step>> = order.iter().map(|(s, _)| source_command(s, Op::Remove, component.clone())).collect();
     let names = Names { left: order.iter().map(|(_, names)| names.clone()).collect(), gone: vec![] };
     steps.filter(|s| !s.is_empty()).map(|s| (s, names))
+}
+
+/// The step after a full update: what joined the operating system since this computer was set up (`catalog::joined`) is
+/// installed, in the same job and through the same helper, so with the same password. What that is gets asked when the step's
+/// turn comes, because the update before it may have brought the news; `known` is what was found before, for the bar.
+pub fn joined_step(known: Vec<String>) -> Step {
+    (JOINED.into(), known)
+}
+
+/// What that step runs: one install, as of an app that was asked for; None when nothing joined.
+fn joined_install(joined: Vec<Joined>) -> Option<Step> {
+    let names: Vec<String> = joined.into_iter().map(|p| p.name).collect();
+    if names.is_empty() {
+        return None;
+    }
+    source_command(&Source::Pacman(names), Op::Install, None)
+}
+
+/// A step as it is started: with the job's cancel file, the download limit for yay, and through Agora's own broker (`own`:
+/// it listens).
+fn ready((prog, args): Step, cancel_file: &Path, own: bool) -> Step {
+    let args: Vec<String> = args.into_iter().map(|a| if a == CANCEL { cancel_file.to_string_lossy().into_owned() } else { a }).collect();
+    let args = if prog == "yay" { with_download_limit(args) } else { args };
+    through_own_broker(prog, args, own)
+}
+
+/// Why a step that did not end well stopped.
+fn why(code: Option<i32>) -> String {
+    match code {
+        // pkexec: 126 = the password box was dismissed or the password was wrong, 127 = not authorised
+        Some(126) | Some(127) => "administrator rights were not given".into(),
+        Some(c) => format!("it stopped with an error (code {c})"),
+        None => "it was stopped".into(),
+    }
 }
 
 /// The command for one source; `component` is the operating system's component command, if it has one.
@@ -728,6 +768,7 @@ pub fn queued(id: &str, title: &str, op: Op) -> Shared {
         steps: 1,
         names: Names::default(),
         status: Status::Queued,
+        note: String::new(),
         dl: None,
         inst: None,
         dl_files: 1,
@@ -754,6 +795,18 @@ pub fn run(
     repaint: impl Fn() + Send + Sync + 'static,
     done: impl FnOnce(Status) + Send + 'static,
 ) {
+    run_asking(job, steps, undo, || joined_install(crate::catalog::joined()), repaint, done)
+}
+
+/// `run`; `joined` is asked what the step of `joined_step` runs when its turn comes (None: nothing).
+fn run_asking(
+    job: Shared,
+    steps: Vec<Step>,
+    undo: Undo,
+    joined: impl Fn() -> Option<Step> + Send + 'static,
+    repaint: impl Fn() + Send + Sync + 'static,
+    done: impl FnOnce(Status) + Send + 'static,
+) {
     let cancel_file = {
         let mut g = job.lock().unwrap();
         g.status = Status::Running;
@@ -762,32 +815,31 @@ pub fn run(
         g.moved = g.started;
         g.heard = g.started;
         g.step = 0;
-        g.steps = steps.len().max(1);
+        // what joined the operating system has a share of the bar only when some is known by now
+        g.steps = steps.iter().filter(|(prog, known)| prog != JOINED || !known.is_empty()).count().max(1);
         g.cancel_file.clone()
     };
     let j = job;
     let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
     let socket = own::socket();
-    let steps: Vec<Step> = steps
-        .into_iter()
-        .map(|(prog, args)| {
-            let args: Vec<String> =
-                args.into_iter().map(|a| if a == CANCEL { cancel_file.to_string_lossy().into_owned() } else { a }).collect();
-            let args = if prog == "yay" { with_download_limit(args) } else { args };
-            through_own_broker(prog, args, socket.is_some())
-        })
-        .collect();
     std::thread::spawn(move || {
         if socket.is_some() {
             *own::CURRENT.lock().unwrap() = Some(own::Current { job: j.clone(), cancel: cancel_file.clone(), repaint: repaint.clone() });
         }
         let mut code = Some(0);
-        for (n, (prog, args)) in steps.iter().enumerate() {
+        let last = steps.len().saturating_sub(1);
+        for (n, step) in steps.into_iter().enumerate() {
             // cancelled between two steps: the next one never starts
             if j.lock().unwrap().cancel_requested {
                 break;
             }
-            let mut c = Command::new(prog);
+            let extra = step.0 == JOINED;
+            let Some(step) = (if extra { joined() } else { Some(step) }) else { continue };
+            if extra {
+                j.lock().unwrap().phase = format!("Installing what is new in {}...", crate::catalog::system_name());
+            }
+            let (prog, args) = ready(step, &cancel_file, socket.is_some());
+            let mut c = Command::new(&prog);
             if let Some(s) = socket {
                 c.env(broker::ENV, s);
             }
@@ -802,6 +854,10 @@ pub fn run(
                 .spawn();
             let mut child = match child {
                 Ok(c) => c,
+                Err(e) if extra => {
+                    j.lock().unwrap().without_joined(&format!("could not start {prog}: {e}"));
+                    break;
+                }
                 Err(e) => {
                     *own::CURRENT.lock().unwrap() = None;
                     let status = {
@@ -838,11 +894,15 @@ pub fn run(
             let mut g = j.lock().unwrap();
             g.pid = None;
             if code != Some(0) {
+                if extra {
+                    g.without_joined(&why(code));
+                    code = Some(0);
+                }
                 break;
             }
             g.names.step_done();
             // it ended well: the job is on the next one from here, whatever happens before that one starts (`Job::rest`)
-            if n + 1 < steps.len() {
+            if n < last {
                 g.next_step();
             }
         }
@@ -861,10 +921,8 @@ pub fn run(
             let g = j.lock().unwrap();
             match code {
                 Some(0) => Status::Done,
-                // pkexec: 126 = the password box was dismissed or the password was wrong, 127 = not authorised
-                Some(126) | Some(127) => g.failed("Cancelled: administrator rights were not given".into()),
-                Some(c) => g.failed(format!("it stopped with an error (code {c})")),
-                None => g.failed("it was stopped".into()),
+                Some(126) | Some(127) => g.failed(format!("Cancelled: {}", why(code))),
+                _ => g.failed(why(code)),
             }
         };
         let _ = std::fs::remove_file(&cancel_file);
@@ -930,13 +988,17 @@ fn with_download_limit(args: Vec<String>) -> Vec<String> {
 pub const STALL: Duration = Duration::from_secs(4 * 60);
 
 impl Job {
-    /// How far along the whole job is: the steps done and the running one's share (`frac`). With one step it is `frac`.
+    /// How far along the whole job is: the steps done and the running one's share (`frac`). With one step it is `frac`; on a
+    /// step that has no share (what joined the operating system, when only the update brought the news of it) it is the end.
     pub fn whole(&self) -> Option<f32> {
         let steps = self.steps.max(1);
+        if self.step >= steps {
+            return Some(1.0);
+        }
         if steps == 1 {
             return self.frac;
         }
-        (self.step > 0 || self.frac.is_some()).then(|| (self.step.min(steps - 1) as f32 + self.frac.unwrap_or(0.0)) / steps as f32)
+        (self.step > 0 || self.frac.is_some()).then(|| (self.step as f32 + self.frac.unwrap_or(0.0)) / steps as f32)
     }
 
     /// What is left of `steps` (the ones this job was started with) when it is run again: the step it stopped at and
@@ -960,6 +1022,11 @@ impl Job {
         let (left, more) = listed(&self.names.left.concat());
         let (were, are) = (if many { "were" } else { "was" }, if more { "are" } else { "is" });
         Status::Failed(format!("{why}. {gone} {were} removed; {left} {are} still installed."))
+    }
+
+    /// What joined the operating system could not be installed because of `why`: said, and the update before it stays done.
+    fn without_joined(&mut self, why: &str) {
+        self.note = format!("what is new in {} could not be installed: {why}", crate::catalog::system_name());
     }
 
     /// What this job leaves when it is cancelled, in words; with some of a removal done, by name. The step it was stopped in
@@ -1024,6 +1091,7 @@ pub fn keep_output(job: &Job, dir: &Path, at: i64) {
     }
     let safe: String = job.id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
     let how = match &job.status {
+        Status::Done if !job.note.is_empty() => format!("finished, but {}", job.note),
         Status::Done => "finished".to_string(),
         Status::Failed(why) => format!("failed: {why}"),
         Status::Cancelled => "cancelled".to_string(),
@@ -1146,6 +1214,7 @@ mod tests {
             steps: 1,
             names: Names::default(),
             status: Status::Running,
+            note: String::new(),
             dl: None,
             inst: None,
             dl_files: 1,
@@ -1625,6 +1694,99 @@ mod tests {
         assert_eq!(j.whole(), Some(0.5), "the first step is done");
         j.frac = Some(1.0);
         assert_eq!(j.whole(), Some(1.0));
+        // a step that was not counted when the job began does not take the bar back
+        (j.steps, j.frac) = (1, None);
+        assert_eq!(j.whole(), Some(1.0));
+    }
+
+    /// A full update of the tests (YGG-353): its steps, then what is said to have joined the operating system when that is
+    /// asked. The job as it ended, what was done in which order, and every place the bar was at.
+    fn update(steps: Vec<Step>, joined: Option<Step>, log: &Path) -> (Job, String, Vec<Option<f32>>) {
+        let _ = std::fs::remove_file(log);
+        let job = queued("joined", "All updates", Op::UpdateAll);
+        let bar = Arc::new(Mutex::new(vec![]));
+        let (asked, drawn, at) = (log.to_path_buf(), job.clone(), bar.clone());
+        run_asking(
+            job.clone(),
+            steps,
+            Undo::default(),
+            move || {
+                let before = std::fs::read_to_string(&asked).unwrap_or_default();
+                std::fs::write(&asked, before + "asked\n").unwrap();
+                joined.clone()
+            },
+            move || at.lock().unwrap().push(drawn.lock().unwrap().whole()),
+            |_| {},
+        );
+        let j = wait(&job);
+        let did = std::fs::read_to_string(log).unwrap_or_default();
+        let _ = std::fs::remove_file(log);
+        let bar = bar.lock().unwrap().clone();
+        (j, did, bar)
+    }
+
+    /// YGG-353: what joined the operating system is installed after a full update, in the same job. What that is gets asked
+    /// only then, because the update may have brought the news, and not at all when the update did not go through.
+    #[test]
+    fn what_joined_the_system_is_asked_for_after_the_update_and_installed_with_it() {
+        let log = std::env::temp_dir().join(format!("agora-joined-{}", std::process::id()));
+        let step = |text: &str, code: u8| -> Step {
+            let script = format!("echo {text} >> '{}'; echo '(1/2) installing a'; echo '(2/2) installing b'; exit {code}", log.display());
+            ("sh".into(), vec!["-c".into(), script])
+        };
+        for known in [vec!["notes".to_string()], vec![]] {
+            let steps = vec![step("update", 0), joined_step(known.clone())];
+            let (j, did, bar) = update(steps, Some(step("install", 0)), &log);
+            assert_eq!(did, "update\nasked\ninstall\n");
+            assert_eq!((&j.status, j.note.as_str(), j.whole()), (&Status::Done, "", Some(1.0)));
+            assert_eq!(j.steps, 1 + known.len(), "it has a share of the bar when some of it is known before");
+            assert!(bar.windows(2).all(|w| w[0] <= w[1]), "the bar never goes back: {bar:?}");
+        }
+        // most updates bring no news
+        let (j, did, _) = update(vec![step("update", 0), joined_step(vec![])], None, &log);
+        assert_eq!((did.as_str(), &j.status, j.note.as_str()), ("update\nasked\n", &Status::Done, ""));
+        let (j, did, _) = update(vec![step("update", 1), joined_step(vec!["notes".into()])], Some(step("install", 0)), &log);
+        assert_eq!((did.as_str(), &j.status), ("update\n", &Status::Failed("it stopped with an error (code 1)".into())));
+    }
+
+    /// YGG-353: an update that went through stays done when what joined the operating system could not be installed after it;
+    /// the job says so, here and among the kept outputs.
+    #[test]
+    fn what_joined_the_system_failing_does_not_fail_the_update() {
+        let log = std::env::temp_dir().join(format!("agora-joined-fails-{}", std::process::id()));
+        let sh = |code: u8| -> Step { ("sh".into(), vec!["-c".into(), format!("exit {code}")]) };
+        let nowhere: Step = ("/nowhere/pacman".into(), vec![]);
+        for (install, why) in [
+            (sh(1), "it stopped with an error (code 1)"),
+            (sh(126), "administrator rights were not given"),
+            (nowhere, "could not start /nowhere/pacman: No such file or directory (os error 2)"),
+        ] {
+            let (j, _, _) = update(vec![sh(0), joined_step(vec![])], Some(install), &log);
+            assert_eq!(j.status, Status::Done);
+            assert_eq!(j.note, format!("what is new in {} could not be installed: {why}", crate::catalog::system_name()));
+            let d = log.with_extension("jobs");
+            keep_output(&j, &d, 1000);
+            assert_eq!(kept_outputs(&d)[0].title, format!("All updates (updating), finished, but {}", j.note));
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    /// YGG-353: what joined the operating system is one install of plain names that the root helper accepts, asked of the
+    /// same helper as the update's own steps.
+    #[test]
+    fn what_joined_the_system_is_one_install_through_the_same_helper() {
+        let joined = ["saga-git", "gparted"].map(|name| Joined { name: name.into(), description: String::new() });
+        let step = joined_install(joined.to_vec()).unwrap();
+        assert_eq!(step.0, "pkexec");
+        assert_eq!(step.1.join(" "), format!("{ROOT_HELPER} {CANCEL} pacman -S --needed --noconfirm saga-git gparted"));
+        let cancel = "/run/user/1000/agora/_update_-1.cancel";
+        let alone = ready(step.clone(), Path::new(cancel), false);
+        let plan = pkg_root::plan(&alone.1[1..], "1000", &|_| false).expect("pkg-root accepts it");
+        assert_eq!(plan.args, ["-S", "--needed", "--noconfirm", "saga-git", "gparted"]);
+        // with Agora's own broker both ask through the sudo stand-in, so the helper that is kept answers both
+        let (prog, args) = ready(step, Path::new(cancel), true);
+        assert_eq!((prog.as_str(), args.join(" ").as_str()), (SUDO_WRAPPER, "pacman -S --needed --noconfirm saga-git gparted"));
+        assert_eq!(joined_install(vec![]), None);
     }
 
     /// YGG-402: removing an app that has installed add-ons: the add-ons' packages go first, in a pacman call the root helper

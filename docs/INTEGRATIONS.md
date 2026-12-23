@@ -78,6 +78,7 @@ own_builds = /usr/share/labyrinth/pkgbuilds           # one folder per package t
 edition = labyrinth                # optional: which entries of a shared catalog apply (default: ID in /etc/os-release)
 devices = /usr/share/labyrinth/installer-extras.json  # optional: the device list (the installer's extras format, INSTALLER.md)
 first_login = /var/lib/labyrinth/first-login-components.json   # optional: what the OS still installs by itself at the first login
+joined = /usr/bin/labyrinth-apps joined               # optional: prints the packages that joined the OS and that this system never had
 ```
 
 Without one, Agora lists only the sources the user adds (each marked as not reviewed) and Flathub.
@@ -96,6 +97,17 @@ when a USB device is plugged in and at sign-in, the entries whose `chosen_if_usb
 computer and whose components are not installed are offered in one notification (Install, through `component install ID...` and
 AGORA_SUDO; or Don't ask again). Components in the `first_login` list are left to the OS. The list is the installer's own file, so
 the devices are named in one place.
+
+With `joined`, a system that was installed earlier also gets what became part of the OS later: an update brings newer versions
+of the packages a system has, never a package that is new to it. The command prints those packages, one name a line, and
+nothing when there are none. What was removed on this system is the command's to know, and it leaves that out. When it cannot
+tell, it says why on standard error and ends with an exit code other than 0, and nothing it printed counts. Agora runs it
+directly, as the signed-in user, at each look for updates and again after a full update, because the command and what it knows
+come with updates too. Of what it prints, plain package names that a repository has count; Agora's Updates page lists them and
+its full update installs them last ([MARKETPLACE.md](MARKETPLACE.md), "Updates"). The key may stand in a `packages` file of
+its own beside the one that names the catalog, for an OS whose command comes with another package than that file (Labyrinth's
+is `labyrinth-tools.conf`): the first file that has the key counts, and Agora reads the other keys from the first `packages`
+file, so this one is named to sort after it.
 
 ### `security` (a security monitor)
 

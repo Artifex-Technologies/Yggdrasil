@@ -46,6 +46,14 @@ hook; otherwise the plan is refused before anything changes), and what the OS's 
 `systemd` and `sd-encrypt` hooks in every image ("systemd-boot installs", below). Used by: Labyrinth OS's installer
 integration (LykanOS's names no boot loader and installs GRUB).
 
+A packages integration may say `joined`, a command that prints the packages that became part of the operating system after
+this system was installed and that it never had: one name a line, exit code 0; any other exit code means it could not tell, and
+nothing counts. It runs as the signed-in user, changes nothing, and leaves out what was removed on this system. Agora lists what
+it prints on its Updates page and installs it at the end of a full update ([INTEGRATIONS.md](INTEGRATIONS.md), "packages"). The
+key is read from the first `packages` file that has it, so it may come in a file of its own. An older Yggdrasil ignores the key:
+its updates bring nothing new. Used by: Labyrinth OS (`labyrinth-tools.conf`, with `labyrinth-apps joined`, both of its
+`labyrinth-tools` package).
+
 The recovery integration may say `rollback`, a program that takes `list`, a restore point's number and `undo`, and `boot_menu`,
 in words, which restore points the boot menu of a system that starts through systemd-boot offers as older versions; Settings >
 Restore points then says how to use them ([INTEGRATIONS.md](INTEGRATIONS.md), "recovery"). An older Yggdrasil ignores both.

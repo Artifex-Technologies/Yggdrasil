@@ -84,6 +84,8 @@ struct App {
     /// AUR updates a full update holds back (YGG-224), and the packages I answered "keep holding it back" for.
     held_list: Vec<catalog::Update>,
     kept_back: Vec<String>,
+    /// What joined the operating system since this computer was set up: a full update installs it too (YGG-353).
+    joined: Vec<catalog::Joined>,
     checking: bool,
     last_check: Option<Instant>,
     /// The operating system's catalog as it was when the list of apps was last built (`catalog::os_catalog_mark`).
@@ -165,6 +167,7 @@ impl App {
             updates_asked: None,
             held_list: vec![],
             kept_back: vec![],
+            joined: vec![],
             checking: false,
             last_check: None,
             catalog_mark: 0,
@@ -299,6 +302,7 @@ impl App {
                     self.updates_asked = Some(found.asked);
                     self.held_list = found.held;
                     self.kept_back = catalog::kept_back();
+                    self.joined = found.joined;
                 }
                 Msg::Fetched(i, res) => {
                     if i < self.repos.len() {
@@ -657,12 +661,13 @@ impl App {
             addon_of: String::new(),
         };
         if let Some(step) = install::command(&dummy, install::Op::UpdateAll) {
+            let joined = install::joined_step(self.joined.iter().map(|p| p.name.clone()).collect());
             self.start_job(
                 ctx,
                 "*update*",
                 "All updates",
                 install::Op::UpdateAll,
-                vec![step],
+                vec![step, joined],
                 install::Undo::default(),
                 install::Names::default(),
             );
@@ -716,7 +721,9 @@ impl App {
             move || ctx_a.request_repaint(),
             move |status| {
                 // tell the desktop, and the window (so it looks at what is installed again)
+                let note = ended.lock().unwrap().note.clone();
                 let text = match &status {
+                    install::Status::Done if !note.is_empty() => format!("{name} {}, but {note}", op.done()),
                     install::Status::Done => format!("{name} {}", op.done()),
                     install::Status::Failed(why) => format!("{name}: {why}"),
                     install::Status::Cancelled => format!("{name}: cancelled, {}", ended.lock().unwrap().cancelled()),
@@ -797,6 +804,9 @@ impl App {
             match (&j.status, j.stalled(Instant::now())) {
                 (install::Status::Failed(why), _) => {
                     ui.label(RichText::new(why).color(self.pal.red));
+                }
+                (install::Status::Done, _) if !j.note.is_empty() => {
+                    ui.label(RichText::new(format!("The update is done, but {}", j.note)).size(12.5).color(self.pal.amber));
                 }
                 (_, Some(quiet)) => {
                     ui.label(RichText::new(stalled_text(quiet, j.op)).size(12.5).color(self.pal.amber));
@@ -1283,17 +1293,11 @@ impl App {
                 self.check_updates(ctx);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if n > 0
-                    && !self.is_running("*update*")
-                    && ui
-                        .add(
-                            egui::Button::new(RichText::new("Update all").color(self.pal.on_accent()))
-                                .fill(self.pal.accent)
-                                .min_size(vec2(150.0, 30.0)),
-                        )
-                        .clicked()
-                {
-                    self.run_update_all(ctx);
+                if let Some(text) = update_button(n, self.joined.len()).filter(|_| !self.is_running("*update*")) {
+                    let button = egui::Button::new(RichText::new(text).color(self.pal.on_accent()));
+                    if ui.add(button.fill(self.pal.accent).min_size(vec2(150.0, 30.0))).clicked() {
+                        self.run_update_all(ctx);
+                    }
                 }
             });
         });
@@ -1302,6 +1306,10 @@ impl App {
             self.progress_card(ui, &j);
         }
         ui.add_space(8.0);
+        if !self.joined.is_empty() {
+            self.section(ui, &format!("New in {}", catalog::system_name()), None);
+            joined_list(ui, &self.pal, self.catalogs.first().map_or(&[], |c| &c.apps), &self.joined);
+        }
         let mine = catalog::with_updates(&self.apps, &self.installed);
         if !mine.is_empty() {
             self.section(ui, "Apps with updates", None);
@@ -1364,7 +1372,7 @@ impl App {
             let mut found = catalog::Found {
                 updates: std::mem::take(&mut self.update_list),
                 held: std::mem::take(&mut self.held_list),
-                asked: self.updates_asked.unwrap_or_default(),
+                ..Default::default()
             };
             found.allow(&name);
             self.installed.updates = found.updates.iter().map(|u| u.name.clone()).collect();
@@ -2293,6 +2301,32 @@ fn updates_line(n: usize, held: usize, asked: Option<yggdrasil_updates::Asked>) 
     }
 }
 
+/// The button of Updates, by how many packages can be updated and how many joined the operating system: both are one full
+/// update, which installs the new ones after it.
+fn update_button(updates: usize, joined: usize) -> Option<&'static str> {
+    match (updates, joined) {
+        (0, 0) => None,
+        (0, _) => Some("Install what is new"),
+        _ => Some("Update all"),
+    }
+}
+
+/// What joined the operating system since this computer was set up, a line each: the app as the system's own catalog (`own`)
+/// has it, else the package.
+fn joined_list(ui: &mut egui::Ui, pal: &Palette, own: &[Entry], joined: &[catalog::Joined]) {
+    let what = "These came to the system after this computer was set up. The next update installs them too; one that you remove \
+                afterwards stays away.";
+    ui.label(RichText::new(what).size(12.5).color(pal.dim));
+    ui.add_space(4.0);
+    for p in joined {
+        let (name, line) = p.shown(own);
+        ui.horizontal(|ui| {
+            ui.add_sized([260.0, 20.0], egui::Label::new(RichText::new(name).size(13.0)));
+            ui.add(egui::Label::new(RichText::new(line).size(12.0).color(pal.dim)).truncate());
+        });
+    }
+}
+
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -2422,6 +2456,41 @@ mod tests {
         assert_eq!(super::card_head(&j), "Sarina and its add-ons could not be removed", "nothing is gone");
         j.names = Names { left: vec![vec!["Sarina".into()]], gone: vec!["Tarot".into()] };
         assert_eq!(super::card_head(&j), "Sarina and its add-ons were only partly removed");
+    }
+
+    /// YGG-353: what joined the operating system is offered with the updates and without any.
+    #[test]
+    fn what_joined_the_system_is_offered_with_and_without_updates() {
+        assert_eq!(super::update_button(0, 0), None);
+        assert_eq!(super::update_button(3, 0), Some("Update all"));
+        assert_eq!(super::update_button(3, 1), Some("Update all"));
+        assert_eq!(super::update_button(0, 1), Some("Install what is new"));
+    }
+
+    /// YGG-353: each package that joined the operating system is a line: the app of the system's catalog or the package's own
+    /// words, cut where the page ends.
+    #[test]
+    fn what_joined_the_system_is_listed_a_line_each() {
+        use super::*;
+        let own = catalog::parse_catalog(catalog::SAMPLE, "Sample", true).unwrap().apps;
+        let krita = own.iter().find(|e| e.id == "krita").unwrap();
+        let long = "a description of many words ".repeat(20);
+        let joined = [("krita", "the package's own words"), ("libexample", long.as_str())];
+        let joined = joined.map(|(name, description)| catalog::Joined { name: name.into(), description: description.into() });
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 500.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| joined_list(ui, &theme::palette_with(true, None, false), &own, &joined));
+        out.textures_delta.clear();
+        let texts = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t),
+            _ => None,
+        });
+        let texts: Vec<_> = texts.collect();
+        assert!(texts.iter().all(|t| t.visual_bounding_rect().right() <= screen.right()), "nothing past the page's edge");
+        let said: Vec<&str> = texts.iter().skip(1).map(|t| t.galley.text()).collect();
+        assert_eq!(said, [krita.name.as_str(), krita.subtitle.as_str(), "libexample", long.as_str()]);
+        assert!(texts[4].galley.elided && !texts[2].galley.elided);
     }
 
     #[test]

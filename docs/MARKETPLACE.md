@@ -171,6 +171,27 @@ the same name cannot replace it. Each such package has two choices:
 
 Held-back updates are not counted in the Updates badge.
 
+**New in the system** ("New in Labyrinth OS"). An update brings newer versions of what is installed, never a package that is
+new to the system, so an app that joined the operating system after this computer was set up would not come by itself. The
+`joined` command of the `packages` integration names those packages ([INTEGRATIONS.md](INTEGRATIONS.md)). The page lists them
+above the updates, each with the app's name and line from the system's catalog, or with the package's own name and description
+when the catalog does not have it. They are counted neither in the badge nor in "N packages can be updated".
+
+- **Update all installs them after the update**, as the last step of the same job: one `pacman -S --needed` with their names,
+  through the same root helper, so the password is asked once, and as packages installed on purpose. What joined is asked
+  again when that step begins, because the list comes with the update; most of the time there is nothing.
+- **With nothing to update**, the button says "Install what is new". It starts the same job, the full update first, so nothing
+  new is installed onto a system that is half updated.
+- **When that last step fails**, the update before it is done and stays done. The card and the notification say that what is new
+  in Labyrinth OS could not be installed, and why, and the page still lists it.
+- **After an update in a terminal**, the next look for updates finds them.
+- **One that is not wanted** is removed afterwards like any app. The operating system's command leaves out what was removed
+  here, so it does not come back.
+
+Without the key the page has no such group. Tested in `packages/market/src/install.rs` (after the update and only when it went
+through, asked for at that moment, a failure that leaves the update done, one install that `pkg-root` accepts), in
+`src/catalog.rs` (which names count, and whose words describe them) and in `src/main.rs` (the button and the list).
+
 A component (the operating system's own optional software) asks once as well: the sudo stand-in sends every pacman
 command through `pkg-root`, whoever started it, and the component's own root steps (setup commands, groups, services) are one
 `COMPONENT setup ID...` step that `pkg-root` runs (packages/agora-helpers/README.md). The whole install runs under the sudo stand-in as a broker, which makes every request in it, the component command's
