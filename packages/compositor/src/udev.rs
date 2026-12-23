@@ -134,7 +134,6 @@ use smithay::wayland::dmabuf::DmabufFeedback;
 use crate::input::{DeviceInfo, Kind as InputKind};
 use crate::laptop::Switches;
 use smithay::reexports::rustix::fs::OFlags;
-use smithay::reexports::wayland_server::Display;
 use smithay::utils::{DeviceFd, Logical, Physical, Rectangle, Size, Transform};
 use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
 
@@ -447,7 +446,7 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
     // the compositor)
     let signals = crate::end_signals()?;
     let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
-    let display: Display<App> = Display::new()?;
+    let display = crate::new_display()?;
     let dh = display.handle();
     let handle = event_loop.handle();
     let (ping, ping_source) = smithay::reexports::calloop::ping::make_ping()?;
@@ -961,7 +960,8 @@ const USAGE: &str = "outputs, scale NAME S, power NAME on|off, switches, lid ope
                      pointer-look, windows, focus, free, workspace, lock, switcher, hint, watch, frame-times NAME, quit; for the \
                      tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
-                     place ID X Y W H, cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, \
+                     place ID X Y W H, finger-move ID, \
+                     cursor, screens [all], layers, binds, reload, pointer-timeout [S], zoom [FACTOR], modifiers, \
                      paste ctrl|ctrl+shift, cursor-theme [NAME SIZE], keyboard [LAYOUT [VARIANT]], devices, pointer-held, ctm, \
                      transform [NAME N], mounted, exit";
 

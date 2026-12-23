@@ -10,6 +10,7 @@ mod appmgr;
 mod apps_ui;
 mod battery;
 mod bluetooth_ui;
+mod cleanup_ui;
 mod clouddrives_ui;
 mod controls;
 mod cpu;
@@ -241,7 +242,13 @@ const PAGES: [(Page, &str, Icon, &str, &str); 28] = [
     (Page::DefaultApps, "Default Apps", Icon::Apps, "Apps", "browser mail music video open with"),
     (Page::About, "About", Icon::Info, "General", "version system information hardware"),
     (Page::DateTime, "Date & Time", Icon::Clock, "General", "clock timezone"),
-    (Page::Storage, "Storage", Icon::Gear, "General", "disk space free used"),
+    (
+        Page::Storage,
+        "Storage",
+        Icon::Gear,
+        "General",
+        "disk space free used free up space disk cleanup clean up cache caches trash temporary old downloads shaders",
+    ),
     (Page::SoftwareUpdate, "Software Update", Icon::Gear, "General", "updates upgrade packages pacman version firmware bios fwupd lvfs"),
     (Page::Language, "Language & Region", Icon::Keyboard, "General", "locale formats country"),
 ];
@@ -618,6 +625,33 @@ mod visibility_tests {
         let without = draw(false);
         assert!(without.iter().any(|t| t == "Monitor"), "the monitor's page is there: {without:?}");
         assert!(!without.iter().any(|t| t == "Malware scan" || t.contains("ClamAV")), "{without:?}");
+    }
+
+    /// Security > the monitor: each alert says how serious it is in words, not by its dot's colour alone (YGG-503).
+    #[test]
+    fn an_alert_says_its_severity_in_words() {
+        let pal = yggdrasil_ui::theme::palette(false);
+        let alert = |severity: &str| security::Alert {
+            time: 0,
+            detector: format!("check-{severity}"),
+            severity: severity.into(),
+            summary: "Something happened".into(),
+            process: String::new(),
+            remote: String::new(),
+            explain: None,
+            attack: vec![],
+        };
+        let mut app = App::bare();
+        app.sec_filter = 0; // everything
+        let alerts = ["critical", "warning", "info"].map(alert).to_vec();
+        app.data.security = Some(security::Overview { name: "Monitor".into(), running: true, alerts, ..security::Overview::default() });
+        let drawn = texts(|ui| {
+            let c = ui.ctx().clone();
+            app.page_monitor(ui, &pal, &c);
+        });
+        for line in ["Critical · check-critical", "Warning · check-warning", "Note · check-info"] {
+            assert!(drawn.iter().any(|t| t.starts_with(line)), "{line:?} not drawn: {drawn:?}");
+        }
     }
 
     /// The Privacy card: a row only for what is installed (Heimdall's private microphone, its guard and clean copies, the
@@ -1004,6 +1038,10 @@ struct App {
     dns_names_panel: Option<dnsnames_ui::Panel>,
     /// Cloud Storage (`yggdrasil-settings cloud`, Minos's sidebar opens it): dropped when the page is left.
     cloud_panel: Option<clouddrives_ui::Panel>,
+    /// Storage > Free up space (`storage:cleanup`).
+    free_up: bool,
+    /// Its counting and cleaning: dropped when the page is left, so that nothing is counted any more.
+    cleanup: Option<cleanup_ui::Panel>,
     /// Power > Graphics card: the unlock's confirmation while open (with the date of Sarina's last backup), and its checkbox.
     unlock_confirm: Option<Option<String>>,
     unlock_read: bool,
@@ -1203,6 +1241,8 @@ impl App {
             holds_panel: None,
             dns_names_panel: None,
             cloud_panel: None,
+            free_up: start_page() == Page::Storage && start_sub() == cleanup_ui::SUB,
+            cleanup: None,
             unlock_confirm: None,
             unlock_read: false,
             app_filter: String::new(),
@@ -1310,6 +1350,8 @@ impl App {
                         self.power_gpu = false;
                         self.power_cpu = false;
                         self.power_fans = false;
+                        // `storage:cleanup` with Settings already open
+                        self.free_up = self.page == Page::Storage && arg.to_lowercase().ends_with(&format!(":{}", cleanup_ui::SUB));
                         let page = self.page;
                         self.load(page, ctx);
                     }
@@ -1742,6 +1784,8 @@ impl eframe::App for App {
         if self.page != Page::CloudStorage {
             self.cloud_panel = None;
         }
+        self.free_up &= self.page == Page::Storage;
+        self.keep_cleanup(&ctx);
         // a look belongs to its network's page: it goes when the page does
         if self.lan_look.as_ref().is_some_and(|(u, _)| self.page != Page::Network || self.net_open.as_deref() != Some(u.as_str())) {
             self.lan_look = None;
@@ -1883,6 +1927,9 @@ impl eframe::App for App {
                 });
             });
 
+        if let Some(p) = self.cleanup.as_mut().filter(|_| self.free_up) {
+            p.bar(ui, &pal);
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 32, right: 12, top: 6, bottom: 18 }))
             .show(ui, |ui| {
@@ -1923,7 +1970,10 @@ impl eframe::App for App {
                     }
                     match self.page {
                         Page::General => self.page_general(ui, &pal),
-                        Page::Storage => self.page_storage(ui, &pal),
+                        Page::Storage => match self.cleanup.as_mut().filter(|_| self.free_up) {
+                            Some(p) => p.show(ui, &pal),
+                            None => self.page_storage(ui, &pal),
+                        },
                         Page::SoftwareUpdate => self.page_software_update(ui, &pal, &ctx),
                         Page::Battery => self.page_battery(ui, &pal, &ctx),
                         Page::Vpn => self.page_vpn(ui, &pal, &ctx),
@@ -3509,19 +3559,19 @@ impl App {
         }
         if self.app_sub == AppSub::Notifs {
             ui::group(ui, pal, Some("Notifications"), |ui| {
-                ui::row(ui, pal, true, "Pop-ups", Some("A new notification slides in at the bottom right for a few seconds. They are all kept in the Notification Center either way"), |ui| {
+                ui::row(ui, pal, true, "Pop-ups", Some("A new notification slides in at the bottom right for a few seconds, but not over a full-screen game or video. They are all kept in the Notification Center either way"), |ui| {
                 if ui::switch(ui, pal, &mut conf.notify_toasts).changed() {
                     conf_changed = true;
                 }
             });
-                ui::row(ui, pal, false, "Do not disturb", Some("No pop-ups (critical alerts still show). Also a button at the bottom of the notification list. Everything is still kept"), |ui| {
+                ui::row(ui, pal, false, "Do not disturb", Some("No pop-ups (critical alerts and questions that wait for an answer still show). Also a button at the bottom of the notification list. Everything is still kept"), |ui| {
                 if ui::switch(ui, pal, &mut conf.notify_dnd).changed() {
                     // by hand: on until turned off, and off ends a Focus (the notification centre's) with it
                     conf.notify_dnd_until = 0;
                     conf_changed = true;
                 }
             });
-                ui::row(ui, pal, false, "Sound", Some("A short sound with each pop-up. None while Do not disturb or quiet hours keep it from popping up, and none for an app that asks for quiet"), |ui| {
+                ui::row(ui, pal, false, "Sound", Some("A short sound with each pop-up. None while Do not disturb, quiet hours or a full-screen window keep it from popping up, and none for an app that asks for quiet"), |ui| {
                 if ui::switch(ui, pal, &mut conf.notify_sound).changed() {
                     conf_changed = true;
                 }
@@ -3720,7 +3770,7 @@ impl App {
                 });
                 // a laptop: the mode for each power source, set when it is plugged in or unplugged (the battery watcher); a
                 // mode chosen above holds until the next plug or unplug
-                if p.battery.is_some() && p.on_mains.is_some() {
+                if p.battery.is_some() {
                     let mut ids: Vec<String> = vec!["keep".into()];
                     ids.extend(p.profiles.iter().cloned());
                     let mut words: Vec<String> = vec!["Don't change".into()];
@@ -4035,11 +4085,10 @@ impl App {
             } else {
                 battery = mode.clone();
             }
-            // set at once when it is the power source in use now
-            let now = (p.on_mains == Some(mains) && mode != "keep").then_some(mode);
             self.change(ctx, move || {
                 sys::write_power_conf(&plugged, &battery)?;
-                match now {
+                // set at once when it is the power source in use now
+                match sys::mode_now(std::path::Path::new("/"), mains, &mode) {
                     Some(m) => sys::set_profile(&m),
                     None => Ok(()),
                 }
@@ -4155,16 +4204,17 @@ impl App {
                 ui::row(ui, pal, false, "Nothing to show", Some("No alerts at this level"), |_| {});
             }
             for a in shown {
-                let color = match a.severity.as_str() {
-                    "critical" => pal.red,
-                    "warning" => pal.amber,
-                    _ => pal.dim,
+                // the word too: the dot's red and amber differ by hue alone in the light style
+                let (color, severity) = match a.severity.as_str() {
+                    "critical" => (pal.red, "Critical"),
+                    "warning" => (pal.amber, "Warning"),
+                    _ => (pal.dim, "Note"),
                 };
                 let text: String = a.summary.chars().take(160).collect();
                 let key = (a.time, a.detector.clone());
                 let open = self.sec_open.as_ref() == Some(&key);
                 let mut toggle = false;
-                ui::row(ui, pal, false, &text, Some(&format!("{} · {}", a.detector, security::ago(a.time, now))), |ui| {
+                ui::row(ui, pal, false, &text, Some(&format!("{severity} · {} · {}", a.detector, security::ago(a.time, now))), |ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                     ui.painter().circle_filled(rect.center(), 5.0, color);
                     // the monitor's own explanation, in plain words (no AI needed)
@@ -6059,7 +6109,7 @@ fn notify_rules(ui: &mut egui::Ui, pal: &Palette) {
             pal,
             true,
             "Quiet hours",
-            Some("Every day between these times no pop-ups, as with Do not disturb (critical alerts still show; everything is kept)"),
+            Some("Every day between these times no pop-ups, as with Do not disturb (critical alerts and questions still show; everything is kept)"),
             |ui| {
                 ui::switch(ui, pal, &mut rules.quiet);
             },

@@ -58,7 +58,8 @@ pub struct Notif {
     pub time: u64,
     /// (key, label) pairs the app offered; the key "default" is what a click on the notification means.
     pub actions: Vec<(String, String)>,
-    /// What to open for a notification that is not an app's (a security alert's): a `yggdrasil-settings` page.
+    /// What to open for a notification that is not an app's (a security alert's, a nearly full drive's): a `yggdrasil-settings`
+    /// page. A click on it and its button both open it, as no app waits to hear of either.
     pub link: String,
     /// The picture the app sent with it (a contact's face, an album cover): a PNG or SVG file, drawn in the pop-up in the
     /// icon's place. One sent inline (`image-data`) is saved in `images_dir()` and goes when the notification does.
@@ -66,6 +67,10 @@ pub struct Notif {
     /// The sound its pop-up plays: empty for the usual one, a file the app named (`sound-file`, `sound-name`), or "-" when
     /// the app asked for none (`suppress-sound`). Only for the arrival: not kept.
     pub sound: String,
+    /// It is a question that waits for an answer: it has two buttons or more to choose from, and its app asked for it to stay
+    /// until it is answered (an expiry of 0), as a firewall's Allow / Deny does. A message's "Mark as read", a lone "Settings"
+    /// or an offer to install something is none. Only for the arrival, as the sound.
+    pub asks: bool,
     /// The grey text in its reply field when the app takes a reply typed into the pop-up (see `takes_reply`): what the app
     /// asked for (`x-kde-reply-placeholder-text`), or empty for the usual one.
     pub reply: String,
@@ -116,6 +121,7 @@ impl Notif {
             link: s("link"),
             image: s("image"),
             sound: String::new(),
+            asks: false,
             reply: s("reply"),
             actions: v
                 .get("actions")
@@ -572,7 +578,7 @@ impl Server {
         body: String,
         actions: Vec<String>,
         hints: HashMap<String, zbus::zvariant::OwnedValue>,
-        _expire_timeout: i32,
+        expire_timeout: i32,
     ) -> u32 {
         let id = if replaces_id != 0 { replaces_id } else { next_id() };
         let urgency = hints.get("urgency").and_then(|v| u8::try_from(v).ok()).unwrap_or(1).min(2);
@@ -585,7 +591,7 @@ impl Server {
         let sound = sound_of(&hints);
         let reply = reply_placeholder(&hints);
         let acts: Vec<(String, String)> = actions.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0].clone(), clean(&c[1]))).collect();
-        let _ = self.tx.send(NMsg::New(Box::new(Notif {
+        let mut n = Notif {
             id,
             app: clean(&app_name),
             entry,
@@ -598,8 +604,11 @@ impl Server {
             link: String::new(),
             image,
             sound,
+            asks: false,
             reply,
-        })));
+        };
+        n.asks = expire_timeout == 0 && toast_actions(&n).len() > 1;
+        let _ = self.tx.send(NMsg::New(Box::new(n)));
         id
     }
 
@@ -641,64 +650,6 @@ pub fn spawn_server(tx: calloop::channel::Sender<NMsg>) {
                     std::thread::sleep(Duration::from_secs(10));
                 }
             }
-        }
-    });
-}
-
-// ------------------------------------------------------------------------------------------------ low disk space
-
-/// Free space below this (bytes, or percent of the disk) is worth a warning.
-const LOW_BYTES: u64 = 3 * 1024 * 1024 * 1024;
-const LOW_PERCENT: u64 = 3;
-
-/// Whether `free` of `total` bytes is low.
-pub fn space_is_low(free: u64, total: u64) -> bool {
-    total > 0 && (free < LOW_BYTES || free * 100 < total * LOW_PERCENT)
-}
-
-fn space_of(path: &str) -> Option<(u64, u64)> {
-    let c = std::ffi::CString::new(path).ok()?;
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: statvfs fills the struct it is given
-    (unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0)
-        .then(|| (st.f_bavail as u64 * st.f_frsize as u64, st.f_blocks as u64 * st.f_frsize as u64))
-}
-
-fn gib(b: u64) -> String {
-    format!("{:.1} GB", b as f64 / 1_073_741_824.0)
-}
-
-/// Checks the system disk and the home folder every ten minutes; warns once when one runs low, and again only after it had room.
-pub fn spawn_disk_watch(tx: calloop::channel::Sender<NMsg>) {
-    std::thread::spawn(move || {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
-        let mut warned: HashSet<String> = HashSet::new();
-        loop {
-            for (path, what) in [("/", "The system disk"), (home.as_str(), "Your home folder")] {
-                let Some((free, total)) = space_of(path) else { continue };
-                if !space_is_low(free, total) {
-                    warned.remove(path);
-                    continue;
-                }
-                if warned.insert(path.to_string()) {
-                    let _ = tx.send(NMsg::New(Box::new(Notif {
-                        id: next_id(),
-                        app: "Storage".into(),
-                        entry: String::new(),
-                        icon: "drive-harddisk".into(),
-                        summary: "Running out of space".into(),
-                        body: format!("{what} has {} free of {}. Empty the trash or move files elsewhere.", gib(free), gib(total)),
-                        urgency: 2,
-                        time: now_secs(),
-                        actions: vec![],
-                        link: "about".into(),
-                        image: String::new(),
-                        sound: String::new(),
-                        reply: String::new(),
-                    })));
-                }
-            }
-            std::thread::sleep(Duration::from_secs(600));
         }
     });
 }
@@ -766,6 +717,7 @@ pub fn from_alert(v: &serde_json::Value, min: &str, id: u32) -> Option<Notif> {
         link,
         image: String::new(),
         sound: String::new(),
+        asks: false,
         reply: String::new(),
     })
 }
@@ -1222,9 +1174,26 @@ const TOAST_GAP: f32 = 8.0;
 const TOAST_MAX: usize = 3;
 
 /// The buttons a pop-up shows: the app's own actions except "default" (that is a click on the pop-up) and "inline-reply" (that
-/// is the reply field), at most two.
+/// is the reply field), at most three: a firewall's question has Allow, Allow all and Deny, and none of them may be missing.
 pub fn toast_actions(n: &Notif) -> Vec<&(String, String)> {
-    n.actions.iter().filter(|(k, l)| k != "default" && k != INLINE_REPLY && !l.is_empty()).take(2).collect()
+    n.actions.iter().filter(|(k, l)| k != "default" && k != INLINE_REPLY && !l.is_empty()).take(3).collect()
+}
+
+/// How wide a pop-up's buttons are drawn so that they fit side by side in `room`: each as wide as its label wants, and when that
+/// is too much the widest ones give way until all fit.
+fn button_widths(wanted: &[f32], room: f32) -> Vec<f32> {
+    let mut sorted = wanted.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let (mut left, mut n) = (room, sorted.len());
+    for w in sorted {
+        if w * n as f32 > left {
+            let most = left / n as f32;
+            return wanted.iter().map(|w| w.min(most)).collect();
+        }
+        left -= w;
+        n -= 1;
+    }
+    wanted.to_vec()
 }
 
 /// A card: its text, a row for the app's buttons when it has any, and one for the reply field when it takes a reply.
@@ -1366,8 +1335,11 @@ pub fn paint_toasts(
         hits.push(Hit { rect: phys(x), action: Action::ToastClose(n.id) });
         // the app's buttons along the bottom
         let mut bx = tx;
+        let wanted: Vec<f32> = acts.iter().map(|(_, l)| paint::text_width(&fonts.bold, 11.5 * s, l) / s + 24.0).collect();
+        let widths = button_widths(&wanted, right - tx - 8.0 * acts.len().saturating_sub(1) as f32);
         for (i, (_, label)) in acts.iter().enumerate() {
-            let bw = paint::text_width(&fonts.bold, 11.5 * s, label) / s + 24.0;
+            let bw = widths[i];
+            let label = if bw < wanted[i] { &fit(&fonts.bold, 11.5 * s, label, (bw - 24.0) * s) } else { label };
             let b = (bx, y + TOAST_H - 6.0, bw, 26.0);
             let bl = hover == Some(first_hit + 1 + i);
             paint::fill_rounded(
@@ -1543,6 +1515,7 @@ mod tests {
             link: String::new(),
             image: String::new(),
             sound: String::new(),
+            asks: false,
             reply: String::new(),
         }
     }
@@ -1588,6 +1561,29 @@ mod tests {
         assert_eq!(sound_of(&h("suppress-sound", true.into())), "-");
         assert_eq!(sound_of(&h("sound-name", "../../etc/passwd".into())), "", "a name is only a name");
         assert_eq!(sound_of(&HashMap::new()), "");
+    }
+
+    /// YGG-320: a question waits for an answer when it has two buttons or more and its app asked for no expiry; a click on the
+    /// pop-up (`default`) or a reply field is no button.
+    #[test]
+    fn a_question_has_buttons_and_no_expiry() {
+        let (tx, rx) = calloop::channel::channel();
+        let server = Server { tx };
+        let asks = |actions: &[&str], expiry: i32| {
+            let actions = actions.iter().map(|a| a.to_string()).collect();
+            server.notify("Firewall".into(), 1, String::new(), "Connect?".into(), String::new(), actions, HashMap::new(), expiry);
+            match rx.try_recv() {
+                Ok(NMsg::New(n)) => n.asks,
+                _ => panic!("the notification is handed on"),
+            }
+        };
+        assert!(asks(&["allow", "Allow", "all", "Allow all", "deny", "Deny"], 0));
+        assert!(asks(&["allow", "Allow", "deny", "Deny"], 0));
+        assert!(!asks(&["settings", "Settings"], 0), "nothing to choose from");
+        assert!(!asks(&["allow", "Allow", "deny", "Deny"], -1), "the usual time: an offer, not a question that waits");
+        assert!(!asks(&["read", "Mark as read"], 5000));
+        assert!(!asks(&["default", "Open", INLINE_REPLY, "Reply"], 0), "a message");
+        assert!(!asks(&[], 0));
     }
 
     #[test]
@@ -1682,17 +1678,26 @@ mod tests {
     }
 
     #[test]
-    fn toast_buttons_skip_default_and_cap_at_two() {
+    fn toast_buttons_skip_default_and_cap_at_three() {
         let mut a = n(1, "A", "x", 1);
         a.actions = vec![
             ("default".into(), "Open".into()),
             ("allow".into(), "Allow".into()),
+            ("all".into(), "Allow all".into()),
             ("deny".into(), "Deny".into()),
             ("more".into(), "More".into()),
         ];
         let acts = toast_actions(&a);
-        assert_eq!(acts.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["allow", "deny"]);
+        assert_eq!(acts.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["allow", "all", "deny"]);
         assert!(toast_actions(&n(2, "B", "y", 1)).is_empty());
+    }
+
+    #[test]
+    fn buttons_fit_side_by_side() {
+        assert_eq!(button_widths(&[60.0, 80.0, 60.0], 268.0), vec![60.0, 80.0, 60.0]);
+        assert_eq!(button_widths(&[60.0, 300.0, 200.0], 260.0), vec![60.0, 100.0, 100.0], "only the widest give way");
+        assert_eq!(button_widths(&[300.0, 300.0, 300.0], 270.0), vec![90.0; 3]);
+        assert!(button_widths(&[], 268.0).is_empty());
     }
 
     #[test]
@@ -1803,15 +1808,6 @@ mod tests {
     }
 
     #[test]
-    fn low_space_is_little_room_left() {
-        const G: u64 = 1024 * 1024 * 1024;
-        assert!(space_is_low(2 * G, 500 * G), "under 3 GB");
-        assert!(space_is_low(20 * G, 1000 * G), "under 3% of a big disk");
-        assert!(!space_is_low(100 * G, 500 * G));
-        assert!(!space_is_low(0, 0), "no disk, no warning");
-    }
-
-    #[test]
     fn security_alert_to_notification() {
         let v = serde_json::json!({"time": "t", "detector_id": "connection-watch", "severity": "critical", "summary": "app \"x\" ...",
             "event": {"Fields": {"app": "x"}}});
@@ -1865,6 +1861,7 @@ mod render {
             link: String::new(),
             image: String::new(),
             sound: String::new(),
+            asks: false,
             reply: String::new(),
         };
         s.add(mk(1, "Mail", "Alice", "Are we still on for lunch?", 600, 1));
@@ -1885,10 +1882,20 @@ mod render {
         assert!(hits.iter().any(|(_, a)| matches!(a, NAct::Open(_))));
         let mut pix = Pixmap::new(720, 2 * surface_h()).unwrap();
         let mut with_buttons = s.get(2).unwrap().clone();
-        with_buttons.actions = vec![("allow".into(), "Allow".into()), ("deny".into(), "Deny".into())];
+        with_buttons.actions = vec![("allow".into(), "Allow".into()), ("all".into(), "Allow all".into()), ("deny".into(), "Deny".into())];
+        // three long labels stay on the card, beside each other
+        let mut long = with_buttons.clone();
+        long.actions = (0..3).map(|i| (i.to_string(), "Remember this answer for good".into())).collect();
+        let lh = paint_toasts(&mut pix, 2.0, &[long], None, None, &fonts, &mut icons);
+        let card = lh.last().unwrap().rect;
+        assert!(lh[1..4].windows(2).all(|b| b[0].rect.0 + b[0].rect.2 < b[1].rect.0), "beside each other");
+        assert!(lh[3].rect.0 + lh[3].rect.2 <= card.0 + card.2 - 13.0 * 2.0, "inside the card");
         let list = vec![with_buttons, s.get(3).unwrap().clone()];
         let th = paint_toasts(&mut pix, 2.0, &list, None, None, &fonts, &mut icons);
-        assert_eq!(th.len(), 6); // first: close, two buttons, card; second: close, card
+        if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
+            pix.save_png(std::path::Path::new(&dir).join("toast-buttons.png")).unwrap();
+        }
+        assert_eq!(th.len(), 7); // first: close, three buttons, card; second: close, card
                                  // a pop-up with a picture draws it in the icon's place (a green square here: nothing else on a card is green)
         let green = |p: &Pixmap| {
             p.pixels()

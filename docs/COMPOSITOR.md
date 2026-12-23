@@ -138,7 +138,7 @@ socket now also makes input inside the compositor (`key`, `type`, `pointer`, `cl
 yggdrasil-shot work) and wlr-output-power (yggdrasil-idle's screens off). Windows now open centred in the room the bar and the dock
 leave free and keep clear of them (`placement.rs`); a panel that asks for
 the keyboard exclusively (the start menu) gets it at once and gives it back; a second locker is refused while the first runs; the media keys' shortcuts work on the lock screen, no others.
-`tests/behaviour.rs` (14 tests, own small clients) and `tests/apps.rs` (the panel, Settings drawn in software, the lock screen's
+`tests/behaviour.rs` (own small clients) and `tests/apps.rs` (the panel, Settings drawn in software, the lock screen's
 test-auth build on two outputs) run in CI's `compositor-headless` job, and on a desktop through `tests/apps-podman.sh` in a
 container with no devices and no network. One test there is for a program of another
 repository, the Argus app (argus-app against its fake Flipper on a socket): skipped unless its programs are named, even in CI;
@@ -436,6 +436,11 @@ What works (each checked by hand in the nested window):
 - **Screen lock** (ext-session-lock): `yggdrasil-lock` locked, typed the test password and unlocked (exit 0). While locked only the locker's own picture is drawn and only it gets input.
 - **Idle** (ext-idle-notify): `yggdrasil-idle` was told when the user went idle, and its dimming overlay (layer-shell + viewporter) was accepted.
 - **Moving a window** by its own title bar (the xdg `move` request): dragging Settings' title area moved the window; checked with a real pointer drag. **Resizing, maximize and full screen** (the matching requests, remembering and restoring the old size) are written but not tried by hand. A program's own move and resize requests are followed only while the button is held on one of that program's own surfaces (a subsurface or a menu of it counts): Smithay hands the request on with nothing but its serial, and every program can learn the serials. A request made with another program's press moves and resizes nothing (`tests/grabs.rs`), nor does one made with the compositor's own Super+drag or grip, which starts on no program's surface. The same goes for a finger on a touchscreen: a request made with a finger down on one of the program's own surfaces is followed until that finger lifts or the touchscreen cancels it (the program hears nothing of that finger meanwhile but its lift; other fingers go on as they were), and one made with another program's finger moves and resizes nothing (`tests/grabs.rs`, headless). Only a finger still down counts: Smithay keeps the first finger's serial until every finger is up, so a request made with a finger that has already lifted while another is still down (a palm beside it), even once a new finger has taken its slot, moves and resizes nothing, and once every finger has lifted the next finger reaches the program under it (`tests/grabs.rs`). A window moved or resized by hand, with the pointer or a finger, is drawn where the hand puts it at every frame, not animated after it; a button or a finger held anywhere else stops no other window's animation (YGG-144: a thumb resting on the touchscreen froze them all) (`tests/look.rs`, animations on).
+- **Our own programs dragged by a finger** (YGG-500): their toolkit asks for a move with the pointer's press only, so
+  yggdrasil-ui asks the control socket instead (`finger-move`), and the window follows the finger down on it as for a program's
+  own request: a maximized one goes back to its earlier size under the finger, a full screen one stays. Their edges are
+  resized by yggdrasil-ui itself, which places the window about 60 times a second. Source: `move_with_finger` in
+  `src/state.rs`, `packages/yggdrasil-ui/src/touchmove.rs`. Tests: `tests/tools.rs`, and Settings itself in `tests/apps.rs`.
 - **Dragging a window out of its place** (YGG-498): a maximized window, or one snapped to a half, goes back to its earlier size
   once it has been dragged 8 pixels, and the move goes on in the same drag: the pointer keeps its share of the window's width
   (held at 70 % of the wide window, it is at 70 % of the small one) and its height on the title bar. A click, a double click or a
@@ -445,6 +450,13 @@ What works (each checked by hand in the nested window):
   goes to the program. The same for a program's own title bar (Wayland and X11), the compositor's grip and bar, Super+drag, and
   a finger with which a program asks for a move. Source: `Move` in `src/grabs.rs`, `move_of` and `drag_out` in `src/state.rs`.
   Tests: `tests/grabs.rs`, `tests/controls.rs`.
+- **Resizing a maximized, snapped or full screen window** (YGG-501): Super+right-drag on a maximized window, or one snapped to a
+  half, restores it first, once the drag has gone 8 pixels: it is back at its earlier place and size, and the drag resizes it
+  from there by the corner nearest to the press, the far corner staying where it was. One maximized since it opened has no earlier
+  size and is resized from the one it has, and a tile floats, as when it is dragged. A full screen window stays as it is:
+  Super+right-drag's press goes to the program, and a program's own request is refused. Dragged by its edge (the resize grips, a
+  program's own request, Wayland and X11), a snapped window is resized where it is, so the edge stays under the pointer. Source: `Resize` in `src/grabs.rs`, `resize_of` in `src/state.rs`. Tests:
+  `tests/grabs.rs`.
 - **Window list for the panel** (`wlr-foreign-toplevel-management`, written here because Smithay does not ship it): the panel found it, the top bar showed the active window's title ("Settings") and the dock lit a dot under its icon. Activate, close, minimize, maximize and full screen from the panel are written (minimized windows are kept aside and brought back by activate) but not tried by hand.
 - **Shortcuts handled by the compositor** (`shortcuts.rs`): the Super key on its own (start menu, through the panel's D-Bus service), Super+E/I/L/V/S/C/F/Q, Alt+F4, Alt+Tab, Super+arrows (maximize, restore or minimize, snap left and right), Super+Return. `~/.config/yggdrasil/shortcuts.conf` changes or removes any of them. Checked in the nested window with test bindings (the host desktop keeps the Super key and Alt+Tab to itself): Ctrl+Shift+Left snapped the focused window to the left half, and Ctrl+Shift+Space opened the panel's start menu. The Super tap, Alt+Tab and the rest are written but could not be tried there.
 - **Window controls** drawn by the compositor for programs that ask for server-side decoration (`xdg-decoration`, mostly Qt programs): no title bar, only a grip and the minimize, maximize and close buttons in the top right corner of the window with no background of their own (they take on the look of the program under them), level with the program's own menu or tool bar; the program keeps the whole height of its window. The buttons follow Settings > Appearance > Layout (YGG-346): round ones in macOS's colours in the macOS-style layout; in the Windows-style layout Windows 11's, 46 pixels wide each in the window's very corner, a line, a square (two overlapping ones while the window is maximized) and an X one pixel thin, light on a dark top strip and dark on a light one (the colour the corner was found to have, below; the desktop's style before that), dimmed while the window is not in front, a faint grey behind the button under the pointer and Windows' red behind close, its corner rounded as the window's. A change of layout reaches open windows at once (panel.conf is watched with the other settings), and their corners are looked at again for the other size. Drag by the grip (double click maximizes); or hold Super and drag anywhere with the left button to move, the right button to resize; grips just outside the edges resize too. A program that asks to draw its own controls (Minos, Settings, the Marketplace) gets none. `YGGDRASIL_COMPOSITOR_DECORATE=all` gives every window the pill (for testing). Checked in the nested window with Wireshark: the pill sat beside its menu row. Moving by the grip, Super+drag and the edge grips are written but were not tried by hand.
@@ -657,8 +669,8 @@ drop on them does nothing (`tests/dnd.rs`). Known limitation: during an accepted
 (at most the 10 s), any X11 program that asks is given the data too, since X11 cannot tell it from the target.
 
 **Our Smithay fork** (github.com/Artifex-Technologies/smithay-yggdrasil, branch yggdrasil/smithay-main, pinned by commit in
-packages/compositor/Cargo.toml): Smithay's main branch (followed; at 46643d20, merged in)
-with eighteen commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
+packages/compositor/Cargo.toml): Smithay's main branch (followed; at 907cdaa7, merged in)
+with twenty-two commits of ours, each listed in that file's comment: all for something the compositor's own code cannot do well,
 but one that only formats a line. Among them, they bind the X11 sockets apart from
 starting XWayland (XWayland on the first X11 program, above); fix two X11 window manager bugs (close, and the events dropped
 after setting the primary screen: "Tried by hand", above); clamp a layer surface's size at i32::MAX and `_GTK_FRAME_EXTENTS`
@@ -672,7 +684,11 @@ its data would delete it though it arrived nowhere); and keep a drop waiting on 
 same time (a finger's and the mouse's) leaves an X11 window, so that its 10 s still end it (all above; `tests/dnd.rs`); and
 have the X11 window manager claim WM_S0, which lets XWayland accept X11 programs, only after its setup: before, under load,
 a program waiting for XWayland started on demand could map a window before the root's windows were redirected, and XWayland
-then never sent that window's picture (a menu that never drew in `tests/x11.rs`, now and then in CI). The rest of
+then never sent that window's picture (a menu that never drew in `tests/x11.rs`, now and then in CI); and hold XWayland's
+commits of an X11 window (`_XWAYLAND_ALLOW_COMMITS`) while the window manager resizes its frame and then the window itself:
+before, when a program had picked a smaller resolution than the screen's, which XWayland emulates by stretching the window,
+and its window was then made smaller, XWayland could show the already smaller frame as if it still had the old size, a protocol
+error that disconnected it and closed every X11 program (`tests/x11.rs`). The rest of
 what our fork of Smithay 0.7 carried is Smithay main's own: a new X11 window's first place and size at fractional scales; the
 session lock's checks (a program refused as a second locker can neither unlock the session nor show its lock screen in place
 of the real one, which would get the password; the compositor keeps its own check of which lock's surfaces it shows:
@@ -915,7 +931,7 @@ debug builds, the dock and the window list drawn again at every click and rest).
 
 On 2026-11-20 the laptop's dock froze for about 18 s while I switched and closed windows fast, and nothing checked the
 compositor's memory or its answers under such a load. `packages/compositor/tests/churn.rs` does now: CI's `compositor-churn`
-job runs it on every push, and by hand it is the line at the top of the file (about 100 s). It runs on the headless compositor
+job runs it on every pull request, and by hand it is the line at the top of the file (about 100 s). It runs on the headless compositor
 with the panel (a session bus of its own; its PATH holds only fc-match, so a click that lands on the trash or on an app with no
 window starts nothing) and with the animations on, as the desktop has them. Each round opens and closes 36 Wayland windows and
 24 X11 windows through XWayland, overlapping: most live 5-95 ms, as Steam's do, the others up to 600 ms; a fifth of the Wayland

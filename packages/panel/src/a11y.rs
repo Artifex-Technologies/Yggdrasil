@@ -499,6 +499,7 @@ mod tests {
             link: String::new(),
             image: String::new(),
             sound: String::new(),
+            asks: false,
             reply: "Write to the group".into(),
         });
         let hit = |y: f32, action: Action| Hit { rect: (0.0, y, 10.0, 10.0), action };
@@ -598,6 +599,7 @@ mod tests {
                 link: String::new(),
                 image: String::new(),
                 sound: String::new(),
+                asks: false,
                 reply: String::new(),
             });
         }

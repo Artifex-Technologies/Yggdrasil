@@ -49,7 +49,9 @@
 //! ```
 //!
 //! What it prints, one line each (the installer reads these): `STEP n N ms text` (step n of N has started, ms milliseconds
-//! after the program did), `INFO text` (something worth knowing), `WARN text` (something went wrong but the install goes on),
+//! after the program did), `PROGRESS n P text` (P percent of step n is done, and what it is doing: src/progress.rs),
+//! `INFO text` (something worth knowing), `WARN text` (something went wrong but the install goes on), `SAID program: line` (for
+//! the log only: the last lines of a program that failed in step 8, src/failure.rs),
 //! `ERROR text` (the install stopped; nothing after this), `READY` (a two-part plan's first part is done), `TIMING {...}` (the
 //! timing record it also writes into the new system, src/timing.rs), `DONE ms` (finished: the computer can restart into the
 //! new system; `--check` says `DONE` alone). Exit codes: 0 done, 2 a plan that is refused (nothing was done), 1 the install
@@ -65,12 +67,14 @@ pub mod catalog;
 pub mod conf;
 pub mod disks;
 pub mod esp;
+pub mod failure;
 pub mod install;
 pub mod lock;
 pub mod medium;
 pub mod ntfs;
 pub mod plan;
 pub mod prefetch;
+pub mod progress;
 pub mod py;
 pub mod pyjson;
 pub mod secure_boot;

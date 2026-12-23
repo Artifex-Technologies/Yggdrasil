@@ -639,10 +639,10 @@ fn leaf(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
     painter.line_segment([a, a + vec2(-2.5, 2.5)], Stroke::new(1.5, color));
 }
 
-/// The Status cell: suspended, or a leaf and "Efficiency mode".
-fn status_cell(ui: &egui::Ui, pal: &Palette, rect: Rect, suspended: bool, efficient: bool) {
+/// The Status cell: suspended, or a leaf and "Efficiency mode"; `sel` is a selected row's.
+fn status_cell(ui: &egui::Ui, pal: &Palette, rect: Rect, sel: bool, suspended: bool, efficient: bool) {
     if suspended {
-        cell_text(ui, pal, rect, "Suspended", false, Some(pal.amber));
+        cell_text(ui, pal, rect, "Suspended", false, Some(if sel { pal.amber_on_select() } else { pal.amber }));
     } else if efficient {
         leaf(&ui.painter().with_clip_rect(rect), pos2(rect.left() + 15.0, rect.center().y), pal.green);
         cell_text(ui, pal, Rect::from_min_max(pos2(rect.left() + 18.0, rect.top()), rect.max), "Efficiency mode", false, Some(pal.green));
@@ -1664,7 +1664,7 @@ impl App {
                         let label = if many { format!("{} ({})", g.name, g.pids.len()) } else { g.name.clone() };
                         cell_text(ui, pal, Rect::from_min_max(pos2(name_r.left() + 36.0, name_r.top()), name_r.max), &label, false, None);
                         let efficient = by_pid.get(&g.root).is_some_and(|p| p.efficient);
-                        status_cell(ui, pal, cells[1], g.suspended, efficient);
+                        status_cell(ui, pal, cells[1], sel, g.suspended, efficient);
                         cell_text(ui, pal, cells[2], &format!("{:.1}%", g.cpu), true, None);
                         cell_text(ui, pal, cells[3], &mb(g.mem), true, None);
                         cell_text(ui, pal, cells[4], &rate(g.disk), true, None);
@@ -1719,7 +1719,7 @@ impl App {
                             false,
                             Some(pal.dim),
                         );
-                        status_cell(ui, pal, cells[1], matches!(p.state, 'T' | 't'), p.efficient);
+                        status_cell(ui, pal, cells[1], sel, matches!(p.state, 'T' | 't'), p.efficient);
                         cell_text(ui, pal, cells[2], &format!("{:.1}%", p.cpu), true, None);
                         cell_text(ui, pal, cells[3], &mb(p.mem), true, None);
                         cell_text(ui, pal, cells[4], &rate(p.disk), true, None);
@@ -2859,6 +2859,24 @@ mod tests {
         assert_eq!(priority(19), "Low");
         assert_eq!(size(1_500_000_000), "1.5 GB");
         assert_eq!((cache(512 * 1024), cache(16 << 20)), ("512 KB".to_string(), "16.0 MB".to_string()));
+    }
+
+    /// "Suspended" as the Status cell draws it reads on the row it is on, selected or not (YGG-503).
+    #[test]
+    fn suspended_reads_on_a_selected_row() {
+        for (dark, sel) in [(false, false), (false, true), (true, false), (true, true)] {
+            let pal = theme::palette_with(dark, None, false);
+            let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+                status_cell(ui, &pal, Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, ROW_H)), sel, true, false);
+            });
+            out.textures_delta.clear();
+            let ink = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.sections[0].format.color),
+                _ => None,
+            });
+            let r = theme::contrast(ink.expect("the cell's text"), if sel { pal.select } else { pal.bg });
+            assert!(r >= 4.5, "dark {dark}, selected {sel}: {r:.2}:1");
+        }
     }
 
     #[test]

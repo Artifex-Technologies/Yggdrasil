@@ -262,10 +262,15 @@ fn fetch_lists(sync: &str) {
 /// A test's change to the new system, given its folder.
 pub type Change = fn(&str);
 
+/// What a followed program prints: its argv prefix, and each line with the milliseconds of silence before it.
+pub type Printed = (Vec<String>, Vec<(u64, String)>);
+
 /// The made-up computer.
 pub struct Fake {
     pub calls: Vec<(Vec<String>, Option<String>)>,
     pub out: Vec<String>,
+    /// when each line of `out` was said (the made-up clock)
+    pub out_at: Vec<u64>,
     pub err: Vec<String>,
     pub euid: u32,
     pub accounts: Vec<String>,
@@ -313,6 +318,11 @@ pub struct Fake {
     pub seen: Vec<(String, Option<String>)>,
     /// argv prefixes (inside the new system: the program's own argv) that print this on standard output and exit 0
     pub answers: Vec<(Vec<String>, String)>,
+    /// argv prefixes (as `answers`) that print this on standard output and on standard error, and exit 1
+    pub fail_saying: Vec<(Vec<String>, &'static str, &'static str)>,
+    /// what followed programs print (System::stream; inside the new system: the program's own argv); each then ends as `run`
+    /// says. One not named here prints what `run` says, at once
+    pub prints: Vec<Printed>,
     /// the partition nodes looked for, those that never appear, and how long the program slept (ms)
     pub polled: Vec<String>,
     pub missing_nodes: Vec<String>,
@@ -338,6 +348,9 @@ pub const SYSTEMD_BOOT: &str = "usr/lib/systemd/boot/efi/systemd-bootx64.efi";
 /// newline: sbctl writes the signing time into each signature, so two signings of the same file differ. Once: a signed file is
 /// left as it is, as sbctl leaves it.
 pub const SIGNATURE: &str = "signed by sbctl, mark ";
+
+/// The certificate the made-up `sbctl create-keys` writes.
+pub const CERTIFICATE: &str = "-----BEGIN CERTIFICATE-----\nbWFkZSB1cA==\n-----END CERTIFICATE-----\n";
 
 /// Whether the made-up `sbctl sign` signed `text`: its last line is a signature.
 pub fn is_signed(text: &str) -> bool {
@@ -411,6 +424,7 @@ impl Fake {
         Fake {
             calls: vec![],
             out: vec![],
+            out_at: vec![],
             err: vec![],
             euid: 0,
             accounts: ["root", "nobody", "taken"].iter().map(|s| s.to_string()).collect(),
@@ -439,6 +453,8 @@ impl Fake {
             during: vec![],
             seen: vec![],
             answers: vec![],
+            fail_saying: vec![],
+            prints: vec![],
             grub_files: false,
             polled: vec![],
             missing_nodes: vec![],
@@ -842,6 +858,14 @@ impl Fake {
                 }
                 out(0, "", "")
             }
+            // the keys and their certificates, for root only
+            ["sbctl", "create-keys"] => {
+                let certificate = format!("{}/var/lib/sbctl/keys/db/db.pem", self.target);
+                std::fs::create_dir_all(Path::new(&certificate).parent().unwrap()).unwrap();
+                std::fs::write(&certificate, CERTIFICATE).unwrap();
+                std::fs::set_permissions(&certificate, std::os::unix::fs::PermissionsExt::from_mode(0o400)).unwrap();
+                out(0, "", "")
+            }
             // sbctl sign [-s] [-o OUTPUT] FILE: the file signed, to OUTPUT or where it is; one that is not there fails
             ["sbctl", "sign", .., file] => {
                 let output = a.iter().position(|x| *x == "-o").and_then(|i| a.get(i + 1)).unwrap_or(file);
@@ -925,6 +949,10 @@ impl System for Fake {
         if failing || self.fail.iter().any(|f| own.starts_with(f)) {
             *self.failed.last_mut().unwrap() = true;
             return Ok(out(1, "", "failed (made up)\n"));
+        }
+        if let Some((_, stdout, stderr)) = self.fail_saying.iter().find(|(prefix, _, _)| own.starts_with(prefix)) {
+            *self.failed.last_mut().unwrap() = true;
+            return Ok(out(1, stdout, stderr));
         }
         if let Some((_, said)) = self.answers.iter().find(|(prefix, _)| own.starts_with(prefix)) {
             return Ok(out(0, said, ""));
@@ -1026,7 +1054,32 @@ impl System for Fake {
         Ok(done)
     }
 
-    fn stream(&mut self, argv: &[String], line: &mut dyn FnMut(&str) -> R<Option<String>>) -> R<(i32, String)> {
+    fn stream(
+        &mut self,
+        argv: &[String],
+        quiet_ms: Option<u64>,
+        line: &mut dyn FnMut(Option<&str>) -> R<Option<String>>,
+    ) -> R<(i32, String)> {
+        if argv[0] != "unsquashfs" {
+            let own = if argv[0] == "chroot" { &argv[4..] } else { argv };
+            let prints = self.prints.iter().find(|(prefix, _)| own.starts_with(prefix)).map(|(_, lines)| lines.clone());
+            let r = self.run(argv, None)?;
+            let lines = prints.unwrap_or_else(|| r.stdout.split_inclusive('\n').map(|l| (0, l.to_string())).collect());
+            for (mut silence, text) in lines {
+                while let Some(ms) = quiet_ms.filter(|ms| silence >= *ms) {
+                    self.clock.fetch_add(ms, Ordering::SeqCst);
+                    silence -= ms;
+                    if let Some(said) = line(None)? {
+                        self.out(&said)?;
+                    }
+                }
+                self.clock.fetch_add(silence, Ordering::SeqCst);
+                if let Some(said) = line(Some(&text))? {
+                    self.out(&said)?;
+                }
+            }
+            return Ok((r.code, r.stderr));
+        }
         self.clock.fetch_add(COPY_MS, Ordering::SeqCst);
         self.calls.push((argv.to_vec(), None));
         let failing = self.fail_at == Some(self.calls.len() - 1);
@@ -1037,8 +1090,8 @@ impl System for Fake {
         }
         self.make_medium();
         for p in ["0", "10", "55", "100"] {
-            if let Some(said) = line(&format!("{p}\n"))? {
-                self.out.push(said);
+            if let Some(said) = line(Some(&format!("{p}\n")))? {
+                self.out(&said)?;
             }
         }
         Ok((0, String::new()))
@@ -1116,6 +1169,7 @@ impl System for Fake {
             return Err(install_system::py::Fail::Crash("[Errno 32] Broken pipe".into()));
         }
         self.out.push(line.to_string());
+        self.out_at.push(self.clock.load(Ordering::SeqCst));
         if line == "READY" {
             self.at_ready = Some((self.calls.len(), self.nvram.clone()));
             if let Some(tx) = &self.on_ready {

@@ -34,6 +34,7 @@ use smithay::input::touch::{FrameMarker, TouchTarget};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::Output;
 use smithay::reexports::calloop::{LoopHandle, LoopSignal};
+use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecoMode;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
@@ -350,7 +351,7 @@ pub struct App {
     pub tell_logind: bool,
     lock_surfaces: Vec<(Output, LockSurface)>,
     /// The lock object of the locker that holds the lock (a second locker is refused while it is alive).
-    lock_owner: Option<smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1>,
+    lock_owner: Option<ExtSessionLockV1>,
     opened: usize,
     /// Where a window was (and how big) before it was maximized or made full screen.
     saved: Vec<(WlSurface, Rectangle<i32, Logical>)>,
@@ -1518,6 +1519,15 @@ impl App {
         }
         let origin = self.space.element_location(&window)?;
         Some(Move::new(window, origin, pressed))
+    }
+
+    /// The resize of a window by its `edges` (grabs.rs). None for a full screen window, which stays as it is (YGG-501).
+    pub fn resize_of(&self, window: Window, edges: ResizeEdge) -> Option<Resize> {
+        if full_screen_ahead(&window) {
+            return None;
+        }
+        let (origin, size) = (self.space.element_location(&window)?, window_size(&window));
+        Some(Resize::new(window, edges, origin, size))
     }
 
     /// A laid out window is dragged out of its place (grabs.rs): a maximized or snapped one has its earlier size again, and
@@ -3127,13 +3137,12 @@ impl App {
         let Some(surface) = surface_of(&window) else { return false };
         let pointer = self.pointer.clone();
         let start = smithay::input::pointer::GrabStartData { focus: None, button, location: pos };
+        // a full screen window's program gets the press
         if button == 0x110 {
-            // a full screen window's program gets the press
             let Some(what) = self.move_of(window, pos) else { return false };
             self.activate_surface(&surface);
             pointer.set_grab(self, ByButton { start, what }, serial, Focus::Clear);
         } else {
-            self.activate_surface(&surface);
             let size = window_size(&window);
             let (right, bottom) = (pos.x - loc.x as f64 > size.w as f64 / 2.0, pos.y - loc.y as f64 > size.h as f64 / 2.0);
             let edges = match (right, bottom) {
@@ -3142,7 +3151,9 @@ impl App {
                 (false, true) => ResizeEdge::BottomLeft,
                 (false, false) => ResizeEdge::TopLeft,
             };
-            pointer.set_grab(self, ByButton { start, what: Resize { window, edges, origin: loc, size } }, serial, Focus::Clear);
+            let Some(what) = self.resize_of(window, edges) else { return false };
+            self.activate_surface(&surface);
+            pointer.set_grab(self, ByButton { start, what: what.anywhere() }, serial, Focus::Clear);
         }
         true
     }
@@ -3158,10 +3169,9 @@ impl App {
         let start = smithay::input::pointer::GrabStartData { focus: None, button, location: pos };
         if let Some((window, edges)) = self.edge_at(pos) {
             let Some(surface) = surface_of(&window) else { return false };
+            let Some(what) = self.resize_of(window, edges) else { return false };
             self.activate_surface(&surface);
-            let origin = self.space.element_location(&window).unwrap_or_default();
-            let size = window_size(&window);
-            pointer.set_grab(self, ByButton { start, what: Resize { window, edges, origin, size } }, serial, Focus::Clear);
+            pointer.set_grab(self, ByButton { start, what }, serial, Focus::Clear);
             return true;
         }
         let Some((window, hit)) = self.bar_at(pos) else { return false };
@@ -3740,7 +3750,7 @@ impl App {
     /// here (libinput itself is told the speed, profile, natural scrolling and left-handed buttons); nested, the host applied them.
     pub fn on_input<B: InputBackend>(&mut self, event: InputEvent<B>, own_settings: bool) {
         // the touchscreen and the pen (touch.rs)
-        if self.on_touch(&event) {
+        if self.on_touch(&event, own_settings) {
             return;
         }
         match event {
@@ -4646,6 +4656,18 @@ impl App {
         (self.finger_down(serial) && pressed_by(start.focus.as_ref(), &asker)).then_some(Press::Finger(start))
     }
 
+    /// The window follows the finger down on its program until that finger lifts, as when the program asks for a move with it (the
+    /// control socket's `finger-move`, YGG-500). False when no finger is down on it, or it is full screen.
+    pub fn move_with_finger(&mut self, window: Window, surface: &WlSurface) -> bool {
+        let finger = self.seat.get_touch().and_then(|t| t.with_grab(|s, g| (s, g.start_data().clone())));
+        let Some((serial, start)) = finger.filter(|(s, g)| self.finger_down(*s) && pressed_by(g.focus.as_ref(), &surface.id())) else {
+            return false;
+        };
+        let Some(what) = self.move_of(window, start.location) else { return false };
+        self.follow_press(Press::Finger(start), serial, what);
+        true
+    }
+
     /// The window does `what` (a move or a resize) as the button or finger of a program's own request goes, until that button
     /// is let go or that finger lifts (grabs.rs).
     fn follow_press(&mut self, press: Press, serial: Serial, what: impl Follow) {
@@ -4724,9 +4746,9 @@ impl XdgShellHandler for App {
         let (Some(press), Some(window)) = (self.own_press(&surface, serial), self.window_of(&surface)) else {
             return;
         };
-        let origin = self.space.element_location(&window).unwrap_or_default();
-        let size = window_geometry(&window).size;
-        self.follow_press(press, serial, Resize { window, edges, origin, size });
+        if let Some(what) = self.resize_of(window, edges) {
+            self.follow_press(press, serial, what);
+        }
     }
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
@@ -4837,6 +4859,12 @@ impl SessionLockHandler for App {
         // the keyboard goes back to the window used last (it was the lock's while locked)
         self.focus_back();
     }
+
+    /// A lock its program gave up before it was confirmed: none is here. `lock` confirms or refuses a lock as it is asked for,
+    /// so none ever waits for its answer. Giving up a confirmed one is a protocol error (Smithay's) and the session stays
+    /// locked; a refused one never held it. A `lock` that kept a confirmation for later would have to drop it here and unlock,
+    /// but only a session that was not locked before (a new locker takes over from one that died).
+    fn lock_destroyed(&mut self, _lock: &ExtSessionLockV1) {}
 
     /// One lock surface per output, as big as it; the keyboard goes to the one on the first output. Only the surfaces of the
     /// lock that holds the session are taken: showing another program's would put up its lock screen in place of the real one,

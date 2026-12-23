@@ -300,9 +300,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let signals = end_signals()?;
     let event_loop: EventLoop<App> = EventLoop::try_new()?;
     quit_on_signals(&event_loop.handle(), signals)?;
-    let display: Display<App> = Display::new()?;
+    let display = new_display()?;
     let (ping, ping_source) = smithay::reexports::calloop::ping::make_ping()?;
     run_nested(event_loop, display, ping, ping_source, run)
+}
+
+/// The Wayland display. What a program does not read at once is kept for it, up to 1 MiB. With libwayland's own 4 KiB (and what
+/// the socket holds) a program that is busy for half a second, a game that loads, was thrown out as soon as a fast mouse moved
+/// over it (YGG-538).
+fn new_display() -> Result<Display<App>, Box<dyn std::error::Error>> {
+    let display: Display<App> = Display::new()?;
+    display.handle().set_default_max_buffer_size(1 << 20);
+    Ok(display)
 }
 
 /// The headless backend (headless.rs): virtual outputs, the software renderer, a control socket.
@@ -312,7 +321,7 @@ fn run_headless(opts: &[String], run: Vec<Vec<String>>) -> Result<(), Box<dyn st
     let signals = end_signals()?;
     let event_loop: EventLoop<App> = EventLoop::try_new()?;
     quit_on_signals(&event_loop.handle(), signals)?;
-    let display: Display<App> = Display::new()?;
+    let display = new_display()?;
     let dh = display.handle();
     let (ping, ping_source) = smithay::reexports::calloop::ping::make_ping()?;
     let outputs: Vec<_> = specs.iter().enumerate().map(|(i, s)| headless::make_output(format!("HEADLESS-{}", i + 1), s)).collect();

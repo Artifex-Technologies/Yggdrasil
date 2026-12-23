@@ -160,17 +160,7 @@ fn a_second_tearing_object_for_a_surface_ends_only_that_program() {
     let m = c.tearing_control();
     let _a = m.get_tearing_control(&w.surface, &c.qh, ());
     let _b = m.get_tearing_control(&w.surface, &c.qh, ());
-    let _ = c.conn.flush();
-    // only read from here (YGG-467): the compositor sends the error and closes the connection, and a request written after
-    // that (a roundtrip's sync) fails with a broken pipe before the error is read, so the error would never be seen
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while c.conn.protocol_error().is_none() {
-        assert!(Instant::now() < deadline, "no protocol error for the second object");
-        if c.queue.blocking_dispatch(&mut c.state).is_err() {
-            break;
-        }
-    }
-    let e = c.conn.protocol_error().expect("a protocol error for the second object");
+    let e = c.protocol_error("the second object");
     assert_eq!((e.object_interface.as_str(), e.code), ("wp_tearing_control_manager_v1", 0), "{e:?}");
     std::thread::sleep(Duration::from_millis(300));
     assert!(comp.window("test.bystander").is_some(), "{:?}", comp.ctl("windows"));

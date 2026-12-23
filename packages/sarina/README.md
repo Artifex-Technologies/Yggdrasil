@@ -43,6 +43,12 @@ with `after` = its seq; it can only be the event right after the last one shown,
 again; skipping it counts as a missed event, so the state and the open conversation are read again once, and a skipped answer or
 tool output shows from the saved conversation.
 
+What the window has not taken yet is bounded as well (`client::MAX_UNREAD_BYTES`, 16 MiB of lines as they came, and
+`MAX_UNREAD_LINES`, 4,000): past either the reader thread waits, and with it Sarina's host once the socket is full, until the window
+takes what is there. So a host that sends faster than the window draws, or a window that does not draw for a while, holds no more
+than that and the one line the reader has in hand (counted as sent; read in, lines made of very many small values take more memory). Sarina's host lets a client go that takes no line for 10 seconds; the
+window then connects again as after any dropped connection and follows the events after the last one it showed.
+
 When Sarina is not running, the window says so calmly and connects once Sarina is there: it tries again after 2 seconds, then
 waits twice as long each time up to a minute, without drawing anything, and at once on Try again. A host that speaks another major
 version of the interface is not used; the window says why. A host that turns the window away before its hello (too many windows
@@ -72,7 +78,9 @@ and 1 MiB a line, no bound on an event line) and plays scripted runs (a file rea
 drives the app's state against it over a real socket in a runtime folder of its own: a card answered and denied, a replaced
 answer, an error, Stop, a missing host that comes later (and wakes nothing while missing), a dropped link that resumes after
 its last event, a run already waiting when the window opens, a host of another major version, the lists, a host whose hello
-lists none of the optional ops (nothing else is asked of it), a line past the cap (the link drops on it), an event past the cap
+lists none of the optional ops (nothing else is asked of it), a host that sends 64 MiB while the window takes nothing (it is
+stopped at the bound, and every line comes once the window takes them), the window closed and the link dropped while the
+reader waits, a line past the cap (the link drops on it), an event past the cap
 (a calm notice, the link made again once, the events after it with no second fetch, the state and conversation read again
 once), events that left the ring, `sessions_changed`, a host with no conversation open, something at the socket that is not
 Sarina, a host that turns the window away, a message too long to send, and a card answered twice (`conflict`).

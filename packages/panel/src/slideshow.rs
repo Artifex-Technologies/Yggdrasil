@@ -126,13 +126,17 @@ pub fn now() -> i64 {
     rustix::time::clock_gettime(rustix::time::ClockId::Realtime).tv_sec
 }
 
+/// /proc, or the folder YGGDRASIL_PANEL_PROC names instead: the tests' stand-in, so a panel under test never looks at the
+/// computer's own programs and drives.
+pub fn proc_root() -> PathBuf {
+    std::env::var_os("YGGDRASIL_PANEL_PROC").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/proc"))
+}
+
 /// Whether a game runs now (game time: Steam's game launcher, gamescope, Lutris, or a program named in
-/// /etc/yggdrasil/gametime.conf). YGGDRASIL_PANEL_PROC names a folder to look in instead of /proc: the tests' stand-in, so a
-/// panel under test never looks at the computer's own programs.
+/// /etc/yggdrasil/gametime.conf).
 pub fn game_running() -> bool {
-    let root = std::env::var_os("YGGDRASIL_PANEL_PROC").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/proc"));
     let names = yggdrasil_gametime::game_names(&std::fs::read_to_string(yggdrasil_gametime::CONFIG).unwrap_or_default());
-    yggdrasil_gametime::find_game(&root, &names, std::process::id()).is_some()
+    yggdrasil_gametime::find_game(&proc_root(), &names, std::process::id()).is_some()
 }
 
 /// The slideshow's one timer: fires once at the time it was set to, on the wall clock (after a suspend as soon as the computer

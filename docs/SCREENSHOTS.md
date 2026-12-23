@@ -34,5 +34,11 @@ processor's UHD Graphics 630): `tests/screenshots/proc/cpuinfo`, the cards' sysf
 NVIDIA card's numbers from stand-ins, `nvidia-smi` for Fylgja (`tests/screenshots/bin/standin`) and `libnvidia-ml.so.1` for the
 Task Manager (`tests/screenshots/nvml`, a small Rust library the script builds); Settings reads the cards from its fixture's
 `lspci`. The laptop keeps its own processor (`tests/screenshots/laptop/proc/cpuinfo`).
+
+An app with a repository of its own keeps its list there, and the same command takes its pictures: `scripts/screenshots.sh
+--from ../Saga` builds Saga and writes its `docs/screenshots`. The app's `tests/screenshots/shots.sh` says what each picture
+shows and what is done in the window first, and `tests/screenshots/home` holds its made-up files (the script's header has the
+details; the list is run as a script on this computer too, so only from a checkout I trust).
+
 A new picture is one `shot` line in the script, and a click or typing before it one `ACTIONS` entry.
 CI's `compositor-headless` job runs it on Settings' pages, so it keeps working.

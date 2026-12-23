@@ -318,8 +318,11 @@ impl App {
                     if self.retry.remove(&id) {
                         if let Some((name, op, steps, undo)) = self.last_cmd.get(&id).cloned() {
                             // from the step it stopped at: the ones before it ended well (an app's add-ons are gone)
-                            let steps = self.job_snapshot(&id).map(|j| j.rest(&steps).to_vec()).unwrap_or(steps);
-                            self.start_job(ctx, &id, &name, op, steps, undo);
+                            let (steps, names) = match self.job_snapshot(&id) {
+                                Some(j) => j.again(&steps),
+                                None => (steps, install::Names::default()),
+                            };
+                            self.start_job(ctx, &id, &name, op, steps, undo, names);
                         }
                     }
                     // the next waiting package operation's turn
@@ -573,7 +576,7 @@ impl App {
                         }
                     }
                 }
-                self.start_job(ctx, &e.id, &e.name, op, vec![step], undo);
+                self.start_job(ctx, &e.id, &e.name, op, vec![step], undo, install::Names::default());
                 return;
             }
         }
@@ -597,9 +600,9 @@ impl App {
         let order = catalog::removal(&e, &theirs, &self.installed);
         let reviewed = e.reviewed && theirs.iter().all(|a| a.reviewed);
         let title = format!("{} and its add-ons", e.name);
-        let steps = if reviewed { install::remove_steps(&order) } else { None };
-        if let Some(steps) = steps {
-            self.start_job(ctx, &e.id, &title, install::Op::Remove, steps, install::Undo::default());
+        let job = if reviewed { install::remove_steps(&order) } else { None };
+        if let Some((steps, names)) = job {
+            self.start_job(ctx, &e.id, &title, install::Op::Remove, steps, install::Undo::default(), names);
         } else if let Some(script) = catalog::remove_script_all(&order) {
             self.busy.insert(e.id.clone());
             run_in_terminal(script, e.id.clone(), self.tx.clone(), ctx.clone());
@@ -654,14 +657,33 @@ impl App {
             addon_of: String::new(),
         };
         if let Some(step) = install::command(&dummy, install::Op::UpdateAll) {
-            self.start_job(ctx, "*update*", "All updates", install::Op::UpdateAll, vec![step], install::Undo::default());
+            self.start_job(
+                ctx,
+                "*update*",
+                "All updates",
+                install::Op::UpdateAll,
+                vec![step],
+                install::Undo::default(),
+                install::Names::default(),
+            );
         }
     }
 
-    fn start_job(&mut self, ctx: &egui::Context, id: &str, name: &str, op: install::Op, steps: Vec<install::Step>, undo: install::Undo) {
+    #[allow(clippy::too_many_arguments)]
+    fn start_job(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+        name: &str,
+        op: install::Op,
+        steps: Vec<install::Step>,
+        undo: install::Undo,
+        names: install::Names,
+    ) {
         self.last_cmd.insert(id.to_string(), (name.to_string(), op, steps.clone(), undo.clone()));
         // one package operation at a time: a new one waits its turn (the package database has one lock)
         let job = install::queued(id, name, op);
+        job.lock().unwrap().names = names;
         let pending = install::Pending { job: job.clone(), steps, undo };
         if self.queue.must_wait(&self.jobs) {
             self.queue.push(pending);
@@ -686,6 +708,7 @@ impl App {
             (g.id.clone(), g.title.clone(), g.op)
         };
         let (tx, ctx_a, ctx_b) = (self.tx.clone(), ctx.clone(), ctx.clone());
+        let ended = p.job.clone();
         install::run(
             p.job,
             p.steps,
@@ -696,7 +719,7 @@ impl App {
                 let text = match &status {
                     install::Status::Done => format!("{name} {}", op.done()),
                     install::Status::Failed(why) => format!("{name}: {why}"),
-                    install::Status::Cancelled => format!("{name}: cancelled, {}", op.cancelled()),
+                    install::Status::Cancelled => format!("{name}: cancelled, {}", ended.lock().unwrap().cancelled()),
                     install::Status::Running | install::Status::Queued => String::new(),
                 };
                 // only a finished install goes in the history: not a cancelled or failed one, and not a removal or an update
@@ -722,14 +745,7 @@ impl App {
         egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let head = match &j.status {
-                    install::Status::Queued => format!("{}: waiting its turn", j.title),
-                    install::Status::Running => format!("{} {}", j.op.verb(), j.title),
-                    install::Status::Done => format!("{} {}", j.title, j.op.done()),
-                    install::Status::Failed(_) => format!("{} could not be {}", j.title, j.op.done()),
-                    install::Status::Cancelled => format!("{} was cancelled", j.title),
-                };
-                ui.label(RichText::new(head).strong());
+                ui.label(RichText::new(card_head(j)).strong());
                 let stalled = j.stalled(Instant::now());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // a stalled step: run it again (it is cancelled, what it had is removed, and it starts anew)
@@ -1462,26 +1478,11 @@ impl App {
                 .and_then(|id| names::exec_of(&id))
                 .map(|x| names::program_of_exec(&x))
                 .filter(|p| !p.is_empty());
-            egui::Frame::new()
-                .fill(self.pal.amber.gamma_multiply(0.12))
-                .stroke(Stroke::new(1.0, self.pal.amber))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(egui::Margin::same(12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new("Look-alike name").strong().color(self.pal.amber));
-                    ui.label(format!("This name may be imitating another app. {}", f.words));
-                    let mut what = format!("What it really is: {}, from {}.", names::what_it_is(&e), e.from);
-                    if let Some(p) = program {
-                        what.push_str(&format!(" It starts {p}."));
-                    }
-                    ui.label(RichText::new(what).size(12.5).color(self.pal.dim));
-                    ui.label(
-                        RichText::new(format!("Its name as written: {}", yggdrasil_ui::lookalike::visible(&e.name)))
-                            .size(12.5)
-                            .color(self.pal.dim),
-                    );
-                });
+            let mut what = format!("What it really is: {}, from {}.", names::what_it_is(&e), e.from);
+            if let Some(p) = program {
+                what.push_str(&format!(" It starts {p}."));
+            }
+            lookalike_panel(ui, &self.pal, &f.words, &what, &yggdrasil_ui::lookalike::visible(&e.name));
             ui.add_space(8.0);
         }
         let can_remove = installed && !e.preinstalled && catalog::remove_script(&e).is_some();
@@ -1555,11 +1556,12 @@ impl App {
         }
         ui.add_space(14.0);
         if !e.reviewed {
-            egui::Frame::new().fill(self.pal.amber.gamma_multiply(0.18)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(format!("{} has not reviewed this app", catalog::os_name())).strong());
-                ui.label(RichText::new(format!("It comes from a catalog or repository that is not {}'s own. Whether it works, and whether it is safe, is up to you: look at where it comes from before you install it.", catalog::os_name())).color(self.pal.dim));
-            });
+            caution_panel(
+                ui,
+                &self.pal,
+                &format!("{} has not reviewed this app", catalog::os_name()),
+                &format!("It comes from a catalog or repository that is not {}'s own. Whether it works, and whether it is safe, is up to you: look at where it comes from before you install it.", catalog::os_name()),
+            );
             ui.add_space(10.0);
         }
         if !e.note.is_empty() {
@@ -1789,11 +1791,12 @@ impl App {
         }
         let _ = refetch;
         self.section(ui, "Add a source", None);
-        egui::Frame::new().fill(self.pal.amber.gamma_multiply(0.18)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(format!("Sources you add are not tested or reviewed by {}", catalog::os_name())).strong());
-            ui.label(RichText::new("Their apps can do anything your account can do. Add a source only if you trust who runs it, and look at an app before you install it. Whether something works, and whether it is safe, is up to you.").color(self.pal.dim));
-        });
+        caution_panel(
+            ui,
+            &self.pal,
+            &format!("Sources you add are not tested or reviewed by {}", catalog::os_name()),
+            "Their apps can do anything your account can do. Add a source only if you trust who runs it, and look at an app before you install it. Whether something works, and whether it is safe, is up to you.",
+        );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_sized([60.0, 24.0], egui::Label::new("Name"));
@@ -1938,6 +1941,36 @@ fn gradient_rounded(painter: &egui::Painter, rect: Rect, radius: f32, color_at: 
         mesh.add_triangle(0, 1 + i as u32, 1 + ((i + 1) % pts.len()) as u32);
     }
     painter.add(egui::Shape::mesh(mesh));
+}
+
+/// A caution on an amber-tinted panel: what is not reviewed or tested, and what that means. In the text colour, since the grey
+/// does not read on the tint (YGG-503).
+fn caution_panel(ui: &mut egui::Ui, pal: &Palette, title: &str, body: &str) {
+    egui::Frame::new().fill(pal.amber.gamma_multiply(0.18)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(
+        ui,
+        |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).strong());
+            ui.label(body);
+        },
+    );
+}
+
+/// The panel of an app whose name imitates another: `why`, `what` it really is, and its `name` with every character shown. In
+/// the text colour, as `caution_panel`.
+fn lookalike_panel(ui: &mut egui::Ui, pal: &Palette, why: &str, what: &str, name: &str) {
+    egui::Frame::new()
+        .fill(pal.amber.gamma_multiply(0.12))
+        .stroke(Stroke::new(1.0, pal.amber))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Look-alike name").strong().color(pal.amber));
+            ui.label(format!("This name may be imitating another app. {why}"));
+            ui.label(RichText::new(what).size(12.5));
+            ui.label(RichText::new(format!("Its name as written: {name}")).size(12.5));
+        });
 }
 
 /// `text` cut with an ellipsis to fit `width` points.
@@ -2193,6 +2226,19 @@ impl eframe::App for App {
 /// An entry's last job: its name, what it did, the commands it ran, what a cancel removes.
 type LastCmd = (String, install::Op, Vec<install::Step>, install::Undo);
 
+/// The first line of a job's card.
+fn card_head(j: &install::Job) -> String {
+    match &j.status {
+        install::Status::Queued => format!("{}: waiting its turn", j.title),
+        install::Status::Running => format!("{} {}", j.op.verb(), j.title),
+        install::Status::Done => format!("{} {}", j.title, j.op.done()),
+        // some of it is gone: the line below says what (YGG-407)
+        install::Status::Failed(_) if j.names.partly() => format!("{} were only partly removed", j.title),
+        install::Status::Failed(_) => format!("{} could not be {}", j.title, j.op.done()),
+        install::Status::Cancelled => format!("{} was cancelled", j.title),
+    }
+}
+
 /// What a stalled step's card says: how long it has printed nothing, and what can be done.
 fn stalled_text(quiet: std::time::Duration, op: install::Op) -> String {
     let min = quiet.as_secs() / 60;
@@ -2206,12 +2252,11 @@ fn stalled_text(quiet: std::time::Duration, op: install::Op) -> String {
 
 /// What the question before removing an app with installed add-ons says: their names, and the order.
 fn remove_words(name: &str, addons: &[String]) -> String {
-    let list = match addons {
-        [] => return format!("{name} will be removed."),
-        [one] => one.clone(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    };
-    let (n, they) = if addons.len() == 1 { ("an add-on", "It is") } else { ("add-ons", "They are") };
+    if addons.is_empty() {
+        return format!("{name} will be removed.");
+    }
+    let (list, several) = install::listed(addons);
+    let (n, they) = if several { ("add-ons", "They are") } else { ("an add-on", "It is") };
     format!("{name} has {n} installed: {list}. {they} removed first, then {name}.")
 }
 
@@ -2296,6 +2341,37 @@ fn desktop_id(e: &Entry) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// YGG-503: every text on Agora's amber-tinted panels reads at 4.5:1 on the tint as drawn over the page, in both styles.
+    #[test]
+    fn the_amber_panels_read_in_both_styles() {
+        use super::*;
+        for (dark, lines) in [(true, 2), (true, 4), (false, 2), (false, 4)] {
+            let pal = theme::palette_with(dark, None, false);
+            let ctx = egui::Context::default();
+            theme::apply(&ctx, dark, None);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| match lines {
+                2 => caution_panel(ui, &pal, "Not reviewed", "Look at where it comes from"),
+                _ => lookalike_panel(ui, &pal, "A letter is Cyrillic.", "What it really is: an app.", "Steam"),
+            });
+            out.textures_delta.clear();
+            let tint = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) => Some(r.fill),
+                _ => None,
+            });
+            let back = pal.bg.blend(tint.expect("the panel's fill"));
+            let mut read = 0;
+            for s in &out.shapes {
+                let egui::Shape::Text(t) = &s.shape else { continue };
+                // a text with no colour of its own is drawn in the fallback: the style's text colour
+                let own = t.galley.job.sections[0].format.color;
+                let r = theme::contrast(if own == Color32::PLACEHOLDER { t.fallback_color } else { own }, back);
+                assert!(r >= 4.5, "dark {dark}, {:?}: {r:.2}:1", t.galley.text());
+                read += 1;
+            }
+            assert_eq!(read, lines, "dark {dark}: every text checked");
+        }
+    }
+
     #[test]
     fn a_history_line_starts_with_a_capital_whatever_its_first_letter() {
         // the history file is read as written: an empty or a multi-byte first letter once panicked the page (YGG-404)
@@ -2333,6 +2409,19 @@ mod tests {
             "Sarina has add-ons installed: Tarot, Ciphers and Hardware bench. They are removed first, then Sarina."
         );
         assert_eq!(super::remove_words("Krita", &[]), "Krita will be removed.");
+    }
+
+    /// YGG-407: the card of a removal that took the add-ons and not the app does not say that the add-ons could not be removed.
+    #[test]
+    fn a_partly_done_removals_card_says_so() {
+        use super::install::{queued, Names, Op, Status};
+        let job = queued("card-head", "Sarina and its add-ons", Op::Remove);
+        let mut j = job.lock().unwrap();
+        j.status = Status::Failed("it stopped with an error (code 3)".into());
+        j.names = Names { left: vec![vec!["Tarot".into()], vec!["Sarina".into()]], gone: vec![] };
+        assert_eq!(super::card_head(&j), "Sarina and its add-ons could not be removed", "nothing is gone");
+        j.names = Names { left: vec![vec!["Sarina".into()]], gone: vec!["Tarot".into()] };
+        assert_eq!(super::card_head(&j), "Sarina and its add-ons were only partly removed");
     }
 
     #[test]

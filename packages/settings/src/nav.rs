@@ -77,6 +77,12 @@ impl App {
                 crate::sysupdate::Sub::History => l.push("Update History".into()),
                 crate::sysupdate::Sub::Firmware => l.push("Firmware".into()),
             },
+            Page::Storage => {
+                if self.free_up {
+                    l.push(crate::cleanup_ui::TITLE.into());
+                    l.extend(self.cleanup.as_ref().and_then(|p| p.open_label()));
+                }
+            }
             Page::Bluetooth => {
                 if let Some(mac) = &self.bt_open {
                     let d = self.data.bluetooth.as_ref().and_then(|b| b.devices.iter().find(|d| &d.mac == mac));
@@ -188,6 +194,8 @@ impl App {
             }
             Page::Appearance => self.app_sub = appearance_up(self.app_sub),
             Page::SoftwareUpdate => self.upd_sub = crate::sysupdate::Sub::Main,
+            // from a kind's list to the kinds, then to Storage
+            Page::Storage => self.free_up = self.cleanup.as_mut().is_some_and(|p| p.close_list()),
             Page::Power => {
                 self.power_fans = false;
                 self.power_gpu = false;
@@ -251,6 +259,7 @@ impl App {
             }
             Page::Appearance => self.app_sub = AppSub::Main,
             Page::SoftwareUpdate => self.upd_sub = crate::sysupdate::Sub::Main,
+            Page::Storage => self.free_up = false,
             Page::Power => {
                 self.power_fans = false;
                 self.power_gpu = false;
@@ -304,31 +313,43 @@ impl App {
                 }
                 ui.add_space(2.0);
             }
-            let mut job = egui::text::LayoutJob::default();
-            let n = path.len();
-            for (i, p) in path.iter().enumerate() {
-                let last = i + 1 == n;
-                let (size, color) = if last { (20.0, pal.text) } else { (15.0, pal.dim) };
-                RichText::new(p).size(size).color(color).strong().append_to(
-                    &mut job,
-                    ui.style(),
-                    egui::FontSelection::Default,
-                    egui::Align::Center,
-                );
-                if !last {
-                    RichText::new("  \u{203a}  ").size(15.0).color(pal.dim).append_to(
-                        &mut job,
-                        ui.style(),
-                        egui::FontSelection::Default,
-                        egui::Align::Center,
-                    );
-                }
+            // too long for the window (large text): the outermost parts give way, never the page's own name
+            let mut from = 0;
+            let mut job = path_job(ui, pal, path, from);
+            while from + 1 < path.len() && ui.painter().layout_job(job.clone()).size().x > ui.available_width() {
+                from += 1;
+                job = path_job(ui, pal, path, from);
             }
             ui.add(egui::Label::new(job).truncate());
         });
         back
     }
 }
+
+/// The header's text: the parts of the path from the `from`th on, "…" for those left out before it, the last one large.
+fn path_job(ui: &egui::Ui, pal: &Palette, path: &[String], from: usize) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let mut add = |text: &str, size: f32, color| {
+        let text = RichText::new(text).size(size).color(color);
+        text.append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::Center);
+    };
+    if from > 0 {
+        add("\u{2026}", 15.0, pal.dim);
+        add(NEXT_LEVEL, 15.0, pal.dim);
+    }
+    for (i, p) in path.iter().enumerate().skip(from) {
+        if i + 1 == path.len() {
+            add(p, 20.0, pal.text);
+        } else {
+            add(p, 15.0, pal.dim);
+            add(NEXT_LEVEL, 15.0, pal.dim);
+        }
+    }
+    job
+}
+
+/// Between two levels in the header.
+const NEXT_LEVEL: &str = "  \u{203a}  ";
 
 /// The levels of an Appearance page, outermost first: "Fonts", then "Text" for Fonts > Text.
 fn appearance_levels(sub: AppSub, layout: yggdrasil_conf::DesktopLayout) -> Vec<&'static str> {
@@ -362,6 +383,25 @@ mod tests {
 
     fn app() -> App {
         App::bare()
+    }
+
+    /// In a narrow window (large text) the header drops the outermost levels, and the page's own name stays whole.
+    #[test]
+    fn a_path_too_long_keeps_its_end() {
+        let path = ["General", "Storage", "Free up space", "Browser and app caches"].map(String::from);
+        let pal = yggdrasil_ui::theme::palette(true);
+        let shown = |width: f32| {
+            let texts = ui::headless::frame(&egui::Context::default(), vec![], |ui| {
+                ui.set_max_width(width);
+                App::nav_header(ui, &pal, &path);
+            });
+            let (text, rect) = texts.into_iter().max_by_key(|t| t.0.len()).unwrap();
+            assert!(rect.right() <= width + 10.0, "{text}: {rect}");
+            text
+        };
+        assert_eq!(shown(760.0), "General  \u{203a}  Storage  \u{203a}  Free up space  \u{203a}  Browser and app caches");
+        assert_eq!(shown(400.0), "\u{2026}  \u{203a}  Free up space  \u{203a}  Browser and app caches");
+        assert_eq!(shown(300.0), "\u{2026}  \u{203a}  Browser and app caches");
     }
 
     #[test]

@@ -26,6 +26,7 @@ mod devices;
 mod finder;
 mod folders;
 mod fylgja;
+mod lowspace;
 mod notify;
 mod osd;
 mod paint;
@@ -534,6 +535,8 @@ struct State {
     centre_max: usize,
     centre_keep: centre::Keep,
     toasts: Vec<u32>,
+    /// Pop-ups not drawn yet: their time starts when they are.
+    toasts_new: Vec<u32>,
     /// The reply field of a pop-up (a notification that takes a typed reply) once it was clicked: what is typed, and whether
     /// typing goes there (the pop-up has the keyboard only then).
     reply: Option<notify::Reply>,
@@ -1014,12 +1017,7 @@ impl State {
         if !yggdrasil_conf::own_session() {
             return vec![];
         }
-        let full: Vec<&Win> = self
-            .model
-            .wins
-            .iter()
-            .filter(|w| w.flags & shell::ST_ACTIVE != 0 && w.flags & shell::ST_FULLSCREEN != 0 && w.flags & shell::ST_MINIMIZED == 0)
-            .collect();
+        let full: Vec<&Win> = self.model.wins.iter().filter(|w| w.fills_the_screen()).collect();
         let mut keys: Vec<u32> = full
             .iter()
             .flat_map(|w| w.outputs.iter())
@@ -1090,7 +1088,32 @@ impl State {
         }
     }
 
+    /// No pop-ups but those that must be seen: Do not disturb is on, or a full-screen window (a game, a video) has the focus,
+    /// on whichever screen it is: its sound is heard, and a pop-up seen, beside it too (YGG-320).
+    fn quiet(&self) -> bool {
+        self.model.conf.notify_dnd || self.model.wins.iter().any(Win::fills_the_screen)
+    }
+
+    /// Whether `n` pops up now (yggdrasil_conf::notifyrules).
+    fn pops_up(&self, n: &notify::Notif) -> bool {
+        let rules = yggdrasil_conf::notifyrules::NotifyRules::load();
+        rules.pops_up(&n.group_key(), n.urgency, n.asks, self.quiet(), yggdrasil_conf::notifyrules::minute_now())
+    }
+
+    /// It got quiet: the pop-ups on screen go, but those that would come now all the same.
+    fn hush_toasts(&mut self) {
+        let stay: Vec<u32> = self.toasts.iter().copied().filter(|id| self.model.notifs.get(*id).is_some_and(|n| self.pops_up(n))).collect();
+        if stay != self.toasts {
+            self.toasts = stay;
+            self.sync_toasts();
+            self.dirty = true;
+        }
+    }
+
     fn check_covered(&mut self) {
+        if self.quiet() {
+            self.hush_toasts();
+        }
         let now = self.covered_outputs();
         if now != self.covered {
             let names: Vec<&str> = now.iter().filter_map(|k| self.outputs.get(k)).map(|o| o.name.as_str()).collect();
@@ -1113,6 +1136,8 @@ impl State {
         if ready.is_empty() || self.outputs.values().any(|o| !o.ready) && self.surfs.is_empty() && ready.len() < self.outputs.len() {
             return;
         }
+        // typing into a pop-up ends with its surface (or the new pop-up would wait for it for good); the text stays in the field
+        self.reply_leave();
         for s in self.surfs.drain(..) {
             s.destroy();
         }
@@ -1163,6 +1188,9 @@ impl State {
         if self.confirm.is_some() {
             self.add_confirm_surface();
         }
+        // the pop-ups still up went with the other surfaces (a question asked over a game is there when I leave the game, YGG-320),
+        // and one can have come before the first screen was known, at sign-in
+        self.sync_toasts();
         self.built_for = Some(self.layout.clone());
     }
 
@@ -1485,13 +1513,12 @@ impl State {
     }
 
     /// Do not disturb was turned on or off here (or a Focus started or ended): written to panel.conf for Settings and the next
-    /// start, and the pop-ups on screen go while it is on.
+    /// start, and the pop-ups on screen go (`hush_toasts`) while it is on.
     fn dnd_changed(&mut self) {
         self.model.notifs.dnd = self.model.conf.notify_dnd;
         let _ = self.model.conf.save();
         if self.model.conf.notify_dnd {
-            self.toasts.clear();
-            self.sync_toasts();
+            self.hush_toasts();
         }
         self.dirty = true;
     }
@@ -2796,11 +2823,10 @@ impl State {
             notify::NMsg::New(n) => {
                 let n = *n;
                 let (id, urgency) = (n.id, n.urgency);
-                // quiet hours and muted apps (yggdrasil_conf::notifyrules); the app is noted so Settings can offer to mute it
+                // the app is noted so Settings can offer to mute it
                 let key = n.group_key();
                 yggdrasil_conf::notifyrules::remember_app(&key, if n.app.is_empty() { &key } else { &n.app });
-                let rules = yggdrasil_conf::notifyrules::NotifyRules::load();
-                let pops = rules.pops_up(&key, urgency, self.model.conf.notify_dnd, yggdrasil_conf::notifyrules::minute_now());
+                let pops = self.pops_up(&n);
                 let sound = n.sound.clone();
                 self.model.notifs.add(n);
                 if self.model.conf.notify_toasts && urgency > 0 && pops {
@@ -2814,11 +2840,7 @@ impl State {
                     while self.toasts.len() > 3 {
                         self.toasts.remove(0);
                     }
-                    let (tx, secs) = (self.toast_hide_tx.clone(), if urgency == 2 { 14 } else { 7 });
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_secs(secs));
-                        let _ = tx.send(id);
-                    });
+                    self.toasts_new.push(id);
                     self.sync_toasts();
                 }
                 self.dirty = true;
@@ -4485,6 +4507,15 @@ impl State {
             Kind::Toast => {
                 let list: Vec<notify::Notif> = self.toasts.iter().filter_map(|id| self.model.notifs.get(*id).cloned()).collect();
                 let hits = notify::paint_toasts(&mut pix, s, &list, hover, self.reply.as_ref(), &self.assets.fonts, &mut self.assets.icons);
+                // their time starts now, not when they came: at sign-in drawing the desktop can take longer than they stay
+                for id in std::mem::take(&mut self.toasts_new) {
+                    let Some(n) = list.iter().find(|n| n.id == id) else { continue };
+                    let (tx, secs) = (self.toast_hide_tx.clone(), if n.urgency == 2 { 14 } else { 7 });
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(secs));
+                        let _ = tx.send(id);
+                    });
+                }
                 // only the cards take clicks: the rest of this surface is see-through, for whatever is under it
                 let region = self.compositor.create_region(&self.qh, ());
                 for h in &hits {
@@ -4859,6 +4890,8 @@ impl State {
                 }
             }
             Action::ToastOpen(id) => self.open_notification(id),
+            // one of the panel's own: no app hears of its button, which opens what a click on it opens
+            Action::ToastButton(id, _) if self.model.notifs.get(id).is_some_and(|n| !n.link.is_empty()) => self.open_notification(id),
             Action::ToastButton(id, i) => {
                 if let Some(n) = self.model.notifs.get(id).cloned() {
                     if let Some((key, _)) = notify::toast_actions(&n).get(i) {
@@ -6206,6 +6239,7 @@ fn main() {
         centre_max: 0,
         centre_keep: centre::Keep::default(),
         toasts: vec![],
+        toasts_new: vec![],
         reply: None,
         tray_hits: vec![],
         tray_tx: None,
@@ -6362,7 +6396,7 @@ fn main() {
     state.model.notifs.dnd = state.model.conf.notify_dnd;
     notify::spawn_server(note_tx.clone());
     notify::spawn_security_alerts(note_tx.clone());
-    notify::spawn_disk_watch(note_tx.clone());
+    lowspace::spawn(note_tx.clone());
     devices::spawn(note_tx);
     event_loop
         .handle()

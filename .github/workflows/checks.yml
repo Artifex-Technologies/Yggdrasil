@@ -1,7 +1,8 @@
-# Tests and audits every crate on each push and pull request.
+# Tests and audits every crate on each pull request, and on main after each merge.
 name: checks
 on:
   push:
+    branches: [main] # a pull request's branch is tested by pull_request alone, not twice
   pull_request:
 # the token can read the repository and nothing else
 permissions:
@@ -161,6 +162,7 @@ jobs:
           (cd packages/installer && cargo build --locked)
           # the session's window keys and log-out (yggdrasil-snap, -close, -logout), on the compositor through yggdrasil-wm
           (cd packages/wm && cargo build --locked)
+          (cd packages/idle && cargo build --locked)
           # the lock screen's test build goes to a folder of its own, never mixed up with the real one
           (cd packages/lock && cargo build --locked --features test-auth --target-dir "$GITHUB_WORKSPACE/target/test-auth" --bin yggdrasil-lock)
           # Yggdrasil's cursor theme as yggdrasil-theme draws it, for the pointer test
@@ -177,6 +179,7 @@ jobs:
           YGGDRASIL_TEST_SNAP="$GITHUB_WORKSPACE/target/debug/yggdrasil-snap" \
           YGGDRASIL_TEST_CLOSE="$GITHUB_WORKSPACE/target/debug/yggdrasil-close" \
           YGGDRASIL_TEST_LOGOUT="$GITHUB_WORKSPACE/target/debug/yggdrasil-logout" \
+          YGGDRASIL_TEST_IDLE="$GITHUB_WORKSPACE/target/debug/yggdrasil-idle" \
           YGGDRASIL_TEST_CURSORS="$GITHUB_WORKSPACE/target/test-cursors" \
           YGGDRASIL_TEST_APPS_REQUIRED=1 \
             cargo test --locked --test apps --test behaviour --test tools --test keys --test look --test outputs --test places --test capture --test pointer --test input -- --test-threads=2

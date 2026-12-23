@@ -46,6 +46,9 @@ pub struct Fingerprint {
     /// Secure Boot is on, and the system disk is encrypted: until both, a finger cannot be added and sudo cannot take one
     /// (the helper refuses too).
     pub secure_boot: bool,
+    /// The firmware holds the certificate this install signed its boot files with (None: not known, as the firmware cannot be
+    /// asked). Without it the system would not start with Secure Boot on: then nothing here asks for that.
+    pub keys_enrolled: Option<bool>,
     pub encrypted: bool,
 }
 
@@ -64,6 +67,7 @@ pub fn parse_fingerprint(json: &str) -> Option<Fingerprint> {
         fingers,
         sudo: v["sudo"].as_bool().unwrap_or(false),
         secure_boot: v["secure_boot"].as_bool().unwrap_or(false),
+        keys_enrolled: v["keys_enrolled"].as_bool(),
         encrypted: v["encrypted"].as_bool().unwrap_or(false),
     })
 }
@@ -155,12 +159,22 @@ pub fn fingerprint_group(ui: &mut egui::Ui, pal: &Palette, fp: &Fingerprint, bus
         };
         if !fp.trusted() {
             // visible, greyed out: a fingerprint is only as safe as the system that checks it
-            let why = match (fp.secure_boot, fp.encrypted) {
-                (false, false) => "Turned off until Secure Boot is on and the system disk is encrypted",
-                (false, true) => "Turned off until Secure Boot is on",
-                _ => "Turned off until the system disk is encrypted",
+            let safe = "A fingerprint is only as safe as the system that checks it";
+            let (why, note) = match (fp.secure_boot, fp.keys_enrolled, fp.encrypted) {
+                (false, Some(false), _) => (
+                    "The reader cannot be used on this system yet",
+                    "A fingerprint is only as safe as the system that checks it, and nothing checks this system when it starts",
+                ),
+                (false, None, _) => (
+                    "The reader cannot be used on this system yet",
+                    "A fingerprint is only as safe as the system that checks it. Whether this system would start with Secure Boot on is \
+                     not known, as the firmware's keys cannot be read",
+                ),
+                (false, Some(true), false) => ("Turned off until Secure Boot is on and the system disk is encrypted", safe),
+                (false, Some(true), true) => ("Turned off until Secure Boot is on", safe),
+                _ => ("Turned off until the system disk is encrypted", safe),
             };
-            ui::row(ui, pal, true, why, Some("A fingerprint is only as safe as the system that checks it"), |_| {});
+            ui::row(ui, pal, true, why, Some(note), |_| {});
         }
         ui::row(ui, pal, fp.trusted(), &fp.reader, Some(&enrolled), |ui| {
             if busy {
@@ -210,11 +224,14 @@ mod tests {
                 fingers: vec!["right-index-finger".into()],
                 sudo: false,
                 secure_boot: false,
+                keys_enrolled: None,
                 encrypted: false
             })
         );
         let t = parse_fingerprint(r#"{"installed":true,"reader":"R","fingers":[],"sudo":false,"secure_boot":true,"encrypted":true}"#);
         assert!(t.is_some_and(|f| f.trusted()));
+        let t = parse_fingerprint(r#"{"reader":"R","fingers":[],"sudo":false,"secure_boot":false,"keys_enrolled":true,"encrypted":true}"#);
+        assert!(t.is_some_and(|f| f.keys_enrolled == Some(true) && !f.trusted()));
         assert_eq!(parse_fingerprint(r#"{"installed":true,"reader":null,"fingers":[],"sudo":false}"#), None, "no reader: no group");
         assert_eq!(parse_fingerprint(r#"{"installed":false,"reader":null}"#), None);
         assert_eq!(finger_name("right-index-finger"), "Right index finger");
@@ -239,6 +256,38 @@ mod tests {
         assert!(!texts.iter().any(|s| s.contains("keyboard") || s.contains("Agora")), "not installed: not drawn, nothing said: {texts:?}");
         assert!(draw(Tablet { keyboard_installed: true, ..t.clone() }).iter().any(|s| s == "On-screen keyboard"));
         assert_eq!(draw(Tablet { accelerometer: false, ..t }), Vec::<String>::new(), "nothing to show: no group");
+    }
+
+    #[test]
+    fn a_system_without_its_keys_enrolled_is_never_told_to_switch_secure_boot_on() {
+        let ctx = eframe::egui::Context::default();
+        let pal = yggdrasil_ui::theme::palette(true);
+        let draw = |secure_boot: bool, keys_enrolled: Option<bool>, encrypted: bool| -> Vec<String> {
+            let fp = Fingerprint { reader: "R".into(), secure_boot, keys_enrolled, encrypted, ..Default::default() };
+            ui::headless::frame(&ctx, vec![], |ui| {
+                fingerprint_group(ui, &pal, &fp, false);
+            })
+            .into_iter()
+            .map(|(s, _)| s)
+            .collect()
+        };
+        for encrypted in [false, true] {
+            let texts = draw(false, Some(false), encrypted);
+            assert!(texts.iter().any(|s| s == "The reader cannot be used on this system yet"), "{texts:?}");
+            assert!(!texts.iter().any(|s| s.contains("Secure Boot")), "the unsigned boot loader would not start: {texts:?}");
+            let texts = draw(false, None, encrypted);
+            assert!(texts.iter().any(|s| s == "The reader cannot be used on this system yet"), "{texts:?}");
+            assert!(texts.iter().any(|s| s.contains("not known")) && !texts.iter().any(|s| s.starts_with("Turned off")), "{texts:?}");
+        }
+        for (secure_boot, encrypted, why) in [
+            (false, false, "Turned off until Secure Boot is on and the system disk is encrypted"),
+            (false, true, "Turned off until Secure Boot is on"),
+            (true, false, "Turned off until the system disk is encrypted"),
+        ] {
+            let texts = draw(secure_boot, Some(true), encrypted);
+            assert!(texts.iter().any(|s| s == why), "with keys: {texts:?}");
+        }
+        assert!(!draw(true, None, true).iter().any(|s| s.contains("Turned off") || s.contains("cannot be used")));
     }
 
     #[test]
