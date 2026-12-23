@@ -98,6 +98,8 @@ pub struct Progress {
     pub current: Mutex<String>,
     /// Every file the worker has reached and what became of it (the transfer panel's list).
     pub log: Mutex<FileLog>,
+    /// Heimdall's file guard unpacks it, and checks what came out before it is done (set by `archive`).
+    pub checked: AtomicBool,
     /// An extraction that Heimdall's file guard refused: why (for a window to explain; set by `archive`).
     pub refused: Mutex<Option<crate::archive::Refusal>>,
     /// The files of an extraction that the virus scanner did not check in full, by where they were put (set by `archive`).
@@ -108,6 +110,8 @@ pub struct Progress {
 pub const WRITING: &str = "Writing to the drive…";
 /// What is said of something that a drive was not waited for.
 pub const UNWRITTEN: &str = "Maybe not written to the drive yet";
+/// The same in the status line, after what it is about.
+pub const EJECT_FIRST: &str = "maybe not written yet, so eject the drive before you unplug it";
 
 /// What became of one file (or folder) of a transfer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1637,7 +1641,7 @@ pub fn unwritten_status(stats: &Stats) -> Vec<String> {
         parts.push(format!("{} only copied, the originals are still there", stats.kept));
     }
     if stats.unwritten > 0 {
-        parts.push(format!("{} maybe not written yet, so eject the drive before you unplug it", stats.unwritten));
+        parts.push(format!("{} {EJECT_FIRST}", stats.unwritten));
     }
     parts
 }

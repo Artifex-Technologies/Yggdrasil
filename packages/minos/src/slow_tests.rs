@@ -403,6 +403,7 @@ fn made_up(d: &Path, home: &Path) {
         ("ProtonDrive/two.txt", "words\n"),
         ("ProtonDrive/letters/three.txt", "words\n"),
         ("ProtonDrive/letters/two.txt", "other words\n"),
+        ("ProtonDrive/letters/old/box.zip", "not really one\n"),
         ("Documents/four.txt", "words\n"),
         (".config/rclone/rclone.conf", "[proton]\ntype = protondrive\n"),
     ] {
@@ -430,6 +431,7 @@ fn made_up(d: &Path, home: &Path) {
         ("systemctl", waits.into()),
         (privacy::SCRUB_TOOL, "exit 1".into()),
         (privacy::STRIP_TOOL, "exit 1".into()),
+        ("7zz", format!("[ \"$1\" = l ] || exit 1\n{waits}\necho 'Path = inside.txt'; echo 'Size = 6'; echo 'Attributes = A_ -rw-r--r--'")),
         ("xdg-mime", "exit 1".into()),
         ("xdg-open", "exit 1".into()),
     ] {
@@ -500,6 +502,23 @@ fn with_a_slow_drive(d: &Path) {
     w.step("Properties", |w| w.act(vec![Action::Properties(0)]), |w| w.says("6 B (6 bytes)"));
     w.app.props = None;
     w.step("Refresh", |w| w.act(vec![Action::Reload]), |w| w.lists(&all));
+    let (old, packed) = (letters.join("old"), letters.join("old/box.zip"));
+    let in_it = packed.join("inside.txt");
+    w.step("a folder with an archive", |w| w.act(vec![Action::Go(0, old.clone())]), |w| w.lists(&["box.zip"]));
+    w.step("the archive chosen", |w| w.click(w.row(&packed), Primary), |w| w.says("Only in Proton Drive"));
+    w.step("the archive's menu", |w| w.click(w.row(&packed), Secondary), |w| w.says("Extract here"));
+    w.step("its menu closed", |w| w.draw(vec![key(egui::Key::Escape)]), |w| !w.says("Extract here"));
+    w.step("Enter on the archive", |w| w.act(vec![Action::KeyOpen(0)]), |w| w.lists(&["inside.txt"]));
+    w.step("a file in it chosen", |w| w.click(w.row(&in_it), Primary), |w| w.says("File in archive"));
+    w.step("a file in it opened", |w| w.act(vec![Action::OpenFile(in_it.clone())]), |w| w.says("Could not open inside.txt"));
+    w.step("Refresh in it", |w| w.act(vec![Action::Reload]), |w| w.lists(&["inside.txt"]));
+    w.step(
+        "a file in it copied and pasted",
+        |w| w.act(vec![Action::Copy(vec![in_it.clone()]), Action::Go(0, old.clone()), Action::Paste(0)]),
+        |w| w.says("box.zip: ") && w.lists(&["box.zip"]),
+    );
+    w.step("Extract here", |w| w.act(vec![Action::ExtractHere(vec![packed.clone()])]), |w| w.says("3 failed"));
+    w.step("Back out of it", |w| w.act(vec![Action::Back(0), Action::Back(0), Action::Back(0)]), |w| w.lists(&all));
     w.step("a folder opened", |w| w.act(vec![Action::Go(0, letters.clone())]), |w| w.lists(&inside));
     w.step("a link opened", |w| w.act(vec![Action::Go(0, link.clone())]), |w| w.tab().dir() == link && w.lists(&inside));
     w.step("Back", |w| w.act(vec![Action::Back(0), Action::Back(0)]), |w| w.lists(&all));

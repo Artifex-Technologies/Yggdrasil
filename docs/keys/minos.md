@@ -123,8 +123,7 @@ removable, hot-plugged or connected by USB, unless the system is on it; the side
 a stick that says it has written everything is believed, and so is a program that keeps a folder; an encrypted folder on a stick
 counts as a disk that stays, so a plain copy into it is not waited for; a copy to a network or cloud folder has the time of its
 original at once; when Minos is killed or the power goes in the middle of a round, hidden `.NAME.minos-tmp` files can stay behind
-(replacing that name again removes them); compressing onto a stick and copying a single file out of an open archive onto one are not
-waited for. Code: `src/flush.rs`, `transfer` in `src/fileops.rs`, `src/transfers.rs`. Tests: `cargo test fileops`,
+(replacing that name again removes them); making an archive on a stick is not waited for. Code: `src/flush.rs`, `transfer` in `src/fileops.rs`, `src/transfers.rs`. Tests: `cargo test fileops`,
 `cargo test transfers` and `cargo test flush` in packages/minos (a stand-in for the drive says what was flushed and when).
 
 **The details list and the preview pane fit without scrolling sideways:** Date modified, Type and Size start just wide enough
@@ -243,17 +242,18 @@ IN OUT` (argv, never a shell) and reads its one JSON line. Code: `src/privacy.rs
 
 **Extracting an archive** (right-click > Extract here / Extract to a new folder): each archive is a transfer in the same list
 the copies use (the bottom bar's line and bar, the panel above it): its name, the bytes unpacked of the total, the speed, the
-time left and a Cancel button; it waits its turn behind other transfers. A folder copied inside an open archive and pasted
-elsewhere is the same kind of transfer (a single file is copied out by 7-Zip at once). The total is the unpacked size in the
-archive's own listing (`7z l -slt`, read first; the bar says "reading the archive" meanwhile); for one folder out of an archive the file guard
-unpacks it is the whole archive's, as the guard unpacks all of it. An archive with a password is refused before it starts ("This
+time left and a Cancel button; it waits its turn behind other transfers. The new folder has the archive's name; when all that
+comes out is one folder or one file, that goes beside the archive without a new folder. What is copied inside an open archive and
+pasted elsewhere, or dragged out of it, is the same kind of transfer (always a copy; a file lands in the folder by itself, a
+folder with the folders it is in). The total is the unpacked size in the archive's own listing (`7z l -slt`, read first; the bar
+says "reading the archive" meanwhile). An archive with a password is refused before it starts ("This
 archive needs a password (not supported yet)"). The bytes done are what has
 come out so far: the worker thread measures the hidden folder the tool unpacks into (`.minos-extracting-*` inside the destination) about every
 500 ms, less often when the tree is so big that measuring takes long (measuring never takes more than a fifth of the time), so the window
 never walks it. When the listing cannot be read the total is unknown: the bar then only slides, and the line shows the bytes
 so far and the time elapsed. A compressed tar (`.tar.gz`, `.tgz`, `.tar.xz`, `.tar.zst`, `.tar.bz2`, and a single compressed
 file) always has an unknown total: 7-Zip lists it as the one `.tar` inside, with a size gzip keeps modulo 4 GiB. The work goes through Heimdall's file guard for ZIP, tar and the single-file compressions, else
-7-Zip, always into that hidden folder and then moved into place (a name that is taken gets "name (2)"; each move is made with
+7-Zip (see below), always into that hidden folder and then moved into place (a name that is taken gets "name (2)"; each move is made with
 `renameat2(RENAME_NOREPLACE)`, so nothing that appears there meanwhile, not even a link that points nowhere, is replaced; a
 move that fails partway names what was already moved). Cancel kills the tool and everything it started (it runs as a process
 group of its own), removes the hidden folder, and removes the new folder when Extract to a new folder made it and it is still
@@ -263,10 +263,61 @@ killed leaves no tool unpacking on, and the hidden folders a killed Minos left (
 gone; never a link) are removed the next time something is extracted into that folder. When it ends the status line says
 "Extracted NAME" (or "Extracted to FOLDER"), "Stopped extracting NAME", "Not unpacked: NAME" for a refusal (its reason is in
 the pop-up below; the panel's line says only "Not unpacked"), or the reason it failed, which is listed in the panel
-too (the pointer on its line shows the whole of a long one). Code: `extract_job` in `src/archive.rs`, the transfer in
-`src/transfers.rs` (`Job::extraction`), the status in `poll_transfer` and the pasted folder in `folder_from_archive` in
+too (the pointer on its line shows the whole of a long one). Code: `take_out` in `src/archive.rs`, the transfer and what the
+status line says in `src/transfers.rs` (`Job::extraction`, `Extracted::said`), `start_extract` and `poll_transfer` in
 `src/main.rs`. Tests: `cargo test archive` and `cargo test transfers` in packages/minos (a made-up archive of eight files, a
 stand-in for the file guard that unpacks slowly, a stand-in's refusal, an unknown total, Cancel).
+
+**One file out of an archive** (pasted, dragged out, extracted or opened) gets the checks a whole archive gets (YGG-527). Out of
+the formats the file guard unpacks, the guard takes that file alone (`extract --file`, HEI-118): every name in the archive is
+checked, the same limits count, the virus scanner looks at the file, a refusal has the pop-up below and a file that was not
+fully scanned the note in amber. A folder, or several items at once, are one run over the whole archive: its size is then the
+total, and all of it counts against the limits. It is one run because the virus scanner has to load its signatures for each
+one where its service (clamd) is not running, which takes about ten seconds; when everything is out and it still looks, the bar
+says "Heimdall is checking it…". A Heimdall from before HEI-118 cannot take out one file: it unpacks the whole archive with the
+same checks, and Minos keeps the one file. (Only the tar inside a compressed tar cannot be had from it: Minos then says that
+Heimdall has to be updated.) Code: `take_out` and `guard_extract` in `src/archive.rs`.
+
+**Which archives Heimdall checks.** Heimdall's file guard unpacks ZIP, tar, and a tar or a single file compressed with gzip, xz,
+zstd or bzip2. It gets everything that is named like one of those, .jar, .apk and .cbz included (they are ZIPs), and everything
+that is one under another name, such as a .cbr or .7z that is really a ZIP. For that Minos goes by what 7-Zip takes the file
+for (the `Type` in its listing), because 7-Zip opens a ZIP under any name, also behind a few bytes of something else. What the
+guard then cannot open is refused with its pop-up and never handed to 7-Zip: a .zip or .cbz that is really a 7z ("Heimdall does
+not open 7z archives"), or a ZIP behind other bytes ("it is not an archive Heimdall can open"). Given its right ending, such a
+7z or RAR goes to 7-Zip like the other formats (ISO, deb, rpm and more), and nothing of those is checked; without Heimdall that
+is so for all of them. Office documents (.docx, .odt) are ZIPs too, but Minos does not go into them: they open in their program.
+Code: `Listing` and `guarded_format` in `src/archive.rs`.
+
+**The file in a .gz** (or .xz, .zst, .bz2) is named after the archive: `notes.txt` for notes.txt.gz, `pack.tar` for pack.tgz, in
+the list, when it is opened and when it is extracted. The header of a .gz can store another name, which 7-Zip would use. Minos
+does not: the guard checks the file under the archive's name (a program that is called a .pdf is refused), so a name put on it
+afterwards would not have been checked.
+
+**Opening a file in an archive** (a double-click, Enter, or right-click > Open) takes it out in the same way and opens the copy.
+Each opening has a new folder of its own (`~/.cache/yggdrasil/minos-open/PID/N`), so it is always the file out of this archive
+that opens and never one of the same name out of another (YGG-534). The copy can only be read and nothing can be saved beside
+it, so a program that is asked to save offers another place; the status line says "readme.txt is a read-only copy out of a.zip:
+to keep changes, save them as a file of your own". A file that unpacks to more than 256 MiB is not opened from inside the
+archive (Extract is there for it). The size is the one in the archive's listing; for a .gz that is only its last four bytes, which
+can be anything, so there the guard counts what comes out. The copies of a Minos that has ended are removed the next time something is opened out of an
+archive. One that somebody changed all the same is kept: Minos writes down what it put into the folder (`N.was` beside it: the
+file's number, size and time), and when the file was written over or replaced, or another one is beside it, the folder is moved
+to `minos-open/kept-PID-N`, the status line says so once, and Minos never removes it. A Minos from before this put everything it
+opened into `minos-open/PID`: that folder is kept when something in it is newer than the folder itself. A file to open does not
+wait behind a long copy, it runs beside the transfers, one at a time. Nothing of it shows for the first half second; after that
+the bar says "Opening readme.txt from a.zip" and the panel has Cancel for it, and once the file is open the line is gone (a
+failure and the note in amber stay). Code: `src/opening.rs`, `push_aside` in `src/queue.rs`. Tests: `cargo test opening`.
+
+**The window goes on while an archive is read** (YGG-378). An archive is listed on a thread of its own, as every folder is, and
+what is taken out of one is a transfer. For half a second nothing is said; after that the list says "Reading the archive: PATH" (for a folder on a slow drive
+"Waiting for the drive to answer: PATH") with **Cancel**, which goes back to where you were and stops that 7-Zip. The listing of
+the last archive is kept until its file changes, so going around in it does not run 7-Zip again. Whether `x.zip` is an archive or a
+folder of that name is asked of the disk each time, so an archive that was gone and is there again opens, and a folder that takes
+its name is a folder. Only a network or cloud drive is not asked by the window: there what its last listing found counts, and
+before that the name. A made-up archive of 200,000
+files was there after about a second; the window was held for 0.2 seconds, once, to draw it. Code: `Pending` and `list_folder` in
+`src/main.rs`, `list_until` and `split` in `src/archive.rs`. Tests: `cargo test out_of_archive` (a stand-in for 7-Zip that takes
+ten seconds, an archive of 50,000 files, and one that was gone for a while).
 
 **When the file guard could not do the work** (YGG-515), that is a failure and not a refusal: no pop-up, and never "Heimdall
 refused it". It is a full disk or too little room on it, a folder that could not be made, a sandbox or a decompressor (xz, zstd,
@@ -295,13 +346,14 @@ Minos's own listing gives the total, and it is no compressed tar, "This archive 
 "One file in this archive is over the 256 MiB limit" (`file-size`), "This archive unpacks to more than 100 times its own
 size", "This archive holds more than the 10000 files and folders allowed" (`entries`, for a tar and a ZIP alike). Sizes are
 1024-based and labelled MiB and GiB. Only a refusal of `kind` "bomb" with a `limit` and `allowable` true has **Allow**
-and **Don't allow**: Allow runs that one extraction again with `--allow-large` (the guard still checks every file, and refuses
+and **Don't allow**: Allow runs that one extraction again with `--allow-large` (or opens that one file, also over the 256 MiB
+for opening; the guard still checks every file, and refuses
 again, with only OK, when the caps stop it; an archive already known to be over those caps, such as a ZIP of more than 100,000
 entries, has only OK from the start); before that run Minos compares the listing's total with the free space on the
 destination and says so instead of starting when it does not fit; it is never remembered, so the next archive, or this one
 another time, asks again. A name that escapes, a trick, a file the checks refused or a damaged archive (`escape`, `trick`, `scan`, `other`) show only
 the reason and **OK**. Esc is Don't allow or OK. Don't allow leaves nothing: the guard removes what it wrote and Minos its hidden
-folder, and the status line says "Not unpacked: NAME". Several refusals ask one after the other. Code: `Refusal` and `guard_extract` in
-`src/archive.rs` (the refusal also goes into `Progress::refused`), `ExtractSpec::allow_large` and `Extracted::refusal` in
+folder, and the status line says "Not unpacked: NAME". Several refusals ask one after the other. Code: `Refusal`, `guard_extract`
+and `ExtractSpec::allow_large` in `src/archive.rs` (the refusal also goes into `Progress::refused`), `Extracted::refusal` in
 `src/transfers.rs`, the pop-up in `src/refused.rs`, `poll_refusals` in `src/main.rs`. Tests: `cargo test refus` in packages/minos
 (`MINOS_FILEGUARD` stands in for the guard: a bomb refusal, Allow with `--allow-large`, Don't allow, an escape without Allow).

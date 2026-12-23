@@ -20,7 +20,7 @@ mod trashask;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, UiBuilder};
 use egui_extras::{Column, TableBuilder};
 use icons::Icon;
-use minos_core::archive::{self, Format};
+use minos_core::archive::{self, ExtractSpec, Format, Put};
 use minos_core::cloud::{self, Badge, Link, Report};
 use minos_core::columns::{self, ListColumn};
 use minos_core::commandbar;
@@ -495,14 +495,59 @@ struct TabView {
     edit_fresh: bool,
     /// The folder's listing while it is still on its way (a drive slow to answer): the list waits, the window does not.
     pending: Option<Pending>,
-    /// The folder `entries` were listed from (None: This PC, a disk or an archive).
+    /// The folder `entries` were listed from (None: This PC or a disk).
     listed: Option<PathBuf>,
 }
 
-/// A folder listing read on its own thread.
+/// What is in a folder, or why that cannot be told.
+type Listing = Result<Vec<Entry>, String>;
+
+/// A folder listing read on its own thread: a folder on a drive that is slow to answer (Proton Drive over a slow line took
+/// minutes on 2026-11-22) and an archive that takes 7-Zip long to read (YGG-378) leave the window working, and the list fills in
+/// when they are there (poll_listing). When nobody waits for it any more, 7-Zip is stopped.
 struct Pending {
     dir: PathBuf,
-    rx: Receiver<std::io::Result<Vec<Entry>>>,
+    /// The order it comes in.
+    sort: Sort,
+    rx: Receiver<Listing>,
+    since: Instant,
+    stop: Arc<fileops::Progress>,
+}
+
+impl Pending {
+    fn start(dir: PathBuf, sort: Sort) -> Self {
+        let (tx, rx) = channel();
+        let stop = Arc::new(fileops::Progress::default());
+        let (d, s) = (dir.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(list_folder(&d, sort, &s));
+        });
+        Self { dir, sort, rx, since: Instant::now(), stop }
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.stop.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn list_folder(dir: &Path, sort: Sort, stop: &fileops::Progress) -> Listing {
+    if places::is_this_pc(dir) {
+        // without lsblk, the mounted drives in their own order: each is asked how full it is
+        return Ok(listing::drive_entries(&places::drives()));
+    }
+    let mut listed = match archive::split_anew(dir) {
+        Some((arc, inner)) => archive::children(&arc, &archive::list_until(&arc, stop)?, &inner),
+        None => {
+            let listed = listing::read_dir(dir).map_err(|e| e.to_string())?;
+            archive::note_listed(&listed, places::may_stall(dir));
+            listed
+        }
+    };
+    // here, because of very many it takes a while
+    listing::sort_entries(&mut listed, sort);
+    Ok(listed)
 }
 
 /// How long the window waits for a folder's listing before it draws "waiting" and lets the listing come in later. A folder on a
@@ -573,6 +618,11 @@ impl TabView {
         self.tab.history.current().to_path_buf()
     }
 
+    /// The listing takes long enough by now to say so.
+    fn waits(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.since.elapsed() >= transfers::HUSH)
+    }
+
     fn reload(&mut self, sort: Sort, _hidden: bool) {
         self.reload_within(LISTING_WAIT, sort);
     }
@@ -580,6 +630,10 @@ impl TabView {
     /// `wait`: how long the window waits for the list; not at all for a tab behind another, whose list comes in later.
     fn reload_within(&mut self, wait: Duration, sort: Sort) {
         let dir = self.dir();
+        if self.pending.as_ref().is_some_and(|p| p.dir == dir) && archive::split(&dir).is_some() {
+            // the archive is being read; from the start again would only take longer
+            return;
+        }
         self.address = dir.to_string_lossy().into_owned();
         self.pending = None;
         let before = self.listed.take();
@@ -600,33 +654,9 @@ impl TabView {
             self.selected.clear();
             return;
         }
-        if let Some((arc, inner)) = archive::split(&dir) {
-            match archive::list_cached(&arc) {
-                Ok(list) => {
-                    let mut e = archive::children(&arc, &list, &inner);
-                    listing::sort_entries(&mut e, sort);
-                    self.entries = e;
-                    self.error = None;
-                }
-                Err(msg) => {
-                    self.entries.clear();
-                    self.error = Some(format!("{}: {msg}", arc.display()));
-                }
-            }
-            let still: BTreeSet<PathBuf> = self.entries.iter().map(|e| e.path.clone()).collect();
-            self.selected.retain(|p| still.contains(p));
-            return;
-        }
-        // listed on its own thread: a folder on a drive that is slow to answer (Proton Drive over a slow line took minutes on
-        // 2026-11-22) leaves the window working, and the list fills in when the drive answers (poll_listing)
-        let (tx, rx) = channel();
-        let d = dir.clone();
-        std::thread::spawn(move || {
-            // the mounted drives too: each is asked how full it is
-            let _ = tx.send(if places::is_this_pc(&d) { Ok(listing::drive_entries(&places::drives())) } else { listing::read_dir(&d) });
-        });
-        match rx.recv_timeout(wait) {
-            Ok(listed) => self.take_listing(listed, dir, sort),
+        let pending = Pending::start(dir.clone(), sort);
+        match pending.rx.recv_timeout(wait) {
+            Ok(listed) => self.take_listing(listed, dir),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 // the same folder again (a refresh) keeps what it showed until the new listing is in
                 if before.as_ref() == Some(&dir) {
@@ -635,20 +665,15 @@ impl TabView {
                     self.entries.clear();
                 }
                 self.error = None;
-                self.pending = Some(Pending { dir, rx });
+                self.pending = Some(pending);
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                self.take_listing(Err(std::io::Error::other("the listing stopped")), dir, sort)
-            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => self.take_listing(Err("the listing stopped".into()), dir),
         }
     }
 
-    fn take_listing(&mut self, listed: std::io::Result<Vec<Entry>>, dir: PathBuf, sort: Sort) {
+    fn take_listing(&mut self, listed: Listing, dir: PathBuf) {
         match listed {
-            Ok(mut e) => {
-                if !places::is_virtual(&dir) {
-                    listing::sort_entries(&mut e, sort);
-                }
+            Ok(e) => {
                 self.entries = e;
                 self.error = None;
             }
@@ -658,21 +683,24 @@ impl TabView {
             }
         }
         self.listed = Some(dir);
-        let still: BTreeSet<PathBuf> = self.entries.iter().map(|e| e.path.clone()).collect();
-        self.selected.retain(|p| still.contains(p));
+        self.selected = self.entries.iter().map(|e| &e.path).filter(|p| self.selected.contains(*p)).cloned().collect();
     }
 
     /// Takes a listing that came in late. True while one is still on its way (the window then looks again shortly).
     fn poll_listing(&mut self, sort: Sort) -> bool {
         let Some(p) = &self.pending else { return false };
-        let got = match p.rx.try_recv() {
+        let mut got = match p.rx.try_recv() {
             Ok(listed) => listed,
             Err(std::sync::mpsc::TryRecvError::Empty) => return true,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(std::io::Error::other("the listing stopped")),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the listing stopped".into()),
         };
         let Some(p) = self.pending.take() else { return false };
         if p.dir == self.dir() {
-            self.take_listing(got, p.dir, sort);
+            if let Some(e) = got.as_mut().ok().filter(|_| p.sort != sort && !places::is_virtual(&p.dir)) {
+                // another order was asked for while the archive was read
+                listing::sort_entries(e, sort);
+            }
+            self.take_listing(got, p.dir.clone());
         }
         false
     }
@@ -730,7 +758,7 @@ struct Pane {
     active: usize,
     sort: Sort,
     watch: Option<Watch>,
-    /// The folder left without a watch: it is on a drive that may stall (places::may_stall).
+    /// The folder left without a watch: it is on a drive that may stall (places::may_stall), or in an archive.
     unwatched: Option<PathBuf>,
 }
 
@@ -773,7 +801,7 @@ impl Pane {
             return;
         }
         self.watch = None;
-        if places::may_stall(&dir) {
+        if places::may_stall(&dir) || archive::split(&dir).is_some() {
             // setting the watch waits on the drive, and FUSE and network drives do not report others' changes to it anyway
             self.unwatched = Some(dir);
             return;
@@ -838,6 +866,10 @@ fn file_uri(p: &Path) -> String {
 
 /// Opens a file with its default app, through the operating system's app launcher where it has one (opener.rs).
 fn open_with_system(path: &Path) {
+    // a test only notes what would open
+    #[cfg(test)]
+    out_of_archive_tests::OPENED.lock().unwrap().push(path.to_path_buf());
+    #[cfg(not(test))]
     minos_core::opener::open(path);
 }
 
@@ -986,7 +1018,7 @@ fn entry_interact(
     }
     if r.double_clicked() {
         ctx.data_mut(|d| d.remove::<(PathBuf, f64)>(egui::Id::unique("minos-rename-pending")));
-        if e.is_dir || archive::is_archive_file(&e.path) {
+        if e.is_dir || archive::opens(&e.path) {
             actions.push(Action::Go(cx.pi, e.path.clone()));
         } else {
             actions.push(Action::OpenFile(e.path.clone()));
@@ -1105,7 +1137,7 @@ fn entry_interact(
         // Archives (7-Zip): extract from one, or compress the selection into one.
         if e.usage.is_none() && !places::is_this_pc(&e.path) {
             let inside = archive::inside(&e.path);
-            if archive::is_archive_file(&e.path) {
+            if !e.is_dir && archive::opens(&e.path) {
                 ui.separator();
                 if ui.button("Extract here").clicked() {
                     actions.push(Action::ExtractHere(targets.clone()));
@@ -1759,11 +1791,15 @@ fn text_width(ui: &egui::Ui, s: &str, font: &FontId) -> f32 {
     ui.painter().layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x
 }
 
-/// `s` with every digit made the font's widest digit: measured, it is as wide as any number of that shape can be.
-fn widest_digits(ui: &egui::Ui, s: &str, font: &FontId) -> String {
+/// The font's widest digit.
+fn widest_digit(ui: &egui::Ui, font: &FontId) -> char {
     let w = |c: char| text_width(ui, &c.to_string(), font);
-    let digit = ('0'..='9').max_by(|a, b| w(*a).total_cmp(&w(*b))).unwrap_or('0');
-    s.chars().map(|c| if c.is_ascii_digit() { digit } else { c }).collect()
+    ('0'..='9').max_by(|a, b| w(*a).total_cmp(&w(*b))).unwrap_or('0')
+}
+
+/// `s` with every digit made the `widest`: measured, it is as wide as any number of that shape can be.
+fn widest_digits(s: &str, widest: char) -> String {
+    s.chars().map(|c| if c.is_ascii_digit() { widest } else { c }).collect()
 }
 
 /// A side pane's width this frame, through its `PaneDrag` kept in egui's memory under `key`: the width to save once a drag of
@@ -1778,7 +1814,7 @@ fn pane_dragged(ctx: &egui::Context, key: &str, width: f32) -> Option<f32> {
 fn preview_min(ui: &egui::Ui) -> f32 {
     let font = FontId::proportional(12.5);
     let label = ["Type", "Size", "Modified", "Location", "Contains"].map(|l| text_width(ui, l, &font)).into_iter().fold(0.0, f32::max);
-    let date = text_width(ui, &widest_digits(ui, "2026-01-01 00:00", &font), &font);
+    let date = text_width(ui, &widest_digits("2026-01-01 00:00", widest_digit(ui, &font)), &font);
     // the frame's margins (14 a side), the grid's gap (10), and a few points so nothing touches the edge
     (28.0 + label + 10.0 + date + 6.0).ceil().clamp(PREVIEW_MIN, PREVIEW_MAX)
 }
@@ -1801,7 +1837,8 @@ fn fitted_widths(ui: &egui::Ui, pi: usize, shown: &[Entry], order: &[usize]) -> 
     }
     let font = egui::TextStyle::Body.resolve(ui.style());
     let width = |s: &str| text_width(ui, s, &font);
-    let shape = |s: &str| widest_digits(ui, s, &font);
+    let digit = widest_digit(ui, &font);
+    let shape = |s: &str| widest_digits(s, digit);
     // a heading: its words, and room for the sort arrow (12 px and a gap) where it sorts
     let head = |s: &str, sorts: bool| width(s) + if sorts { 12.0 + ui.spacing().item_spacing.x } else { 0.0 };
     let mut types = BTreeSet::new();
@@ -1920,7 +1957,16 @@ fn draw_pane(
         return;
     }
     if t.pending.is_some() && t.entries.is_empty() {
-        ui.colored_label(pal.dim, format!("Waiting for the drive to answer: {}", t.dir().display()));
+        // nothing flashes up for a listing that is soon in
+        if t.waits() {
+            let dir = t.dir();
+            let what = if archive::split(&dir).is_some() { "Reading the archive" } else { "Waiting for the drive to answer" };
+            ui.colored_label(pal.dim, format!("{what}: {}", dir.display()));
+            ui.add_space(6.0);
+            if ui.button("Cancel").clicked() {
+                actions.push(if t.tab.history.can_back() { Action::Back(pi) } else { Action::Up(pi) });
+            }
+        }
         return;
     }
 
@@ -2910,8 +2956,14 @@ impl App {
     }
 
     /// Copy or move these into `dest` on a worker thread, merging with what is there and asking about every
-    /// file that already exists (see fileops::transfer and the "already exists" dialog).
+    /// file that already exists (see fileops::transfer and the "already exists" dialog). What is in an archive is taken out of
+    /// it, which is a copy in any case.
     fn start_transfer(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, dest: PathBuf, mv: bool) {
+        let (packed, paths) = archive::out_of_archives(&paths, Put::Paste, Some(&dest));
+        self.start_extract(ctx, packed);
+        if paths.is_empty() {
+            return;
+        }
         let n = paths.len();
         let ahead = self.transfers.push(ctx, paths, dest, mv);
         let verb = if mv { "Moving" } else { "Copying" };
@@ -3168,18 +3220,17 @@ impl App {
         }
     }
 
-    /// Extract Here / Extract To: each archive is a transfer in the transfers list (progress, speed, Cancel); the status line
-    /// says what happened when it ends (`poll_transfer`).
-    fn start_extract(&mut self, ctx: &egui::Context, jobs: Vec<transfers::ExtractSpec>) {
-        if jobs.is_empty() {
-            return;
+    /// What is taken out of an archive (Extract here, Extract to a new folder, a paste, a file to open): each archive is a
+    /// transfer in the transfers list (progress, speed, Cancel); the status line says what happened when it ends
+    /// (`poll_transfer`). Of a file to open nothing is said before that.
+    fn start_extract(&mut self, ctx: &egui::Context, jobs: Vec<ExtractSpec>) {
+        if jobs.iter().any(|j| j.put != Put::Open) {
+            let checked = jobs.iter().all(|j| archive::checked(&j.archive));
+            self.status = if checked { "Extracting (Heimdall checks each file)..." } else { "Extracting..." }.into();
         }
-        // 7-Zip unpacks the other formats, and nothing of them is checked
-        let checked = archive::fileguard().is_some() && jobs.iter().all(|j| archive::guarded_format(&j.archive));
         for j in jobs {
             self.transfers.push_extract(ctx, j);
         }
-        self.status = if checked { "Extracting (Heimdall checks each file)..." } else { "Extracting..." }.into();
     }
 
     /// The pop-up for an archive Heimdall refused: Allow runs that one extraction again with `--allow-large`; Don't allow and OK
@@ -3298,24 +3349,20 @@ impl App {
     /// Take what the transfers report (the "already exists" dialog shows while one waits for an answer); when one has ended,
     /// moved items' tags follow them and the folders are read again.
     fn poll_transfer(&mut self, ctx: &egui::Context) {
-        if let Some(transfers::Finished { stats, done, mv, stopped, dest, extracted }) = self.transfers.poll(ctx) {
-            if let Some(transfers::Extracted { spec, result, refusal }) = extracted {
-                let name = spec.archive.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let refused = result.is_err() && refusal.is_some();
-                if let (Err(_), Some(r)) = (&result, refusal) {
-                    self.refusals.push(spec.clone(), r);
+        for transfers::Finished { stats, done, mv, stopped, dest, extracted } in self.transfers.poll(ctx) {
+            if let Some(x) = extracted {
+                self.status = x.said();
+                let opening = x.spec.put == Put::Open;
+                match (x.result, x.refusal) {
+                    (Err(_), Some(r)) => self.refusals.push(x.spec, r),
+                    (Ok(out), _) if opening => open_with_system(&out.at),
+                    _ => {}
                 }
-                self.status = match result {
-                    Ok(()) if spec.here => format!("Extracted {name}"),
-                    Ok(()) => format!("Extracted to {}", spec.dest.display()),
-                    Err(_) if stopped => format!("Stopped extracting {name}"),
-                    // the pop-up says why
-                    Err(_) if refused => format!("Not unpacked: {name}"),
-                    Err(e) => format!("{}: {e}", spec.archive.display()),
-                };
-                self.dirty = true;
-                self.reload_all();
-                return;
+                if !opening {
+                    self.dirty = true;
+                    self.reload_all();
+                }
+                continue;
             }
             if mv {
                 let gone = move || done.into_iter().filter(|(src, _)| !src.exists()).collect::<Vec<_>>();
@@ -3738,21 +3785,20 @@ impl App {
                 Action::KeyOpen(p) => {
                     let t = self.panes[p].cur();
                     let sel: Vec<PathBuf> = t.selected.iter().cloned().collect();
-                    // the listing knows its folders; the drive is asked for a linked one
+                    // the listing knows its folders, in an archive only it does; the drive is asked for a linked one
                     let listed: Vec<&Entry> = t.shown().iter().filter(|e| e.is_dir && t.selected.contains(&e.path)).collect();
                     let is_dir =
                         |s: &PathBuf| listed.iter().any(|e| e.path == *s) || places::is_virtual(s) || (!places::may_stall(s) && s.is_dir());
                     let dirs: BTreeSet<PathBuf> = sel.iter().filter(|s| is_dir(s)).cloned().collect();
-                    if sel.len() == 1 && (!dirs.is_empty() || archive::split(&sel[0]).is_some()) {
+                    if sel.len() == 1 && !dirs.is_empty() {
                         let sort = self.panes[p].sort;
                         self.panes[p].cur().navigate(sel[0].clone(), sort, hidden);
                     } else {
                         for f in sel {
-                            if archive::is_archive_file(&f) && f.is_file() {
-                                let sort = self.panes[p].sort;
-                                self.panes[p].cur().navigate(f, sort, hidden);
-                            } else if dirs.contains(&f) {
+                            if dirs.contains(&f) {
                                 self.panes[p].tabs.push(TabView::new(f, false, self.panes[p].sort, hidden));
+                            } else if archive::opens(&f) {
+                                queue.push_back(Action::Go(p, f));
                             } else {
                                 queue.push_back(Action::OpenFile(f));
                             }
@@ -3969,48 +4015,21 @@ impl App {
                         },
                     );
                 }
-                Action::OpenFile(p) => match archive::split(&p) {
-                    None => open_with_system(&p),
-                    Some((arc, inner)) => {
-                        // on disk, not in /tmp (memory here): what is opened may be large
-                        let base = yggdrasil_conf::dirs::cache().join("minos-open");
-                        archive::clear_stale_open_dirs(&base);
-                        let tmp = base.join(std::process::id().to_string());
-                        match archive::open_inner(&arc, &inner, &tmp) {
-                            Ok(file) => open_with_system(&file),
-                            Err(e) => self.status = format!("Could not open {inner}: {e}"),
-                        }
+                Action::OpenFile(p) => match archive::item(&p) {
+                    // on disk, not in /tmp (memory here): what is opened may be large
+                    Some(_) => {
+                        let copies = yggdrasil_conf::dirs::cache().join("minos-open");
+                        self.start_extract(ctx, archive::out_of_archives(&[p], Put::Open, Some(&copies)).0);
                     }
+                    None if archive::opens(&p) => queue.push_back(Action::Go(self.focus, p)),
+                    None => open_with_system(&p),
                 },
                 Action::ExtractHere(archives) => {
-                    let jobs = archives
-                        .iter()
-                        .map(|a| transfers::ExtractSpec {
-                            archive: a.clone(),
-                            dest: a.parent().map(Path::to_path_buf).unwrap_or_default(),
-                            inner: String::new(),
-                            here: true,
-                            allow_large: false,
-                        })
-                        .collect();
-                    self.start_extract(ctx, jobs);
+                    self.start_extract(ctx, archives.into_iter().map(|a| ExtractSpec::all(a, Put::Here)).collect());
                 }
                 Action::ExtractTo(paths) => {
-                    let mut jobs = vec![];
-                    for p in &paths {
-                        let (arc, inner) = match archive::split(p) {
-                            Some((a, i)) => (a, i),
-                            None => (p.clone(), String::new()),
-                        };
-                        let stem = arc.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "extracted".into());
-                        let parent = arc.parent().map(Path::to_path_buf).unwrap_or_default();
-                        // An archive that already has ONE top-level folder is extracted straight into this
-                        // folder (no `name/name` doubling); anything else gets a folder named after it.
-                        let single_top = inner.is_empty()
-                            && archive::list_cached(&arc).map(|l| archive::top_level_names(&l).len() == 1).unwrap_or(false);
-                        let dest = if single_top { parent.clone() } else { fileops::unique_path(&parent, &stem) };
-                        jobs.push(transfers::ExtractSpec { archive: arc, dest, inner, here: false, allow_large: false });
-                    }
+                    let (mut jobs, archives) = archive::out_of_archives(&paths, Put::NewFolder, None);
+                    jobs.extend(archives.into_iter().map(|a| ExtractSpec::all(a, Put::NewFolder)));
                     self.start_extract(ctx, jobs);
                 }
                 Action::Compress(paths, format) => self.start_compress(ctx, paths, format),
@@ -4048,41 +4067,18 @@ impl App {
                         self.status = "Archives are read-only here: extract first, then add files".into();
                         continue;
                     }
-                    let mut errs = vec![];
-                    let mut files = vec![];
-                    let mut folders = vec![];
-                    for src in &paths {
-                        if let Some((arc, inner)) = archive::split(src).filter(|(_, inner)| !inner.is_empty()) {
-                            // Copying out of an archive extracts (an archive file itself is copied as a file). (Cut is blocked above.)
-                            if let Some(folder) = folder_from_archive(&arc, &inner, &dest) {
-                                folders.push(folder);
-                            } else if let Err(e) = archive::extract_file_flat(&arc, &inner, &dest) {
-                                errs.push(format!("{inner}: {e}"));
-                            }
-                        } else {
-                            files.push(src.clone());
-                        }
-                    }
                     if cut {
                         self.clipboard = None;
                     }
-                    self.start_extract(ctx, folders);
-                    if !errs.is_empty() {
-                        self.status = errs.join("; ");
-                    }
-                    if !files.is_empty() {
-                        self.start_transfer(ctx, files, dest, cut);
-                    } else {
-                        self.reload_all();
-                    }
+                    self.start_transfer(ctx, paths, dest, cut);
                 }
                 Action::Move(paths, dest) => {
                     if places::is_virtual(&dest) {
                         self.status = "Drop on a drive or a folder".into();
                         continue;
                     }
-                    if archive::split(&dest).is_some() || paths.iter().any(|p| archive::inside(p)) {
-                        self.status = "Archives are read-only here: use Extract, or copy and paste".into();
+                    if archive::split(&dest).is_some() {
+                        self.status = "Archives are read-only here: extract first, then add files".into();
                         continue;
                     }
                     // Like Windows: the same drive moves, another drive copies; Shift forces a move, Ctrl a copy.
@@ -5144,7 +5140,9 @@ impl eframe::App for App {
                     t.selected.iter().cloned().collect()
                 }
             };
-            if self.pv.key.as_ref() != Some(&want) {
+            // an archive that is being read is not read a second time for its preview
+            let reading = self.panes[self.focus].cur().pending.is_some();
+            if self.pv.key.as_ref() != Some(&want) && !reading {
                 self.pv.key = Some(want.clone());
                 // A drive selected in "This PC" gets a usage summary instead of a folder listing.
                 let drive = {
@@ -5450,10 +5448,11 @@ impl eframe::App for App {
                     .interactable(false)
                     .show(&ctx, |ui| {
                         egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            let verb = if p.0.iter().any(|p| archive::inside(p)) { "Copy" } else { "Move" };
                             ui.label(if p.0.len() == 1 {
-                                format!("Move {}", p.0[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                                format!("{verb} {}", p.0[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
                             } else {
-                                format!("Move {} items", p.0.len())
+                                format!("{verb} {} items", p.0.len())
                             });
                         });
                     });
@@ -5508,49 +5507,274 @@ fn tab_with(open: &[PathBuf], folder: &Path) -> Option<usize> {
     open.iter().position(|t| same(t))
 }
 
-/// A folder copied out of an archive, as the transfer that unpacks it into `dest`: like Extract's, so what Heimdall refuses and
-/// the files not fully scanned are shown the same way. None for a single file. Many ZIPs have a folder only as the start of its
-/// files' names, without an entry of its own.
-fn folder_from_archive(arc: &Path, inner: &str, dest: &Path) -> Option<transfers::ExtractSpec> {
-    let under = format!("{inner}/");
-    let is_dir = |e: &archive::ArcEntry| (e.is_dir && e.path == inner) || e.path.starts_with(&under);
-    archive::list_cached(arc).ok()?.iter().any(is_dir).then(|| transfers::ExtractSpec {
-        archive: arc.to_path_buf(),
-        dest: dest.to_path_buf(),
-        inner: inner.to_string(),
-        here: false,
-        allow_large: false,
-    })
-}
-
 #[cfg(test)]
-mod archive_paste_tests {
+mod out_of_archive_tests {
     use super::*;
+    use std::sync::{Mutex, OnceLock};
+
+    /// What would have been opened with its program.
+    pub static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
+
+    /// A folder of its own with the archives `names`, and Minos's window showing it. 7-Zip takes ten seconds for each thing it is
+    /// asked about a slow.7z, and a huge.7z is the text it lists it with. None when 7-Zip is not installed.
+    fn window(tag: &str, names: &[&str]) -> Option<(PathBuf, App)> {
+        static REAL: OnceLock<Option<PathBuf>> = OnceLock::new();
+        let real = REAL.get_or_init(|| {
+            let real = archive::find_7z()?;
+            let own = std::env::temp_dir().join(format!("minos-slow-7z-{}", std::process::id()));
+            std::fs::create_dir_all(&own).unwrap();
+            // nothing of the person who runs the tests is read or written
+            std::env::set_var("XDG_CONFIG_HOME", own.join("config"));
+            std::env::set_var("XDG_CACHE_HOME", own.join("cache"));
+            let body = format!(
+                "#!/bin/sh\ncase \"$*\" in */slow.7z*) echo $$ >> \"$(dirname \"$0\")/running\"; sleep 10;; */huge.7z) for a; do :; done; exec cat \"$a\";; esac\nexec '{}' \"$@\"\n",
+                real.display()
+            );
+            transfers::tests::script(&own.join("7zz"), &body);
+            std::env::set_var("MINOS_7Z", own.join("7zz"));
+            Some(real)
+        });
+        let real = real.as_ref()?;
+        let d = std::env::temp_dir().join(format!("minos-out-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("to")).unwrap();
+        std::fs::create_dir_all(d.join("src/docs")).unwrap();
+        std::fs::write(d.join("src/note.txt"), tag).unwrap();
+        std::fs::write(d.join("src/docs/deep.txt"), "deep").unwrap();
+        for name in names {
+            let made =
+                std::process::Command::new(real).arg("a").arg(d.join(name)).args(["note.txt", "docs"]).current_dir(d.join("src")).output();
+            assert!(made.unwrap().status.success());
+        }
+        let mut app = App::new();
+        app.st_path = None;
+        app.panes[0].tabs = vec![TabView::new(d.clone(), false, Sort::default(), false)];
+        Some((d, app))
+    }
+
+    /// Something the window's thread does, which has to be done at once: one second is far less than 7-Zip takes, and enough for a
+    /// computer that has other work.
+    fn at_once<T>(what: impl FnOnce() -> T) -> T {
+        let t = Instant::now();
+        let r = what();
+        assert!(t.elapsed() < Duration::from_secs(1), "the window's thread waited {} ms", t.elapsed().as_millis());
+        r
+    }
+
+    fn quick(app: &mut App, a: Action) {
+        let ctx = egui::Context::default();
+        at_once(|| {
+            app.apply(&ctx, vec![a]);
+            app.poll_transfer(&ctx);
+        });
+    }
+
+    /// Frames go by until nothing is listed or transferred any more.
+    fn settle(app: &mut App) {
+        let ctx = egui::Context::default();
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let listing = at_once(|| {
+                app.poll_transfer(&ctx);
+                app.panes[0].poll_watch(false)
+            });
+            if app.transfers.idle() && !listing {
+                return;
+            }
+            assert!(Instant::now() < end, "it did not end: {}", app.status);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The files opened so far that hold `text` (the tests run beside each other).
+    fn opened(text: &str) -> Vec<PathBuf> {
+        OPENED.lock().unwrap().iter().filter(|p| std::fs::read_to_string(p).is_ok_and(|t| t == text)).cloned().collect()
+    }
+
+    fn names(app: &mut App) -> Vec<String> {
+        app.panes[0].cur().entries.iter().map(|e| e.name.clone()).collect()
+    }
+
+    /// YGG-378: going into an archive, Extract to, a file opened, pasted or dragged out of it, with a 7-Zip that takes ten seconds
+    /// for each. (They took 10, 10 and 20 seconds, and nothing in the window moved.)
+    #[test]
+    fn a_slow_7zip_never_holds_the_window() {
+        let Some((d, mut app)) = window("slow", &["slow.7z"]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let slow = d.join("slow.7z");
+        let note = slow.join("note.txt");
+        quick(&mut app, Action::Go(0, slow.clone()));
+        let t = app.panes[0].cur();
+        assert!(t.pending.is_some() && t.entries.is_empty() && !t.waits() && t.error.is_none());
+        let bar = |app: &App| (pane_view(&app.panes[0], false, true).loading, pane_view(&app.panes[0], false, true).counts);
+        assert_eq!(bar(&app), (false, false), "the bottom bar says nothing yet either, not even that nothing is there");
+        app.panes[0].cur().pending.as_mut().unwrap().since -= transfers::HUSH;
+        // a refresh meanwhile does not begin it again
+        quick(&mut app, Action::Reload);
+        assert!(app.panes[0].cur().waits());
+        assert_eq!(bar(&app), (true, true));
+        // no change is reported from in there: not tried again with every frame
+        app.panes[0].ensure_watch(&egui::Context::default());
+        assert_eq!((app.panes[0].watch.is_none(), app.panes[0].unwatched.as_ref()), (true, Some(&slow)));
+        // given up: back where it was, and that 7-Zip is gone
+        quick(&mut app, Action::Back(0));
+        assert_eq!(names(&mut app), ["src", "to", "slow.7z"]);
+        let running = std::env::temp_dir().join(format!("minos-slow-7z-{}/running", std::process::id()));
+        let end = Instant::now() + Duration::from_secs(5);
+        while std::fs::read_to_string(&running).unwrap().lines().any(|p| Path::new("/proc").join(p).exists()) {
+            assert!(Instant::now() < end, "its 7-Zip goes on");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for (what, a) in [
+            ("Extracting slow.7z", Action::ExtractTo(vec![slow.clone()])),
+            ("Opening note.txt from slow.7z", Action::OpenFile(note.clone())),
+            ("Extracting note.txt from slow.7z", Action::Move(vec![note.clone()], d.join("to"))),
+        ] {
+            quick(&mut app, a);
+            assert!(app.transfers.titles().contains(&what), "{what}: {:?}", app.transfers.titles());
+        }
+        app.clipboard = Some((vec![note], false));
+        quick(&mut app, Action::Paste(0));
+        assert_eq!(app.transfers.titles().len(), 4);
+        assert!(app.transfers.stop_for_exit(Duration::from_secs(5)), "what runs is stopped when Minos ends");
+        assert_eq!(app.transfers.titles(), ["Extracting note.txt from slow.7z"; 2], "both that ran, and those that wait never start");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// YGG-378: what the window's own thread has to do for an archive with very many files is soon done: taking its listing in, and
+    /// drawing it (which took seconds). It comes in the order asked for last, and what is selected and still there stays so.
+    #[test]
+    fn an_archive_with_very_many_files_never_holds_the_window() {
+        let Some((d, mut app)) = window("huge", &[]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let listing: String = (0..50_000).map(|i| format!("Path = pictures/{:05}.jpg\nSize = {i}\n\n", i * 7919 % 50_000)).collect();
+        std::fs::write(d.join("huge.7z"), listing).unwrap();
+        let pictures = d.join("huge.7z/pictures");
+        quick(&mut app, Action::Go(0, pictures.clone()));
+        app.panes[0].sort.descending = true;
+        app.panes[0].cur().selected = [pictures.join("00007.jpg"), pictures.join("gone.jpg")].into();
+        quick(&mut app, Action::Reload);
+        settle(&mut app);
+        let all = names(&mut app);
+        assert_eq!((all.len(), all[0].as_str(), all[49_999].as_str()), (50_000, "49999.jpg", "00000.jpg"));
+        assert_eq!(app.panes[0].cur().selected, [pictures.join("00007.jpg")].into());
+        let ctx = egui::Context::default();
+        let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0)));
+        at_once(|| {
+            let mut drawn = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+                ui_pane(ui, &mut app.panes[0], 0, true, &app.st, (&[], &BTreeMap::new()), false, &mut vec![]);
+            });
+            drawn.textures_delta.clear();
+        });
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
-    fn a_folder_pasted_out_of_an_archive_is_a_transfer_and_a_file_is_not() {
-        if archive::find_7z().is_none() {
-            return eprintln!("SKIPPED: 7-Zip not installed");
+    fn what_is_taken_out_of_an_archive_lands_where_it_belongs() {
+        let Some((d, mut app)) = window("lands", &["quick.7z"]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let quick_7z = d.join("quick.7z");
+        // the menu's Open and Enter on an archive go into it (Enter in the save dialog too, where a file gives its name), and
+        // Enter on what is in it goes on or opens it
+        app.picker = Picker::from_args(&["--pick", "save"].map(String::from)).map(|p| p.0);
+        app.panes[0].cur().selected = [quick_7z.clone()].into();
+        quick(&mut app, Action::KeyOpen(0));
+        settle(&mut app);
+        assert_eq!(app.panes[0].cur().dir(), quick_7z);
+        app.picker = None;
+        quick(&mut app, Action::Back(0));
+        quick(&mut app, Action::OpenFile(quick_7z.clone()));
+        settle(&mut app);
+        assert_eq!((app.panes[0].cur().dir(), names(&mut app)), (quick_7z.clone(), vec!["docs".into(), "note.txt".into()]));
+        app.panes[0].cur().selected = [quick_7z.join("note.txt")].into();
+        quick(&mut app, Action::KeyOpen(0));
+        settle(&mut app);
+        assert_eq!(app.panes[0].cur().dir(), quick_7z);
+        let copies = opened("lands");
+        assert_eq!(copies.len(), 1, "opened once: {}", app.status);
+        assert!(copies[0].starts_with(yggdrasil_conf::dirs::cache().join("minos-open")) && copies[0].ends_with("note.txt"));
+        assert!(app.status.starts_with("note.txt is a read-only copy out of quick.7z"), "{}", app.status);
+        assert!(app.transfers.is_empty(), "an open file needs no line in the list");
+        app.panes[0].cur().selected = [quick_7z.join("docs")].into();
+        quick(&mut app, Action::KeyOpen(0));
+        settle(&mut app);
+        assert_eq!((app.panes[0].cur().dir(), names(&mut app)), (quick_7z.join("docs"), vec!["deep.txt".into()]));
+        // pasted, dragged out, and extracted
+        app.panes[0].cur().navigate(d.join("to"), Sort::default(), false);
+        app.clipboard = Some((vec![quick_7z.join("docs/deep.txt")], false));
+        quick(&mut app, Action::Paste(0));
+        settle(&mut app);
+        assert_eq!((names(&mut app), app.status.as_str()), (vec!["deep.txt".to_string()], "Copied deep.txt out of quick.7z"));
+        quick(&mut app, Action::Move(vec![quick_7z.join("docs"), quick_7z.join("note.txt")], d.join("to")));
+        settle(&mut app);
+        assert_eq!(
+            (names(&mut app), app.status.as_str()),
+            (vec!["docs".into(), "deep.txt".into(), "note.txt".into()], "Copied 2 items out of quick.7z")
+        );
+        assert!(!app.transfers.is_empty(), "these are listed like any transfer");
+        quick(&mut app, Action::ExtractTo(vec![quick_7z.join("note.txt"), quick_7z.join("docs")]));
+        settle(&mut app);
+        assert_eq!(app.status, format!("Extracted to {}", d.join("quick").display()));
+        assert!(d.join("quick/note.txt").is_file() && d.join("quick/docs/deep.txt").is_file() && !d.join("quick (2)").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An archive that is gone while Minos is in it, and is there again, opens like any other. A folder that takes its name is a
+    /// folder.
+    #[test]
+    fn an_archive_that_was_gone_can_be_entered_again() {
+        let Some((d, mut app)) = window("gone", &["x.zip"]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let (zip, kept) = (d.join("x.zip"), d.join("kept"));
+        let do_it = |app: &mut App, a: Action| {
+            quick(app, a);
+            settle(app);
+        };
+        for (what, a) in
+            [("a double-click", Action::Go(0, zip.clone())), ("Open", Action::OpenFile(zip.clone())), ("Enter", Action::KeyOpen(0))]
+        {
+            do_it(&mut app, Action::OpenTab(0, zip.clone()));
+            assert_eq!(names(&mut app), ["docs", "note.txt"]);
+            std::fs::rename(&zip, &kept).unwrap();
+            do_it(&mut app, Action::Reload);
+            assert!(app.panes[0].cur().error.is_some(), "it is gone");
+            do_it(&mut app, Action::Up(0));
+            std::fs::rename(&kept, &zip).unwrap();
+            do_it(&mut app, Action::Reload);
+            app.panes[0].cur().selected = [zip.clone()].into();
+            do_it(&mut app, a);
+            assert_eq!((app.panes[0].cur().error.clone(), names(&mut app)), (None, vec!["docs".into(), "note.txt".into()]), "{what}");
         }
-        let d = std::env::temp_dir().join(format!("minos-paste-{}", std::process::id()));
-        std::fs::create_dir_all(d.join("trip/photos")).unwrap();
-        std::fs::write(d.join("trip/photos/a.txt"), "a").unwrap();
-        let zip = d.join("trip.zip");
-        archive::create(&zip, &[d.join("trip")], Format::Zip, &mut |_| {}).unwrap();
-        let spec = folder_from_archive(&zip, "trip/photos", &d.join("to")).expect("a transfer");
-        assert_eq!((spec.archive, spec.dest, spec.inner.as_str()), (zip.clone(), d.join("to"), "trip/photos"));
-        assert!(!spec.here && !spec.allow_large);
-        assert!(folder_from_archive(&zip, "trip/photos/a.txt", &d).is_none());
-        // a folder without an entry of its own is one too
-        let made = std::process::Command::new(archive::find_7z().unwrap())
-            .args(["a", "-tzip", "bare.zip", "trip/photos/a.txt"])
-            .current_dir(&d)
-            .output()
-            .unwrap();
-        assert!(made.status.success());
-        let bare = d.join("bare.zip");
-        assert!(archive::list(&bare).unwrap().iter().all(|e| !e.is_dir), "only the file is listed");
-        assert_eq!(folder_from_archive(&bare, "trip", &d).map(|s| s.inner), Some("trip".into()));
+        std::fs::remove_file(&zip).unwrap();
+        std::fs::create_dir(&zip).unwrap();
+        std::fs::write(zip.join("note.txt"), "real").unwrap();
+        // the folder it is in is listed again
+        do_it(&mut app, Action::Up(0));
+        app.panes[0].cur().navigate(d.join("to"), Sort::default(), false);
+        app.clipboard = Some((vec![zip.join("note.txt")], false));
+        do_it(&mut app, Action::Paste(0));
+        assert_eq!(std::fs::read_to_string(d.join("to/note.txt")).ok().as_deref(), Some("real"), "{}", app.status);
+        do_it(&mut app, Action::Move(vec![d.join("src/docs/deep.txt")], zip.clone()));
+        assert!(zip.join("deep.txt").is_file(), "{}", app.status);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// YGG-527: a file to open that Heimdall refuses has the pop-up Extract has, and Allow opens it. A file that was not fully
+    /// scanned opens, with the amber note.
+    #[test]
+    fn a_file_to_open_is_refused_allowed_and_noted_as_an_archive_is() {
+        let Some((d, mut app)) = window("guarded", &["big.zip"]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let _one = transfers::tests::GUARD.lock();
+        let body = "#!/bin/sh\nfor last; do :; done\ncase \"$*\" in *--allow-large*) mkdir \"$last\" && echo allowed > \"$last/note.txt\"; echo \"{\\\"files\\\":[{\\\"path\\\":\\\"$last/note.txt\\\",\\\"clamav\\\":\\\"not-fully-scanned\\\"}],\\\"refused\\\":null}\";; *) echo '{\"refused\":\"a file inside is bigger than 256 MiB\",\"kind\":\"bomb\",\"limit\":\"file-size\",\"value\":268435457,\"max\":268435456,\"allowable\":true}'; exit 1;; esac\n";
+        transfers::tests::stand_in(&d.join("guard"), body);
+        quick(&mut app, Action::OpenFile(d.join("big.zip/note.txt")));
+        settle(&mut app);
+        assert_eq!(app.status, "Not unpacked: big.zip");
+        assert_eq!(app.refusals.current(), Some(("big.zip".into(), "One file in this archive is over the 256 MiB limit".into(), true)));
+        assert!(!app.transfers.is_empty(), "a failure stays listed");
+        app.transfers = Default::default();
+        let Some(refused::Answer::Allow(again)) = app.refusals.answer(true) else { panic!("Allow") };
+        app.start_extract(&egui::Context::default(), vec![again]);
+        settle(&mut app);
+        assert_eq!(opened("allowed\n").len(), 1, "{}", app.status);
+        assert!(!app.transfers.is_empty(), "the note is there to be seen");
+        std::env::remove_var("MINOS_FILEGUARD");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
@@ -5572,6 +5796,8 @@ mod tab_with_tests {
 /// What a pane's tab shows, for the status bar.
 fn pane_view(pane: &Pane, hidden: bool, counts: bool) -> statusbar::View<'_> {
     let t = &pane.tabs[pane.active];
+    // of a listing that is soon in nothing is said yet, not even how many there are
+    let begun = t.pending.is_some() && t.entries.is_empty() && !t.waits();
     statusbar::View {
         dir: t.tab.history.current(),
         entries: &t.entries,
@@ -5581,8 +5807,8 @@ fn pane_view(pane: &Pane, hidden: bool, counts: bool) -> statusbar::View<'_> {
         filter: &t.filter,
         hidden,
         selected: &t.selected,
-        loading: t.pending.is_some(),
-        counts,
+        loading: t.waits(),
+        counts: counts && !begun,
     }
 }
 
@@ -5972,17 +6198,25 @@ mod listing_tests {
         assert!(t.pending.is_none(), "a folder on a local disk is listed at once");
         assert_eq!(t.entries.len(), 1);
         // a drive that has not answered yet: the tab waits, and takes the listing when it comes
-        let (tx, rx) = channel();
+        let pending = |dir: PathBuf| {
+            let (tx, rx) = channel();
+            (tx, Some(Pending { dir, sort, rx, since: Instant::now(), stop: Default::default() }))
+        };
+        let tx;
         t.entries.clear();
-        t.pending = Some(Pending { dir: d.clone(), rx });
+        (tx, t.pending) = pending(d.clone());
         assert!(t.poll_listing(sort), "still on its way");
-        tx.send(listing::read_dir(&d)).unwrap();
+        // it is said once that took a while, and only then
+        assert!(!t.waits());
+        t.pending.as_mut().unwrap().since -= transfers::HUSH;
+        assert!(t.waits());
+        tx.send(listing::read_dir(&d).map_err(|e| e.to_string())).unwrap();
         assert!(!t.poll_listing(sort));
         assert!(t.pending.is_none());
         assert_eq!(t.entries.len(), 1);
         // a listing for a folder the tab has left is dropped
-        let (tx, rx) = channel();
-        t.pending = Some(Pending { dir: d.join("elsewhere"), rx });
+        let tx;
+        (tx, t.pending) = pending(d.join("elsewhere"));
         tx.send(Ok(vec![])).unwrap();
         assert!(!t.poll_listing(sort));
         assert_eq!(t.entries.len(), 1);
