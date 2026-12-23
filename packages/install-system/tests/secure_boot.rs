@@ -63,6 +63,11 @@ fn grub_installs(f: &fake::Fake) -> Vec<String> {
     inside(f).into_iter().filter(|c| c.starts_with("grub-install")).collect()
 }
 
+/// The certificate the install left for programs without root; None: none, so nobody is told to switch Secure Boot on.
+fn signed_with(live: &Live) -> Option<String> {
+    std::fs::read_to_string(format!("{}{}", live.target(), yggdrasil_conf::secure_boot::SIGNED_WITH)).ok()
+}
+
 /// What an install without Secure Boot's set-up ran (the grub-install lines of the existing tests).
 const PLAIN_GRUB: [&str; 2] = [
     "grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Example --recheck --no-nvram",
@@ -218,17 +223,18 @@ fn an_image_that_configures_sbctl_itself_is_refused_with_a_warning() {
 }
 
 /// A marker that cannot be written (its folder is a file in the image) is like a unit that cannot be enabled: one warning, nothing
-/// armed, and the install is done.
+/// armed, and the install is done. The certificate for every account goes into the same folder, which is a warning of its own.
 #[test]
 fn a_marker_that_cannot_be_written_is_one_warning_and_nothing_armed() {
     let (live, mut f) = set_up();
     f.medium.push(("var/lib/yggdrasil-install".into(), "a file where a folder belongs\n".into()));
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
     let warns: Vec<&String> = f.out.iter().filter(|l| l.starts_with("WARN")).collect();
-    assert_eq!(warns.len(), 1, "{:?}", f.out);
+    assert_eq!(warns.len(), 2, "{:?}", f.out);
+    assert!(warns[0].starts_with("WARN The certificate the boot files are signed with could not be left for Settings: "), "{warns:?}");
     assert!(
-        warns[0].starts_with("WARN Secure Boot is not set up: the marker could not be written: ")
-            && warns[0].ends_with("; the system starts as before"),
+        warns[1].starts_with("WARN Secure Boot is not set up: the marker could not be written: ")
+            && warns[1].ends_with("; the system starts as before"),
         "{warns:?}"
     );
     assert!(!inside(&f).iter().any(|c| c.contains(secure_boot::UNIT)), "no unit enabled");
@@ -289,9 +295,50 @@ fn a_failure_of_the_set_up_is_one_warning_and_the_install_still_finishes() {
         assert_eq!(warns[0], &format!("WARN Secure Boot is not set up: {why}; the system starts as before"), "{name}");
         assert!(!std::path::Path::new(&format!("{}{}", live.target(), secure_boot::MARKER)).exists(), "{name}: no enrollment to try");
         assert!(!inside(&f).iter().any(|c| c.contains("enroll-keys") || c.contains(secure_boot::UNIT)), "{name}");
+        assert_eq!(signed_with(&live), None, "{name}: sbctl's keys may be there, but not every file is signed with them");
         assert_eq!(plain(&f.out).last().unwrap(), "DONE", "{name}");
         assert!(f.out.iter().all(|l| !l.starts_with("ERROR")), "{name}");
     }
+}
+
+/// Settings runs without root: the certificate the boot files are signed with is left where every account can read it, whatever the
+/// folder and the file were before, and before the finishing program takes the fresh-install snapshot (a rollback to it keeps it).
+#[test]
+fn the_certificate_is_left_for_every_account_and_for_the_snapshot() {
+    use std::os::unix::fs::PermissionsExt;
+    let (live, mut f) = set_up();
+    let (finish, note) = ("/usr/local/bin/example-install-finish", yggdrasil_conf::secure_boot::SIGNED_WITH);
+    f.watch.push((finish.into(), note.into()));
+    f.during.push((vec!["sbctl".into(), "create-keys".into()], |target| {
+        let file = format!("{target}{}", yggdrasil_conf::secure_boot::SIGNED_WITH);
+        let folder = std::path::Path::new(&file).parent().unwrap();
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(&file, "of before\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    let mode = |p: &str| std::fs::metadata(format!("{}{p}", live.target())).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(note), mode("/var/lib/yggdrasil-install")), (0o644, 0o755));
+    assert_eq!(signed_with(&live), Some(fake::CERTIFICATE.to_string()));
+    assert!(f.seen.contains(&(finish.into(), Some(fake::CERTIFICATE.into()))), "{:?}", f.seen);
+}
+
+/// A certificate that cannot be left there is one WARN: the keys and signatures are as good without it, so they are enrolled.
+#[test]
+fn a_certificate_that_cannot_be_left_is_one_warning_and_the_set_up_goes_on() {
+    let (live, mut f) = set_up();
+    f.during.push((["sbctl", "sign"].map(String::from).to_vec(), |target| {
+        let certificate = format!("{target}{}", yggdrasil_conf::secure_boot::SBCTL_CERTIFICATE);
+        std::fs::remove_file(&certificate).unwrap();
+        std::fs::write(&certificate, "").unwrap();
+    }));
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
+    let warns: Vec<&String> = f.out.iter().filter(|l| l.starts_with("WARN")).collect();
+    let why = "/var/lib/sbctl/keys/db/db.pem holds no certificate";
+    assert_eq!(warns, [&format!("WARN The certificate the boot files are signed with could not be left for Settings: {why}")]);
+    assert_eq!(signed_with(&live), None);
+    assert!(std::path::Path::new(&format!("{}{}", live.target(), secure_boot::MARKER)).exists(), "still enrolled at the first start");
 }
 
 /// The unit that cannot be enabled leaves no marker behind.

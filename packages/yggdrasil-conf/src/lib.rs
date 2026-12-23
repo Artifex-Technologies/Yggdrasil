@@ -6,6 +6,7 @@
 pub mod appearance;
 pub mod apps;
 pub mod bar_hidden;
+pub mod base64;
 pub mod bootscreen;
 pub mod contrast;
 

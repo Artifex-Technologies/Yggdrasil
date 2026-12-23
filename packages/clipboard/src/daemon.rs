@@ -64,7 +64,7 @@ fn start_watch(shared: Arc<Mutex<Shared>>) -> Option<Child> {
     std::thread::spawn(move || {
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             let (tag, b64) = line.split_at(line.len().min(2));
-            let Some(bytes) = store::b64_decode(b64) else { continue };
+            let Some(bytes) = yggdrasil_conf::base64::decode(b64) else { continue };
             let Ok(mut g) = shared.lock() else { return };
             if !g.on {
                 continue;
