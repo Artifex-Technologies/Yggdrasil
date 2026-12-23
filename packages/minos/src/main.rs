@@ -26,6 +26,7 @@ use minos_core::columns::{self, ListColumn};
 use minos_core::commandbar;
 use minos_core::devices;
 use minos_core::grouping::{self, GroupBy};
+use minos_core::hidden::Draft;
 use minos_core::later;
 use minos_core::listing::{self, Entry, Sort, SortKey};
 use minos_core::places::{self, CloudPlace, CloudState};
@@ -48,8 +49,6 @@ struct ScrubJob {
     id: u64,
     /// The original's name, for the window's title.
     name: String,
-    /// The copy being written (it did not exist before: removed again if the scrub is stopped or fails).
-    out: PathBuf,
     /// How far, in thousandths.
     frac: Arc<std::sync::atomic::AtomicU32>,
     pid: u32,
@@ -82,8 +81,6 @@ fn compress_bar(ui: &mut egui::Ui, pal: &Palette, jobs: &[Compressing]) {
 struct StripJob {
     id: u64,
     name: String,
-    /// The copy asked for (it did not exist before: removed again if the strip is stopped or fails).
-    out: PathBuf,
     pid: u32,
     rx: Receiver<Result<privacy::Stripped, String>>,
     result: Option<Result<privacy::Stripped, String>>,
@@ -120,11 +117,10 @@ fn probe(ui: &egui::Ui, id: &str, path: &Path, stamp: (u64, Option<std::time::Sy
     }
 }
 
-/// A copy that was finished just when its job was stopped goes too (what a failed one left, its own thread took away).
-fn drop_finished_copy<T, E>(r: &Result<T, E>, stopped: bool, out: &Path) {
-    if stopped && r.is_ok() {
-        let out = out.to_path_buf();
-        std::thread::spawn(move || std::fs::remove_file(out));
+/// A copy that was finished just when its job was stopped goes too (an unfinished one went by itself, see `Draft`).
+fn drop_finished_copy(copy: Option<&PathBuf>, stopped: bool) {
+    if let Some(copy) = copy.filter(|_| stopped).cloned() {
+        std::thread::spawn(move || std::fs::remove_file(copy));
     }
 }
 
@@ -3030,36 +3026,35 @@ impl App {
         let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let start = move || {
             beside(&input)?;
-            let out = privacy::scrubbed_path(&input, &|p| p.symlink_metadata().is_ok());
-            privacy::Running::start(&input, &out).map(|r| (r, out))
+            let draft = privacy::draft(&input)?;
+            privacy::Running::start(&input, draft.path()).map(|r| (r, draft, input))
         };
         let c = ctx.clone();
         self.ask_drive(ctx, &format!("Scrubbing {name}"), start, move |app, started| match started {
-            Ok((running, out)) => app.watch_scrub(&c, name, out, running),
+            Ok((running, draft, input)) => app.watch_scrub(&c, name, input, draft, running),
             Err(e) => app.status = format!("Could not scrub {name}: {e}"),
         });
     }
 
-    fn watch_scrub(&mut self, ctx: &egui::Context, name: String, out: PathBuf, running: privacy::Running) {
+    fn watch_scrub(&mut self, ctx: &egui::Context, name: String, input: PathBuf, draft: Draft, running: privacy::Running) {
         let pid = running.id();
         let frac = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let (tx, rx) = channel();
-        let (f, c, partial) = (frac.clone(), ctx.clone(), out.clone());
+        let (f, c) = (frac.clone(), ctx.clone());
         std::thread::spawn(move || {
             let r = running.finish(&mut |x| {
                 f.store((x * 1000.0) as u32, std::sync::atomic::Ordering::Relaxed);
                 c.request_repaint();
             });
-            if r.is_err() {
-                // a partial copy is not left behind (the name was free when the scrub started, so it is ours)
-                let _ = std::fs::remove_file(partial);
-            }
-            let _ = tx.send(r);
+            let _ = tx.send(match r {
+                Ok(_) => draft.place(privacy::scrubbed_names(&input)).map_err(|e| fileops::reason(&e)),
+                Err(e) => Err(draft.unnamed(e)),
+            });
             c.request_repaint();
         });
         self.scrub_next += 1;
         self.status = format!("Scrubbing {name}...");
-        self.scrubs.push(ScrubJob { id: self.scrub_next, name, out, frac, pid, rx, result: None, stopped: false });
+        self.scrubs.push(ScrubJob { id: self.scrub_next, name, frac, pid, rx, result: None, stopped: false });
     }
 
     /// The scrubs' windows: progress and Stop while one runs, then Done (with Show) or Failed, until closed.
@@ -3071,7 +3066,7 @@ impl App {
         for (i, job) in self.scrubs.iter_mut().enumerate() {
             if job.result.is_none() {
                 if let Ok(r) = job.rx.try_recv() {
-                    drop_finished_copy(&r, job.stopped, &job.out);
+                    drop_finished_copy(r.as_ref().ok(), job.stopped);
                     let r = if job.stopped { Err("Stopped".to_string()) } else { r };
                     status = Some(match &r {
                         Ok(p) => format!("Scrubbed copy saved: {}", p.file_name().unwrap_or_default().to_string_lossy()),
@@ -3153,33 +3148,35 @@ impl App {
         let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let start = move || {
             beside(&input)?;
-            let out = privacy::clean_path(&input, &|p| p.symlink_metadata().is_ok());
-            privacy::Stripping::start(&input, &out).map(|r| (r, out))
+            let draft = privacy::draft(&input)?;
+            privacy::Stripping::start(&input, draft.path()).map(|r| (r, draft, input))
         };
         let c = ctx.clone();
         self.ask_drive(ctx, &format!("Removing hidden info from {name}"), start, move |app, started| match started {
-            Ok((running, out)) => app.watch_strip(&c, name, out, running),
+            Ok((running, draft, input)) => app.watch_strip(&c, name, input, draft, running),
             Err(e) => app.status = format!("Could not clean {name}: {e}"),
         });
     }
 
-    fn watch_strip(&mut self, ctx: &egui::Context, name: String, out: PathBuf, running: privacy::Stripping) {
+    fn watch_strip(&mut self, ctx: &egui::Context, name: String, input: PathBuf, draft: Draft, running: privacy::Stripping) {
         let pid = running.id();
         let (tx, rx) = channel();
-        let (c, partial) = (ctx.clone(), out.clone());
+        let c = ctx.clone();
         std::thread::spawn(move || {
-            let r = running.finish();
-            if r.is_err() {
-                // a partial copy is not left behind (the name was free when it started, so it is ours)
-                let _ = std::fs::remove_file(partial);
-            }
-            let _ = tx.send(r);
+            let _ = tx.send(match running.finish() {
+                Ok(privacy::Stripped { wrote: Some(_), removed }) => draft
+                    .place(privacy::clean_names(&input))
+                    .map(|p| privacy::Stripped { wrote: Some(p), removed })
+                    .map_err(|e| fileops::reason(&e)),
+                Ok(nothing) => Ok(nothing),
+                Err(e) => Err(draft.unnamed(e)),
+            });
             c.request_repaint();
         });
         // one counter for both kinds of job: their windows' ids stay apart
         self.scrub_next += 1;
         self.status = format!("Removing hidden info from {name}...");
-        self.strips.push(StripJob { id: self.scrub_next, name, out, pid, rx, result: None, stopped: false });
+        self.strips.push(StripJob { id: self.scrub_next, name, pid, rx, result: None, stopped: false });
     }
 
     /// Compresses on a thread of its own, so the window keeps answering: the bottom bar shows how far it is
@@ -3197,31 +3194,32 @@ impl App {
         self.ask_drive(
             ctx,
             &format!("Compressing {file}"),
-            move || fileops::refuse_trash(&parent).map(|()| fileops::unique_path(&parent, &file)),
-            move |app, dest| match dest {
-                Ok(dest) => app.compress_into(&c, dest, paths, format),
+            move || fileops::refuse_trash(&parent).map(|()| (parent, file)),
+            move |app, to| match to {
+                Ok((parent, name)) => app.compress_into(&c, parent, name, paths, format),
                 Err(e) => app.status = format!("Compress failed: {e}"),
             },
         );
     }
 
-    fn compress_into(&mut self, ctx: &egui::Context, dest: PathBuf, paths: Vec<PathBuf>, format: Format) {
-        let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    /// The archive gets `name`, or the next free one of its kind, once it is whole.
+    fn compress_into(&mut self, ctx: &egui::Context, parent: PathBuf, name: String, paths: Vec<PathBuf>, format: Format) {
         let percent = Arc::new(std::sync::atomic::AtomicU8::new(0));
         let (tx, rx) = channel();
         let (c, p, n) = (ctx.clone(), percent.clone(), name.clone());
         std::thread::spawn(move || {
-            let made = archive::create(&dest, &paths, format, &mut |v| {
+            let mut on = |v| {
                 p.store(v, std::sync::atomic::Ordering::Relaxed);
                 c.request_repaint();
+            };
+            let draft = Draft::new(&parent, Some(format.ext().as_ref())).map_err(|e| fileops::reason(&e));
+            let made = draft.and_then(|draft| match archive::create(draft.path(), &paths, format, &mut on) {
+                Ok(()) => draft.place(fileops::candidates(&parent, &n)).map_err(|e| fileops::reason(&e)),
+                Err(e) => Err(draft.unnamed(e)),
             });
             let _ = tx.send(match made {
-                Ok(()) => format!("Created {n}"),
-                Err(e) => {
-                    // the name was free before, so what is there now is this run's unfinished archive
-                    let _ = std::fs::remove_file(&dest);
-                    format!("Compress failed: {e}")
-                }
+                Ok(p) => format!("Created {}", p.file_name().unwrap_or_default().to_string_lossy()),
+                Err(e) => format!("Compress failed: {e}"),
             });
             c.request_repaint();
         });
@@ -3277,7 +3275,7 @@ impl App {
         for (i, job) in self.strips.iter_mut().enumerate() {
             if job.result.is_none() {
                 if let Ok(r) = job.rx.try_recv() {
-                    drop_finished_copy(&r, job.stopped, &job.out);
+                    drop_finished_copy(r.as_ref().ok().and_then(|s| s.wrote.as_ref()), job.stopped);
                     let r = if job.stopped { Err("Stopped".to_string()) } else { r };
                     status = Some(match &r {
                         Ok(privacy::Stripped { wrote: Some(p), .. }) => {
@@ -5818,6 +5816,33 @@ mod out_of_archive_tests {
             assert!(app.clipboard.is_some() && plain.exists(), "what was cut is still to be pasted elsewhere");
         }
         assert!(faults.is_empty(), "{faults:#?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Both looked for a free name before either was there, wrote to the same file, and the one that failed deleted it.
+    #[test]
+    fn two_archives_made_at_once_are_two_files() {
+        let Some((d, mut app)) = window("twice", &[]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        for i in 0..200 {
+            std::fs::write(d.join(format!("src/docs/{i}.txt")), format!("{i}")).unwrap();
+        }
+        let ctx = egui::Context::default();
+        let twice = || Action::Compress(vec![d.join("src")], Format::Zip);
+        app.apply(&ctx, vec![twice(), twice()]);
+        settle(&mut app);
+        assert!(app.status.contains("Created src"), "{}", app.status);
+        for name in ["src.zip", "src (2).zip"] {
+            assert_eq!(archive::list_cached(&d.join(name)).unwrap().len(), 204, "{name}");
+        }
+        // one that fails takes away nothing that is there
+        app.apply(&ctx, vec![Action::Compress(vec![d.join("gone")], Format::Zip)]);
+        std::fs::write(d.join("gone.zip"), "somebody's").unwrap();
+        settle(&mut app);
+        assert!(app.status.starts_with("Compress failed: ") && !app.status.contains("minos-tmp"), "{}", app.status);
+        assert_eq!(std::fs::read_to_string(d.join("gone.zip")).unwrap(), "somebody's");
+        let mut there: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        there.sort();
+        assert_eq!(there, ["gone.zip", "src", "src (2).zip", "src.zip", "to"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

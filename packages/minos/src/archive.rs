@@ -1002,7 +1002,7 @@ pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -
     if guard.is_some() && wanted.iter().any(|e| e.encrypted) {
         return Err(NEEDS_PASSWORD.into());
     }
-    let made = !dest.exists();
+    let made = dest.try_exists().is_ok_and(|there| !there);
     std::fs::create_dir_all(dest).map_err(|e| crate::fileops::reason(&e))?;
     // what a Minos killed mid-extraction left here
     clear_stale_staging(dest);
@@ -1080,7 +1080,9 @@ fn put_down(
     }
     let dest = match x.put {
         // by what came out: the listing of a compressed tar does not say it
-        Put::NewFolder if !x.inner.is_empty() || moves.len() > 1 => crate::fileops::unique_path(&x.dest, &folder_name(&x.archive)),
+        Put::NewFolder if !x.inner.is_empty() || moves.len() > 1 => {
+            crate::fileops::make_folder(&x.dest, &folder_name(&x.archive)).map_err(|e| crate::fileops::reason(&e))?
+        }
         _ => x.dest.clone(),
     };
     for (from, to) in moves {

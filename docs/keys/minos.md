@@ -50,7 +50,8 @@ copied into a private hidden folder next to the place (`.minos-restore-…`; fil
 links, permissions and times kept), checked against the original, written to the disk (every file and folder synced), moved to
 the place in one step that fails if the place is taken, the whole drive flushed (its name and every folder made for it are on it
 then), and only then removed from the trash with its record; if any step fails, only that copy is removed (read-only folders in it
-too, and a copy that cannot be removed is named), the trashed item stays whole, and whatever is at the place is never touched. A
+too, and a copy that cannot be removed is named; what was changed in it or put into it meanwhile stays, and the line says so), the
+trashed item stays whole, and whatever is at the place is never touched. A
 record is read up to 64 KiB, and one that cannot be a record is refused in a few words. If the item is back in its place but could
 not be taken out of the trash, the status line says so and **Restore** once more finishes it: Minos sees that what is at the
 place is the same, byte for byte, and only takes it out of the trash. A folder opened from the trash shows what was inside it: there **Delete** also deletes
@@ -62,8 +63,7 @@ its record; with Ctrl held nothing is copied there and the status line says so. 
 either, as it would have no record: the menu in the trash does not offer it, and in a folder that is a link into a trash the
 status line says why. What is dragged out of the trash into another
 folder takes its record along. Code: `empty_trash`, `delete_from_trash` and `restore_from_trash` in
-`src/fileops.rs`. **Known limitations:** a restore from the home trash to another filesystem
-that cannot move a file without the risk of replacing one (no `RENAME_NOREPLACE`) fails and leaves the item in the trash. In split view each pane has its own tabs, navigation row and command
+`src/fileops.rs`. In split view each pane has its own tabs, navigation row and command
 bar, and a narrow pane puts Sort, Group, the layout and the preview pane in one menu. Code: `src/topbar.rs`, the rules in
 `src/commandbar.rs`, Group by in `src/grouping.rs`.
 
@@ -90,16 +90,27 @@ The drives are looked at when the Trash comes on the screen and when something c
 a thing goes, and the texts), `src/drivetrash.rs` (the lines), `packages/trash`. Tests: `cargo test` in packages/trash, and
 `cargo test trash` in packages/minos.
 
+**A new name never replaces a file.** Rename, New folder, New file, Restore, a new archive and every "name (2)" take a name only
+while it is free, in one step of the kernel (`RENAME_NOREPLACE`, or a file that has to be new), so what another window or program
+puts there in the same moment stays. A link that points nowhere counts as a file, and when the drive cannot say whether a name is
+free, nothing is done. NFS, NTFS through ntfs-3g and rclone have no such step for a rename: a file gets a second name there, which
+fails when that is taken, and then loses the first. For a folder, and on rclone, Minos looks, with the folder locked against
+other Minos windows, and renames at once; only what another program or another computer puts there in that moment could be replaced.
+A change of capital letters only ("report" to "Report") works on FAT and exFAT too, in two steps. Code: `rename_no_replace` in
+`src/fileops.rs`.
+
 **Copies and moves are safe before anything is deleted.** A program that writes a file only hands it to the kernel, which puts it
 on the drive within the next half minute. A move to another drive therefore deletes an original only after the drive has said that
 it has the copy and its name: for one file that file and its folder are flushed, for many files the whole file system once
 (`syncfs`). When that fails the originals stay, the copies of that round are removed again, and the list names each file with the
-reason.
+reason. A copy that somebody changed meanwhile is not removed, nor is anything that was put into a copied folder: it stays, and the
+list says so.
 - **What a copy replaces** goes no sooner than an original does. The new files are written beside the old ones under hidden names
-  (`.NAME.minos-tmp`), one flush puts all of them on the drive, then each takes its place, and a second flush puts that on the
+  (`.minos-tmp-…`), one flush puts all of them on the drive, then each takes its place, and a second flush puts that on the
   drive too. 5,000 small files took four flushes when I tried it, not one each. When the first flush fails the old files are all
   still there. When the second fails the new ones are in their place, whole. The list says which it is. An old file that changed
-  while the drive was writing is not replaced. This needs room for the old and the new files of a round at the same time; when the
+  while the drive was writing is not replaced. So of two windows that replace the same file one does, and the other says that the
+  file changed meanwhile; each has hidden files of its own and leaves the other's alone. This needs room for the old and the new files of a round at the same time; when the
   drive is full, Minos finishes the round so far and tries that file once more.
 - **A copy that waits for the drive has a time that is 10 seconds off**, and gets the one of its original after the first flush. The
   same size and time is how Minos knows a file that is already there, so a copy that was given up, or was on a stick that was pulled
@@ -110,7 +121,9 @@ reason.
   the end the list says "Writing to the drive…". A stick may be pulled out once it says "All transfers done".
 - **To a disk that stays in the computer** a copy is done when it is made. Only a move, and a copy that replaces something, wait
   for the disk. **A folder that a program keeps** on such a disk (gocryptfs, mergerfs) counts as one too: a flush there reaches the
-  program but not the disk below, so Minos then flushes the drives of the computer as well.
+  program but not the disk below, so Minos then flushes the drives of the computer as well. When the top folder of one of them is
+  closed to you and the program may be using it, Minos cannot ask that drive alone and has all of them write out (`sync`). That
+  reports no errors, and it can wait for a network folder that does not answer: Cancel ends the wait, and the originals stay.
 - **To a network folder** nothing is flushed, as that could wait for the network: the server has a file when closing it went
   well, and an error there (such as a full quota) counts as a failed copy. **To a cloud folder** (rclone) the copy to be sure of
   is the one in rclone's cache on this computer; the upload goes on after that.
@@ -124,8 +137,10 @@ An original that changed while it was copied stays, and the list says so. A driv
 removable, hot-plugged or connected by USB, unless the system is on it; the sidebar goes by the same rule. **Known limitations:**
 a stick that says it has written everything is believed, and so is a program that keeps a folder; an encrypted folder on a stick
 counts as a disk that stays, so a plain copy into it is not waited for; a copy to a network or cloud folder has the time of its
-original at once; when Minos is killed or the power goes in the middle of a round, hidden `.NAME.minos-tmp` files can stay behind
-(replacing that name again removes them); making an archive on a stick is not waited for. Code: `src/flush.rs`, `transfer` in `src/fileops.rs`, `src/transfers.rs`. Tests: `cargo test fileops`,
+original at once; when Minos is killed or the power goes in the middle of a round, hidden `.minos-tmp-…` files can stay behind. The
+name says which run of Minos made them, and the next time something is replaced in that folder those of runs that are over are
+removed. What another computer left in a network folder stays until that one replaces something there. Making an archive on a stick
+is not waited for. Code: `src/flush.rs`, `src/hidden.rs`, `transfer` in `src/fileops.rs`, `src/transfers.rs`. Tests: `cargo test fileops`,
 `cargo test transfers` and `cargo test flush` in packages/minos (a stand-in for the drive says what was flushed and when).
 
 **The details list and the preview pane fit without scrolling sideways:** Date modified, Type and Size start just wide enough
@@ -169,7 +184,9 @@ where it was saved.
 **Proton Drive's start with uploads waiting.** rclone's full cache keeps every unfinished upload and looks each one up on the
 remote before the mount is announced as ready; with hundreds of files Proton keeps refusing ("a draft exists") that outlasted
 systemd's start limit and the mount never came up. `park-uploads` therefore sets them aside as well when there are more than 50
-(data file moved, cache record dropped), so the mount is up within seconds. A file of which only parts are on this computer stays
+(data file moved, cache record dropped), so the mount is up within seconds. However few there are, a file that waits outside rclone
+already is taken from rclone's cache too and takes the place of the waiting one: what waits does not grow from start to start, and
+of a file that was saved again in the drive only the last save waits. A file of which only parts are on this computer stays
 with rclone, which fetches the rest before it uploads it: written back as it is, it would put zeros over the good copy. A mount
 that is still working through the uploads in its cache says so in Minos instead of "sign in again".
 
@@ -184,14 +201,21 @@ in: 50 files or 1 GB on their way at a time (and one file that is bigger than th
   that a program has open, stays and goes in again under the same name.
 - **Nothing in the drive is lost.** A file saved while the drive was off never replaces one that is there: a different file of that
   name stays, and the saved one goes next to it as "name (conflict from 2026-12-08 13.21).ext" (its own time, UTC). An upload
-  replaces the older version, as it would have, but not one that was changed since. When the drive has the same file already,
-  nothing is added. A file deleted from the drive before it is uploaded cannot be told apart from one that never got there, so it
+  replaces only the file it was made from, which Minos knows by its size and time: from rclone's record, or for a file that was
+  saved by renaming it over the old one (as many programs do) from a look into the drive before anything goes in, when what is there
+  is older and nobody has used it on this computer since the start. Once an upload was in the drive it never replaces anything
+  again: what is there then was saved later, even if it has an old time (a restored backup, or a copy that kept its time), and the
+  upload goes next to it. These notes are an extended attribute of the waiting file (`user.minos.waiting`); on a disk that keeps
+  none, uploads replace nothing. When the drive has the same file already, nothing is added. A file deleted from the drive before it is uploaded cannot be told apart from one that never got there, so it
   comes back.
 - **A file that does not go in does not stop the others.** It is tried again after 30 seconds, then after longer and longer pauses,
   half an hour at most, for as long as the drive is on, and again at the next start. Files that Proton refuses keep their place among
   the 50, and one more goes in after each pause.
+- **An older save goes for a newer one** only when the older one was in the drive, so that whoever saved the newer one had it there,
+  and only once the newer one is safe in the waiting place. One that never got into the drive was seen by nobody: both go in, the
+  older one with "conflict" in its name.
 - **Notifications.** With more than 50 files or 1 GB, or when it takes longer than 30 seconds, the first one says how many are being
-  uploaded and where they are kept until then. The last one says how many are in the drive, how many got "conflict" in the name, and
+  uploaded and where they are kept until then; at the next start only when there are more. The last one says how many are in the drive, how many got "conflict" in the name, and
   how many could not go in or could not be uploaded yet, why and where they are. No file is called "in the drive" before it is
   uploaded.
 
@@ -261,7 +285,8 @@ move that fails partway names what was already moved). Cancel kills the tool and
 group of its own), removes the hidden folder, and removes the new folder when Extract to a new folder made it and it is still
 empty; so does any failure or refusal. Files that were in the destination are never touched. Quitting Minos stops a running
 extraction or copy and waits up to 3 s for it, and for the drive; the tool is also started with `PR_SET_PDEATHSIG`, so a Minos that is
-killed leaves no tool unpacking on, an archive that is being made is given up with it and removed, and the hidden folders a killed Minos left (`.minos-extracting-PID-N` of a process that is
+killed leaves no tool unpacking on, an archive that is being made is given up with it and removed (it has a hidden name until it is
+whole, so two that are made at once never write into one file), and the hidden folders a killed Minos left (`.minos-extracting-PID-N` of a process that is
 gone; never a link) are removed the next time something is extracted into that folder. When it ends the status line says
 "Extracted NAME" (or "Extracted to FOLDER"), "Stopped extracting NAME", "Not unpacked: NAME" for a refusal (its reason is in
 the pop-up below; the panel's line says only "Not unpacked"), or the reason it failed, which is listed in the panel

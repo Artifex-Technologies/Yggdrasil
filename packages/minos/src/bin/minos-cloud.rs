@@ -5,7 +5,8 @@
 //!   minos-cloud verify [NAME]                  exit 0 only if every file was matched by hash
 //!   minos-cloud unlink NAME
 //!   minos-cloud park-uploads [N]               before Proton Drive's mount: set aside what was saved in ~/ProtonDrive while the drive
-//!                                              was off, and the uploads waiting in rclone's cache when there are more than N (default 50)
+//!                                              was off, and the uploads waiting in rclone's cache when there are more than N (default
+//!                                              50) or when they wait outside it already
 //!   minos-cloud resume-uploads                 once it is mounted: put all that was set aside into the drive
 //!   minos-cloud put-back                       after it ended: remove a mount that rclone left dead, and after a start that failed put
 //!                                              what was saved in ~/ProtonDrive back there
@@ -40,7 +41,7 @@ fn unit_command(args: &[&str]) -> Option<ExitCode> {
             let mut code = ExitCode::SUCCESS;
             for (what, done) in [
                 ("files saved in the folder while the drive was off", taken),
-                ("waiting uploads", held::park(&data, &meta, place, limit)),
+                ("waiting uploads", held::park(&data, &meta, &waiting, limit)),
                 ("uploads parked by an earlier version", held::move_old(&cache.with_file_name("minos-parked-uploads"), place)),
             ] {
                 match done {

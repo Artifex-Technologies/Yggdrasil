@@ -6,11 +6,13 @@
 //!
 //! A flush cannot be interrupted, and a drive that hangs never answers one, so it runs on a thread of its own ([`wait`]).
 
+use std::ffi::CString;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::Duration;
@@ -81,29 +83,25 @@ impl Drive for Drives {
 
     fn rename(&self, from: &Path, to: &Path, over: bool) -> io::Result<()> {
         if over {
-            return std::fs::rename(from, to);
-        }
-        match fileops::rename_no_replace(from, to) {
-            Err(e) if e.kind() == io::ErrorKind::Unsupported && std::fs::symlink_metadata(to).is_err() => std::fs::rename(from, to),
-            r => r,
+            std::fs::rename(from, to)
+        } else {
+            fileops::rename_no_replace(from, to)
         }
     }
 
     fn flush(&self, what: What, at: &File) -> io::Result<()> {
         sync(what, at)?;
         if kept_by_a_program(at)? {
-            // the program has it all now, and wrote it to a disk of which the kernel knows nothing here
             let mountinfo = std::fs::read_to_string("/proc/self/mountinfo")?;
-            // one that this user may not open has nothing of this user's
-            for drive in trash::tops(&mountinfo).0.iter().filter_map(|top| File::open(top).ok()) {
-                sync(What::All, &drive)?;
-            }
+            // SAFETY: both always succeed
+            let (user, all) = (unsafe { libc::geteuid() }, || unsafe { libc::sync() });
+            flush_below(&trash::tops(&mountinfo).0, keeper(&mountinfo, at.metadata()?.dev()) == Some(user), &all)?;
         }
         Ok(())
     }
 }
 
-fn sync(what: What, at: &File) -> io::Result<()> {
+pub(crate) fn sync(what: What, at: &File) -> io::Result<()> {
     if what == What::All {
         // SAFETY: a descriptor that is held open
         if unsafe { libc::syncfs(at.as_raw_fd()) } != 0 {
@@ -129,6 +127,42 @@ fn kept_by_a_program(at: &File) -> io::Result<bool> {
         s.assume_init().f_type
     };
     Ok(kind == libc::FUSE_SUPER_MAGIC && libc::major(at.metadata()?.dev()) == 0)
+}
+
+/// Has the disks at `tops` write out, for a folder that a program keeps: it has everything now, and wrote it to one of them, of which
+/// the kernel knows nothing here. `own`: this user runs it.
+///
+/// A disk whose top folder this user may not list cannot be asked. The program can still have written there: it may be another
+/// user's, or know a folder further down. Then `all` is called, which is sync(2) for every disk there is. That one tells of no
+/// error, so that a disk which fails in this very moment is not heard of; and it waits for a network folder that does not answer, as
+/// long as that takes or until Cancel ([`wait`]), when the originals stay. Without it they would go while their copies are in memory.
+fn flush_below(tops: &[PathBuf], own: bool, all: &dyn Fn()) -> io::Result<()> {
+    let mut unasked = false;
+    for top in tops {
+        match File::open(top) {
+            Ok(disk) => sync(What::All, &disk)?,
+            // unmounted by now, or this user's program cannot get there either
+            Err(e) if e.kind() == io::ErrorKind::NotFound || (own && !may_pass(top)) => {}
+            Err(_) => unasked = true,
+        }
+    }
+    if unasked {
+        all();
+    }
+    Ok(())
+}
+
+/// Whether this user may go through the folder `dir` to one that is in it.
+fn may_pass(dir: &Path) -> bool {
+    // SAFETY: a NUL-terminated string that outlives the call
+    CString::new(dir.as_os_str().as_bytes()).is_ok_and(|dir| unsafe { libc::access(dir.as_ptr(), libc::X_OK) } == 0)
+}
+
+/// Who runs the program that keeps the folder with the device number `dev` (FUSE says so in its mount options).
+fn keeper(mountinfo: &str, dev: u64) -> Option<u32> {
+    let dev = format!("{}:{}", libc::major(dev), libc::minor(dev));
+    let mount = mountinfo.lines().find(|l| l.split(' ').nth(2) == Some(&dev))?;
+    mount.rsplit(' ').next()?.split(',').find_map(|o| o.strip_prefix("user_id="))?.parse().ok()
 }
 
 /// What kind of place `dir` is on: Far by its file system, Removable when it is mounted from a drive that the sidebar shows with an
@@ -237,6 +271,46 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
         let at = at.expect("nothing to flush through").metadata().unwrap();
         assert_eq!(at.dev(), std::fs::metadata(std::env::temp_dir()).unwrap().dev());
+    }
+
+    /// Such a disk below a folder that a program keeps was passed over in silence, and the original of a move went.
+    #[test]
+    fn a_disk_that_cannot_be_asked_has_all_of_them_write_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("minos-flush-below-{}", std::process::id()));
+        let (pass, shut, inside) = (d.join("pass"), d.join("shut"), d.join("shut/inside"));
+        for dir in [&pass, &inside] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let mode = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(&pass, 0o311);
+        mode(&shut, 0o600);
+        let root = File::open(&pass).is_ok();
+        let all = |tops: &[&PathBuf], own| {
+            let n = std::cell::Cell::new(0);
+            let tops: Vec<PathBuf> = tops.iter().map(|p| p.to_path_buf()).collect();
+            flush_below(&tops, own, &|| n.set(n.get() + 1)).unwrap();
+            n.get()
+        };
+        let (open, gone) = (d.clone(), d.join("gone"));
+        let got = [
+            all(&[&open, &gone], true),
+            all(&[&open, &gone], false),
+            all(&[&open, &pass, &open], true),
+            // as /boot often is: this user's program cannot have written there, another one can
+            all(&[&open, &shut, &inside], true),
+            all(&[&open, &shut, &inside], false),
+        ];
+        mode(&pass, 0o700);
+        mode(&shut, 0o700);
+        std::fs::remove_dir_all(&d).unwrap();
+        if root {
+            return eprintln!("skipped: root may open every folder");
+        }
+        assert_eq!(got, [0, 0, 1, 0, 1]);
+        let vault = "46 23 0:51 / /home/u/Vault rw shared:26 - fuse.gocryptfs /home/u/.vault rw,user_id=1000,group_id=1000\n";
+        assert_eq!((keeper(vault, libc::makedev(0, 51)), keeper(vault, libc::makedev(0, 5))), (Some(1000), None));
+        assert_eq!(keeper(MOUNTS, libc::makedev(0, 51)), None);
     }
 
     #[test]

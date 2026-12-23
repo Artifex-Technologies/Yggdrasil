@@ -27,6 +27,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::fileops;
+use crate::hidden::Draft;
+
 /// Heimdall's file tool.
 pub const SCRUB_TOOL: &str = "heimdall-scrub";
 /// Heimdall's tool that takes the hidden information out of a copy.
@@ -218,19 +221,24 @@ pub fn on_path(program: &str) -> bool {
     })
 }
 
-/// The scrubbed copy's path: "name (scrubbed).ext" beside the original, or "name (scrubbed 2).ext", 3... when that is taken.
-/// `taken` says whether a path exists (the file system, or a test's list). The name's bytes are kept as they are.
-pub fn scrubbed_path(original: &Path, taken: &dyn Fn(&Path) -> bool) -> PathBuf {
-    copy_path(original, "scrubbed", taken)
+/// The new file heimdall-scrub or heimdall-strip is to write beside `original`: hidden until it is whole.
+pub fn draft(original: &Path) -> Result<Draft, String> {
+    Draft::new(original.parent().unwrap_or(Path::new(".")), original.extension()).map_err(|e| fileops::reason(&e))
 }
 
-/// The cleaned copy's path: "name (clean).ext" beside the original, or "name (clean 2).ext", 3... when that is taken.
-pub fn clean_path(original: &Path, taken: &dyn Fn(&Path) -> bool) -> PathBuf {
-    copy_path(original, "clean", taken)
+/// The scrubbed copy's names, for the first that is free: "name (scrubbed).ext" beside the original, "name (scrubbed 2).ext", 3...
+/// The name's bytes are kept as they are.
+pub fn scrubbed_names(original: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    copy_names(original, "scrubbed")
 }
 
-/// "name (WORD).ext" beside the original, or "name (WORD 2).ext", 3... when that is taken.
-fn copy_path(original: &Path, word: &str, taken: &dyn Fn(&Path) -> bool) -> PathBuf {
+/// The cleaned copy's names, for the first that is free: "name (clean).ext" beside the original, "name (clean 2).ext", 3...
+pub fn clean_names(original: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    copy_names(original, "clean")
+}
+
+/// "name (WORD).ext" beside the original, "name (WORD 2).ext", 3...
+fn copy_names<'a>(original: &'a Path, word: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
     let dir = original.parent().unwrap_or(Path::new("."));
     let name = original.file_name().unwrap_or(OsStr::new("recording")).as_bytes();
     // the extension: after the last dot, unless the dot starts the name (".hidden") or ends it
@@ -238,13 +246,12 @@ fn copy_path(original: &Path, word: &str, taken: &dyn Fn(&Path) -> bool) -> Path
         Some(i) if i > 0 && i + 1 < name.len() => (&name[..i], &name[i..]),
         _ => (name, &b""[..]),
     };
-    let make = |n: u32| {
+    (1u32..).map(move |n| {
         let mut v = stem.to_vec();
         v.extend_from_slice(if n == 1 { format!(" ({word})") } else { format!(" ({word} {n})") }.as_bytes());
         v.extend_from_slice(ext);
         dir.join(OsString::from_vec(v))
-    };
-    (1..).map(make).find(|p| !taken(p)).expect("unbounded range")
+    })
 }
 
 /// One line heimdall-scrub prints with `--progress`.
@@ -464,18 +471,18 @@ mod tests {
 
     #[test]
     fn the_copy_is_named_beside_the_original_and_never_over_a_file() {
-        let none = |_: &Path| false;
+        let first = |s: &str| scrubbed_names(Path::new(s)).next().unwrap();
         let p = |s: &str| PathBuf::from(s);
-        assert_eq!(scrubbed_path(&p("/m/Holiday.mov"), &none), p("/m/Holiday (scrubbed).mov"));
-        assert_eq!(scrubbed_path(&p("/m/voice memo.m4a"), &none), p("/m/voice memo (scrubbed).m4a"));
-        assert_eq!(scrubbed_path(&p("/m/take.final.wav"), &none), p("/m/take.final (scrubbed).wav"), "only the last extension");
-        assert_eq!(scrubbed_path(&p("/m/.hidden"), &none), p("/m/.hidden (scrubbed)"));
-        assert_eq!(scrubbed_path(&p("/m/noext"), &none), p("/m/noext (scrubbed)"));
-        let taken = |q: &Path| [p("/m/a (scrubbed).wav"), p("/m/a (scrubbed 2).wav")].contains(&q.to_path_buf());
-        assert_eq!(scrubbed_path(&p("/m/a.wav"), &taken), p("/m/a (scrubbed 3).wav"));
+        assert_eq!(first("/m/Holiday.mov"), p("/m/Holiday (scrubbed).mov"));
+        assert_eq!(first("/m/voice memo.m4a"), p("/m/voice memo (scrubbed).m4a"));
+        assert_eq!(first("/m/take.final.wav"), p("/m/take.final (scrubbed).wav"), "only the last extension");
+        assert_eq!(first("/m/.hidden"), p("/m/.hidden (scrubbed)"));
+        assert_eq!(first("/m/noext"), p("/m/noext (scrubbed)"));
+        let then: Vec<_> = scrubbed_names(Path::new("/m/a.wav")).skip(1).take(2).collect();
+        assert_eq!(then, [p("/m/a (scrubbed 2).wav"), p("/m/a (scrubbed 3).wav")]);
         // a name that is not UTF-8 keeps its bytes
         let raw = PathBuf::from(OsString::from_vec(b"/m/\xffx.ogg".to_vec()));
-        assert_eq!(scrubbed_path(&raw, &none).as_os_str().as_bytes(), b"/m/\xffx (scrubbed).ogg");
+        assert_eq!(scrubbed_names(&raw).next().unwrap().as_os_str().as_bytes(), b"/m/\xffx (scrubbed).ogg");
     }
 
     #[test]
@@ -558,12 +565,9 @@ mod tests {
 
     #[test]
     fn the_clean_copy_is_named_beside_the_original() {
-        let none = |_: &Path| false;
-        let p = |s: &str| PathBuf::from(s);
-        assert_eq!(clean_path(&p("/m/IMG_0042.jpg"), &none), p("/m/IMG_0042 (clean).jpg"));
-        assert_eq!(clean_path(&p("/m/report.final.docx"), &none), p("/m/report.final (clean).docx"));
-        let taken = |q: &Path| q == Path::new("/m/a (clean).pdf");
-        assert_eq!(clean_path(&p("/m/a.pdf"), &taken), p("/m/a (clean 2).pdf"));
+        let names = |s| clean_names(Path::new(s)).take(2).map(|p| p.display().to_string()).collect::<Vec<_>>();
+        assert_eq!(names("/m/IMG_0042.jpg"), ["/m/IMG_0042 (clean).jpg", "/m/IMG_0042 (clean 2).jpg"]);
+        assert_eq!(names("/m/report.final.docx")[0], "/m/report.final (clean).docx");
     }
 
     #[test]
