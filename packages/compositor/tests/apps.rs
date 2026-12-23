@@ -399,6 +399,152 @@ fn a_nearly_full_drive_is_told_once_and_its_button_opens_storage() {
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 
+/// A stand-in for the security monitor's API on loopback: its list of alerts (newest first), and a wait that is answered once one
+/// more was raised.
+struct Monitor {
+    addr: String,
+    alerts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Monitor {
+    fn start() -> Monitor {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let m = Monitor { addr: l.local_addr().unwrap().to_string(), alerts: Default::default(), asked: Default::default() };
+        let (alerts, asked) = (m.alerts.clone(), m.asked.clone());
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let (alerts, asked) = (alerts.clone(), asked.clone());
+                std::thread::spawn(move || {
+                    let mut line = String::new();
+                    let _ = BufReader::new(&s).read_line(&mut line);
+                    let path = line.split_whitespace().nth(1).unwrap_or_default().to_string();
+                    asked.lock().unwrap().push(path.clone());
+                    let count = || alerts.lock().unwrap().len();
+                    let body = if let Some(q) = path.strip_prefix("/v1/alerts/wait") {
+                        let after = q.strip_prefix("?after=").and_then(|q| q.split('&').next()?.parse().ok());
+                        let until = Instant::now() + Duration::from_secs(55);
+                        while Some(count()) == after && Instant::now() < until {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        format!("{{\"seq\":{}}}", count())
+                    } else {
+                        format!("[{}]", alerts.lock().unwrap().iter().rev().cloned().collect::<Vec<_>>().join(","))
+                    };
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                });
+            }
+        });
+        m
+    }
+
+    fn raise(&self, severity: &str, detector: &str, summary: &str) {
+        let mut a = self.alerts.lock().unwrap();
+        let time = format!("2026-12-20T08:00:{:02}Z", a.len());
+        a.push(format!(
+            r#"{{"time":"{time}","detector_id":"{detector}","severity":"{severity}","summary":"{summary}","event_kind":"x","event_text":"x"}}"#
+        ));
+    }
+
+    /// How often the list was read.
+    fn reads(&self) -> usize {
+        self.asked.lock().unwrap().iter().filter(|p| p.starts_with("/v1/alerts?")).count()
+    }
+}
+
+/// YGG-536: critical alerts raised while this account was not signed in pop up once at the sign-in, several as one that opens the
+/// security page; what was there at the very first sign-in, a warning, and what popped up before stay silent.
+#[test]
+fn critical_alerts_from_before_the_sign_in_pop_up_once() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(240, "alerts from before the sign-in");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let bus = Bus::start(&comp.dir);
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    let no_system_bus = format!("unix:path={}/no-system-bus", comp.dir.display());
+    let monitor = Monitor::start();
+    let fixture = comp.dir.join("fixture.json");
+    std::fs::write(&fixture, format!(r#"{{"monitor": "{}"}}"#, monitor.addr)).unwrap();
+    let (bin, opened) = (comp.dir.join("bin"), comp.dir.join("opened"));
+    std::fs::create_dir_all(&bin).unwrap();
+    let settings = bin.join("yggdrasil-settings");
+    std::fs::write(&settings, format!("#!/bin/sh\necho \"$@\" >> {}\n", opened.display())).unwrap();
+    std::fs::set_permissions(&settings, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin", bin.display());
+    let env = [
+        ("YGGDRASIL_A11Y", "off"),
+        ("XDG_CURRENT_DESKTOP", "Yggdrasil"),
+        ("PATH", path.as_str()),
+        ("YGGDRASIL_PANEL_FIXTURE", fixture.to_str().unwrap()),
+        ("DBUS_SYSTEM_BUS_ADDRESS", no_system_bus.as_str()),
+    ];
+    let toast = |c: &Compositor| layer(&c.layers(), "yggdrasil-toast").filter(|l| l.size.0 > 0).cloned();
+    let kept = || std::fs::read_to_string(comp.dir.join("home/.local/state/yggdrasil/notifications.json")).unwrap_or_default();
+    let sign_in = || {
+        let before = monitor.reads();
+        let mut p = App::start(&comp, &panel, Some(&bus), &env);
+        wait_for(&comp, &mut p, 60, "the bar", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|x| x.size.0 > 0));
+        wait_for(&comp, &mut p, 20, "the list of alerts read", |_| monitor.reads() > before);
+        p
+    };
+    let sign_out = |p: App| {
+        drop(p);
+        comp.wait(10, "the panel gone", |c| layer(&c.layers(), "yggdrasil-panel").is_none());
+    };
+    let silent = |p: &App, what: &str| {
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            assert!(toast(&comp).is_none(), "{what}: {} {}", kept(), p.log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    monitor.raise("critical", "remote-access", "there before this account's first sign-in");
+    let p = sign_in();
+    silent(&p, "the very first sign-in");
+    sign_out(p);
+
+    monitor.raise("critical", "file-watch", "a new file appeared in a watched folder: /etc/made-up");
+    monitor.raise("warning", "connection-watch", "a warning");
+    monitor.raise("critical", "limbo-guest", "guest made-up started with no firewall policy applied first");
+    let mut p = sign_in();
+    wait_for(&comp, &mut p, 10, "the pop-up", |c| toast(c).is_some());
+    let t = toast(&comp).unwrap();
+    // the pointer on the card holds it
+    comp.must(&format!("pointer {} {}", t.at.0 + 100, t.at.1 + t.size.1 - 29));
+    comp.wait(10, "one notification", |_| kept().matches("raised earlier").count() == 1);
+    assert!(kept().contains("2 critical alerts, raised earlier"), "{}", kept());
+    std::thread::sleep(Duration::from_millis(500));
+    keep_shot(&comp.screenshot("HEADLESS-1"), "alerts-from-before-several");
+    comp.must("click");
+    let asked = || std::fs::read_to_string(&opened).unwrap_or_default();
+    comp.wait(10, "Settings asked for a page", |_| asked().ends_with('\n'));
+    assert_eq!(asked(), "security:monitor\n");
+    wait_for(&comp, &mut p, 10, "the pop-up gone", |c| toast(c).is_none());
+    sign_out(p);
+
+    // the panel starts again; then one is raised while it runs, and it is known at the next start too
+    let mut p = sign_in();
+    silent(&p, "announced twice");
+    monitor.raise("critical", "crossview", "a process that hides itself");
+    wait_for(&comp, &mut p, 10, "a pop-up while signed in", |c| toast(c).is_some());
+    comp.wait(10, "kept", |_| kept().contains("Critical · crossview"));
+    sign_out(p);
+    let p = sign_in();
+    silent(&p, "announced twice");
+    sign_out(p);
+
+    // a single one is itself
+    monitor.raise("critical", "remote-access", "made-up is a remote-access tool the owner has not approved");
+    let mut p = sign_in();
+    wait_for(&comp, &mut p, 10, "the pop-up of one", |c| toast(c).is_some());
+    comp.wait(10, "its words", |_| kept().contains("Critical · remote-access · raised earlier"));
+    std::thread::sleep(Duration::from_millis(500));
+    keep_shot(&comp.screenshot("HEADLESS-1"), "alerts-from-before-one");
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
 /// YGG-320: while a full-screen window (a game's stand-in) has the focus, a notification is kept without a pop-up and without its
 /// sound, and a pop-up on screen when it goes full screen is put away; a critical one and a question that waits for an answer
 /// come all the same, with their sound. Leaving full screen shows nothing old and keeps a question that is still up. A game on

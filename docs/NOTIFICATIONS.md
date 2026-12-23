@@ -17,8 +17,8 @@ Yggdrasil's own notification service lives in the panel (`packages/panel/src/not
   the x puts it away but keeps it in the list.
 - **Security alerts** (Heimdall's, or any security monitor's: the OS's `security` integration, docs/INTEGRATIONS.md) arrive as
   notifications under its name (from its local API's `GET /v1/alerts/wait`, [PANEL.md](PANEL.md); warnings and critical by default).
-  A blocked app that connected opens its page in Settings > Apps when clicked. What is already in Heimdall's list when the
-  panel starts is not announced.
+  A blocked app that connected opens its page in Settings > Apps when clicked. Of what is already in Heimdall's list when I sign
+  in, only critical alerts I was not told of yet pop up, once ("Critical alerts from before the sign-in", below).
 - **Clear all** (and a small x on a group or a notification when the pointer is on it).
 
 ## Where it shows (Settings > Appearance > Notifications)
@@ -125,12 +125,33 @@ and Storage itself for another drive; a click on the notification does the same.
   (`a_nearly_full_drive_is_told_once_and_its_button_opens_storage` in `packages/compositor/tests/apps.rs`): the pop-up at
   sign-in, its button, and no pop-up at the next sign-in.
 
+## Critical alerts from before the sign-in
+A critical alert raised while this account was not signed in pops up at the next sign-in (YGG-536): one as itself, with "raised
+earlier" in its title; several as one, "3 critical alerts, raised earlier", which opens Settings > Security > Heimdall. Warnings and
+the rest stay in Heimdall's list there, as before.
+- **Once.** The panel keeps which critical alerts this account knows in `~/.local/state/yggdrasil/security-alerts.json` (hashes of
+  what they say, no words of theirs). A restart of the panel or the compositor, or the next sign-in, does not announce them again.
+- **No clock.** An alert is known by what it says, not by its time. A changed clock makes none of them new, and neither does a
+  Heimdall that starts again and raises its old alerts once more. Heimdall's alert file and its rotation play no part: the panel
+  reads the list from Heimdall's API.
+- **The very first start** (no file yet) announces nothing: what is there then is taken as known. So does switching the pop-ups on
+  after they were off since the sign-in.
+- **Settled ones stay silent:** an alert that is no longer in Heimdall's list, and one about a file that Heimdall held and I judged
+  good since (`GET /v1/quarantine` says "released"). Heimdall has no "done" for its other alerts.
+- **The same words again** count as the same alert until a session of ten minutes or more has gone by in which Heimdall's list did
+  not have them. After that they pop up again.
+- Heimdall keeps its list in memory (the last 500 alerts). What it raised before the computer or Heimdall itself was restarted is
+  not in it any more, so it cannot pop up afterwards; it is in Heimdall's log.
+- Tested in `packages/panel/src/notify.rs` with made-up alerts, and on the headless compositor with a stand-in for Heimdall's API
+  (`critical_alerts_from_before_the_sign_in_pop_up_once` in `packages/compositor/tests/apps.rs`).
+
 ## Known limitations
 - A reply is typed on the pop-up only: the kept list (Fylgja's section, the pane and the Windows-style notification centre)
   shows no reply field, as it shows no buttons either.
 - A question's pop-up goes after 7 s as any other does (it stays while the pointer is on it), and the kept list has no buttons, so
   it can be answered only while the pop-up is there.
-- Heimdall's alerts can show twice when Heimdall replays its session's alerts after a restart.
+- A warning from an earlier session can show again when Heimdall restarts and raises it once more while I am signed in. A critical
+  one can too, more than ten minutes after the sign-in.
 - A notification sent while I am signed in on a text console alone (no desktop session) is neither shown nor kept: the panel,
   which keeps them, runs only in a graphical session.
 - A drive on USB that never leaves the computer (a backup disk) is not looked at: it cannot be told from a stick.
