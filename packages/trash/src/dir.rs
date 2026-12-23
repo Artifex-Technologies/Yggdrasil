@@ -13,6 +13,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
+use crate::turn::Turn;
+
 /// Folders nested deeper than this are left alone: every level holds a handle and a part of the stack.
 const DEPTH: usize = 400;
 
@@ -54,6 +56,8 @@ pub struct Meta {
     /// download can carry its server's old mtime, never an old ctime).
     pub changed: i64,
     pub(crate) modified: i64,
+    /// Its length, and what its content's time has beyond the second.
+    fine: (u64, u32),
 }
 
 impl Meta {
@@ -66,6 +70,14 @@ impl Meta {
     /// Whether it is `other` and holds the same, though another name of it was moved or removed (which changes its ctime).
     pub fn same_content(&self, other: &Meta) -> bool {
         self.same(other) && (self.bytes, self.modified) == (other.bytes, other.modified)
+    }
+
+    /// Whether it is still what it was when somebody was asked about it. FAT and cloud folders give a file a new number at will, and
+    /// some drives do not know when it was made: there its length and time tell.
+    fn still(&self, was: &Meta) -> bool {
+        let made = |m: &Meta| (m.born, m.folder, m.file);
+        let content = |m: &Meta| (m.modified, m.fine);
+        made(self) == made(was) && (self.born != (0, 0) && self.id == was.id || content(self) == content(was))
     }
 
     /// It has other names, here or elsewhere.
@@ -237,6 +249,7 @@ impl Dir {
             born: if born { (s.stx_btime.tv_sec, s.stx_btime.tv_nsec) } else { (0, 0) },
             changed: s.stx_mtime.tv_sec.max(s.stx_ctime.tv_sec),
             modified: s.stx_mtime.tv_sec,
+            fine: (s.stx_size, s.stx_mtime.tv_nsec),
         })
     }
 
@@ -270,13 +283,33 @@ impl Dir {
         Ok(unsafe { File::from_raw_fd(fd) })
     }
 
-    /// Moves `name` into the folder `to` as `new`, never over anything there (`RENAME_NOREPLACE`).
+    /// Moves `name` into the folder `to` as `new`, never over anything there.
     pub fn move_to(&self, name: &OsStr, to: &Dir, new: &OsStr) -> io::Result<()> {
+        self.move_in(&to.turn()?, name, to, new)
+    }
+
+    /// The same in a turn on the drive of `to` that somebody has. The kernel does it in one step (`RENAME_NOREPLACE`) on the disks'
+    /// own file systems, FAT and exFAT among them. NTFS through ntfs-3g, network folders and most that a program keeps do not know
+    /// that step, which does not mean that the name is free: there the turn keeps every other Minos out between the look and the
+    /// rename. What another program or another computer puts there in that moment is replaced, of folders only an empty one.
+    pub fn move_in(&self, _turn: &Turn, name: &OsStr, to: &Dir, new: &OsStr) -> io::Result<()> {
         match self.rename(name, to, new, libc::RENAME_NOREPLACE) {
-            // NTFS through ntfs-3g, network and cloud folders do not know the flag
-            Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) => self.take_and_move(name, to, new),
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) => self.look_and_move(name, to, new),
             r => r,
         }
+    }
+
+    pub(crate) fn look_and_move(&self, name: &OsStr, to: &Dir, new: &OsStr) -> io::Result<()> {
+        match to.meta(new) {
+            Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.rename(name, to, new, 0),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The turn on the drive that this folder is on.
+    pub fn turn(&self) -> io::Result<Turn> {
+        Turn::at(&self.me())
     }
 
     fn rename(&self, name: &OsStr, to: &Dir, new: &OsStr, flags: libc::c_uint) -> io::Result<()> {
@@ -285,30 +318,23 @@ impl Dir {
         done(unsafe { libc::renameat2(self.0.as_raw_fd(), a.as_ptr(), to.0.as_raw_fd(), b.as_ptr(), flags) })
     }
 
-    /// [`Dir::move_to`] where the file system cannot promise to replace nothing: an empty file or folder takes the name, which
-    /// fails when the name is taken, and the move then replaces that.
-    pub(crate) fn take_and_move(&self, name: &OsStr, to: &Dir, new: &OsStr) -> io::Result<()> {
-        let folder = self.meta(name)?.folder;
-        if folder {
-            let n = c(new)?;
-            // SAFETY: a NUL-terminated name in a folder that is held open
-            done(unsafe { libc::mkdirat(to.0.as_raw_fd(), n.as_ptr(), 0o700) })?;
-        } else {
-            to.write_new(new, b"")?;
-        }
-        let taken = to.meta(new)?;
-        self.rename(name, to, new, 0).inspect_err(|_| {
-            if to.meta(new).is_ok_and(|m| m.same(&taken)) {
-                let _ = to.unlink(new, if folder { libc::AT_REMOVEDIR } else { 0 });
-            }
-        })
-    }
-
     /// Takes the name of a file, or with `AT_REMOVEDIR` of an empty folder, out of it.
     pub(crate) fn unlink(&self, name: &OsStr, flags: libc::c_int) -> io::Result<()> {
         let n = c(name)?;
         // SAFETY: a NUL-terminated name in a folder that is held open
         done(unsafe { libc::unlinkat(self.0.as_raw_fd(), n.as_ptr(), flags) })
+    }
+
+    /// Removes `name` for good, as [`Sweep::remove`], when it still is what it `was`; the first thing that could not be removed is
+    /// the error.
+    pub fn remove(&self, name: &OsStr, was: Option<Meta>) -> io::Result<()> {
+        let mut go = || true;
+        let mut s = Sweep { was, ..Sweep::new(&mut go) };
+        s.remove(self, name);
+        match s.left.first() {
+            None => Ok(()),
+            Some(l) => Err(io::Error::new(l.kind, format!("{}: {}", l.path.display(), l.why))),
+        }
     }
 
     /// Gives the owner's rights on this folder back, when it is this user's: Windows does so for read-only items too.
@@ -365,6 +391,8 @@ pub struct Sweep<'a> {
     pub keep: Keep,
     /// The files that lost a name here and have others: that alone made them "changed".
     pub shared: HashSet<FileId>,
+    /// What the next [`Sweep::remove`] is about: another one that has the name by now stays.
+    pub was: Option<Meta>,
     /// How many entries stay, for whichever reason: a folder with one in it stays too.
     stays: u64,
     stopped: bool,
@@ -381,6 +409,7 @@ impl<'a> Sweep<'a> {
             left_count: 0,
             keep: &[],
             shared: HashSet::new(),
+            was: None,
             stays: 0,
             stopped: false,
             at: PathBuf::new(),
@@ -421,12 +450,17 @@ impl<'a> Sweep<'a> {
             self.stays += 1;
             return Ok(());
         }
+        let was = self.was.take();
+        let turn = was.map(|_| dir.turn()).transpose()?;
         // a name can become something else between the look and the step (a file a folder, a folder a link): looked at again
         for _ in 0..5 {
             let meta = match dir.meta(name) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
                 r => r?,
             };
+            if was.is_some_and(|was| !meta.still(&was)) {
+                return Err(io::Error::other("it is another one by now, so it stays"));
+            }
             if !meta.folder {
                 match dir.unlink(name, 0) {
                     Ok(()) if meta.shared() => {
@@ -443,6 +477,8 @@ impl<'a> Sweep<'a> {
                 Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) => continue,
                 r => r?,
             };
+            // from here on it is the folder that is held open, whatever gets its name; and it can take long
+            drop(turn);
             if depth == DEPTH {
                 return Err(io::Error::other("its folders are nested too deep"));
             }
@@ -501,13 +537,7 @@ pub fn remove_tree(path: &Path) -> io::Result<()> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let dir = Dir::root(parent)?;
     dir.meta(name)?;
-    let mut go = || true;
-    let mut s = Sweep::new(&mut go);
-    s.remove(&dir, name);
-    match s.left.first() {
-        None => Ok(()),
-        Some(l) => Err(io::Error::new(l.kind, format!("{}: {}", l.path.display(), l.why))),
-    }
+    dir.remove(name, None)
 }
 
 /// How much room something takes, as the disk would give it back.

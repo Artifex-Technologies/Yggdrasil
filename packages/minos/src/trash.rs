@@ -13,7 +13,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use yggdrasil_trash::dir::{why, Dir};
-use yggdrasil_trash::{drive_roots, drive_top, trash_items, Bin};
+use yggdrasil_trash::{drive_roots, drive_top, Asked, Bin};
 
 use crate::fileops::{self, items_word};
 use crate::flush::{self, Kind};
@@ -25,7 +25,7 @@ pub struct Trashed {
     /// The trashes they went to, and how many each took.
     pub taken: Vec<(PathBuf, usize)>,
     /// What no trash takes, by the reason. It is still where it was: the user is asked whether it is to go for good.
-    pub refused: Vec<(NoTrash, Vec<PathBuf>)>,
+    pub refused: Vec<(NoTrash, Vec<Asked>)>,
     /// What stays, and why.
     pub failed: Vec<String>,
 }
@@ -136,9 +136,10 @@ impl Trashed {
     }
 
     fn refuse(&mut self, no: NoTrash, items: &[PathBuf]) {
+        let asked = items.iter().cloned().map(Asked::about);
         match self.refused.iter_mut().find(|(r, _)| *r == no) {
-            Some((_, all)) => all.extend_from_slice(items),
-            None => self.refused.push((no, items.to_vec())),
+            Some((_, all)) => all.extend(asked),
+            None => self.refused.push((no, asked.collect())),
         }
     }
 }
@@ -210,7 +211,10 @@ impl Elsewhere {
 pub fn elsewhere(tops: &[PathBuf]) -> Vec<Elsewhere> {
     let mut seen = HashSet::new();
     let mut new = |root: &Path| std::fs::metadata(root).is_ok_and(|m| seen.insert((m.dev(), m.ino())));
-    let found = tops.iter().flat_map(|top| drive_roots(top)).map(|root| Elsewhere { items: trash_items(&root).len(), root });
+    let found = tops
+        .iter()
+        .flat_map(|top| drive_roots(top))
+        .map(|root| Elsewhere { items: Bin::at(&root).map_or(0, |bin| bin.names().len()), root });
     found.filter(|e| e.items > 0 && new(&e.root)).collect()
 }
 
@@ -245,8 +249,8 @@ pub fn status(t: &Trashed, trash: &str) -> String {
 }
 
 /// Why the user is asked about what no trash took: "STICK has no Trash."
-pub fn why_asked(refused: &[(NoTrash, Vec<PathBuf>)], trash: &str) -> String {
-    let one = |(no, _): &(NoTrash, Vec<PathBuf>)| match no {
+pub fn why_asked(refused: &[(NoTrash, Vec<Asked>)], trash: &str) -> String {
+    let one = |(no, _): &(NoTrash, Vec<Asked>)| match no {
         NoTrash::Removable(top) => format!("{} has no {trash}.", places::drive_name(top)),
         NoTrash::Unusable(None, why) => format!("The {trash} cannot be used: {why}."),
         NoTrash::Unusable(Some(top), why) => format!("The {trash} on {} cannot be used: {why}.", places::drive_name(top)),
@@ -364,7 +368,7 @@ mod tests {
         let t = Tmp::new("stick");
         let items = [t.file("stick/a.txt"), t.file("stick/docs/b.txt")];
         let r = to_trash_on(&t, &items, &t.home());
-        assert_eq!(r.refused, [(NoTrash::Removable(t.0.join("stick")), items.to_vec())]);
+        assert_eq!(r.refused, [(NoTrash::Removable(t.0.join("stick")), items.map(Asked::about).to_vec())]);
         assert!(r.taken.is_empty() && r.failed.is_empty());
         assert_eq!(names(&t.0.join("stick")), ["a.txt", "docs"], "nothing is made there");
         assert_eq!(why_asked(&r.refused, "Trash"), "stick has no Trash.");
@@ -380,7 +384,7 @@ mod tests {
         symlink(t.0.join("home/other"), t.0.join("linked").join(&own)).unwrap();
         let r = to_trash_on(&t, std::slice::from_ref(&a), &t.home());
         let why = "it is a link to somewhere else".to_string();
-        assert_eq!(r.refused, [(NoTrash::Unusable(Some(t.0.join("linked")), why), vec![a.clone()])]);
+        assert_eq!(r.refused, [(NoTrash::Unusable(Some(t.0.join("linked")), why), vec![Asked::about(a.clone())])]);
         assert_eq!(why_asked(&r.refused, "Recycle Bin"), "The Recycle Bin on linked cannot be used: it is a link to somewhere else.");
         assert!(a.exists() && names(&t.0.join("home/other")) == ["keep"] && !t.home().exists());
         if uid() != 0 {
@@ -389,7 +393,7 @@ mod tests {
             mode(&t.0.join("data"), 0o555);
             let r = to_trash_on(&t, std::slice::from_ref(&b), &t.home());
             mode(&t.0.join("data"), 0o755);
-            assert_eq!(r.refused, [(NoTrash::Unusable(Some(t.0.join("data")), "permission denied".into()), vec![b.clone()])]);
+            assert_eq!(r.refused, [(NoTrash::Unusable(Some(t.0.join("data")), "permission denied".into()), vec![Asked::about(b.clone())])]);
             assert!(b.exists() && !t.home().exists());
             // what cannot be deleted at all is no question
             let c = t.file("stick/locked/c.txt");

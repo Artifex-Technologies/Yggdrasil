@@ -25,6 +25,7 @@ use minos_core::cloud::{self, Badge, Link, Report};
 use minos_core::columns::{self, ListColumn};
 use minos_core::commandbar;
 use minos_core::devices;
+use minos_core::fileops::{self, Asked};
 use minos_core::grouping::{self, GroupBy};
 use minos_core::hidden::Draft;
 use minos_core::later;
@@ -37,7 +38,7 @@ use minos_core::search::{display_relative, Search};
 use minos_core::state::{
     preview_width_for, sidebar_width_for, SavedTab, State, ViewMode, GALLERY_SIZES, PREVIEW_MAX, PREVIEW_MIN, SIDEBAR_MAX, SIDEBAR_MIN,
 };
-use minos_core::{expand_address, fileops, trash, History, Tab};
+use minos_core::{expand_address, trash, History, Tab};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use theme::{palette_for, Palette};
 use yggdrasil_ui::sysicon;
@@ -114,13 +115,6 @@ fn probe(ui: &egui::Ui, id: &str, path: &Path, stamp: (u64, Option<std::time::Sy
             });
             None
         }
-    }
-}
-
-/// A copy that was finished just when its job was stopped goes too (an unfinished one went by itself, see `Draft`).
-fn drop_finished_copy(copy: Option<&PathBuf>, stopped: bool) {
-    if let Some(copy) = copy.filter(|_| stopped).cloned() {
-        std::thread::spawn(move || std::fs::remove_file(copy));
     }
 }
 
@@ -408,11 +402,11 @@ fn beside(input: &Path) -> Result<(), String> {
 /// What is asked before something is deleted for good. Only what was there or chosen when asking goes.
 enum TrashAsk {
     /// All that the trash at this place holds.
-    Empty(PathBuf, Vec<PathBuf>),
+    Empty(PathBuf, Vec<Asked>),
     /// Chosen items of the trash at this place.
-    Items(PathBuf, Vec<PathBuf>),
+    Items(PathBuf, Vec<Asked>),
     /// What no trash takes, and why.
-    NoTrash(String, Vec<PathBuf>),
+    NoTrash(String, Vec<Asked>),
 }
 
 /// Said when what is inside an archive is to be deleted.
@@ -3026,7 +3020,7 @@ impl App {
         let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let start = move || {
             beside(&input)?;
-            let draft = privacy::draft(&input)?;
+            let draft = Draft::new(privacy::scrubbed_names(&input)).map_err(|e| fileops::reason(&e))?;
             privacy::Running::start(&input, draft.path()).map(|r| (r, draft, input))
         };
         let c = ctx.clone();
@@ -3066,8 +3060,8 @@ impl App {
         for (i, job) in self.scrubs.iter_mut().enumerate() {
             if job.result.is_none() {
                 if let Ok(r) = job.rx.try_recv() {
-                    drop_finished_copy(r.as_ref().ok(), job.stopped);
-                    let r = if job.stopped { Err("Stopped".to_string()) } else { r };
+                    // one that was finished just before Stop is saved, and says so
+                    let r = r.map_err(|e| if job.stopped { "Stopped".into() } else { e });
                     status = Some(match &r {
                         Ok(p) => format!("Scrubbed copy saved: {}", p.file_name().unwrap_or_default().to_string_lossy()),
                         Err(e) => format!("Scrubbing {} failed: {e}", job.name),
@@ -3148,7 +3142,7 @@ impl App {
         let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let start = move || {
             beside(&input)?;
-            let draft = privacy::draft(&input)?;
+            let draft = Draft::new(privacy::clean_names(&input)).map_err(|e| fileops::reason(&e))?;
             privacy::Stripping::start(&input, draft.path()).map(|r| (r, draft, input))
         };
         let c = ctx.clone();
@@ -3212,7 +3206,7 @@ impl App {
                 p.store(v, std::sync::atomic::Ordering::Relaxed);
                 c.request_repaint();
             };
-            let draft = Draft::new(&parent, Some(format.ext().as_ref())).map_err(|e| fileops::reason(&e));
+            let draft = Draft::new(fileops::candidates(&parent, &n)).map_err(|e| fileops::reason(&e));
             let made = draft.and_then(|draft| match archive::create(draft.path(), &paths, format, &mut on) {
                 Ok(()) => draft.place(fileops::candidates(&parent, &n)).map_err(|e| fileops::reason(&e)),
                 Err(e) => Err(draft.unnamed(e)),
@@ -3275,8 +3269,7 @@ impl App {
         for (i, job) in self.strips.iter_mut().enumerate() {
             if job.result.is_none() {
                 if let Ok(r) = job.rx.try_recv() {
-                    drop_finished_copy(r.as_ref().ok().and_then(|s| s.wrote.as_ref()), job.stopped);
-                    let r = if job.stopped { Err("Stopped".to_string()) } else { r };
+                    let r = r.map_err(|e| if job.stopped { "Stopped".into() } else { e });
                     status = Some(match &r {
                         Ok(privacy::Stripped { wrote: Some(p), .. }) => {
                             format!("Clean copy saved: {}", p.file_name().unwrap_or_default().to_string_lossy())
@@ -3500,11 +3493,13 @@ impl App {
     }
 
     /// Ask before items of a trash are deleted for good (once; a single item is named).
-    fn ask_delete_for_good(&mut self, items: Vec<PathBuf>) {
+    fn ask_delete_for_good(&mut self, ctx: &egui::Context, items: Vec<PathBuf>) {
         if items.iter().any(|p| archive::inside(p)) {
             self.status = IN_ARCHIVE_STAYS.into();
         } else if let Some(root) = items.first().and_then(|p| fileops::trash_of(p)) {
-            self.trash_ask = Some(TrashAsk::Items(root, items));
+            let look = move || items.into_iter().map(Asked::about).collect();
+            let what = format!("Looking into the {}", trash::name(&root, self.st.layout.trash_name()));
+            self.ask_drive(ctx, &what, look, move |app, items| app.trash_ask = Some(TrashAsk::Items(root, items)));
         }
     }
 
@@ -3512,8 +3507,8 @@ impl App {
     fn trash_ask_dialog(&mut self, ctx: &egui::Context) {
         let Some(ask) = &self.trash_ask else { return };
         let trash = self.st.layout.trash_name();
-        let chosen = |items: &[PathBuf]| {
-            let name = items.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy());
+        let chosen = |items: &[Asked]| {
+            let name = items.first().and_then(|i| i.path.file_name()).map(|n| n.to_string_lossy());
             delete_question(items.len(), name.as_deref())
         };
         let (title, lines) = match ask {
@@ -4143,9 +4138,9 @@ impl App {
                 }
                 // Delete and the trash button in the trash itself delete for good
                 Action::Trash(paths) if !paths.is_empty() && paths.iter().all(|p| in_trash(p) || in_trash_tree(p)) => {
-                    self.ask_delete_for_good(paths)
+                    self.ask_delete_for_good(ctx, paths)
                 }
-                Action::DeleteForGood(paths) => self.ask_delete_for_good(paths),
+                Action::DeleteForGood(paths) => self.ask_delete_for_good(ctx, paths),
                 Action::Restore(paths) => {
                     if let Some(root) = paths.first().and_then(|p| fileops::trash_of(p)) {
                         let what = format!("Restoring from the {}", trash::name(&root, self.st.layout.trash_name()));

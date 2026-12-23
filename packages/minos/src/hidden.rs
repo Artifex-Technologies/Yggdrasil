@@ -1,4 +1,5 @@
-//! Minos's own hidden files: what is written beside another file, to take the place of that one or a free name once it is whole.
+//! Minos's own hidden files and folders: what is written beside another file, to take the place of that one or a free name once it is
+//! whole.
 //!
 //! Each has a name that no other run of Minos gives, so none writes to, deletes or puts in place what is another's. The name says
 //! whose it is as well: `.minos-tmp-COMPUTER-START-ROOM-PROCESS-SINCE-NUMBER`. By that alone is what a killed Minos left told from
@@ -102,12 +103,12 @@ pub(crate) fn path(dir: &Path, ext: Option<&OsStr>) -> io::Result<PathBuf> {
     Ok(dir.join(name))
 }
 
-/// Deletes the hidden files in `dir` that runs of Minos left which are over: they were killed, or the drive was pulled out.
+/// Deletes what runs of Minos left hidden in `dir` which are over: they were killed, or the drive was pulled out.
 pub(crate) fn clean(dir: &Path) {
     let (Ok(me), Ok(entries)) = (Maker::me(), std::fs::read_dir(dir)) else { return };
     for e in entries.flatten() {
         if e.file_name().to_str().and_then(Maker::of).is_some_and(|maker| maker.over(me)) {
-            let _ = std::fs::remove_file(e.path());
+            let _ = fileops::remove_tree(&e.path());
         }
     }
 }
@@ -117,10 +118,13 @@ pub(crate) fn clean(dir: &Path) {
 pub struct Draft(PathBuf);
 
 impl Draft {
-    /// One in `dir`, ending in `.ext`, which programs go by. The program is to make it.
-    pub fn new(dir: &Path, ext: Option<&OsStr>) -> io::Result<Self> {
+    /// One beside the first of `names` that is free now, with the ending of that, which programs go by. The program is to make it. A
+    /// name that the drive cannot have is an error here, and not when all the work is done.
+    pub fn new(names: impl Iterator<Item = PathBuf>) -> io::Result<Self> {
+        let name = fileops::free_now(names)?;
+        let dir = name.parent().unwrap_or(Path::new("/"));
         clean(dir);
-        path(dir, ext).map(Self)
+        path(dir, name.extension()).map(Self)
     }
 
     pub fn path(&self) -> &Path {
@@ -180,14 +184,20 @@ pub(crate) mod tests {
         for p in [&mine].into_iter().chain(&theirs).chain(&no).chain(&odd) {
             std::fs::write(p, "x").unwrap();
         }
+        // what was unpacked, or restored onto another drive: one of this run, one at work on another computer in the same folder
+        let folders = [other.clone(), Maker { computer: 1, ..other.clone() }].map(|m| d.join(m.name(6)));
+        folders.iter().for_each(|f| std::fs::create_dir_all(f.join("deep/er")).unwrap());
+        // a link is only a link
+        std::os::unix::fs::symlink(&folders[1], d.join(other.name(7))).unwrap();
         let there = || std::fs::read_dir(&d).unwrap().count();
         clean(&d);
-        assert_eq!(there(), 11, "nothing of a run that goes on");
+        assert_eq!(there(), 14, "nothing of a run that goes on");
         child.kill().unwrap();
         child.wait().unwrap();
         clean(&d);
-        assert_eq!(there(), 8);
+        assert_eq!(there(), 9);
         assert!(!theirs.iter().any(|p| p.exists()));
+        assert_eq!(folders.map(|f| f.join("deep/er").exists()), [false, true]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -196,14 +206,17 @@ pub(crate) mod tests {
         let d = std::env::temp_dir().join(format!("minos-draft-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("a.zip"), "theirs").unwrap();
-        let ext = Some(OsStr::new("zip"));
-        let (one, two) = (Draft::new(&d, ext).unwrap(), Draft::new(&d, ext).unwrap());
-        assert!(one.path() != two.path() && one.path().extension() == ext);
+        let names = || fileops::candidates(&d, "a.zip");
+        let (one, two) = (Draft::new(names()).unwrap(), Draft::new(names()).unwrap());
+        assert!(one.path() != two.path() && one.path().parent() == Some(&d) && one.path().extension() == Some(OsStr::new("zip")));
         std::fs::write(one.path(), "one").unwrap();
         std::fs::write(two.path(), "two").unwrap();
         assert_eq!(one.unnamed(format!("{}: No space left", one.path().display())), "the new file: No space left");
-        assert_eq!(one.place(fileops::candidates(&d, "a.zip")).unwrap(), d.join("a (2).zip"));
+        assert_eq!(one.place(names()).unwrap(), d.join("a (2).zip"));
         drop(two);
+        // it was heard of when a big archive had been made for nothing
+        let long = format!("{}.zip", "n".repeat(252));
+        assert_eq!(Draft::new(fileops::candidates(&d, &long)).err().map(|e| e.kind()), Some(io::ErrorKind::InvalidFilename));
         let mut there: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
         there.sort();
         assert_eq!(there, ["one", "theirs"]);

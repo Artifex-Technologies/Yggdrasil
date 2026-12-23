@@ -30,7 +30,8 @@ Share is greyed: the system has no file sharing service. In the trash folder the
 (**Empty Recycle Bin** in the Windows-style layout) stands in its place while the trash holds something, and so does the same
 entry in the right-click menu of the empty area of the list (nothing is made or pasted in the trash). It asks once ("Delete N
 items for good? This cannot be undone", Cancel chosen first), then deletes the items that were in the trash when it asked
-(the N in the question; something trashed while it asks stays) and their records (`Trash/files`, `Trash/info`) in the
+(the N in the question; something trashed while it asks stays, also when it has the name of one that another window put back
+meanwhile) and their records (`Trash/files`, `Trash/info`) in the
 background; an item that cannot be deleted is named in the status line and the rest still goes. A record left without its item
 is removed too, once it is older than a minute (the record of an item being trashed at that moment is written before the item
 arrives, so a younger one is left alone); names that are not UTF-8 find their record byte for byte. `minos
@@ -38,18 +39,18 @@ trash: --empty-trash` (the dock's Empty Trash) shows only a small pop-up with th
 chosen first), loads no file window, and on OK deletes the counted items with the same code; when something could not be
 deleted, the pop-up stays open, names each item with the reason, and **OK** closes it. In the trash, **Delete** (the key, the
 trash button on the bar and the right-click entry) deletes the selected items for good after one ask in the same style (Cancel
-chosen first; "Delete N items for good? This cannot be undone", and one item is named), removing each item and its record;
+chosen first; "Delete N items for good? This cannot be undone", and one item is named), removing each item and its record (what has
+its name by then and is not what I was asked about stays, and the status line says so);
 links are removed as links, never followed, and a `files` or `info` folder that is itself a link is refused. A read-only item (a folder without the write bit, or without read or search permission, that you own) is deleted too: the permission is given back to that folder first, only inside `Trash/files` and never through a link; a folder owned by someone else is named with its owner and left. **Restore** (a
 button on the bar and an entry in the right-click menu, there only: elsewhere it is not shown) puts each selected item back
 where its `Trash/info/<name>.trashinfo` says (`Path=`, percent-decoded; a relative one is against the top of the trash's own drive, as the
 freedesktop trash specification has it), makes missing folders on the way and removes the record after each
-success. The move is one step the kernel makes only if the place is free (`renameat2` with `RENAME_NOREPLACE`), so a file
-created there a moment earlier is never replaced; the conflict is named in the status line, the item stays in the trash and the
-others carry on; any other failure is named the same way. When the place is on another filesystem than the trash, the item is
-copied into a private hidden folder next to the place (`.minos-restore-…`; files, folders with what is in them, links kept as
+success. The move never replaces anything (see "A new name never replaces a file" below); the conflict is named in the status line,
+the item stays in the trash and the others carry on; any other failure is named the same way. When the place is on another filesystem than the trash, the item is
+copied into a private hidden folder next to the place (`.minos-tmp-…`; files, folders with what is in them, links kept as
 links, permissions and times kept), checked against the original, written to the disk (every file and folder synced), moved to
 the place in one step that fails if the place is taken, the whole drive flushed (its name and every folder made for it are on it
-then), and only then removed from the trash with its record; if any step fails, only that copy is removed (read-only folders in it
+then), and only then, when the copy is still there as it was made, removed from the trash with its record; if any step fails, only that copy is removed (read-only folders in it
 too, and a copy that cannot be removed is named; what was changed in it or put into it meanwhile stays, and the line says so), the
 trashed item stays whole, and whatever is at the place is never touched. A
 record is read up to 64 KiB, and one that cannot be a record is refused in a few words. If the item is back in its place but could
@@ -91,26 +92,39 @@ a thing goes, and the texts), `src/drivetrash.rs` (the lines), `packages/trash`.
 `cargo test trash` in packages/minos.
 
 **A new name never replaces a file.** Rename, New folder, New file, Restore, a new archive and every "name (2)" take a name only
-while it is free, in one step of the kernel (`RENAME_NOREPLACE`, or a file that has to be new), so what another window or program
-puts there in the same moment stays. A link that points nowhere counts as a file, and when the drive cannot say whether a name is
-free, nothing is done. NFS, NTFS through ntfs-3g and rclone have no such step for a rename: a file gets a second name there, which
-fails when that is taken, and then loses the first. For a folder, and on rclone, Minos looks, with the folder locked against
-other Minos windows, and renames at once; only what another program or another computer puts there in that moment could be replaced.
-A change of capital letters only ("report" to "Report") works on FAT and exFAT too, in two steps. Code: `rename_no_replace` in
-`src/fileops.rs`.
+while it is free. A link that points nowhere counts as a file, and when the drive cannot say whether a name is free, nothing is
+done. On disks, FAT and exFAT the kernel looks and renames in one step (`RENAME_NOREPLACE`). NFS, NTFS through ntfs-3g and rclone
+have no such step, so there Minos looks and then renames. A name that the drive calls too long is said before an archive is
+packed, not after. A change of capital letters only ("report" to "Report") works on FAT and exFAT too, in two steps.
+
+**Two Minos windows take turns on a drive.** To look at a name and then act on it are two steps, and two windows could both look
+first. So a window takes the drive's lock before it looks and keeps it until it has acted: for every new name, and before
+something is replaced, taken back, or deleted because its copy is safe, and for what goes into the trash and out of it. The locks are
+empty files in `$XDG_RUNTIME_DIR/minos-drives`, one for each drive, so they work on every kind of drive, and a drive that hangs
+holds up only what goes to it. A lock is never kept while something is copied, written out or asked. Nobody waits for one while
+holding another, so two windows cannot block each other. When the others do not let go for 10 seconds, nothing is done and the
+line says "another Minos window keeps the drive busy, try again". Without a folder for what runs (a session without systemd) the
+locks are in `/tmp/minos-drives-<uid>`; where none can be made, Minos says so and changes nothing. Settings takes the same locks
+when it moves old downloads to the trash. **Known limitations:** other programs, other users, other computers and a Minos in a
+container do not know these locks. What one of them puts at a name between the look and the rename, a fraction of a millisecond on a
+disk and longer on a slow drive, is replaced: by Replace on every drive, by a new name only where the kernel has no such step. In
+an rclone folder Minos tells a copy it is making from a file that another window put in its place meanwhile only by the length. Code:
+`packages/trash/src/turn.rs`, `put_over` and `rename_no_replace` in `src/fileops.rs`, `move_in` in `packages/trash/src/dir.rs`.
 
 **Copies and moves are safe before anything is deleted.** A program that writes a file only hands it to the kernel, which puts it
 on the drive within the next half minute. A move to another drive therefore deletes an original only after the drive has said that
 it has the copy and its name: for one file that file and its folder are flushed, for many files the whole file system once
-(`syncfs`). When that fails the originals stay, the copies of that round are removed again, and the list names each file with the
+(`syncfs`). Right before an original goes, Minos looks at its copy once more: when that is gone or changed, the original stays, and the list
+says so. When the flush fails the originals stay, the copies of that round are removed again, and the list names each file with the
 reason. A copy that somebody changed meanwhile is not removed, nor is anything that was put into a copied folder: it stays, and the
 list says so.
 - **What a copy replaces** goes no sooner than an original does. The new files are written beside the old ones under hidden names
   (`.minos-tmp-…`), one flush puts all of them on the drive, then each takes its place, and a second flush puts that on the
   drive too. 5,000 small files took four flushes when I tried it, not one each. When the first flush fails the old files are all
-  still there. When the second fails the new ones are in their place, whole. The list says which it is. An old file that changed
-  while the drive was writing is not replaced. So of two windows that replace the same file one does, and the other says that the
-  file changed meanwhile; each has hidden files of its own and leaves the other's alone. This needs room for the old and the new files of a round at the same time; when the
+  still there. When the second fails the new ones are in their place, whole. The list says which it is. Replaced is
+  only the file the question was about: when it changed since then, or another one has its name, it stays and the list says so. So
+  of two windows that replace the same file one does, and the other says that the file changed meanwhile; each has hidden files of
+  its own and leaves the other's alone. This needs room for the old and the new files of a round at the same time; when the
   drive is full, Minos finishes the round so far and tries that file once more.
 - **A copy that waits for the drive has a time that is 10 seconds off**, and gets the one of its original after the first flush. The
   same size and time is how Minos knows a file that is already there, so a copy that was given up, or was on a stick that was pulled
@@ -138,8 +152,8 @@ removable, hot-plugged or connected by USB, unless the system is on it; the side
 a stick that says it has written everything is believed, and so is a program that keeps a folder; an encrypted folder on a stick
 counts as a disk that stays, so a plain copy into it is not waited for; a copy to a network or cloud folder has the time of its
 original at once; when Minos is killed or the power goes in the middle of a round, hidden `.minos-tmp-…` files can stay behind. The
-name says which run of Minos made them, and the next time something is replaced in that folder those of runs that are over are
-removed. What another computer left in a network folder stays until that one replaces something there. Making an archive on a stick
+name says which run of Minos made them, and the next time something is replaced, packed, unpacked or restored in that folder those of
+runs that are over are removed. What another computer left in a network folder stays until that one does so there. Making an archive on a stick
 is not waited for. Code: `src/flush.rs`, `src/hidden.rs`, `transfer` in `src/fileops.rs`, `src/transfers.rs`. Tests: `cargo test fileops`,
 `cargo test transfers` and `cargo test flush` in packages/minos (a stand-in for the drive says what was flushed and when).
 
@@ -249,7 +263,8 @@ second. Code: `src/settings_win.rs`.
 changed or replaced), without the sounds that can place or date the recording (aircraft overhead, mains hum) and without the
 file's hidden information (dates, places, the device). The picture of a video is copied untouched. A small window shows how far it
 is, with Stop; then Done (Show opens the folder with the copy selected) or Failed with the reason, and the status line says the
-same. A stopped or failed scrub leaves no copy behind. Whether a file has sound is read from its content, not its name: its first
+same. A stopped or failed scrub leaves no copy behind; one that was finished just before Stop is kept, and the status line says
+that it is saved. Whether a file has sound is read from its content, not its name: its first
 bytes, and for a video ffprobe (3 seconds at most), only once the menu is opened on it; while that runs the entry is greyed. The
 entry is there only when heimdall-scrub is installed, for one file at a time, and not inside an archive or for a cloud file not
 downloaded yet. Code: `src/privacy.rs` (the menu's Privacy entries; the place for more of them) and `start_scrub` / `poll_scrubs`
@@ -274,20 +289,19 @@ pasted elsewhere, or dragged out of it, is the same kind of transfer (always a c
 folder with the folders it is in). The total is the unpacked size in the archive's own listing (`7z l -slt`, read first; the bar
 says "reading the archive" meanwhile). An archive with a password is refused before it starts ("This
 archive needs a password (not supported yet)"). The bytes done are what has
-come out so far: the worker thread measures the hidden folder the tool unpacks into (`.minos-extracting-*` inside the destination) about every
+come out so far: the worker thread measures the hidden folder the tool unpacks into (`.minos-tmp-…` inside the destination) about every
 500 ms, less often when the tree is so big that measuring takes long (measuring never takes more than a fifth of the time), so the window
 never walks it. When the listing cannot be read the total is unknown: the bar then only slides, and the line shows the bytes
 so far and the time elapsed. A compressed tar (`.tar.gz`, `.tgz`, `.tar.xz`, `.tar.zst`, `.tar.bz2`, and a single compressed
 file) always has an unknown total: 7-Zip lists it as the one `.tar` inside, with a size gzip keeps modulo 4 GiB. The work goes through Heimdall's file guard for ZIP, tar and the single-file compressions, else
-7-Zip (see below), always into that hidden folder and then moved into place (a name that is taken gets "name (2)"; each move is made with
-`renameat2(RENAME_NOREPLACE)`, so nothing that appears there meanwhile, not even a link that points nowhere, is replaced; a
-move that fails partway names what was already moved). Cancel kills the tool and everything it started (it runs as a process
+7-Zip (see below), always into that hidden folder and then moved into place (a name that is taken gets "name (2)", and nothing is
+replaced; a move that fails partway names what was already moved). Cancel kills the tool and everything it started (it runs as a process
 group of its own), removes the hidden folder, and removes the new folder when Extract to a new folder made it and it is still
 empty; so does any failure or refusal. Files that were in the destination are never touched. Quitting Minos stops a running
 extraction or copy and waits up to 3 s for it, and for the drive; the tool is also started with `PR_SET_PDEATHSIG`, so a Minos that is
 killed leaves no tool unpacking on, an archive that is being made is given up with it and removed (it has a hidden name until it is
-whole, so two that are made at once never write into one file), and the hidden folders a killed Minos left (`.minos-extracting-PID-N` of a process that is
-gone; never a link) are removed the next time something is extracted into that folder. When it ends the status line says
+whole, so two that are made at once never write into one file), and the hidden folders a killed Minos left are
+removed the next time something is extracted into that folder (never those of a Minos that is at work on another computer). When it ends the status line says
 "Extracted NAME" (or "Extracted to FOLDER"), "Stopped extracting NAME", "Not unpacked: NAME" for a refusal (its reason is in
 the pop-up below; the panel's line says only "Not unpacked"), or the reason it failed, which is listed in the panel
 too (the pointer on its line shows the whole of a long one). Code: `take_out` in `src/archive.rs`, the transfer and what the

@@ -7,6 +7,7 @@
 //! Nothing here asks the environment where the trash is: the caller says, so a test can never reach a real one.
 
 pub mod dir;
+pub mod turn;
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -14,7 +15,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dir::{uid, Dir, Sweep};
+use dir::{uid, Dir, Meta, Sweep};
 
 /// How old a record without an item must be before emptying removes it: whoever puts something in the trash writes the record
 /// first and moves the item after it, so a younger one may belong to an item being trashed right now.
@@ -136,9 +137,18 @@ impl Bin {
         gone
     }
 
-    fn drop_record(&self, item: &OsStr) {
-        if let Some(info) = &self.info {
-            let _ = info.unlink(&record_name(item), 0);
+    /// Drops the record of an item that is gone, unless another one has its name by now.
+    pub fn drop_record(&self, item: &OsStr) {
+        self.drop_older(item, None);
+    }
+
+    fn drop_older(&self, item: &OsStr, age: Option<Duration>) {
+        let (Some(info), Some(files)) = (&self.info, &self.files) else { return };
+        let (record, Ok(_turn)) = (record_name(item), info.turn()) else { return };
+        let gone = matches!(files.meta(item), Err(e) if e.kind() == io::ErrorKind::NotFound);
+        let old = |age: Duration| info.meta(&record).is_ok_and(|m| now() - m.modified >= age.as_secs() as i64);
+        if gone && age.is_none_or(old) {
+            let _ = info.unlink(&record, 0);
         }
     }
 
@@ -146,13 +156,9 @@ impl Bin {
     /// they are [`ORPHAN_AGE`] old.
     pub fn tidy(&self) {
         let _ = self.root.unlink(OsStr::new("directorysizes"), 0);
-        let (Some(info), Some(files)) = (&self.info, &self.files) else { return };
-        for name in info.names().unwrap_or_default() {
-            let Some(item) = name.as_bytes().strip_suffix(RECORD.as_bytes()).filter(|i| !i.is_empty()) else { continue };
-            let gone = matches!(files.meta(OsStr::from_bytes(item)), Err(e) if e.kind() == io::ErrorKind::NotFound);
-            let old = info.meta(&name).is_ok_and(|m| now() - m.modified >= ORPHAN_AGE.as_secs() as i64);
-            if gone && old {
-                let _ = info.unlink(&name, 0);
+        for name in self.info.as_ref().and_then(|info| info.names().ok()).unwrap_or_default() {
+            if let Some(item) = name.as_bytes().strip_suffix(RECORD.as_bytes()).filter(|i| !i.is_empty()) {
+                self.drop_older(OsStr::from_bytes(item), Some(ORPHAN_AGE));
             }
         }
     }
@@ -174,12 +180,13 @@ impl Bin {
         for n in 1..=10_000 {
             let item = numbered(name, n);
             let kept = record_name(&item);
+            let turn = files.turn()?;
             // the record first: it takes the name, for every program that follows the specification
             match info.write_new(&kept, record.as_bytes()) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 r => r?,
             }
-            match from.move_to(name, files, &item) {
+            match from.move_in(&turn, name, files, &item) {
                 Ok(()) => return Ok(()),
                 Err(e) => {
                     let _ = info.unlink(&kept, 0);
@@ -262,10 +269,11 @@ pub struct Emptied {
 }
 
 impl Emptied {
-    /// Removes one item; what of it had to stay is one line.
-    fn one(&mut self, remove: impl FnOnce(&mut Sweep) -> bool) {
+    /// Removes one item, which `was` this; what of it had to stay is one line.
+    fn one(&mut self, was: Meta, remove: impl FnOnce(&mut Sweep) -> bool) {
         let mut go = || true;
         let mut sweep = Sweep::new(&mut go);
+        sweep.was = Some(was);
         if remove(&mut sweep) {
             self.removed += 1;
         }
@@ -273,18 +281,40 @@ impl Emptied {
     }
 }
 
+/// What the user is asked about before it is deleted for good. While the question is open another window can put an item back, and
+/// something else can get its name: that one stays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub path: PathBuf,
+    /// What it is, or why nobody can tell.
+    was: Result<Meta, String>,
+}
+
+impl Asked {
+    /// `path` as it is now.
+    pub fn about(path: PathBuf) -> Self {
+        let was = beside(&path).and_then(|(dir, name)| dir.meta(name)).map_err(|e| dir::why(&e));
+        Asked { path, was }
+    }
+}
+
+/// The folder that `path` is in, held open, and its name there.
+pub fn beside(path: &Path) -> io::Result<(Dir, &OsStr)> {
+    let (name, at) = path.file_name().zip(path.parent()).ok_or_else(|| io::Error::other("not a file or folder"))?;
+    Ok((Dir::root(at)?, name))
+}
+
 /// The items in the trash at `root` (the entries of its `files` folder), as they are when the user is asked: emptying deletes
 /// these and nothing that was trashed after the question.
-pub fn trash_items(root: &Path) -> Vec<PathBuf> {
+pub fn trash_items(root: &Path) -> Vec<Asked> {
     let Ok(bin) = Bin::at(root) else { return Vec::new() };
-    bin.names().into_iter().map(|n| root.join("files").join(n)).collect()
+    bin.names().into_iter().map(|n| Asked::about(root.join("files").join(n))).collect()
 }
 
 /// Drops the record of `item` in the trash at `root`, when the item has left it by another way than being put back or deleted
 /// (dragged into a folder): the next item of that name would not get one of its own.
 pub fn forget(root: &Path, item: &OsStr) {
-    let Ok(bin) = Bin::at(root) else { return };
-    if bin.files.as_ref().is_some_and(|f| matches!(f.meta(item), Err(e) if e.kind() == io::ErrorKind::NotFound)) {
+    if let Ok(bin) = Bin::at(root) {
         bin.drop_record(item);
     }
 }
@@ -292,24 +322,24 @@ pub fn forget(root: &Path, item: &OsStr) {
 /// Empties the trash at `root` for good: deletes `items` (what [`trash_items`] listed when the user was asked; an item trashed
 /// after that stays) with their records, then [`Bin::tidy`]. An item that is already gone is skipped; a failure is noted and
 /// the rest goes on.
-pub fn empty_trash(root: &Path, items: &[PathBuf]) -> Emptied {
+pub fn empty_trash(root: &Path, items: &[Asked]) -> Emptied {
     delete(root, items, true)
 }
 
 /// Deletes the chosen items of the trash at `root` for good: an item of `files` with its record, or an item inside a trashed
 /// folder (it has no record of its own). An item outside the trash is refused, one that is not there is named.
-pub fn delete_from_trash(root: &Path, items: &[PathBuf]) -> Emptied {
+pub fn delete_from_trash(root: &Path, items: &[Asked]) -> Emptied {
     delete(root, items, false)
 }
 
 /// Deletes `items` for good where they lie: what no trash takes.
-pub fn delete_for_good(items: &[PathBuf]) -> Emptied {
+pub fn delete_for_good(items: &[Asked]) -> Emptied {
     let mut out = Emptied::default();
     for item in items {
-        let there = item.file_name().zip(item.parent()).ok_or_else(|| io::Error::other("not a file or folder"));
-        match there.and_then(|(name, at)| Dir::root(at).and_then(|d| d.meta(name).map(|_| (d, name)))) {
-            Ok((dir, name)) => out.one(|s| s.remove(&dir, name)),
-            Err(e) => out.failed.push(format!("{}: {}", label(item), dir::why(&e))),
+        let there = beside(&item.path).and_then(|(dir, name)| dir.meta(name).map(|_| (dir, name)));
+        match there.map_err(|e| dir::why(&e)).and_then(|there| Ok((there, item.was.clone()?))) {
+            Ok(((dir, name), was)) => out.one(was, |s| s.remove(&dir, name)),
+            Err(why) => out.failed.push(format!("{}: {why}", label(&item.path))),
         }
     }
     out
@@ -320,7 +350,7 @@ fn label(item: &Path) -> String {
     item.file_name().unwrap_or(item.as_os_str()).to_string_lossy().into_owned()
 }
 
-fn delete(root: &Path, items: &[PathBuf], all: bool) -> Emptied {
+fn delete(root: &Path, items: &[Asked], all: bool) -> Emptied {
     let mut out = Emptied::default();
     let bin = match Bin::at(root) {
         Ok(b) => b,
@@ -333,8 +363,8 @@ fn delete(root: &Path, items: &[PathBuf], all: bool) -> Emptied {
     out.failed.extend(bin.refused.iter().cloned());
     let Some(files) = &bin.files else { return out };
     for item in items {
-        let label = label(item);
-        let inside = item.strip_prefix(root.join("files")).ok().filter(|r| dir::leads_down(r));
+        let label = label(&item.path);
+        let inside = item.path.strip_prefix(root.join("files")).ok().filter(|r| dir::leads_down(r));
         let Some((rel, name)) = inside.and_then(|r| Some((r, r.file_name()?))) else {
             out.failed.push(format!("{label}: not in the trash"));
             continue;
@@ -342,11 +372,12 @@ fn delete(root: &Path, items: &[PathBuf], all: bool) -> Emptied {
         // an item in a trashed folder is reached by real folders only
         let deeper = rel.parent().filter(|p| !p.as_os_str().is_empty()).map(|p| files.open(p)).transpose();
         let there = deeper.and_then(|d| d.as_ref().unwrap_or(files).meta(name).map(|_| d));
-        match there {
-            Err(e) if all && e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => out.failed.push(format!("{label}: {}", dir::why(&e))),
-            Ok(Some(d)) => out.one(|s| s.remove(&d, name)),
-            Ok(None) => out.one(|s| bin.remove(name, s)),
+        match (there, &item.was) {
+            (Err(e), _) if all && e.kind() == io::ErrorKind::NotFound => {}
+            (Err(e), _) => out.failed.push(format!("{label}: {}", dir::why(&e))),
+            (_, Err(why)) => out.failed.push(format!("{label}: {why}")),
+            (Ok(Some(d)), Ok(was)) => out.one(*was, |s| s.remove(&d, name)),
+            (Ok(None), Ok(was)) => out.one(*was, |s| bin.remove(name, s)),
         }
     }
     if all {

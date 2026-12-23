@@ -28,6 +28,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::fileops::Progress;
+use crate::hidden;
 use crate::listing::Entry;
 
 /// Extensions treated as archives. Office files (docx, xlsx) are zip inside but are documents to
@@ -809,42 +810,11 @@ fn sevenzip_single(archive: &Path, fresh: &Path, prog: &Progress) -> Result<(), 
     std::fs::rename(made.path(), fresh.join(single_name(archive))).map_err(|e| crate::fileops::reason(&e))
 }
 
-const STAGING: &str = ".minos-extracting-";
-
-/// A folder inside `dest` for the file guard to unpack into (hidden, and not there yet).
-fn staging(dest: &Path) -> PathBuf {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    dest.join(format!("{STAGING}{}-{n}", std::process::id()))
-}
-
-/// The process id in a staging folder's name, when the name is exactly `.minos-extracting-PID-N` (digits only).
-fn staging_pid(name: &str) -> Option<u32> {
-    let (pid, n) = name.strip_prefix(STAGING)?.split_once('-')?;
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    (digits(pid) && digits(n)).then(|| pid.parse().ok()).flatten()
-}
-
-/// Removes the staging folders in `dir` that a Minos which is no longer running left (it was killed mid-extraction): only
-/// real folders (never a link) named exactly like `staging` names them, whose process is not this one and is gone.
-pub fn clear_stale_staging(dir: &Path) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let Some(pid) = staging_pid(&e.file_name().to_string_lossy()) else { continue };
-        if pid == std::process::id() || Path::new("/proc").join(pid.to_string()).exists() {
-            continue;
-        }
-        if e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink()) {
-            let _ = crate::fileops::remove_tree(&e.path());
-        }
-    }
-}
-
 /// Moves `from` to `to`'s folder under `to`'s name, or "name (2)" when that is taken (never over anything, see
 /// `fileops::move_to_free_name`); where it went.
 fn move_free(from: &Path, to: &Path) -> Result<PathBuf, String> {
     let dir = to.parent().ok_or("no folder")?;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    crate::fileops::make_dirs(dir).map_err(|e| e.to_string())?;
     let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or("no name")?;
     crate::fileops::move_to_free_name(from, dir, &name).map_err(|e| format!("{}: {e}", to.display()))
 }
@@ -1002,11 +972,10 @@ pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -
     if guard.is_some() && wanted.iter().any(|e| e.encrypted) {
         return Err(NEEDS_PASSWORD.into());
     }
-    let made = dest.try_exists().is_ok_and(|there| !there);
-    std::fs::create_dir_all(dest).map_err(|e| crate::fileops::reason(&e))?;
+    let made = crate::fileops::make_dirs(dest).map_err(|e| crate::fileops::reason(&e))?;
     // what a Minos killed mid-extraction left here
-    clear_stale_staging(dest);
-    let stage = staging(dest);
+    hidden::clean(dest);
+    let stage = hidden::path(dest, None).map_err(|e| crate::fileops::reason(&e))?;
     // an allowed run may unpack far more than the ordinary limits: refused at once when the listing says it cannot fit
     let room = if x.allow_large { fits(bytes, crate::places::space(dest).map(|(_, free)| free), dest) } else { Ok(()) };
     let unpacked = room.and_then(|()| match guard {
@@ -1417,11 +1386,11 @@ pub(crate) mod tests {
             assert!(!t.join("out").exists(), "{heimdall} {case}: the folder it made is gone");
         }
         // no cause in its text: neither the hidden folder's name nor words meant for the command line are shown
-        let taken = could_not_unpack("/d/.minos-extracting-1-0 already exists; give a new folder", Path::new("/d/.minos-extracting-1-0"));
+        let taken = could_not_unpack("/d/.minos-tmp-1-0 already exists; give a new folder", Path::new("/d/.minos-tmp-1-0"));
         assert_eq!(taken, "Heimdall's file guard could not make its working folder there");
         // the same want of room in other words, and in the folder's own making
-        let fresh = Path::new("/d/.minos-extracting-1-0");
-        assert_eq!(could_not_unpack("/d/.minos-extracting-1-0 could not be made: No space left on device (os error 28)", fresh), full);
+        let fresh = Path::new("/d/.minos-tmp-1-0");
+        assert_eq!(could_not_unpack("/d/.minos-tmp-1-0 could not be made: No space left on device (os error 28)", fresh), full);
         let quota = could_not_unpack("the files could not be written: Disk quota exceeded (os error 122)", fresh);
         assert_eq!(quota, full.replace("the disk is full", "your quota on that disk is used up"));
         // a damaged archive is Heimdall's verdict: the pop-up explains it
@@ -1483,10 +1452,10 @@ pub(crate) mod tests {
         }
         // one the scanner gave no answer for, among others it did, counts too
         let said = serde_json::json!({"scan": "partial", "files": [
-            {"path": "/r/.minos-extracting-1-0/a", "clamav": "clean"},
-            {"path": "/r/.minos-extracting-1-0/b/c", "clamav": "unavailable"}
+            {"path": "/r/.minos-tmp-1-0/a", "clamav": "clean"},
+            {"path": "/r/.minos-tmp-1-0/b/c", "clamav": "unavailable"}
         ]});
-        assert_eq!(not_fully_scanned(&said, Path::new("/link/.minos-extracting-1-0")), [Path::new("b/c")]);
+        assert_eq!(not_fully_scanned(&said, Path::new("/link/.minos-tmp-1-0")), [Path::new("b/c")]);
     }
 
     #[test]
@@ -1545,38 +1514,6 @@ pub(crate) mod tests {
         assert!(fits(5 << 30, Some(5 << 30), d).is_ok());
         assert!(fits(0, Some(0), d).is_ok(), "an unknown total goes ahead");
         assert!(fits(1, None, d).is_ok(), "so does an unreadable filesystem");
-    }
-
-    #[test]
-    fn stale_staging_folders_of_a_gone_minos_are_removed_and_nothing_else() {
-        let s = Scratch::new("stale-staging");
-        let t = s.0.as_path();
-        assert_eq!(staging_pid(".minos-extracting-123-4"), Some(123));
-        for bad in
-            [".minos-extracting-123", ".minos-extracting-12a-4", ".minos-extracting--4", ".minos-extracting-1-2-3", "minos-extracting-1-2"]
-        {
-            assert_eq!(staging_pid(bad), None, "{bad}");
-        }
-        let gone = t.join(".minos-extracting-4000000000-0");
-        std::fs::create_dir_all(gone.join("deep")).unwrap();
-        std::fs::write(gone.join("deep/f"), "x").unwrap();
-        let ours = t.join(format!(".minos-extracting-{}-99", std::process::id()));
-        std::fs::create_dir_all(&ours).unwrap();
-        // a running process (this one's parent) keeps its folder
-        let alive = t.join(format!(".minos-extracting-{}-0", std::os::unix::process::parent_id()));
-        std::fs::create_dir_all(&alive).unwrap();
-        // a link named like one is never followed or removed, nor is a file
-        let target = t.join("target");
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::write(target.join("keep"), "x").unwrap();
-        std::os::unix::fs::symlink(&target, t.join(".minos-extracting-4000000001-0")).unwrap();
-        std::fs::write(t.join(".minos-extracting-4000000002-0"), "x").unwrap();
-        std::fs::create_dir_all(t.join(".minos-extracting-4000000003-x")).unwrap();
-        clear_stale_staging(t);
-        assert!(!gone.exists());
-        assert!(ours.is_dir() && alive.is_dir() && target.join("keep").is_file());
-        assert!(std::fs::symlink_metadata(t.join(".minos-extracting-4000000001-0")).is_ok());
-        assert!(t.join(".minos-extracting-4000000002-0").is_file() && t.join(".minos-extracting-4000000003-x").is_dir());
     }
 
     #[test]
@@ -1712,9 +1649,7 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_dir(dest.join("pack")).map(|d| d.count()).unwrap_or(0), 0, "the stand-in unpacked flat");
         assert!(
             dest.join("f8.bin").is_file()
-                && !std::fs::read_dir(&dest)
-                    .unwrap()
-                    .any(|e| { e.unwrap().file_name().to_string_lossy().starts_with(".minos-extracting") })
+                && !std::fs::read_dir(&dest).unwrap().any(|e| { e.unwrap().file_name().to_string_lossy().starts_with(".minos-tmp") })
         );
     }
 
@@ -1879,7 +1814,7 @@ pub(crate) mod tests {
         assert_eq!(run("docs/note.txt", Put::Paste), (to.join("note (2).txt"), vec![]), "never over the one that is there");
         assert_eq!(run("docs/film.mkv", Put::Here), (to.join("docs/film.mkv"), vec![to.join("docs/film.mkv")]));
         let calls = std::fs::read_to_string(s.0.join("calls")).unwrap();
-        let first = format!("extract --json --file docs/note.txt -- {} {}/.minos-extracting-", zip.display(), to.display());
+        let first = format!("extract --json --file docs/note.txt -- {} {}/.minos-tmp-", zip.display(), to.display());
         assert!(calls.starts_with(&first), "{calls}");
         assert_eq!(calls.lines().count(), 3);
         // a success that names no file is none

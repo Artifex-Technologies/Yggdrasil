@@ -27,9 +27,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::fileops;
-use crate::hidden::Draft;
-
 /// Heimdall's file tool.
 pub const SCRUB_TOOL: &str = "heimdall-scrub";
 /// Heimdall's tool that takes the hidden information out of a copy.
@@ -219,11 +216,6 @@ pub fn on_path(program: &str) -> bool {
                 .is_ok_and(|m| m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0)
         })
     })
-}
-
-/// The new file heimdall-scrub or heimdall-strip is to write beside `original`: hidden until it is whole.
-pub fn draft(original: &Path) -> Result<Draft, String> {
-    Draft::new(original.parent().unwrap_or(Path::new(".")), original.extension()).map_err(|e| fileops::reason(&e))
 }
 
 /// The scrubbed copy's names, for the first that is free: "name (scrubbed).ext" beside the original, "name (scrubbed 2).ext", 3...

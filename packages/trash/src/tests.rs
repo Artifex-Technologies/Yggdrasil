@@ -556,7 +556,8 @@ fn a_drives_trash_that_is_a_link_or_open_to_others_is_left_alone() {
     let left_alone = |root: &Path, why: &str| {
         assert!(trash_items(root).is_empty(), "{why}: {:?}", trash_items(root));
         let item = root.join("files/a.txt");
-        for r in [empty_trash(root, std::slice::from_ref(&item)), delete_from_trash(root, std::slice::from_ref(&item))] {
+        let asked = [Asked::about(item.clone())];
+        for r in [empty_trash(root, &asked), delete_from_trash(root, &asked)] {
             assert_eq!((r.removed, r.failed), (0, vec![format!("The trash: {why}")]));
         }
         assert!(item.exists(), "{why}");
@@ -668,27 +669,90 @@ fn what_is_trashed_on_a_drive_stays_on_it_and_is_recorded_from_its_top() {
     }
 }
 
-/// NTFS, network and cloud folders cannot promise to replace nothing: an empty item takes the name first.
+/// How it goes on NTFS, network and cloud folders, whose rename knows no such step.
 #[test]
-fn a_move_that_takes_its_name_first_never_replaces_anything() {
-    let t = Tmp::new("take-first");
+fn a_move_that_looks_first_never_replaces_anything() {
+    let t = Tmp::new("look-first");
     t.file("from/a", 3);
     t.file("from/dir/in", 3);
     t.file("to/there", 1);
-    t.file("to/dir-there/in", 1);
+    fs::create_dir(t.0.join("to/empty")).unwrap();
+    symlink("nowhere", t.0.join("to/link")).unwrap();
     let (from, to) = (t.dir("from"), t.dir("to"));
-    for (name, there) in [("a", "there"), ("dir", "there"), ("a", "dir-there"), ("dir", "dir-there")] {
-        assert_eq!(from.take_and_move(n(name), &to, n(there)).unwrap_err().kind(), io::ErrorKind::AlreadyExists, "{name} {there}");
+    for (name, there) in [("a", "there"), ("dir", "there"), ("a", "empty"), ("dir", "empty"), ("a", "link")] {
+        assert_eq!(from.look_and_move(n(name), &to, n(there)).unwrap_err().kind(), io::ErrorKind::AlreadyExists, "{name} {there}");
     }
     assert_eq!(fs::read(t.0.join("to/there")).unwrap().len(), 1);
-    assert!(t.0.join("to/dir-there/in").exists());
-    // a move that fails leaves nothing under the name
-    assert_eq!(from.take_and_move(n("gone"), &to, n("new")).unwrap_err().kind(), io::ErrorKind::NotFound);
-    assert!(!t.0.join("to/new").exists());
-    from.take_and_move(n("a"), &to, n("new")).unwrap();
-    from.take_and_move(n("dir"), &to, n("new-dir")).unwrap();
+    assert_eq!(from.look_and_move(n("gone"), &to, n("new")).unwrap_err().kind(), io::ErrorKind::NotFound);
+    // what cannot be looked at is not free
+    assert_eq!(from.look_and_move(n("a"), &to, n(&"n".repeat(256))).unwrap_err().kind(), io::ErrorKind::InvalidFilename);
+    from.look_and_move(n("a"), &to, n("new")).unwrap();
+    from.look_and_move(n("dir"), &to, n("new-dir")).unwrap();
     assert_eq!(fs::read(t.0.join("to/new")).unwrap().len(), 3);
     assert!(t.0.join("to/new-dir/in").exists() && from.names().unwrap().is_empty());
+}
+
+/// Between the record and the item of one that goes into the trash another Minos could take the record for one that was left.
+#[test]
+fn what_goes_into_the_trash_and_out_of_it_waits_for_its_turn() {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    let t = Tmp::new("trash-turns");
+    t.file("new.txt", 1);
+    t.file("Trash/files/old.txt", 1);
+    let bin = Bin::make(t.dir("").make(Path::new("Trash")).unwrap()).unwrap();
+    for i in ["old", "left"] {
+        t.file(&format!("Trash/info/{i}.txt.trashinfo"), 1);
+    }
+    let ways: [(&str, &(dyn Fn() + Sync)); 4] = [
+        ("put", &|| bin.put(&t.dir(""), n("new.txt"), &t.0.join("new.txt")).unwrap()),
+        ("forget", &|| forget(&t.0.join("Trash"), n("left.txt"))),
+        ("put back", &|| bin.put_back(n("old.txt"), &t.dir(""), Path::new("old.txt")).unwrap()),
+        ("delete", &|| assert_eq!(delete_from_trash(&t.0.join("Trash"), &[Asked::about(t.0.join("Trash/files/new.txt"))]).removed, 1)),
+    ];
+    let there = || ["files", "info"].map(|d| fs::read_dir(t.0.join("Trash").join(d)).unwrap().count());
+    for ((what, act), after) in ways.into_iter().zip([[2, 3], [2, 2], [1, 1], [0, 0]]) {
+        let (before, (end, ended)) = (there(), channel());
+        let turn = t.dir("").turn().unwrap();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                act();
+                end.send(()).unwrap();
+            });
+            assert_eq!(ended.recv_timeout(Duration::from_millis(100)), Err(RecvTimeoutError::Timeout), "{what} did not wait");
+            assert_eq!(there(), before, "{what}");
+            drop(turn);
+        });
+        assert_eq!(there(), after, "{what}");
+    }
+}
+
+/// While the question is open another window puts an item back, and something else gets its name.
+#[test]
+fn only_what_was_asked_about_is_deleted_for_good() {
+    let t = Tmp::new("asked");
+    let root = t.0.join("Trash");
+    let names = ["a.txt", "dir", "same.txt", "in/b.txt"];
+    let fill = |bytes| ["a.txt", "dir/f", "in/b.txt"].map(|f| t.file(&format!("Trash/files/{f}"), bytes));
+    let ask = || names.map(|f| Asked::about(root.join("files").join(f)));
+    for (round, delete) in [&empty_trash as &dyn Fn(&Path, &[Asked]) -> Emptied, &delete_from_trash, &|_, items| delete_for_good(items)]
+        .into_iter()
+        .enumerate()
+    {
+        fill(1);
+        t.file("Trash/files/same.txt", 1);
+        let asked = ask();
+        for f in ["a.txt", "dir", "in/b.txt"] {
+            fs::rename(root.join("files").join(f), t.0.join(format!("back-{round}-{}", f.replace('/', "-")))).unwrap();
+        }
+        fill(2);
+        let r = delete(&root, &asked);
+        let stays = |n: &str| format!("{n}: it is another one by now, so it stays");
+        assert_eq!((r.removed, r.failed), (1, ["a.txt", "dir", "b.txt"].map(stays).to_vec()), "round {round}");
+        assert!(["a.txt", "dir/f", "in/b.txt"].iter().all(|f| fs::read(root.join("files").join(f)).unwrap().len() == 2));
+        // as it is now they go
+        assert_eq!(delete(&root, &ask()[..2]).removed, 2);
+        fs::remove_dir_all(root.join("files/in")).unwrap();
+    }
 }
 
 /// A stick can carry a trash with a record that leads through a link on it into the home folder.
@@ -740,7 +804,7 @@ fn what_no_trash_takes_goes_where_it_lies() {
     t.file("stick/stays.txt", 1);
     symlink(t.0.join("outside"), t.0.join("stick/dir/link")).unwrap();
     let stick = |name: &str| t.0.join("stick").join(name);
-    let r = delete_for_good(&[stick("a.txt"), stick("dir"), stick("gone"), "/".into()]);
+    let r = delete_for_good(&[stick("a.txt"), stick("dir"), stick("gone"), "/".into()].map(Asked::about));
     assert_eq!(r.removed, 2);
     assert_eq!(r.failed, ["gone: it is not there any more", "/: not a file or folder"]);
     assert!(t.0.join("outside/keep").exists(), "a link goes as a link");

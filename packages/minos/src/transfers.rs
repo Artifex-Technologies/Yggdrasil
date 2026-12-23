@@ -1173,6 +1173,7 @@ fn ask_dialog(ctx: &egui::Context, job: &mut Job) {
 pub(crate) mod tests {
     use super::*;
     use minos_core::flush;
+    use yggdrasil_trash::turn::Turn;
 
     fn tmp(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("minos-tq-{tag}-{}", std::process::id()));
@@ -1202,7 +1203,7 @@ pub(crate) mod tests {
         fn place(&self, dir: &Path) -> flush::Place {
             flush::Place { kind: flush::Kind::Removable, at: std::fs::File::open(dir).ok().map(Arc::new) }
         }
-        fn rename(&self, _: &Path, _: &Path, _: bool) -> std::io::Result<()> {
+        fn rename(&self, _: &Turn, _: &Path, _: &Path, _: bool) -> std::io::Result<()> {
             Err(std::io::Error::from_raw_os_error(18)) // another drive
         }
         fn flush(&self, _: flush::What, _: &std::fs::File) -> std::io::Result<()> {

@@ -17,6 +17,8 @@ use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::Duration;
 
+use yggdrasil_trash::turn::Turn;
+
 use crate::{cloud, fileops, places, trash};
 
 /// What a copy goes to, which says when it is done.
@@ -52,9 +54,9 @@ pub enum What {
 /// What a transfer asks of the drives. The tests have stand-ins: no test can pull out a stick.
 pub trait Drive: Send + Sync {
     fn place(&self, dir: &Path) -> Place;
-    /// Moves a file or folder in one step, over a file that is there only when `over`. An error when that cannot be done, such as
-    /// between two drives.
-    fn rename(&self, from: &Path, to: &Path, over: bool) -> io::Result<()>;
+    /// Moves a file or folder in one step, in the turn on the drive it goes to, over a file that is there only when `over`. An error
+    /// when that cannot be done, such as between two drives.
+    fn rename(&self, turn: &Turn, from: &Path, to: &Path, over: bool) -> io::Result<()>;
     fn flush(&self, what: What, at: &File) -> io::Result<()>;
 }
 
@@ -81,11 +83,11 @@ impl Drive for Drives {
         Place { kind, at: at.map(Arc::new) }
     }
 
-    fn rename(&self, from: &Path, to: &Path, over: bool) -> io::Result<()> {
+    fn rename(&self, turn: &Turn, from: &Path, to: &Path, over: bool) -> io::Result<()> {
         if over {
             std::fs::rename(from, to)
         } else {
-            fileops::rename_no_replace(from, to)
+            fileops::rename_in(turn, from, to)
         }
     }
 

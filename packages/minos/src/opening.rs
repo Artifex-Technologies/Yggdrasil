@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use crate::archive::{self, ExtractSpec, Out, Put};
 use crate::fileops::{self, Progress};
+use crate::hidden;
 
 /// The most a file may unpack to when it is opened from inside an archive: more is refused before anything is unpacked, unless
 /// the person allowed this one. Extract has the file guard's own limits.
@@ -121,7 +122,7 @@ fn clear_stale(base: &Path) -> Vec<PathBuf> {
         }
         let before = changed.len();
         for dir in folders(&old) {
-            archive::clear_stale_staging(&dir);
+            hidden::clean(&dir);
             if as_it_was(&dir) {
                 remove(&dir);
             } else {
