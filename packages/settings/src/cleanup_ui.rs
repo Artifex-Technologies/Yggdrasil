@@ -1355,17 +1355,20 @@ mod tests {
         let mut r = Rig::new(Source::Here(home.here()));
         let t = r.until(|p| p.count.is_none());
         assert!(has(&t, "Picture previews") && has(&t, "Trash"), "{t:?}");
+        // (whether a folder takes room of its own depends on the file system)
+        let told = t.iter().find_map(|(x, _)| x.strip_prefix("You gain about ")).expect("what is gained");
+        let freed = format!("{told} freed");
         r.click(at(&t, "Clean up"));
         let t = r.frame(vec![]);
         assert!(home.has(".cache/thumbnails/large/a.png"), "asked first");
         r.click(confirm(&t));
         let t = r.until(|p| p.result.is_some() && p.count.is_none());
         assert!(!home.has(".cache/thumbnails/large") && home.has(".local/share/Trash/files/old") && home.has("Documents/keep"));
-        assert!(has(&t, "13 kB freed") && !has(&t, "Picture previews") && has(&t, "Nothing is ticked"), "{t:?}");
+        assert!(has(&t, &freed) && !has(&t, "Picture previews") && has(&t, "Nothing is ticked"), "{t:?}");
         assert!(r.panel.cleaned);
         r.click(at(&t, "Done"));
         let t = r.frame(vec![]);
-        assert!(!has(&t, "13 kB freed"));
+        assert!(!has(&t, &freed));
         // the trash: ticked by hand
         r.click(at(&t, "Trash"));
         let t = r.frame(vec![]);
