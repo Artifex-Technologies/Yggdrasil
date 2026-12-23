@@ -241,7 +241,7 @@ pub(crate) fn command_bar(
                 if facts.in_trash {
                     // the trash makes nothing new: its Empty button stands where New is, and only while it holds something
                     if !t.entries.is_empty() && empty_button(ui, pal, st.layout.empty_trash_label()).clicked() {
-                        actions.push(Action::EmptyTrash);
+                        actions.push(Action::EmptyTrash(dir.clone()));
                     }
                 } else if !facts.inside_trash {
                     let new = new_button(ui, pal, commandbar::enabled(Command::NewFolder, &facts));
@@ -259,8 +259,9 @@ pub(crate) fn command_bar(
                 ui.add_space(4.0);
                 ui.add(egui::Separator::default().vertical().spacing(6.0));
                 for c in commandbar::LEFT {
-                    // Restore is only for the trash folder itself; Cut and Paste are not in the trash at all
-                    if (c == Command::Restore && !facts.in_trash) || (matches!(c, Command::Cut | Command::Paste) && facts.inside_trash) {
+                    // Restore is only for the trash folder itself; Cut, Paste and Rename are not in the trash at all
+                    let not_inside = matches!(c, Command::Cut | Command::Paste | Command::Rename);
+                    if (c == Command::Restore && !facts.in_trash) || (not_inside && facts.inside_trash) {
                         continue;
                     }
                     let on = commandbar::enabled(c, &facts);

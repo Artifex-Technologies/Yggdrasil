@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use yggdrasil_ui::dnd;
 
 mod cloudside;
+mod drivetrash;
 mod icons;
 mod refused;
 mod settings_win;
@@ -32,7 +33,7 @@ use minos_core::search::{display_relative, Search};
 use minos_core::state::{
     preview_width_for, sidebar_width_for, SavedTab, State, ViewMode, GALLERY_SIZES, PREVIEW_MAX, PREVIEW_MIN, SIDEBAR_MAX, SIDEBAR_MIN,
 };
-use minos_core::{expand_address, fileops, History, Tab};
+use minos_core::{expand_address, fileops, trash, History, Tab};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use theme::{palette_for, Palette};
 use yggdrasil_ui::sysicon;
@@ -238,7 +239,13 @@ fn drop_on(r: &egui::Response, dest: &Path) -> Option<Vec<PathBuf>> {
         r.ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
         return None;
     }
-    r.dnd_release_payload::<DragPaths>().map(|p| p.0.clone())
+    let_go_on::<DragPaths>(r).map(|p| p.0.clone())
+}
+
+/// What is let go on this widget, when it is a `P`. egui's own `dnd_release_payload` throws anything else away, and a tab or a
+/// favorite asks about two kinds, one after the other.
+fn let_go_on<P: std::any::Any + Send + Sync>(r: &egui::Response) -> Option<Arc<P>> {
+    egui::DragAndDrop::has_payload_of_type::<P>(&r.ctx).then(|| r.dnd_release_payload::<P>())?
 }
 
 /// A favorite being dragged in the sidebar to a new place: its index.
@@ -304,8 +311,8 @@ enum Action {
     DeleteForGood(Vec<PathBuf>),
     /// In the trash: puts the items back where they were.
     Restore(Vec<PathBuf>),
-    /// The trash's Empty button or menu entry: asks, then deletes everything in the trash for good.
-    EmptyTrash,
+    /// A trash's Empty button or menu entry (its folder): asks, then deletes everything in it for good.
+    EmptyTrash(PathBuf),
     NewFolder(usize),
     ToggleTag(PathBuf, String),
     SetColor(PathBuf, Option<[u8; 3]>),
@@ -376,11 +383,14 @@ fn open_event_viewer() -> Result<(), String> {
     Ok(())
 }
 
-/// What the ask over the trash is about: emptying it (the items it held when asking, the only ones that go) or deleting chosen
-/// items for good.
+/// What is asked before something is deleted for good. Only what was there or chosen when asking goes.
 enum TrashAsk {
-    Empty(Vec<PathBuf>),
-    Items(Vec<PathBuf>),
+    /// All that the trash at this place holds.
+    Empty(PathBuf, Vec<PathBuf>),
+    /// Chosen items of the trash at this place.
+    Items(PathBuf, Vec<PathBuf>),
+    /// What no trash takes, and why.
+    NoTrash(String, Vec<PathBuf>),
 }
 
 /// "Delete N items for good?", naming the item when it is a single one.
@@ -389,6 +399,14 @@ fn delete_question(n: usize, name: Option<&str>) -> String {
         (1, Some(name)) => format!("Delete \"{name}\" for good?"),
         (1, None) => "Delete 1 item for good?".to_string(),
         _ => format!("Delete {n} items for good?"),
+    }
+}
+
+/// "Delete the N items in the Trash on DATA for good?": what emptying a trash is about.
+fn empty_question(n: usize, trash: &str) -> String {
+    match n {
+        1 => format!("Delete the item in the {trash} for good?"),
+        _ => format!("Delete the {n} items in the {trash} for good?"),
     }
 }
 
@@ -408,6 +426,8 @@ enum DevEvent {
     Changed,
     /// A job finished: what to say, and a folder to open.
     Done(String, Option<(usize, PathBuf)>),
+    /// Things went to the trash, or not.
+    Trashed(trash::Trashed),
 }
 
 /// The Format dialog: the drive, the chosen file system, the label, and whether the erase was confirmed.
@@ -984,7 +1004,7 @@ fn entry_interact(
             }
         }
         ui.separator();
-        // nothing is cut out of the trash or pasted into it
+        // nothing is cut out of the trash or pasted into it, and what is in it keeps its name: its record is found by that
         let in_bin = in_trash_tree(&e.path);
         if !in_bin && ui.button("Cut").clicked() {
             actions.push(Action::Cut(targets.clone()));
@@ -998,7 +1018,7 @@ fn entry_interact(
             actions.push(Action::Paste(cx.pi));
             ui.close();
         }
-        if ui.add_enabled(targets.len() == 1, egui::Button::new("Rename")).clicked() {
+        if !in_bin && ui.add_enabled(targets.len() == 1, egui::Button::new("Rename")).clicked() {
             actions.push(Action::Rename(e.path.clone()));
             ui.close();
         }
@@ -1410,9 +1430,9 @@ fn tab_title(dir: &Path, layout: yggdrasil_conf::DesktopLayout) -> String {
     if let Some(name) = places::disk_name(dir) {
         return name;
     }
-    // The dock's Trash opens this folder.
-    if fileops::is_trash_folder(dir) {
-        return layout.trash_name().into();
+    // The dock's Trash opens the home trash's folder, a line in it that of another drive.
+    if let Some(root) = fileops::trash_of(dir).filter(|_| fileops::is_trash_folder(dir)) {
+        return trash::name(&root, layout.trash_name());
     }
     dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.to_string_lossy().into_owned())
 }
@@ -1439,7 +1459,7 @@ fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, layout: y
                 let x = if after { rect.right() + 1.0 } else { rect.left() - 2.0 };
                 ui.painter().line_segment([pos2(x, rect.top() + 4.0), pos2(x, rect.bottom() - 4.0)], egui::Stroke::new(2.0, pal.accent));
             }
-            if let Some(d) = resp.dnd_release_payload::<DragTab>() {
+            if let Some(d) = let_go_on::<DragTab>(&resp) {
                 if d.0 == pi {
                     actions.push(Action::MoveTab(pi, d.1, if after { i + 1 } else { i }));
                 }
@@ -1839,6 +1859,9 @@ fn draw_pane(
     }
     topbar::command_bar(ui, pane, pi, &pal, st, clip_has, actions);
     ui.add_space(4.0);
+    if drivetrash::is_home(&pane.cur().dir()) {
+        drivetrash::lines(ui, &pal, st.layout.trash_name(), pi, actions);
+    }
 
     let sort = pane.sort;
     let active = pane.active;
@@ -1889,7 +1912,7 @@ fn draw_pane(
         if in_trash {
             // the trash: nothing is pasted or made in it; what it holds can be emptied
             if trash_full && fileops::is_trash_folder(&dir) && ui.button(st.layout.empty_trash_label()).clicked() {
-                actions.push(Action::EmptyTrash);
+                actions.push(Action::EmptyTrash(dir.clone()));
                 ui.close();
             }
             if ui.button("Refresh (F5)").clicked() {
@@ -2508,8 +2531,10 @@ struct App {
     /// Removable drives already seen (opened once when they first appear, never again after an eject).
     seen_disks: BTreeSet<String>,
     format_form: Option<FormatForm>,
-    /// The ask before the trash is emptied: how many items it holds.
+    /// The ask before something is deleted for good.
     trash_ask: Option<TrashAsk>,
+    /// What was deleted on other drives, for the lines over the home trash (drivetrash.rs).
+    drive_trashes: drivetrash::DriveTrashes,
     /// A drive job is running (what it is), so another is not started on top of it.
     dev_busy: Option<String>,
     proton_tx: Sender<Result<(), String>>,
@@ -2661,6 +2686,7 @@ impl App {
             seen_disks: BTreeSet::new(),
             format_form: None,
             trash_ask: None,
+            drive_trashes: Default::default(),
             dev_busy: None,
             proton_tx,
             proton_rx,
@@ -2760,6 +2786,10 @@ impl App {
             if !fileops::drop_allowed(&paths, &dest) {
                 continue;
             }
+            if let Some(paths) = trash::dropped(&paths, &dest) {
+                self.drop_in_trash(ctx, paths, !moved);
+                continue;
+            }
             let mv = moved && same_drive(paths.first(), &dest);
             self.start_transfer(ctx, paths, dest, mv);
         }
@@ -2773,6 +2803,29 @@ impl App {
         let verb = if mv { "Moving" } else { "Copying" };
         self.status =
             if ahead == 0 { format!("{verb} {n} item(s)...") } else { format!("{verb} {n} item(s) after the transfers before it") };
+    }
+
+    /// Sends things to the trash of their drive, on a thread of its own, as a drive can take its time (`DevEvent::Trashed`).
+    fn send_to_trash(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        let Some(home) = fileops::trash_root() else {
+            self.status = format!("There is no {} without a home folder", self.st.layout.trash_name());
+            return;
+        };
+        let (tx, c) = (self.dev_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(DevEvent::Trashed(trash::to_trash(&paths, &home)));
+            c.request_repaint();
+        });
+    }
+
+    /// What is let go on a trash goes the way of Delete, so that it gets a record and replaces nothing. A copy is not made: Delete
+    /// would take the original.
+    fn drop_in_trash(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, copy: bool) {
+        if copy {
+            self.status = format!("Nothing is copied into the {}", self.st.layout.trash_name());
+        } else if !paths.is_empty() {
+            self.send_to_trash(ctx, paths);
+        }
     }
 
     /// Right-click > Scrub location sounds: heimdall-scrub writes "name (scrubbed).ext" beside the file (a new name, never over
@@ -3141,6 +3194,14 @@ impl App {
             if stats.same > 0 {
                 parts.push(format!("{} already there", stats.same));
             }
+            if stats.unwritten > 0 {
+                let n = stats.unwritten;
+                parts.push(if mv {
+                    format!("{n} only copied, the originals are still there")
+                } else {
+                    format!("{n} maybe not written yet, so eject the drive before you unplug it")
+                });
+            }
             if !stats.errors.is_empty() {
                 parts.push(format!("{} failed: {}", stats.errors.len(), stats.errors[0]));
             }
@@ -3210,29 +3271,43 @@ impl App {
         });
     }
 
-    /// Ask before the trash is emptied (once, naming how many items go: those it holds now, nothing trashed after the ask), or
-    /// say there is nothing to empty.
-    fn ask_empty_trash(&mut self) {
-        match fileops::trash_root().map(|r| fileops::trash_items(&r)) {
-            Some(items) if !items.is_empty() => self.trash_ask = Some(TrashAsk::Empty(items)),
-            _ => self.status = format!("The {} is already empty", self.st.layout.trash_name()),
+    /// Ask before the trash at `root` is emptied (once, naming how many items go: those it holds now, nothing trashed after the
+    /// ask), or say there is nothing to empty.
+    fn ask_empty_trash(&mut self, root: PathBuf) {
+        let items = fileops::trash_items(&root);
+        if items.is_empty() {
+            self.status = format!("The {} is already empty", trash::name(&root, self.st.layout.trash_name()));
+        } else {
+            self.trash_ask = Some(TrashAsk::Empty(root, items));
         }
     }
 
-    /// Ask before items of the trash are deleted for good (once; a single item is named).
+    /// Ask before items of a trash are deleted for good (once; a single item is named).
     fn ask_delete_for_good(&mut self, items: Vec<PathBuf>) {
-        self.trash_ask = Some(TrashAsk::Items(items));
+        if let Some(root) = items.first().and_then(|p| fileops::trash_of(p)) {
+            self.trash_ask = Some(TrashAsk::Items(root, items));
+        }
     }
 
-    /// The ask before the trash is emptied or items of it deleted for good: Cancel is the button Enter presses.
+    /// The ask before something is deleted for good: Cancel is the button Enter presses.
     fn trash_ask_dialog(&mut self, ctx: &egui::Context) {
         let Some(ask) = &self.trash_ask else { return };
-        let (title, question) = match ask {
-            TrashAsk::Empty(items) => (self.st.layout.empty_trash_label(), delete_question(items.len(), None)),
-            TrashAsk::Items(items) => {
-                let name = items.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-                ("Delete for good", delete_question(items.len(), name.as_deref()))
+        let trash = self.st.layout.trash_name();
+        let chosen = |items: &[PathBuf]| {
+            let name = items.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy());
+            delete_question(items.len(), name.as_deref())
+        };
+        let (title, lines) = match ask {
+            TrashAsk::Empty(root, items) => {
+                let mut lines = vec![empty_question(items.len(), &trash::name(root, trash))];
+                if drivetrash::is_home(&root.join("files")) {
+                    let stays = |e: &trash::Elsewhere| format!("What is in the {} stays.", trash::name(&e.root, trash));
+                    lines.extend(self.drive_trashes.all().iter().map(stays));
+                }
+                (self.st.layout.empty_trash_label(), lines)
             }
+            TrashAsk::Items(_, items) => ("Delete for good", vec![chosen(items)]),
+            TrashAsk::NoTrash(why, items) => ("Delete for good", vec![why.clone(), chosen(items)]),
         };
         let (mut go, mut cancel) = (false, false);
         egui::Window::new(title)
@@ -3241,7 +3316,9 @@ impl App {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
-                ui.label(question);
+                for l in lines {
+                    ui.label(l);
+                }
                 ui.label("This cannot be undone.");
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -3265,17 +3342,18 @@ impl App {
             self.trash_ask = None;
         }
         if go {
-            let ask = self.trash_ask.take();
-            if let (Some(root), Some(ask)) = (fileops::trash_root(), ask) {
-                let trash = self.st.layout.trash_name();
-                match ask {
-                    TrashAsk::Empty(items) => self.dev_job(ctx, format!("Emptying the {trash}"), move || {
-                        DevEvent::Done(fileops::emptied_status(&fileops::empty_trash(&root, &items)), None)
-                    }),
-                    TrashAsk::Items(items) => self.dev_job(ctx, format!("Deleting from the {trash}"), move || {
-                        DevEvent::Done(fileops::emptied_status(&fileops::delete_from_trash(&root, &items)), None)
-                    }),
+            let done = |r: fileops::Emptied| DevEvent::Done(fileops::emptied_status(&r), None);
+            match self.trash_ask.take() {
+                Some(TrashAsk::Empty(root, items)) => self
+                    .dev_job(ctx, format!("Emptying the {}", trash::name(&root, trash)), move || done(fileops::empty_trash(&root, &items))),
+                Some(TrashAsk::Items(root, items)) => {
+                    let what = format!("Deleting from the {}", trash::name(&root, trash));
+                    self.dev_job(ctx, what, move || done(fileops::delete_from_trash(&root, &items)))
                 }
+                Some(TrashAsk::NoTrash(_, items)) => {
+                    self.dev_job(ctx, "Deleting for good".into(), move || done(fileops::delete_for_good(&items)))
+                }
+                None => {}
             }
         }
     }
@@ -3331,6 +3409,7 @@ impl App {
     }
 
     fn reload_all(&mut self) {
+        self.drive_trashes.changed = true;
         self.drives = places::drives();
         self.disks = places::disks();
         let hidden = self.st.show_hidden;
@@ -3410,7 +3489,7 @@ impl App {
                 }
                 Action::NewFile(p) => {
                     let dir = self.panes[p].tabs[self.panes[p].active].dir();
-                    if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::is_trash_folder(&dir) {
+                    if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::in_trash_tree(&dir) {
                         self.status = "Open a normal folder first (archives are read-only here)".into();
                         continue;
                     }
@@ -3781,7 +3860,7 @@ impl App {
                     let Some((paths, cut)) = self.clipboard.clone() else { continue };
                     let dest = self.panes[p].tabs[self.panes[p].active].dir();
                     // nothing is pasted into the trash
-                    if fileops::in_trash_tree(&dest) {
+                    if fileops::leads_into_trash(&dest) {
                         continue;
                     }
                     if places::is_virtual(&dest) {
@@ -3831,6 +3910,10 @@ impl App {
                     }
                     // Like Windows: the same drive moves, another drive copies; Shift forces a move, Ctrl a copy.
                     let m = ctx.input(|i| i.modifiers);
+                    if let Some(paths) = trash::dropped(&paths, &dest) {
+                        self.drop_in_trash(ctx, paths, m.command && !m.shift);
+                        continue;
+                    }
                     let mv = if m.shift {
                         true
                     } else if m.command {
@@ -3843,6 +3926,8 @@ impl App {
                 Action::Rename(path) if archive::inside(&path) => {
                     self.status = "Items inside an archive cannot be renamed".into();
                 }
+                // in the trash F2 and a click on the name do nothing
+                Action::Rename(path) if fileops::trash_of(&path).is_some() => {}
                 Action::Rename(path) => {
                     let text = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     self.rename = Some(RenameDlg { path, text, fresh: true });
@@ -3853,8 +3938,8 @@ impl App {
                 }
                 Action::DeleteForGood(paths) => self.ask_delete_for_good(paths),
                 Action::Restore(paths) => {
-                    if let Some(root) = fileops::trash_root() {
-                        let what = format!("Restoring from the {}", self.st.layout.trash_name());
+                    if let Some(root) = paths.first().and_then(|p| fileops::trash_of(p)) {
+                        let what = format!("Restoring from the {}", trash::name(&root, self.st.layout.trash_name()));
                         self.dev_job(ctx, what, move || {
                             DevEvent::Done(fileops::restored_status(&fileops::restore_from_trash(&root, &paths)), None)
                         });
@@ -3863,20 +3948,15 @@ impl App {
                 Action::Trash(paths) if paths.iter().any(|p| archive::inside(p)) => {
                     self.status = "Items inside an archive cannot be deleted from here".into();
                 }
-                Action::Trash(paths) => {
-                    let mut errs = vec![];
-                    for p in &paths {
-                        if let Err(e) = fileops::trash(p) {
-                            errs.push(format!("{}: {e}", p.display()));
-                        }
+                Action::Trash(paths) => self.send_to_trash(ctx, paths),
+                Action::EmptyTrash(folder) => {
+                    if let Some(root) = fileops::trash_of(&folder) {
+                        self.ask_empty_trash(root);
                     }
-                    self.status = if errs.is_empty() { format!("Moved {} item(s) to trash", paths.len()) } else { errs.join("; ") };
-                    self.reload_all();
                 }
-                Action::EmptyTrash => self.ask_empty_trash(),
                 Action::NewFolder(p) => {
                     let dir = self.panes[p].tabs[self.panes[p].active].dir();
-                    if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::is_trash_folder(&dir) {
+                    if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::in_trash_tree(&dir) {
                         self.status = "Open a normal folder first (archives are read-only here)".into();
                         continue;
                     }
@@ -4146,7 +4226,7 @@ impl App {
                 ui.painter()
                     .line_segment([pos2(r.rect.left() + 6.0, y), pos2(r.rect.right() - 6.0, y)], egui::Stroke::new(2.0, pal.accent));
             }
-            if let Some(d) = r.dnd_release_payload::<DragFav>() {
+            if let Some(d) = let_go_on::<DragFav>(&r) {
                 actions.push(Action::ReorderFav(d.0, if after(&r) { i + 1 } else { i }));
             }
         }
@@ -4521,14 +4601,29 @@ impl eframe::App for App {
                         self.panes[p].cur().navigate(path, sort, self.st.show_hidden);
                     }
                 }
+                DevEvent::Trashed(t) => {
+                    let trash = self.st.layout.trash_name();
+                    let said = trash::status(&t, trash);
+                    if !said.is_empty() {
+                        self.status = said;
+                    }
+                    if !t.refused.is_empty() {
+                        let why = trash::why_asked(&t.refused, trash);
+                        self.trash_ask = Some(TrashAsk::NoTrash(why, t.refused.into_iter().flat_map(|(_, items)| items).collect()));
+                    }
+                    self.reload_all();
+                }
             }
         }
         if changed {
+            self.drive_trashes.changed = true;
             self.disks = places::disks();
             self.drives = places::drives();
             self.reload_virtual();
             self.open_new_drives(&ctx);
         }
+        let shown = self.panes.iter().take(if split { 2 } else { 1 }).any(|p| drivetrash::is_home(&p.tabs[p.active].dir()));
+        self.drive_trashes.tick(&ctx, shown);
         if self.drives.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
@@ -5304,7 +5399,10 @@ fn pane_view(pane: &Pane, hidden: bool, counts: bool) -> statusbar::View<'_> {
 
 fn start_path(arg: &str) -> PathBuf {
     if arg.starts_with("trash:") {
-        return fileops::trash_root().map(|r| r.join("files")).unwrap_or_default();
+        let Some(root) = fileops::trash_root() else { return PathBuf::new() };
+        // nothing was trashed yet at home: on another drive there can be something, which it tells of
+        let _ = trash::make_home(&root);
+        return root.join("files");
     }
     PathBuf::from(arg.strip_prefix("file://").unwrap_or(arg))
 }
@@ -5699,6 +5797,49 @@ mod listing_tests {
         assert!(!t.poll_listing(sort));
         assert_eq!(t.entries.len(), 1);
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    /// Files let go on a tab were thrown away: the tab asked first whether they are a tab, and egui drops a payload of another kind
+    /// than the one asked for.
+    #[test]
+    fn files_let_go_on_a_tab_go_to_its_folder() {
+        let ctx = egui::Context::default();
+        let pal = yggdrasil_ui::theme::palette_with(true, None, false);
+        let tab = |dir: &str| TabView::new(PathBuf::from(dir), false, Sort::default(), false);
+        let pane =
+            Pane { tabs: vec![tab("/none/here"), tab("/none/there")], active: 0, sort: Sort::default(), watch: None, unwatched: None };
+        let frame = |events: Vec<egui::Event>| {
+            let (mut actions, mut at) = (vec![], None);
+            let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 200.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+                tab_strip(ui, &pane, 0, &pal, yggdrasil_conf::DesktopLayout::Windows, &mut actions);
+            });
+            out.textures_delta.clear();
+            for shape in out.shapes {
+                if let egui::Shape::Text(t) = shape.shape {
+                    if t.galley.job.text == "there" {
+                        at = Some(t.visual_bounding_rect().center());
+                    }
+                }
+            }
+            (actions, at.expect("the tab is drawn"))
+        };
+        let (_, at) = frame(vec![]);
+        let button =
+            |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![egui::Event::PointerMoved(pos2(500.0, 150.0)), button(true)]);
+        egui::DragAndDrop::set_payload(&ctx, DragPaths(vec![PathBuf::from("/none/a.txt")]));
+        frame(vec![egui::Event::PointerMoved(at)]);
+        let (actions, _) = frame(vec![button(false)]);
+        let moved = actions.iter().any(
+            |a| matches!(a, Action::Move(files, dir) if files.as_slice() == [PathBuf::from("/none/a.txt")] && dir == Path::new("/none/there")),
+        );
+        assert!(moved, "nothing was moved");
     }
 }
 

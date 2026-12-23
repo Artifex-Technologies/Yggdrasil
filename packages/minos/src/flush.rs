@@ -1,0 +1,202 @@
+//! When a copy is safe on the drive it went to.
+//!
+//! A program that writes a file only hands it to the kernel, which puts it on the drive some time in the next half minute. Until
+//! then it is gone when the power fails or the drive is pulled out. A flush comes back once everything written before it is on
+//! the drive, or with the error that kept it from getting there; a transfer (fileops.rs) deletes no original before that.
+//!
+//! A flush cannot be interrupted, and a drive that hangs never answers one, so it runs on a thread of its own ([`wait`]).
+
+use std::fs::File;
+use std::io;
+use std::os::fd::AsRawFd;
+use std::path::Path;
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::{cloud, fileops, places};
+
+/// What a copy goes to, which says when it is done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A disk that stays in the computer: a copy is done when it is made. Only a move waits for the disk, as it deletes.
+    Fixed,
+    /// A stick, a card or another drive with an Eject button: nothing is done before it is on it.
+    Removable,
+    /// A network or cloud folder. A flush there waits for the network, so there is none: the server has a file when closing it
+    /// went well.
+    Far,
+}
+
+/// Where things are put.
+pub struct Place {
+    pub kind: Kind,
+    /// Open on the file system to flush, from before the first write on it, so that a flush tells of every failure since. None
+    /// for a [`Kind::Far`] place, which has none to flush, and for a folder that may not be read.
+    pub at: Option<Arc<File>>,
+}
+
+/// What a flush is to put on the drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    /// The one open file; of a folder the names in it.
+    This,
+    /// Everything on its file system.
+    All,
+}
+
+/// What a transfer asks of the drives. The tests have stand-ins: no test can pull out a stick.
+pub trait Drive: Send + Sync {
+    fn place(&self, dir: &Path) -> Place;
+    /// Moves a file or folder in one step, over a file that is there only when `over`. An error when that cannot be done, such as
+    /// between two drives.
+    fn rename(&self, from: &Path, to: &Path, over: bool) -> io::Result<()>;
+    fn flush(&self, what: What, at: &File) -> io::Result<()>;
+}
+
+/// The computer's own drives.
+pub struct Drives;
+
+impl Drive for Drives {
+    fn place(&self, dir: &Path) -> Place {
+        let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        let real = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let kind = kind_in(&mountinfo, &real, &places::disks);
+        // rclone answers at once and keeps a file on this computer until it is uploaded: that copy is the one to be sure of
+        let rclone = kind == Kind::Far && places::mount_of(&mountinfo, &real).is_some_and(|m| m.fstype == "fuse.rclone");
+        let at = match kind {
+            Kind::Far if rclone => cloud::cache_root().and_then(|c| File::open(c).ok()),
+            Kind::Far => None,
+            _ => File::open(dir).ok(),
+        };
+        Place { kind, at: at.map(Arc::new) }
+    }
+
+    fn rename(&self, from: &Path, to: &Path, over: bool) -> io::Result<()> {
+        if over {
+            return std::fs::rename(from, to);
+        }
+        match fileops::rename_no_replace(from, to) {
+            Err(e) if e.kind() == io::ErrorKind::Unsupported && std::fs::symlink_metadata(to).is_err() => std::fs::rename(from, to),
+            r => r,
+        }
+    }
+
+    fn flush(&self, what: What, at: &File) -> io::Result<()> {
+        if what == What::All {
+            // SAFETY: a descriptor that is held open
+            if unsafe { libc::syncfs(at.as_raw_fd()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        // after syncfs too: a FAT drive is told to empty its own memory only here
+        match at.sync_all() {
+            // a file system that cannot do this for a folder; syncfs did
+            Err(e) if what == What::All && e.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+            r => r,
+        }
+    }
+}
+
+/// What kind of place `dir` is on: Far by its file system, Removable when it is mounted from a drive that the sidebar shows with an
+/// Eject button.
+pub(crate) fn kind_in(mountinfo: &str, dir: &Path, disks: &dyn Fn() -> Vec<places::Disk>) -> Kind {
+    let Some(mount) = places::mount_of(mountinfo, dir) else { return Kind::Fixed };
+    if places::slow_fs(mount.fstype) {
+        return Kind::Far;
+    }
+    let holds = |d: &places::Disk| d.parts.iter().any(|p| p.mounts.contains(&mount.point));
+    if mount.source.starts_with("/dev/") && disks().iter().any(|d| d.ejectable() && holds(d)) {
+        return Kind::Removable;
+    }
+    Kind::Fixed
+}
+
+/// Runs `flush` on a thread of its own and waits for it. None when `gave_up` says so before it is done: that thread then stays
+/// until the drive answers, and nothing else does.
+pub fn wait(gave_up: impl Fn() -> bool, flush: impl FnOnce() -> io::Result<()> + Send + 'static) -> Option<io::Result<()>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(flush());
+    });
+    loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(r) => return Some(r),
+            Err(RecvTimeoutError::Disconnected) => return Some(Err(io::Error::other("the drive was not asked"))),
+            Err(RecvTimeoutError::Timeout) if gave_up() => return None,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MOUNTS: &str = "\
+22 1 0:21 / / rw shared:1 - btrfs /dev/nvme0n1p2 rw\n\
+23 22 0:21 / /home rw shared:1 - btrfs /dev/nvme0n1p2 rw\n\
+40 23 0:40 / /home/u/ProtonDrive rw shared:20 - fuse.rclone proton: rw\n\
+41 23 0:41 / /home/u/Server rw shared:21 - nfs4 server:/x rw\n\
+42 22 8:17 / /run/media/u/MY\\040STICK rw shared:22 - vfat /dev/sdb1 rw\n\
+43 22 8:33 / /run/media/u/Backup rw shared:23 - fuseblk /dev/sdc1 rw\n\
+44 22 8:1 / /mnt/data rw shared:24 - ext4 /dev/sda1 rw\n\
+45 22 0:50 / /tmp rw shared:25 - tmpfs tmpfs rw\n";
+
+    const LSBLK: &str = r#"{"blockdevices":[
+      {"name":"nvme0n1","type":"disk","size":9,"rm":false,"children":[{"name":"nvme0n1p2","size":9,"mountpoints":["/home","/"]}]},
+      {"name":"sda","type":"disk","size":9,"rm":false,"tran":"sata","children":[{"name":"sda1","size":9,"mountpoints":["/mnt/data"]}]},
+      {"name":"sdb","type":"disk","size":9,"rm":true,"tran":"usb","children":[{"name":"sdb1","size":9,"mountpoints":["/run/media/u/MY STICK"]}]},
+      {"name":"sdc","type":"disk","size":9,"rm":false,"tran":"usb","children":[{"name":"sdc1","size":9,"mountpoints":["/run/media/u/Backup"]}]}]}"#;
+
+    #[test]
+    fn a_drive_with_an_eject_button_is_removable_and_a_network_folder_is_far() {
+        let disks = || places::parse_lsblk(LSBLK, &|_| None);
+        let kind = |p: &str| kind_in(MOUNTS, Path::new(p), &disks);
+        assert_eq!(kind("/run/media/u/MY STICK/photos"), Kind::Removable);
+        assert_eq!(kind("/run/media/u/Backup"), Kind::Removable, "a USB hard disk, NTFS by a FUSE program");
+        for fixed in ["/", "/home/u/Documents", "/mnt/data/films", "/tmp/x"] {
+            assert_eq!(kind(fixed), Kind::Fixed, "{fixed}");
+        }
+        // no disk is asked for these: lsblk is not needed to know
+        let no_disks = || -> Vec<places::Disk> { panic!("asked for the disks") };
+        for far in ["/home/u/ProtonDrive/a", "/home/u/Server"] {
+            assert_eq!(kind_in(MOUNTS, Path::new(far), &no_disks), Kind::Far, "{far}");
+        }
+        assert_eq!(kind_in(MOUNTS, Path::new("/tmp"), &no_disks), Kind::Fixed);
+        // a computer that runs from a USB drive: its own drive is not one to pull out
+        let usb_system = || places::parse_lsblk(&LSBLK.replace("\"rm\":false,\"children\"", "\"tran\":\"usb\",\"children\""), &|_| None);
+        assert_eq!(kind_in(MOUNTS, Path::new("/home/u"), &usb_system), Kind::Fixed);
+    }
+
+    #[test]
+    fn a_flush_on_this_computer_works_for_a_file_and_a_folder() {
+        let d = std::env::temp_dir().join(format!("minos-flush-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = File::create_new(d.join("f")).unwrap();
+        let place = Drives.place(&d);
+        assert_eq!(place.kind, Kind::Fixed);
+        for what in [What::This, What::All] {
+            Drives.flush(what, &f).unwrap();
+            Drives.flush(what, place.at.as_ref().unwrap()).unwrap();
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_drive_that_does_not_answer_is_not_waited_for_any_longer() {
+        assert!(wait(|| true, || Ok(())).is_some_and(|r| r.is_ok()), "an answer that is there counts");
+        let (tx, rx) = channel::<()>();
+        let start = std::time::Instant::now();
+        let gave_up = wait(
+            || start.elapsed() > Duration::from_millis(100),
+            move || {
+                let _ = rx.recv();
+                Ok(())
+            },
+        );
+        assert!(gave_up.is_none() && start.elapsed() < Duration::from_secs(10));
+        drop(tx);
+        assert_eq!(wait(|| false, || Err(io::Error::from_raw_os_error(libc::EIO))).unwrap().unwrap_err().raw_os_error(), Some(libc::EIO));
+    }
+}

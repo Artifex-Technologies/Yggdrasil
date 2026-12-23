@@ -146,6 +146,11 @@ impl Dir {
 
     /// The same, making the folders that are missing (for this user only).
     pub fn make(&self, rel: &Path) -> io::Result<Dir> {
+        self.make_as(rel, 0o700)
+    }
+
+    /// The same, with the rights the folders made get (less what the user's umask takes away).
+    pub(crate) fn make_as(&self, rel: &Path, mode: libc::mode_t) -> io::Result<Dir> {
         if !leads_down(rel) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a folder below this one"));
         }
@@ -157,7 +162,7 @@ impl Dir {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     let n = c(name)?;
                     // SAFETY: a NUL-terminated name in a folder that is held open
-                    match done(unsafe { libc::mkdirat(here.0.as_raw_fd(), n.as_ptr(), 0o700) }) {
+                    match done(unsafe { libc::mkdirat(here.0.as_raw_fd(), n.as_ptr(), mode) }) {
                         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
                         _ => here.open(Path::new(name))?,
                     }
@@ -177,6 +182,24 @@ impl Dir {
     /// The same folder, or an error when this user may not list it.
     pub fn readable(self) -> io::Result<Dir> {
         std::fs::read_dir(self.me())?;
+        Ok(self)
+    }
+
+    /// Whether only the owner of something in it can take it away or give it another name (the sticky bit).
+    pub(crate) fn sticky(&self) -> io::Result<bool> {
+        Ok(std::fs::metadata(self.me())?.mode() & libc::S_ISVTX != 0)
+    }
+
+    /// The same folder, unless it is another user's or one that others may change. On a drive whose file system knows no rights
+    /// (NTFS, FAT) all of it can look open to everybody: there it is as private as the `top` of the drive.
+    pub(crate) fn mine(self, top: &Dir) -> io::Result<Dir> {
+        let (m, top) = (std::fs::metadata(self.me())?, std::fs::metadata(top.me())?);
+        if m.uid() != uid() {
+            return Err(io::Error::other(format!("owned by {}, not by you", owner_name(m.uid()))));
+        }
+        if m.mode() & 0o022 != 0 && (m.uid(), m.mode()) != (top.uid(), top.mode()) {
+            return Err(io::Error::other("others may change what is in it"));
+        }
         Ok(self)
     }
 
@@ -249,9 +272,36 @@ impl Dir {
 
     /// Moves `name` into the folder `to` as `new`, never over anything there (`RENAME_NOREPLACE`).
     pub fn move_to(&self, name: &OsStr, to: &Dir, new: &OsStr) -> io::Result<()> {
+        match self.rename(name, to, new, libc::RENAME_NOREPLACE) {
+            // NTFS through ntfs-3g, network and cloud folders do not know the flag
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) => self.take_and_move(name, to, new),
+            r => r,
+        }
+    }
+
+    fn rename(&self, name: &OsStr, to: &Dir, new: &OsStr, flags: libc::c_uint) -> io::Result<()> {
         let (a, b) = (c(name)?, c(new)?);
         // SAFETY: NUL-terminated names in folders that are held open
-        done(unsafe { libc::renameat2(self.0.as_raw_fd(), a.as_ptr(), to.0.as_raw_fd(), b.as_ptr(), libc::RENAME_NOREPLACE) })
+        done(unsafe { libc::renameat2(self.0.as_raw_fd(), a.as_ptr(), to.0.as_raw_fd(), b.as_ptr(), flags) })
+    }
+
+    /// [`Dir::move_to`] where the file system cannot promise to replace nothing: an empty file or folder takes the name, which
+    /// fails when the name is taken, and the move then replaces that.
+    pub(crate) fn take_and_move(&self, name: &OsStr, to: &Dir, new: &OsStr) -> io::Result<()> {
+        let folder = self.meta(name)?.folder;
+        if folder {
+            let n = c(new)?;
+            // SAFETY: a NUL-terminated name in a folder that is held open
+            done(unsafe { libc::mkdirat(to.0.as_raw_fd(), n.as_ptr(), 0o700) })?;
+        } else {
+            to.write_new(new, b"")?;
+        }
+        let taken = to.meta(new)?;
+        self.rename(name, to, new, 0).inspect_err(|_| {
+            if to.meta(new).is_ok_and(|m| m.same(&taken)) {
+                let _ = to.unlink(new, if folder { libc::AT_REMOVEDIR } else { 0 });
+            }
+        })
     }
 
     /// Takes the name of a file, or with `AT_REMOVEDIR` of an empty folder, out of it.
@@ -265,8 +315,7 @@ impl Dir {
     fn own(&self) -> io::Result<()> {
         let m = std::fs::metadata(self.me())?;
         let owner = m.uid();
-        // SAFETY: always succeeds
-        if owner != unsafe { libc::geteuid() } {
+        if owner != uid() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!("owned by {}, not by you, so it cannot be changed", owner_name(owner)),
@@ -274,6 +323,12 @@ impl Dir {
         }
         std::fs::set_permissions(self.me(), std::fs::Permissions::from_mode(m.permissions().mode() & 0o7777 | 0o700))
     }
+}
+
+/// This user's number.
+pub(crate) fn uid() -> u32 {
+    // SAFETY: always succeeds
+    unsafe { libc::geteuid() }
 }
 
 /// The account name of `uid`, or the number when the system does not know it.

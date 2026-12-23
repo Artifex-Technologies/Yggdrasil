@@ -9,6 +9,7 @@ pub mod commandbar;
 pub mod compat;
 pub mod devices;
 pub mod fileops;
+pub mod flush;
 pub mod fmt;
 pub mod foldersize;
 pub mod grouping;
@@ -23,6 +24,7 @@ pub mod queue;
 pub mod run;
 pub mod search;
 pub mod state;
+pub mod trash;
 
 use std::path::{Path, PathBuf};
 

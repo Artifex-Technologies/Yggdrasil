@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense};
 use minos_core::archive;
 use minos_core::fileops::{self, FileEntry, FileState, Progress};
+use minos_core::flush::{Drive, Drives};
 use minos_core::listing;
 use minos_core::queue::{Phase, Queue, Slot};
 use yggdrasil_ui::theme::Palette;
@@ -89,6 +90,8 @@ pub struct Job {
     stopped: bool,
     /// An extraction instead of a copy or move.
     extract: Option<ExtractSpec>,
+    /// Who is asked about the drives (a stand-in in the tests).
+    drive: Arc<dyn Drive>,
 }
 
 impl Job {
@@ -116,6 +119,7 @@ impl Job {
             all: false,
             stopped: false,
             extract: None,
+            drive: Arc::new(Drives),
         }
     }
 
@@ -145,7 +149,7 @@ impl Job {
     /// An extraction starts on a thread of its own; its line in the list is the archive, with the bytes unpacked so far.
     fn start_extract(&mut self, ctx: &egui::Context, spec: ExtractSpec) {
         let (tx, rx) = channel();
-        let (c, p) = (ctx.clone(), self.prog.clone());
+        let (c, p, drive) = (ctx.clone(), self.prog.clone(), self.drive.clone());
         if let Ok(mut log) = p.log.lock() {
             log.recent.push_back(FileEntry {
                 name: spec.archive.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -158,7 +162,10 @@ impl Job {
             });
         }
         std::thread::spawn(move || {
+            // the folder it goes to may still have to be made
+            let place = drive.place(spec.dest.ancestors().find(|d| d.exists()).unwrap_or(&spec.dest));
             let r = archive::extract_with_progress(&spec.archive, &spec.inner, &spec.dest, &p, spec.allow_large);
+            let r = r.and_then(|()| fileops::write_out(place, &p, drive));
             let _ = tx.send(TEvent::Extracted(r));
             c.request_repaint();
         });
@@ -194,8 +201,8 @@ impl Job {
                 e.state = FileState::Done;
                 log.recent.push_back(e);
             }
-            Err(m) if m == archive::STOPPED => {
-                e.state = FileState::Stopped;
+            Err(m) if ended_early(m) => {
+                e.state = if m == archive::STOPPED { FileState::Stopped } else { FileState::Unwritten };
                 log.recent.push_back(e);
             }
             Err(m) => {
@@ -218,34 +225,15 @@ impl Job {
             let (srcs, p) = (paths.clone(), self.prog.clone());
             std::thread::spawn(move || fileops::scan(&srcs, &p));
         }
-        let (wp, dest, mv) = (self.prog.clone(), self.dest.clone(), self.mv);
+        let (wp, dest, mv, drive) = (self.prog.clone(), self.dest.clone(), self.mv, self.drive.clone());
         std::thread::spawn(move || {
-            let mut stats = fileops::Stats::default();
-            let mut done = vec![];
-            let mut stopped = false;
-            for src in &paths {
-                let res = fileops::transfer(
-                    src,
-                    &dest,
-                    mv,
-                    &mut |a, b| {
-                        let (rt, rr) = channel();
-                        tx.send(TEvent::Conflict(a.to_path_buf(), b.to_path_buf(), rt)).ok()?;
-                        c.request_repaint();
-                        rr.recv().ok().flatten()
-                    },
-                    &mut stats,
-                    &wp,
-                );
-                match res {
-                    Ok(new) => done.push((src.clone(), new)),
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
-                        stopped = true;
-                        break;
-                    }
-                    Err(e) => stats.errors.push(format!("{}: {e}", src.display())),
-                }
-            }
+            let mut ask = |a: &Path, b: &Path| {
+                let (rt, rr) = channel();
+                tx.send(TEvent::Conflict(a.to_path_buf(), b.to_path_buf(), rt)).ok()?;
+                c.request_repaint();
+                rr.recv().ok().flatten()
+            };
+            let fileops::Outcome { stats, done, stopped } = fileops::transfer(&paths, &dest, mv, &mut ask, &wp, drive);
             let _ = tx.send(TEvent::Done { stats, done, stopped });
             c.request_repaint();
         });
@@ -253,9 +241,14 @@ impl Job {
         self.started = Some(Instant::now());
     }
 
-    /// Cancel: the worker stops at the next piece (a half-written file is removed) and a pending question is answered Stop.
+    /// Cancel: the worker stops at the next piece (a half-written file is removed) and a pending question is answered Stop. What is
+    /// copied is still written to the drive; Cancel then ends that wait too.
     fn cancel(&mut self) {
-        self.prog.cancel.store(true, Relaxed);
+        self.prog.stop();
+        self.answer_stop();
+    }
+
+    fn answer_stop(&mut self) {
         if let Some((_, _, reply)) = self.ask.take() {
             let _ = reply.send(None);
         }
@@ -283,6 +276,11 @@ impl Job {
     }
 }
 
+/// Whether an extraction ended because of Cancel, by its error.
+fn ended_early(why: &str) -> bool {
+    why == archive::STOPPED || why == fileops::UNWRITTEN
+}
+
 /// Every transfer's numbers together, for the title, the bar and the bottom bar's line.
 #[derive(Default)]
 struct Totals {
@@ -299,6 +297,8 @@ struct Totals {
     /// The running one: "Copying", "Moving" or "Extracting", its speed, and its own bytes left.
     running: Option<(&'static str, f64, u64)>,
     stopped: bool,
+    /// The running one has copied everything and waits for the drive.
+    writing: bool,
     /// The running one is an extraction, and how long it has run when its total is not known (the bar then only moves).
     extracting: bool,
     unknown: Option<u64>,
@@ -377,12 +377,14 @@ impl Transfers {
     }
 
     /// Quitting: the running transfer is cancelled and given up to `wait` to stop (an extraction kills its tool and removes
-    /// its hidden folder; a copy removes its half-written file). A question it waits on is answered Stop. Whether it stopped
-    /// in time; the waiting ones never start.
+    /// its hidden folder; a copy removes its half-written file, and what is copied is written to the drive). A question it waits
+    /// on is answered Stop. Whether it stopped in time: a move that did not leaves the originals. The waiting ones never start.
     pub fn stop_for_exit(&mut self, wait: Duration) -> bool {
         let Some(Slot { id, job, .. }) = self.q.running_mut() else { return true };
         let id = *id;
-        job.cancel();
+        // not as the Cancel button does: the drive gets the time there is
+        job.prog.cancel.store(true, Relaxed);
+        job.answer_stop();
         let stopped = match &job.rx {
             None => true,
             Some(rx) => {
@@ -427,7 +429,7 @@ impl Transfers {
                         },
                         TEvent::Done { stats, done, stopped } => finished = Some((stats, done, stopped)),
                         TEvent::Extracted(r) => {
-                            let stopped = r.as_ref().is_err_and(|m| m == archive::STOPPED);
+                            let stopped = r.as_ref().is_err_and(|m| ended_early(m));
                             finished = Some((fileops::Stats::default(), vec![], stopped));
                             extracted = Some(r);
                         }
@@ -496,6 +498,7 @@ impl Transfers {
             if s.phase == Phase::Running {
                 t.bytes_done += bd;
                 t.scanning = p.scanning.load(Relaxed);
+                t.writing = p.writing.load(Relaxed);
                 t.running = Some((s.job.verb(), s.job.speed, bt.saturating_sub(bd)));
                 t.extracting = s.job.extract.is_some();
                 if s.job.unknown_total() {
@@ -550,6 +553,7 @@ impl Transfers {
             toggle |= r.on_hover_text(NOT_FULLY_SCANNED).clicked();
         }
         let line = match t.running {
+            Some(_) if t.writing => fileops::WRITING.to_string(),
             Some((verb, ..)) if t.bytes_total == 0 && t.scanning => {
                 format!("{verb} · {}", if t.extracting { "reading the archive…" } else { "counting files…" })
             }
@@ -643,6 +647,7 @@ impl Transfers {
                             if let Some(s) = self.q.running() {
                                 ui.add_space(6.0);
                                 let mut line = match t.unknown {
+                                    _ if t.writing => fileops::WRITING.to_string(),
                                     Some(secs) => format!(
                                         "{} so far  ·  {} elapsed  ·  {}/s",
                                         listing::human_size(t.bytes_done),
@@ -657,10 +662,10 @@ impl Transfers {
                                         listing::human_size(s.job.speed as u64)
                                     ),
                                 };
-                                if s.job.fspeed > 0.0 {
+                                if s.job.fspeed > 0.0 && !t.writing {
                                     line += &format!("  ·  {:.1} files/s", s.job.fspeed);
                                 }
-                                if let Some(left) = t.left() {
+                                if let Some(left) = t.left().filter(|_| !t.writing) {
                                     line += "  ·  ";
                                     line += &left;
                                 }
@@ -820,6 +825,7 @@ fn job_row(ui: &mut egui::Ui, pal: &Palette, s: &Slot<Job>, log: &fileops::FileL
     p.rect_filled(rect, 0.0, pal.strip);
     let (icon, col, state) = match s.phase {
         Phase::Queued => (Icon::Waiting, pal.dim, "Waiting its turn".to_string()),
+        Phase::Running if s.job.prog.writing.load(Relaxed) => (Icon::Waiting, pal.accent, fileops::WRITING.to_string()),
         Phase::Running => (Icon::Waiting, pal.accent, "Running".to_string()),
         Phase::Finished if log.failures > 0 => (Icon::Failed, pal.red, format!("{} failed", log.failures)),
         Phase::Finished if s.job.stopped => (Icon::Skipped, pal.amber, "Stopped".to_string()),
@@ -872,6 +878,10 @@ fn file_row(ui: &mut egui::Ui, pal: &Palette, e: &FileEntry) -> Option<PathBuf> 
             icons::paint_ring(&p, ir, f, pal.accent, pal.border);
             pal.dim
         }
+        FileState::Writing => {
+            icons::paint(&p, ir, Icon::Waiting, pal.accent);
+            pal.dim
+        }
         FileState::Done | FileState::Replaced | FileState::KeptBoth => {
             icons::paint(&p, ir, Icon::Tick, pal.green);
             pal.dim
@@ -880,7 +890,7 @@ fn file_row(ui: &mut egui::Ui, pal: &Palette, e: &FileEntry) -> Option<PathBuf> 
             icons::paint(&p, ir, Icon::Skipped, pal.dim);
             pal.dim
         }
-        FileState::Stopped | FileState::PartlyScanned => {
+        FileState::Stopped | FileState::PartlyScanned | FileState::Unwritten | FileState::Kept => {
             icons::paint(&p, ir, Icon::Skipped, pal.amber);
             pal.amber
         }
@@ -1038,6 +1048,7 @@ fn ask_dialog(ctx: &egui::Context, job: &mut Job) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use minos_core::flush;
 
     fn tmp(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("minos-tq-{tag}-{}", std::process::id()));
@@ -1060,6 +1071,108 @@ mod tests {
             assert!(Instant::now() < deadline, "the transfers did not end");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// A stick that writes nothing until the other end of the channel is dropped.
+    struct SlowStick(std::sync::Mutex<Receiver<()>>);
+
+    impl Drive for SlowStick {
+        fn place(&self, dir: &Path) -> flush::Place {
+            flush::Place { kind: flush::Kind::Removable, at: std::fs::File::open(dir).ok().map(Arc::new) }
+        }
+        fn rename(&self, _: &Path, _: &Path, _: bool) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(18)) // another drive
+        }
+        fn flush(&self, _: flush::What, _: &std::fs::File) -> std::io::Result<()> {
+            let _ = self.0.lock().unwrap().recv();
+            Ok(())
+        }
+    }
+
+    fn slow_stick() -> (Sender<()>, Arc<dyn Drive>) {
+        let (tx, rx) = channel();
+        (tx, Arc::new(SlowStick(std::sync::Mutex::new(rx))))
+    }
+
+    /// A move of `a.txt` in `d` onto a slow stick, up to where it waits for the drive.
+    fn waiting_for_the_drive(d: &Path, ctx: &egui::Context) -> (Transfers, Sender<()>) {
+        std::fs::create_dir_all(d.join("stick")).unwrap();
+        std::fs::write(d.join("a.txt"), "a").unwrap();
+        let (answer, drive) = slow_stick();
+        let mut t = Transfers::default();
+        t.q.push(Job { drive, ..Job::new(vec![d.join("a.txt")], d.join("stick"), true) });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !t.totals().writing {
+            assert!(t.poll(ctx).is_none(), "called done before the drive had it");
+            assert!(Instant::now() < deadline, "it never waited for the drive");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        (t, answer)
+    }
+
+    /// YGG-533: "done" was said while the copy was only in memory. Now the bar, the panel and the list say what is true, the
+    /// window goes on, and a second transfer waits its turn.
+    #[test]
+    fn a_transfer_that_waits_for_the_drive_says_so_and_is_not_done() {
+        let d = tmp("writing");
+        let ctx = egui::Context::default();
+        let pal = yggdrasil_ui::theme::palette_with(true, None, false);
+        let (mut t, answer) = waiting_for_the_drive(&d, &ctx);
+        std::fs::write(d.join("b.txt"), "b").unwrap();
+        assert_eq!(t.push(&ctx, vec![d.join("b.txt")], d.join("stick"), false), 1);
+        let start = Instant::now();
+        for _ in 0..20 {
+            assert!(t.poll(&ctx).is_none());
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "the window's thread does not wait");
+        assert_eq!((t.q.queued(), d.join("a.txt").exists(), d.join("stick/b.txt").exists()), (1, true, false));
+        let count = |texts: &[(String, Rect)]| texts.iter().filter(|(s, _)| s.starts_with("Writing to the drive…")).count();
+        let bar = drawn(&ctx, None, false, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| t.bar(ui, &pal));
+        });
+        assert!(bar.iter().any(|(s, _)| s == "Writing to the drive… · 1 waiting"), "{bar:?}");
+        t.expanded = true;
+        let panel = drawn(&ctx, None, false, |ui| {
+            t.panel(ui.ctx(), &pal, 28.0);
+        });
+        // under the title, on the transfer's own line and on its file's
+        assert_eq!(count(&panel), 3, "{panel:?}");
+        assert!(!panel.iter().any(|(s, _)| s == "Done" || s.contains("transfers done")), "{panel:?}");
+        drop(answer);
+        let ended = run_all(&mut t, &ctx);
+        assert_eq!((ended.len(), ended[0].stats.copied, ended[0].stopped), (2, 1, false));
+        assert!(!d.join("a.txt").exists() && d.join("stick/a.txt").exists() && d.join("stick/b.txt").exists());
+        assert_eq!(t.title(&t.totals()), "All transfers done");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn cancel_or_quitting_does_not_wait_for_the_drive_and_loses_nothing() {
+        let ctx = egui::Context::default();
+        let d = tmp("writing-cancel");
+        let (mut t, answer) = waiting_for_the_drive(&d, &ctx);
+        t.push(&ctx, vec![d.join("a.txt")], d.join("next"), false);
+        std::fs::create_dir(d.join("next")).unwrap();
+        t.q.running_mut().unwrap().job.cancel();
+        let ended = run_all(&mut t, &ctx);
+        assert_eq!((ended.len(), ended[0].stopped, ended[0].stats.unwritten), (2, true, 1));
+        assert!(d.join("a.txt").exists() && d.join("stick/a.txt").exists());
+        let line = t.q.iter().next().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state.clone();
+        assert_eq!(line, FileState::Kept);
+        assert!(d.join("next/a.txt").exists(), "the next one ran");
+        drop(answer);
+        let _ = std::fs::remove_dir_all(&d);
+        // quitting gives the drive the time there is
+        let d = tmp("writing-quit");
+        let (mut t, answer) = waiting_for_the_drive(&d, &ctx);
+        let start = Instant::now();
+        assert!(!t.stop_for_exit(Duration::from_millis(300)));
+        assert!((Duration::from_millis(300)..Duration::from_secs(10)).contains(&start.elapsed()));
+        assert!(d.join("a.txt").exists());
+        drop(answer);
+        assert!(t.stop_for_exit(Duration::from_secs(20)), "and what is written in time is moved");
+        assert!(!d.join("a.txt").exists() && d.join("stick/a.txt").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The panel is there to be opened; on its own it stays a line and a slim bar in the bottom bar.
@@ -1346,6 +1459,22 @@ mod tests {
         assert!(!out[0].stopped);
         assert_eq!(std::fs::metadata(d.join("out/f3.bin")).unwrap().len(), 1000);
         assert_eq!(t.q.iter().next().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state, FileState::Done);
+        t.q.dismiss_finished();
+        // onto a stick: unpacked, and not done before it is written; Cancel ends the wait
+        let (answer, drive) = slow_stick();
+        let mut s = spec(&d, "x.zip");
+        s.dest = d.join("stick/new");
+        t.q.push(Job { drive, ..Job::extraction(s) });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !t.totals().writing {
+            assert!(t.poll(&ctx).is_none() && Instant::now() < deadline, "it did not wait for the drive");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        t.q.running_mut().unwrap().job.cancel();
+        let out = run_all(&mut t, &ctx);
+        assert!(out[0].stopped && d.join("stick/new/f3.bin").exists());
+        assert_eq!(t.q.iter().next().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state, FileState::Unwritten);
+        drop(answer);
         t.q.dismiss_finished();
         // stopped: slow, into a folder it makes; the user's file next to it stays
         std::env::set_var("GUARD_FILES", "200");

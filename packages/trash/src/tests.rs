@@ -529,3 +529,220 @@ fn folders_nested_too_deep_stay_and_are_named() {
     assert!(c.add(&t.dir("Trash/files"), n("deep"), &mut || true) && c.partial, "the size says that there is more");
     assert_eq!(bin.names(), [n("deep")]);
 }
+
+/// The names this user's trash has on a drive.
+fn own() -> String {
+    format!(".Trash-{}", uid())
+}
+
+fn mode(p: &Path, mode: u32) {
+    fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A trash at the top of a drive with one item in it.
+fn on_a_drive(t: &Tmp, root: &str) -> PathBuf {
+    t.file(&format!("{root}/files/a.txt"), 1);
+    t.file(&format!("{root}/info/a.txt.trashinfo"), 1);
+    let root = t.0.join(root);
+    mode(&root, 0o700);
+    root
+}
+
+/// YGG-361: a stick can carry a trash that is a link into the home folder, or one that others may write to. Such a trash is not
+/// listed, and nothing of it is deleted.
+#[test]
+fn a_drives_trash_that_is_a_link_or_open_to_others_is_left_alone() {
+    let t = Tmp::new("drive-refused");
+    let left_alone = |root: &Path, why: &str| {
+        assert!(trash_items(root).is_empty(), "{why}: {:?}", trash_items(root));
+        let item = root.join("files/a.txt");
+        for r in [empty_trash(root, std::slice::from_ref(&item)), delete_from_trash(root, std::slice::from_ref(&item))] {
+            assert_eq!((r.removed, r.failed), (0, vec![format!("The trash: {why}")]));
+        }
+        assert!(item.exists(), "{why}");
+    };
+    // a link
+    let outside = on_a_drive(&t, "outside");
+    fs::create_dir(t.0.join("stick")).unwrap();
+    symlink(&outside, t.0.join("stick").join(own())).unwrap();
+    left_alone(&t.0.join("stick").join(own()), "it is a link to somewhere else");
+    // open to others, though the drive is not
+    let open = on_a_drive(&t, &format!("disk/{}", own()));
+    mode(&open, 0o777);
+    left_alone(&open, "others may change what is in it");
+    mode(&open, 0o720);
+    left_alone(&open, "others may change what is in it");
+    mode(&open, 0o755);
+    assert_eq!(trash_items(&open).len(), 1);
+    // the one for everybody: only as a real folder where nobody can take another's folder away
+    let mine = on_a_drive(&t, &format!("shared/.Trash/{}", uid()));
+    mode(&t.0.join("shared/.Trash"), 0o777);
+    left_alone(&mine, "the .Trash folder it is in has no sticky bit");
+    mode(&t.0.join("shared/.Trash"), 0o1777);
+    assert_eq!(trash_items(&mine).len(), 1);
+    fs::create_dir(t.0.join("other")).unwrap();
+    symlink(t.0.join("shared/.Trash"), t.0.join("other/.Trash")).unwrap();
+    left_alone(&t.0.join("other/.Trash").join(uid().to_string()), "it is a link to somewhere else");
+    // the checked ones are emptied as any other
+    assert_eq!(empty_trash(&open, &trash_items(&open)), Emptied { removed: 1, failed: vec![] });
+    assert!(!open.join("info/a.txt.trashinfo").exists());
+}
+
+/// Another user's folder: `/usr` here, or as root (who owns that) one given away.
+#[test]
+fn a_drives_trash_that_is_someone_elses_is_left_alone() {
+    use std::os::unix::fs::MetadataExt;
+    let t = Tmp::new("drive-foreign");
+    let theirs = if fs::metadata("/usr").unwrap().uid() == uid() {
+        let p = t.0.join("theirs");
+        fs::create_dir(&p).unwrap();
+        std::os::unix::fs::chown(&p, Some(uid() + 1), None).unwrap();
+        p
+    } else {
+        "/usr".into()
+    };
+    let e = Dir::root(&theirs).unwrap().mine(&t.dir("")).unwrap_err();
+    assert!(e.to_string().starts_with("owned by ") && e.to_string().contains(", not by you"), "{e}");
+}
+
+/// A drive whose file system knows no rights (NTFS, FAT) can show everything on it as open to all. Its trash is no more open
+/// than the rest of it, so it is used: else nothing on such a drive could ever be put back.
+#[test]
+fn on_a_drive_without_rights_its_trash_is_used() {
+    let t = Tmp::new("drive-no-rights");
+    let root = on_a_drive(&t, &format!("windows/{}", own()));
+    mode(&root, 0o777);
+    assert!(trash_items(&root).is_empty());
+    mode(&t.0.join("windows"), 0o777);
+    assert_eq!(trash_items(&root).len(), 1);
+}
+
+#[test]
+fn only_this_users_names_are_a_drives_trash() {
+    let me = uid();
+    let top = |root: String| drive_top(Path::new(&root)).map(Path::to_path_buf);
+    assert_eq!(top(format!("/mnt/disk/.Trash-{me}")), Some("/mnt/disk".into()));
+    assert_eq!(top(format!("/mnt/disk/.Trash/{me}")), Some("/mnt/disk".into()));
+    for other in [format!("/mnt/disk/.Trash-{}", me + 1), format!("/mnt/disk/.Trash/{}", me + 1), format!("/mnt/disk/x/{me}")] {
+        assert_eq!(top(other.clone()), None, "{other}");
+    }
+    assert_eq!(top("/home/u/.local/share/Trash".into()), None);
+    assert_eq!(top("/".into()), None);
+}
+
+/// Where the freedesktop specification has it, and with a way from the drive's top in its record: the drive can be mounted
+/// somewhere else tomorrow.
+#[test]
+fn what_is_trashed_on_a_drive_stays_on_it_and_is_recorded_from_its_top() {
+    let t = Tmp::new("drive-put");
+    let place = |root: &Path| root.strip_prefix(&t.0).unwrap().to_path_buf();
+    let mut n_put = 0;
+    let mut put = |drive: &str| {
+        n_put += 1;
+        let name = format!("ä {n_put}.txt");
+        t.file(&format!("{drive}/docs/{name}"), 1);
+        let (root, bin) = Bin::on_drive(&t.0.join(drive)).unwrap();
+        bin.put(&t.dir(&format!("{drive}/docs")), n(&name), &Path::new("docs").join(&name)).unwrap();
+        let record = bin.record(n(&name)).unwrap();
+        assert_eq!(record.lines().nth(1).unwrap(), format!("Path=docs/%C3%A4%20{n_put}.txt"));
+        assert!(root.join("files").join(&name).exists());
+        place(&root)
+    };
+    assert_eq!(put("disk"), Path::new("disk").join(own()));
+    assert_eq!(fs::metadata(t.0.join("disk").join(own())).unwrap().permissions().mode() & 0o777, 0o700);
+    // one for everybody is there: used when it is as it should be, else passed by
+    t.file("shared/x", 1);
+    fs::create_dir(t.0.join("shared/.Trash")).unwrap();
+    mode(&t.0.join("shared/.Trash"), 0o1777);
+    assert_eq!(put("shared"), Path::new("shared/.Trash").join(uid().to_string()));
+    mode(&t.0.join("shared/.Trash"), 0o777);
+    assert_eq!(put("shared"), Path::new("shared").join(own()));
+    // not to be used: nothing is made, and the reason is said
+    fs::create_dir(t.0.join("bad")).unwrap();
+    symlink(t.0.join("shared"), t.0.join("bad").join(own())).unwrap();
+    assert_eq!(dir::why(&Bin::on_drive(&t.0.join("bad")).unwrap_err()), "it is a link to somewhere else");
+    fs::create_dir(t.0.join("locked")).unwrap();
+    mode(&t.0.join("locked"), 0o555);
+    if uid() != 0 {
+        assert_eq!(dir::why(&Bin::on_drive(&t.0.join("locked")).unwrap_err()), "permission denied");
+    }
+}
+
+/// NTFS, network and cloud folders cannot promise to replace nothing: an empty item takes the name first.
+#[test]
+fn a_move_that_takes_its_name_first_never_replaces_anything() {
+    let t = Tmp::new("take-first");
+    t.file("from/a", 3);
+    t.file("from/dir/in", 3);
+    t.file("to/there", 1);
+    t.file("to/dir-there/in", 1);
+    let (from, to) = (t.dir("from"), t.dir("to"));
+    for (name, there) in [("a", "there"), ("dir", "there"), ("a", "dir-there"), ("dir", "dir-there")] {
+        assert_eq!(from.take_and_move(n(name), &to, n(there)).unwrap_err().kind(), io::ErrorKind::AlreadyExists, "{name} {there}");
+    }
+    assert_eq!(fs::read(t.0.join("to/there")).unwrap().len(), 1);
+    assert!(t.0.join("to/dir-there/in").exists());
+    // a move that fails leaves nothing under the name
+    assert_eq!(from.take_and_move(n("gone"), &to, n("new")).unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert!(!t.0.join("to/new").exists());
+    from.take_and_move(n("a"), &to, n("new")).unwrap();
+    from.take_and_move(n("dir"), &to, n("new-dir")).unwrap();
+    assert_eq!(fs::read(t.0.join("to/new")).unwrap().len(), 3);
+    assert!(t.0.join("to/new-dir/in").exists() && from.names().unwrap().is_empty());
+}
+
+/// A stick can carry a trash with a record that leads through a link on it into the home folder.
+#[test]
+fn putting_back_on_a_drive_never_leaves_it_and_never_replaces() {
+    let t = Tmp::new("drive-back");
+    fs::create_dir_all(t.0.join("home")).unwrap();
+    let root = on_a_drive(&t, &format!("stick/{}", own()));
+    symlink(t.0.join("home"), t.0.join("stick/link")).unwrap();
+    t.file("stick/taken.txt", 7);
+    let (bin, top) = (Bin::at(&root).unwrap(), t.dir("stick"));
+    let back = |to: &str| bin.put_back(n("a.txt"), &top, Path::new(to));
+    assert_eq!(back("link/a.txt").unwrap_err().raw_os_error(), Some(libc::ELOOP));
+    assert!(back("../home/a.txt").is_err() && back("/home/a.txt").is_err() && back("").is_err());
+    assert_eq!(back("taken.txt").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(t.0.join("stick/taken.txt")).unwrap().len(), 7);
+    assert_eq!(fs::read_dir(t.0.join("home")).unwrap().count(), 0);
+    assert!(root.join("files/a.txt").exists() && root.join("info/a.txt.trashinfo").exists(), "it stays with its record");
+    // folders that are gone are made as the person would make them, not for this user alone as the trash's own
+    back("new/deeper/a.txt").unwrap();
+    assert!(t.0.join("stick/new/deeper/a.txt").exists() && !root.join("info/a.txt.trashinfo").exists());
+    fs::create_dir(t.0.join("plain")).unwrap();
+    let rights = |p: &str| fs::metadata(t.0.join(p)).unwrap().permissions().mode() & 0o777;
+    assert_eq!(rights("stick/new/deeper"), rights("plain"));
+}
+
+/// YGG-368: something dragged out of the trash leaves its record behind; the next item of that name would not get it.
+#[test]
+fn a_record_goes_once_its_item_has_left() {
+    let t = Tmp::new("forget");
+    let root = on_a_drive(&t, "Trash");
+    let record = root.join("info/a.txt.trashinfo");
+    forget(&root, n("a.txt"));
+    assert!(record.exists(), "the item is still there");
+    fs::rename(root.join("files/a.txt"), t.0.join("a.txt")).unwrap();
+    forget(&root, n("a.txt"));
+    assert!(!record.exists());
+    forget(&root, n("a.txt"));
+    forget(&t.0.join("no trash"), n("a.txt"));
+}
+
+/// YGG-361: on a stick there is no trash, so what is deleted there goes for good, once the user said so.
+#[test]
+fn what_no_trash_takes_goes_where_it_lies() {
+    let t = Tmp::new("no-trash");
+    t.file("outside/keep", 1);
+    t.file("stick/a.txt", 1);
+    t.file("stick/dir/sub/b.txt", 1);
+    t.file("stick/stays.txt", 1);
+    symlink(t.0.join("outside"), t.0.join("stick/dir/link")).unwrap();
+    let stick = |name: &str| t.0.join("stick").join(name);
+    let r = delete_for_good(&[stick("a.txt"), stick("dir"), stick("gone"), "/".into()]);
+    assert_eq!(r.removed, 2);
+    assert_eq!(r.failed, ["gone: it is not there any more", "/: not a file or folder"]);
+    assert!(t.0.join("outside/keep").exists(), "a link goes as a link");
+    assert_eq!(fs::read_dir(t.0.join("stick")).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>(), ["stays.txt"]);
+}

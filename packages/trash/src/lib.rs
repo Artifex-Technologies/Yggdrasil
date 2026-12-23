@@ -1,6 +1,9 @@
 //! The freedesktop trash of one user, shared by Minos (its trash and "Empty trash") and Settings' "Free up space"
 //! (yggdrasil-cleanup), and under it removing and measuring folders by their handles (dir.rs).
 //!
+//! What is deleted on another drive than the home folder's stays on that drive, in a trash at its top ([`drive_top`]). A drive
+//! can come from anywhere, so that trash is used only when it is this user's own real folder ([`Bin::at`]).
+//!
 //! Nothing here asks the environment where the trash is: the caller says, so a test can never reach a real one.
 
 pub mod dir;
@@ -11,7 +14,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dir::{Dir, Sweep};
+use dir::{uid, Dir, Sweep};
 
 /// How old a record without an item must be before emptying removes it: whoever puts something in the trash writes the record
 /// first and moves the item after it, so a younger one may belong to an item being trashed right now.
@@ -31,7 +34,60 @@ pub struct Bin {
     pub refused: Vec<String>,
 }
 
+/// The two places this user's trash can have on a drive, below its top: in a folder for everybody that whoever runs the
+/// computer made there, else on its own.
+fn on_drives() -> [PathBuf; 2] {
+    [format!(".Trash/{}", uid()).into(), format!(".Trash-{}", uid()).into()]
+}
+
+/// The top of the drive that the trash at `root` is for, when that is where this user has one on a drive. None for the home
+/// trash, which has another name, and for the trash of someone else.
+pub fn drive_top(root: &Path) -> Option<&Path> {
+    on_drives().iter().find(|way| root.ends_with(way)).and_then(|way| root.ancestors().nth(way.iter().count()))
+}
+
+/// Where this user's trash can be on the drive with this `top`.
+pub fn drive_roots(top: &Path) -> [PathBuf; 2] {
+    on_drives().map(|way| top.join(way))
+}
+
+/// The trash `way` below the top of a drive, as the freedesktop specification has it checked: a real folder, this user's, that
+/// others may not change; and a `.Trash` for everybody only with the sticky bit, without which anyone could swap what is in it.
+fn drive_trash(top: &Dir, way: &Path) -> io::Result<Dir> {
+    if let Some(shared) = way.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if !top.open(shared)?.sticky()? {
+            return Err(io::Error::other(format!("the {} folder it is in has no sticky bit", shared.display())));
+        }
+    }
+    top.open(way)?.mine(top)
+}
+
 impl Bin {
+    /// The trash at `root`. The home trash is the caller's own folder; one on another drive is checked first.
+    pub fn at(root: &Path) -> io::Result<Bin> {
+        match drive_top(root) {
+            Some(top) => drive_trash(&Dir::root(top)?, root.strip_prefix(top).unwrap_or(root)),
+            None => Dir::root(root),
+        }
+        .map(Bin::open)
+    }
+
+    /// The trash for what is deleted on the drive with this `top`, made when it is missing, and where it is. An error when there
+    /// can be none there: the drive or its top cannot be written to, or what has the name is not to be used.
+    pub fn on_drive(top: &Path) -> io::Result<(PathBuf, Bin)> {
+        let dir = Dir::root(top)?;
+        let [shared, own] = on_drives();
+        // the one for everybody counts only where it is as it should be; this user's folder in it is then made as the others are
+        let sound = dir.open(Path::new(".Trash")).and_then(|d| d.sticky()).unwrap_or(false);
+        let made = |way: &Path| dir.make(way).and_then(|_| drive_trash(&dir, way)).and_then(Bin::make).map(|b| (top.join(way), b));
+        if sound {
+            if let Ok(done) = made(&shared) {
+                return Ok(done);
+            }
+        }
+        made(&own)
+    }
+
     pub fn open(root: Dir) -> Bin {
         let mut refused = Vec::new();
         let mut part = |name: &str| match root.open(Path::new(name)).and_then(Dir::readable) {
@@ -56,10 +112,15 @@ impl Bin {
         self.files.as_ref()
     }
 
+    /// What an item's record says.
+    pub fn record(&self, item: &OsStr) -> io::Result<String> {
+        let info = self.info.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        Ok(String::from_utf8_lossy(&info.read(&record_name(item), 64 * 1024)?).into_owned())
+    }
+
     /// The day an item was put here, as its record says it: "2026-12-03".
     pub fn day(&self, item: &OsStr) -> Option<String> {
-        let text = self.info.as_ref()?.read(&record_name(item), 64 * 1024).ok()?;
-        let text = String::from_utf8_lossy(&text);
+        let text = self.record(item).ok()?;
         let day = text.lines().find_map(|l| l.strip_prefix("DeletionDate="))?.trim().get(..10)?;
         let shape = |(i, b): (usize, u8)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() };
         day.bytes().enumerate().all(shape).then(|| day.to_string())
@@ -104,8 +165,9 @@ impl Bin {
     }
 
     /// Moves `name` out of the folder `from` into the trash. Its record says that it was at `original`, so that Minos can put it
-    /// back under its whole name; in the trash a very long name is cut. Only within one drive, and on btrfs within one subvolume:
-    /// else it is an error (`EXDEV`) and nothing is moved.
+    /// back under its whole name; in the trash a very long name is cut. On another drive than the home folder's `original` is the
+    /// way from its top, as the specification has it: the drive can be mounted somewhere else tomorrow. Only within one drive, and
+    /// on btrfs within one subvolume: else it is an error (`EXDEV`) and nothing is moved.
     pub fn put(&self, from: &Dir, name: &OsStr, original: &Path) -> io::Result<()> {
         let (Some(files), Some(info)) = (&self.files, &self.info) else { return Err(io::ErrorKind::NotFound.into()) };
         let record = record(original, now());
@@ -128,6 +190,19 @@ impl Bin {
             }
         }
         Err(io::ErrorKind::AlreadyExists.into())
+    }
+
+    /// Moves `item` back to `to`, a way below the `top` of the drive this trash is on, and drops its record. Folders missing on the
+    /// way are made. Never over anything that is there, and never through a link or onto another drive: whoever had the drive
+    /// before may have written the record.
+    pub fn put_back(&self, item: &OsStr, top: &Dir, to: &Path) -> io::Result<()> {
+        let files = self.files.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        let name = to.file_name().filter(|_| dir::leads_down(to)).ok_or(io::ErrorKind::InvalidInput)?;
+        files.meta(item)?;
+        let below = to.parent().filter(|p| !p.as_os_str().is_empty()).map(|p| top.make_as(p, 0o777)).transpose()?;
+        files.move_to(item, below.as_ref().unwrap_or(top), name)?;
+        self.drop_record(item);
+        Ok(())
     }
 }
 
@@ -201,8 +276,17 @@ impl Emptied {
 /// The items in the trash at `root` (the entries of its `files` folder), as they are when the user is asked: emptying deletes
 /// these and nothing that was trashed after the question.
 pub fn trash_items(root: &Path) -> Vec<PathBuf> {
-    let Ok(dir) = Dir::root(root) else { return Vec::new() };
-    Bin::open(dir).names().into_iter().map(|n| root.join("files").join(n)).collect()
+    let Ok(bin) = Bin::at(root) else { return Vec::new() };
+    bin.names().into_iter().map(|n| root.join("files").join(n)).collect()
+}
+
+/// Drops the record of `item` in the trash at `root`, when the item has left it by another way than being put back or deleted
+/// (dragged into a folder): the next item of that name would not get one of its own.
+pub fn forget(root: &Path, item: &OsStr) {
+    let Ok(bin) = Bin::at(root) else { return };
+    if bin.files.as_ref().is_some_and(|f| matches!(f.meta(item), Err(e) if e.kind() == io::ErrorKind::NotFound)) {
+        bin.drop_record(item);
+    }
 }
 
 /// Empties the trash at `root` for good: deletes `items` (what [`trash_items`] listed when the user was asked; an item trashed
@@ -218,10 +302,28 @@ pub fn delete_from_trash(root: &Path, items: &[PathBuf]) -> Emptied {
     delete(root, items, false)
 }
 
+/// Deletes `items` for good where they lie: what no trash takes.
+pub fn delete_for_good(items: &[PathBuf]) -> Emptied {
+    let mut out = Emptied::default();
+    for item in items {
+        let there = item.file_name().zip(item.parent()).ok_or_else(|| io::Error::other("not a file or folder"));
+        match there.and_then(|(name, at)| Dir::root(at).and_then(|d| d.meta(name).map(|_| (d, name)))) {
+            Ok((dir, name)) => out.one(|s| s.remove(&dir, name)),
+            Err(e) => out.failed.push(format!("{}: {}", label(item), dir::why(&e))),
+        }
+    }
+    out
+}
+
+/// What an item is called in a line about it.
+fn label(item: &Path) -> String {
+    item.file_name().unwrap_or(item.as_os_str()).to_string_lossy().into_owned()
+}
+
 fn delete(root: &Path, items: &[PathBuf], all: bool) -> Emptied {
     let mut out = Emptied::default();
-    let bin = match Dir::root(root) {
-        Ok(d) => Bin::open(d),
+    let bin = match Bin::at(root) {
+        Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return out,
         Err(e) => {
             out.failed.push(format!("The trash: {}", dir::why(&e)));
@@ -231,7 +333,7 @@ fn delete(root: &Path, items: &[PathBuf], all: bool) -> Emptied {
     out.failed.extend(bin.refused.iter().cloned());
     let Some(files) = &bin.files else { return out };
     for item in items {
-        let label = item.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let label = label(item);
         let inside = item.strip_prefix(root.join("files")).ok().filter(|r| dir::leads_down(r));
         let Some((rel, name)) = inside.and_then(|r| Some((r, r.file_name()?))) else {
             out.failed.push(format!("{label}: not in the trash"));

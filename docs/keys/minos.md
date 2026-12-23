@@ -9,13 +9,14 @@ Not tried by hand on a keyboard yet; the build and unit tests pass.
 **Selecting several:** a click selects one, Ctrl+click adds or removes one, Shift+click takes everything from the last click.
 A drag from empty space (between or below the files, in both views) draws a box and selects what it touches as it moves;
 with Ctrl held it adds to what was selected. With a finger: tap twice and drag on the second tap to draw the box (one finger
-dragging scrolls, as before). A drag that starts on a file still moves or copies it.
+dragging scrolls, as before). A drag that starts on a file still moves or copies it: let go on a folder, a tab, a favorite, a
+drive or a part of the address bar, it goes there; let go on the Trash, it is deleted as with Delete.
 
 **Moving:** arrows, Home, End, PageUp, PageDown move the selection (Shift extends it). In the details list Left goes to the parent folder and Right enters the selected folder; in the gallery the arrows move across the grid. Enter opens (a file opens in its default app; on Labyrinth OS through its app launcher, so the app's own rules, such as a viewer's network on "ask", apply as they do from the dock). Alt+Left / Alt+Right back and forward, Alt+Up or Backspace up. Tab switches between the two panes.
 
 **Finding:** just start typing a name to jump to it (the same letter again cycles); Ctrl+F searches, Ctrl+L edits the address.
 
-**Files:** Ctrl+C / X / V, Ctrl+A, F2 rename, Delete trash (for good, in the trash itself), Ctrl+Shift+N new folder, Alt+Enter properties, F3 preview, F5 reload, F11 full screen.
+**Files:** Ctrl+C / X / V, Ctrl+A, F2 rename (not in the trash), Delete trash (for good, in the trash itself), Ctrl+Shift+N new folder, Alt+Enter properties, F3 preview, F5 reload, F11 full screen.
 
 **The top of the window** (laid out like the Files app's): the tabs in the title strip (+ for a new tab); under them the
 navigation row: back, forward, up, refresh, the address bar (click it to type a path: Enter goes there, Esc cancels), the
@@ -40,8 +41,8 @@ trash button on the bar and the right-click entry) deletes the selected items fo
 chosen first; "Delete N items for good? This cannot be undone", and one item is named), removing each item and its record;
 links are removed as links, never followed, and a `files` or `info` folder that is itself a link is refused. A read-only item (a folder without the write bit, or without read or search permission, that you own) is deleted too: the permission is given back to that folder first, only inside `Trash/files` and never through a link; a folder owned by someone else is named with its owner and left. **Restore** (a
 button on the bar and an entry in the right-click menu, there only: elsewhere it is not shown) puts each selected item back
-where its `Trash/info/<name>.trashinfo` says (`Path=`, percent-decoded; a relative one is against the trash's own mount, as the
-freedesktop trash specification has it; the home trash only), makes missing folders on the way and removes the record after each
+where its `Trash/info/<name>.trashinfo` says (`Path=`, percent-decoded; a relative one is against the top of the trash's own drive, as the
+freedesktop trash specification has it), makes missing folders on the way and removes the record after each
 success. The move is one step the kernel makes only if the place is free (`renameat2` with `RENAME_NOREPLACE`), so a file
 created there a moment earlier is never replaced; the conflict is named in the status line, the item stays in the trash and the
 others carry on; any other failure is named the same way. When the place is on another filesystem than the trash, the item is
@@ -49,15 +50,66 @@ copied into a private hidden folder next to the place (`.minos-restore-…`; fil
 links, permissions and times kept), checked against the original, written to the disk (every file and folder synced), moved to
 the place in one step that fails if the place is taken, the folder above synced, and only then removed from the trash with its
 record; if any step fails, only that private copy is removed (read-only folders in it too, and a copy that cannot be removed is
-named), the trashed item stays whole, and whatever is at the place is never touched. A folder opened from the trash shows what was inside it: there **Delete** also deletes
+named), the trashed item stays whole, and whatever is at the place is never touched. If the item is back in its place but could
+not be taken out of the trash, the status line says so and **Restore** once more finishes it: Minos sees that what is at the
+place is the same, byte for byte, and only takes it out of the trash. A folder opened from the trash shows what was inside it: there **Delete** also deletes
 for good after the same ask (never through the normal trash; a link on the way is not followed), Restore is not offered (those
-items have no record of their own: restore the folder), and in the trash and in such a folder Cut and Paste are not shown, in
-the bar, the right-click menu or by Ctrl+X and Ctrl+V. Code: `empty_trash`, `delete_from_trash` and `restore_from_trash` in
-`src/fileops.rs`. **Known limitations:** only the home trash (`~/.local/share/Trash`) is shown, emptied and restored from;
-the trashes on other drives (`.Trash/<uid>` and `.Trash-<uid>` at a drive's top) are not. A restore to another filesystem
+items have no record of their own: restore the folder), and in the trash and in such a folder Cut, Paste and Rename are not shown
+in the bar or the right-click menu, and Ctrl+X, Ctrl+V and F2 do nothing (an item's record is found by its name, so with another
+name it could not be put back). Files let go on the trash, or on a folder that is a link to it, go the way of Delete, each with
+its record; with Ctrl held nothing is copied there and the status line says so. What is dragged out of the trash into another
+folder takes its record along. Code: `empty_trash`, `delete_from_trash` and `restore_from_trash` in
+`src/fileops.rs`. **Known limitations:** a restore from the home trash to another filesystem
 that cannot move a file without the risk of replacing one (no `RENAME_NOREPLACE`) fails and leaves the item in the trash. In split view each pane has its own tabs, navigation row and command
 bar, and a narrow pane puts Sort, Group, the layout and the preview pane in one menu. Code: `src/topbar.rs`, the rules in
 `src/commandbar.rs`, Group by in `src/grouping.rs`.
+
+**Deleting on another drive.** What lies on the drive of the home folder goes to the home trash (`~/.local/share/Trash`).
+- **On a second drive that stays in the computer** it goes to a hidden trash at the top of that drive (`.Trash/<uid>` or
+  `.Trash-<uid>`, as the freedesktop trash specification has it), so nothing is copied between drives. When such a trash holds
+  something, a line at the top of the Trash says so, "Also on DATA: 12 items", with **Open**. It opens as "Trash on DATA", and
+  Restore, Empty Trash and Delete work there as in the home trash, on that drive only; Empty Trash says which one it empties
+  ("on DATA"), and what is in the others stays. I chose a line for each drive and not one list of everything, so that it is
+  always clear which drive gets its room back and Empty never reaches further than what is on the screen.
+- **On a stick, a card or another drive with an Eject button** there is no trash, as on Windows. Minos asks first: "STICK has no
+  Trash. Delete N items for good? This cannot be undone" (one item is named), with Cancel chosen. A trash that such a drive
+  already has, made by another file manager, gets its line too.
+- **Where a trash cannot be used** (a full drive, a drive whose top folder is not yours, a btrfs subvolume of its own) Minos asks
+  the same and names the reason. An administrator can give everybody a trash on such a drive with a folder `.Trash` at its top
+  that everybody may write to, with the sticky bit.
+- **A network or cloud folder** keeps a trash of its own at its top. It is looked at on a thread of its own, so one that does not
+  answer holds nothing up.
+
+A drive's trash is used only when it is safe: a real folder and never a link, yours, and one that nobody else may change (on a
+drive that knows no rights, such as FAT, every folder looks the same, and that is accepted); `.Trash` only with the sticky bit.
+Any other is left alone: not shown, not filled, not emptied. A record on a drive never leads off that drive.
+The drives are looked at when the Trash comes on the screen and when something changed, with no timer. Code: `src/trash.rs` (where
+a thing goes, and the texts), `src/drivetrash.rs` (the lines), `packages/trash`. Tests: `cargo test` in packages/trash, and
+`cargo test trash` in packages/minos.
+
+**Copies and moves are safe before anything is deleted.** A program that writes a file only hands it to the kernel, which puts it
+on the drive within the next half minute. A move to another drive therefore deletes an original only after the drive has said that
+it has the copy and its name: for one file that file and its folder are flushed, for many files the whole file system once
+(`syncfs`). When that fails the originals stay, the copies of that round are removed again, and the list names each file with the
+reason.
+- **To a stick, a card or another drive with an Eject button** a copy, a move or an extraction is done only when everything is
+  written. The data is written out as it goes, about two seconds' worth at a time (4 to 64 MB), so the bar tells the truth; at
+  the end the list says "Writing to the drive…". A stick may be pulled out once it says "All transfers done".
+- **To a disk that stays in the computer** a copy is done when it is made, as before. Only a move waits for the disk.
+- **To a network folder** nothing is flushed, as that could wait for the network: the server has a file when closing it went
+  well, and an error there (such as a full quota) counts as a failed copy. **To a cloud folder** (rclone) the copy to be sure of
+  is the one in rclone's cache on this computer; the upload goes on after that.
+- **Cancel** stops copying, and what is copied already is still written out, so no file is lost. Cancel again, or while the
+  list already says "Writing to the drive…", ends the wait: the originals of a move stay ("Copied, and the original is still
+  there") and a copy says "Maybe not written to the drive yet". Closing the window gives the drive up to 3 seconds and then does
+  the same.
+- The window never waits for a drive, and transfers behind the one that waits keep their turn.
+
+An original that changed while it was copied stays, and the list says so. A drive with an Eject button is one that `lsblk` calls
+removable, hot-plugged or connected by USB, unless the system is on it; the sidebar goes by the same rule. **Known limitations:**
+a stick that says it has written everything is believed; compressing onto a stick and copying a single file out of an open archive
+onto one are not waited for. Code: `src/flush.rs`, `transfer` in `src/fileops.rs`, `src/transfers.rs`. Tests: `cargo test fileops`,
+`cargo test transfers` and `cargo test flush` in packages/minos (a stand-in for the drive says what was flushed and when).
 
 **The details list and the preview pane fit without scrolling sideways:** Date modified, Type and Size start just wide enough
 for the folder's longest date, type and size (and their headings), and Name takes the rest of the pane. Dragging a column's edge
@@ -150,8 +202,8 @@ file) always has an unknown total: 7-Zip lists it as the one `.tar` inside, with
 `renameat2(RENAME_NOREPLACE)`, so nothing that appears there meanwhile, not even a link that points nowhere, is replaced; a
 move that fails partway names what was already moved). Cancel kills the tool and everything it started (it runs as a process
 group of its own), removes the hidden folder, and removes the new folder when Extract to a new folder made it and it is still
-empty; so does any failure or refusal. Files that were in the destination are never touched. Quitting Minos cancels a running
-extraction or copy and waits up to 3 s for it to stop; the tool is also started with `PR_SET_PDEATHSIG`, so a Minos that is
+empty; so does any failure or refusal. Files that were in the destination are never touched. Quitting Minos stops a running
+extraction or copy and waits up to 3 s for it, and for the drive; the tool is also started with `PR_SET_PDEATHSIG`, so a Minos that is
 killed leaves no tool unpacking on, and the hidden folders a killed Minos left (`.minos-extracting-PID-N` of a process that is
 gone; never a link) are removed the next time something is extracted into that folder. When it ends the status line says
 "Extracted NAME" (or "Extracted to FOLDER"), "Stopped extracting NAME", "Not unpacked: NAME" for a refusal (its reason is in

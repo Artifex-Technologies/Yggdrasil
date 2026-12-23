@@ -341,6 +341,11 @@ impl Disk {
             .any(|m| m == Path::new("/") || m.starts_with("/boot") || m == Path::new("/home") || m.starts_with("/usr"))
     }
 
+    /// It has an Eject button: it can be pulled out, and the computer does not run from it.
+    pub fn ejectable(&self) -> bool {
+        self.removable && !self.holds_system()
+    }
+
     /// Where to go when it is clicked: the mount point of its one mounted partition, else the disk's own view.
     pub fn open_path(&self) -> PathBuf {
         let mounted: Vec<&PathBuf> = self.parts.iter().filter_map(|p| p.mounts.first()).collect();
@@ -462,19 +467,35 @@ pub fn may_stall(p: &Path) -> bool {
     std::fs::read_to_string("/proc/self/mountinfo").is_ok_and(|t| stalls_in(&t, p))
 }
 
-fn stalls_in(mountinfo: &str, p: &Path) -> bool {
-    // the deepest mount holding `p`; of two at the same place, the later one (it is the one on top)
-    let mut best: Option<(usize, bool)> = None;
-    for line in mountinfo.lines() {
+/// A mount, from its line in /proc/self/mountinfo.
+pub struct Mount<'a> {
+    pub point: PathBuf,
+    pub fstype: &'a str,
+    /// What is mounted there: `/dev/sdb1`, `server:/x`, or a name of the file system's own.
+    pub source: &'a str,
+}
+
+/// The mounts in a copy of /proc/self/mountinfo, in its order: of two at the same place, the later one is on top.
+pub fn mounts(mountinfo: &str) -> impl Iterator<Item = Mount<'_>> {
+    mountinfo.lines().filter_map(|line| {
         let f: Vec<&str> = line.split(' ').collect();
-        let Some(sep) = f.iter().position(|x| *x == "-") else { continue };
-        let (Some(point), Some(fstype)) = (f.get(4), f.get(sep + 1)) else { continue };
-        let point = unescape_mount(point);
-        if p.starts_with(&point) && best.is_none_or(|(depth, _)| point.len() >= depth) {
-            best = Some((point.len(), slow_fs(fstype)));
-        }
-    }
-    best.is_some_and(|(_, slow)| slow)
+        let sep = f.iter().position(|x| *x == "-")?;
+        Some(Mount { point: unescape_mount(f.get(4)?).into(), fstype: f.get(sep + 1)?, source: f.get(sep + 2).copied().unwrap_or("") })
+    })
+}
+
+/// The mount that holds `p`: the deepest one, and of two at the same place the one on top.
+pub fn mount_of<'a>(mountinfo: &'a str, p: &Path) -> Option<Mount<'a>> {
+    mounts(mountinfo).filter(|m| p.starts_with(&m.point)).max_by_key(|m| m.point.as_os_str().len())
+}
+
+/// What the drive mounted at `top` is called: the name of that folder, which is the label of a stick or a card.
+pub fn drive_name(top: &Path) -> String {
+    top.file_name().map_or_else(|| "the system drive".into(), |n| n.to_string_lossy().into_owned())
+}
+
+fn stalls_in(mountinfo: &str, p: &Path) -> bool {
+    mount_of(mountinfo, p).is_some_and(|m| slow_fs(m.fstype))
 }
 
 /// [`may_stall`] for a given copy of /proc/self/mountinfo (read once for many paths).
@@ -485,19 +506,10 @@ pub fn may_stall_in(mountinfo: &str, p: &Path) -> bool {
 /// The mount points a count of a folder's size must not walk into: file systems that may stall (as [`may_stall`]) and the
 /// kernel's own (/proc, /sys and the like, whose files are not on any disk).
 pub fn count_skips_in(mountinfo: &str) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for line in mountinfo.lines() {
-        let f: Vec<&str> = line.split(' ').collect();
-        let Some(sep) = f.iter().position(|x| *x == "-") else { continue };
-        let (Some(point), Some(fstype)) = (f.get(4), f.get(sep + 1)) else { continue };
-        if slow_fs(fstype) || pseudo_fs(fstype) {
-            out.push(PathBuf::from(unescape_mount(point)));
-        }
-    }
-    out
+    mounts(mountinfo).filter(|m| slow_fs(m.fstype) || pseudo_fs(m.fstype)).map(|m| m.point).collect()
 }
 
-fn pseudo_fs(fstype: &str) -> bool {
+pub(crate) fn pseudo_fs(fstype: &str) -> bool {
     matches!(
         fstype,
         "proc"
@@ -522,7 +534,7 @@ fn pseudo_fs(fstype: &str) -> bool {
     )
 }
 
-fn slow_fs(fstype: &str) -> bool {
+pub(crate) fn slow_fs(fstype: &str) -> bool {
     // fuseblk is a local disk through FUSE (NTFS with ntfs-3g)
     (fstype.starts_with("fuse") && fstype != "fuseblk" && fstype != "fusectl")
         || matches!(fstype, "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "9p" | "davfs" | "ceph" | "glusterfs" | "afs" | "sshfs")
