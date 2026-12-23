@@ -6,9 +6,12 @@ use std::time::{Duration, Instant};
 use yggdrasil_ui::dnd;
 
 mod cloudside;
+mod drivetrash;
 mod icons;
 mod refused;
 mod settings_win;
+#[cfg(test)]
+mod slow_tests;
 mod statusbar;
 mod topbar;
 mod transfers;
@@ -17,13 +20,16 @@ mod trashask;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, UiBuilder};
 use egui_extras::{Column, TableBuilder};
 use icons::Icon;
-use minos_core::archive::{self, Format};
+use minos_core::archive::{self, ExtractSpec, Format, Put};
 use minos_core::cloud::{self, Badge, Link, Report};
 use minos_core::columns::{self, ListColumn};
 use minos_core::commandbar;
 use minos_core::devices;
+use minos_core::fileops::{self, Asked};
 use minos_core::glob::Glob;
 use minos_core::grouping::{self, GroupBy};
+use minos_core::hidden::Draft;
+use minos_core::later;
 use minos_core::listing::{self, Entry, Sort, SortKey};
 use minos_core::places::{self, CloudPlace, CloudState};
 use minos_core::preview::{self, Body, PreviewData};
@@ -33,7 +39,7 @@ use minos_core::search::{display_relative, Search};
 use minos_core::state::{
     preview_width_for, sidebar_width_for, SavedTab, State, ViewMode, GALLERY_SIZES, PREVIEW_MAX, PREVIEW_MIN, SIDEBAR_MAX, SIDEBAR_MIN,
 };
-use minos_core::{expand_address, fileops, History, Tab};
+use minos_core::{expand_address, trash, History, Tab};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use theme::{palette_for, Palette};
 use yggdrasil_ui::sysicon;
@@ -45,8 +51,6 @@ struct ScrubJob {
     id: u64,
     /// The original's name, for the window's title.
     name: String,
-    /// The copy being written (it did not exist before: removed again if the scrub is stopped or fails).
-    out: PathBuf,
     /// How far, in thousandths.
     frac: Arc<std::sync::atomic::AtomicU32>,
     pid: u32,
@@ -79,8 +83,6 @@ fn compress_bar(ui: &mut egui::Ui, pal: &Palette, jobs: &[Compressing]) {
 struct StripJob {
     id: u64,
     name: String,
-    /// The copy asked for (it did not exist before: removed again if the strip is stopped or fails).
-    out: PathBuf,
     pid: u32,
     rx: Receiver<Result<privacy::Stripped, String>>,
     result: Option<Result<privacy::Stripped, String>>,
@@ -92,6 +94,7 @@ struct StripJob {
 type Probes = Arc<std::sync::Mutex<HashMap<PathBuf, ((u64, Option<std::time::SystemTime>), Option<bool>)>>>;
 const AUDIO_PROBES_ID: &str = "minos-audio-probes";
 const STRIP_PROBES_ID: &str = "minos-strip-probes";
+const RUN_PROBES_ID: &str = "minos-run-probes";
 
 /// The answer `ask` gave for this file as it is now, or None while it is asked (on a thread, the first time).
 fn probe(ui: &egui::Ui, id: &str, path: &Path, stamp: (u64, Option<std::time::SystemTime>), ask: fn(&Path) -> bool) -> Option<bool> {
@@ -124,8 +127,7 @@ fn privacy_menu(ui: &mut egui::Ui, e: &Entry, actions: &mut Vec<Action>) {
     if !scrub && !strip {
         return;
     }
-    let Ok(meta) = std::fs::metadata(&e.path) else { return };
-    let stamp = (meta.len(), meta.modified().ok());
+    let stamp = (e.size, e.modified);
     let has_audio =
         if scrub { probe(ui, AUDIO_PROBES_ID, &e.path, stamp, |p| privacy::has_audio(p, Duration::from_secs(3))) } else { Some(false) };
     let strippable =
@@ -185,9 +187,11 @@ fn uri_list(paths: &[PathBuf]) -> String {
 }
 
 /// The files a clipboard's text names (file:// addresses, or plain absolute paths, one per line; GNOME's "copy"/"cut" first
-/// line is skipped), those that exist. Empty when the text is not a list of files.
+/// line is skipped), those that exist (one on a drive that may stall is not looked for: the copy says when it is gone). Empty
+/// when the text is not a list of files.
 fn paths_from_clipboard(text: &str) -> Vec<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
+    let mounts = places::mountinfo();
     let mut out = Vec::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && *l != "copy" && *l != "cut" && !l.starts_with('#')) {
         let path = if let Some(rest) = line.strip_prefix("file://") {
@@ -213,7 +217,7 @@ fn paths_from_clipboard(text: &str) -> Vec<PathBuf> {
         } else {
             return Vec::new(); // text that is not a list of files
         };
-        if path.exists() {
+        if places::may_stall_in(&mounts, &path) || path.exists() {
             out.push(path);
         }
     }
@@ -222,7 +226,13 @@ fn paths_from_clipboard(text: &str) -> Vec<PathBuf> {
 
 fn same_drive(src: Option<&PathBuf>, dest: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    match (src.and_then(|s| s.parent()).and_then(|p| std::fs::metadata(p).ok()), std::fs::metadata(dest).ok()) {
+    let src = src.and_then(|s| s.parent());
+    let (from, to) = (src.and_then(places::drive_of), places::drive_of(dest));
+    // a drive that may stall is told by where it is mounted
+    if [&from, &to].into_iter().flatten().any(|(_, stalls)| *stalls) {
+        return from == to;
+    }
+    match (src.and_then(|p| std::fs::metadata(p).ok()), std::fs::metadata(dest).ok()) {
         (Some(a), Some(b)) => a.dev() == b.dev(),
         _ => false,
     }
@@ -239,7 +249,13 @@ fn drop_on(r: &egui::Response, dest: &Path) -> Option<Vec<PathBuf>> {
         r.ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
         return None;
     }
-    r.dnd_release_payload::<DragPaths>().map(|p| p.0.clone())
+    let_go_on::<DragPaths>(r).map(|p| p.0.clone())
+}
+
+/// What is let go on this widget, when it is a `P`. egui's own `dnd_release_payload` throws anything else away, and a tab or a
+/// favorite asks about two kinds, one after the other.
+fn let_go_on<P: std::any::Any + Send + Sync>(r: &egui::Response) -> Option<Arc<P>> {
+    egui::DragAndDrop::has_payload_of_type::<P>(&r.ctx).then(|| r.dnd_release_payload::<P>())?
 }
 
 /// A favorite being dragged in the sidebar to a new place: its index.
@@ -305,8 +321,8 @@ enum Action {
     DeleteForGood(Vec<PathBuf>),
     /// In the trash: puts the items back where they were.
     Restore(Vec<PathBuf>),
-    /// The trash's Empty button or menu entry: asks, then deletes everything in the trash for good.
-    EmptyTrash,
+    /// A trash's Empty button or menu entry (its folder): asks, then deletes everything in it for good.
+    EmptyTrash(PathBuf),
     NewFolder(usize),
     ToggleTag(PathBuf, String),
     SetColor(PathBuf, Option<[u8; 3]>),
@@ -325,6 +341,8 @@ enum Action {
     ToggleSplit,
     SetView(ViewMode),
     ProtonConnect,
+    /// Connect goes on: whether rclone has the `proton` remote.
+    ProtonStart(bool),
     RetrySync(PathBuf),
     /// Proton Drive: download files and folders to this computer.
     Download(Vec<PathBuf>),
@@ -377,12 +395,23 @@ fn open_event_viewer() -> Result<(), String> {
     Ok(())
 }
 
-/// What the ask over the trash is about: emptying it (the items it held when asking, the only ones that go) or deleting chosen
-/// items for good.
-enum TrashAsk {
-    Empty(Vec<PathBuf>),
-    Items(Vec<PathBuf>),
+/// Whether a file can be made beside `input`.
+fn beside(input: &Path) -> Result<(), String> {
+    input.parent().map_or(Ok(()), fileops::refuse_trash).map_err(|e| e.to_string())
 }
+
+/// What is asked before something is deleted for good. Only what was there or chosen when asking goes.
+enum TrashAsk {
+    /// All that the trash at this place holds.
+    Empty(PathBuf, Vec<Asked>),
+    /// Chosen items of the trash at this place.
+    Items(PathBuf, Vec<Asked>),
+    /// What no trash takes, and why.
+    NoTrash(String, Vec<Asked>),
+}
+
+/// Said when what is inside an archive is to be deleted.
+const IN_ARCHIVE_STAYS: &str = "Items inside an archive cannot be deleted from here";
 
 /// "Delete N items for good?", naming the item when it is a single one.
 fn delete_question(n: usize, name: Option<&str>) -> String {
@@ -390,6 +419,14 @@ fn delete_question(n: usize, name: Option<&str>) -> String {
         (1, Some(name)) => format!("Delete \"{name}\" for good?"),
         (1, None) => "Delete 1 item for good?".to_string(),
         _ => format!("Delete {n} items for good?"),
+    }
+}
+
+/// "Delete the N items in the Trash on DATA for good?": what emptying a trash is about.
+fn empty_question(n: usize, trash: &str) -> String {
+    match n {
+        1 => format!("Delete the item in the {trash} for good?"),
+        _ => format!("Delete the {n} items in the {trash} for good?"),
     }
 }
 
@@ -457,14 +494,59 @@ struct TabView {
     edit_fresh: bool,
     /// The folder's listing while it is still on its way (a drive slow to answer): the list waits, the window does not.
     pending: Option<Pending>,
-    /// The folder `entries` were listed from (None: This PC, a disk or an archive).
+    /// The folder `entries` were listed from (None: This PC or a disk).
     listed: Option<PathBuf>,
 }
 
-/// A folder listing read on its own thread.
+/// What is in a folder, or why that cannot be told.
+type Listing = Result<Vec<Entry>, String>;
+
+/// A folder listing read on its own thread: a folder on a drive that is slow to answer (Proton Drive over a slow line took
+/// minutes on 2026-11-22) and an archive that takes 7-Zip long to read (YGG-378) leave the window working, and the list fills in
+/// when they are there (poll_listing). When nobody waits for it any more, 7-Zip is stopped.
 struct Pending {
     dir: PathBuf,
-    rx: Receiver<std::io::Result<Vec<Entry>>>,
+    /// The order it comes in.
+    sort: Sort,
+    rx: Receiver<Listing>,
+    since: Instant,
+    stop: Arc<fileops::Progress>,
+}
+
+impl Pending {
+    fn start(dir: PathBuf, sort: Sort) -> Self {
+        let (tx, rx) = channel();
+        let stop = Arc::new(fileops::Progress::default());
+        let (d, s) = (dir.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(list_folder(&d, sort, &s));
+        });
+        Self { dir, sort, rx, since: Instant::now(), stop }
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.stop.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn list_folder(dir: &Path, sort: Sort, stop: &fileops::Progress) -> Listing {
+    if places::is_this_pc(dir) {
+        // without lsblk, the mounted drives in their own order: each is asked how full it is
+        return Ok(listing::drive_entries(&places::drives()));
+    }
+    let mut listed = match archive::split_anew(dir) {
+        Some((arc, inner)) => archive::children(&arc, &archive::list_until(&arc, stop)?, &inner),
+        None => {
+            let listed = listing::read_dir(dir).map_err(|e| e.to_string())?;
+            archive::note_listed(&listed, places::may_stall(dir));
+            listed
+        }
+    };
+    // here, because of very many it takes a while
+    listing::sort_entries(&mut listed, sort);
+    Ok(listed)
 }
 
 /// How long the window waits for a folder's listing before it draws "waiting" and lets the listing come in later. A folder on a
@@ -473,7 +555,13 @@ const LISTING_WAIT: Duration = Duration::from_millis(150);
 
 impl TabView {
     fn new(path: PathBuf, pinned: bool, sort: Sort, hidden: bool) -> Self {
-        let mut t = Self {
+        let mut t = Self::unlisted(path, pinned);
+        t.reload(sort, hidden);
+        t
+    }
+
+    fn unlisted(path: PathBuf, pinned: bool) -> Self {
+        Self {
             tab: Tab { history: History::new(path), pinned },
             entries: vec![],
             error: None,
@@ -495,9 +583,7 @@ impl TabView {
             edit_fresh: false,
             pending: None,
             listed: None,
-        };
-        t.reload(sort, hidden);
-        t
+        }
     }
 
     /// What the list shows: the search results, or the folder's entries.
@@ -531,18 +617,34 @@ impl TabView {
         self.tab.history.current().to_path_buf()
     }
 
+    /// The listing takes long enough by now to say so.
+    fn waits(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.since.elapsed() >= transfers::HUSH)
+    }
+
     fn reload(&mut self, sort: Sort, _hidden: bool) {
+        self.reload_within(LISTING_WAIT, sort);
+    }
+
+    /// `wait`: how long the window waits for the list; not at all for a tab behind another, whose list comes in later.
+    fn reload_within(&mut self, wait: Duration, sort: Sort) {
         let dir = self.dir();
+        if self.pending.as_ref().is_some_and(|p| p.dir == dir) && archive::split(&dir).is_some() {
+            // the archive is being read; from the start again would only take longer
+            return;
+        }
         self.address = dir.to_string_lossy().into_owned();
         self.pending = None;
         let before = self.listed.take();
         if places::is_this_pc(&dir) {
             // The physical disks; with no lsblk, the mounted drives as before.
             let disks = places::disks();
-            self.entries = if disks.is_empty() { listing::drive_entries(&places::drives()) } else { listing::disk_entries(&disks) };
-            self.error = None;
-            self.selected.clear();
-            return;
+            if !disks.is_empty() {
+                self.entries = listing::disk_entries(&disks);
+                self.error = None;
+                self.selected.clear();
+                return;
+            }
         }
         if let Some(name) = places::disk_name(&dir) {
             // One disk: its partitions.
@@ -551,32 +653,9 @@ impl TabView {
             self.selected.clear();
             return;
         }
-        if let Some((arc, inner)) = archive::split(&dir) {
-            match archive::list_cached(&arc) {
-                Ok(list) => {
-                    let mut e = archive::children(&arc, &list, &inner);
-                    listing::sort_entries(&mut e, sort);
-                    self.entries = e;
-                    self.error = None;
-                }
-                Err(msg) => {
-                    self.entries.clear();
-                    self.error = Some(format!("{}: {msg}", arc.display()));
-                }
-            }
-            let still: BTreeSet<PathBuf> = self.entries.iter().map(|e| e.path.clone()).collect();
-            self.selected.retain(|p| still.contains(p));
-            return;
-        }
-        // listed on its own thread: a folder on a drive that is slow to answer (Proton Drive over a slow line took minutes on
-        // 2026-11-22) leaves the window working, and the list fills in when the drive answers (poll_listing)
-        let (tx, rx) = channel();
-        let d = dir.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(listing::read_dir(&d));
-        });
-        match rx.recv_timeout(LISTING_WAIT) {
-            Ok(listed) => self.take_listing(listed, dir, sort),
+        let pending = Pending::start(dir.clone(), sort);
+        match pending.rx.recv_timeout(wait) {
+            Ok(listed) => self.take_listing(listed, dir),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 // the same folder again (a refresh) keeps what it showed until the new listing is in
                 if before.as_ref() == Some(&dir) {
@@ -585,18 +664,15 @@ impl TabView {
                     self.entries.clear();
                 }
                 self.error = None;
-                self.pending = Some(Pending { dir, rx });
+                self.pending = Some(pending);
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                self.take_listing(Err(std::io::Error::other("the listing stopped")), dir, sort)
-            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => self.take_listing(Err("the listing stopped".into()), dir),
         }
     }
 
-    fn take_listing(&mut self, listed: std::io::Result<Vec<Entry>>, dir: PathBuf, sort: Sort) {
+    fn take_listing(&mut self, listed: Listing, dir: PathBuf) {
         match listed {
-            Ok(mut e) => {
-                listing::sort_entries(&mut e, sort);
+            Ok(e) => {
                 self.entries = e;
                 self.error = None;
             }
@@ -606,21 +682,24 @@ impl TabView {
             }
         }
         self.listed = Some(dir);
-        let still: BTreeSet<PathBuf> = self.entries.iter().map(|e| e.path.clone()).collect();
-        self.selected.retain(|p| still.contains(p));
+        self.selected = self.entries.iter().map(|e| &e.path).filter(|p| self.selected.contains(*p)).cloned().collect();
     }
 
     /// Takes a listing that came in late. True while one is still on its way (the window then looks again shortly).
     fn poll_listing(&mut self, sort: Sort) -> bool {
         let Some(p) = &self.pending else { return false };
-        let got = match p.rx.try_recv() {
+        let mut got = match p.rx.try_recv() {
             Ok(listed) => listed,
             Err(std::sync::mpsc::TryRecvError::Empty) => return true,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(std::io::Error::other("the listing stopped")),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the listing stopped".into()),
         };
         let Some(p) = self.pending.take() else { return false };
         if p.dir == self.dir() {
-            self.take_listing(got, p.dir, sort);
+            if let Some(e) = got.as_mut().ok().filter(|_| p.sort != sort && !places::is_virtual(&p.dir)) {
+                // another order was asked for while the archive was read
+                listing::sort_entries(e, sort);
+            }
+            self.take_listing(got, p.dir.clone());
         }
         false
     }
@@ -658,19 +737,17 @@ impl TabView {
     fn poll_search(&mut self) {
         let (Some(s), Some(res)) = (&self.search, &mut self.results) else { return };
         let root = self.search_root.clone();
-        while let Ok(p) = s.rx.try_recv() {
-            if let Ok(m) = std::fs::metadata(&p) {
-                res.push(Entry {
-                    name: display_relative(&root, &p),
-                    hidden: false,
-                    is_dir: m.is_dir(),
-                    size: if m.is_dir() { 0 } else { m.len() },
-                    modified: m.modified().ok(),
-                    created: m.created().ok(),
-                    path: p,
-                    usage: None,
-                });
-            }
+        while let Ok((p, m)) = s.rx.try_recv() {
+            res.push(Entry {
+                name: display_relative(&root, &p),
+                hidden: false,
+                is_dir: m.is_dir(),
+                size: if m.is_dir() { 0 } else { m.len() },
+                modified: m.modified().ok(),
+                created: m.created().ok(),
+                path: p,
+                usage: None,
+            });
         }
     }
 }
@@ -680,7 +757,7 @@ struct Pane {
     active: usize,
     sort: Sort,
     watch: Option<Watch>,
-    /// The folder left without a watch: it is on a drive that may stall (places::may_stall).
+    /// The folder left without a watch: it is on a drive that may stall (places::may_stall), or in an archive.
     unwatched: Option<PathBuf>,
 }
 
@@ -691,13 +768,26 @@ impl Pane {
             .iter()
             // a tab on a drive that may stall is kept unasked: looking whether it is still a folder waited on the drive
             .filter(|t| places::may_stall(&t.path) || t.path.is_dir() || places::is_virtual(&t.path))
-            .map(|t| TabView::new(t.path.clone(), t.pinned, sort, hidden))
+            .map(|t| TabView::unlisted(t.path.clone(), t.pinned))
             .collect();
         if tabs.is_empty() {
-            tabs.push(TabView::new(fallback, false, sort, hidden));
+            tabs.push(TabView::unlisted(fallback, false));
         }
         let active = active.min(tabs.len() - 1);
-        Self { tabs, active, sort, watch: None, unwatched: None }
+        let mut pane = Self { tabs, active, sort, watch: None, unwatched: None };
+        pane.reload(hidden, |_| true);
+        pane
+    }
+
+    /// Lists the folders again that `which` says. Only the one shown is waited for, or the waits for a slow drive added up.
+    fn reload(&mut self, hidden: bool, which: impl Fn(&Path) -> bool) {
+        for (i, t) in self.tabs.iter_mut().enumerate().filter(|(_, t)| which(t.tab.history.current())) {
+            if i == self.active {
+                t.reload(self.sort, hidden);
+            } else {
+                t.reload_within(Duration::ZERO, self.sort);
+            }
+        }
     }
 
     fn cur(&mut self) -> &mut TabView {
@@ -710,7 +800,7 @@ impl Pane {
             return;
         }
         self.watch = None;
-        if places::may_stall(&dir) {
+        if places::may_stall(&dir) || archive::split(&dir).is_some() {
             // setting the watch waits on the drive, and FUSE and network drives do not report others' changes to it anyway
             self.unwatched = Some(dir);
             return;
@@ -775,6 +865,10 @@ fn file_uri(p: &Path) -> String {
 
 /// Opens a file with its default app, through the operating system's app launcher where it has one (opener.rs).
 fn open_with_system(path: &Path) {
+    // a test only notes what would open
+    #[cfg(test)]
+    out_of_archive_tests::OPENED.lock().unwrap().push(path.to_path_buf());
+    #[cfg(not(test))]
     minos_core::opener::open(path);
 }
 
@@ -923,7 +1017,7 @@ fn entry_interact(
     }
     if r.double_clicked() {
         ctx.data_mut(|d| d.remove::<(PathBuf, f64)>(egui::Id::unique("minos-rename-pending")));
-        if e.is_dir || archive::is_archive_file(&e.path) {
+        if e.is_dir || archive::opens(&e.path) {
             actions.push(Action::Go(cx.pi, e.path.clone()));
         } else {
             actions.push(Action::OpenFile(e.path.clone()));
@@ -959,6 +1053,8 @@ fn entry_interact(
 
     let targets: Vec<PathBuf> = if selected.contains(&e.path) { selected.iter().cloned().collect() } else { vec![e.path.clone()] };
     r.context_menu(|ui| {
+        // nothing is cut out of the trash, and nothing pasted or made in it; what is in it keeps its name: its record is found by that
+        let in_bin = in_trash_tree(&e.path);
         if e.is_dir {
             if ui.button("Open").clicked() {
                 actions.push(Action::Go(cx.pi, e.path.clone()));
@@ -974,19 +1070,21 @@ fn entry_interact(
                 ui.close();
             }
             // only for a file you have marked as runnable (double-click never runs anything)
-            if e.usage.is_none() && !archive::inside(&e.path) && run::runnable(&e.path) && ui.button("Run in terminal").clicked() {
+            let runnable = || match places::may_stall(&e.path) {
+                true => probe(ui, RUN_PROBES_ID, &e.path, (e.size, e.modified), run::runnable).unwrap_or(false),
+                false => run::runnable(&e.path),
+            };
+            if e.usage.is_none() && !archive::inside(&e.path) && runnable() && ui.button("Run in terminal").clicked() {
                 actions.push(Action::RunInTerminal(e.path.clone()));
                 ui.close();
             }
             // Privacy: one file at a time, on this computer (not inside an archive, not a cloud file not downloaded yet)
             let local = !matches!(drive_avail(cx.st, e), Some(cloud::Avail::Cloud | cloud::Avail::Partial));
-            if targets.len() == 1 && e.usage.is_none() && !archive::inside(&e.path) && local {
+            if targets.len() == 1 && e.usage.is_none() && !archive::inside(&e.path) && local && !in_bin {
                 privacy_menu(ui, e, actions);
             }
         }
         ui.separator();
-        // nothing is cut out of the trash or pasted into it
-        let in_bin = in_trash_tree(&e.path);
         if !in_bin && ui.button("Cut").clicked() {
             actions.push(Action::Cut(targets.clone()));
             ui.close();
@@ -999,7 +1097,7 @@ fn entry_interact(
             actions.push(Action::Paste(cx.pi));
             ui.close();
         }
-        if ui.add_enabled(targets.len() == 1, egui::Button::new("Rename")).clicked() {
+        if !in_bin && ui.add_enabled(targets.len() == 1, egui::Button::new("Rename")).clicked() {
             actions.push(Action::Rename(e.path.clone()));
             ui.close();
         }
@@ -1036,9 +1134,9 @@ fn entry_interact(
             ui.close();
         }
         // Archives (7-Zip): extract from one, or compress the selection into one.
-        if e.usage.is_none() && !places::is_this_pc(&e.path) {
+        if e.usage.is_none() && !places::is_this_pc(&e.path) && !in_bin {
             let inside = archive::inside(&e.path);
-            if archive::is_archive_file(&e.path) {
+            if !e.is_dir && archive::opens(&e.path) {
                 ui.separator();
                 if ui.button("Extract here").clicked() {
                     actions.push(Action::ExtractHere(targets.clone()));
@@ -1232,16 +1330,17 @@ fn paint_badge(p: &egui::Painter, center: egui::Pos2, b: Badge, pal: &Palette) {
     }
 }
 
-/// Proton Drive file status: only for files under the mount, and only when Settings has it on.
+/// Proton Drive file status: only for files under rclone's mount (a file in the folder of a drive that is off is on this computer
+/// only), and only when Settings has it on.
 fn drive_avail(st: &State, e: &Entry) -> Option<cloud::Avail> {
     if !st.drive_status || e.usage.is_some() {
         return None;
     }
-    let root = places::proton_drive_candidates().into_iter().find(|r| e.path.starts_with(r))?;
+    let root = st.proton_mount.as_ref().filter(|r| e.path.starts_with(r))?;
     if e.is_dir {
-        cloud::folder_availability(&root, &e.path)
+        cloud::folder_availability(root, &e.path)
     } else {
-        cloud::availability(&root, &e.path, e.size)
+        cloud::availability(root, &e.path, e.size)
     }
 }
 
@@ -1411,9 +1510,9 @@ fn tab_title(dir: &Path, layout: yggdrasil_conf::DesktopLayout) -> String {
     if let Some(name) = places::disk_name(dir) {
         return name;
     }
-    // The dock's Trash opens this folder.
-    if fileops::is_trash_folder(dir) {
-        return layout.trash_name().into();
+    // The dock's Trash opens the home trash's folder, a line in it that of another drive.
+    if let Some(root) = fileops::trash_of(dir).filter(|_| fileops::is_trash_folder(dir)) {
+        return trash::name(&root, layout.trash_name());
     }
     dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.to_string_lossy().into_owned())
 }
@@ -1440,7 +1539,7 @@ fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, layout: y
                 let x = if after { rect.right() + 1.0 } else { rect.left() - 2.0 };
                 ui.painter().line_segment([pos2(x, rect.top() + 4.0), pos2(x, rect.bottom() - 4.0)], egui::Stroke::new(2.0, pal.accent));
             }
-            if let Some(d) = resp.dnd_release_payload::<DragTab>() {
+            if let Some(d) = let_go_on::<DragTab>(&resp) {
                 if d.0 == pi {
                     actions.push(Action::MoveTab(pi, d.1, if after { i + 1 } else { i }));
                 }
@@ -1691,11 +1790,15 @@ fn text_width(ui: &egui::Ui, s: &str, font: &FontId) -> f32 {
     ui.painter().layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x
 }
 
-/// `s` with every digit made the font's widest digit: measured, it is as wide as any number of that shape can be.
-fn widest_digits(ui: &egui::Ui, s: &str, font: &FontId) -> String {
+/// The font's widest digit.
+fn widest_digit(ui: &egui::Ui, font: &FontId) -> char {
     let w = |c: char| text_width(ui, &c.to_string(), font);
-    let digit = ('0'..='9').max_by(|a, b| w(*a).total_cmp(&w(*b))).unwrap_or('0');
-    s.chars().map(|c| if c.is_ascii_digit() { digit } else { c }).collect()
+    ('0'..='9').max_by(|a, b| w(*a).total_cmp(&w(*b))).unwrap_or('0')
+}
+
+/// `s` with every digit made the `widest`: measured, it is as wide as any number of that shape can be.
+fn widest_digits(s: &str, widest: char) -> String {
+    s.chars().map(|c| if c.is_ascii_digit() { widest } else { c }).collect()
 }
 
 /// A side pane's width this frame, through its `PaneDrag` kept in egui's memory under `key`: the width to save once a drag of
@@ -1710,7 +1813,7 @@ fn pane_dragged(ctx: &egui::Context, key: &str, width: f32) -> Option<f32> {
 fn preview_min(ui: &egui::Ui) -> f32 {
     let font = FontId::proportional(12.5);
     let label = ["Type", "Size", "Modified", "Location", "Contains"].map(|l| text_width(ui, l, &font)).into_iter().fold(0.0, f32::max);
-    let date = text_width(ui, &widest_digits(ui, "2026-01-01 00:00", &font), &font);
+    let date = text_width(ui, &widest_digits("2026-01-01 00:00", widest_digit(ui, &font)), &font);
     // the frame's margins (14 a side), the grid's gap (10), and a few points so nothing touches the edge
     (28.0 + label + 10.0 + date + 6.0).ceil().clamp(PREVIEW_MIN, PREVIEW_MAX)
 }
@@ -1733,7 +1836,8 @@ fn fitted_widths(ui: &egui::Ui, pi: usize, shown: &[Entry], order: &[usize]) -> 
     }
     let font = egui::TextStyle::Body.resolve(ui.style());
     let width = |s: &str| text_width(ui, s, &font);
-    let shape = |s: &str| widest_digits(ui, s, &font);
+    let digit = widest_digit(ui, &font);
+    let shape = |s: &str| widest_digits(s, digit);
     // a heading: its words, and room for the sort arrow (12 px and a gap) where it sorts
     let head = |s: &str, sorts: bool| width(s) + if sorts { 12.0 + ui.spacing().item_spacing.x } else { 0.0 };
     let mut types = BTreeSet::new();
@@ -1840,6 +1944,9 @@ fn draw_pane(
     }
     topbar::command_bar(ui, pane, pi, &pal, st, clip_has, actions);
     ui.add_space(4.0);
+    if drivetrash::is_home(&pane.cur().dir()) {
+        drivetrash::lines(ui, &pal, st.layout.trash_name(), pi, actions);
+    }
 
     let sort = pane.sort;
     let active = pane.active;
@@ -1849,7 +1956,16 @@ fn draw_pane(
         return;
     }
     if t.pending.is_some() && t.entries.is_empty() {
-        ui.colored_label(pal.dim, format!("Waiting for the drive to answer: {}", t.dir().display()));
+        // nothing flashes up for a listing that is soon in
+        if t.waits() {
+            let dir = t.dir();
+            let what = if archive::split(&dir).is_some() { "Reading the archive" } else { "Waiting for the drive to answer" };
+            ui.colored_label(pal.dim, format!("{what}: {}", dir.display()));
+            ui.add_space(6.0);
+            if ui.button("Cancel").clicked() {
+                actions.push(if t.tab.history.can_back() { Action::Back(pi) } else { Action::Up(pi) });
+            }
+        }
         return;
     }
 
@@ -1890,7 +2006,7 @@ fn draw_pane(
         if in_trash {
             // the trash: nothing is pasted or made in it; what it holds can be emptied
             if trash_full && fileops::is_trash_folder(&dir) && ui.button(st.layout.empty_trash_label()).clicked() {
-                actions.push(Action::EmptyTrash);
+                actions.push(Action::EmptyTrash(dir.clone()));
                 ui.close();
             }
             if ui.button("Refresh (F5)").clicked() {
@@ -1932,8 +2048,7 @@ fn draw_pane(
             // The row, not the name, takes the clicks and drags (see entry_interact below).
             let ectx = ui.ctx().clone();
             // A Status column (like Windows) in Proton Drive folders, while Settings shows Proton Drive's marks.
-            let status_col =
-                st.drive_status && !in_pc && !in_archive && places::proton_drive_candidates().iter().any(|r| dir.starts_with(r));
+            let status_col = st.drive_status && !in_archive && st.proton_mount.as_ref().is_some_and(|r| dir.starts_with(r));
             let name_cell = |ui: &mut egui::Ui, e: &Entry| {
                 ui.horizontal(|ui| {
                     let cut = is_cut(ui.ctx(), &e.path);
@@ -2275,15 +2390,17 @@ struct PreviewState {
     data: Option<Arc<PreviewData>>,
     texture: Option<egui::TextureHandle>,
     loading: bool,
-    tx: Sender<(Vec<PathBuf>, PreviewData)>,
-    rx: Receiver<(Vec<PathBuf>, PreviewData)>,
-    cache: HashMap<(PathBuf, u64), Arc<PreviewData>>,
+    /// Since when the one for `key` is awaited, and where it comes in.
+    rx: Option<(Instant, Receiver<Arc<PreviewData>>)>,
+    cache: Previews,
 }
+
+/// The previews made so far, by the file and when it was changed.
+type Previews = Arc<std::sync::Mutex<HashMap<(PathBuf, u64), Arc<PreviewData>>>>;
 
 impl PreviewState {
     fn new() -> Self {
-        let (tx, rx) = channel();
-        Self { key: None, data: None, texture: None, loading: false, tx, rx, cache: HashMap::new() }
+        Self { key: None, data: None, texture: None, loading: false, rx: None, cache: Default::default() }
     }
 
     fn set(&mut self, ctx: &egui::Context, d: Arc<PreviewData>) {
@@ -2308,58 +2425,78 @@ impl PreviewState {
     }
 
     /// Start (or satisfy from cache) the preview for `want`.
-    fn request(&mut self, ctx: &egui::Context, want: Vec<PathBuf>, drive: Option<PreviewData>) {
+    fn request(&mut self, ctx: &egui::Context, want: Vec<PathBuf>, drive: Option<PreviewData>, proton: Option<&Path>) {
+        self.rx = None;
         if let Some(d) = drive {
             self.set(ctx, Arc::new(d));
             return;
         }
-        if want.len() > 1 {
-            self.set(ctx, Arc::new(preview::summarize(&want)));
-            return;
-        }
         let Some(path) = want.first().cloned() else { return };
-        let ck = (path.clone(), Self::mtime_key(&path));
-        if let Some(hit) = self.cache.get(&ck).cloned() {
-            self.set(ctx, hit);
-            return;
+        // one seen before is there at once, but whether it has changed since takes an answer of its drive
+        if want.len() == 1 && !places::may_stall(&path) {
+            if let Some(hit) = Self::made_before(&self.cache, &(path.clone(), Self::mtime_key(&path))) {
+                self.set(ctx, hit);
+                return;
+            }
+        }
+        let (cache, proton, c) = (self.cache.clone(), proton.map(Path::to_path_buf), ctx.clone());
+        // a summary is made quickly, and shown without a moment of the preview before it
+        let wait = if want.len() > 1 { later::MOMENT } else { Duration::ZERO };
+        match later::ask(wait, move || Self::make(&want, proton.as_deref(), &cache), move || c.request_repaint()) {
+            Ok(d) => self.set(ctx, d),
+            Err(rx) => (self.loading, self.rx) = (true, Some((Instant::now(), rx))),
+        }
+    }
+
+    fn made_before(cache: &Previews, key: &(PathBuf, u64)) -> Option<Arc<PreviewData>> {
+        cache.lock().ok()?.get(key).cloned()
+    }
+
+    fn make(want: &[PathBuf], proton: Option<&Path>, cache: &Previews) -> Arc<PreviewData> {
+        let [path] = want else { return Arc::new(preview::summarize(want)) };
+        let key = (path.clone(), Self::mtime_key(path));
+        if let Some(hit) = Self::made_before(cache, &key) {
+            return hit;
         }
         // a Proton Drive file that is not on this computer would be downloaded just to show it: say so instead
-        if let Some(root) = places::proton_drive_candidates().into_iter().find(|r| path.starts_with(r)) {
-            if let Ok(m) = std::fs::metadata(&path) {
-                if m.is_file() && matches!(cloud::availability(&root, &path, m.len()), Some(cloud::Avail::Cloud | cloud::Avail::Partial)) {
+        if let Some(root) = proton.filter(|r| path.starts_with(r)) {
+            if let Ok(m) = std::fs::metadata(path) {
+                if m.is_file() && matches!(cloud::availability(root, path, m.len()), Some(cloud::Avail::Cloud | cloud::Avail::Partial)) {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.set(
-                        ctx,
-                        Arc::new(preview::message(
-                            &name,
-                            "Only in Proton Drive",
-                            "Open it, or right-click > Download to this computer, to see it here",
-                        )),
-                    );
-                    return;
+                    return Arc::new(preview::message(
+                        &name,
+                        "Only in Proton Drive",
+                        "Open it, or right-click > Download to this computer, to see it here",
+                    ));
                 }
             }
         }
-        self.loading = true;
-        let (tx, c) = (self.tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let d = preview::build(&path, 640);
-            let _ = tx.send((want, d));
-            c.request_repaint();
-        });
+        let made = Arc::new(preview::build(path, 640));
+        if let Ok(mut c) = cache.lock() {
+            if c.len() > 24 {
+                c.clear();
+            }
+            c.insert(key, made.clone());
+        }
+        made
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        while let Ok((key, data)) = self.rx.try_recv() {
-            if self.key.as_ref() == Some(&key) {
-                let d = Arc::new(data);
-                if let Some(p) = key.first() {
-                    if self.cache.len() > 24 {
-                        self.cache.clear();
-                    }
-                    self.cache.insert((p.clone(), Self::mtime_key(p)), d.clone());
-                }
-                self.set(ctx, d);
+        let Some((since, rx)) = &self.rx else { return };
+        if let Ok(d) = rx.try_recv() {
+            self.rx = None;
+            self.set(ctx, d);
+        } else if self.loading {
+            // a drive can take minutes: the pane does not go on showing what was chosen before
+            let left = later::MOMENT.saturating_sub(since.elapsed());
+            if left.is_zero() {
+                let name = match self.key.as_deref() {
+                    Some([p]) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                    k => format!("{} items selected", k.unwrap_or_default().len()),
+                };
+                self.set(ctx, Arc::new(preview::message(&name, "Loading...", "")));
+            } else {
+                ctx.request_repaint_after(left);
             }
         }
     }
@@ -2482,7 +2619,10 @@ struct App {
     /// The folder last published for other windows (see `session`).
     published: PathBuf,
     picker: Option<Picker>,
+    drives_tx: Sender<Vec<places::Drive>>,
     drives_rx: Receiver<Vec<places::Drive>>,
+    /// The mounted drives are asked for (`ask_drives`) and have not all answered; true when one came or went since.
+    drives_asked: Option<bool>,
     disks: Vec<places::Disk>,
     cloud: Option<CloudPlace>,
     links: Vec<Link>,
@@ -2499,9 +2639,6 @@ struct App {
     settings_win: Option<settings_win::SettingsWin>,
     /// Whether Proton Drive was added (cloud::proton_added): read at start, after a sign-in and when Settings changed something.
     proton_added: bool,
-    /// Until when the mount is looked for after a sign-in (every 2 s); never longer, so an added Proton Drive that is simply not
-    /// mounted costs nothing while Minos is open.
-    proton_wait: Option<Instant>,
     dev_tx: Sender<DevEvent>,
     dev_rx: Receiver<DevEvent>,
     /// The watcher's way to wake the window, set on the first frame.
@@ -2509,8 +2646,10 @@ struct App {
     /// Removable drives already seen (opened once when they first appear, never again after an eject).
     seen_disks: BTreeSet<String>,
     format_form: Option<FormatForm>,
-    /// The ask before the trash is emptied: how many items it holds.
+    /// The ask before something is deleted for good.
     trash_ask: Option<TrashAsk>,
+    /// What was deleted on other drives, for the lines over the home trash (drivetrash.rs).
+    drive_trashes: drivetrash::DriveTrashes,
     /// A drive job is running (what it is), so another is not started on top of it.
     dev_busy: Option<String>,
     proton_tx: Sender<Result<(), String>>,
@@ -2525,7 +2664,12 @@ struct App {
     props: Option<topbar::PropsDlg>,
     /// Cloud Storage's drives from Settings (YGG-170).
     cloud_drives: cloudside::CloudDrives,
+    /// What slow drives were asked and have not answered (`ask_drive`).
+    asked: Vec<Receiver<Then>>,
 }
+
+/// What the window does once a drive has answered.
+type Then = Box<dyn FnOnce(&mut App) + Send>;
 
 impl App {
     fn new() -> Self {
@@ -2560,7 +2704,7 @@ impl App {
                 if others.is_empty() { (conf.minos_first_window, None) } else { (conf.minos_more_windows, others.first().cloned()) };
             match (mode, here) {
                 (yggdrasil_conf::StartIn::Last, _) => {}
-                (yggdrasil_conf::StartIn::Here, Some(dir)) if dir.is_dir() || places::is_virtual(&dir) => {
+                (yggdrasil_conf::StartIn::Here, Some(dir)) if places::folder(&dir) || places::is_virtual(&dir) => {
                     st.tabs = vec![SavedTab { path: dir, pinned: false }];
                     st.active = 0;
                     st.right_tabs.clear();
@@ -2583,13 +2727,7 @@ impl App {
         lap("left pane (tabs listed)");
         let pane_r = Pane::from_saved(&st.right_tabs, st.right_active, home, st.show_hidden);
         lap("right pane");
-        // Mounted drives can stall for seconds (statvfs on a cold mount), so the sidebar fills in after the window is up.
         let (drives_tx, drives_rx) = channel();
-        std::thread::spawn(move || {
-            let _ = drives_tx.send(places::drives());
-        });
-        let drives = Vec::new();
-        lap("drives (background)");
         let disks = places::disks();
         lap("disks (lsblk)");
         // Drives plugged in or pulled out while Minos is open: the block devices and mounts are looked at every two seconds.
@@ -2616,6 +2754,7 @@ impl App {
         }
         let proton_added = cloud::proton_added();
         let cloud_place = places::proton_drive(proton_added);
+        st.proton_mount = places::proton_mount();
         lap("proton drive place");
         Self {
             panes: [pane_l, pane_r],
@@ -2638,11 +2777,13 @@ impl App {
             strips: Vec::new(),
             compressing: Vec::new(),
             status: String::new(),
-            drives,
+            drives: Vec::new(),
             closed_tabs: Vec::new(),
             published: PathBuf::new(),
             picker: None,
+            drives_tx,
             drives_rx,
+            drives_asked: None,
             disks,
             cloud: cloud_place,
             links,
@@ -2655,13 +2796,13 @@ impl App {
             proton_busy: false,
             settings_win: None,
             proton_added,
-            proton_wait: None,
             dev_tx,
             dev_rx,
             dev_ctx,
             seen_disks: BTreeSet::new(),
             format_form: None,
             trash_ask: None,
+            drive_trashes: Default::default(),
             dev_busy: None,
             proton_tx,
             proton_rx,
@@ -2671,8 +2812,51 @@ impl App {
             dnd_tried: false,
             ext_hover: None,
             props: None,
-            cloud_drives: cloudside::CloudDrives::new(),
+            cloud_drives: cloudside::CloudDrives::new(proton_added),
+            asked: Vec::new(),
         }
+    }
+
+    /// Does `job`, which waits on a drive, on a thread and goes on with what it said (`then`): at once when that is there within a
+    /// moment, as from a disk, else when a slow drive has answered (`poll_asked`). Meanwhile the status line says `what`, if anything.
+    fn ask_drive<T: Send + 'static>(
+        &mut self,
+        ctx: &egui::Context,
+        what: &str,
+        job: impl FnOnce() -> T + Send + 'static,
+        then: impl FnOnce(&mut App, T) + Send + 'static,
+    ) {
+        let c = ctx.clone();
+        let job = move || {
+            let said = job();
+            Box::new(move |app: &mut App| then(app, said)) as Then
+        };
+        match later::ask(later::MOMENT, job, move || c.request_repaint()) {
+            Ok(then) => then(self),
+            Err(rx) => {
+                if !what.is_empty() {
+                    self.status = format!("{what}...");
+                }
+                self.asked.push(rx);
+            }
+        }
+    }
+
+    fn poll_asked(&mut self) {
+        for rx in std::mem::take(&mut self.asked) {
+            match rx.try_recv() {
+                Ok(then) => then(self),
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.asked.push(rx),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+    }
+
+    /// Proton Drive's row and where it is mounted, read again (from the mount table: the drive is asked nothing).
+    fn read_proton(&mut self) {
+        self.cloud = places::proton_drive(self.proton_added);
+        self.st.proton_mount = places::proton_mount();
+        self.cloud_drives.watch_proton(self.proton_added);
     }
 
     /// Drag and drop with other windows (see dnd.rs): start a drag out when the pointer leaves with files,
@@ -2762,13 +2946,34 @@ impl App {
                 continue;
             }
             let mv = moved && same_drive(paths.first(), &dest);
-            self.start_transfer(ctx, paths, dest, mv);
+            self.let_go(ctx, paths, dest, mv, !moved);
         }
     }
 
+    /// What was let go on the folder `dest` is copied or moved there, or deleted when that is a trash (`copy`: the original was to
+    /// stay). It can be one by a link, which only its drive knows.
+    fn let_go(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, dest: PathBuf, mv: bool, copy: bool) {
+        let (items, to, c) = (paths.clone(), dest.clone(), ctx.clone());
+        self.ask_drive(
+            ctx,
+            "",
+            move || trash::dropped(&items, &to),
+            move |app, trash| match trash {
+                Some(items) => app.drop_in_trash(&c, items, copy),
+                None => app.start_transfer(&c, paths, dest, mv),
+            },
+        );
+    }
+
     /// Copy or move these into `dest` on a worker thread, merging with what is there and asking about every
-    /// file that already exists (see fileops::transfer and the "already exists" dialog).
+    /// file that already exists (see fileops::transfer and the "already exists" dialog). What is in an archive is taken out of
+    /// it, which is a copy in any case.
     fn start_transfer(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, dest: PathBuf, mv: bool) {
+        let (packed, paths) = archive::out_of_archives(&paths, Put::Paste, Some(&dest));
+        self.start_extract(ctx, packed);
+        if paths.is_empty() {
+            return;
+        }
         let n = paths.len();
         let ahead = self.transfers.push(ctx, paths, dest, mv);
         let verb = if mv { "Moving" } else { "Copying" };
@@ -2776,18 +2981,57 @@ impl App {
             if ahead == 0 { format!("{verb} {n} item(s)...") } else { format!("{verb} {n} item(s) after the transfers before it") };
     }
 
+    /// Sends things to the trash of their drive.
+    fn send_to_trash(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        let Some(home) = fileops::trash_root() else {
+            self.status = format!("There is no {} without a home folder", self.st.layout.trash_name());
+            return;
+        };
+        let what = format!("Moving to the {}", self.st.layout.trash_name());
+        self.ask_drive(ctx, &what, move || trash::to_trash(&paths, &home), Self::trashed);
+    }
+
+    /// What became of things that were to go to the trash.
+    fn trashed(&mut self, t: trash::Trashed) {
+        let trash = self.st.layout.trash_name();
+        let said = trash::status(&t, trash);
+        if !said.is_empty() {
+            self.status = said;
+        }
+        if !t.refused.is_empty() {
+            let why = trash::why_asked(&t.refused, trash);
+            self.trash_ask = Some(TrashAsk::NoTrash(why, t.refused.into_iter().flat_map(|(_, items)| items).collect()));
+        }
+        self.reload_all();
+    }
+
+    /// What is let go on a trash goes the way of Delete, so that it gets a record and replaces nothing. A copy is not made, nor
+    /// is anything taken out of an archive for it: Delete would take the original.
+    fn drop_in_trash(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, copy: bool) {
+        if copy || paths.iter().any(|p| archive::inside(p)) {
+            self.status = format!("Nothing is copied into the {}", self.st.layout.trash_name());
+        } else if !paths.is_empty() {
+            self.send_to_trash(ctx, paths);
+        }
+    }
+
     /// Right-click > Scrub location sounds: heimdall-scrub writes "name (scrubbed).ext" beside the file (a new name, never over
     /// one) on a thread; its window shows how far it is.
     fn start_scrub(&mut self, ctx: &egui::Context, input: PathBuf) {
-        let out = privacy::scrubbed_path(&input, &|p| p.symlink_metadata().is_ok());
         let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let running = match privacy::Running::start(&input, &out) {
-            Ok(r) => r,
-            Err(e) => {
-                self.status = format!("Could not scrub {name}: {e}");
-                return;
-            }
+        let start = move || {
+            beside(&input)?;
+            let draft = Draft::new(privacy::scrubbed_names(&input)).map_err(|e| fileops::reason(&e))?;
+            privacy::Running::start(&input, draft.path()).map(|r| (r, draft, input))
         };
+        let c = ctx.clone();
+        self.ask_drive(ctx, &format!("Scrubbing {name}"), start, move |app, started| match started {
+            Ok((running, draft, input)) => app.watch_scrub(&c, name, input, draft, running),
+            Err(e) => app.status = format!("Could not scrub {name}: {e}"),
+        });
+    }
+
+    fn watch_scrub(&mut self, ctx: &egui::Context, name: String, input: PathBuf, draft: Draft, running: privacy::Running) {
         let pid = running.id();
         let frac = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let (tx, rx) = channel();
@@ -2797,12 +3041,15 @@ impl App {
                 f.store((x * 1000.0) as u32, std::sync::atomic::Ordering::Relaxed);
                 c.request_repaint();
             });
-            let _ = tx.send(r);
+            let _ = tx.send(match r {
+                Ok(_) => draft.place(privacy::scrubbed_names(&input)).map_err(|e| fileops::reason(&e)),
+                Err(e) => Err(draft.unnamed(e)),
+            });
             c.request_repaint();
         });
         self.scrub_next += 1;
         self.status = format!("Scrubbing {name}...");
-        self.scrubs.push(ScrubJob { id: self.scrub_next, name, out, frac, pid, rx, result: None, stopped: false });
+        self.scrubs.push(ScrubJob { id: self.scrub_next, name, frac, pid, rx, result: None, stopped: false });
     }
 
     /// The scrubs' windows: progress and Stop while one runs, then Done (with Show) or Failed, until closed.
@@ -2814,11 +3061,8 @@ impl App {
         for (i, job) in self.scrubs.iter_mut().enumerate() {
             if job.result.is_none() {
                 if let Ok(r) = job.rx.try_recv() {
-                    if r.is_err() || job.stopped {
-                        // a partial copy is not left behind (the name was free when the scrub started, so it is ours)
-                        let _ = std::fs::remove_file(&job.out);
-                    }
-                    let r = if job.stopped { Err("Stopped".to_string()) } else { r };
+                    // one that was finished just before Stop is saved, and says so
+                    let r = r.map_err(|e| if job.stopped { "Stopped".into() } else { e });
                     status = Some(match &r {
                         Ok(p) => format!("Scrubbed copy saved: {}", p.file_name().unwrap_or_default().to_string_lossy()),
                         Err(e) => format!("Scrubbing {} failed: {e}", job.name),
@@ -2896,26 +3140,38 @@ impl App {
     /// Right-click > Remove hidden info: heimdall-strip writes "name (clean).ext" beside the file (a new name, never over one) on
     /// a thread; its window shows what it removed.
     fn start_strip(&mut self, ctx: &egui::Context, input: PathBuf) {
-        let out = privacy::clean_path(&input, &|p| p.symlink_metadata().is_ok());
         let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let running = match privacy::Stripping::start(&input, &out) {
-            Ok(r) => r,
-            Err(e) => {
-                self.status = format!("Could not clean {name}: {e}");
-                return;
-            }
+        let start = move || {
+            beside(&input)?;
+            let draft = Draft::new(privacy::clean_names(&input)).map_err(|e| fileops::reason(&e))?;
+            privacy::Stripping::start(&input, draft.path()).map(|r| (r, draft, input))
         };
+        let c = ctx.clone();
+        self.ask_drive(ctx, &format!("Removing hidden info from {name}"), start, move |app, started| match started {
+            Ok((running, draft, input)) => app.watch_strip(&c, name, input, draft, running),
+            Err(e) => app.status = format!("Could not clean {name}: {e}"),
+        });
+    }
+
+    fn watch_strip(&mut self, ctx: &egui::Context, name: String, input: PathBuf, draft: Draft, running: privacy::Stripping) {
         let pid = running.id();
         let (tx, rx) = channel();
         let c = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(running.finish());
+            let _ = tx.send(match running.finish() {
+                Ok(privacy::Stripped { wrote: Some(_), removed }) => draft
+                    .place(privacy::clean_names(&input))
+                    .map(|p| privacy::Stripped { wrote: Some(p), removed })
+                    .map_err(|e| fileops::reason(&e)),
+                Ok(nothing) => Ok(nothing),
+                Err(e) => Err(draft.unnamed(e)),
+            });
             c.request_repaint();
         });
         // one counter for both kinds of job: their windows' ids stay apart
         self.scrub_next += 1;
         self.status = format!("Removing hidden info from {name}...");
-        self.strips.push(StripJob { id: self.scrub_next, name, out, pid, rx, result: None, stopped: false });
+        self.strips.push(StripJob { id: self.scrub_next, name, pid, rx, result: None, stopped: false });
     }
 
     /// Compresses on a thread of its own, so the window keeps answering: the bottom bar shows how far it is
@@ -2928,23 +3184,37 @@ impl App {
         } else {
             "Archive".into()
         };
-        let dest = fileops::unique_path(&parent, &format!("{base}.{}", format.ext()));
-        let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let file = format!("{base}.{}", format.ext());
+        let c = ctx.clone();
+        self.ask_drive(
+            ctx,
+            &format!("Compressing {file}"),
+            move || fileops::refuse_trash(&parent).map(|()| (parent, file)),
+            move |app, to| match to {
+                Ok((parent, name)) => app.compress_into(&c, parent, name, paths, format),
+                Err(e) => app.status = format!("Compress failed: {e}"),
+            },
+        );
+    }
+
+    /// The archive gets `name`, or the next free one of its kind, once it is whole.
+    fn compress_into(&mut self, ctx: &egui::Context, parent: PathBuf, name: String, paths: Vec<PathBuf>, format: Format) {
         let percent = Arc::new(std::sync::atomic::AtomicU8::new(0));
         let (tx, rx) = channel();
         let (c, p, n) = (ctx.clone(), percent.clone(), name.clone());
         std::thread::spawn(move || {
-            let made = archive::create(&dest, &paths, format, &mut |v| {
+            let mut on = |v| {
                 p.store(v, std::sync::atomic::Ordering::Relaxed);
                 c.request_repaint();
+            };
+            let draft = Draft::new(fileops::candidates(&parent, &n)).map_err(|e| fileops::reason(&e));
+            let made = draft.and_then(|draft| match archive::create(draft.path(), &paths, format, &mut on) {
+                Ok(()) => draft.place(fileops::candidates(&parent, &n)).map_err(|e| fileops::reason(&e)),
+                Err(e) => Err(draft.unnamed(e)),
             });
             let _ = tx.send(match made {
-                Ok(()) => format!("Created {n}"),
-                Err(e) => {
-                    // the name was free before, so what is there now is this run's unfinished archive
-                    let _ = std::fs::remove_file(&dest);
-                    format!("Compress failed: {e}")
-                }
+                Ok(p) => format!("Created {}", p.file_name().unwrap_or_default().to_string_lossy()),
+                Err(e) => format!("Compress failed: {e}"),
             });
             c.request_repaint();
         });
@@ -2967,18 +3237,17 @@ impl App {
         }
     }
 
-    /// Extract Here / Extract To: each archive is a transfer in the transfers list (progress, speed, Cancel); the status line
-    /// says what happened when it ends (`poll_transfer`).
-    fn start_extract(&mut self, ctx: &egui::Context, jobs: Vec<transfers::ExtractSpec>) {
-        if jobs.is_empty() {
-            return;
+    /// What is taken out of an archive (Extract here, Extract to a new folder, a paste, a file to open): each archive is a
+    /// transfer in the transfers list (progress, speed, Cancel); the status line says what happened when it ends
+    /// (`poll_transfer`). Of a file to open nothing is said before that.
+    fn start_extract(&mut self, ctx: &egui::Context, jobs: Vec<ExtractSpec>) {
+        if jobs.iter().any(|j| j.put != Put::Open) {
+            let checked = jobs.iter().all(|j| archive::checked(&j.archive));
+            self.status = if checked { "Extracting (Heimdall checks each file)..." } else { "Extracting..." }.into();
         }
-        // 7-Zip unpacks the other formats, and nothing of them is checked
-        let checked = archive::fileguard().is_some() && jobs.iter().all(|j| archive::guarded_format(&j.archive));
         for j in jobs {
             self.transfers.push_extract(ctx, j);
         }
-        self.status = if checked { "Extracting (Heimdall checks each file)..." } else { "Extracting..." }.into();
     }
 
     /// The pop-up for an archive Heimdall refused: Allow runs that one extraction again with `--allow-large`; Don't allow and OK
@@ -3001,11 +3270,7 @@ impl App {
         for (i, job) in self.strips.iter_mut().enumerate() {
             if job.result.is_none() {
                 if let Ok(r) = job.rx.try_recv() {
-                    if r.is_err() || job.stopped {
-                        // a partial copy is not left behind (the name was free when it started, so it is ours)
-                        let _ = std::fs::remove_file(&job.out);
-                    }
-                    let r = if job.stopped { Err("Stopped".to_string()) } else { r };
+                    let r = r.map_err(|e| if job.stopped { "Stopped".into() } else { e });
                     status = Some(match &r {
                         Ok(privacy::Stripped { wrote: Some(p), .. }) => {
                             format!("Clean copy saved: {}", p.file_name().unwrap_or_default().to_string_lossy())
@@ -3100,31 +3365,29 @@ impl App {
     /// Take what the transfers report (the "already exists" dialog shows while one waits for an answer); when one has ended,
     /// moved items' tags follow them and the folders are read again.
     fn poll_transfer(&mut self, ctx: &egui::Context) {
-        if let Some(transfers::Finished { stats, done, mv, stopped, dest, extracted }) = self.transfers.poll(ctx) {
-            if let Some(transfers::Extracted { spec, result, refusal }) = extracted {
-                let name = spec.archive.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let refused = result.is_err() && refusal.is_some();
-                if let (Err(_), Some(r)) = (&result, refusal) {
-                    self.refusals.push(spec.clone(), r);
+        for transfers::Finished { stats, done, mv, stopped, dest, extracted } in self.transfers.poll(ctx) {
+            if let Some(x) = extracted {
+                self.status = x.said();
+                let opening = x.spec.put == Put::Open;
+                match (x.result, x.refusal) {
+                    (Err(_), Some(r)) => self.refusals.push(x.spec, r),
+                    (Ok(out), _) if opening => open_with_system(&out.at),
+                    _ => {}
                 }
-                self.status = match result {
-                    Ok(()) if spec.here => format!("Extracted {name}"),
-                    Ok(()) => format!("Extracted to {}", spec.dest.display()),
-                    Err(_) if stopped => format!("Stopped extracting {name}"),
-                    // the pop-up says why
-                    Err(_) if refused => format!("Not unpacked: {name}"),
-                    Err(e) => format!("{}: {e}", spec.archive.display()),
-                };
-                self.dirty = true;
-                self.reload_all();
-                return;
+                if !opening {
+                    self.dirty = true;
+                    self.reload_all();
+                }
+                continue;
             }
             if mv {
-                for (src, new) in &done {
-                    if !src.exists() {
-                        self.st.rekey(src, new);
+                let gone = move || done.into_iter().filter(|(src, _)| !src.exists()).collect::<Vec<_>>();
+                self.ask_drive(ctx, "", gone, |app, gone| {
+                    for (src, new) in &gone {
+                        app.st.rekey(src, new);
                     }
-                }
+                    app.dirty = true;
+                });
             }
             let mut parts = vec![];
             if stats.copied > 0 {
@@ -3142,6 +3405,7 @@ impl App {
             if stats.same > 0 {
                 parts.push(format!("{} already there", stats.same));
             }
+            parts.extend(fileops::unwritten_status(&stats));
             if !stats.errors.is_empty() {
                 parts.push(format!("{} failed: {}", stats.errors.len(), stats.errors[0]));
             }
@@ -3211,29 +3475,54 @@ impl App {
         });
     }
 
-    /// Ask before the trash is emptied (once, naming how many items go: those it holds now, nothing trashed after the ask), or
-    /// say there is nothing to empty.
-    fn ask_empty_trash(&mut self) {
-        match fileops::trash_root().map(|r| fileops::trash_items(&r)) {
-            Some(items) if !items.is_empty() => self.trash_ask = Some(TrashAsk::Empty(items)),
-            _ => self.status = format!("The {} is already empty", self.st.layout.trash_name()),
+    /// Ask before the trash at `root` is emptied (once, naming how many items go: those it holds now, nothing trashed after the
+    /// ask), or say there is nothing to empty.
+    fn ask_empty_trash(&mut self, ctx: &egui::Context, root: PathBuf) {
+        let (name, at) = (trash::name(&root, self.st.layout.trash_name()), root.clone());
+        self.ask_drive(
+            ctx,
+            &format!("Looking into the {name}"),
+            move || fileops::trash_items(&at),
+            move |app, items| {
+                if items.is_empty() {
+                    app.status = format!("The {name} is already empty");
+                } else {
+                    app.trash_ask = Some(TrashAsk::Empty(root, items));
+                }
+            },
+        );
+    }
+
+    /// Ask before items of a trash are deleted for good (once; a single item is named).
+    fn ask_delete_for_good(&mut self, ctx: &egui::Context, items: Vec<PathBuf>) {
+        if items.iter().any(|p| archive::inside(p)) {
+            self.status = IN_ARCHIVE_STAYS.into();
+        } else if let Some(root) = items.first().and_then(|p| fileops::trash_of(p)) {
+            let look = move || Asked::all(items);
+            let what = format!("Looking into the {}", trash::name(&root, self.st.layout.trash_name()));
+            self.ask_drive(ctx, &what, look, move |app, items| app.trash_ask = Some(TrashAsk::Items(root, items)));
         }
     }
 
-    /// Ask before items of the trash are deleted for good (once; a single item is named).
-    fn ask_delete_for_good(&mut self, items: Vec<PathBuf>) {
-        self.trash_ask = Some(TrashAsk::Items(items));
-    }
-
-    /// The ask before the trash is emptied or items of it deleted for good: Cancel is the button Enter presses.
+    /// The ask before something is deleted for good: Cancel is the button Enter presses.
     fn trash_ask_dialog(&mut self, ctx: &egui::Context) {
         let Some(ask) = &self.trash_ask else { return };
-        let (title, question) = match ask {
-            TrashAsk::Empty(items) => (self.st.layout.empty_trash_label(), delete_question(items.len(), None)),
-            TrashAsk::Items(items) => {
-                let name = items.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-                ("Delete for good", delete_question(items.len(), name.as_deref()))
+        let trash = self.st.layout.trash_name();
+        let chosen = |items: &[Asked]| {
+            let name = items.first().and_then(|i| i.path.file_name()).map(|n| n.to_string_lossy());
+            delete_question(items.len(), name.as_deref())
+        };
+        let (title, lines) = match ask {
+            TrashAsk::Empty(root, items) => {
+                let mut lines = vec![empty_question(items.len(), &trash::name(root, trash))];
+                if drivetrash::is_home(&root.join("files")) {
+                    let stays = |e: &trash::Elsewhere| format!("What is in the {} stays.", trash::name(&e.root, trash));
+                    lines.extend(self.drive_trashes.all().iter().map(stays));
+                }
+                (self.st.layout.empty_trash_label(), lines)
             }
+            TrashAsk::Items(_, items) => ("Delete for good", vec![chosen(items)]),
+            TrashAsk::NoTrash(why, items) => ("Delete for good", vec![why.clone(), chosen(items)]),
         };
         let (mut go, mut cancel) = (false, false);
         egui::Window::new(title)
@@ -3242,7 +3531,9 @@ impl App {
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
-                ui.label(question);
+                for l in lines {
+                    ui.label(l);
+                }
                 ui.label("This cannot be undone.");
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -3266,17 +3557,18 @@ impl App {
             self.trash_ask = None;
         }
         if go {
-            let ask = self.trash_ask.take();
-            if let (Some(root), Some(ask)) = (fileops::trash_root(), ask) {
-                let trash = self.st.layout.trash_name();
-                match ask {
-                    TrashAsk::Empty(items) => self.dev_job(ctx, format!("Emptying the {trash}"), move || {
-                        DevEvent::Done(fileops::emptied_status(&fileops::empty_trash(&root, &items)), None)
-                    }),
-                    TrashAsk::Items(items) => self.dev_job(ctx, format!("Deleting from the {trash}"), move || {
-                        DevEvent::Done(fileops::emptied_status(&fileops::delete_from_trash(&root, &items)), None)
-                    }),
+            let done = |r: fileops::Emptied| DevEvent::Done(fileops::emptied_status(&r), None);
+            match self.trash_ask.take() {
+                Some(TrashAsk::Empty(root, items)) => self
+                    .dev_job(ctx, format!("Emptying the {}", trash::name(&root, trash)), move || done(fileops::empty_trash(&root, &items))),
+                Some(TrashAsk::Items(root, items)) => {
+                    let what = format!("Deleting from the {}", trash::name(&root, trash));
+                    self.dev_job(ctx, what, move || done(fileops::delete_from_trash(&root, &items)))
                 }
+                Some(TrashAsk::NoTrash(_, items)) => {
+                    self.dev_job(ctx, "Deleting for good".into(), move || done(fileops::delete_for_good(&items)))
+                }
+                None => {}
             }
         }
     }
@@ -3331,15 +3623,49 @@ impl App {
         }
     }
 
-    fn reload_all(&mut self) {
-        self.drives = places::drives();
+    /// The disks again.
+    fn read_disks(&mut self) {
         self.disks = places::disks();
-        let hidden = self.st.show_hidden;
-        for p in &mut self.panes {
-            let sort = p.sort;
-            for t in &mut p.tabs {
-                t.reload(sort, hidden);
+        self.ask_drives();
+    }
+
+    /// Without lsblk the sidebar has the mounted drives instead of the disks. Each is asked how full it is, which a cloud or network
+    /// drive can take minutes to say: on a thread.
+    fn ask_drives(&mut self) {
+        if !self.disks.is_empty() {
+            return;
+        }
+        if let Some(again) = &mut self.drives_asked {
+            *again = true;
+            return;
+        }
+        self.drives_asked = Some(false);
+        let (tx, ctx) = (self.drives_tx.clone(), self.dev_ctx.lock().ok().and_then(|c| c.clone()));
+        std::thread::spawn(move || {
+            let _ = tx.send(places::drives());
+            if let Some(c) = ctx {
+                c.request_repaint();
             }
+        });
+    }
+
+    fn reload_all(&mut self) {
+        self.drive_trashes.changed = true;
+        self.read_disks();
+        for p in &mut self.panes {
+            p.reload(self.st.show_hidden, |_| true);
+        }
+    }
+
+    /// A file or folder just made (or why it was not): its name is asked for.
+    fn made(&mut self, what: &str, made: std::io::Result<PathBuf>) {
+        match made {
+            Ok(new) => {
+                self.status = format!("{what} created");
+                self.reload_all();
+                self.rename = Some(RenameDlg { text: new.file_name().unwrap().to_string_lossy().into_owned(), path: new, fresh: true });
+            }
+            Err(e) => self.status = format!("New {} failed: {e}", what.to_lowercase()),
         }
     }
 
@@ -3411,25 +3737,18 @@ impl App {
                 }
                 Action::NewFile(p) => {
                     let dir = self.panes[p].tabs[self.panes[p].active].dir();
-                    if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::is_trash_folder(&dir) {
+                    if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::in_trash_tree(&dir) {
                         self.status = "Open a normal folder first (archives are read-only here)".into();
                         continue;
                     }
-                    match fileops::new_file(&dir) {
-                        Ok(new) => {
-                            self.status = "File created".into();
-                            self.reload_all();
-                            self.rename =
-                                Some(RenameDlg { text: new.file_name().unwrap().to_string_lossy().into_owned(), path: new, fresh: true });
-                        }
-                        Err(e) => self.status = format!("New file failed: {e}"),
-                    }
+                    self.ask_drive(ctx, "Making the file", move || fileops::new_file(&dir), |app, made| app.made("File", made));
                 }
                 Action::Go(p, path) => {
                     self.focus = p;
                     let sort = self.panes[p].sort;
                     let t = self.panes[p].cur();
-                    if path.is_dir() || places::is_virtual(&path) || archive::split(&path).is_some() {
+                    // whether a slow drive has such a folder is asked on the listing's own thread
+                    if places::may_stall(&path) || path.is_dir() || places::is_virtual(&path) || archive::split(&path).is_some() {
                         t.navigate(path, sort, hidden);
                     } else if let Some(part) = path.to_string_lossy().strip_prefix(places::PART_PREFIX) {
                         queue.push_back(Action::Mount(p, part.to_string()));
@@ -3493,18 +3812,20 @@ impl App {
                 Action::KeyOpen(p) => {
                     let t = self.panes[p].cur();
                     let sel: Vec<PathBuf> = t.selected.iter().cloned().collect();
-                    let dirs: Vec<&PathBuf> =
-                        sel.iter().filter(|s| s.is_dir() || places::is_virtual(s) || archive::split(s).is_some()).collect();
+                    // the listing knows its folders, in an archive only it does; the drive is asked for a linked one
+                    let listed: Vec<&Entry> = t.shown().iter().filter(|e| e.is_dir && t.selected.contains(&e.path)).collect();
+                    let is_dir =
+                        |s: &PathBuf| listed.iter().any(|e| e.path == *s) || places::is_virtual(s) || (!places::may_stall(s) && s.is_dir());
+                    let dirs: BTreeSet<PathBuf> = sel.iter().filter(|s| is_dir(s)).cloned().collect();
                     if sel.len() == 1 && !dirs.is_empty() {
                         let sort = self.panes[p].sort;
                         self.panes[p].cur().navigate(sel[0].clone(), sort, hidden);
                     } else {
                         for f in sel {
-                            if archive::is_archive_file(&f) && f.is_file() {
-                                let sort = self.panes[p].sort;
-                                self.panes[p].cur().navigate(f, sort, hidden);
-                            } else if f.is_dir() {
+                            if dirs.contains(&f) {
                                 self.panes[p].tabs.push(TabView::new(f, false, self.panes[p].sort, hidden));
+                            } else if archive::opens(&f) {
+                                queue.push_back(Action::Go(p, f));
                             } else {
                                 queue.push_back(Action::OpenFile(f));
                             }
@@ -3709,53 +4030,33 @@ impl App {
                 Action::Privacy(privacy::Entry::ScrubSounds, p) => self.start_scrub(ctx, p),
                 Action::Privacy(privacy::Entry::RemoveHidden, p) => self.start_strip(ctx, p),
                 Action::RunInTerminal(p) => {
-                    if let Err(e) = run::run_in_terminal(&p) {
-                        self.status =
-                            format!("Could not run {}: {e}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                    }
+                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.ask_drive(
+                        ctx,
+                        &format!("Starting {name}"),
+                        move || run::run_in_terminal(&p),
+                        move |app, started| {
+                            if let Err(e) = started {
+                                app.status = format!("Could not run {name}: {e}");
+                            }
+                        },
+                    );
                 }
-                Action::OpenFile(p) => match archive::split(&p) {
-                    None => open_with_system(&p),
-                    Some((arc, inner)) => {
-                        // on disk, not in /tmp (memory here): what is opened may be large
-                        let base = yggdrasil_conf::dirs::cache().join("minos-open");
-                        archive::clear_stale_open_dirs(&base);
-                        let tmp = base.join(std::process::id().to_string());
-                        match archive::open_inner(&arc, &inner, &tmp) {
-                            Ok(file) => open_with_system(&file),
-                            Err(e) => self.status = format!("Could not open {inner}: {e}"),
-                        }
+                Action::OpenFile(p) => match archive::item(&p) {
+                    // on disk, not in /tmp (memory here): what is opened may be large
+                    Some(_) => {
+                        let copies = yggdrasil_conf::dirs::cache().join("minos-open");
+                        self.start_extract(ctx, archive::out_of_archives(&[p], Put::Open, Some(&copies)).0);
                     }
+                    None if archive::opens(&p) => queue.push_back(Action::Go(self.focus, p)),
+                    None => open_with_system(&p),
                 },
                 Action::ExtractHere(archives) => {
-                    let jobs = archives
-                        .iter()
-                        .map(|a| transfers::ExtractSpec {
-                            archive: a.clone(),
-                            dest: a.parent().map(Path::to_path_buf).unwrap_or_default(),
-                            inner: String::new(),
-                            here: true,
-                            allow_large: false,
-                        })
-                        .collect();
-                    self.start_extract(ctx, jobs);
+                    self.start_extract(ctx, archives.into_iter().map(|a| ExtractSpec::all(a, Put::Here)).collect());
                 }
                 Action::ExtractTo(paths) => {
-                    let mut jobs = vec![];
-                    for p in &paths {
-                        let (arc, inner) = match archive::split(p) {
-                            Some((a, i)) => (a, i),
-                            None => (p.clone(), String::new()),
-                        };
-                        let stem = arc.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "extracted".into());
-                        let parent = arc.parent().map(Path::to_path_buf).unwrap_or_default();
-                        // An archive that already has ONE top-level folder is extracted straight into this
-                        // folder (no `name/name` doubling); anything else gets a folder named after it.
-                        let single_top = inner.is_empty()
-                            && archive::list_cached(&arc).map(|l| archive::top_level_names(&l).len() == 1).unwrap_or(false);
-                        let dest = if single_top { parent.clone() } else { fileops::unique_path(&parent, &stem) };
-                        jobs.push(transfers::ExtractSpec { archive: arc, dest, inner, here: false, allow_large: false });
-                    }
+                    let (mut jobs, archives) = archive::out_of_archives(&paths, Put::NewFolder, None);
+                    jobs.extend(archives.into_iter().map(|a| ExtractSpec::all(a, Put::NewFolder)));
                     self.start_extract(ctx, jobs);
                 }
                 Action::Compress(paths, format) => self.start_compress(ctx, paths, format),
@@ -3781,10 +4082,6 @@ impl App {
                 Action::Paste(p) => {
                     let Some((paths, cut)) = self.clipboard.clone() else { continue };
                     let dest = self.panes[p].tabs[self.panes[p].active].dir();
-                    // nothing is pasted into the trash
-                    if fileops::in_trash_tree(&dest) {
-                        continue;
-                    }
                     if places::is_virtual(&dest) {
                         self.status = "Open a drive or folder to paste into".into();
                         continue;
@@ -3793,41 +4090,31 @@ impl App {
                         self.status = "Archives are read-only here: extract first, then add files".into();
                         continue;
                     }
-                    let mut errs = vec![];
-                    let mut files = vec![];
-                    let mut folders = vec![];
-                    for src in &paths {
-                        if let Some((arc, inner)) = archive::split(src).filter(|(_, inner)| !inner.is_empty()) {
-                            // Copying out of an archive extracts (an archive file itself is copied as a file). (Cut is blocked above.)
-                            if let Some(folder) = folder_from_archive(&arc, &inner, &dest) {
-                                folders.push(folder);
-                            } else if let Err(e) = archive::extract_file_flat(&arc, &inner, &dest) {
-                                errs.push(format!("{inner}: {e}"));
-                            }
-                        } else {
-                            files.push(src.clone());
-                        }
-                    }
                     if cut {
                         self.clipboard = None;
                     }
-                    self.start_extract(ctx, folders);
-                    if !errs.is_empty() {
-                        self.status = errs.join("; ");
-                    }
-                    if !files.is_empty() {
-                        self.start_transfer(ctx, files, dest, cut);
-                    } else {
-                        self.reload_all();
-                    }
+                    let (to, c) = (dest.clone(), ctx.clone());
+                    self.ask_drive(
+                        ctx,
+                        "",
+                        move || fileops::leads_into_trash(&to),
+                        move |app, trash| {
+                            if !trash {
+                                app.start_transfer(&c, paths, dest, cut);
+                            } else if cut {
+                                // nothing is pasted into the trash: what was cut can still go elsewhere
+                                app.clipboard.get_or_insert((paths, cut));
+                            }
+                        },
+                    );
                 }
                 Action::Move(paths, dest) => {
                     if places::is_virtual(&dest) {
                         self.status = "Drop on a drive or a folder".into();
                         continue;
                     }
-                    if archive::split(&dest).is_some() || paths.iter().any(|p| archive::inside(p)) {
-                        self.status = "Archives are read-only here: use Extract, or copy and paste".into();
+                    if archive::split(&dest).is_some() {
+                        self.status = "Archives are read-only here: extract first, then add files".into();
                         continue;
                     }
                     // Like Windows: the same drive moves, another drive copies; Shift forces a move, Ctrl a copy.
@@ -3839,57 +4126,46 @@ impl App {
                     } else {
                         same_drive(paths.first(), &dest)
                     };
-                    self.start_transfer(ctx, paths, dest, mv);
+                    self.let_go(ctx, paths, dest, mv, m.command && !m.shift);
                 }
                 Action::Rename(path) if archive::inside(&path) => {
                     self.status = "Items inside an archive cannot be renamed".into();
                 }
+                // in the trash F2 and a click on the name do nothing
+                Action::Rename(path) if fileops::trash_of(&path).is_some() => {}
                 Action::Rename(path) => {
                     let text = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     self.rename = Some(RenameDlg { path, text, fresh: true });
                 }
                 // Delete and the trash button in the trash itself delete for good
                 Action::Trash(paths) if !paths.is_empty() && paths.iter().all(|p| in_trash(p) || in_trash_tree(p)) => {
-                    self.ask_delete_for_good(paths)
+                    self.ask_delete_for_good(ctx, paths)
                 }
-                Action::DeleteForGood(paths) => self.ask_delete_for_good(paths),
+                Action::DeleteForGood(paths) => self.ask_delete_for_good(ctx, paths),
                 Action::Restore(paths) => {
-                    if let Some(root) = fileops::trash_root() {
-                        let what = format!("Restoring from the {}", self.st.layout.trash_name());
+                    if let Some(root) = paths.first().and_then(|p| fileops::trash_of(p)) {
+                        let what = format!("Restoring from the {}", trash::name(&root, self.st.layout.trash_name()));
                         self.dev_job(ctx, what, move || {
                             DevEvent::Done(fileops::restored_status(&fileops::restore_from_trash(&root, &paths)), None)
                         });
                     }
                 }
                 Action::Trash(paths) if paths.iter().any(|p| archive::inside(p)) => {
-                    self.status = "Items inside an archive cannot be deleted from here".into();
+                    self.status = IN_ARCHIVE_STAYS.into();
                 }
-                Action::Trash(paths) => {
-                    let mut errs = vec![];
-                    for p in &paths {
-                        if let Err(e) = fileops::trash(p) {
-                            errs.push(format!("{}: {e}", p.display()));
-                        }
+                Action::Trash(paths) => self.send_to_trash(ctx, paths),
+                Action::EmptyTrash(folder) => {
+                    if let Some(root) = fileops::trash_of(&folder) {
+                        self.ask_empty_trash(ctx, root);
                     }
-                    self.status = if errs.is_empty() { format!("Moved {} item(s) to trash", paths.len()) } else { errs.join("; ") };
-                    self.reload_all();
                 }
-                Action::EmptyTrash => self.ask_empty_trash(),
                 Action::NewFolder(p) => {
                     let dir = self.panes[p].tabs[self.panes[p].active].dir();
-                    if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::is_trash_folder(&dir) {
+                    if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::in_trash_tree(&dir) {
                         self.status = "Open a normal folder first (archives are read-only here)".into();
                         continue;
                     }
-                    match fileops::new_folder(&dir) {
-                        Ok(new) => {
-                            self.status = "Folder created".into();
-                            self.reload_all();
-                            self.rename =
-                                Some(RenameDlg { text: new.file_name().unwrap().to_string_lossy().into_owned(), path: new, fresh: true });
-                        }
-                        Err(e) => self.status = format!("New folder failed: {e}"),
-                    }
+                    self.ask_drive(ctx, "Making the folder", move || fileops::new_folder(&dir), |app, made| app.made("Folder", made));
                 }
                 Action::ToggleTag(p, t) => {
                     self.st.toggle_tag(&p, &t);
@@ -3953,13 +4229,21 @@ impl App {
                 }
                 Action::CopyPath(p) => ctx.copy_text(p.to_string_lossy().into_owned()),
                 Action::RetrySync(p) => {
-                    if let Some(root) = places::proton_drive_candidates().into_iter().find(|r| p.starts_with(r)) {
+                    if let Some(root) = self.st.proton_mount.clone().filter(|r| p.starts_with(r)) {
                         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                        self.status = match cloud::retry_sync(&root, &p) {
-                            Ok(1) => format!("Uploading {name} to Proton Drive again..."),
-                            Ok(n) => format!("Uploading {n} files in {name} to Proton Drive again..."),
-                            Err(e) => format!("Retry sync: {e}"),
-                        };
+                        let what = format!("Uploading {name} to Proton Drive again");
+                        self.ask_drive(
+                            ctx,
+                            &what,
+                            move || cloud::retry_sync(&root, &p),
+                            move |app, tried| {
+                                app.status = match tried {
+                                    Ok(1) => format!("Uploading {name} to Proton Drive again..."),
+                                    Ok(n) => format!("Uploading {n} files in {name} to Proton Drive again..."),
+                                    Err(e) => format!("Retry sync: {e}"),
+                                };
+                            },
+                        );
                     }
                 }
                 Action::Download(paths) => {
@@ -4005,7 +4289,13 @@ impl App {
                     self.dirty = true;
                 }
                 Action::ProtonConnect => {
-                    if cloud::proton_configured() {
+                    let c = ctx.clone();
+                    self.ask_drive(ctx, "Connecting Proton Drive", cloud::proton_configured, move |app, set_up| {
+                        app.apply(&c, vec![Action::ProtonStart(set_up)])
+                    });
+                }
+                Action::ProtonStart(set_up) => {
+                    if set_up {
                         // signed in already: the mount is just not running
                         self.proton_busy = true;
                         let (tx, c) = (self.proton_tx.clone(), ctx.clone());
@@ -4015,11 +4305,6 @@ impl App {
                             let r = cloud::start_proton_mount()
                                 .and_then(|_| cloud::wait_mounted(15).then_some(()).ok_or_else(String::new))
                                 .map_err(|_| {
-                                    if let Some(m) =
-                                        cloud::slow_start_message(cloud::proton_waiting_uploads(), cloud::proton_service_active())
-                                    {
-                                        return m;
-                                    }
                                     cloud::stop_proton_mount();
                                     format!(
                                         "{}Proton Drive did not start with the saved sign-in. Please sign in again.",
@@ -4147,7 +4432,7 @@ impl App {
                 ui.painter()
                     .line_segment([pos2(r.rect.left() + 6.0, y), pos2(r.rect.right() - 6.0, y)], egui::Stroke::new(2.0, pal.accent));
             }
-            if let Some(d) = r.dnd_release_payload::<DragFav>() {
+            if let Some(d) = let_go_on::<DragFav>(&r) {
                 actions.push(Action::ReorderFav(d.0, if after(&r) { i + 1 } else { i }));
             }
         }
@@ -4368,7 +4653,8 @@ impl App {
             }
 
             // Cloud Storage only with something added under it (no heading, no "Manage" link before that: adding starts in Settings)
-            let any_cloud = self.cloud.is_some() || !self.links.is_empty() || !self.cloud_drives.list.is_empty();
+            let any_cloud =
+                self.cloud.is_some() || !self.links.is_empty() || !self.cloud_drives.list.is_empty() || self.cloud_drives.not_in.files > 0;
             if any_cloud {
                 section_heading(ui, pal, "Cloud Storage");
             }
@@ -4406,6 +4692,7 @@ impl App {
                     }
                 }
             }
+            self.not_in_drive_row(ui, pal, actions);
             self.cloud_drive_rows(ui, pal, actions);
             for l in &self.links {
                 let badge = if self.verifying.contains(&l.name) {
@@ -4484,7 +4771,7 @@ impl eframe::App for App {
             // Settings > Cloud Storage writes its list into the same folder (Proton Drive added or removed there too)
             self.cloud_drives.reload_list();
             self.proton_added = cloud::proton_added();
-            self.cloud = places::proton_drive(self.proton_added);
+            self.read_proton();
         }
         let want = (self.st.dark, self.st.accent(), self.st.opacity);
         if self.applied_theme != Some(want) {
@@ -4504,19 +4791,24 @@ impl eframe::App for App {
         }
         while let Ok(d) = self.drives_rx.try_recv() {
             self.drives = d;
+            if self.drives_asked.take() == Some(true) {
+                self.ask_drives();
+            }
         }
+        self.poll_asked();
         let first = self.dev_ctx.lock().map(|mut g| g.replace(ctx.clone()).is_none()).unwrap_or(false);
         if first {
+            self.ask_drives();
             self.open_new_drives(&ctx);
         }
-        let mut changed = false;
+        let (mut changed, mut done) = (false, false);
         while let Ok(ev) = self.dev_rx.try_recv() {
             match ev {
                 DevEvent::Changed => changed = true,
                 DevEvent::Done(msg, go) => {
                     self.dev_busy = None;
                     self.status = msg;
-                    changed = true;
+                    (changed, done) = (true, true);
                     if let Some((p, path)) = go {
                         let sort = self.panes[p].sort;
                         self.panes[p].cur().navigate(path, sort, self.st.show_hidden);
@@ -4525,49 +4817,47 @@ impl eframe::App for App {
             }
         }
         if changed {
-            self.disks = places::disks();
-            self.drives = places::drives();
+            self.drive_trashes.changed = true;
+            self.read_disks();
             self.reload_virtual();
             self.open_new_drives(&ctx);
         }
-        if self.drives.is_empty() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        if done {
+            // what was restored or deleted: no change is reported from a slow drive
+            for p in &mut self.panes {
+                p.reload(self.st.show_hidden, |_| true);
+            }
         }
+        let shown = self.panes.iter().take(if split { 2 } else { 1 }).any(|p| drivetrash::is_home(&p.tabs[p.active].dir()));
+        self.drive_trashes.tick(&ctx, shown);
         while let Ok(res) = self.proton_rx.try_recv() {
             self.proton_busy = false;
             match res {
                 Ok(()) => {
                     self.status = "Proton Drive is connecting; its files appear in a few seconds".into();
                     self.proton_form = None;
-                    self.proton_wait = Some(Instant::now() + Duration::from_secs(30));
                 }
                 Err(e) => match e.strip_prefix(cloud::SIGN_IN_AGAIN) {
                     Some(msg) => {
+                        self.proton_form = Some(Default::default());
+                        self.ask_drive(&ctx, "", cloud::proton_username, |app, name| {
+                            if let Some(f) = app.proton_form.as_mut().filter(|f| f[0].is_empty()) {
+                                f[0] = name;
+                            }
+                        });
                         self.status = msg.to_string();
-                        let mut f: [String; 4] = Default::default();
-                        f[0] = cloud::proton_username();
-                        self.proton_form = Some(f);
                     }
                     None => self.status = e,
                 },
             }
             self.proton_added = cloud::proton_added();
-            self.cloud = places::proton_drive(self.proton_added);
-        }
-        let waiting =
-            self.proton_wait.is_some_and(|t| Instant::now() < t) && self.cloud.as_ref().is_some_and(|c| c.state == CloudState::NotMounted);
-        if !waiting {
-            self.proton_wait = None;
-        }
-        if self.proton_busy || waiting {
-            // keep looking while the mount comes up after a sign-in (a file check every 2 s, for 30 s at most)
-            self.cloud = places::proton_drive(self.proton_added);
-            ctx.request_repaint_after(Duration::from_secs(2));
+            self.read_proton();
         }
         if let Some(t) = self.download_status.lock().ok().and_then(|mut g| g.take()) {
             self.status = t;
         }
         let (open, say) = self.cloud_drives.poll(&ctx);
+        self.follow_proton();
         if let Some(path) = open {
             let (f, sort) = (self.focus, self.panes[self.focus].sort);
             self.panes[f].cur().navigate(path, sort, self.st.show_hidden);
@@ -4883,7 +5173,9 @@ impl eframe::App for App {
                     t.selected.iter().cloned().collect()
                 }
             };
-            if self.pv.key.as_ref() != Some(&want) {
+            // an archive that is being read is not read a second time for its preview
+            let reading = self.panes[self.focus].cur().pending.as_ref().is_some_and(|p| archive::split(&p.dir).is_some());
+            if self.pv.key.as_ref() != Some(&want) && !reading {
                 self.pv.key = Some(want.clone());
                 // A drive selected in "This PC" gets a usage summary instead of a folder listing.
                 let drive = {
@@ -4900,7 +5192,7 @@ impl eframe::App for App {
                         None
                     }
                 };
-                self.pv.request(&ctx, want, drive);
+                self.pv.request(&ctx, want, drive, self.st.proton_mount.as_deref());
             }
             self.pv.poll(&ctx);
             // the width the pane was last dragged to (the narrowest at first), kept for next time once the drag ends
@@ -4938,9 +5230,13 @@ impl eframe::App for App {
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(CUT_ID), cut));
         let focus = self.focus;
         if let Some(pk) = self.picker.as_mut() {
-            let cur = self.panes[focus].tabs[self.panes[focus].active].dir();
+            let t = &self.panes[focus].tabs[self.panes[focus].active];
+            let cur = t.dir();
+            let stalls = places::may_stall(&cur);
+            // as the list has them; the drive is asked for a linked one
+            let is_dir = |e: &Entry| e.is_dir || (!stalls && e.path.is_symlink() && places::folder(&e.path));
             let sel: Vec<(PathBuf, bool)> =
-                self.panes[focus].tabs[self.panes[focus].active].selected.iter().map(|p| (p.clone(), p.is_dir())).collect();
+                t.shown().iter().filter(|e| t.selected.contains(&e.path)).map(|e| (e.path.clone(), is_dir(e))).collect();
             pick_by(pk.filters.get(pk.filter).map_or(&[], |f| &f.1));
             let mut choose: Option<Vec<PathBuf>> = None;
             let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input();
@@ -5000,7 +5296,8 @@ impl eframe::App for App {
                         } else {
                             !sel.is_empty() && sel.iter().all(|s| !s.1) && (pk.multiple || sel.len() == 1)
                         };
-                        let label = if pk.save && cur.join(pk.name.trim()).exists() { "Replace".to_string() } else { pk.button() };
+                        let there = pk.save && t.entries.iter().any(|e| e.name == pk.name.trim());
+                        let label = if there { "Replace".to_string() } else { pk.button() };
                         let size = vec2(110.0, 34.0);
                         // the main button first (it sits on the far right), filled with the accent so it is easy to see
                         let main = egui::Button::new(RichText::new(label).size(15.0).strong().color(Color32::WHITE))
@@ -5060,12 +5357,14 @@ impl eframe::App for App {
             if let Some(res) = res {
                 rename_done = Some(res);
             } else if !seen {
-                // the item is not on screen any more (another folder, another view): drop it
-                if self.rename_unseen > 2 {
-                    rename_done = Some(None);
+                // the item is not on screen any more (another folder, another view): drop it (a new one waits for its list)
+                if self.panes[focus].cur().pending.is_none() {
+                    if self.rename_unseen > 2 {
+                        rename_done = Some(None);
+                    }
+                    self.rename_unseen += 1;
+                    ctx.request_repaint();
                 }
-                self.rename_unseen += 1;
-                ctx.request_repaint();
             } else {
                 self.rename_unseen = 0;
                 self.rename = cur;
@@ -5083,15 +5382,23 @@ impl eframe::App for App {
         if let Some(done) = rename_done {
             self.rename = None;
             if let Some((path, name)) = done {
-                match fileops::rename(&path, &name) {
-                    Ok(new) => {
-                        self.st.rekey(&path, &new);
-                        self.dirty = true;
-                        self.status = format!("Renamed to {name}");
-                    }
-                    Err(e) => self.status = format!("Rename failed: {e}"),
-                }
-                self.reload_all();
+                let (from, to) = (path.clone(), name.clone());
+                self.ask_drive(
+                    &ctx,
+                    &format!("Renaming to {name}"),
+                    move || fileops::rename(&from, &to),
+                    move |app, renamed| {
+                        match renamed {
+                            Ok(new) => {
+                                app.st.rekey(&path, &new);
+                                app.dirty = true;
+                                app.status = format!("Renamed to {name}");
+                            }
+                            Err(e) => app.status = format!("Rename failed: {e}"),
+                        }
+                        app.reload_all();
+                    },
+                );
             }
         }
 
@@ -5172,10 +5479,11 @@ impl eframe::App for App {
                     .interactable(false)
                     .show(&ctx, |ui| {
                         egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            let verb = if p.0.iter().any(|p| archive::inside(p)) { "Copy" } else { "Move" };
                             ui.label(if p.0.len() == 1 {
-                                format!("Move {}", p.0[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                                format!("{verb} {}", p.0[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
                             } else {
-                                format!("Move {} items", p.0.len())
+                                format!("{verb} {} items", p.0.len())
                             });
                         });
                     });
@@ -5195,6 +5503,13 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        // a rename or a move to the trash on a slow drive is let finish, for a while, and so is what is asked after it
+        let end = Instant::now() + Duration::from_secs(3);
+        while !self.asked.is_empty() {
+            if let Ok(then) = self.asked.remove(0).recv_timeout(end.saturating_duration_since(Instant::now())) {
+                then(self);
+            }
+        }
         self.sync_state();
         self.save();
         // an extraction or copy still running is stopped, so it leaves no tool unpacking on and no hidden folder behind
@@ -5223,49 +5538,379 @@ fn tab_with(open: &[PathBuf], folder: &Path) -> Option<usize> {
     open.iter().position(|t| same(t))
 }
 
-/// A folder copied out of an archive, as the transfer that unpacks it into `dest`: like Extract's, so what Heimdall refuses and
-/// the files not fully scanned are shown the same way. None for a single file. Many ZIPs have a folder only as the start of its
-/// files' names, without an entry of its own.
-fn folder_from_archive(arc: &Path, inner: &str, dest: &Path) -> Option<transfers::ExtractSpec> {
-    let under = format!("{inner}/");
-    let is_dir = |e: &archive::ArcEntry| (e.is_dir && e.path == inner) || e.path.starts_with(&under);
-    archive::list_cached(arc).ok()?.iter().any(is_dir).then(|| transfers::ExtractSpec {
-        archive: arc.to_path_buf(),
-        dest: dest.to_path_buf(),
-        inner: inner.to_string(),
-        here: false,
-        allow_large: false,
-    })
-}
-
 #[cfg(test)]
-mod archive_paste_tests {
+mod out_of_archive_tests {
     use super::*;
+    use std::sync::{Mutex, OnceLock};
+
+    /// What would have been opened with its program.
+    pub static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
+
+    /// A folder of its own with the archives `names`, and Minos's window showing it. 7-Zip takes ten seconds for each thing it is
+    /// asked about a slow.7z, and a huge.7z is the text it lists it with. None when 7-Zip is not installed.
+    fn window(tag: &str, names: &[&str]) -> Option<(PathBuf, App)> {
+        static REAL: OnceLock<Option<PathBuf>> = OnceLock::new();
+        let real = REAL.get_or_init(|| {
+            let real = archive::find_7z()?;
+            let own = std::env::temp_dir().join(format!("minos-slow-7z-{}", std::process::id()));
+            std::fs::create_dir_all(&own).unwrap();
+            // nothing of the person who runs the tests is read or written
+            std::env::set_var("XDG_CONFIG_HOME", own.join("config"));
+            std::env::set_var("XDG_CACHE_HOME", own.join("cache"));
+            let body = format!(
+                "#!/bin/sh\ncase \"$*\" in */slow.7z*) echo $$ >> \"$(dirname \"$0\")/running\"; sleep 10;; */huge.7z) for a; do :; done; exec cat \"$a\";; esac\nexec '{}' \"$@\"\n",
+                real.display()
+            );
+            transfers::tests::script(&own.join("7zz"), &body);
+            std::env::set_var("MINOS_7Z", own.join("7zz"));
+            Some(real)
+        });
+        let real = real.as_ref()?;
+        let d = std::env::temp_dir().join(format!("minos-out-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("to")).unwrap();
+        std::fs::create_dir_all(d.join("src/docs")).unwrap();
+        std::fs::write(d.join("src/note.txt"), tag).unwrap();
+        std::fs::write(d.join("src/docs/deep.txt"), "deep").unwrap();
+        for name in names {
+            let made =
+                std::process::Command::new(real).arg("a").arg(d.join(name)).args(["note.txt", "docs"]).current_dir(d.join("src")).output();
+            assert!(made.unwrap().status.success());
+        }
+        let mut app = App::new();
+        app.st_path = None;
+        app.panes[0].tabs = vec![TabView::new(d.clone(), false, Sort::default(), false)];
+        Some((d, app))
+    }
+
+    /// Something the window's thread does, which has to be done at once: one second is far less than 7-Zip takes, and enough for a
+    /// computer that has other work.
+    fn at_once<T>(what: impl FnOnce() -> T) -> T {
+        let t = Instant::now();
+        let r = what();
+        assert!(t.elapsed() < Duration::from_secs(1), "the window's thread waited {} ms", t.elapsed().as_millis());
+        r
+    }
+
+    fn quick(app: &mut App, a: Action) {
+        let ctx = egui::Context::default();
+        at_once(|| {
+            app.apply(&ctx, vec![a]);
+            app.poll_transfer(&ctx);
+        });
+    }
+
+    /// Frames go by until nothing is listed or transferred any more.
+    fn settle(app: &mut App) {
+        let ctx = egui::Context::default();
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let listing = at_once(|| {
+                app.poll_asked();
+                app.poll_transfer(&ctx);
+                app.poll_compress();
+                app.panes[0].poll_watch(false)
+            });
+            if app.transfers.idle() && app.asked.is_empty() && app.compressing.is_empty() && !listing {
+                return;
+            }
+            assert!(Instant::now() < end, "it did not end: {}", app.status);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The files opened so far that hold `text` (the tests run beside each other).
+    fn opened(text: &str) -> Vec<PathBuf> {
+        OPENED.lock().unwrap().iter().filter(|p| std::fs::read_to_string(p).is_ok_and(|t| t == text)).cloned().collect()
+    }
+
+    fn names(app: &mut App) -> Vec<String> {
+        app.panes[0].cur().entries.iter().map(|e| e.name.clone()).collect()
+    }
+
+    /// YGG-378: going into an archive, Extract to, a file opened, pasted or dragged out of it, with a 7-Zip that takes ten seconds
+    /// for each. (They took 10, 10 and 20 seconds, and nothing in the window moved.)
+    #[test]
+    fn a_slow_7zip_never_holds_the_window() {
+        let Some((d, mut app)) = window("slow", &["slow.7z"]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let slow = d.join("slow.7z");
+        let note = slow.join("note.txt");
+        quick(&mut app, Action::Go(0, slow.clone()));
+        let t = app.panes[0].cur();
+        assert!(t.pending.is_some() && t.entries.is_empty() && !t.waits() && t.error.is_none());
+        let bar = |app: &App| (pane_view(&app.panes[0], false, true).loading, pane_view(&app.panes[0], false, true).counts);
+        assert_eq!(bar(&app), (false, false), "the bottom bar says nothing yet either, not even that nothing is there");
+        app.panes[0].cur().pending.as_mut().unwrap().since -= transfers::HUSH;
+        // a refresh meanwhile does not begin it again
+        quick(&mut app, Action::Reload);
+        assert!(app.panes[0].cur().waits());
+        assert_eq!(bar(&app), (true, true));
+        // no change is reported from in there: not tried again with every frame
+        app.panes[0].ensure_watch(&egui::Context::default());
+        assert_eq!((app.panes[0].watch.is_none(), app.panes[0].unwatched.as_ref()), (true, Some(&slow)));
+        // given up: back where it was, and that 7-Zip is gone
+        quick(&mut app, Action::Back(0));
+        assert_eq!(names(&mut app), ["src", "to", "slow.7z"]);
+        let running = std::env::temp_dir().join(format!("minos-slow-7z-{}/running", std::process::id()));
+        let end = Instant::now() + Duration::from_secs(5);
+        while std::fs::read_to_string(&running).unwrap().lines().any(|p| Path::new("/proc").join(p).exists()) {
+            assert!(Instant::now() < end, "its 7-Zip goes on");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for (what, a) in [
+            ("Extracting slow.7z", Action::ExtractTo(vec![slow.clone()])),
+            ("Opening note.txt from slow.7z", Action::OpenFile(note.clone())),
+            ("Extracting note.txt from slow.7z", Action::Move(vec![note.clone()], d.join("to"))),
+        ] {
+            quick(&mut app, a);
+            assert!(app.transfers.titles().contains(&what), "{what}: {:?}", app.transfers.titles());
+        }
+        app.clipboard = Some((vec![note], false));
+        quick(&mut app, Action::Paste(0));
+        assert_eq!(app.transfers.titles().len(), 4);
+        assert!(app.transfers.stop_for_exit(Duration::from_secs(5)), "what runs is stopped when Minos ends");
+        assert_eq!(app.transfers.titles(), ["Extracting note.txt from slow.7z"; 2], "both that ran, and those that wait never start");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// YGG-378: what the window's own thread has to do for an archive with very many files is soon done: taking its listing in, and
+    /// drawing it (which took seconds). It comes in the order asked for last, and what is selected and still there stays so.
+    #[test]
+    fn an_archive_with_very_many_files_never_holds_the_window() {
+        let Some((d, mut app)) = window("huge", &[]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let listing: String = (0..50_000).map(|i| format!("Path = pictures/{:05}.jpg\nSize = {i}\n\n", i * 7919 % 50_000)).collect();
+        std::fs::write(d.join("huge.7z"), listing).unwrap();
+        let pictures = d.join("huge.7z/pictures");
+        quick(&mut app, Action::Go(0, pictures.clone()));
+        app.panes[0].sort.descending = true;
+        app.panes[0].cur().selected = [pictures.join("00007.jpg"), pictures.join("gone.jpg")].into();
+        quick(&mut app, Action::Reload);
+        settle(&mut app);
+        let all = names(&mut app);
+        assert_eq!((all.len(), all[0].as_str(), all[49_999].as_str()), (50_000, "49999.jpg", "00000.jpg"));
+        assert_eq!(app.panes[0].cur().selected, [pictures.join("00007.jpg")].into());
+        let ctx = egui::Context::default();
+        let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0)));
+        at_once(|| {
+            let mut drawn = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+                ui_pane(ui, &mut app.panes[0], 0, true, &app.st, (&[], &BTreeMap::new()), false, &mut vec![]);
+            });
+            drawn.textures_delta.clear();
+        });
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
-    fn a_folder_pasted_out_of_an_archive_is_a_transfer_and_a_file_is_not() {
-        if archive::find_7z().is_none() {
-            return eprintln!("SKIPPED: 7-Zip not installed");
+    fn what_is_taken_out_of_an_archive_lands_where_it_belongs() {
+        let Some((d, mut app)) = window("lands", &["quick.7z"]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let quick_7z = d.join("quick.7z");
+        // the menu's Open and Enter on an archive go into it (Enter in the save dialog too, where a file gives its name), and
+        // Enter on what is in it goes on or opens it
+        app.picker = Picker::from_args(&["--pick", "save"].map(String::from)).map(|p| p.0);
+        app.panes[0].cur().selected = [quick_7z.clone()].into();
+        quick(&mut app, Action::KeyOpen(0));
+        settle(&mut app);
+        assert_eq!(app.panes[0].cur().dir(), quick_7z);
+        app.picker = None;
+        quick(&mut app, Action::Back(0));
+        quick(&mut app, Action::OpenFile(quick_7z.clone()));
+        settle(&mut app);
+        assert_eq!((app.panes[0].cur().dir(), names(&mut app)), (quick_7z.clone(), vec!["docs".into(), "note.txt".into()]));
+        app.panes[0].cur().selected = [quick_7z.join("note.txt")].into();
+        quick(&mut app, Action::KeyOpen(0));
+        settle(&mut app);
+        assert_eq!(app.panes[0].cur().dir(), quick_7z);
+        let copies = opened("lands");
+        assert_eq!(copies.len(), 1, "opened once: {}", app.status);
+        assert!(copies[0].starts_with(yggdrasil_conf::dirs::cache().join("minos-open")) && copies[0].ends_with("note.txt"));
+        assert!(app.status.starts_with("note.txt is a read-only copy out of quick.7z"), "{}", app.status);
+        assert!(app.transfers.is_empty(), "an open file needs no line in the list");
+        app.panes[0].cur().selected = [quick_7z.join("docs")].into();
+        quick(&mut app, Action::KeyOpen(0));
+        settle(&mut app);
+        assert_eq!((app.panes[0].cur().dir(), names(&mut app)), (quick_7z.join("docs"), vec!["deep.txt".into()]));
+        // pasted, dragged out, and extracted
+        app.panes[0].cur().navigate(d.join("to"), Sort::default(), false);
+        app.clipboard = Some((vec![quick_7z.join("docs/deep.txt")], false));
+        quick(&mut app, Action::Paste(0));
+        settle(&mut app);
+        assert_eq!((names(&mut app), app.status.as_str()), (vec!["deep.txt".to_string()], "Copied deep.txt out of quick.7z"));
+        quick(&mut app, Action::Move(vec![quick_7z.join("docs"), quick_7z.join("note.txt")], d.join("to")));
+        settle(&mut app);
+        assert_eq!(
+            (names(&mut app), app.status.as_str()),
+            (vec!["docs".into(), "deep.txt".into(), "note.txt".into()], "Copied 2 items out of quick.7z")
+        );
+        assert!(!app.transfers.is_empty(), "these are listed like any transfer");
+        quick(&mut app, Action::ExtractTo(vec![quick_7z.join("note.txt"), quick_7z.join("docs")]));
+        settle(&mut app);
+        assert_eq!(app.status, format!("Extracted to {}", d.join("quick").display()));
+        assert!(d.join("quick/note.txt").is_file() && d.join("quick/docs/deep.txt").is_file() && !d.join("quick (2)").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What is in a trash without a record cannot be restored, and its name is taken: only Delete puts something there. A link that
+    /// leads into a trash is no way around that.
+    #[test]
+    fn nothing_gets_into_a_trash_without_a_record() {
+        let Some((d, mut app)) = window("bin", &["quick.7z", "other.7z"]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let files = yggdrasil_trash::drive_roots(&d)[1].join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::rename(d.join("quick.7z"), files.join("quick.7z")).unwrap();
+        std::os::unix::fs::symlink(&files, d.join("link")).unwrap();
+        let mut faults = vec![];
+        for (way, dir) in [("in the trash", files.clone()), ("through a link", d.join("link"))] {
+            app.panes[0].cur().navigate(dir.clone(), Sort::default(), false);
+            let (packed, plain) = (dir.join("quick.7z"), d.join("src/note.txt"));
+            let one = packed.join("note.txt");
+            for (what, copied, a) in [
+                ("Extract here", None, Action::ExtractHere(vec![packed.clone()])),
+                ("Extract to a new folder", None, Action::ExtractTo(vec![packed.clone()])),
+                ("one file extracted", None, Action::ExtractTo(vec![one.clone()])),
+                ("Compress", None, Action::Compress(vec![packed.clone()], Format::Zip)),
+                ("Remove hidden info", None, Action::Privacy(privacy::Entry::RemoveHidden, packed.clone())),
+                ("Scrub sounds", None, Action::Privacy(privacy::Entry::ScrubSounds, packed.clone())),
+                ("New folder", None, Action::NewFolder(0)),
+                ("New file", None, Action::NewFile(0)),
+                ("a file pasted", Some(&plain), Action::Paste(0)),
+                ("a file pasted out of an archive", Some(&one), Action::Paste(0)),
+                ("a file dragged out of an archive", None, Action::Move(vec![d.join("other.7z/note.txt")], dir.clone())),
+            ] {
+                app.clipboard = copied.map(|p| (vec![p.clone()], false));
+                app.status = "-".into();
+                quick(&mut app, a);
+                settle(&mut app);
+                let there: Vec<_> = std::fs::read_dir(&files).unwrap().map(|e| e.unwrap().file_name()).collect();
+                if there != ["quick.7z"] {
+                    faults.push(format!("{what} {way}: {there:?}"));
+                    for name in there.iter().filter(|n| *n != "quick.7z") {
+                        let p = files.join(name);
+                        let _ = std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir_all(&p));
+                    }
+                }
+                let why = ["takes only what is deleted", "Nothing is copied into the", "Open a normal folder first"];
+                if copied.is_none() && !why.iter().any(|w| app.status.contains(w)) {
+                    faults.push(format!("{what} {way} says: {}", app.status));
+                }
+            }
+            assert!(fileops::rename(&packed, "new.7z").is_err() && packed.exists(), "{way}: its record has the old name");
+            for delete in [Action::Trash(vec![one.clone()]), Action::DeleteForGood(vec![one.clone()])] {
+                quick(&mut app, delete);
+                assert!(app.trash_ask.take().is_none(), "it is asked about what cannot be deleted");
+                assert!(app.status.starts_with("Items inside an archive cannot be deleted"), "{}", app.status);
+            }
+            app.clipboard = Some((vec![plain.clone()], true));
+            quick(&mut app, Action::Paste(0));
+            settle(&mut app);
+            assert!(app.clipboard.is_some() && plain.exists(), "what was cut is still to be pasted elsewhere");
         }
-        let d = std::env::temp_dir().join(format!("minos-paste-{}", std::process::id()));
-        std::fs::create_dir_all(d.join("trip/photos")).unwrap();
-        std::fs::write(d.join("trip/photos/a.txt"), "a").unwrap();
-        let zip = d.join("trip.zip");
-        archive::create(&zip, &[d.join("trip")], Format::Zip, &mut |_| {}).unwrap();
-        let spec = folder_from_archive(&zip, "trip/photos", &d.join("to")).expect("a transfer");
-        assert_eq!((spec.archive, spec.dest, spec.inner.as_str()), (zip.clone(), d.join("to"), "trip/photos"));
-        assert!(!spec.here && !spec.allow_large);
-        assert!(folder_from_archive(&zip, "trip/photos/a.txt", &d).is_none());
-        // a folder without an entry of its own is one too
-        let made = std::process::Command::new(archive::find_7z().unwrap())
-            .args(["a", "-tzip", "bare.zip", "trip/photos/a.txt"])
-            .current_dir(&d)
-            .output()
-            .unwrap();
-        assert!(made.status.success());
-        let bare = d.join("bare.zip");
-        assert!(archive::list(&bare).unwrap().iter().all(|e| !e.is_dir), "only the file is listed");
-        assert_eq!(folder_from_archive(&bare, "trip", &d).map(|s| s.inner), Some("trip".into()));
+        assert!(faults.is_empty(), "{faults:#?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Both looked for a free name before either was there, wrote to the same file, and the one that failed deleted it.
+    #[test]
+    fn two_archives_made_at_once_are_two_files() {
+        let Some((d, mut app)) = window("twice", &[]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        for i in 0..200 {
+            std::fs::write(d.join(format!("src/docs/{i}.txt")), format!("{i}")).unwrap();
+        }
+        let ctx = egui::Context::default();
+        let twice = || Action::Compress(vec![d.join("src")], Format::Zip);
+        app.apply(&ctx, vec![twice(), twice()]);
+        settle(&mut app);
+        assert!(app.status.contains("Created src"), "{}", app.status);
+        for name in ["src.zip", "src (2).zip"] {
+            assert_eq!(archive::list_cached(&d.join(name)).unwrap().len(), 204, "{name}");
+        }
+        // one that fails takes away nothing that is there
+        app.apply(&ctx, vec![Action::Compress(vec![d.join("gone")], Format::Zip)]);
+        std::fs::write(d.join("gone.zip"), "somebody's").unwrap();
+        settle(&mut app);
+        assert!(app.status.starts_with("Compress failed: ") && !app.status.contains("minos-tmp"), "{}", app.status);
+        assert_eq!(std::fs::read_to_string(d.join("gone.zip")).unwrap(), "somebody's");
+        let mut there: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        there.sort();
+        assert_eq!(there, ["gone.zip", "src", "src (2).zip", "src.zip", "to"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Closing the window waits a little for what a slow drive was asked, and for what that asks in its turn: what is let go on a
+    /// link into the trash is asked about first, and then deleted.
+    #[test]
+    fn closing_the_window_lets_a_slow_question_and_the_next_one_finish() {
+        let Some((d, mut app)) = window("closing", &[]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let slowly = || std::thread::sleep(later::MOMENT * 2);
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (ctx, said) = (egui::Context::default(), done.clone());
+        let c = ctx.clone();
+        app.ask_drive(&ctx, "", slowly, move |app, ()| {
+            app.ask_drive(&c, "", slowly, move |_, ()| said.store(true, std::sync::atomic::Ordering::Relaxed));
+        });
+        eframe::App::on_exit(&mut app);
+        assert!(done.load(std::sync::atomic::Ordering::Relaxed), "the second one was dropped");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An archive that is gone while Minos is in it, and is there again, opens like any other. A folder that takes its name is a
+    /// folder.
+    #[test]
+    fn an_archive_that_was_gone_can_be_entered_again() {
+        let Some((d, mut app)) = window("gone", &["x.zip"]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let (zip, kept) = (d.join("x.zip"), d.join("kept"));
+        let do_it = |app: &mut App, a: Action| {
+            quick(app, a);
+            settle(app);
+        };
+        for (what, a) in
+            [("a double-click", Action::Go(0, zip.clone())), ("Open", Action::OpenFile(zip.clone())), ("Enter", Action::KeyOpen(0))]
+        {
+            do_it(&mut app, Action::OpenTab(0, zip.clone()));
+            assert_eq!(names(&mut app), ["docs", "note.txt"]);
+            std::fs::rename(&zip, &kept).unwrap();
+            do_it(&mut app, Action::Reload);
+            assert!(app.panes[0].cur().error.is_some(), "it is gone");
+            do_it(&mut app, Action::Up(0));
+            std::fs::rename(&kept, &zip).unwrap();
+            do_it(&mut app, Action::Reload);
+            app.panes[0].cur().selected = [zip.clone()].into();
+            do_it(&mut app, a);
+            assert_eq!((app.panes[0].cur().error.clone(), names(&mut app)), (None, vec!["docs".into(), "note.txt".into()]), "{what}");
+        }
+        std::fs::remove_file(&zip).unwrap();
+        std::fs::create_dir(&zip).unwrap();
+        std::fs::write(zip.join("note.txt"), "real").unwrap();
+        // the folder it is in is listed again
+        do_it(&mut app, Action::Up(0));
+        app.panes[0].cur().navigate(d.join("to"), Sort::default(), false);
+        app.clipboard = Some((vec![zip.join("note.txt")], false));
+        do_it(&mut app, Action::Paste(0));
+        assert_eq!(std::fs::read_to_string(d.join("to/note.txt")).ok().as_deref(), Some("real"), "{}", app.status);
+        do_it(&mut app, Action::Move(vec![d.join("src/docs/deep.txt")], zip.clone()));
+        assert!(zip.join("deep.txt").is_file(), "{}", app.status);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// YGG-527: a file to open that Heimdall refuses has the pop-up Extract has, and Allow opens it. A file that was not fully
+    /// scanned opens, with the amber note.
+    #[test]
+    fn a_file_to_open_is_refused_allowed_and_noted_as_an_archive_is() {
+        let Some((d, mut app)) = window("guarded", &["big.zip"]) else { return eprintln!("SKIPPED: 7-Zip not installed") };
+        let _one = transfers::tests::GUARD.lock();
+        let body = "#!/bin/sh\nfor last; do :; done\ncase \"$*\" in *--allow-large*) mkdir \"$last\" && echo allowed > \"$last/note.txt\"; echo \"{\\\"files\\\":[{\\\"path\\\":\\\"$last/note.txt\\\",\\\"clamav\\\":\\\"not-fully-scanned\\\"}],\\\"refused\\\":null}\";; *) echo '{\"refused\":\"a file inside is bigger than 256 MiB\",\"kind\":\"bomb\",\"limit\":\"file-size\",\"value\":268435457,\"max\":268435456,\"allowable\":true}'; exit 1;; esac\n";
+        transfers::tests::stand_in(&d.join("guard"), body);
+        quick(&mut app, Action::OpenFile(d.join("big.zip/note.txt")));
+        settle(&mut app);
+        assert_eq!(app.status, "Not unpacked: big.zip");
+        assert_eq!(app.refusals.current(), Some(("big.zip".into(), "One file in this archive is over the 256 MiB limit".into(), true)));
+        assert!(!app.transfers.is_empty(), "a failure stays listed");
+        app.transfers = Default::default();
+        let Some(refused::Answer::Allow(again)) = app.refusals.answer(true) else { panic!("Allow") };
+        app.start_extract(&egui::Context::default(), vec![again]);
+        settle(&mut app);
+        assert_eq!(opened("allowed\n").len(), 1, "{}", app.status);
+        assert!(!app.transfers.is_empty(), "the note is there to be seen");
+        std::env::remove_var("MINOS_FILEGUARD");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
@@ -5287,6 +5932,8 @@ mod tab_with_tests {
 /// What a pane's tab shows, for the status bar.
 fn pane_view(pane: &Pane, hidden: bool, counts: bool) -> statusbar::View<'_> {
     let t = &pane.tabs[pane.active];
+    // of a listing that is soon in nothing is said yet, not even how many there are
+    let begun = t.pending.is_some() && t.entries.is_empty() && !t.waits();
     statusbar::View {
         dir: t.tab.history.current(),
         entries: &t.entries,
@@ -5296,14 +5943,17 @@ fn pane_view(pane: &Pane, hidden: bool, counts: bool) -> statusbar::View<'_> {
         filter: &t.filter,
         hidden,
         selected: &t.selected,
-        loading: t.pending.is_some(),
-        counts,
+        loading: t.waits(),
+        counts: counts && !begun,
     }
 }
 
 fn start_path(arg: &str) -> PathBuf {
     if arg.starts_with("trash:") {
-        return fileops::trash_root().map(|r| r.join("files")).unwrap_or_default();
+        let Some(root) = fileops::trash_root() else { return PathBuf::new() };
+        // nothing was trashed yet at home: on another drive there can be something, which it tells of
+        let _ = trash::make_home(&root);
+        return root.join("files");
     }
     PathBuf::from(arg.strip_prefix("file://").unwrap_or(arg))
 }
@@ -5427,7 +6077,7 @@ fn since_start(what: &str) {
 /// `--window FOLDER`: the folder of a tab dragged out of another Minos window.
 fn window_arg(argv: &[String]) -> Option<PathBuf> {
     let i = argv.iter().position(|a| a == "--window")?;
-    argv.get(i + 1).map(PathBuf::from).filter(|p| p.is_dir())
+    argv.get(i + 1).map(PathBuf::from).filter(|p| places::folder(p))
 }
 
 fn main() -> eframe::Result {
@@ -5475,7 +6125,7 @@ fn main() -> eframe::Result {
             // `minos FOLDER` (the dock's Trash, "open with"): that folder in a new tab.
             if let Some((pk, folder, _)) = pick.take().flatten() {
                 // choosing a file: no saved tabs, no saved state, starts in the folder asked for
-                let start = folder.filter(|f| f.is_dir()).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
+                let start = folder.filter(|f| places::folder(f)).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
                 let (sort, hidden) = (app.panes[0].sort, app.st.show_hidden);
                 app.panes[0].tabs = vec![TabView::new(start, false, sort, hidden)];
                 app.panes[0].active = 0;
@@ -5491,7 +6141,8 @@ fn main() -> eframe::Result {
                 app.panes[0].active = 0;
                 app.st.split = false;
                 app.detached = true;
-            } else if let Some(p) = std::env::args().nth(1).filter(|a| !a.starts_with("--")).map(|a| start_path(&a)).filter(|p| p.is_dir())
+            } else if let Some(p) =
+                std::env::args().nth(1).filter(|a| !a.starts_with("--")).map(|a| start_path(&a)).filter(|p| places::folder(p))
             {
                 // a folder already open in a tab is shown there, not in a second tab (YGG-183)
                 let open: Vec<PathBuf> = app.panes[0].tabs.iter().map(|t| t.dir()).collect();
@@ -5674,21 +6325,72 @@ mod listing_tests {
         assert!(t.pending.is_none(), "a folder on a local disk is listed at once");
         assert_eq!(t.entries.len(), 1);
         // a drive that has not answered yet: the tab waits, and takes the listing when it comes
-        let (tx, rx) = channel();
+        let pending = |dir: PathBuf| {
+            let (tx, rx) = channel();
+            (tx, Some(Pending { dir, sort, rx, since: Instant::now(), stop: Default::default() }))
+        };
+        let tx;
         t.entries.clear();
-        t.pending = Some(Pending { dir: d.clone(), rx });
+        (tx, t.pending) = pending(d.clone());
         assert!(t.poll_listing(sort), "still on its way");
-        tx.send(listing::read_dir(&d)).unwrap();
+        // it is said once that took a while, and only then
+        assert!(!t.waits());
+        t.pending.as_mut().unwrap().since -= transfers::HUSH;
+        assert!(t.waits());
+        tx.send(listing::read_dir(&d).map_err(|e| e.to_string())).unwrap();
         assert!(!t.poll_listing(sort));
         assert!(t.pending.is_none());
         assert_eq!(t.entries.len(), 1);
         // a listing for a folder the tab has left is dropped
-        let (tx, rx) = channel();
-        t.pending = Some(Pending { dir: d.join("elsewhere"), rx });
+        let tx;
+        (tx, t.pending) = pending(d.join("elsewhere"));
         tx.send(Ok(vec![])).unwrap();
         assert!(!t.poll_listing(sort));
         assert_eq!(t.entries.len(), 1);
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    /// Files let go on a tab were thrown away: the tab asked first whether they are a tab, and egui drops a payload of another kind
+    /// than the one asked for.
+    #[test]
+    fn files_let_go_on_a_tab_go_to_its_folder() {
+        let ctx = egui::Context::default();
+        let pal = yggdrasil_ui::theme::palette_with(true, None, false);
+        let tab = |dir: &str| TabView::new(PathBuf::from(dir), false, Sort::default(), false);
+        let pane =
+            Pane { tabs: vec![tab("/none/here"), tab("/none/there")], active: 0, sort: Sort::default(), watch: None, unwatched: None };
+        let frame = |events: Vec<egui::Event>| {
+            let (mut actions, mut at) = (vec![], None);
+            let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 200.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+                tab_strip(ui, &pane, 0, &pal, yggdrasil_conf::DesktopLayout::Windows, &mut actions);
+            });
+            out.textures_delta.clear();
+            for shape in out.shapes {
+                if let egui::Shape::Text(t) = shape.shape {
+                    if t.galley.job.text == "there" {
+                        at = Some(t.visual_bounding_rect().center());
+                    }
+                }
+            }
+            (actions, at.expect("the tab is drawn"))
+        };
+        let (_, at) = frame(vec![]);
+        let button =
+            |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![egui::Event::PointerMoved(pos2(500.0, 150.0)), button(true)]);
+        egui::DragAndDrop::set_payload(&ctx, DragPaths(vec![PathBuf::from("/none/a.txt")]));
+        frame(vec![egui::Event::PointerMoved(at)]);
+        let (actions, _) = frame(vec![button(false)]);
+        let moved = actions.iter().any(
+            |a| matches!(a, Action::Move(files, dir) if files.as_slice() == [PathBuf::from("/none/a.txt")] && dir == Path::new("/none/there")),
+        );
+        assert!(moved, "nothing was moved");
     }
 }
 

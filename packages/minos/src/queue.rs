@@ -1,5 +1,6 @@
 //! The transfers waiting their turn: one runs at a time, the next starts when it ends, and finished ones stay listed until
-//! they are dismissed (the transfer panel shows them all).
+//! they are dismissed (the transfer panel shows them all). A short job somebody waits for (a file opened out of an archive) is
+//! pushed aside of them: it does not wait for a long copy, only for others like it.
 
 /// Where a job is in the queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +15,8 @@ pub enum Phase {
 pub struct Slot<T> {
     pub id: u64,
     pub phase: Phase,
+    /// It waits only for others like it, and nothing else waits for it.
+    pub aside: bool,
     pub job: T,
 }
 
@@ -32,23 +35,30 @@ impl<T> Default for Queue<T> {
 impl<T> Queue<T> {
     /// A new job at the end; it waits until the ones before it are done. Its id.
     pub fn push(&mut self, job: T) -> u64 {
+        self.add(job, false)
+    }
+
+    /// A new job that runs beside the queue. Its id.
+    pub fn push_aside(&mut self, job: T) -> u64 {
+        self.add(job, true)
+    }
+
+    fn add(&mut self, job: T, aside: bool) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.slots.push(Slot { id, phase: Phase::Queued, job });
+        self.slots.push(Slot { id, phase: Phase::Queued, aside, job });
         id
     }
 
-    /// When nothing runs: the first waiting job, now marked running, to be started. None while one runs or none waits.
+    /// The first job that waits for no other, now marked running, to be started. None while each has one before it.
     pub fn start_next(&mut self) -> Option<&mut Slot<T>> {
-        if self.slots.iter().any(|s| s.phase == Phase::Running) {
-            return None;
-        }
-        let s = self.slots.iter_mut().find(|s| s.phase == Phase::Queued)?;
+        let busy = [false, true].map(|aside| self.running().any(|s| s.aside == aside));
+        let s = self.slots.iter_mut().find(|s| s.phase == Phase::Queued && !busy[usize::from(s.aside)])?;
         s.phase = Phase::Running;
         Some(s)
     }
 
-    /// The running job has ended.
+    /// A running job has ended.
     pub fn finish(&mut self, id: u64) {
         if let Some(s) = self.slots.iter_mut().find(|s| s.id == id && s.phase == Phase::Running) {
             s.phase = Phase::Finished;
@@ -77,21 +87,17 @@ impl<T> Queue<T> {
         self.slots.retain(|s| s.phase != Phase::Finished);
     }
 
-    pub fn running(&self) -> Option<&Slot<T>> {
-        self.slots.iter().find(|s| s.phase == Phase::Running)
-    }
-
-    pub fn running_mut(&mut self) -> Option<&mut Slot<T>> {
-        self.slots.iter_mut().find(|s| s.phase == Phase::Running)
+    /// The running ones: at most one in the queue and one aside.
+    pub fn running(&self) -> impl Iterator<Item = &Slot<T>> {
+        self.slots.iter().filter(|s| s.phase == Phase::Running)
     }
 
     pub fn get(&self, id: u64) -> Option<&Slot<T>> {
         self.slots.iter().find(|s| s.id == id)
     }
 
-    /// How many wait.
-    pub fn queued(&self) -> usize {
-        self.slots.iter().filter(|s| s.phase == Phase::Queued).count()
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut Slot<T>> {
+        self.slots.iter_mut().find(|s| s.id == id)
     }
 
     /// Whether something runs or waits.
@@ -99,15 +105,7 @@ impl<T> Queue<T> {
         self.slots.iter().any(|s| s.phase != Phase::Finished)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
-    }
-
-    pub fn len(&self) -> usize {
-        self.slots.len()
-    }
-
-    /// In the order the panel lists them: the running one, the waiting ones (first to run first), then the finished ones
+    /// In the order the panel lists them: the running ones, the waiting ones (first to run first), then the finished ones
     /// (the last asked for first).
     pub fn listed(&self) -> impl Iterator<Item = &Slot<T>> {
         let by = |p: Phase| self.slots.iter().filter(move |s| s.phase == p);
@@ -131,8 +129,7 @@ mod tests {
         let c = q.push("c");
         assert_eq!(q.start_next().map(|s| s.job), Some("a"));
         assert!(q.start_next().is_none(), "one at a time");
-        assert_eq!(q.running().map(|s| s.id), Some(a));
-        assert_eq!(q.queued(), 2);
+        assert_eq!(q.running().map(|s| s.id).collect::<Vec<_>>(), [a]);
         // a waiting job can be cancelled; it never runs
         assert_eq!(q.cancel_queued(b), Some("b"));
         assert_eq!(q.cancel_queued(a), None, "the running one is stopped, not taken off");
@@ -143,7 +140,22 @@ mod tests {
         q.finish(c);
         assert!(!q.busy());
         assert!(q.start_next().is_none());
-        assert_eq!(q.len(), 2, "finished jobs stay listed until dismissed");
+        assert_eq!(q.iter().count(), 2, "finished jobs stay listed until dismissed");
+    }
+
+    #[test]
+    fn a_job_aside_waits_only_for_others_like_it() {
+        let mut q = Queue::default();
+        let (copy, next) = (q.push("copy"), q.push("next"));
+        let (open, other) = (q.push_aside("open"), q.push_aside("other"));
+        assert_eq!([q.start_next().map(|s| s.id), q.start_next().map(|s| s.id)], [Some(copy), Some(open)]);
+        assert!(q.start_next().is_none(), "one of each");
+        q.finish(open);
+        assert_eq!(q.start_next().map(|s| s.id), Some(other), "the copy still runs");
+        q.finish(copy);
+        assert_eq!(q.start_next().map(|s| s.id), Some(next));
+        q.get_mut(next).unwrap().job = "changed";
+        assert_eq!(q.running().map(|s| s.job).collect::<Vec<_>>(), ["changed", "other"]);
     }
 
     #[test]
@@ -169,12 +181,11 @@ mod tests {
         assert!(!q.dismiss(b), "waiting");
         q.finish(a);
         assert!(q.dismiss(a));
-        assert_eq!(q.len(), 1);
+        assert_eq!(q.iter().count(), 1);
         q.start_next();
         q.finish(b);
         let c = q.push(3);
         q.dismiss_finished();
         assert_eq!(q.iter().map(|s| s.id).collect::<Vec<_>>(), vec![c]);
-        assert!(!q.is_empty());
     }
 }

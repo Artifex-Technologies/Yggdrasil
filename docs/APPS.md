@@ -103,4 +103,5 @@ Installs the operating system from its live medium; every page with a picture: [
 - **Colour picker** (`yggdrasil-colorpicker`, Win + Shift + C): pick a colour anywhere on the screen and copy it:
   [keys/colorpicker.md](keys/colorpicker.md).
 - **Password box** (`yggdrasil-polkit`): administrator actions, Wi-Fi and VPN passwords, Bluetooth pairing, and the box of a
-  restart that waits for an update.
+  restart that waits for an update. What was typed for another window as the box opened does not land in it: its field takes keys
+  once none came for 0.7 seconds, and says so. Escape and Cancel work at once.

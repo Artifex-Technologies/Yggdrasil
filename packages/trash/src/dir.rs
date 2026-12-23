@@ -7,17 +7,31 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
+use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::turn::Turn;
 
 /// Folders nested deeper than this are left alone: every level holds a handle and a part of the stack.
 const DEPTH: usize = 400;
 
 /// How many entries that could not be removed are named; the rest are counted.
 const NAMED: usize = 50;
+
+#[cfg(test)]
+thread_local! {
+    /// A drive that does not know when a file was made.
+    pub(crate) static UNBORN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A folder that a program keeps, which makes the number of a file or folder from its path, as rclone does.
+    pub(crate) static BY_PATH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A drive that says of a move it made that it failed, and whose names are looked up in what was remembered before.
+    pub(crate) static LIES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// A file or folder whatever its names are: its drive and its number on it, as `MetadataExt` has them (`dev`, `ino`).
 pub type FileId = (u64, u64);
@@ -54,6 +68,45 @@ pub struct Meta {
     /// download can carry its server's old mtime, never an old ctime).
     pub changed: i64,
     pub(crate) modified: i64,
+    /// Its length, and what its content's time has beyond the second.
+    fine: (u64, u32),
+}
+
+/// What something was when somebody was asked about it, or before a step that takes long ([`Dir::look`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seen {
+    meta: Meta,
+    /// What is in it ([`digest`]), where nothing else tells it from another and there was time to read it ([`Reads`]).
+    text: Option<u64>,
+    /// Its number is its own, and not made from its path: then whatever has the name has it.
+    numbered: bool,
+}
+
+/// The longest file whose content is a part of what it is known by, on a drive that does not know when a file was made.
+pub const SMALL: u64 = 64 << 10;
+
+/// The time that reading such contents takes for one question or one transfer. In a cloud folder each file has to be fetched for it,
+/// one by one: past about a second the rest are known by their length and time alone.
+#[derive(Debug, Default)]
+pub struct Reads(Duration);
+
+impl Reads {
+    pub fn read<T>(&mut self, content: impl FnOnce() -> Option<T>) -> Option<T> {
+        if self.0 >= Duration::from_secs(1) {
+            return None;
+        }
+        let start = Instant::now();
+        let read = content();
+        self.0 += start.elapsed();
+        read
+    }
+}
+
+/// Tells one content from another.
+pub fn digest(content: &[u8]) -> u64 {
+    let mut h = DefaultHasher::new();
+    h.write(content);
+    h.finish()
 }
 
 impl Meta {
@@ -71,6 +124,22 @@ impl Meta {
     /// It has other names, here or elsewhere.
     pub fn shared(&self) -> bool {
         !self.folder && self.links > 1
+    }
+}
+
+impl Seen {
+    /// What it is, when that is still what it was then. FAT and cloud folders give a file a new number at will, and some drives do not
+    /// know when it was made: there its length and time tell, and what is in a small one. A folder's time changes with what is put in
+    /// it, so its number tells there too, where it is its own.
+    fn still(self, was: &Seen) -> io::Result<Meta> {
+        let made = |m: &Meta| (m.born, m.folder, m.file);
+        let content = |s: &Seen| (s.meta.modified, s.meta.fine, s.text);
+        let (now, then) = (&self.meta, &was.meta);
+        let id_tells = now.born != (0, 0) || now.folder && self.numbered;
+        if made(now) == made(then) && (id_tells && now.id == then.id || content(&self) == content(was)) {
+            return Ok(self.meta);
+        }
+        Err(io::Error::other("it is another one by now, so it stays"))
     }
 }
 
@@ -100,6 +169,11 @@ pub fn leads_down(rel: &Path) -> bool {
     !rel.as_os_str().is_empty() && rel.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
+/// Whether an error says that the drive does not know the step, and not that something is in its way.
+pub fn no_such_step(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP))
+}
+
 /// Why a step failed, in words for the person.
 pub fn why(e: &io::Error) -> String {
     match e.raw_os_error() {
@@ -114,6 +188,7 @@ pub fn why(e: &io::Error) -> String {
         Some(libc::ENOTEMPTY) => "something new was put in it meanwhile".into(),
         Some(libc::ENOSPC | libc::EDQUOT) => "the drive is full".into(),
         Some(libc::ENAMETOOLONG) => "its name is too long".into(),
+        Some(libc::ENOTSUP | libc::ENOSYS | libc::ENOLCK) => "the drive cannot do that".into(),
         _ => e.to_string(),
     }
 }
@@ -146,6 +221,11 @@ impl Dir {
 
     /// The same, making the folders that are missing (for this user only).
     pub fn make(&self, rel: &Path) -> io::Result<Dir> {
+        self.make_as(rel, 0o700)
+    }
+
+    /// The same, with the rights the folders made get (less what the user's umask takes away).
+    pub(crate) fn make_as(&self, rel: &Path, mode: libc::mode_t) -> io::Result<Dir> {
         if !leads_down(rel) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a folder below this one"));
         }
@@ -157,7 +237,7 @@ impl Dir {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     let n = c(name)?;
                     // SAFETY: a NUL-terminated name in a folder that is held open
-                    match done(unsafe { libc::mkdirat(here.0.as_raw_fd(), n.as_ptr(), 0o700) }) {
+                    match done(unsafe { libc::mkdirat(here.0.as_raw_fd(), n.as_ptr(), mode) }) {
                         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
                         _ => here.open(Path::new(name))?,
                     }
@@ -180,6 +260,24 @@ impl Dir {
         Ok(self)
     }
 
+    /// Whether only the owner of something in it can take it away or give it another name (the sticky bit).
+    pub(crate) fn sticky(&self) -> io::Result<bool> {
+        Ok(std::fs::metadata(self.me())?.mode() & libc::S_ISVTX != 0)
+    }
+
+    /// The same folder, unless it is another user's or one that others may change. On a drive whose file system knows no rights
+    /// (NTFS, FAT) all of it can look open to everybody: there it is as private as the `top` of the drive.
+    pub(crate) fn mine(self, top: &Dir) -> io::Result<Dir> {
+        let (m, top) = (std::fs::metadata(self.me())?, std::fs::metadata(top.me())?);
+        if m.uid() != uid() {
+            return Err(io::Error::other(format!("owned by {}, not by you", owner_name(m.uid()))));
+        }
+        if m.mode() & 0o022 != 0 && (m.uid(), m.mode()) != (top.uid(), top.mode()) {
+            return Err(io::Error::other("others may change what is in it"));
+        }
+        Ok(self)
+    }
+
     /// What the folder itself is.
     pub fn id(&self) -> io::Result<FileId> {
         std::fs::metadata(self.me()).map(|m| (m.dev(), m.ino()))
@@ -198,6 +296,10 @@ impl Dir {
 
     /// What `name` in it is; a link is the link.
     pub fn meta(&self, name: &OsStr) -> io::Result<Meta> {
+        #[cfg(test)]
+        if LIES.get() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         let n = c(name)?;
         // SAFETY: statx is plain numbers; the name is NUL-terminated
         let mut s: libc::statx = unsafe { std::mem::zeroed() };
@@ -205,16 +307,61 @@ impl Dir {
         done(unsafe { libc::statx(self.0.as_raw_fd(), n.as_ptr(), flags, want, &mut s) })?;
         let kind = libc::mode_t::from(s.stx_mode) & libc::S_IFMT;
         let born = s.stx_mask & libc::STATX_BTIME != 0;
+        #[cfg(test)]
+        let born = born && !UNBORN.get();
         Ok(Meta {
             folder: kind == libc::S_IFDIR,
             file: kind == libc::S_IFREG,
             bytes: s.stx_blocks * 512,
             links: s.stx_nlink.into(),
+            #[cfg(test)]
+            id: if BY_PATH.get() { (0, digest(name.as_bytes())) } else { (libc::makedev(s.stx_dev_major, s.stx_dev_minor), s.stx_ino) },
+            #[cfg(not(test))]
             id: (libc::makedev(s.stx_dev_major, s.stx_dev_minor), s.stx_ino),
             born: if born { (s.stx_btime.tv_sec, s.stx_btime.tv_nsec) } else { (0, 0) },
             changed: s.stx_mtime.tv_sec.max(s.stx_ctime.tv_sec),
             modified: s.stx_mtime.tv_sec,
+            fine: (s.stx_size, s.stx_mtime.tv_nsec),
         })
+    }
+
+    /// The same with what is in it, where [`Seen::still`] needs that: a small file on a drive that does not know when it was made.
+    pub fn look(&self, name: &OsStr) -> io::Result<Seen> {
+        self.look_in(name, &mut Reads::default())
+    }
+
+    /// The same as one of many, for which there are these `reads`.
+    pub fn look_in(&self, name: &OsStr, reads: &mut Reads) -> io::Result<Seen> {
+        let seen = self.seen(name)?;
+        Ok(Seen { text: reads.read(|| self.content(name, &seen.meta)), ..seen })
+    }
+
+    /// `name`, when it still is what it `was`. What was not read then is not read now either.
+    fn still(&self, name: &OsStr, was: &Seen) -> io::Result<Meta> {
+        let seen = self.seen(name)?;
+        Seen { text: was.text.and_then(|_| self.content(name, &seen.meta)), ..seen }.still(was)
+    }
+
+    fn seen(&self, name: &OsStr) -> io::Result<Seen> {
+        let meta = self.meta(name)?;
+        Ok(Seen { meta, text: None, numbered: meta.folder && !self.kept_by_a_program(&meta) })
+    }
+
+    fn content(&self, name: &OsStr, meta: &Meta) -> Option<u64> {
+        let tells = meta.file && meta.born == (0, 0) && meta.fine.0 <= SMALL;
+        tells.then(|| self.read(name, SMALL).ok()).flatten().map(|text| digest(&text))
+    }
+
+    /// Whether it is in a folder that a program keeps (FUSE), and not on a drive of its own (NTFS through ntfs-3g), or nobody knows.
+    fn kept_by_a_program(&self, meta: &Meta) -> bool {
+        #[cfg(test)]
+        if BY_PATH.get() {
+            return true;
+        }
+        // SAFETY: statfs is plain numbers, and is looked at only when the call has filled it
+        let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+        let known = unsafe { libc::fstatfs(self.0.as_raw_fd(), &mut s) } == 0;
+        !known || s.f_type == libc::FUSE_SUPER_MAGIC && libc::major(meta.id.0) == 0
     }
 
     /// The start (at most `cap` bytes) of the plain file `name`.
@@ -238,7 +385,7 @@ impl Dir {
         })
     }
 
-    fn file(&self, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
+    pub(crate) fn file(&self, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
         let n = c(name)?;
         // SAFETY: a NUL-terminated name in a folder that is held open
         let fd = unsafe { libc::openat(self.0.as_raw_fd(), n.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600 as libc::c_uint) };
@@ -247,11 +394,44 @@ impl Dir {
         Ok(unsafe { File::from_raw_fd(fd) })
     }
 
-    /// Moves `name` into the folder `to` as `new`, never over anything there (`RENAME_NOREPLACE`).
+    /// Moves `name` into the folder `to` as `new`, never over anything there.
     pub fn move_to(&self, name: &OsStr, to: &Dir, new: &OsStr) -> io::Result<()> {
+        self.move_in(&to.turn()?, name, to, new)
+    }
+
+    /// The same in a turn on the drive of `to` that somebody has. The kernel does it in one step (`RENAME_NOREPLACE`) on the disks'
+    /// own file systems, FAT and exFAT among them. NTFS through ntfs-3g, network folders and most that a program keeps do not know
+    /// that step, which does not mean that the name is free: there the turn keeps every other Minos out between the look and the
+    /// rename. What another program or another computer puts there in that moment is replaced, of folders only an empty one.
+    pub fn move_in(&self, _turn: &Turn, name: &OsStr, to: &Dir, new: &OsStr) -> io::Result<()> {
+        match self.rename(name, to, new, libc::RENAME_NOREPLACE) {
+            Err(e) if no_such_step(&e) => self.look_and_move(name, to, new),
+            r => r,
+        }
+    }
+
+    pub(crate) fn look_and_move(&self, name: &OsStr, to: &Dir, new: &OsStr) -> io::Result<()> {
+        match to.meta(new) {
+            Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.rename(name, to, new, 0),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The turn on the drive that this folder is on.
+    pub fn turn(&self) -> io::Result<Turn> {
+        Turn::at(&self.me())
+    }
+
+    fn rename(&self, name: &OsStr, to: &Dir, new: &OsStr, flags: libc::c_uint) -> io::Result<()> {
         let (a, b) = (c(name)?, c(new)?);
         // SAFETY: NUL-terminated names in folders that are held open
-        done(unsafe { libc::renameat2(self.0.as_raw_fd(), a.as_ptr(), to.0.as_raw_fd(), b.as_ptr(), libc::RENAME_NOREPLACE) })
+        let moved = done(unsafe { libc::renameat2(self.0.as_raw_fd(), a.as_ptr(), to.0.as_raw_fd(), b.as_ptr(), flags) });
+        #[cfg(test)]
+        if LIES.get() {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        moved
     }
 
     /// Takes the name of a file, or with `AT_REMOVEDIR` of an empty folder, out of it.
@@ -261,12 +441,23 @@ impl Dir {
         done(unsafe { libc::unlinkat(self.0.as_raw_fd(), n.as_ptr(), flags) })
     }
 
+    /// Removes `name` for good, as [`Sweep::remove`], when it still is what it `was`; the first thing that could not be removed is
+    /// the error.
+    pub fn remove(&self, name: &OsStr, was: Option<Seen>) -> io::Result<()> {
+        let mut go = || true;
+        let mut s = Sweep { was, ..Sweep::new(&mut go) };
+        s.remove(self, name);
+        match s.left.first() {
+            None => Ok(()),
+            Some(l) => Err(io::Error::new(l.kind, format!("{}: {}", l.path.display(), l.why))),
+        }
+    }
+
     /// Gives the owner's rights on this folder back, when it is this user's: Windows does so for read-only items too.
     fn own(&self) -> io::Result<()> {
         let m = std::fs::metadata(self.me())?;
         let owner = m.uid();
-        // SAFETY: always succeeds
-        if owner != unsafe { libc::geteuid() } {
+        if owner != uid() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!("owned by {}, not by you, so it cannot be changed", owner_name(owner)),
@@ -274,6 +465,12 @@ impl Dir {
         }
         std::fs::set_permissions(self.me(), std::fs::Permissions::from_mode(m.permissions().mode() & 0o7777 | 0o700))
     }
+}
+
+/// This user's number.
+pub(crate) fn uid() -> u32 {
+    // SAFETY: always succeeds
+    unsafe { libc::geteuid() }
 }
 
 /// The account name of `uid`, or the number when the system does not know it.
@@ -310,6 +507,8 @@ pub struct Sweep<'a> {
     pub keep: Keep,
     /// The files that lost a name here and have others: that alone made them "changed".
     pub shared: HashSet<FileId>,
+    /// What the next [`Sweep::remove`] is about: another one that has the name by now stays.
+    pub was: Option<Seen>,
     /// How many entries stay, for whichever reason: a folder with one in it stays too.
     stays: u64,
     stopped: bool,
@@ -326,6 +525,7 @@ impl<'a> Sweep<'a> {
             left_count: 0,
             keep: &[],
             shared: HashSet::new(),
+            was: None,
             stays: 0,
             stopped: false,
             at: PathBuf::new(),
@@ -333,7 +533,7 @@ impl<'a> Sweep<'a> {
         }
     }
 
-    fn leave(&mut self, path: PathBuf, e: &io::Error) {
+    pub(crate) fn leave(&mut self, path: PathBuf, e: &io::Error) {
         self.left_count += 1;
         self.stays += 1;
         if self.left.len() < NAMED {
@@ -366,9 +566,11 @@ impl<'a> Sweep<'a> {
             self.stays += 1;
             return Ok(());
         }
+        let was = self.was.take();
+        let turn = was.map(|_| dir.turn()).transpose()?;
         // a name can become something else between the look and the step (a file a folder, a folder a link): looked at again
         for _ in 0..5 {
-            let meta = match dir.meta(name) {
+            let meta = match was.map_or_else(|| dir.meta(name), |was| dir.still(name, &was)) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
                 r => r?,
             };
@@ -388,6 +590,8 @@ impl<'a> Sweep<'a> {
                 Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) => continue,
                 r => r?,
             };
+            // from here on it is the folder that is held open, whatever gets its name; and it can take long
+            drop(turn);
             if depth == DEPTH {
                 return Err(io::Error::other("its folders are nested too deep"));
             }
@@ -446,13 +650,7 @@ pub fn remove_tree(path: &Path) -> io::Result<()> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let dir = Dir::root(parent)?;
     dir.meta(name)?;
-    let mut go = || true;
-    let mut s = Sweep::new(&mut go);
-    s.remove(&dir, name);
-    match s.left.first() {
-        None => Ok(()),
-        Some(l) => Err(io::Error::new(l.kind, format!("{}: {}", l.path.display(), l.why))),
-    }
+    dir.remove(name, None)
 }
 
 /// How much room something takes, as the disk would give it back.

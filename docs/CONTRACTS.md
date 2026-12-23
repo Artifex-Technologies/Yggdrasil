@@ -201,6 +201,12 @@ without a restart); both through `packages/clouddrives`. `[remote NAME]` section
 folder) are rclone remotes; `[folder NAME]` sections (`path`) are folders a sync app keeps. A remote is mounted by the user unit
 `~/.config/systemd/user/yggdrasil-cloud-NAME.service` (written when Mount or "Mount at sign-in" is first used), except Proton
 Drive's remote `proton`, which uses `proton-drive.service` shipped with Minos. Format and rules: [packages/clouddrives/README.md](../packages/clouddrives/README.md).
+`~/ProtonDrive` belongs to that service. Whether the drive is on is read from the mount table (`fuse.rclone`, source `proton:`),
+never from files in the folder: what a program saves there while it is off goes into the drive at the next start, and waits
+in `~/.local/share/minos/proton-waiting` until the cloud has it (or in `.ProtonDrive waiting` beside the folder, or in
+`~/.cache/minos-proton-waiting`, when one of those is on another disk). There waits too what the cloud has something against of the
+uploads in rclone's cache; the others stay in the cache. Minos sends what waits by the control connection of the service's rclone,
+`$XDG_RUNTIME_DIR/rclone-proton.sock`. How: [keys/minos.md](keys/minos.md).
 Used by: Minos, Settings.
 
 ### File tags (`user.xdg.tags`, `~/.local/share/yggdrasil/tags`)
@@ -294,7 +300,7 @@ Used by: Labyrinth OS and LykanOS (`/etc/greetd/config.toml`, and the live mediu
 
 | Contract | Provider | Used here by |
 | --- | --- | --- |
-| `heimdall-fileguard scan --json` and `extract --json` | Heimdall | Settings > Appearance > Fonts (every added font file); Minos unpacks ZIP, tar and single-file compressions with `extract` and reads `refused`, `kind`, `limit`, `value`, `max`, `allowable`, `scan` and each file's `path` and `clamav` (`packages/minos/src/archive.rs`, `guard_extract`) |
+| `heimdall-fileguard scan --json` and `extract --json` | Heimdall | Settings > Appearance > Fonts (every added font file); Minos unpacks ZIP, tar and single-file compressions, whatever their name, with `extract`, one file of them with `extract --file NAME` (HEI-118, 2026-12-22; an older Heimdall answers that with exit 2 and no document, and Minos then has the whole archive unpacked and keeps the file), and reads `refused`, `kind`, `limit`, `value`, `max`, `allowable`, `scan` and each file's `path` and `clamav` (`packages/minos/src/archive.rs`, `guard_extract`) |
 | `~/.config/heimdall/privacy.json` (`downloads_guard`, `remove_hidden_info`, `lookalike_warnings`, ...) | Heimdall | Settings > Security > Privacy writes it (`yggdrasil_ui::privacy_prefs`); Minos, Settings and Agora read it |
 | the security monitor's loopback API (the `security` integration's `api`): `GET /v1/alerts?n=500` and, to wait for the next alert, `GET /v1/alerts/wait?after=N&timeout=S` (`{"seq":M}`; a 404 means it cannot be waited on); an alert's `time` and `fields.since` (what a critical one is known by; `since` is the same over Heimdall's restarts, and missing for an event of its own moment and from a Heimdall before 2026-12-23); `fields.sha256` with `GET /v1/quarantine` (`sha256`, `status` "released": the file was judged good, "immune" with `confirmed`: malware since then) | Heimdall | the panel's security notifications (`packages/panel/src/notify.rs`, `AlertWatch`, `Feed`) |
 | `heimdall-multilink status --json` | Heimdall | Settings > Wi-Fi & Network > Several connections at once |

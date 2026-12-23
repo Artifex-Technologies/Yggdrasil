@@ -99,7 +99,9 @@ held key, the dock's peek over a full-screen window, a drag to the notch, the do
 the clock wakes on the minute (every second only while seconds show), on a wall-clock timer armed each time for the first
 minute after the time shown, and reads the time from that timer's own clock (`packages/panel/src/clock.rs`: time(2) reads a
 coarser copy a kernel tick behind it, which kept the bar a minute late); the desktops, network and Bluetooth are read again when
-the compositor or NetworkManager and BlueZ signal a change; the add-ons, the volume and the brightness wait for theirs.
+the compositor or NetworkManager and BlueZ signal a change; the add-ons, the volume and the brightness wait for theirs. A
+program the panel starts and leaves alone (an app, a notification's sound) wakes it once, when it ends, to be collected
+(`packages/panel/src/started.rs`).
 Measured headless (the compositor's `--headless`, a private D-Bus, voluntary context switches from /proc): all its threads
 wake about 200 times a minute (about 100 with the screen-reader support off).
 `the_panel_ticks_only_while_something_goes_on` (`packages/compositor/tests/apps.rs`) holds it there. What still wakes it:
@@ -125,8 +127,9 @@ The Trash sits at the right end of the dock. A click opens it in Minos; a right 
 **Open**, and **Empty Trash** while the trash holds something (it is not there while the trash is empty). Empty Trash shows
 only a small pop-up with the question ("Delete N items for good? This cannot be undone") and two buttons, **OK** and
 **Cancel** (Cancel is chosen first: Enter and Esc cancel). It opens no Minos window: OK empties the trash and the icon turns
-empty, Cancel deletes nothing. It works with no Minos open. The words follow the layout (**Empty Recycle Bin** in the Windows-style layout, which has
-no trash icon on its taskbar; Minos still words its button and tab that way).
+empty, Cancel deletes nothing. It works with no Minos open. The icon and its menu are about the home trash only: what was deleted
+on another drive lies in that drive's trash, which Minos shows. The words follow the layout (**Empty Recycle Bin** in the
+Windows-style layout, which has no trash icon on its taskbar; Minos still words its button and tab that way).
 
 ## The dock with a finger
 

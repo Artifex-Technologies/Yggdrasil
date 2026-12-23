@@ -36,6 +36,7 @@ mod shell;
 mod sleep;
 mod slideshow;
 mod snwatcher;
+mod started;
 mod stats;
 mod status;
 mod taskbar;
@@ -888,12 +889,13 @@ fn app_settings_command(app_id: &str) -> Vec<String> {
 
 fn run(cmd: &[&str]) {
     let Some((p, a)) = cmd.split_first() else { return };
-    let _ = std::process::Command::new(p)
-        .args(a)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    started::start(
+        std::process::Command::new(p)
+            .args(a)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
 }
 
 impl State {
@@ -1962,9 +1964,7 @@ impl State {
     /// The clipboard history is a window of its own now (Super+V): running it again closes it.
     fn show_clipboard(&mut self) {
         self.close_popup();
-        if let Ok(mut c) = std::process::Command::new("yggdrasil-clipboard").stdin(std::process::Stdio::null()).spawn() {
-            std::thread::spawn(move || c.wait());
-        }
+        started::start(std::process::Command::new("yggdrasil-clipboard").stdin(std::process::Stdio::null()));
     }
 
     /// Opens Fylgja pinned on a section, or closes it if anything is open. In the Windows-style layout its Notifications section is
@@ -2139,15 +2139,9 @@ impl State {
             self.vad_mode = false;
         }
         let name = assistant::name();
-        let _ = Command::new("notify-send")
-            .args(["-a", name, "-i", "audio-input-microphone", name, why])
-            .stdin(std::process::Stdio::null())
-            .spawn()
-            .map(|mut c| {
-                std::thread::spawn(move || {
-                    let _ = c.wait();
-                })
-            });
+        started::start(
+            Command::new("notify-send").args(["-a", name, "-i", "audio-input-microphone", name, why]).stdin(std::process::Stdio::null()),
+        );
         if self.model.conf.assistant_speaks {
             self.start_speech(why.split(['.', '!', '?']).next().unwrap_or(why));
         }
@@ -2167,15 +2161,9 @@ impl State {
             self.start_speech(&text);
         } else {
             let name = assistant::name();
-            let _ = Command::new("notify-send")
-                .args(["-a", name, "-i", "dialog-information", name, &text])
-                .stdin(std::process::Stdio::null())
-                .spawn()
-                .map(|mut c| {
-                    std::thread::spawn(move || {
-                        let _ = c.wait();
-                    })
-                });
+            started::start(
+                Command::new("notify-send").args(["-a", name, "-i", "dialog-information", name, &text]).stdin(std::process::Stdio::null()),
+            );
         }
     }
 
@@ -2228,15 +2216,9 @@ impl State {
         let name = assistant::name();
         let body =
             format!("{why} Tap {} to pick up again.", crate::assistant::get().map(|a| a.shortcut()).unwrap_or_else(|| "Super+S".into()));
-        let _ = Command::new("notify-send")
-            .args(["-a", name, "-i", "audio-input-microphone", name, &body])
-            .stdin(std::process::Stdio::null())
-            .spawn()
-            .map(|mut c| {
-                std::thread::spawn(move || {
-                    let _ = c.wait();
-                })
-            });
+        started::start(
+            Command::new("notify-send").args(["-a", name, "-i", "audio-input-microphone", name, &body]).stdin(std::process::Stdio::null()),
+        );
     }
 
     /// Under KWin the voice island's surface is made once, when the bars are, and stays (empty and see-through) until it is needed:
@@ -5240,7 +5222,7 @@ impl State {
                 // an add-on with no card but a window of its own opens it; the others show their card (read again, so it is fresh)
                 if let Some(cmd) = self.model.addons.get(i).filter(|a| a.card.is_empty() && a.tabs.is_empty()).and_then(|a| a.open.clone())
                 {
-                    let _ = std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).spawn();
+                    started::start(std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()));
                 } else {
                     self.addons_now.ask();
                     self.addon_field = None;
@@ -5348,14 +5330,15 @@ impl State {
             // Minos, on the trash folder.
             if let Some(dir) = shell::trash_dir() {
                 let _ = std::fs::create_dir_all(&dir);
-                let _ = std::process::Command::new("setsid")
-                    .arg("-f")
-                    .arg("minos")
-                    .arg(dir)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
+                started::start(
+                    std::process::Command::new("setsid")
+                        .arg("-f")
+                        .arg("minos")
+                        .arg(dir)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null()),
+                );
             }
             return;
         }
@@ -6309,8 +6292,9 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                                 }
                                 Some(shell::CardHit::Settings) => {
                                     if let Some(cmd) = state.model.addons.get(i).and_then(|a| a.settings.clone()) {
-                                        let _ =
-                                            std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).spawn();
+                                        started::start(
+                                            std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()),
+                                        );
                                     }
                                     state.close_popup();
                                 }
@@ -6826,6 +6810,7 @@ fn main() {
     bind_outputs(&globals, &mut state, &qh);
 
     let mut event_loop: EventLoop<State> = EventLoop::try_new().expect("event loop");
+    started::collect_in(&event_loop.handle());
     // Learn the outputs' names before drawing anything.
     queue.roundtrip(&mut state).expect("roundtrip");
     queue.roundtrip(&mut state).expect("roundtrip");
