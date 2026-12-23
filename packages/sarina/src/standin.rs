@@ -38,10 +38,12 @@ pub struct Options {
     pub pace: Duration,
     /// a run is already waiting on its card when the first client comes (the demo)
     pub preplay: bool,
-    /// the optional ops it answers and lists in its hello (`memory`, `memory_review`, `tiers`)
+    /// the optional ops it answers and lists in its hello (`OPTIONAL_OPS`)
     pub ops: Vec<&'static str>,
-    /// the name of a delete op it answers and lists (the contract names none yet)
-    pub delete: Option<&'static str>,
+    /// a conversation whose file is not this account's own: deleting it is `conflict`
+    pub not_own: Option<&'static str>,
+    /// the folder it says Sarina works in
+    pub workspace: String,
     /// how many events its ring keeps (the host's: 4,000)
     pub ring: usize,
     /// how many clients it lets in at once (the host's: 8)
@@ -54,7 +56,7 @@ pub struct Options {
 /// The ops the window cannot do without.
 const CORE_OPS: &[&str] = &["state", "sessions", "session", "start", "cancel", "approve", "events"];
 /// The other ops of the host's hello, which the stand-in answers by default.
-pub const OPTIONAL_OPS: &[&str] = &["memory", "memory_review", "tiers"];
+pub const OPTIONAL_OPS: &[&str] = &["session_delete", "memory", "memory_review", "tiers"];
 /// The longest line taken from a client, without its newline (the host's `max_line`).
 const MAX_LINE: usize = 1 << 20;
 /// The longest answer sent, without its newline (the host's `max_out_line`); a longer one is `too_large`.
@@ -69,7 +71,8 @@ impl Default for Options {
             pace: Duration::ZERO,
             preplay: false,
             ops: OPTIONAL_OPS.to_vec(),
-            delete: None,
+            not_own: None,
+            workspace: "/home/example/Documents/Sarina".into(),
             ring: 4000,
             max_clients: 8,
             open: true,
@@ -79,7 +82,7 @@ impl Default for Options {
 
 impl Options {
     fn ops(&self) -> Vec<&'static str> {
-        CORE_OPS.iter().chain(self.ops.iter()).copied().chain(self.delete).collect()
+        CORE_OPS.iter().chain(self.ops.iter()).copied().collect()
     }
 }
 
@@ -106,6 +109,8 @@ struct Hub {
     done_cards: VecDeque<String>,
     sessions: Vec<Value>,
     current: String,
+    /// the conversation it had open was deleted: the next run that names none begins a new one
+    begin_new: bool,
     memory: Vec<Value>,
     /// every request taken, for the tests
     requests: Vec<Value>,
@@ -181,6 +186,7 @@ impl StandIn {
                 json!({"session_id": "s-backup", "turns": 5, "tool_calls": 4, "preview": "set up a backup of my documents", "modified_at": t - 30 * 3600, "model": "local-model", "origin": "app"}),
             ],
             current: if opts.open { "s-build".into() } else { String::new() },
+            begin_new: false,
             memory: vec![
                 json!({"entry_id": "m1", "session_id": "s-build", "scope": "user", "action": "add", "old_text": null, "content": "Prefers the exact commands to run in an answer.", "rationale": "Asked for the commands twice.", "created_at": "2026-12-10T09:00:00Z"}),
                 json!({"entry_id": "m2", "session_id": "s-backup", "scope": "project", "action": "replace", "old_text": "Backups go to the USB disk.", "content": "Backups go to the second internal disk.", "rationale": "The backup target changed.", "created_at": "2026-12-09T18:00:00Z"}),
@@ -471,15 +477,6 @@ fn request(s: &Arc<Shared>, op: &str, v: &Value) -> Answer {
     if !s.opts.ops().contains(&op) {
         return Err(("unknown_op", "no such op".into()));
     }
-    if Some(op) == s.opts.delete {
-        let id = v.get("session_id").and_then(Value::as_str).unwrap_or("").to_owned();
-        let mut g = s.lock();
-        if g.run.as_ref().is_some_and(|r| r.1 == id) {
-            return Err(("busy", "a run is going on in that conversation".into()));
-        }
-        g.sessions.retain(|r| r["session_id"] != id.as_str());
-        return Ok(json!({"session_id": id, "deleted": true}));
-    }
     let str_of = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
     match op {
         "state" => {
@@ -491,7 +488,7 @@ fn request(s: &Arc<Shared>, op: &str, v: &Value) -> Answer {
             let pending: Vec<Value> = g.cards.values().map(|c| c.0.clone()).collect();
             let current = g.current.clone();
             Ok(json!({"run": run, "session_id": current, "pending_approvals": pending, "model": "local-model",
-                "base_url": "", "access_tier": 2, "permissions": {"write": true, "shell": false}, "workspace": "/home/example/demo",
+                "base_url": "", "access_tier": 2, "permissions": {"write": true, "shell": false}, "workspace": s.opts.workspace,
                 "session_directory": "", "approval_timeout_seconds": 300, "first_seq": first, "last_seq": last}))
         }
         "sessions" => {
@@ -522,6 +519,28 @@ fn request(s: &Arc<Shared>, op: &str, v: &Value) -> Answer {
             Ok(json!({"session_id": id, "turns": row["turns"], "tool_calls": row["tool_calls"], "origin": row["origin"],
                 "model": "local-model", "messages": transcript(&id), "usage": {}, "total_cost_usd": 0, "file_history": [],
                 "plan": {"mode": "", "pending": "", "note": ""}}))
+        }
+        "session_delete" => {
+            let id = str_of("session_id");
+            let mut g = s.lock();
+            // as the host's: a run whose conversation is not named yet may be using any of them
+            if g.run.as_ref().is_some_and(|r| r.1.is_empty() || r.1 == id) {
+                return Err(("busy", "a run is using that conversation (or has not named its own yet); stop it first".into()));
+            }
+            if !g.sessions.iter().any(|r| r["session_id"] == id.as_str()) {
+                return Err(("not_found", "session not found".into()));
+            }
+            if s.opts.not_own == Some(id.as_str()) {
+                let why = "the conversation's file is not a file of this account's own (a link is never followed); nothing was deleted";
+                return Err(("conflict", why.into()));
+            }
+            g.sessions.retain(|r| r["session_id"] != id.as_str());
+            let was_current = g.current == id;
+            if was_current {
+                g.current.clear();
+                g.begin_new = true;
+            }
+            Ok(json!({"deleted": id, "notes_deleted": true, "was_current": was_current}))
         }
         "start" => {
             let prompt = str_of("prompt");
@@ -803,8 +822,11 @@ fn start_run(s: &Arc<Shared>, prompt: &str, session: Option<String>) -> (String,
         let mut g = s.lock();
         g.next_run += 1;
         let run_id = format!("run-{}", g.next_run);
+        let begin_new = std::mem::take(&mut g.begin_new);
         let sid = session.unwrap_or_else(|| {
-            if g.current.is_empty() {
+            if begin_new {
+                String::new()
+            } else if g.current.is_empty() {
                 g.sessions.first().map(|r| r["session_id"].as_str().unwrap_or("").to_owned()).unwrap_or_default()
             } else {
                 g.current.clone()
