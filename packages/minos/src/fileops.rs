@@ -1104,7 +1104,12 @@ impl Run<'_> {
         }
         let dest = self.dest;
         let refused = refuse_root(src).and_then(|()| {
-            if src.is_dir() && dest.starts_with(src) {
+            // by a link too: the drive says of such a move only that it cannot be, as of a step that it does not know
+            let real = |p: &Path| p.canonicalize().ok();
+            let itself = || {
+                std::fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) && real(dest).zip(real(src)).is_some_and(|(d, s)| d.starts_with(s))
+            };
+            if src.is_dir() && dest.starts_with(src) || itself() {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, "cannot copy or move a folder into itself"));
             }
             if self.mv {
@@ -1922,6 +1927,10 @@ fn put_back(bin: &Bin, item: &Path, dest: &Path, drive: &dyn Drive, alone: Resul
     if !(if made.is_empty() { holds(dest, item).unwrap_or(false) } else { made.iter().all(in_place) }) {
         return Err(format!("{}: the copy changed meanwhile, so it stays in the trash too", dest.display()));
     }
+    // a program can still have it open and write to it
+    if !made.is_empty() && !same_tree(item, dest).unwrap_or(false) {
+        return Err(format!("{}: it changed while it was restored, so it stays in the trash too", dest.display()));
+    }
     files.remove(name, Some(was)).map_err(|e| {
         format!("{}: put back, but it could not be removed from the trash: {e}. Restore it again to try once more", dest.display())
     })?;
@@ -2099,6 +2108,7 @@ fn restore(root: &Path, items: &[PathBuf], drives: &dyn Drive) -> Restored {
                 claim => claim,
             };
             let text = bin.record(id).map_err(|e| match e.kind() {
+                io::ErrorKind::NotFound if there(item).is_ok_and(|i| i.is_none()) => "it is not in the trash any more".into(),
                 io::ErrorKind::NotFound => "it has no record of where it came from".into(),
                 _ => format!("its record cannot be read: {}", why(&e)),
             })?;
@@ -4822,6 +4832,44 @@ mod tests {
         let r = restore(&root, std::slice::from_ref(&item), &*pretend(Kind::Fixed, |_| broken()));
         let why = format!("docs: {}: not written to the drive, so it stays in the trash: Input/output error", dest.display());
         assert_eq!((r.failed, files_in(&item).len(), dest.exists()), (vec![why], 2, false));
+    }
+
+    /// A program that had a trashed file open wrote on while it was restored: what it wrote was gone.
+    #[test]
+    fn what_is_written_to_an_item_while_it_is_restored_keeps_it_in_the_trash() {
+        let Some(far) = other_filesystem("restore-written").map(Scratch) else { return };
+        let d = scratch("restore-written");
+        let root = d.join("Trash");
+        for (item, file) in [("log", "log"), ("logs", "logs/sub/log")] {
+            let dest = far.join(item);
+            write(&root.join(format!("info/{item}.trashinfo")), format!("[Trash Info]\nPath={}\n", dest.display()));
+            let file = write(&root.join("files").join(file), "a line");
+            let at = file.clone();
+            let drive = pretend(Kind::Fixed, move |_| File::options().append(true).open(&at)?.write_all(b", and one more"));
+            let r = restore(&root, &[root.join("files").join(item)], &*drive);
+            let why = format!("{item}: {}: it changed while it was restored, so it stays in the trash too", dest.display());
+            assert_eq!((r.restored, r.failed), (0, vec![why]));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "a line, and one more");
+        }
+        // put back by another window meanwhile
+        let r = restore_from_trash(&root, &[root.join("files/gone")]);
+        assert_eq!(r.failed, ["gone: it is not in the trash any more"]);
+    }
+
+    /// The drive says EINVAL to that, which is what it says of a step that it does not know: a nest of 1,364 folders was made.
+    #[test]
+    fn a_folder_does_not_go_into_itself_through_a_link() {
+        let d = scratch("itself");
+        write(&d.join("box/sub/a.txt"), "a");
+        std::os::unix::fs::symlink(d.join("box/sub"), d.join("way in")).unwrap();
+        for mv in [false, true] {
+            let out = run(&[d.join("box")], &d.join("way in"), mv, &Progress::default(), &pretend(Kind::Fixed, |_| Ok(())));
+            assert_eq!(out.stats.errors, [format!("{}: cannot copy or move a folder into itself", d.join("box").display())]);
+            assert_eq!(files_in(&d.join("box")), ["a.txt"]);
+        }
+        // the link itself can go into the folder that it leads to
+        let out = run(&[d.join("way in")], &d.join("box/sub"), true, &Progress::default(), &pretend(Kind::Fixed, |_| Ok(())));
+        assert!(out.stats.errors.is_empty() && d.join("box/sub/way in").is_symlink(), "{:?}", out.stats);
     }
 
     /// "version 1.2.3" and "version 1.2.4", both from archives that give every file the same time.
