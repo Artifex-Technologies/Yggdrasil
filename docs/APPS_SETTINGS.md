@@ -36,7 +36,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   counts them and has a button to Agora, which installs them. Checking needs no root and never touches pacman's own
   databases: it is Agora's checker, moved into `packages/updates` (yggdrasil-updates) so both use one, which refreshes a
   private pacman database with `fakeroot pacman -Sy --dbpath`, as checkupdates does, and asks `pacman -Sup` for each package's
-  download size and repository. The private database is kept between checks in the session's runtime folder
+  download size and repository. A package that takes the place of an old one is an update too, and says which one it replaces.
+  The private database is kept between checks in the session's runtime folder
   (`$XDG_RUNTIME_DIR/yggdrasil-updates`), only when that runtime folder is a real folder (not a link) of the user's with no
   group or other permission bits, and never by root (su or sudo -E can hand root a user's runtime folder). logind's runtime
   folder (`/run/user/UID`) is also in memory and removed at logout, and a sandboxed app cannot reach it unless it is given

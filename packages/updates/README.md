@@ -5,6 +5,16 @@ database refreshed with `fakeroot pacman -Sy --dbpath`, as checkupdates does). O
 General > Software Update, so both say the same. Beside the updates both ask which packages joined the operating system and are
 not on this computer (`src/joined.rs`: the plain names its `joined` command prints, docs/INTEGRATIONS.md).
 
+`pacman -Qu` knows only newer versions of the same name. A package that takes the place of an old one (`replaces` in its
+repository's list; `pacman -Su` asks "Replace X with os/Y?") is named by `src/lists.rs`, which reads the lists the check has just
+fetched (`bsdtar`, one thread for each list, beside `pacman -Qu`) and goes by pacman's own rules: the repositories in their
+order, their `Usage`, `IgnorePkg` and `IgnoreGroup` for the old package and the new one, the version a `replaces` names. It
+downloads nothing. I compared it with what the real `pacman -Su` said on made-up repositories by the hundred.
+
+The same lists tell what is installed from outside the repositories (`Check::foreign`, and `foreign()` by the system's own lists),
+as `pacman -Qm` does. When a repository has no list, that cannot be told: pacman would name every package installed from it, so the
+answer is None. `Check::on` names the database the check read, for a program that is asked about the same lists.
+
 The private database is kept between checks in the session's runtime folder, `$XDG_RUNTIME_DIR/yggdrasil-updates`. It is used
 only when `$XDG_RUNTIME_DIR` is an absolute path to a real folder (not a link) that is the user's, with no group or other
 permission bits (0700), and never by root (su or sudo -E can hand root a user's runtime folder); otherwise there is no private
