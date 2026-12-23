@@ -201,6 +201,10 @@ nor in "N packages can be updated". When there is no update, Settings > General 
   could not be completed. The new packages still go in when the repositories' part of the update is through: pacman's log says
   that a full update began in this job, which it writes once it has the newest package lists, and by those lists `pacman -Qu`
   knows no update that waits, without the ones `/etc/pacman.conf` ignores.
+- **An AUR that does not answer does not make the update a failure.** yay asks it after the repositories' part and ends with an
+  error when it gets no answer, or when this internet connection has asked too often that day. The card then says "The update is
+  done, but the apps from the AUR could not be checked", with the reason. A computer without an app from the AUR does not ask it
+  at all (yay's `--repo`): it would name every package that no repository has, also one somebody built for themselves.
 - **After an update in a terminal**, the next look for updates finds them.
 - **One that is not wanted** is removed afterwards like any app: the operating system's command leaves out what was removed
   here, so it does not come back. A name in `IgnorePkg` in `/etc/pacman.conf` keeps it out from the start.
