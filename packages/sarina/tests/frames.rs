@@ -128,7 +128,9 @@ fn every_line_of_the_real_host_is_read() {
             match proto::parse_line(l) {
                 Incoming::Hello { name, protocol, ops, .. } => {
                     assert_eq!((name.as_str(), proto::speaks(&protocol)), ("sarina", true));
-                    assert_eq!(ops, proto::HOST_OPS, "{l}");
+                    // the recordings are older than deleting a conversation
+                    let then: Vec<&str> = proto::HOST_OPS.into_iter().filter(|o| *o != proto::OP_SESSION_DELETE).collect();
+                    assert_eq!(ops, then, "{l}");
                 }
                 Incoming::Closing(why) => assert!(!why.is_empty()),
                 Incoming::Answer { id, result } => {
