@@ -9,15 +9,17 @@
 //!
 //! A browser gives its cache folder and its settings folder the same name, so a variable that points a little wrong makes a whole
 //! profile look like a cache. Two guards know nothing of each other. The first goes by where a folder is: a cache folder that is a
-//! settings, data or person's own folder too, or has one in it, is none (`Home::mixed`). The second looks at what is in a folder
-//! before it is emptied (`beside_a_cache`).
+//! settings, data or person's own folder too, or has one in it, is none (`Home::mixed`), by its path and by what the folder itself
+//! is (way.rs). The second looks at what is in a folder before it is emptied (`beside_a_cache`).
 
 mod apps;
 mod running;
+mod way;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -70,6 +72,8 @@ pub struct Places {
     pub downloads: Option<PathBuf>,
     /// The folders that hold more than caches, wherever the variables point.
     held: Vec<(PathBuf, Holds)>,
+    /// A `user-dirs.dirs` that is there and cannot be read as a whole, and why: some of the person's own folders are not known then.
+    unread: Option<(PathBuf, String)>,
 }
 
 /// What a folder holds that no cleaning may take for a cache.
@@ -123,26 +127,31 @@ impl Places {
         let xdg = |name: &str, usual: &str| var(name).map(PathBuf::from).filter(fits).unwrap_or_else(|| home.join(usual));
         let config = xdg("XDG_CONFIG_HOME", ".config");
         let data = xdg("XDG_DATA_HOME", ".local/share");
-        let named = |config: &Path| std::fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();
-        let downloads = downloads_of(&named(&config), home).unwrap_or_else(|| home.join("Downloads"));
+        // the file of the usual place counts too: the variable may be set for this program alone
+        let files = [&config, &home.join(".config")].map(|c| own_folders(&c.join("user-dirs.dirs"), home));
+        let [(named, unread), (usual, usual_unread)] = files;
+        let downloads = match &unread {
+            // a line that is not understood may name another
+            Some(_) => None,
+            None => downloads_of(&named).or_else(|| usual_unread.is_none().then(|| home.join("Downloads"))),
+        };
 
         let mut held = vec![(config.clone(), Holds::Settings), (home.join(".config"), Holds::Settings)];
         held.extend([data.clone(), xdg("XDG_STATE_HOME", ".local/state")].map(|p| (p, Holds::Data)));
         held.extend([".local/share", ".local/state", ".var/app"].map(|p| (home.join(p), Holds::Data)));
         let own = ["Desktop", "Documents", "Downloads", "Music", "Pictures", "Projects", "Public", "Templates", "Videos"];
         let own = own.into_iter().map(|p| home.join(p));
-        // the file of the usual place counts too: the variable may be set for this program alone
-        let named = [&config, &home.join(".config")].map(|c| user_dirs(&named(c), home));
-        let named = named.into_iter().flatten().filter_map(|(_, p)| p);
+        let named = named.into_iter().chain(usual).map(|(_, p)| p);
         held.extend(own.chain(named).map(|p| (p, Holds::Own)));
         Places {
             home: home.to_path_buf(),
             cache: xdg("XDG_CACHE_HOME", ".cache"),
             // the home folder itself there means that there is no such folder
-            downloads: Some(downloads).filter(|d| !is_home(d)),
+            downloads: downloads.filter(|d| !is_home(d)),
             config,
             data,
             held,
+            unread: unread.or(usual_unread),
         }
     }
 
@@ -192,22 +201,71 @@ impl Places {
     }
 }
 
-/// The folders in user-dirs.dirs: `XDG_DOWNLOAD_DIR="$HOME/Downloads"` is "DOWNLOAD" and the path (None: it is not a whole one).
-fn user_dirs(text: &str, home: &Path) -> Vec<(String, Option<PathBuf>)> {
-    let one = |line: &str| {
-        let (name, value) = line.trim().strip_prefix("XDG_")?.split_once("_DIR=")?;
-        let value = value.trim().trim_matches('"').replace('\\', "");
-        let path = match value.strip_prefix("$HOME") {
-            Some(rel) => Some(home.join(rel.trim_start_matches('/'))),
-            None => Some(PathBuf::from(value)).filter(|p| p.is_absolute()),
-        };
-        Some((name.to_string(), path))
+/// The names in user-dirs.dirs and their folders: `XDG_DOWNLOAD_DIR="$HOME/Downloads"` is "DOWNLOAD" and the path.
+type OwnFolders = Vec<(String, PathBuf)>;
+
+/// What `file`, a user-dirs.dirs, names, and the file with the reason when that may not be all. One that is not there names nothing.
+fn own_folders(file: &Path, home: &Path) -> (OwnFolders, Option<(PathBuf, String)>) {
+    let dangling = || file.ancestors().any(|p| p.is_symlink() && !p.exists());
+    let (named, why) = match std::fs::read(file) {
+        Ok(text) => {
+            let (named, odd) = user_dirs(&text, home);
+            (named, odd.map(|line| format!("line {line} is not understood")))
+        }
+        // it may be on a drive that is not there now
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ELOOP)) && dangling() => {
+            (Vec::new(), Some("a link on the way to it leads nowhere".into()))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (Vec::new(), None),
+        Err(e) => (Vec::new(), Some(why(&e))),
     };
-    text.lines().filter_map(one).collect()
+    (named, why.map(|why| (file.to_path_buf(), why)))
 }
 
-fn downloads_of(text: &str, home: &Path) -> Option<PathBuf> {
-    user_dirs(text, home).into_iter().rev().find(|(name, _)| name == "DOWNLOAD")?.1
+/// The folders in the text of a user-dirs.dirs, and the number of the first line that is not understood: it may name a folder too.
+fn user_dirs(text: &[u8], home: &Path) -> (OwnFolders, Option<usize>) {
+    let (mut named, mut odd) = (Vec::new(), None);
+    for (i, line) in text.split(|b| *b == b'\n').map(<[u8]>::trim_ascii).enumerate() {
+        if line.is_empty() || line[0] == b'#' {
+            continue;
+        }
+        match own_folder(line, home) {
+            Some(folder) => named.push(folder),
+            None => odd = odd.or(Some(i + 1)),
+        }
+    }
+    (named, odd)
+}
+
+/// The folder in a line of the only form the file has: `XDG_MUSIC_DIR="$HOME/Music"`, or with a whole path in the quotes. The shell
+/// reads others too: `~/Music`, another variable, two on one line.
+fn own_folder(line: &[u8], home: &Path) -> Option<(String, PathBuf)> {
+    let line = line.strip_prefix(b"XDG_")?;
+    let equals = line.iter().position(|b| *b == b'=')?;
+    let name = line[..equals].trim_ascii_end().strip_suffix(b"_DIR")?;
+    let value = line[equals + 1..].trim_ascii_start().strip_prefix(b"\"")?;
+    let below = [&b"$HOME"[..], b"${HOME}"].into_iter().find_map(|h| value.strip_prefix(h));
+    let (mut path, value) = match below {
+        Some(rel @ [b'/' | b'"', ..]) => (home.as_os_str().as_bytes().to_vec(), rel),
+        _ => (Vec::new(), value),
+    };
+    let mut rest = value.iter();
+    loop {
+        match rest.next()? {
+            b'"' => break,
+            b'\\' => path.push(*rest.next().filter(|b| b"$`\"\\".contains(b))?),
+            b'$' | b'`' => return None,
+            b => path.push(*b),
+        }
+    }
+    let rest = rest.as_slice();
+    let comment = rest.first().is_some_and(u8::is_ascii_whitespace) && rest.trim_ascii_start().starts_with(b"#");
+    let path = PathBuf::from(OsString::from_vec(path));
+    ((rest.is_empty() || comment) && path.is_absolute()).then(|| (String::from_utf8_lossy(name).into_owned(), path))
+}
+
+fn downloads_of(named: &OwnFolders) -> Option<PathBuf> {
+    named.iter().rev().find(|(name, _)| name == "DOWNLOAD").map(|(_, path)| path.clone())
 }
 
 /// Files that only a browser's profile has. Beside a profile in the settings folder Chromium's kin have a folder of the same name
@@ -229,7 +287,7 @@ const PROFILE: [&str; 11] = [
 ];
 
 /// The settings of pip, yay and paru, right in the folder that has the same name as their cache's.
-const SETTINGS: [&str; 3] = ["pip.conf", "config.json", "paru.conf"];
+const SETTINGS: [&str; 4] = ["pip.conf", "config.json", "init.lua", "paru.conf"];
 
 /// The second guard, whatever the paths say: what is in a folder that is to be emptied, beside a cache. Looked at down to two
 /// folders deep, by the names alone.
@@ -310,8 +368,7 @@ pub struct Item {
     pub id: OsString,
     /// What removing it gives back (a download: what it takes, as it only goes to the trash).
     pub bytes: u64,
-    /// It may be more than that: a folder in it could not be looked into, or it shares a file (two names of the same one) with
-    /// other items of its list, whose room comes back when all of them go.
+    /// It may be more than that: a folder in it could not be looked into.
     pub partial: bool,
     /// The folder to look at.
     pub folder: PathBuf,
@@ -323,17 +380,56 @@ pub struct Item {
     pub open: bool,
     /// What it was when it was counted: something else of the same name is not removed for it.
     seen: Option<Meta>,
+    /// The files it has with other items of its list, all of their names in that list: their room comes back when all of these
+    /// items go ([`sum`]).
+    shares: Vec<(FileId, Names)>,
 }
 
 impl Item {
     pub fn new(id: impl Into<OsString>, bytes: u64, folder: impl Into<PathBuf>) -> Item {
-        Item { id: id.into(), bytes, partial: false, folder: folder.into(), parts: false, day: None, open: false, seen: None }
+        Item {
+            id: id.into(),
+            bytes,
+            partial: false,
+            folder: folder.into(),
+            parts: false,
+            day: None,
+            open: false,
+            seen: None,
+            shares: Vec::new(),
+        }
+    }
+
+    /// Whether this is what `other` was, whatever changed in it: something else of the same name is not. (An app's cache goes by the
+    /// app's name.)
+    pub fn same(&self, other: &Item) -> bool {
+        let what = match (&self.seen, &other.seen) {
+            (Some(is), Some(was)) => is.same(was),
+            (is, was) => is.is_none() && was.is_none(),
+        };
+        what && self.id == other.id
     }
 
     /// Its name to read (never to open it by).
     pub fn name(&self) -> String {
         plain(&self.id.to_string_lossy())
     }
+}
+
+/// The room these items take together, and whether it may be more. A file that several of them have counts when all of its names are
+/// among them; else its room does not come back yet.
+pub fn sum<'a>(items: impl IntoIterator<Item = &'a Item>) -> (u64, bool) {
+    let (mut bytes, mut partial) = (0, false);
+    let mut files: HashMap<FileId, Names> = HashMap::new();
+    for item in items {
+        bytes += item.bytes;
+        partial |= item.partial;
+        for (id, names) in &item.shares {
+            files.entry(*id).or_insert(Names { met: 0, ..*names }).met += names.met;
+        }
+    }
+    let (whole, rest): (Vec<Names>, Vec<Names>) = files.into_values().partition(|n| n.met == n.all);
+    (bytes + whole.iter().map(|n| n.bytes).sum::<u64>(), partial || !rest.is_empty())
 }
 
 /// A name as one line in the order it is stored: no line breaks, and no marks that turn the writing direction and so make a name
@@ -395,12 +491,20 @@ pub fn background() {
 
 struct Stopped;
 
+/// One of [`Places::held`].
+struct Held {
+    /// Its path as it is named.
+    path: PathBuf,
+    /// What it is, and each folder above it, wherever the links on the way lead.
+    way: Vec<FileId>,
+    what: Holds,
+}
+
 /// The home folder held open, and what was refused in it.
 struct Home<'a> {
     dir: Dir,
     at: &'a Places,
-    /// [`Places::held`] by their names, and those with a link on the way also by where it leads.
-    held: Vec<(PathBuf, Holds)>,
+    held: Vec<Held>,
     /// Why nothing in the cache folder counts as a cache.
     no_cache: Option<String>,
     refused: BTreeSet<String>,
@@ -409,32 +513,32 @@ struct Home<'a> {
 impl<'a> Home<'a> {
     fn open(at: &'a Places) -> io::Result<Home<'a>> {
         let mut home = Home { dir: Dir::root(&at.home)?, at, held: Vec::new(), no_cache: None, refused: BTreeSet::new() };
-        home.held = at.held.iter().flat_map(|(p, what)| [resolved(p), home.followed(p)].map(|p| (p, *what))).collect();
+        let remote = way::remote_mounts(&std::fs::read("/proc/self/mountinfo").unwrap_or_default(), &at.home.canonicalize()?);
+        let held = |(p, what): &(PathBuf, Holds)| Held { path: resolved(p), way: way::way(p, &remote), what: *what };
+        home.held = at.held.iter().map(held).collect();
         home.no_cache = home.cache_holds().map(|what| home.also(&at.cache, "it is the cache folder, but ", what));
         Ok(home)
-    }
-
-    /// `path` with the links in it followed, step by step from the home folder and never onto another drive: one that does not
-    /// answer (a network's) would hold the count up.
-    fn followed(&self, path: &Path) -> PathBuf {
-        let home = resolved(&self.at.home);
-        let mut at = resolved(path);
-        // as many links as Linux follows
-        for _ in 0..40 {
-            let rel = at.strip_prefix(&home).unwrap_or(Path::new("")).to_path_buf();
-            let steps: Vec<&Path> = rel.ancestors().filter(|p| !p.as_os_str().is_empty()).collect();
-            let shut = steps.into_iter().rev().find_map(|step| self.dir.open(step).err().map(|e| (step, e.raw_os_error())));
-            let Some((link, Some(libc::ELOOP))) = shut else { break };
-            let (Ok(to), Ok(rest)) = (std::fs::read_link(home.join(link)), rel.strip_prefix(link)) else { break };
-            at = resolved(&home.join(link).parent().unwrap_or(&home).join(to).join(rest));
-        }
-        at
     }
 
     /// What `folder` is besides a cache folder, or has in it. (A folder with a link on the way to it is refused for that.)
     fn holds(&self, folder: &Path, any: impl Fn(Holds) -> bool) -> Option<Holds> {
         let folder = resolved(folder);
-        self.held.iter().find(|(held, what)| any(*what) && held.starts_with(&folder)).map(|(_, what)| *what)
+        let below = folder.strip_prefix(resolved(&self.at.home)).ok();
+        let id = below.and_then(|rel| self.dir.open(rel).and_then(|d| d.id()).ok());
+        let is = |h: &&Held| h.path.starts_with(&folder) || id.is_some_and(|id| h.way.contains(&id));
+        self.held.iter().filter(|h| any(h.what)).find(is).map(|h| h.what)
+    }
+
+    /// Why a cache folder that is not the usual one does not count while it is not known where all of the person's own folders are.
+    /// (One outside the home folder is refused for that already.)
+    fn may_hold(&self, folder: &Path) -> Option<String> {
+        let (file, why) = self.at.unread.as_ref()?;
+        let folder = resolved(folder);
+        let other = folder.strip_prefix(resolved(&self.at.home)).is_ok_and(|rel| rel != Path::new(".cache"));
+        let (folder, file) = (self.short(&folder), self.short(file));
+        other.then(|| {
+            format!("{folder} is left alone: your own files may be in it, as {file}, which says where they are, cannot be read ({why})")
+        })
     }
 
     /// What the cache folder holds that is no cache. One outside the home folder is refused for that already.
@@ -457,6 +561,8 @@ impl<'a> Home<'a> {
     /// names after its own caches ("GPUCache", "steamapps/shadercache"). Among a person's own files such a name may be the
     /// person's, so there they are left alone. What is named from the home folder is where programs have it whatever the
     /// variables say.
+    ///
+    /// When it cannot be read where the person's own files are, only the usual folders count.
     fn mixed(&self, f: &Folder) -> Option<String> {
         let usual = [".config", ".local/share"].iter().any(|u| resolved(&f.set) == resolved(&self.at.home).join(u));
         let own = |what| what == Holds::Own;
@@ -467,6 +573,7 @@ impl<'a> Home<'a> {
             _ => ("", None),
         };
         let set = what.map(|what| self.also(&f.set, role, what));
+        let set = set.or_else(|| self.may_hold(&f.set).filter(|_| !usual && f.base != Base::Home));
         set.or_else(|| Some(self.also(&f.path, "", self.holds(&f.path, |_| true)?)))
     }
 
@@ -554,7 +661,7 @@ impl<'a> Home<'a> {
     fn items(&mut self, kind: Kind, pc: &Computer, running: &Running, go: &mut dyn FnMut() -> bool) -> Result<Vec<Item>, Stopped> {
         let mut items = Vec::new();
         // the files with names elsewhere, of each item of the trash or of Downloads
-        let mut shares = Vec::new();
+        let mut shares: Vec<Vec<(FileId, Names)>> = Vec::new();
         match kind {
             Kind::Caches | Kind::Shaders => {
                 for app in kind.apps().iter().filter(|a| a.programs.is_empty() || (pc.installed)(a)) {
@@ -588,6 +695,11 @@ impl<'a> Home<'a> {
                 }
             }
             Kind::Downloads => {
+                if let (None, Some((file, why))) = (&self.at.downloads, &self.at.unread) {
+                    let file = self.short(file);
+                    self.refused
+                        .insert(format!("Old downloads are not looked for: {file}, which says where they are, cannot be read ({why})"));
+                }
                 let Some(path) = self.at.downloads.clone() else { return Ok(items) };
                 let dir = self.folder(&path);
                 for name in dir.as_ref().and_then(|d| d.names().ok()).unwrap_or_default() {
@@ -600,19 +712,19 @@ impl<'a> Home<'a> {
                 }
             }
         }
-        together(&mut items, &shares);
+        together(&mut items, shares);
         items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));
         Ok(items)
     }
 }
 
-/// Items that share files with each other and with nothing else: one of them alone gives nothing back for these, all of them do, so
-/// each is "at least" its size.
-fn together(items: &mut [Item], shares: &[Vec<(FileId, Names)>]) {
+/// Gives the items the files they share with each other and with nothing else.
+fn together(items: &mut [Item], shares: Vec<Vec<(FileId, Names)>>) {
     let mut met: HashMap<FileId, u64> = HashMap::new();
     shares.iter().flatten().for_each(|(id, names)| *met.entry(*id).or_default() += names.met);
-    for (item, files) in items.iter_mut().zip(shares) {
-        item.partial |= files.iter().any(|(id, names)| met[id] == names.all);
+    for (item, mut files) in items.iter_mut().zip(shares) {
+        files.retain(|(id, names)| met[id] == names.all);
+        item.shares = files;
     }
 }
 
@@ -690,7 +802,8 @@ pub struct Outcome {
     pub kind: Kind,
     /// The room given back.
     pub freed: u64,
-    /// What went to the trash: its room comes back when the trash is emptied.
+    /// How many things went to the trash, and their room: it comes back when the trash is emptied.
+    pub moved: usize,
     pub trashed: u64,
     /// Apps that ran, so their caches were left out.
     pub left_out: Vec<String>,
@@ -701,7 +814,7 @@ pub struct Outcome {
 
 impl Outcome {
     pub fn new(kind: Kind) -> Outcome {
-        Outcome { kind, freed: 0, trashed: 0, left_out: Vec::new(), failed: Vec::new(), failed_count: 0 }
+        Outcome { kind, freed: 0, moved: 0, trashed: 0, left_out: Vec::new(), failed: Vec::new(), failed_count: 0 }
     }
 
     fn fail(&mut self, line: String) {
@@ -841,11 +954,12 @@ fn trash_downloads(
         Ok(b) => b,
         Err(line) => return o.fail(line),
     };
+    let mut gone: Vec<&Item> = Vec::new();
     for item in items {
         // another name of the same file was chosen too and has gone before it: that is no change, but one of its content is
         let unchanged = |is: &Meta| item.seen.is_some_and(|was| *is == was || touched.contains(&is.id) && is.same_content(&was));
         let moved = match old_download(&from, &item.id, now, touched, go) {
-            Err(Stopped) => return,
+            Err(Stopped) => break,
             Ok(Some((is, _))) if unchanged(&is) => {
                 let put = bin.put(&from, &item.id, &downloads.join(&item.id));
                 if put.is_ok() && is.shared() {
@@ -858,10 +972,11 @@ fn trash_downloads(
             Ok(_) => Err(io::Error::other(CHANGED)),
         };
         match moved {
-            Ok(()) => o.trashed += item.bytes,
+            Ok(()) => gone.push(item),
             Err(e) => o.fail(format!("{}: {}", item.name(), not_trashed(&e))),
         }
     }
+    (o.moved, o.trashed) = (gone.len(), sum(gone).0);
 }
 
 #[cfg(test)]

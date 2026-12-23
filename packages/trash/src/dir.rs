@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 /// Folders nested deeper than this are left alone: every level holds a handle and a part of the stack.
@@ -19,7 +19,7 @@ const DEPTH: usize = 400;
 /// How many entries that could not be removed are named; the rest are counted.
 const NAMED: usize = 50;
 
-/// A file whatever its names are: its drive and its number on it.
+/// A file or folder whatever its names are: its drive and its number on it, as `MetadataExt` has them (`dev`, `ino`).
 pub type FileId = (u64, u64);
 
 /// What stays when a folder is emptied or measured: paths in it, `*` for any one name.
@@ -106,6 +106,7 @@ pub fn why(e: &io::Error) -> String {
         Some(libc::ELOOP) => "it is a link to somewhere else".into(),
         Some(libc::EXDEV) => "another drive is mounted there".into(),
         Some(libc::ENOTDIR) => "it is not a folder".into(),
+        Some(libc::EISDIR) => "it is a folder, not a file".into(),
         Some(libc::EACCES | libc::EPERM) => "permission denied".into(),
         Some(libc::EBUSY) => "it is in use".into(),
         Some(libc::EROFS) => "the drive can only be read".into(),
@@ -179,6 +180,11 @@ impl Dir {
         Ok(self)
     }
 
+    /// What the folder itself is.
+    pub fn id(&self) -> io::Result<FileId> {
+        std::fs::metadata(self.me()).map(|m| (m.dev(), m.ino()))
+    }
+
     /// The names in it, byte for byte.
     pub fn names(&self) -> io::Result<Vec<OsString>> {
         std::fs::read_dir(self.me())?.map(|e| e.map(|e| e.file_name())).collect()
@@ -204,7 +210,7 @@ impl Dir {
             file: kind == libc::S_IFREG,
             bytes: s.stx_blocks * 512,
             links: s.stx_nlink.into(),
-            id: (u64::from(s.stx_dev_major) << 32 | u64::from(s.stx_dev_minor), s.stx_ino),
+            id: (libc::makedev(s.stx_dev_major, s.stx_dev_minor), s.stx_ino),
             born: if born { (s.stx_btime.tv_sec, s.stx_btime.tv_nsec) } else { (0, 0) },
             changed: s.stx_mtime.tv_sec.max(s.stx_ctime.tv_sec),
             modified: s.stx_mtime.tv_sec,
@@ -258,7 +264,7 @@ impl Dir {
     /// Gives the owner's rights on this folder back, when it is this user's: Windows does so for read-only items too.
     fn own(&self) -> io::Result<()> {
         let m = std::fs::metadata(self.me())?;
-        let owner = std::os::unix::fs::MetadataExt::uid(&m);
+        let owner = m.uid();
         // SAFETY: always succeeds
         if owner != unsafe { libc::geteuid() } {
             return Err(io::Error::new(
@@ -467,11 +473,12 @@ pub struct Tally {
     at: PathBuf,
 }
 
-/// The names of a file: how many were met, of how many it has.
+/// The names of a file: how many were met, of how many it has, and the room that comes back with the last of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Names {
     pub met: u64,
     pub all: u64,
+    pub bytes: u64,
 }
 
 impl Tally {
@@ -511,7 +518,7 @@ impl Tally {
             if m.shared() {
                 // counted once, and only when all its names are in here: else removing this gives nothing back
                 let names = self.links.entry(m.id).or_default();
-                *names = Names { met: names.met + 1, all: m.links };
+                *names = Names { met: names.met + 1, all: m.links, bytes: m.bytes };
                 if names.met != names.all {
                     return true;
                 }

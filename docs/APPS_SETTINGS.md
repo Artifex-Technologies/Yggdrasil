@@ -579,19 +579,29 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     right before its cache goes. An app counts as open when a systemd scope of its own runs or a program of its name does, also
     one that goes under another name (`npm install x`, `python3 -m pip`).
   - **The bar at the bottom** says what is gained. Old downloads are not part of that: they go to the trash, and their room comes
-    back when the trash is emptied. Clean up asks first, with every app and file by name; exactly that list goes, and something
-    that changed since it was shown stays. Then the page says what was freed, what was left out, and what could not be removed
-    and why.
+    back when the trash is emptied. Clean up asks first, with every app and file by name, and only what is in that list goes. A
+    download that changed since it was shown stays. In the trash a thing goes also when something in it changed since, but another
+    thing that got its name stays. An app's cache goes as it is when its turn comes. Then the page says what was freed, how many
+    things were moved to the trash, what was left out, and what could not be removed and why.
+  - **A tick is for one thing**, not for its name: another thing that gets the name is not ticked. A cleaning takes all ticks of
+    the trash and the old downloads away.
   - **Counting** runs in the background at the lowest priority, waits while a game runs ([GAME_TIME.md](GAME_TIME.md)) and ends
-    when the page is left. A cleaning that was confirmed goes on, and its result is there when the page is opened again. Sizes are
-    what the disk gives back: blocks, and a file with several names counts once, and only when all its names go ("at least" when
-    they are in several things of one list).
+    when the page is left. A cleaning that was confirmed goes on when the page is left, and its result is there when the page is
+    opened again. Settings has to stay open until it is done: closing the window ends the cleaning half way. Sizes are what the
+    disk gives back: blocks, and a file with several names counts once, and only when all its names go. When its names are in
+    several things of one list, each of these is "at least" its size, and with all of them ticked the sum is known.
   - **What may go is a fixed list** in the program (packages/cleanup, `src/apps.rs`), of installed apps only. Where an app keeps
-    other things beside its cache, only the cache's own folders are in it: Spotify's sign-in and offline songs stay, as do VS
-    Code's settings, and yay's list of the commits its `-git` packages were built from. Links are never followed and other drives
-    never entered: a cache folder that is a link, lies outside the home folder or may not be read is left alone, and the page says
-    so. So is one that is not only a cache: when a variable such as `XDG_CACHE_HOME` points at the settings, at apps' data or at
-    your own files, and when there is a browser profile in it, wherever it is.
+    other things beside its cache, only the cache's own folders are in it: VS Code's settings stay, as do yay's list of the
+    commits its `-git` packages were built from, and the history (`.git`) of yay's and paru's clones with your own commits to a
+    PKGBUILD. Spotify is not in the list: songs downloaded for offline listening may be in its cache folder. Links are never
+    followed and other drives never entered: a cache folder that is a link, lies outside the home folder or may not be read is left
+    alone, and the page says so. So is one that is not only a cache: when a variable such as `XDG_CACHE_HOME` points at the
+    settings, at apps' data or at your own files, also by another path of the same folder, and when there is a file of a browser
+    profile at its top or up to two folders deep in it. When `user-dirs.dirs`, which says where your own folders are, is there and
+    cannot be read, or has a line that is not understood, `~/.cache` is the only cache folder that counts, and old downloads are
+    not looked for.
+  - **yay and paru** fetch and build a package's folder again, but not what I put there by hand: a source file beside a PKGBUILD,
+    or a change to it that was not committed, goes with the rest.
   - The trash is emptied by the code Minos uses (packages/trash), and what goes to it from here can be put back in Minos, under its
     whole name too when that was too long for the trash.
   - Code: `src/cleanup_ui.rs` and packages/cleanup ([README](../packages/cleanup/README.md)).

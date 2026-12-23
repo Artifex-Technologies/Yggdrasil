@@ -500,5 +500,32 @@ fn the_same_thing_is_told_from_another_of_its_name() {
     let real = fs::metadata(&f).unwrap();
     let is = at.meta(n("f")).unwrap();
     use std::os::unix::fs::MetadataExt;
-    assert_eq!((is.id.1, is.bytes, is.changed), (real.ino(), real.blocks() * 512, real.mtime().max(real.ctime())));
+    assert_eq!((is.id, is.bytes, is.changed), ((real.dev(), real.ino()), real.blocks() * 512, real.mtime().max(real.ctime())));
+    // a folder is the same by its own handle and by its name in the one above it
+    fs::create_dir(t.0.join("sub")).unwrap();
+    assert_eq!(t.dir("sub").id().unwrap(), at.meta(n("sub")).unwrap().id);
+}
+
+/// 400 folders in each other go; what is in a folder deeper than that stays, and is named.
+#[test]
+fn folders_nested_too_deep_stay_and_are_named() {
+    let t = Tmp::new("deep");
+    let bin = Bin::make(t.dir("").make(Path::new("Trash")).unwrap()).unwrap();
+    for (item, levels) in [("fits", 400), ("deep", 401)] {
+        let mut at = t.dir("Trash/files").make(Path::new(item)).unwrap();
+        for _ in 1..levels {
+            at = at.make(n("d").as_ref()).unwrap();
+        }
+        at.write_new(n("f"), b"x").unwrap();
+        let mut go = || true;
+        let mut s = Sweep::new(&mut go);
+        assert_eq!(bin.remove(n(item), &mut s), item == "fits");
+        assert_eq!(
+            s.left.iter().map(|l| l.why.as_str()).collect::<Vec<_>>(),
+            if item == "fits" { vec![] } else { vec!["its folders are nested too deep"] }
+        );
+    }
+    let mut c = Tally::default();
+    assert!(c.add(&t.dir("Trash/files"), n("deep"), &mut || true) && c.partial, "the size says that there is more");
+    assert_eq!(bin.names(), [n("deep")]);
 }

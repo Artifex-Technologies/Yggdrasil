@@ -30,15 +30,25 @@ let done = clean(&at, &computer, &chosen, &stop); // what was freed, left out, a
     name them and as they usually are), `~/.var/app`, or one of the person's own folders (those in `user-dirs.dirs` and the usual
     ones). The same goes for a Flatpak's own cache folder. Of the settings and the data folder only parts go that apps name after
     their own caches (`GPUCache`, `steamapps/shadercache`), and none when a variable puts that folder among a person's own files.
+    Folders are compared by their paths and by what they are (the drive and the number on it of the folder and of each one above
+    it), as a home folder can have two paths: `/home` is a link to `/var/home` on some systems (`src/way.rs`). Folders on network
+    drives are not looked at for this, as one that does not answer would hold the count up.
+  - `user-dirs.dirs` is read in the one form it has, byte for byte: `XDG_MUSIC_DIR="$HOME/Music"`, or a whole path in the quotes.
+    When it is there and cannot be read, or has a line in another form (the shell would read `~/Music` or another variable too),
+    it is not known where all of the person's own folders are: then `~/.cache` is the only cache folder that counts, settings and
+    data folders count only in their usual places, and Downloads is not guessed. The reason is told, with the number of the line.
   - By what is in it: a folder with a file in it that only a browser's profile has (`Login Data`, `prefs.js` and the like), at its
     top or up to two folders deep, or with pip's, yay's or paru's settings at its top, is left alone. This is looked at again right
     before the folder is emptied.
 - **What an app does not make again.** yay's `vcs.json`, the commit each `-git` package was built from, stays, as does the same
-  list of a paru before 2.0 (`devel.json`), and in paru's clones their history (`.git`), which holds the person's own changes to a
-  PKGBUILD when paru's `SaveChanges` is on.
+  list of a paru before 2.0 (`devel.json`). So does the history (`.git`) of yay's and paru's clones: it holds the person's own
+  commits to a PKGBUILD, which yay merges into each update, and which paru makes itself when its `SaveChanges` is on. Both take
+  the files of a clone out of it again. Spotify is not in the list at all: its sign-in is in its cache folder, and it is not known
+  whether the songs downloaded for offline listening are there too.
 - **Change while it runs.** Something gone meanwhile is passed over. An item of the trash that is another thing than the one that
-  was counted stays, and so does a download that is another or that changed. Whether an app runs is looked at again right before its
-  cache goes: by its scope, and by the names its processes go under (`npm install x` as one word, `pip3.13`, `python3 -m pip`).
+  was counted stays; one that only changed goes. A download that is another one or that changed stays. Whether an app runs is
+  looked at again right before its cache goes: by its scope, and by the names its processes go under (`npm install x` as one word,
+  `pip3.13`, `python3 -m pip`).
 - **What it may not read.** A cache, trash or Downloads folder that may not be read is left alone and named, and so is a cache with
   such a folder up to two folders deep: a profile could be in it. With one deeper in it, an app's size is "at least", and a
   download does not count as old. What could not be removed is told with the reason.
@@ -51,7 +61,8 @@ A download's age goes by the newest change of anything in it, of the content or 
 itself: a file unpacked or copied today with an old date is not old.
 
 A file with several names (hard links) gives its room back with the last of them. When all its names are in the trash, or all in
-Downloads, but in several items, each of these is shown as "at least" its size.
+Downloads, but in several items, each of these is shown as "at least" its size, and all of them together as what they give back
+(`sum`).
 
 ## Known limitations
 
@@ -61,9 +72,16 @@ Downloads, but in several items, each of these is shown as "at least" its size.
 - Only the home folder's own trash is looked at, not those of other drives, and a Downloads folder on another drive is left alone.
   From a Downloads folder that is a btrfs subvolume of its own nothing can be moved to the trash; the page says so.
 - An app started with its profile more than two folders deep in its cache folder is not told from a cache.
+- Of yay's and paru's clones only the history stays: a source file that was fetched by hand and put beside a PKGBUILD goes with the
+  rest, and so does a change to a PKGBUILD that was not committed.
+- A folder nested more than 400 levels deep is not deleted from the trash or from a cache, and neither are the folders it is in. It
+  is named with that reason. The same goes for Minos, which empties the trash with the same code.
+- A cache, settings, data or Downloads folder that a variable or `user-dirs.dirs` names by another path of the home folder than the
+  one in `HOME` counts as outside the home folder, and is left alone.
 
 ## Tests
 
 `cargo test` builds a made-up home folder and a made-up `/proc` in the temporary folder. There is no way for it to reach the real
-home folder: the places are always given. Two tests need a drive that is full: they run again in a user namespace of their own
-with a small `tmpfs` as their temporary folder, and are left out where a user may not make one.
+home folder: the places are always given. Two tests need a drive that is full, and one a folder that is mounted twice: they run
+again in a user namespace of their own with a small `tmpfs` as their temporary folder, and are left out where a user may not make
+one. The test of the clones' history needs git, and is left out where there is none.

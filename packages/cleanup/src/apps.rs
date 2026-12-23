@@ -1,9 +1,12 @@
 //! Which folders are caches: a fixed list, in the program and nowhere else.
 //!
 //! Only what an app makes again by itself is here. Where an app keeps other things beside its cache, the parts that are cache
-//! are named one by one: Spotify has its sign-in and the songs kept for offline in `~/.cache/spotify`, and every Electron app
-//! its settings beside its caches in `~/.config`. Where it is the other way round, what stays is named: yay's list of the
-//! commits its packages were built from.
+//! are named one by one: every Electron app has its settings beside its caches in `~/.config`. Where it is the other way round,
+//! what stays is named: yay's list of the commits its packages were built from, and the history of its clones, which has the
+//! person's own commits.
+//!
+//! Spotify is not here: its `~/.cache/spotify` has its sign-in too, and it is not known whether the songs downloaded for offline
+//! listening are in the `Data` folder there.
 
 use yggdrasil_trash::dir::Keep;
 
@@ -54,8 +57,6 @@ macro_rules! app {
 /// What Electron keeps for itself beside an app's settings.
 const ELECTRON: &[&str] = &["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"];
 const VS_CODE: &[&str] = &["Cache", "CachedData", "CachedExtensionVSIXs", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"];
-const SPOTIFY: &[&str] =
-    &["Data", "Browser/Cache", "Browser/Code Cache", "Browser/GPUCache", "Browser/DawnGraphiteCache", "Browser/DawnWebGPUCache"];
 
 /// Browser and app caches.
 pub(crate) const CACHES: &[App] = &[
@@ -124,13 +125,6 @@ pub(crate) const CACHES: &[App] = &[
         Some("com.vscodium.codium"),
         [(Config, "VSCodium", VS_CODE)]
     ),
-    app!(
-        "Spotify",
-        ["spotify", "spotify-launcher", "com.spotify.Client"],
-        ["spotify", "spotify-launcher"],
-        Some("com.spotify.Client"),
-        [(Cache, "spotify", SPOTIFY)]
-    ),
     app!("Discord", ["discord", "com.discordapp.Discord"], ["discord"], Some("com.discordapp.Discord"), [(Config, "discord", ELECTRON)]),
     app!("Slack", ["slack", "com.slack.Slack"], ["slack"], Some("com.slack.Slack"), [(Config, "Slack", ELECTRON)]),
     app!("Obsidian", ["obsidian", "md.obsidian.Obsidian"], ["obsidian"], Some("md.obsidian.Obsidian"), [(Config, "obsidian", ELECTRON)]),
@@ -151,10 +145,10 @@ pub(crate) const CACHES: &[App] = &[
     app!("Claude", ["claude-desktop", "com.anthropic.Claude"], ["claude-desktop"], None, [(Config, "Claude", ELECTRON)]),
     app!("pip", [], ["pip", "pip3"], None, [(Cache, "pip", &[])]),
     app!("npm", [], ["npm", "npx"], None, [(Home, ".npm", &["_cacache"])]),
-    // the commit each -git package was built from, without which their updates are not seen
-    app!("yay", [], ["yay"], None, [(Cache, "yay", &[], &["vcs.json"])]),
-    // paru had the same list there before 2.0, and with "SaveChanges" on the clones' history has the person's own changes to the
-    // PKGBUILDs; paru takes a clone's files out of it again
+    // the commit each -git package was built from, without which their updates are not seen; and the clones' history: a changed
+    // PKGBUILD that the person committed there is merged into each update, and yay takes a clone's files out of it again
+    app!("yay", [], ["yay"], None, [(Cache, "yay", &[], &["vcs.json", "*/.git"])]),
+    // paru had the same list there before 2.0, and commits the person's changes in its clones itself with "SaveChanges" on
     app!("paru", [], ["paru"], None, [(Cache, "paru", &[], &["devel.json", "clone/*/.git", "clone/repo/*/.git"])]),
 ];
 

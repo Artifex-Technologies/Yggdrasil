@@ -5,8 +5,10 @@
 //!   trash, old downloads) is never ticked from the start; its lists have a tick for each thing.
 //! - The bar at the bottom says what is gained. Clean up asks with the whole list first, and exactly that list goes; afterwards the
 //!   page says what was freed, and what stayed and why.
+//! - A tick is for one thing, not for its name: another thing that gets the name is not ticked. A cleaning takes the ticks of
+//!   Yours to decide with it, as what it moves to the trash is a new thing there.
 //! - Counting runs on a thread of the lowest priority, waits while a game runs, and ends when the page is left. A cleaning that was
-//!   confirmed goes on, and its result waits for the page.
+//!   confirmed goes on, and its result waits for the page; it ends half way when Settings is closed.
 //! - A fixture's list is made up, and nothing is removed then (fixture.rs). The tests never reach the real home folder: they get an
 //!   empty list, or bring a made-up home of their own.
 
@@ -51,12 +53,13 @@ struct Here {
     proc: PathBuf,
     installed: fn(&cleanup::App) -> bool,
     scopes: fn() -> Vec<String>,
+    now: fn() -> i64,
 }
 
 impl Here {
     fn new() -> Here {
         let places = Places::new(&appmgr::home(), |v| std::env::var_os(v));
-        Here { places, proc: "/proc".into(), installed, scopes: appmgr::running_units }
+        Here { places, proc: "/proc".into(), installed, scopes: appmgr::running_units, now: || jiff::Timestamp::now().as_second() }
     }
 
     fn with<T>(&self, f: impl FnOnce(&Computer) -> T) -> T {
@@ -67,7 +70,7 @@ impl Here {
             installed: &self.installed,
             scopes: &self.scopes,
             in_scope: &|id, units| !appmgr::units_of(id, units).is_empty(),
-            now: jiff::Timestamp::now().as_second(),
+            now: (self.now)(),
         })
     }
 }
@@ -131,6 +134,7 @@ struct Clean {
 /// The question before anything goes: what was ticked when it was asked, which is what goes.
 struct Ask {
     chosen: Vec<(Kind, Vec<Item>)>,
+    gain: String,
     lines: Vec<Line>,
     left_out: Option<String>,
 }
@@ -146,7 +150,8 @@ pub struct Panel {
     /// The count waits for a game to end.
     waits: bool,
     found: BTreeMap<Kind, Found>,
-    ticked: BTreeMap<Kind, BTreeSet<OsString>>,
+    /// What is ticked, by its name, as it was then.
+    ticked: BTreeMap<Kind, BTreeMap<OsString, Item>>,
     /// The kinds that were ticked from the start already: a later count leaves the ticks as they are.
     started: BTreeSet<Kind>,
     /// The kind whose list is open, and how much of it is drawn.
@@ -241,10 +246,10 @@ impl Panel {
         let first = self.started.insert(f.kind);
         let ticked = self.ticked.entry(f.kind).or_default();
         if first && matches!(f.kind, Kind::Caches | Kind::Previews) {
-            ticked.extend(f.items.iter().map(|i| i.id.clone()));
+            ticked.extend(f.items.iter().map(by_name));
         } else {
-            let there: BTreeSet<&OsStr> = f.items.iter().map(|i| i.id.as_os_str()).collect();
-            ticked.retain(|id| there.contains(id.as_os_str()));
+            let there: BTreeMap<&OsStr, &Item> = f.items.iter().map(|i| (i.id.as_os_str(), i)).collect();
+            ticked.retain(|id, was| there.get(id.as_os_str()).is_some_and(|i| i.same(was)));
         }
         self.found.insert(f.kind, f);
     }
@@ -296,12 +301,12 @@ impl Panel {
     }
 
     fn is_ticked(&self, kind: Kind, item: &Item) -> bool {
-        self.ticked.get(&kind).is_some_and(|t| t.contains(&item.id))
+        self.ticked.get(&kind).is_some_and(|t| t.contains_key(&item.id))
     }
 
     /// What goes when it is asked for now: what is ticked, without the apps that are open.
-    fn chosen(&self) -> Vec<(Kind, Vec<Item>)> {
-        let of = |k: Kind| self.items(k).iter().filter(|i| !i.open && self.is_ticked(k, i)).cloned().collect::<Vec<_>>();
+    fn chosen(&self) -> Vec<(Kind, Vec<&Item>)> {
+        let of = |k: Kind| self.items(k).iter().filter(|i| !i.open && self.is_ticked(k, i)).collect::<Vec<_>>();
         Kind::ALL.into_iter().map(|k| (k, of(k))).filter(|(_, items)| !items.is_empty()).collect()
     }
 
@@ -320,14 +325,14 @@ impl Panel {
     /// The click on a kind's tick: all of it, or nothing when all was ticked.
     fn flip(&mut self, kind: Kind) {
         let on = self.tick(kind) != Tick::On;
-        let ids = if on { self.items(kind).iter().map(|i| i.id.clone()).collect() } else { BTreeSet::new() };
-        self.ticked.insert(kind, ids);
+        let ticked = if on { self.items(kind).iter().map(by_name).collect() } else { BTreeMap::new() };
+        self.ticked.insert(kind, ticked);
     }
 
-    fn flip_item(&mut self, kind: Kind, id: OsString) {
+    fn flip_item(&mut self, kind: Kind, item: &Item) {
         let ticked = self.ticked.entry(kind).or_default();
-        if !ticked.remove(&id) {
-            ticked.insert(id);
+        if ticked.remove(&item.id).is_none() {
+            ticked.extend([by_name(item)]);
         }
     }
 
@@ -355,6 +360,8 @@ impl Panel {
             return;
         };
         self.count = None;
+        // what was ticked goes, and a download comes into the trash, maybe under the name of something ticked there
+        YOURS.iter().for_each(|k| drop(self.ticked.remove(k)));
         let (tx, done) = channel();
         let stop = Stop::default();
         let (here, stopped, ctx) = (here.clone(), stop.clone(), ctx.clone());
@@ -373,9 +380,10 @@ impl Panel {
         }
         let chosen = self.chosen();
         let (head, line) = match &self.clean {
-            Some(_) => ("Cleaning up\u{2026}".to_string(), "You can leave this page; it goes on.".to_string()),
+            Some(_) => ("Cleaning up\u{2026}".to_string(), "You can leave this page. Keep Settings open until it is done.".to_string()),
             None => gain(&chosen),
         };
+        let mut ask = false;
         let frame = egui::Frame::new().fill(pal.sidebar).inner_margin(Margin { left: 32, right: 26, top: 4, bottom: 6 });
         let shown = egui::Panel::bottom("free-up-space").frame(frame).show(ui, |ui| {
             let head = |ui: &mut egui::Ui| {
@@ -387,11 +395,7 @@ impl Panel {
                         c.stop.stop();
                     }
                 }
-                None => {
-                    if ui.add_enabled_ui(!chosen.is_empty(), |ui| ui::action(ui, pal, "Clean up")).inner.clicked() {
-                        self.ask = Some(self.question(chosen));
-                    }
-                }
+                None => ask = ui.add_enabled_ui(!chosen.is_empty(), |ui| ui::action(ui, pal, "Clean up")).inner.clicked(),
             };
             // as wide as the page's cards
             let width = ui.available_width().min(766.0);
@@ -399,21 +403,27 @@ impl Panel {
         });
         let top = shown.response.rect;
         ui.painter().hline(top.x_range(), top.top(), Stroke::new(1.0, pal.border));
+        if ask {
+            self.ask = Some(self.question());
+        }
     }
 
-    fn question(&self, chosen: Vec<(Kind, Vec<Item>)>) -> Ask {
+    fn question(&self) -> Ask {
+        let chosen = self.chosen();
         let mut lines = Vec::new();
         for (kind, items) in &chosen {
             let how = if *kind == Kind::Downloads { "to the trash" } else { "deleted" };
-            lines.push(Line::Kind(format!("{}, {how}: {}", title(*kind), amount(items))));
+            lines.push(Line::Kind(format!("{}, {how}: {}", title(*kind), amount(items.iter().copied()))));
             if *kind != Kind::Previews {
-                lines.extend(items.iter().map(|i| Line::Thing(i.name(), amount(std::slice::from_ref(i)))));
+                lines.extend(items.iter().map(|i| Line::Thing(i.name(), amount([*i]))));
             }
         }
         let open = |k: Kind| self.items(k).iter().filter(move |i| i.open && self.is_ticked(k, i));
         let open: Vec<String> = [Kind::Caches, Kind::Shaders].into_iter().flat_map(open).map(Item::name).collect();
         let left_out = (!open.is_empty()).then(|| format!("{} open and will be left out.", are(&open)));
-        Ask { chosen, lines, left_out }
+        let gain = gain(&chosen).0;
+        let chosen = chosen.into_iter().map(|(k, items)| (k, items.into_iter().cloned().collect())).collect();
+        Ask { chosen, gain, lines, left_out }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -450,11 +460,11 @@ impl Panel {
                 for (i, kind) in kinds.into_iter().enumerate() {
                     let items = self.items(kind);
                     // what is open does not go, so it does not count, unless there is nothing else
-                    let can: Vec<Item> = items.iter().filter(|i| !i.open).cloned().collect();
+                    let none = items.iter().all(|i| i.open);
                     let row = Row {
                         name: title(kind),
                         about: about(kind, items),
-                        size: amount(if can.is_empty() { items } else { &can }),
+                        size: amount(items.iter().filter(|i| none || !i.open)),
                         link: if YOURS.contains(&kind) { "Choose" } else { "View" },
                     };
                     let (ticked, opened) = tick_row(ui, pal, i == 0, &row, self.tick(kind));
@@ -520,7 +530,7 @@ impl Panel {
                 };
                 let name = item.name();
                 let link = if yours { "" } else { "View" };
-                let row = Row { name: &name, about, size: amount(std::slice::from_ref(item)), link };
+                let row = Row { name: &name, about, size: amount([item]), link };
                 let tick = match (item.open, self.is_ticked(kind, item)) {
                     (true, _) => Tick::Never,
                     (_, true) => Tick::On,
@@ -528,7 +538,7 @@ impl Panel {
                 };
                 let (ticked, opened) = ui.push_id(&item.id, |ui| tick_row(ui, pal, i == 0 && !yours, &row, tick)).inner;
                 if ticked {
-                    flip = Some(item.id.clone());
+                    flip = Some(item.clone());
                 }
                 if opened {
                     view = Some(item.folder.clone());
@@ -542,8 +552,8 @@ impl Panel {
         if flip_all {
             self.flip(kind);
         }
-        if let Some(id) = flip {
-            self.flip_item(kind, id);
+        if let Some(item) = flip {
+            self.flip_item(kind, &item);
         }
         if more > 0 {
             ui.add_space(8.0);
@@ -564,7 +574,7 @@ impl Panel {
             ui.set_width(440.0_f32.min(screen.x - 60.0));
             ui.label(RichText::new("Clean up?").size(18.0).strong());
             ui.add_space(4.0);
-            ui.add(egui::Label::new(gain(&ask.chosen).0 + ". This is what goes:").wrap());
+            ui.add(egui::Label::new(format!("{}. This is what goes:", ask.gain)).wrap());
             ui.add_space(8.0);
             let height = 22.0;
             let list = egui::Frame::new().stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(8));
@@ -632,6 +642,11 @@ fn line(ui: &mut egui::Ui, pal: &Palette, l: &Line, height: f32) {
     });
 }
 
+/// A tick for this thing.
+fn by_name(item: &Item) -> (OsString, Item) {
+    (item.id.clone(), item.clone())
+}
+
 fn waiting(ui: &mut egui::Ui, text: &str) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
@@ -666,15 +681,21 @@ fn result(ui: &mut egui::Ui, pal: &Palette, all: &[Outcome]) -> bool {
 fn told(all: &[Outcome]) -> (String, Vec<String>, Vec<String>) {
     let freed: u64 = all.iter().map(|o| o.freed).sum();
     let trashed: u64 = all.iter().map(|o| o.trashed).sum();
-    let head = match (freed, trashed) {
-        (0, 0) => "Nothing was freed".to_string(),
-        (0, t) => format!("{} moved to the trash", size(t)),
-        (f, _) => format!("{} freed", size(f)),
-    };
+    let moved: u64 = all.iter().map(|o| o.moved as u64).sum();
+    let to_trash = (moved > 0).then(|| format!("{} moved to the trash", things(moved)));
     let mut lines = Vec::new();
+    let head = match (freed, to_trash) {
+        (0, None) => "Nothing was freed".to_string(),
+        (0, Some(to_trash)) => to_trash,
+        (f, to_trash) => {
+            lines.extend(to_trash.map(|t| t + "."));
+            format!("{} freed", size(f))
+        }
+    };
+    // none for a second name of a file whose first one stays where it is
     if trashed > 0 {
-        let what = if freed > 0 { format!("{} moved to the trash. Its", size(trashed)) } else { "Its".into() };
-        lines.push(format!("{what} room comes back when the trash is emptied."));
+        let they = if moved == 1 { "It gives" } else { "They give" };
+        lines.push(format!("{they} {} back when the trash is emptied.", size(trashed)));
     }
     let open: Vec<String> = all.iter().flat_map(|o| o.left_out.clone()).collect();
     if !open.is_empty() {
@@ -701,39 +722,49 @@ fn things(n: u64) -> String {
 }
 
 /// The bar's two lines for what is ticked. What goes to the trash gives no room back yet, so it is no gain.
-fn gain(chosen: &[(Kind, Vec<Item>)]) -> (String, String) {
+fn gain(chosen: &[(Kind, Vec<&Item>)]) -> (String, String) {
     let (trash, gone): (Vec<_>, Vec<_>) = chosen.iter().partition(|(k, _)| *k == Kind::Downloads);
-    let all = |of: &[&(Kind, Vec<Item>)]| amount(&of.iter().flat_map(|(_, i)| i.clone()).collect::<Vec<_>>());
+    let all = |of: &[&(Kind, Vec<&Item>)]| cleanup::sum(of.iter().flat_map(|(_, items)| items.iter().copied()));
+    let trashed = || format!("{} go to the trash", least(all(&trash)));
+    let gained = || match all(&gone) {
+        (sum, false) => format!("You gain about {}", size(sum)),
+        more => format!("You gain {}", least(more)),
+    };
     let head = match (gone.is_empty(), trash.is_empty()) {
         (true, true) => return ("Nothing is ticked".into(), "Tick what may go.".into()),
-        (true, false) => format!("{} go to the trash", all(&trash)),
-        (false, true) => format!("You gain about {}", all(&gone)),
-        (false, false) => format!("You gain about {}, and {} go to the trash", all(&gone), all(&trash)),
+        (true, false) => trashed(),
+        (false, true) => gained(),
+        (false, false) => format!("{}, and {}", gained(), trashed()),
     };
     let kinds = if chosen.len() == 1 { "1 kind ticked".into() } else { format!("{} kinds ticked", chosen.len()) };
     (head, format!("{kinds}. You see the list once more before anything is deleted."))
 }
 
 /// What some items take together.
-fn amount(items: &[Item]) -> String {
-    let sum = size(items.iter().map(|i| i.bytes).sum());
-    if items.iter().any(|i| i.partial) {
-        format!("at least {sum}")
+fn amount<'a>(items: impl IntoIterator<Item = &'a Item>) -> String {
+    least(cleanup::sum(items))
+}
+
+/// A sum, and whether it may be more.
+fn least((sum, more): (u64, bool)) -> String {
+    if more {
+        format!("at least {}", size(sum))
     } else {
-        sum
+        size(sum)
     }
 }
 
 /// The grey line of a kind.
 fn about(kind: Kind, items: &[Item]) -> String {
-    let names = |open: bool| -> Vec<String> { items.iter().filter(|i| i.open == open).map(Item::name).collect() };
-    let left = match (names(true), names(false).is_empty()) {
+    let open: Vec<String> = items.iter().filter(|i| i.open).map(Item::name).collect();
+    let all_open = open.len() == items.len();
+    let left = match (open, all_open) {
         (o, _) if o.is_empty() => String::new(),
         (o, true) => format!("{} open: close {} to clear this.", are(&o), if o.len() == 1 { "it" } else { "them" }),
         (o, false) => format!("{} open and will be left out.", are(&o)),
     };
     match kind {
-        Kind::Caches if names(false).is_empty() => left,
+        Kind::Caches if all_open => left,
         Kind::Caches => {
             let all: Vec<String> = items.iter().map(Item::name).collect();
             format!("{}. {left}", listed(&all)).trim_end().to_string()
@@ -1008,7 +1039,7 @@ mod tests {
         for text in [
             "Quick cleanup \u{b7} made again by itself when needed",
             "Browser and app caches",
-            "Vivaldi, VS Code, Spotify and 4 more. Vivaldi is open and will be left out.",
+            "Vivaldi, VS Code, Firefox and 4 more. Vivaldi is open and will be left out.",
             "11.4 GB",
             "Picture previews",
             "212 MB",
@@ -1074,10 +1105,10 @@ mod tests {
         assert!(has(&r.frame(vec![]), "You gain about 16.5 GB"));
         // and an app opened meanwhile does not
         let (tx, look) = channel();
-        tx.send(["Vivaldi", "VS Code", "Spotify", "yay", "npm", "pip", "Discord"].into()).unwrap();
+        tx.send(["Vivaldi", "VS Code", "Firefox", "yay", "npm", "pip", "Discord"].into()).unwrap();
         r.panel.look = Some(look);
         let t = r.frame(vec![]);
-        assert!(has(&t, "Vivaldi, VS Code, Spotify and 4 more are open: close them to clear this."), "{t:?}");
+        assert!(has(&t, "Vivaldi, VS Code, Firefox and 4 more are open: close them to clear this."), "{t:?}");
         assert!(has(&t, "Nothing is ticked") && r.panel.tick(Kind::Caches) == Tick::Never);
     }
 
@@ -1157,7 +1188,7 @@ mod tests {
         );
         r.click(at(&t, "Vivaldi"));
         assert_eq!(r.panel.tick(Kind::Caches), Tick::On);
-        r.click(at(&t, "Spotify"));
+        r.click(at(&t, "Firefox"));
         assert_eq!(r.panel.tick(Kind::Caches), Tick::Some);
         assert!(has(&r.frame(vec![]), "You gain about 7.7 GB"));
     }
@@ -1174,13 +1205,13 @@ mod tests {
         assert_eq!(rows(&mut r), 401);
         // all of them go when all are ticked, and the question has a line for each
         r.panel.flip(Kind::Trash);
-        assert_eq!(r.panel.question(r.panel.chosen()).lines.len(), 451);
+        assert_eq!(r.panel.question().lines.len(), 451);
     }
 
     #[test]
     fn every_row_tick_and_button_has_a_name() {
         let mut r = Rig::made_up(example());
-        r.panel.flip_item(Kind::Trash, "Draft.odt".into());
+        r.panel.flip_item(Kind::Trash, &Item::new("Draft.odt", 0, ""));
         let mut boxes: Vec<_> = r.tree().into_iter().filter(|n| n.0 == Role::CheckBox).map(|n| (n.1, n.3)).collect();
         boxes.sort_by(|a, b| a.0.cmp(&b.0));
         let want = [
@@ -1288,7 +1319,18 @@ mod tests {
 
         fn here(&self) -> Arc<Here> {
             let places = Places::new(&self.0.join("home"), |_| None);
-            Arc::new(Here { places, proc: self.0.join("proc"), installed: |_| false, scopes: Vec::new })
+            // 91 days from now, when what is made here is an old download
+            let now = || jiff::Timestamp::now().as_second() + 91 * 86_400;
+            Arc::new(Here { places, proc: self.0.join("proc"), installed: |_| false, scopes: Vec::new, now })
+        }
+
+        /// A new file: another one than any that had this name before.
+        fn file(&self, rel: &str, bytes: usize) -> PathBuf {
+            let (new, at) = (self.0.join("new"), self.0.join("home").join(rel));
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&new, vec![b'x'; bytes]).unwrap();
+            std::fs::rename(new, &at).unwrap();
+            at
         }
 
         fn has(&self, rel: &str) -> bool {
@@ -1334,6 +1376,133 @@ mod tests {
         assert!(!home.has(".local/share/Trash/files/old") && has(&t, "There is nothing to clean up here."), "{t:?}");
     }
 
+    fn confirmed(r: &mut Rig) -> Texts {
+        let t = r.frame(vec![]);
+        r.click(confirm(&t));
+        r.until(|p| p.result.is_some() && p.count.is_none())
+    }
+
+    /// What changes between the question and the click: nothing is added to the list, and another thing of a listed name stays.
+    #[test]
+    fn exactly_what_the_question_listed_goes() {
+        let home = Home::new("listed");
+        for f in ["Trash/files/first", "Trash/files/swapped", "Trash/files/not ticked"] {
+            home.file(&format!(".local/share/{f}"), 9000);
+        }
+        for f in ["Downloads/first", "Downloads/swapped"] {
+            home.file(f, 9000);
+        }
+        let mut r = Rig::new(Source::Here(home.here()));
+        r.until(|p| p.count.is_none());
+        r.panel.flip(Kind::Trash);
+        r.panel.flip(Kind::Downloads);
+        r.panel.flip_item(Kind::Trash, &Item::new("not ticked", 0, ""));
+        let t = r.frame(vec![]);
+        r.click(at(&t, "Clean up"));
+        let thing = |l: &Line| match l {
+            Line::Thing(name, _) => Some(name.clone()),
+            Line::Kind(_) => None,
+        };
+        let listed: Vec<String> = r.panel.ask.iter().flat_map(|a| a.lines.iter().filter_map(thing)).collect();
+        assert_eq!(listed, ["first", "old", "swapped", "first", "swapped"]);
+        // new things, other things under listed names, a new count, and other ticks, all behind the question
+        for f in [".local/share/Trash/files/new", ".local/share/Trash/files/swapped", "Downloads/new", "Downloads/swapped"] {
+            home.file(f, 9000);
+        }
+        r.panel.recount(&r.ctx.clone());
+        r.until(|p| p.count.is_none());
+        r.panel.flip(Kind::Trash);
+        assert!(r.panel.chosen().iter().any(|(k, items)| *k == Kind::Trash && items.len() == 5), "all are ticked now");
+        confirmed(&mut r);
+        let failed: Vec<_> = r.panel.result.as_ref().unwrap().iter().flat_map(|o| o.failed.clone()).collect();
+        assert_eq!(failed, ["swapped: it changed since it was shown, so it stays"; 2]);
+        let there = |dir: &str| {
+            let names = std::fs::read_dir(home.0.join("home").join(dir)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+            names.collect::<BTreeSet<String>>()
+        };
+        // the first in the trash is the download that was moved there
+        assert_eq!(there(".local/share/Trash/files"), ["first", "new", "not ticked", "swapped"].map(String::from).into());
+        assert_eq!(there("Downloads"), ["new", "swapped"].map(String::from).into());
+        assert!(!home.has(".cache/thumbnails/large"));
+        assert_eq!((r.panel.tick(Kind::Trash), r.panel.tick(Kind::Downloads)), (Tick::Off, Tick::Off), "also of what was ticked and stays");
+    }
+
+    /// A tick is for a thing, not for its name.
+    #[test]
+    fn no_tick_passes_to_another_thing() {
+        let home = Home::new("ticks");
+        for f in [".local/share/Trash/files/a.iso", ".local/share/Trash/files/b", "Downloads/a.iso", "Downloads/c"] {
+            home.file(f, 9000);
+        }
+        let mut r = Rig::new(Source::Here(home.here()));
+        r.until(|p| p.count.is_none());
+        r.panel.flip(Kind::Trash);
+        r.panel.flip(Kind::Downloads);
+        let ticked =
+            |r: &Rig, kind| r.panel.chosen().iter().filter(|c| c.0 == kind).flat_map(|c| c.1.iter().map(|i| i.name())).collect::<Vec<_>>();
+        assert_eq!(
+            (ticked(&r, Kind::Trash), ticked(&r, Kind::Downloads)),
+            (vec!["a.iso".into(), "b".into(), "old".into()], vec!["a.iso".into(), "c".into()])
+        );
+        // counted again without a cleaning: b changed and is the same thing, a.iso in the trash and c are others now, old is gone
+        std::fs::write(home.0.join("home/.local/share/Trash/files/b"), "less").unwrap();
+        home.file(".local/share/Trash/files/a.iso", 9000);
+        home.file("Downloads/c", 9000);
+        std::fs::remove_file(home.0.join("home/.local/share/Trash/files/old")).unwrap();
+        r.panel.recount(&r.ctx.clone());
+        r.until(|p| p.count.is_none());
+        assert_eq!((ticked(&r, Kind::Trash), ticked(&r, Kind::Downloads)), (vec!["b".to_string()], vec!["a.iso".to_string()]));
+        // a cleaning: the download gets the name that was ticked in the trash
+        r.panel.flip(Kind::Trash);
+        let t = r.frame(vec![]);
+        r.click(at(&t, "Clean up"));
+        confirmed(&mut r);
+        assert!(home.has(".local/share/Trash/files/a.iso") && !home.has("Downloads/a.iso") && !home.has(".local/share/Trash/files/b"));
+        assert_eq!((r.panel.items(Kind::Trash).len(), r.panel.tick(Kind::Trash), r.panel.tick(Kind::Downloads)), (1, Tick::Off, Tick::Off));
+    }
+
+    /// Two names of one file in the trash: with both ticked it is known what comes back, with one of them it is not.
+    #[test]
+    fn a_sum_that_is_known_is_said_as_it_is() {
+        let home = Home::new("sum");
+        let file = home.file(".local/share/Trash/files/a", 9000);
+        std::fs::hard_link(&file, file.with_file_name("b")).unwrap();
+        std::fs::remove_file(file.with_file_name("old")).unwrap();
+        std::fs::remove_dir_all(home.0.join("home/.cache")).unwrap();
+        let mut r = Rig::new(Source::Here(home.here()));
+        let t = r.until(|p| p.count.is_none());
+        assert!(has(&t, "13 kB"), "the trash as a whole: {t:?}");
+        r.panel.flip(Kind::Trash);
+        assert!(has(&r.frame(vec![]), "You gain about 13 kB"));
+        r.panel.open = Some(Kind::Trash);
+        let t = r.frame(vec![]);
+        assert_eq!(t.iter().filter(|(x, _)| x == "at least 0 kB").count(), 2, "{t:?}");
+        r.click(at(&t, "a"));
+        assert!(has(&r.frame(vec![]), "You gain at least 0 kB"));
+        r.click(at(&t, "a"));
+        r.click(at(&t, "Clean up"));
+        assert!(has(&confirmed(&mut r), "13 kB freed"));
+        // what goes to the trash is no gain, and one that is not known is "at least" there too
+        let mut part = Item::new("part", 21_000_000, "/");
+        part.partial = true;
+        let whole = Item::new("whole", 5_000_000, "/");
+        let head = |of: &[(Kind, Vec<&Item>)]| gain(of).0;
+        assert_eq!(head(&[(Kind::Caches, vec![&part, &whole])]), "You gain at least 26 MB");
+        let both = [(Kind::Previews, vec![&whole]), (Kind::Downloads, vec![&part])];
+        assert_eq!(head(&both), "You gain about 5 MB, and at least 21 MB go to the trash");
+    }
+
+    /// Asked in every frame, so with thousands of things in the trash nothing is copied for it.
+    #[test]
+    fn what_is_ticked_is_not_copied_to_add_it_up() {
+        let r = Rig::made_up(example());
+        let chosen = r.panel.chosen();
+        assert!(!chosen.is_empty());
+        for (kind, items) in chosen {
+            assert!(items.iter().all(|i| r.panel.items(kind).iter().any(|own| std::ptr::eq(own, *i))));
+        }
+    }
+
     #[test]
     fn counting_ends_when_the_page_is_left_and_waits_for_a_game() {
         let home = Home::new("left");
@@ -1373,6 +1542,10 @@ mod tests {
         app.cleanup.as_mut().unwrap().clean = Some(Clean { done, stop: Stop::default() });
         (app.page, app.free_up) = (Page::Sound, false);
         app.keep_cleanup(&ctx);
+        // closing the window would end it half way
+        let mut r = Rig { panel: app.cleanup.take().unwrap(), ctx: ctx.clone(), width: 800.0 };
+        assert!(has(&r.frame(vec![]), "You can leave this page. Keep Settings open until it is done."));
+        app.cleanup = Some(r.panel);
         tx.send(vec![Outcome { freed: 5_000_000, ..Outcome::new(Kind::Previews) }]).unwrap();
         app.keep_cleanup(&ctx);
         assert!(app.cleanup.is_some());
@@ -1388,15 +1561,29 @@ mod tests {
     #[test]
     fn the_result_says_what_stayed_and_why() {
         let mut caches = Outcome { freed: 2_000_000_000, left_out: vec!["Vivaldi".into()], ..Outcome::new(Kind::Caches) };
-        let downloads = Outcome { trashed: 1_200_000_000, ..Outcome::new(Kind::Downloads) };
+        let downloads = Outcome { moved: 3, trashed: 1_200_000_000, ..Outcome::new(Kind::Downloads) };
         let (head, lines, failed) = told(&[caches.clone(), downloads.clone()]);
         assert_eq!(head, "2.0 GB freed");
         assert_eq!(
             lines,
-            ["1.2 GB moved to the trash. Its room comes back when the trash is emptied.", "Vivaldi is open, so its cache was left out."]
+            [
+                "3 things moved to the trash.",
+                "They give 1.2 GB back when the trash is emptied.",
+                "Vivaldi is open, so its cache was left out."
+            ]
         );
         assert!(failed.is_empty());
-        assert_eq!(told(&[downloads]).0, "1.2 GB moved to the trash");
+        // there may be more in the trash: this is the room of what was moved
+        for (moved, head, line) in [
+            (3, "3 things moved to the trash", "They give 1.2 GB back when the trash is emptied."),
+            (1, "1 thing moved to the trash", "It gives 1.2 GB back when the trash is emptied."),
+        ] {
+            assert_eq!(told(&[Outcome { moved, ..downloads.clone() }]), (head.into(), vec![line.into()], vec![]));
+        }
+        // a second name of a file that stays where it is takes no room of its own, but it was moved
+        let link = Outcome { moved: 1, ..Outcome::new(Kind::Downloads) };
+        assert_eq!(told(std::slice::from_ref(&link)), ("1 thing moved to the trash".into(), vec![], vec![]));
+        assert_eq!(told(&[caches.clone(), link]).1[0], "1 thing moved to the trash.");
         caches.failed = (0..60).map(|i| format!("~/.cache/a/{i}: it belongs to root")).collect();
         caches.failed_count = 75;
         let (_, lines, failed) = told(&[caches]);
