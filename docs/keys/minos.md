@@ -333,6 +333,27 @@ drive it comes in later, and the tab, Properties or the bottom bar says so meanw
 thread as well. Code: `src/later.rs`, `ask_drive` in `src/main.rs`, `may_stall` in `src/places.rs`; tested with a drive that takes
 five seconds for every answer (`src/slow_tests.rs`).
 
+**A disk that a hibernated system has open** (YGG-560) is not opened. Such a system comes back with its disks as its memory knew
+them, so what changes on them meanwhile damages it, and opening a disk changes it. Before Minos opens one, it asks the operating
+system (`labyrinth-hibernated`, [CONTRACTS.md](../CONTRACTS.md); without that program nothing is asked), whatever opens it: a click,
+Minos itself when a drive is plugged in, or the panel's "Drive connected" notification (`minos --open-disk /dev/sdb1`). That can take
+some seconds. The status line says so, and the window goes on. When a system has it open, a pop-up says what to do: start that system
+and shut it down, then open the disk. When it cannot be told, the pop-up gives the reason and asks; Cancel has the keyboard, Esc is
+Cancel, and **Open anyway** opens it. That button counts once nothing was typed or clicked for 0.7 seconds, since the pop-up can come
+while you do something else; a click on another disk ends the question. When a drive is plugged in, Minos asks nothing: it opens the
+partitions that no hibernated system has open, and the status line says of the others that a click opens them, or why they stay
+closed. Until that is done the drive is not ejected or formatted. A disk that is mounted already is shown where it is, and one that
+was swapped for another while Minos asked is not opened. A partition that is encrypted, a part of an LVM or a RAID, or without a file
+system says so, without a question. A click on a drive that has more than one partition to open shows them.
+
+**Known limitations:** some hibernated systems cannot be seen, and then Minos opens the disk without a question: Windows, hibernated
+or shut down with its fast startup; a system on another disk that is encrypted, or in an LVM or a RAID, and not open; and any system
+on another disk, when the disk to open is a drive that can be unplugged. A disk that a hibernated system had open without naming it
+in its `/etc/fstab` cannot be told from one that is free. Labyrinth OS's docs/CONTRACTS.md has the whole list. Code:
+`src/hibernated.rs` (the question), `Device` in `src/devices.rs`, `src/diskask.rs` (the pop-up), `open_part` and `open_by_itself` in
+`src/main.rs`. Tests: `cargo test hibernated` and `cargo test disk_tests` (stand-ins for `pkexec`, `udisksctl` and `lsblk`;
+`MINOS_HIBERNATED` names another program, `MINOS_SYS_BLOCK` another list of disks).
+
 **Menu > Settings...** (Minos's own settings, in a window over Minos): where it
 opens, Browsing (search inside subfolders, show hidden items, and Proton Drive's file marks once Proton Drive was added), the
 see-through window and how solid it is, and a button to Settings > Cloud Storage. Each change is saved at once into the

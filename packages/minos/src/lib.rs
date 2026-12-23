@@ -15,6 +15,7 @@ pub mod foldersize;
 pub mod glob;
 pub mod grouping;
 pub mod held;
+pub mod hibernated;
 pub mod hidden;
 pub mod later;
 pub mod listing;

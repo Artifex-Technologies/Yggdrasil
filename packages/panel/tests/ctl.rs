@@ -1,8 +1,8 @@
-//! yggdrasil-panelctl, yggdrasil-mediakey and yggdrasil-mount-open with stand-ins for busctl, wpctl, findmnt, udisksctl and
-//! setsid on a PATH of their own: they must make the right calls (was tests/test_panel_scripts.py, for the shell scripts).
+//! yggdrasil-panelctl and yggdrasil-mediakey with stand-ins for busctl and wpctl on a PATH of their own: they must make the
+//! right calls (was tests/test_panel_scripts.py, for the shell scripts).
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 struct World {
@@ -18,7 +18,7 @@ impl World {
     }
 
     /// A stand-in NAME: writes "NAME ARGS" to the log, then runs BODY.
-    fn stub(&self, name: &str, body: &str) -> &World {
+    fn stub(&self, name: &str, body: &str) {
         let p = self.dir.join(name);
         let log = self.dir.join("calls.log");
         std::fs::write(&p, format!("#!/bin/sh\necho \"{name} $*\" >> '{}'\n{body}\n", log.display())).unwrap();
@@ -34,7 +34,6 @@ impl World {
             }
         }
         let _ = std::fs::remove_file(&log);
-        self
     }
 
     fn run(&self, prog: &str, args: &[&str]) -> (i32, Vec<String>, String) {
@@ -54,7 +53,6 @@ impl Drop for World {
 
 const PANELCTL: &str = env!("CARGO_BIN_EXE_yggdrasil-panelctl");
 const MEDIAKEY: &str = env!("CARGO_BIN_EXE_yggdrasil-mediakey");
-const MOUNT_OPEN: &str = env!("CARGO_BIN_EXE_yggdrasil-mount-open");
 
 #[test]
 fn panelctl_commands_are_panel_methods() {
@@ -149,23 +147,4 @@ fn mediakey_no_player_is_not_an_error() {
     let (rc, calls, _) = w.run(MEDIAKEY, &["next"]);
     assert_eq!(rc, 0);
     assert_eq!(calls, ["busctl --user list --no-legend"]);
-}
-
-#[test]
-fn mount_open_mounts_and_opens() {
-    let w = World::new("mount");
-    w.stub("findmnt", "exit 1").stub("udisksctl", "echo 'Mounted /dev/sdb1 at /run/media/me/Photos at home.'").stub("setsid", "");
-    let (rc, calls, _) = w.run(MOUNT_OPEN, &["/dev/sdb1"]);
-    assert_eq!(rc, 0);
-    assert_eq!(calls.last().map(String::as_str), Some("setsid -f minos /run/media/me/Photos at home"));
-}
-
-#[test]
-fn mount_open_refuses_bad_names() {
-    let w = World::new("bad");
-    for dev in ["sdb1", "/dev/sdb1;reboot", "/dev/a b", ""] {
-        let (rc, calls, _) = w.run(MOUNT_OPEN, &[dev]);
-        assert_eq!((rc, calls.len()), (2, 0), "{dev}");
-    }
-    assert!(Path::new(MOUNT_OPEN).exists());
 }

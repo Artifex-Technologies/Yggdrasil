@@ -2,9 +2,11 @@
 //! udisks2 (the session's own rights: no password for a USB drive), and starting the tools for partitioning and for making a
 //! bootable drive. Nothing here touches a disk the system lives on.
 
-use crate::places::Disk;
-use std::path::PathBuf;
+use crate::hibernated::{self, Doubt};
+use crate::places::{self, Disk};
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 /// What changes when a drive is plugged in, unplugged, opened or ejected: the block devices and their sizes, and the mount table.
 /// Cheap enough to read every couple of seconds (a small folder and one file in /proc).
@@ -42,23 +44,106 @@ fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// Mounts a partition (its device name, "sda1") and returns where it is now.
-pub fn mount(part: &str) -> Result<PathBuf, String> {
-    let out = run("udisksctl", &["mount", "--no-user-interaction", "-b", &format!("/dev/{part}")])?;
-    // "Mounted /dev/sda1 at /run/media/me/STICK"
-    out.trim()
-        .rsplit_once(" at ")
-        .map(|(_, p)| PathBuf::from(p.trim_end_matches('.')))
-        .ok_or_else(|| format!("udisksctl said: {}", out.trim()))
+/// A partition, or a disk without any, as it was when it was to be opened.
+pub struct Device {
+    node: PathBuf,
+    identity: String,
+}
+
+impl Device {
+    /// The one listed as `name`: "sda1".
+    pub fn named(name: &str) -> Result<Device, String> {
+        let node = node(Path::new("/dev"), name);
+        let identity = identity(&node).ok_or("it is not there any more")?;
+        Ok(Device { node, identity })
+    }
+
+    /// Where it is mounted, if it is.
+    pub fn mounted(&self) -> Option<PathBuf> {
+        let table = places::mountinfo();
+        let node = |source: &str| Path::new(source).canonicalize().unwrap_or_else(|_| source.into());
+        let here = places::mounts(&table).filter(|m| m.source.starts_with("/dev/") && node(m.source) == self.node);
+        here.map(|m| m.point).min_by_key(|p| p.components().count())
+    }
+
+    /// Opens it: where it is mounted already, else after the question whether a hibernated system has it open (hibernated.rs).
+    /// Returns that doubt, or how mounting it went.
+    pub fn open(&self) -> Result<Result<PathBuf, String>, Doubt> {
+        if let Some(at) = self.mounted() {
+            return Ok(Ok(at));
+        }
+        match hibernated::ask(&self.node) {
+            Ok(()) => Ok(self.mount()),
+            // of one that another window has mounted meanwhile nothing can be told either
+            Err(doubt) => self.mounted().map(Ok).ok_or(doubt),
+        }
+    }
+
+    /// Mounts it without a question, and returns where it is.
+    pub fn mount(&self) -> Result<PathBuf, String> {
+        // the look at another disk can have this one mounted for a moment, and the kernel refuses a second mount then
+        let mut again = hibernated::asks();
+        loop {
+            if identity(&self.node).as_ref() != Some(&self.identity) {
+                return Err("the drive was taken out".into());
+            }
+            if let Some(at) = self.mounted() {
+                return Ok(at);
+            }
+            match mount(&self.node) {
+                Err(_) if std::mem::take(&mut again) => std::thread::sleep(Duration::from_secs(1)),
+                done => return done,
+            }
+        }
+    }
+}
+
+/// The file in `dev` of the disk listed as `name`. An opened encrypted disk is listed by its name in /dev/mapper, which leads to one
+/// as /dev/dm-0.
+fn node(dev: &Path, name: &str) -> PathBuf {
+    let leads_to = |at: PathBuf| at.canonicalize().ok();
+    leads_to(dev.join(name)).or_else(|| leads_to(dev.join("mapper").join(name))).unwrap_or_else(|| dev.join(name))
+}
+
+fn mount(node: &Path) -> Result<PathBuf, String> {
+    let out = run("udisksctl", &["mount", "--no-user-interaction", "-b", &node.to_string_lossy()])?;
+    folder(&out).ok_or_else(|| format!("udisksctl said: {}", out.trim()))
+}
+
+/// The folder in "Mounted /dev/sda1 at /run/media/me/STICK", which an older udisksctl ends with a full stop.
+fn folder(said: &str) -> Option<PathBuf> {
+    let (_, at) = said.trim_end_matches('\n').strip_prefix("Mounted ")?.split_once(" at ")?;
+    Some(at.strip_suffix('.').filter(|_| !Path::new(at).is_dir()).unwrap_or(at).into())
+}
+
+/// What tells the disk of `node` from another one that gets its name later. None when there is no such disk.
+/// (`MINOS_SYS_BLOCK` names another folder than the kernel's, for tests.)
+fn identity(node: &Path) -> Option<String> {
+    identity_in(&std::env::var_os("MINOS_SYS_BLOCK").map_or_else(|| "/sys/class/block".into(), PathBuf::from), node)
+}
+
+fn identity_in(block: &Path, node: &Path) -> Option<String> {
+    let at = block.join(node.strip_prefix("/dev").ok()?.to_str()?.replace('/', "!"));
+    let number = std::fs::read_to_string(at.join("dev")).ok()?;
+    // the kernel counts the disks that come, since 5.15; a partition's folder is in that of its disk
+    let count = ["diskseq", "../diskseq"].iter().find_map(|f| std::fs::read_to_string(at.join(f)).ok());
+    Some(number + &count.unwrap_or_default())
+}
+
+/// Why a partition has no files to show, whoever asks: None when it has some, or may have.
+pub fn no_files(p: &places::Partition) -> Option<&'static str> {
+    match p.fs.as_str() {
+        "" | "swap" | "swsuspend" => Some("there is no file system on it"),
+        "crypto_LUKS" | "BitLocker" => Some("it is encrypted"),
+        // LVM2_member, linux_raid_member, zfs_member
+        fs if fs.ends_with("_member") => Some("it is only a part of a larger disk"),
+        _ => None,
+    }
 }
 
 /// The partitions of a removable disk that have a filesystem and are not mounted: opened when it is plugged in.
 pub fn unmounted_parts(d: &Disk) -> Vec<String> {
-    d.parts
-        .iter()
-        .filter(|p| p.mounts.is_empty() && !p.fs.is_empty() && p.fs != "swap" && !p.fs.contains("LVM") && !p.fs.contains("crypto"))
-        .map(|p| p.name.clone())
-        .collect()
+    d.parts.iter().filter(|p| p.mounts.is_empty() && no_files(p).is_none()).map(|p| p.name.clone()).collect()
 }
 
 fn refuse_system(d: &Disk) -> Result<(), String> {
@@ -268,6 +353,92 @@ mod tests {
         assert_eq!(clean_label(0, "Photos: \"old\""), "Photos old");
         assert_eq!(format_options("exfat", ""), vec!["0"]);
         assert_eq!(format_options("vfat", "STICK"), vec!["2", "label", "s", "STICK", "mkfs-args", "as", "2", "-F", "32"]);
+    }
+
+    #[test]
+    fn the_folder_is_all_that_udisksctl_names() {
+        let d = std::env::temp_dir().join(format!("minos-folder-{}", std::process::id()));
+        for name in ["USB", "Photos at home", "Photos."] {
+            let at = d.join(name);
+            std::fs::create_dir_all(&at).unwrap();
+            assert_eq!(folder(&format!("Mounted /dev/sdb1 at {}\n", at.display())), Some(at.clone()));
+            // as an older udisksctl says it
+            assert_eq!(folder(&format!("Mounted /dev/sdb1 at {}.\n", at.display())), Some(at));
+        }
+        assert_eq!(folder("Mounted\n"), None);
+        assert_eq!(folder("Object /dev/sdb1 is not at home\n"), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn another_disk_with_the_same_name_is_another_disk() {
+        let d = std::env::temp_dir().join(format!("minos-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (block, disk) = (d.join("block"), d.join("devices/sdb"));
+        std::fs::create_dir_all(&block).unwrap();
+        let of = |node: &str| identity_in(&block, Path::new(node));
+        assert_eq!(of("/dev/sdb1"), None, "there is none");
+        let plug = |seq: Option<&str>| {
+            let _ = std::fs::remove_dir_all(&disk);
+            std::fs::create_dir_all(disk.join("sdb1")).unwrap();
+            std::fs::write(disk.join("dev"), "8:16\n").unwrap();
+            std::fs::write(disk.join("sdb1/dev"), "8:17\n").unwrap();
+            if let Some(seq) = seq {
+                std::fs::write(disk.join("diskseq"), seq).unwrap();
+            }
+        };
+        plug(Some("41\n"));
+        std::os::unix::fs::symlink(&disk, block.join("sdb")).unwrap();
+        std::os::unix::fs::symlink(disk.join("sdb1"), block.join("sdb1")).unwrap();
+        // the kernel has ! where a name in /dev has a folder
+        std::os::unix::fs::symlink(disk.join("sdb1"), block.join("etherd!e0.0p1")).unwrap();
+        let (whole, part) = (of("/dev/sdb").unwrap(), of("/dev/sdb1").unwrap());
+        assert_ne!(whole, part);
+        assert_eq!((of("/dev/sdb1").as_ref(), of("/dev/etherd/e0.0p1").as_ref()), (Some(&part), Some(&part)));
+        plug(Some("42\n"));
+        assert!(of("/dev/sdb").is_some_and(|i| i != whole) && of("/dev/sdb1").is_some_and(|i| i != part));
+        // a kernel before 5.15 does not count its disks
+        plug(None);
+        assert!(of("/dev/sdb1").is_some());
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(of("/dev/sdb1"), None, "it was taken out");
+    }
+
+    #[test]
+    fn an_opened_encrypted_disk_is_found_by_its_name() {
+        let d = std::env::temp_dir().join(format!("minos-node-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("mapper")).unwrap();
+        let dev = d.canonicalize().unwrap();
+        ["sdb1", "dm-0"].iter().for_each(|n| std::fs::write(dev.join(n), "").unwrap());
+        let _ = std::os::unix::fs::symlink("../dm-0", dev.join("mapper/luks-0a"));
+        for (name, is) in [("sdb1", "sdb1"), ("dm-0", "dm-0"), ("luks-0a", "dm-0"), ("mapper/luks-0a", "dm-0"), ("gone", "gone")] {
+            assert_eq!(node(&dev, name), dev.join(is), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn what_has_no_files_is_not_opened() {
+        let with = |fs: &str| Partition { fs: fs.into(), ..disk(true, "").parts.remove(0) };
+        for fs in ["ext4", "vfat", "exfat", "ntfs", "btrfs", "xfs", "iso9660", "squashfs", "apfs"] {
+            assert_eq!(no_files(&with(fs)), None, "{fs}");
+        }
+        for fs in ["", "swap", "swsuspend", "crypto_LUKS", "BitLocker", "LVM2_member", "linux_raid_member", "zfs_member"] {
+            assert!(no_files(&with(fs)).is_some(), "{fs}");
+            let d = Disk { parts: vec![with(fs), with("ext4")], ..disk(true, "") };
+            assert_eq!(unmounted_parts(&d).len(), 1, "{fs}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_drive_shows_what_is_still_to_be_opened() {
+        let mut d = disk(true, "/run/media/me/STICK");
+        assert_eq!(d.open_path(), Path::new("/run/media/me/STICK"));
+        d.parts.push(Partition { name: "sda2".into(), ..disk(true, "").parts.remove(0) });
+        assert_eq!(d.open_path(), crate::places::disk_path("sda"), "else there is no way to it");
+        // what is no file system cannot be opened
+        d.parts[1].fs = "crypto_LUKS".into();
+        assert_eq!(d.open_path(), Path::new("/run/media/me/STICK"));
     }
 
     #[test]
