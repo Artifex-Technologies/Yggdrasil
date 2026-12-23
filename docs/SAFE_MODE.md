@@ -129,3 +129,5 @@ variables for Mesa.
 - The login screen is not started from the copy yet: when the login screen itself does not load, sign in on a text
   console (Ctrl+Alt+F3) and run `yggdrasil-safe session`.
 - With an empty settings folder, other programs started in Safe Mode also start with their defaults.
+- While the same account is signed in to another desktop session at the same time, polkit counts Safe Mode's programs to that
+  one and refuses the password box: the undo then asks for the password in the menu's terminal.

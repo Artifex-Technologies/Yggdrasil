@@ -389,7 +389,7 @@ fn watch() -> i32 {
                 LowAct::Sleep => {
                     if let Err(held) = hold::sleep("suspend") {
                         if low.refused(Instant::now()) {
-                            let why = hold::why(&held);
+                            let why = held.why();
                             notify("critical", "The computer stays awake", &format!("{why} The battery is almost empty: plug in now."));
                         }
                     }

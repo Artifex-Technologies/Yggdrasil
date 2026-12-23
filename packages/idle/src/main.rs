@@ -270,7 +270,7 @@ impl App {
                 Ok(()) => {}
                 Err(held) => {
                     self.later = again;
-                    self.stays_awake(step, &hold::why(&held));
+                    self.stays_awake(step, &held.why());
                 }
             },
             Step::Dim => match self.dimmer.as_mut() {

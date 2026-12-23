@@ -10,7 +10,7 @@ pub fn go(verb: &'static str) {
     std::thread::spawn(move || {
         let Err(held) = hold::sleep(verb) else { return };
         let _ = Command::new("notify-send")
-            .args(["-a", "Desktop", "-i", "dialog-information", "The computer stays awake", &hold::why(&held)])
+            .args(["-a", "Desktop", "-i", "dialog-information", "The computer stays awake", &held.why()])
             .stdin(Stdio::null())
             .status();
     });

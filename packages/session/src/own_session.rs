@@ -30,9 +30,9 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use yggdrasil_conf::hold::{self, What};
+use yggdrasil_conf::hold::{self, Answer, What};
 
 const ME: &str = "yggdrasil-compositor-session";
 const NVIDIA: &str = "/proc/driver/nvidia/version";
@@ -269,8 +269,9 @@ const LOOK: Duration = Duration::from_secs(2);
 /// Restarts or shuts down (`what`), now that the session has ended. When a hold that came in between refuses it, nobody may stand
 /// at a login screen without a word, with the computer still on: this waits, says so on the console the compositor has given back
 /// and in the journal (`say`), and tries again when nothing holds any more. The login session lasts as long as this program, and
-/// with it an update that was started in it. An update is waited for to its end (its hold goes with its process), any other
-/// program for ten minutes. YGGDRASIL_HOLD_PATIENCE: that time in seconds, for a test.
+/// with it an update that was started in it. An update is waited for to its end (its hold goes with its process), which only a
+/// clear answer of logind's tells; any other program, and a logind that never answered, for ten minutes (systemd starts one that
+/// hangs again before that). YGGDRASIL_HOLD_PATIENCE: that time in seconds, for a test.
 pub fn power(what: &str, say: fn(&str)) {
     say(&format!("{what}, now that the session has ended"));
     let systemctl = var("YGGDRASIL_SYSTEMCTL").unwrap_or_else(|| "systemctl".into());
@@ -290,30 +291,49 @@ pub fn power(what: &str, say: fn(&str)) {
         if Command::new(&systemctl).arg(what).status().is_ok_and(|s| s.success()) {
             return;
         }
-        let Some(mut held) = hold::first(What::Shutdown) else {
-            refused += 1;
-            if refused == 3 {
-                break hold::why(&None);
+        let asked = SystemTime::now();
+        let mut held = match hold::ask(What::Shutdown) {
+            Answer::Held(h) => h,
+            Answer::Silent if start.elapsed() < patience => {
+                show(format!("{} Trying again.", Answer::Silent.why()));
+                std::thread::sleep(LOOK);
+                continue;
             }
-            std::thread::sleep(LOOK);
-            continue;
+            answer => {
+                refused += 1;
+                if refused == 3 || answer == Answer::Silent {
+                    break answer.why();
+                }
+                std::thread::sleep(LOOK);
+                continue;
+            }
         };
         say(&format!("{what} waits: {}", held.says()));
+        // when an update was last seen to hold, and since when only another program does
+        let (mut update, mut other) = (held.update.then_some(asked), Instant::now());
         let mut free = 0;
         // (an update may be several transactions, with a moment between them in which nothing holds)
         while free < 2 {
             show(format!("{} {}", held.says(), hold::when_done(what)));
-            if !held.update && start.elapsed() > patience {
+            if held.update {
+                other = Instant::now();
+            } else if other.elapsed() > patience {
                 break 'refused held.says();
             }
             std::thread::sleep(LOOK);
-            match hold::first(What::Shutdown) {
-                Some(h) => (held, free) = (h, 0),
-                None => free += 1,
+            let asked = SystemTime::now();
+            match hold::ask(What::Shutdown) {
+                Answer::Held(h) => {
+                    update = if h.update { Some(asked) } else { update };
+                    (held, free) = (h, 0);
+                }
+                Answer::Free => free += 1,
+                // nothing is known now: what was seen last still counts
+                Answer::Silent => free = 0,
             }
         }
-        if held.update && hold::update_broke_off() {
-            break "The update did not finish. Start it again first.".to_string();
+        if update.is_some_and(hold::update_broke_off) {
+            break "The update may not have finished. Start it again first.".to_string();
         }
     };
     say(&format!("{what} given up: {why}"));

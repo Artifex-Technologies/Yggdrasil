@@ -6,14 +6,15 @@
 //!
 //! Before any of that it looks for a program that holds the shutdown, above all an update of programs: ended now, that can leave
 //! a computer that does not start any more. Then a box says so, and it goes on by itself once nothing holds (`wait`).
+//! logind alone says that: one that does not answer ends no wait for an update, only the box's button does.
 
 use std::io::{BufRead, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant, SystemTime};
 
-use yggdrasil_conf::hold::{self, Hold, What};
+use yggdrasil_conf::hold::{self, Answer, Hold, What};
 use yggdrasil_wm::{Desk, Window};
 
 /// The programs still open, for the notification: the first three titles (else the class), "and others" after that.
@@ -64,12 +65,13 @@ const LOOK_SELDOM: Duration = Duration::from_secs(10);
 /// Nothing must hold for this long before a held call goes on: an update may be several transactions with a gap between them, and
 /// somebody at the computer gets to read what comes.
 const FREE: Duration = Duration::from_secs(8);
-/// A logind that was silent for this long while something held is not waited for any longer.
-const SILENT: Duration = Duration::from_secs(30);
+/// How long after a box that could not open, or that ended by itself, the next one is tried.
+const BOX_AGAIN: Duration = Duration::from_secs(10);
 
-/// Whether a hold on the shutdown is one for a sign-out too, which logind itself never refuses. An update is: a pacman that was
-/// started from the desktop ends with the session. So is any other program of this person's (a copy that runs). What a service of
-/// the system does goes on without the session, and another person's programs do too.
+/// Whether a hold on the shutdown is one for a sign-out too, which logind itself never refuses. An update is, whoever runs it: a
+/// pacman that was started from the desktop ends with the session, and while the graphics libraries are half replaced the login
+/// screen cannot start. So is any other program of this person's (a copy that runs). What a service of the system does goes on
+/// without the session, and another person's programs do too.
 fn matters(what: &str, h: &Hold, uid: u32) -> bool {
     what != "logout" || h.update || h.uid == uid
 }
@@ -81,6 +83,12 @@ fn words(what: &str) -> [&'static str; 3] {
         "poweroff" => ["The computer shuts down in a few seconds.", "Shutting down now", "Shut down anyway"],
         _ => ["You are logged out in a few seconds.", "Logging out now", "Log out anyway"],
     }
+}
+
+/// What ending now can do while an update runs.
+fn risk(what: &str) -> String {
+    let screen = if what == "logout" { "end at a black screen and " } else { "" };
+    format!("{} can {screen}leave this computer unable to start.", words(what)[1])
 }
 
 /// What the box shows (its title, the text, what the button can do, the button, and how far it is in thousandths).
@@ -99,36 +107,50 @@ fn held(what: &str, h: &Hold) -> Shown {
     if h.update {
         let part = h.far.map(|(done, all)| (u64::from(done) * 1000 / u64::from(all)) as u32);
         let text = format!("{} {then}", h.how_far()).trim_start().to_string();
-        let warning = format!("{now} can leave this computer unable to start.");
-        return Shown { title: "Programs are being updated", text, warning, button, part };
+        return Shown { title: "Programs are being updated", text, warning: risk(what), button, part };
     }
     let warning = format!("{now} can stop it halfway.");
     Shown { title: "A program is still busy", text: format!("{} {then}", h.says()), warning, button, part: None }
 }
 
-/// In the moment after the last hold ended.
+/// In the moment after the last hold ended. (That an update is done or that it went well is more than anybody knows here.)
 fn soon(what: &str, updated: bool) -> Shown {
     let [soon, _, button] = words(what);
-    let title = if updated { "The update is done" } else { "No program is busy any more" };
+    let title = if updated { "The update has ended" } else { "No program is busy any more" };
     Shown { title, text: soon.into(), warning: String::new(), button, part: Some(1000) }
 }
 
-/// After an update that stopped halfway: the one case that asks, because this restart may be the one that does not come back.
+/// The same when logind does not answer any more: something may hold again by now.
+fn unanswered(what: &str, updated: bool) -> Shown {
+    Shown { text: "Waiting for the system to answer.".into(), part: None, ..soon(what, updated) }
+}
+
+/// After an update that seems to have stopped halfway: the one case that asks, because this restart may be the one that does not
+/// come back.
 fn broke_off(what: &str) -> Shown {
     let [_, now, button] = words(what);
     Shown {
-        title: "The update did not finish",
-        text: "It stopped before all programs were in place. Start the update again first.".into(),
-        warning: format!("{now} can leave this computer unable to start."),
+        title: "The update may not have finished",
+        text: "It seems to have stopped halfway. Start it again first.".into(),
+        warning: if what == "logout" { format!("{now} can end at a black screen.") } else { risk(what) },
         button,
         part: None,
     }
+}
+
+/// The same as a notice, for whoever does not see the box. A critical one, which comes through on a full screen too. On a thread:
+/// a notification service that hangs holds nothing up.
+fn tell(s: &Shown) {
+    let (title, text) = (s.title, s.text.clone());
+    std::thread::spawn(move || run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", title, &text]));
 }
 
 /// The box on the screen: `yggdrasil-polkit --wait` (its src/wait.rs), which is there without the panel too, in Safe Mode.
 struct WaitBox {
     child: Child,
     answers: Receiver<String>,
+    /// The line it shows. It draws for each line it gets, so it gets only one that differs.
+    shows: String,
 }
 
 impl WaitBox {
@@ -142,15 +164,27 @@ impl WaitBox {
                 let _ = tx.send(l);
             }
         });
-        Some(WaitBox { child, answers })
+        Some(WaitBox { child, answers, shows: String::new() })
     }
 
     fn show(&mut self, s: &Shown, refused: bool) {
         let part = s.part.map(|p| p.to_string()).unwrap_or_default();
-        let more = if refused { " An administrator has to allow that." } else { "" };
-        if let Some(to) = &mut self.child.stdin {
-            let _ = writeln!(to, "{}\t{}\t{}{more}\t{}\t{part}", s.title, s.text, s.warning, s.button);
+        let more = if refused { "An administrator has to allow that." } else { "" };
+        let warning = [s.warning.as_str(), more].join(" ");
+        let line = format!("{}\t{}\t{}\t{}\t{part}\n", s.title, s.text, warning.trim(), s.button);
+        if line == self.shows {
+            return;
         }
+        if let Some(to) = &mut self.child.stdin {
+            let _ = to.write_all(line.as_bytes());
+        }
+        self.shows = line;
+    }
+
+    /// Closes the box: whatever was pressed until it was gone.
+    fn close(mut self) -> Option<String> {
+        self.child.stdin = None;
+        self.answers.recv_timeout(Duration::from_secs(1)).ok()
     }
 }
 
@@ -169,21 +203,69 @@ enum Go {
     Past,
 }
 
+/// After the process number of a call that has seen an update (`Turn`).
+const SAW_UPDATE: &str = " update";
+
+/// Which call is the newest, since that one counts: Shut down chosen while Restart still waits. Each writes its process number
+/// into one file, and `SAW_UPDATE` after it once that is so.
+struct Turn {
+    file: std::path::PathBuf,
+    me: String,
+    /// The number could be written. Where it cannot (a full folder), another number there says nothing.
+    written: bool,
+}
+
+impl Turn {
+    fn take() -> Turn {
+        Turn { file: runtime_dir().join("yggdrasil-logout.pid"), me: std::process::id().to_string(), written: false }
+    }
+
+    fn write(&mut self, update: bool) {
+        self.written = std::fs::write(&self.file, format!("{}{}", self.me, if update { SAW_UPDATE } else { "" })).is_ok();
+    }
+
+    /// Whether the call that has its number there waits for an update right now.
+    fn other_waits_for_update(&self) -> bool {
+        let note = std::fs::read_to_string(&self.file).unwrap_or_default();
+        // (the kernel keeps 15 letters of a program's name)
+        let name = |pid| std::fs::read_to_string(format!("/proc/{pid}/comm"));
+        note.strip_suffix(SAW_UPDATE).is_some_and(|pid| pid != self.me && name(pid).is_ok_and(|n| n.trim_end() == "yggdrasil-logou"))
+    }
+
+    /// A newer call took over.
+    fn over(&self) -> bool {
+        self.written && std::fs::read_to_string(&self.file).is_ok_and(|t| t.strip_suffix(SAW_UPDATE).unwrap_or(&t) != self.me)
+    }
+}
+
 /// Waits while something holds the shutdown, with a box that says so. None: the person cancelled, or a newer call took over.
 /// The restart was chosen before, so it goes on by itself: whoever walked away finds the computer restarted.
 fn wait(what: &str) -> Option<Go> {
-    let look = || hold::ask(What::Shutdown).map(|all| all.into_iter().find(|h| matters(what, h, uid())));
-    // the newest call counts: Shut down chosen while Restart still waits
-    let (mine, turn) = (std::process::id().to_string(), runtime_dir().join("yggdrasil-logout.pid"));
-    let _ = std::fs::write(&turn, &mine);
-    // (a logind that does not answer keeps nobody)
-    let Some(Some(first)) = look() else { return Some(Go::On) };
+    let me = uid();
+    let look = || hold::ask_for(What::Shutdown, |h| matters(what, h, me));
+    let cancelled = || -> Option<Go> {
+        note(&format!("{what} cancelled while it waited"));
+        None
+    };
+    let mut turn = Turn::take();
+    let known = turn.other_waits_for_update();
+    let mut asked = SystemTime::now();
+    let first = match look() {
+        Answer::Held(h) => Some(h),
+        // the call before this one saw an update, and nobody has said that it ended
+        Answer::Silent if known => Some(Hold { who: String::new(), why: String::new(), uid: 0, update: true, far: None }),
+        // (at a first look a logind that does not answer keeps nobody)
+        _ => None,
+    };
+    turn.write(first.as_ref().is_some_and(|h| h.update));
+    let Some(first) = first else { return Some(Go::On) };
     note(&format!("{what} waits: {}", first.says()));
 
     let mut shown = held(what, &first);
-    let (mut updated, mut broken) = (first.update, false);
-    let (mut free, mut silent) = (None::<Instant>, None::<Instant>);
-    let (mut the_box, mut opened, mut told, mut refused) = (WaitBox::open(), Instant::now(), false, false);
+    // when an update was last seen to hold, whether logind's last answer was that nothing does, and since when it has been
+    let (mut update, mut clear, mut free) = (first.update.then_some(asked), false, None::<Instant>);
+    let (mut the_box, mut next_box) = (WaitBox::open(), Instant::now() + BOX_AGAIN);
+    let (mut broken, mut refused, mut told) = (false, false, "");
     loop {
         if let Some(b) = &mut the_box {
             b.show(&shown, refused);
@@ -192,62 +274,75 @@ fn wait(what: &str) -> Option<Go> {
             Some(b) => b.answers.recv_timeout(if broken { LOOK_SELDOM } else { LOOK }),
             None => {
                 std::thread::sleep(LOOK);
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+                Err(RecvTimeoutError::Disconnected)
             }
         };
-        if std::fs::read_to_string(&turn).is_ok_and(|t| t != mine) || Desk::detect().is_none() {
+        if turn.over() || Desk::detect().is_none() {
             return None;
         }
         match answer.as_deref() {
             Ok("anyway") => {
                 the_box = None; // out of the way of the password's
-                if what == "logout" || free.is_some() {
+                if what == "logout" || clear {
                     return Some(Go::On);
                 }
-                if allowed(what) {
+                if allowed(what, &turn)? {
                     note(&format!("{what}: past the hold, as an administrator allowed"));
                     return Some(Go::Past);
                 }
-                refused = true;
+                (refused, next_box) = (true, Instant::now());
             }
-            Ok(_) => {
-                note(&format!("{what} cancelled while it waited"));
-                return None;
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            // no box: a notice says it once, and the box is tried again
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                the_box = None;
-                if !told {
-                    told = true;
-                    run("notify-send", &["-a", "Desktop", "-i", "dialog-warning", shown.title, &shown.text]);
+            Ok(_) => return cancelled(),
+            Err(RecvTimeoutError::Timeout) => {}
+            // no box: a notice says once what it would show, and the box is tried again
+            Err(RecvTimeoutError::Disconnected) => {
+                if the_box.take().is_some() {
+                    next_box = Instant::now() + BOX_AGAIN;
+                }
+                if told != shown.title {
+                    told = shown.title;
+                    tell(&shown);
                 }
             }
         }
-        if the_box.is_none() && (refused || opened.elapsed() > Duration::from_secs(10)) {
-            (the_box, opened) = (WaitBox::open(), Instant::now());
+        if the_box.is_none() && Instant::now() >= next_box {
+            (the_box, next_box) = (WaitBox::open(), Instant::now() + BOX_AGAIN);
         }
 
+        asked = SystemTime::now();
         match look() {
-            Some(Some(h)) => {
-                (free, silent, broken) = (None, None, false);
-                updated |= h.update;
+            Answer::Held(h) => {
+                (clear, free, broken) = (false, None, false);
+                if h.update {
+                    // (never over the number of a newer call)
+                    if update.is_none() && !turn.over() {
+                        turn.write(true);
+                    }
+                    update = Some(asked);
+                }
                 shown = held(what, &h);
             }
-            None if silent.get_or_insert_with(Instant::now).elapsed() < SILENT => {}
-            _ => {
-                refused = false;
-                let since = *free.get_or_insert_with(|| {
-                    broken = updated && what != "logout" && hold::update_broke_off();
-                    Instant::now()
-                });
+            // nothing is known now: what was seen last still counts, and nothing goes on by itself
+            Answer::Silent => {
+                clear = false;
+                if free.take().is_some() {
+                    shown = unanswered(what, update.is_some());
+                }
+            }
+            Answer::Free => {
+                (clear, refused) = (true, false);
+                broken = update.is_some_and(hold::update_broke_off);
                 if broken {
-                    shown = broke_off(what);
-                } else if since.elapsed() < FREE {
-                    shown = soon(what, updated);
-                } else {
+                    (free, shown) = (None, broke_off(what));
+                } else if free.is_none() {
+                    (free, shown) = (Some(Instant::now()), soon(what, update.is_some()));
+                    told = shown.title;
+                    tell(&shown);
+                } else if free.is_some_and(|since| since.elapsed() >= FREE) {
                     note(&format!("{what}: nothing holds any more"));
-                    return Some(Go::On);
+                    // Cancel counts for as long as there is a box to press it in
+                    let last = the_box.and_then(WaitBox::close);
+                    return if last.is_some_and(|a| a != "anyway") { cancelled() } else { Some(Go::On) };
                 }
             }
         }
@@ -256,10 +351,30 @@ fn wait(what: &str) -> Option<Go> {
 
 /// Asks polkit whether this process may go past the hold: the administrator's password, in the desktop's own box. polkit keeps
 /// the answer for this very process, so it is asked before the programs are closed and the same process then calls systemctl.
-fn allowed(what: &str) -> bool {
-    let action = if what == "reboot" { "reboot-ignore-inhibit" } else { "power-off-ignore-inhibit" };
-    let me = std::process::id().to_string();
-    run("pkcheck", &["--action-id", &format!("org.freedesktop.login1.{action}"), "--process", &me, "--allow-user-interaction"])
+/// While other people are signed in logind wants a second permission, which polkit gives whoever sits at the computer without a
+/// question; where an administrator made that stricter, it is asked now too. None: a newer call took over, and the question goes.
+fn allowed(what: &str, turn: &Turn) -> Option<bool> {
+    let verb = if what == "reboot" { "reboot" } else { "power-off" };
+    for more in ["ignore-inhibit", "multiple-sessions"] {
+        let mut ask = Command::new("pkcheck");
+        ask.args(["--action-id", &format!("org.freedesktop.login1.{verb}-{more}"), "--process", &turn.me, "--allow-user-interaction"]);
+        let Ok(mut ask) = ask.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return Some(false) };
+        let done = loop {
+            if turn.over() {
+                let _ = ask.kill();
+                let _ = ask.wait();
+                return None;
+            }
+            match ask.try_wait() {
+                Ok(None) => std::thread::sleep(Duration::from_millis(250)),
+                done => break done,
+            }
+        };
+        if !done.is_ok_and(|s| s.is_some_and(|s| s.success())) {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 fn main() {
@@ -305,15 +420,15 @@ fn main() {
         std::process::exit(1);
     }
     note(&format!("{what}: every window closed"));
-    if go == Go::Past {
-        // -i: past the hold. The session ends with the computer; systemctl itself, as this process, says so if it is refused
-        let e = Command::new("systemctl").args([what.as_str(), "-i"]).stdin(Stdio::null()).exec();
+    // the compositor ends first, cleanly; the session's start then restarts or shuts down (it reads what to do from this file)
+    let after = || std::fs::write(runtime_dir().join("yggdrasil-after-session"), format!("{what}\n"));
+    if go == Go::Past || (what != "logout" && after().is_err()) {
+        // from here: past the hold (-i), or because that file cannot be written (a full folder). The session ends with the
+        // computer; systemctl itself, as this process, says so if it is refused
+        let past = (go == Go::Past).then_some("-i");
+        let e = Command::new("systemctl").arg(&what).args(past).stdin(Stdio::null()).exec();
         note(&format!("{what}: systemctl: {e}"));
         std::process::exit(1);
-    }
-    // the compositor ends first, cleanly; the session's start then restarts or shuts down (it reads what to do from this file)
-    if what != "logout" {
-        let _ = std::fs::write(runtime_dir().join("yggdrasil-after-session"), format!("{what}\n"));
     }
     std::process::exit(if desk.is_some_and(|d| d.exit()) { 0 } else { 1 });
 }
@@ -356,12 +471,15 @@ mod tests {
         );
         assert_eq!((s.warning.as_str(), s.part), ("Restarting now can leave this computer unable to start.", Some(210)));
         h.far = None;
-        assert_eq!(held("logout", &h).text, "You are logged out when it is done.");
-        assert_eq!(held("logout", &h).part, None);
+        let s = held("logout", &h);
+        assert_eq!((s.text.as_str(), s.part), ("You are logged out when it is done.", None));
+        assert_eq!(s.warning, "Logging out now can end at a black screen and leave this computer unable to start.");
         let copy = Hold { who: "Minos".into(), why: "Copying 3 files".into(), uid: 1000, update: false, far: None };
         let s = held("poweroff", &copy);
         assert_eq!(s.text, "Minos keeps the computer on: \"Copying 3 files\". The computer shuts down when it is done.");
         assert_eq!((s.warning.as_str(), s.button), ("Shutting down now can stop it halfway.", "Shut down anyway"));
-        assert_eq!((soon("reboot", true).title, soon("reboot", false).title), ("The update is done", "No program is busy any more"));
+        assert_eq!((soon("reboot", true).title, soon("reboot", false).title), ("The update has ended", "No program is busy any more"));
+        assert_eq!(broke_off("reboot").warning, "Restarting now can leave this computer unable to start.");
+        assert_eq!(broke_off("logout").warning, "Logging out now can end at a black screen.");
     }
 }

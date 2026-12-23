@@ -185,7 +185,7 @@ pub fn spawn(conf: PathBuf) {
                     if mgr.call_method(method, &(false,)).is_ok() {
                         lid.woke(Instant::now());
                     } else if lid.refused(Instant::now()) {
-                        let why = hold::why(&hold::first(What::Sleep));
+                        let why = hold::ask(What::Sleep).why();
                         crate::log(&format!("lid: {method} refused, locked instead and tried again every minute: {why}"));
                         // the sleep would have locked it, whatever lid_lock says
                         let _ = std::process::Command::new("loginctl").arg("lock-session").status();

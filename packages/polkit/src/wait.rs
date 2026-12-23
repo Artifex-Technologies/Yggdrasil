@@ -4,6 +4,8 @@
 //!
 //!   TITLE  TEXT  WARNING  BUTTON  PART      PART: the part that is done in thousandths, empty when it is not known
 //!
+//! The box draws for each line, so one comes only when there is something new. The end of stdin closes it.
+//!
 //! The answer is one word on stdout and the end of the box: `anyway` for the button, which does what the warning says, or
 //! `cancel`. Enter alone does nothing: a line somebody was just typing must not restart the computer.
 
@@ -91,6 +93,10 @@ impl eframe::App for Wait {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(SIZE));
         }
         if let Some(s) = self.rx.try_iter().last() {
+            // the dock and Alt+Tab name the window by its title
+            if s.title != self.shown.title {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(s.title.clone()));
+            }
             self.shown = s;
         }
         let (dark, accent) = (theme::system_dark(), theme::system_accent());

@@ -6,13 +6,13 @@
 //! logind alone says whether something holds, asked through `busctl`. How far an update is stands in the file of the operating
 //! system's bar item for it; a file that is missing, damaged or odd means only that this is not known.
 //!
-//! For a test: `busctl` and `systemctl` are looked up in PATH, YGGDRASIL_HOLD_PROGRESS names the progress file and
-//! YGGDRASIL_HOLD_LOG the package manager's log.
+//! For a test: `busctl` and `systemctl` are looked up in PATH, YGGDRASIL_HOLD_PROGRESS names the progress file,
+//! YGGDRASIL_HOLD_LOG the package manager's log and YGGDRASIL_HOLD_LOCK its lock.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::integrations;
 
@@ -20,6 +20,8 @@ use crate::integrations;
 pub const UPDATE: &str = "Software update";
 /// pacman's log, readable by everyone.
 const LOG: &str = "/var/log/pacman.log";
+/// There while a pacman may change something: it goes when that pacman ends by itself, and stays when it is killed.
+const LOCK: &str = "/var/lib/pacman/db.lck";
 /// How long logind is asked before it counts as silent: it must never keep anybody from switching off.
 const MOMENT: Duration = Duration::from_secs(2);
 
@@ -65,6 +67,28 @@ impl Hold {
     }
 }
 
+/// What logind says holds something. That it said nothing is an answer of its own: who takes it for `Free` ends a wait in the
+/// middle of an update.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// This does, an update before any other program.
+    Held(Hold),
+    Free,
+    /// No answer within a moment, or no logind: nothing is known.
+    Silent,
+}
+
+impl Answer {
+    /// Why logind did not do what it was asked.
+    pub fn why(&self) -> String {
+        match self {
+            Answer::Held(h) => h.says(),
+            Answer::Free => "The system refused it.".into(),
+            Answer::Silent => "The system does not answer.".into(),
+        }
+    }
+}
+
 /// What happens to a call that waits (`reboot`, `poweroff` or a log-out) once nothing holds any more.
 pub fn when_done(verb: &str) -> &'static str {
     match verb {
@@ -74,62 +98,74 @@ pub fn when_done(verb: &str) -> &'static str {
     }
 }
 
-/// What holds `what` now, an update before any other program. None when logind did not say (no logind, or none that answers
-/// within a moment).
-pub fn ask(what: What) -> Option<Vec<Hold>> {
+/// What holds `what` now.
+pub fn ask(what: What) -> Answer {
+    ask_for(what, |_| true)
+}
+
+/// The same, of the holds that `matters` lets count.
+pub fn ask_for(what: What, matters: impl Fn(&Hold) -> bool) -> Answer {
     let until = Instant::now() + MOMENT;
     loop {
         if let Some(list) = inhibitors(until.saturating_duration_since(Instant::now())) {
-            return Some(holds(&list, what, progress));
+            return holds(&list, what, progress).into_iter().find(matters).map_or(Answer::Free, Answer::Held);
         }
         // once more after a moment: an update may be replacing busctl or a library of it right now
         let again = Duration::from_millis(300);
         if Instant::now() + again >= until {
-            return None;
+            return Answer::Silent;
         }
         std::thread::sleep(again);
     }
 }
 
-/// The first of what holds `what`; nothing also when logind did not say.
-pub fn first(what: What) -> Option<Hold> {
-    ask(what)?.into_iter().next()
-}
-
-/// Why logind refused: what is held, or that it is not known.
-pub fn why(held: &Option<Hold>) -> String {
-    held.as_ref().map_or_else(|| "The system refused it.".into(), Hold::says)
-}
-
-/// Sends the computer to sleep (`suspend` or `hibernate`). When it was refused: what holds it, if anything does.
-pub fn sleep(verb: &str) -> Result<(), Option<Hold>> {
+/// Sends the computer to sleep (`suspend` or `hibernate`). When it was refused: what logind says holds it.
+pub fn sleep(verb: &str) -> Result<(), Answer> {
     let done = Command::new("systemctl").arg(verb).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     if done.is_ok_and(|s| s.success()) {
         Ok(())
     } else {
-        Err(first(What::Sleep))
+        Err(ask(What::Sleep))
     }
 }
 
-/// Whether the last update stopped before it was done (it failed, was interrupted or was killed), so that this computer may be
-/// without a kernel now. False when the log does not say. What fails after pacman's own part, in its last hooks, is not seen.
-pub fn update_broke_off() -> bool {
-    let log = std::env::var_os("YGGDRASIL_HOLD_LOG").map_or_else(|| PathBuf::from(LOG), PathBuf::from);
+/// Whether the update that was last `seen` to hold ended before it was done, as far as that can be known: then this computer may
+/// be without a kernel now. pacman's log tells one that failed, was interrupted or never finished. It ends the same way whether
+/// the last hook was done or pacman was killed in it, but then pacman's lock is still there. False when neither says anything.
+///
+/// Every wait for an update asks here at its end, and only here: what the operating system finds out about a bad end (a start-up
+/// image that could not be made, which pacman does not log) belongs in this answer.
+pub fn update_broke_off(seen: SystemTime) -> bool {
+    let path = |var: &str, real: &str| std::env::var_os(var).map_or_else(|| PathBuf::from(real), PathBuf::from);
+    // (a lock made since then is another pacman's, which has changed nothing yet)
+    let killed = std::fs::metadata(path("YGGDRASIL_HOLD_LOCK", LOCK)).and_then(|m| m.modified()).is_ok_and(|made| made <= seen);
     // from the end: one update's lines, with what its scripts printed, are well within this
     let end = || -> std::io::Result<Vec<u8>> {
-        let mut f = std::fs::File::open(log)?;
+        let mut f = std::fs::File::open(path("YGGDRASIL_HOLD_LOG", LOG))?;
         let len = f.metadata()?.len();
         f.seek(SeekFrom::Start(len.saturating_sub(1 << 20)))?;
         let mut b = vec![];
         f.take(2 << 20).read_to_end(&mut b)?;
         Ok(b)
     };
-    end().is_ok_and(|b| broke_off(&String::from_utf8_lossy(&b)))
+    killed || end().is_ok_and(|b| broke_off(&String::from_utf8_lossy(&b)))
 }
 
 /// `[TIME] [ALPM] transaction started`, then `completed`, `failed` or `interrupted`, or nothing more from a pacman that was killed.
+/// Before and after come the hooks, one `[TIME] [ALPM] running 'NAME.hook'...` as each begins, both times in the order of their
+/// names. So a name that does not come after the last one belongs to a further transaction that has not started: some hooks before
+/// one change things already (a kernel is taken off /boot there).
 fn broke_off(log: &str) -> bool {
-    log.lines().rev().find_map(|l| l.split_once("] [ALPM] transaction ")).is_some_and(|(_, how)| how.trim() != "completed")
+    let (mut broke_off, mut hook) = (false, "");
+    for said in log.lines().filter_map(|l| Some(l.split_once("] [ALPM] ")?.1)) {
+        if let Some(how) = said.strip_prefix("transaction ") {
+            (broke_off, hook) = (how.trim() != "completed", "");
+        } else if let Some((name, _)) = said.strip_prefix("running '").and_then(|l| l.split_once(".hook'")) {
+            broke_off |= name <= hook;
+            hook = name;
+        }
+    }
+    broke_off
 }
 
 /// logind's list of inhibitors as `busctl` prints it, when it comes within `wait`.
@@ -146,7 +182,9 @@ fn inhibitors(wait: Duration) -> Option<String> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut text = vec![];
-        let _ = out.take(1 << 20).read_to_end(&mut text);
+        // far more than logind can say: its answer is one D-Bus message, 128 MiB at most, of which busctl writes a byte as four
+        // at most. A list cut short could hide the update
+        let _ = out.take(1 << 30).read_to_end(&mut text);
         let _ = tx.send(text);
     });
     let text = rx.recv_timeout(wait);
@@ -388,18 +426,37 @@ mod tests {
         assert_eq!(says(None), "Programs are being updated.");
     }
 
+    /// The lines as pacman 7.1 wrote them for a made-up package, killed at each of these places.
     #[test]
     fn an_update_that_stopped_halfway_is_told_from_its_log() {
-        let done = "[2026-12-22T18:00:01+0000] [ALPM] transaction started\n[2026-12-22T18:00:02+0000] [ALPM] upgraded mesa (1-1 -> 2-1)\n\
-                    [2026-12-22T18:00:03+0000] [ALPM] transaction completed\n[2026-12-22T18:00:04+0000] [ALPM] running '90-x.hook'...\n";
-        assert!(!broke_off(done));
-        let killed =
-            format!("{done}[2026-12-22T19:00:01+0000] [ALPM] transaction started\n[2026-12-22T19:00:02+0000] [ALPM] removed x (1-1)\n");
+        let log = |lines: &[&str]| lines.iter().map(|l| format!("[2026-12-22T18:00:01+0000] {l}\n")).collect::<String>();
+        let done = log(&[
+            "[PACMAN] Running 'pacman -Syu'",
+            "[ALPM] running '60-mkinitcpio-remove.hook'...",
+            "[ALPM] transaction started",
+            "[ALPM] upgraded mesa (1-1 -> 2-1)",
+            "[ALPM] transaction completed",
+            "[ALPM] running '90-mkinitcpio-install.hook'...",
+            "[ALPM-SCRIPTLET] ==> Building image",
+            // libalpm sorts them without their ending, so this is the right order
+            "[ALPM] running 'fontconfig.hook'...",
+            "[ALPM] running 'fontconfig-32.hook'...",
+            "[ALPM] running 'zz-snap-pac-post.hook'...",
+        ]);
+        assert!(!broke_off(&done));
+        // a call that changes nothing says nothing, also one from a hook
+        assert!(!broke_off(&(done.clone() + &log(&["[PACMAN] Running 'pacman -Sc'", "[ALPM] running 'zz-z.hook'..."]))));
+        let killed = done.clone() + &log(&["[ALPM] transaction started", "[ALPM] removed x (1-1)"]);
         assert!(broke_off(&killed));
-        assert!(broke_off(&format!("{killed}[2026-12-22T19:00:03+0000] [ALPM] transaction failed\n")));
-        assert!(broke_off(&format!("{killed}[2026-12-22T19:00:03+0000] [ALPM] transaction interrupted\n")));
-        assert!(!broke_off("") && !broke_off("[2026-12-22T19:00:03+0000] [PACMAN] synchronizing package lists\n"));
+        for how in ["failed", "interrupted"] {
+            assert!(broke_off(&(killed.clone() + &log(&[&format!("[ALPM] transaction {how}")]))), "{how}");
+        }
+        assert!(!broke_off(&(killed + &done)), "the next one put it right");
+        // stopped in the hooks before a transaction (Ctrl+C there), where the kernel may have gone already
+        let before = done.clone() + &log(&["[PACMAN] Running 'pacman -Syu'", "[ALPM] running '60-mkinitcpio-remove.hook'..."]);
+        assert!(broke_off(&before));
+        assert!(!broke_off("") && !broke_off(&log(&["[PACMAN] synchronizing package lists"])));
         // what a script printed is not pacman's own word
-        assert!(!broke_off(&format!("{done}[2026-12-22T18:00:05+0000] [ALPM-SCRIPTLET] transaction failed\n")));
+        assert!(!broke_off(&(done + &log(&["[ALPM-SCRIPTLET] transaction failed"]))));
     }
 }

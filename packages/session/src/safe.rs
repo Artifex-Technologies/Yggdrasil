@@ -552,7 +552,7 @@ fn menu() -> i32 {
                 if Command::new(systemctl).arg("reboot").status().is_ok_and(|s| s.success()) {
                     return 0;
                 }
-                println!("Not restarted. {}", hold::why(&hold::first(What::Shutdown)));
+                println!("Not restarted. {}", hold::ask(What::Shutdown).why());
             }
             Some(Choice::Close) => return 0,
             None => println!("Not possible: {}", line.trim()),

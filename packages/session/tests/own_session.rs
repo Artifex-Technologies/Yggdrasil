@@ -51,7 +51,8 @@ impl World {
         );
         // the restart is refused while log/holds lists something; logind lists what stands there
         w.tool("fake-power", &format!("{}[ ! -s {l}/holds ]\n", note("power")));
-        w.tool("busctl", &format!("#!/bin/sh\ncat {l}/holds 2>/dev/null || echo 'a(ssssuu) 0'\n"));
+        // (nothing while log/silent is there: a logind that hangs)
+        w.tool("busctl", &format!("#!/bin/sh\n[ -e {l}/silent ] && exec sleep 60\ncat {l}/holds 2>/dev/null || echo 'a(ssssuu) 0'\n"));
         w.tool("fake-panel", "#!/bin/sh\n");
         // systemd-cat -t TAG [PROGRAM ARGS...]: noted, then the program runs (its exit status is systemd-cat's)
         w.tool(
@@ -107,6 +108,7 @@ impl World {
             .env("YGGDRASIL_OWN_PANEL", self.dir.join("no-own-panel"))
             .env("YGGDRASIL_HOLD_PROGRESS", self.dir.join("log/state.json"))
             .env("YGGDRASIL_HOLD_LOG", self.dir.join("log/pacman.log"))
+            .env("YGGDRASIL_HOLD_LOCK", self.dir.join("log/db.lck"))
             .stdout(std::process::Stdio::piped());
         for (k, v) in extra {
             c.env(k, v);
@@ -209,22 +211,67 @@ fn a_restart_that_an_update_holds_up_happens_when_the_update_is_done() {
     assert!(shown.contains("Programs are being updated. 61 of 290 are done. The computer restarts when it is done."), "{shown}");
 }
 
+/// logind says nothing for a while in the middle of the update (it hangs, or the disk is too busy for busctl). This program holds
+/// the login session the update may run in, so it neither ends nor says that the update did.
 #[test]
-fn an_update_that_broke_off_is_not_followed_by_a_restart() {
-    let w = World::new("broke-off");
+fn a_logind_that_falls_silent_does_not_end_the_wait_for_an_update() {
+    let w = World::new("silent");
     w.plan(0, Some("reboot\n"));
     w.holds("Software update", 0);
     std::fs::write(w.dir.join("log/pacman.log"), "[2026-12-22T18:00:09+0000] [ALPM] transaction started\n").unwrap();
-    let holds = w.dir.join("log/holds");
+    let log = w.dir.join("log");
     let done = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        std::fs::remove_file(holds).unwrap();
+        let secs = |n| std::thread::sleep(std::time::Duration::from_secs(n));
+        secs(3);
+        std::fs::write(log.join("silent"), "").unwrap();
+        secs(12);
+        std::fs::write(log.join("pacman.log"), "[2026-12-22T18:00:19+0000] [ALPM] transaction completed\n").unwrap();
+        std::fs::remove_file(log.join("holds")).unwrap();
+        std::fs::remove_file(log.join("silent")).unwrap();
     });
     let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("1"))]);
     done.join().unwrap();
-    assert_eq!((code, w.log("power").len()), (0, 1));
-    assert_eq!(w.journal("did not finish").len(), 1, "{:?}", w.log("systemd-cat"));
-    assert!(shown.contains("The update did not finish. Start it again first. The computer stays on."), "{shown}");
+    assert_eq!(code, 0);
+    assert_eq!(w.log("power"), ["reboot", "reboot"], "{shown}");
+    assert!(w.journal("given up").is_empty() && !shown.contains("stays on"), "{shown}");
+}
+
+/// One that never answered has not said that anything holds: it is tried again for a time, and then said.
+#[test]
+fn a_logind_that_never_answers_is_not_waited_for_without_end() {
+    let w = World::new("silent-from-the-start");
+    w.plan(0, Some("poweroff\n"));
+    std::fs::write(w.dir.join("log/silent"), "").unwrap();
+    w.tool("fake-power", &format!("#!/bin/sh\necho x >> {}/power\nexit 1\n", w.dir.join("log").display()));
+    let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("6"))]);
+    assert_eq!(code, 0);
+    assert!((2..=4).contains(&w.log("power").len()), "{:?}", w.log("power"));
+    assert!(shown.contains("The system does not answer. Trying again."), "{shown}");
+    assert!(shown.contains("The system does not answer. The computer stays on."), "{shown}");
+}
+
+/// Halfway through its packages, or killed in its last hooks, which only the lock it leaves behind tells.
+#[test]
+fn an_update_that_broke_off_is_not_followed_by_a_restart() {
+    for (name, log, lock) in [("broke-off", "started", false), ("killed-late", "completed", true)] {
+        let w = World::new(name);
+        w.plan(0, Some("reboot\n"));
+        w.holds("Software update", 0);
+        std::fs::write(w.dir.join("log/pacman.log"), format!("[2026-12-22T18:00:09+0000] [ALPM] transaction {log}\n")).unwrap();
+        if lock {
+            std::fs::write(w.dir.join("log/db.lck"), "").unwrap();
+        }
+        let holds = w.dir.join("log/holds");
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            std::fs::remove_file(holds).unwrap();
+        });
+        let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("1"))]);
+        done.join().unwrap();
+        assert_eq!((code, w.log("power").len()), (0, 1), "{name}");
+        assert_eq!(w.journal("may not have finished").len(), 1, "{:?}", w.log("systemd-cat"));
+        assert!(shown.contains("The update may not have finished. Start it again first. The computer stays on."), "{shown}");
+    }
 }
 
 #[test]

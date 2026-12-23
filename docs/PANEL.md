@@ -32,27 +32,36 @@ session. A computer switched off in the middle of an update may not start any mo
 asks logind whether a program holds the shutdown. Then it closes nothing yet, and a box says what is going on:
 
 - **An update** ("Programs are being updated", how far it is when the operating system says so, "The computer restarts when it
-  is done."). When nothing has held for eight seconds the computer restarts by itself, so I can choose Restart and walk away.
+  is done."). When nothing has held for eight seconds the computer restarts by itself, so I can choose Restart and walk away. A
+  notification says it at the start of those seconds, for when I went on working on another desktop.
 - **Another program** that keeps the computer on is named with its own words, cut short and without control characters.
-- **Cancel** (or Escape) leaves everything as it is. **Restart anyway** says what it can do to the computer, asks for an
-  administrator's password, and goes past the hold; **Log out anyway** needs no password, since the system itself holds back no
-  log-out. Restart, Shut down or Log out chosen again meanwhile takes the first one's place.
-- **An update that broke off** (pacman's log ends in one that failed or never finished) is the one case that does not go on by
-  itself: that restart may be the one that does not come back, so the box asks.
-- **Logging out** waits for an update too (one started from the desktop ends with the session) and for my own programs that
-  hold the shutdown, such as a copy. What the system itself is doing goes on without the session, so that is not waited for.
+- **Cancel** (or Escape) leaves everything as it is, for as long as the box is there; it goes right before the first window is
+  closed. **Restart anyway** says what it can do to the computer, asks for an administrator's password, and goes past the hold;
+  **Log out anyway** needs no password, since the system itself holds back no log-out. Restart, Shut down or Log out chosen
+  again meanwhile takes the first one's place, also while the password is asked. While other people are signed in, logind wants
+  a second permission. polkit gives it to whoever sits at the computer; where an administrator made that stricter, its question
+  comes before the windows close too.
+- **An update that may not have finished** is the one case that does not go on by itself: that restart may be the one that does
+  not come back, so the box asks. pacman's log tells an update that failed, was interrupted, never finished or stopped in the
+  hooks before it, and the lock file that pacman leaves behind tells that it was killed, in its last hooks too.
+- **Logging out** waits for an update too, whoever runs it: one started from the desktop ends with the session, and while the
+  graphics libraries are half replaced the login screen cannot start, so the screen would stay black. It also waits for my own
+  programs that hold the shutdown, such as a copy. What the system itself is doing goes on without the session, so that is not
+  waited for.
 
-A logind that does not answer within two seconds holds nobody up. The box is `yggdrasil-polkit --wait`, so it is there without
-the panel, in Safe Mode, too; should it not open, a notification says the same. An update that begins only after the session has
-ended is waited for on the console before the computer restarts (`yggdrasil-compositor-session`); there any other program is
-given ten minutes.
+Only logind's answer ends a wait. A logind that does not answer within two seconds holds nobody up at the first look; once an
+update was seen, silence is no end of it, and the box's button is the way out. The box is `yggdrasil-polkit --wait`, so it is
+there without the panel, in Safe Mode, too; should it not open, a notification says the same and it is tried again every ten
+seconds. An update that begins only after the session has ended is waited for on the console before the computer restarts
+(`yggdrasil-compositor-session`); there any other program is given ten minutes, and so is a logind that never answered.
 
 **Sleep** and **Hibernate** are refused while something holds them. A notification says why, and nothing waits. The idle watch
 and a closed lid lock the computer instead and try again every minute (`packages/idle/README.md`).
 
 Tests: `packages/compositor/tests/hold.rs`, `packages/session/tests/own_session.rs`, `packages/yggdrasil-conf/tests/hold.rs`, all
-with a made-up logind. What broke off after pacman's own part, in its last hooks (a start-up image that could not be made), is
-not known here.
+with a made-up logind. pacman writes "transaction completed" before its last hooks, and nothing about a hook that failed or was
+stopped with Ctrl+C (a start-up image that could not be made), so that is not known here: the box says that the update has
+ended, not that it went well.
 
 ## Idle when nothing happens
 
