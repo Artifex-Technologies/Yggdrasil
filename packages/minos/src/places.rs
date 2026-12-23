@@ -536,8 +536,37 @@ pub(crate) fn pseudo_fs(fstype: &str) -> bool {
 
 pub(crate) fn slow_fs(fstype: &str) -> bool {
     // fuseblk is a local disk through FUSE (NTFS with ntfs-3g)
-    (fstype.starts_with("fuse") && fstype != "fuseblk" && fstype != "fusectl")
-        || matches!(fstype, "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "9p" | "davfs" | "ceph" | "glusterfs" | "afs" | "sshfs")
+    (fstype.starts_with("fuse") && fstype != "fuseblk" && fstype != "fusectl") || network_fs(fstype)
+}
+
+/// Whether the files are on another computer. A FUSE file system that is not known here is taken for one that keeps them on this
+/// one, as gocryptfs and mergerfs do.
+pub(crate) fn network_fs(fstype: &str) -> bool {
+    matches!(
+        fstype.strip_prefix("fuse.").unwrap_or(fstype),
+        "nfs"
+            | "nfs4"
+            | "cifs"
+            | "smb3"
+            | "smbfs"
+            | "9p"
+            | "davfs"
+            | "ceph"
+            | "glusterfs"
+            | "afs"
+            | "sshfs"
+            | "rclone"
+            | "ceph-fuse"
+            | "curlftpfs"
+            | "gcsfuse"
+            | "google-drive-ocamlfuse"
+            | "gvfsd-fuse"
+            | "juicefs"
+            | "kio-fuse"
+            | "onedriver"
+            | "s3fs"
+            | "smbnetfs"
+    )
 }
 
 /// mountinfo writes a space, tab, newline and backslash in a path as \040, \011, \012 and \134.

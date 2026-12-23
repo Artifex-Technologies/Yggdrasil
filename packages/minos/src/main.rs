@@ -3194,14 +3194,7 @@ impl App {
             if stats.same > 0 {
                 parts.push(format!("{} already there", stats.same));
             }
-            if stats.unwritten > 0 {
-                let n = stats.unwritten;
-                parts.push(if mv {
-                    format!("{n} only copied, the originals are still there")
-                } else {
-                    format!("{n} maybe not written yet, so eject the drive before you unplug it")
-                });
-            }
+            parts.extend(fileops::unwritten_status(&stats));
             if !stats.errors.is_empty() {
                 parts.push(format!("{} failed: {}", stats.errors.len(), stats.errors[0]));
             }

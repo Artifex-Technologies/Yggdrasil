@@ -9,17 +9,19 @@
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{cloud, fileops, places};
+use crate::{cloud, fileops, places, trash};
 
 /// What a copy goes to, which says when it is done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// A disk that stays in the computer: a copy is done when it is made. Only a move waits for the disk, as it deletes.
+    /// A disk that stays in the computer: a copy is done when it is made. Only what deletes something waits for the disk: a move,
+    /// and a copy over another file. A folder that a program keeps on the computer's disks (gocryptfs, mergerfs) is one too.
     Fixed,
     /// A stick, a card or another drive with an Eject button: nothing is done before it is on it.
     Removable,
@@ -32,7 +34,7 @@ pub enum Kind {
 pub struct Place {
     pub kind: Kind,
     /// Open on the file system to flush, from before the first write on it, so that a flush tells of every failure since. None
-    /// for a [`Kind::Far`] place, which has none to flush, and for a folder that may not be read.
+    /// for a [`Kind::Far`] place, which has none to flush, and where no folder may be read.
     pub at: Option<Arc<File>>,
 }
 
@@ -67,7 +69,12 @@ impl Drive for Drives {
         let at = match kind {
             Kind::Far if rclone => cloud::cache_root().and_then(|c| File::open(c).ok()),
             Kind::Far => None,
-            _ => File::open(dir).ok(),
+            // one that may be written to but not listed cannot be opened; one above it on the same file system does as well
+            _ => {
+                let dev = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).ok();
+                let own = dev(&real);
+                real.ancestors().take_while(|p| dev(p) == own).find_map(|p| File::open(p).ok())
+            }
         };
         Place { kind, at: at.map(Arc::new) }
     }
@@ -83,26 +90,52 @@ impl Drive for Drives {
     }
 
     fn flush(&self, what: What, at: &File) -> io::Result<()> {
-        if what == What::All {
-            // SAFETY: a descriptor that is held open
-            if unsafe { libc::syncfs(at.as_raw_fd()) } != 0 {
-                return Err(io::Error::last_os_error());
+        sync(what, at)?;
+        if kept_by_a_program(at)? {
+            // the program has it all now, and wrote it to a disk of which the kernel knows nothing here
+            let mountinfo = std::fs::read_to_string("/proc/self/mountinfo")?;
+            // one that this user may not open has nothing of this user's
+            for drive in trash::tops(&mountinfo).0.iter().filter_map(|top| File::open(top).ok()) {
+                sync(What::All, &drive)?;
             }
         }
-        // after syncfs too: a FAT drive is told to empty its own memory only here
-        match at.sync_all() {
-            // a file system that cannot do this for a folder; syncfs did
-            Err(e) if what == What::All && e.raw_os_error() == Some(libc::EINVAL) => Ok(()),
-            r => r,
+        Ok(())
+    }
+}
+
+fn sync(what: What, at: &File) -> io::Result<()> {
+    if what == What::All {
+        // SAFETY: a descriptor that is held open
+        if unsafe { libc::syncfs(at.as_raw_fd()) } != 0 {
+            return Err(io::Error::last_os_error());
         }
     }
+    // after syncfs too: a FAT drive is told to empty its own memory only here
+    match at.sync_all() {
+        // a file system that cannot do this for a folder; syncfs did
+        Err(e) if what == What::All && e.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+        r => r,
+    }
+}
+
+/// Whether an open file is in a folder that a program keeps (FUSE), and not on a drive of its own (NTFS through ntfs-3g).
+fn kept_by_a_program(at: &File) -> io::Result<bool> {
+    let mut s = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: a descriptor that is held open; `s` is read only when fstatfs has filled it
+    let kind = unsafe {
+        if libc::fstatfs(at.as_raw_fd(), s.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        s.assume_init().f_type
+    };
+    Ok(kind == libc::FUSE_SUPER_MAGIC && libc::major(at.metadata()?.dev()) == 0)
 }
 
 /// What kind of place `dir` is on: Far by its file system, Removable when it is mounted from a drive that the sidebar shows with an
 /// Eject button.
 pub(crate) fn kind_in(mountinfo: &str, dir: &Path, disks: &dyn Fn() -> Vec<places::Disk>) -> Kind {
     let Some(mount) = places::mount_of(mountinfo, dir) else { return Kind::Fixed };
-    if places::slow_fs(mount.fstype) {
+    if places::network_fs(mount.fstype) {
         return Kind::Far;
     }
     let holds = |d: &places::Disk| d.parts.iter().any(|p| p.mounts.contains(&mount.point));
@@ -141,7 +174,11 @@ mod tests {
 42 22 8:17 / /run/media/u/MY\\040STICK rw shared:22 - vfat /dev/sdb1 rw\n\
 43 22 8:33 / /run/media/u/Backup rw shared:23 - fuseblk /dev/sdc1 rw\n\
 44 22 8:1 / /mnt/data rw shared:24 - ext4 /dev/sda1 rw\n\
-45 22 0:50 / /tmp rw shared:25 - tmpfs tmpfs rw\n";
+45 22 0:50 / /tmp rw shared:25 - tmpfs tmpfs rw\n\
+46 23 0:51 / /home/u/Vault rw shared:26 - fuse.gocryptfs /home/u/.vault rw\n\
+47 23 0:52 / /home/u/Pool rw shared:27 - fuse.mergerfs a:b rw\n\
+48 23 0:53 / /home/u/Odd rw shared:28 - fuse odd rw\n\
+49 23 0:54 / /home/u/Host rw shared:29 - fuse.sshfs host:/x rw\n";
 
     const LSBLK: &str = r#"{"blockdevices":[
       {"name":"nvme0n1","type":"disk","size":9,"rm":false,"children":[{"name":"nvme0n1p2","size":9,"mountpoints":["/home","/"]}]},
@@ -160,8 +197,12 @@ mod tests {
         }
         // no disk is asked for these: lsblk is not needed to know
         let no_disks = || -> Vec<places::Disk> { panic!("asked for the disks") };
-        for far in ["/home/u/ProtonDrive/a", "/home/u/Server"] {
+        for far in ["/home/u/ProtonDrive/a", "/home/u/Server", "/home/u/Host"] {
             assert_eq!(kind_in(MOUNTS, Path::new(far), &no_disks), Kind::Far, "{far}");
+        }
+        // kept by a program, but on this computer: a move there deletes too
+        for local in ["/home/u/Vault/letters", "/home/u/Pool", "/home/u/Odd"] {
+            assert_eq!(kind_in(MOUNTS, Path::new(local), &no_disks), Kind::Fixed, "{local}");
         }
         assert_eq!(kind_in(MOUNTS, Path::new("/tmp"), &no_disks), Kind::Fixed);
         // a computer that runs from a USB drive: its own drive is not one to pull out
@@ -181,6 +222,21 @@ mod tests {
             Drives.flush(what, place.at.as_ref().unwrap()).unwrap();
         }
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A folder that things may be put into but not listed (a drop box): the drive is asked through one above it.
+    #[test]
+    fn a_folder_that_cannot_be_opened_is_flushed_by_one_above_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("minos-flush-drop-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("drop")).unwrap();
+        let mode = |m| std::fs::set_permissions(d.join("drop"), std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o300);
+        let at = Drives.place(&d.join("drop")).at;
+        mode(0o700);
+        std::fs::remove_dir_all(&d).unwrap();
+        let at = at.expect("nothing to flush through").metadata().unwrap();
+        assert_eq!(at.dev(), std::fs::metadata(std::env::temp_dir()).unwrap().dev());
     }
 
     #[test]

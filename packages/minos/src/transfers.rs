@@ -1155,7 +1155,7 @@ mod tests {
         std::fs::create_dir(d.join("next")).unwrap();
         t.q.running_mut().unwrap().job.cancel();
         let ended = run_all(&mut t, &ctx);
-        assert_eq!((ended.len(), ended[0].stopped, ended[0].stats.unwritten), (2, true, 1));
+        assert_eq!((ended.len(), ended[0].stopped, ended[0].stats.kept), (2, true, 1));
         assert!(d.join("a.txt").exists() && d.join("stick/a.txt").exists());
         let line = t.q.iter().next().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state.clone();
         assert_eq!(line, FileState::Kept);

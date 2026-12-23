@@ -48,9 +48,10 @@ created there a moment earlier is never replaced; the conflict is named in the s
 others carry on; any other failure is named the same way. When the place is on another filesystem than the trash, the item is
 copied into a private hidden folder next to the place (`.minos-restore-…`; files, folders with what is in them, links kept as
 links, permissions and times kept), checked against the original, written to the disk (every file and folder synced), moved to
-the place in one step that fails if the place is taken, the folder above synced, and only then removed from the trash with its
-record; if any step fails, only that private copy is removed (read-only folders in it too, and a copy that cannot be removed is
-named), the trashed item stays whole, and whatever is at the place is never touched. If the item is back in its place but could
+the place in one step that fails if the place is taken, the whole drive flushed (its name and every folder made for it are on it
+then), and only then removed from the trash with its record; if any step fails, only that copy is removed (read-only folders in it
+too, and a copy that cannot be removed is named), the trashed item stays whole, and whatever is at the place is never touched. A
+record is read up to 64 KiB, and one that cannot be a record is refused in a few words. If the item is back in its place but could
 not be taken out of the trash, the status line says so and **Restore** once more finishes it: Minos sees that what is at the
 place is the same, byte for byte, and only takes it out of the trash. A folder opened from the trash shows what was inside it: there **Delete** also deletes
 for good after the same ask (never through the normal trash; a link on the way is not followed), Restore is not offered (those
@@ -92,23 +93,38 @@ on the drive within the next half minute. A move to another drive therefore dele
 it has the copy and its name: for one file that file and its folder are flushed, for many files the whole file system once
 (`syncfs`). When that fails the originals stay, the copies of that round are removed again, and the list names each file with the
 reason.
+- **What a copy replaces** goes no sooner than an original does. The new files are written beside the old ones under hidden names
+  (`.NAME.minos-tmp`), one flush puts all of them on the drive, then each takes its place, and a second flush puts that on the
+  drive too. 5,000 small files took four flushes when I tried it, not one each. When the first flush fails the old files are all
+  still there. When the second fails the new ones are in their place, whole. The list says which it is. An old file that changed
+  while the drive was writing is not replaced. This needs room for the old and the new files of a round at the same time; when the
+  drive is full, Minos finishes the round so far and tries that file once more.
+- **A copy that waits for the drive has a time that is 10 seconds off**, and gets the one of its original after the first flush. The
+  same size and time is how Minos knows a file that is already there, so a copy that was given up, or was on a stick that was pulled
+  out, is asked about the next time and never taken for a good one. The second flush is the price of both: about 5 milliseconds
+  for one small file on the disk I tried, more on a slow stick.
 - **To a stick, a card or another drive with an Eject button** a copy, a move or an extraction is done only when everything is
   written. The data is written out as it goes, about two seconds' worth at a time (4 to 64 MB), so the bar tells the truth; at
   the end the list says "Writing to the drive…". A stick may be pulled out once it says "All transfers done".
-- **To a disk that stays in the computer** a copy is done when it is made, as before. Only a move waits for the disk.
+- **To a disk that stays in the computer** a copy is done when it is made. Only a move, and a copy that replaces something, wait
+  for the disk. **A folder that a program keeps** on such a disk (gocryptfs, mergerfs) counts as one too: a flush there reaches the
+  program but not the disk below, so Minos then flushes the drives of the computer as well.
 - **To a network folder** nothing is flushed, as that could wait for the network: the server has a file when closing it went
   well, and an error there (such as a full quota) counts as a failed copy. **To a cloud folder** (rclone) the copy to be sure of
   is the one in rclone's cache on this computer; the upload goes on after that.
 - **Cancel** stops copying, and what is copied already is still written out, so no file is lost. Cancel again, or while the
   list already says "Writing to the drive…", ends the wait: the originals of a move stay ("Copied, and the original is still
-  there") and a copy says "Maybe not written to the drive yet". Closing the window gives the drive up to 3 seconds and then does
-  the same.
+  there"), a copy says "Maybe not written to the drive yet", and one that was still to replace a file is removed again ("Stopped"),
+  with the old file untouched. Closing the window gives the drive up to 3 seconds and then does the same.
 - The window never waits for a drive, and transfers behind the one that waits keep their turn.
 
 An original that changed while it was copied stays, and the list says so. A drive with an Eject button is one that `lsblk` calls
 removable, hot-plugged or connected by USB, unless the system is on it; the sidebar goes by the same rule. **Known limitations:**
-a stick that says it has written everything is believed; compressing onto a stick and copying a single file out of an open archive
-onto one are not waited for. Code: `src/flush.rs`, `transfer` in `src/fileops.rs`, `src/transfers.rs`. Tests: `cargo test fileops`,
+a stick that says it has written everything is believed, and so is a program that keeps a folder; an encrypted folder on a stick
+counts as a disk that stays, so a plain copy into it is not waited for; a copy to a network or cloud folder has the time of its
+original at once; when Minos is killed or the power goes in the middle of a round, hidden `.NAME.minos-tmp` files can stay behind
+(replacing that name again removes them); compressing onto a stick and copying a single file out of an open archive onto one are not
+waited for. Code: `src/flush.rs`, `transfer` in `src/fileops.rs`, `src/transfers.rs`. Tests: `cargo test fileops`,
 `cargo test transfers` and `cargo test flush` in packages/minos (a stand-in for the drive says what was flushed and when).
 
 **The details list and the preview pane fit without scrolling sideways:** Date modified, Type and Size start just wide enough
