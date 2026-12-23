@@ -589,7 +589,7 @@ mod tests {
         let ctx = egui::Context::default();
         let saved = Cfg { enabled: true, hash: "set".into(), extra: FACTORY_RESET.into(), ..Cfg::default() };
         let mut st = State { unlocked: Some(String::new()), cfg: Cfg { count: 3, ..saved.clone() }, saved, demo: true, ..State::default() };
-        let mut save = |st: &mut State| {
+        let save = |st: &mut State| {
             frame(&ctx, st, vec![]);
             let texts = frame(&ctx, st, vec![]);
             for events in headless::click(headless::at(&texts, "Save")) {
