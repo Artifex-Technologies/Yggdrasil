@@ -358,14 +358,15 @@ account, which the window says). Without this file the report is made all the sa
 
 ```
 kind = recovery
-undo_update = /usr/bin/labyrinth-rollback last-update     # puts the system back to before the last update
+undo_update = /usr/bin/labyrinth-rollback last-update     # puts the system back to right before programs were last changed
 rollback = /usr/bin/labyrinth-rollback     # optional: takes list, a restore point's number, undo
 boot_menu = the two newest restore points from before an update (the fresh install until there are two)   # optional
 ```
 
 Safe Mode's menu ([SAFE_MODE.md](SAFE_MODE.md)) offers **Undo the last update** when a file of this kind names `undo_update`: the
-command is run with pkexec (the administrator's password, as for any change to the system) in the menu's terminal, so it can
-say what it will do and ask before it does it. How the update is undone is the operating system's business (a snapshot of
+command is run with pkexec (an administrator's password, as for any change to the system) in the menu's terminal, so it can
+say what it will do and ask before it does it. The menu says beforehand that this goes back to right before programs were last
+installed, updated or removed, so that is what the command has to do. How the update is undone is the operating system's business (a snapshot of
 the whole system, older packages); Yggdrasil only starts the command. Without such a file the entry is not in the menu.
 
 Settings > Restore points uses the same file to say how to go back to a restore point, and names only what the file says the

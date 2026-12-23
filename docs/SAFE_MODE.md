@@ -31,13 +31,30 @@ Signing in is the login screen's, with the same password, and the screen locks a
 The session opens a short menu in a terminal (`yggdrasil-safe menu` opens it again, in or outside Safe Mode):
 
 1. **Undo the last update**: what the operating system offers for it (a `recovery` integration file,
-   [INTEGRATIONS.md](INTEGRATIONS.md)); it asks for the administrator's password. On Labyrinth OS the whole system goes back
-   to the snapshot taken right before the last update. A system that offers none has no entry 1.
+   [INTEGRATIONS.md](INTEGRATIONS.md)). It asks for an administrator's password: in the password box, or, on a text console, in
+   the terminal, where an account may have to be picked by its number first. A system that offers none has no entry 1.
+   [What it goes back to](#what-the-undo-goes-back-to) is below.
 2. **Switch the network on or off.**
 3. **Open a terminal.**
 4. **Set the desktop's settings aside**: `~/.config/yggdrasil` is renamed to `yggdrasil.before-safe-mode-DATE`, so the next
    normal sign-in starts with the defaults and nothing is lost. It asks for a typed `yes`.
-5. **Restart normally.**
+5. **Restart normally.** While programs are being updated it waits for them, as everywhere
+   ([PANEL.md](PANEL.md#a-restart-while-programs-are-updated)); on a text console it says so and the menu stays.
+
+## What the undo goes back to
+
+Not to the desktop kept for Safe Mode: those are two different things.
+
+- **The undo** takes back one step: the last time programs were installed, updated or removed. On Labyrinth OS the whole system
+  goes back to the snapshot from right before that, from the next restart on. When I installed one small program after a bad
+  update, that program is the last step, and only it is taken back. `run0 labyrinth-rollback list` shows the older snapshots,
+  and `run0 labyrinth-rollback NUMBER` goes back to one of them.
+- **The kept desktop** is only the desktop's core programs, from the last time somebody had used them for ten minutes when an
+  update came to replace them. It runs in Safe Mode and changes nothing on the system.
+
+On Labyrinth OS the kept copy is part of the system, so the undo takes it back as well. The snapshot is taken just before the
+update's own copy is made: after the undo, Safe Mode has the copy from an earlier update (or none yet), until the next update
+keeps a newer one.
 
 ## How the copy is kept
 

@@ -111,6 +111,7 @@ impl World {
             .env("PATH", format!("{}:/usr/bin:/bin", self.dir.join("bin").display()))
             .env("HOME", self.dir.join("home"))
             .env("XDG_RUNTIME_DIR", self.dir.join("run"))
+            .env("XDG_SESSION_ID", "c7")
             .env("YGGDRASIL_SAFE_KEPT", self.dir.join("kept"))
             .env("YGGDRASIL_SYSTEMCTL", self.dir.join("bin/fake-power"));
         start(&mut c).wait().expect("the session runs").code().unwrap_or(-1)
@@ -155,6 +156,9 @@ fn safe_mode_runs_the_kept_copy_with_default_settings_no_network_and_only_its_ow
             "{r}"
         );
         assert!(r.contains("--setenv=LIBGL_ALWAYS_SOFTWARE=1") && !r.contains("RENDERER"), "{r}");
+        // which login session it belongs to: without it the password box cannot register with polkit and ends at once (then
+        // the undo asked in the terminal, for whichever administrator came first), and the idle watch cannot lock (YGG-543)
+        assert!(r.contains("--setenv=XDG_SESSION_ID=c7 "), "{r}");
     }
     let sc = w.log("systemctl");
     // what an earlier session left is stopped first, each in a call of its own (systemctl stops nothing at all when one unit
@@ -168,7 +172,10 @@ fn safe_mode_runs_the_kept_copy_with_default_settings_no_network_and_only_its_ow
     assert_eq!(sc[6], "--user unset-environment WAYLAND_DISPLAY DISPLAY");
     assert_eq!(sc.len(), 7, "the session target and the autostart folder are never started: {sc:?}");
     assert!(sc.iter().all(|l| !l.contains(" start ")));
-    assert!(sc.iter().chain(&w.log("dbus")).all(|l| !l.contains("XDG_CONFIG_HOME") && !l.contains("PATH") && !l.contains("--all")));
+    // (nor the session's number: the user manager outlives the session)
+    for l in sc.iter().chain(&w.log("dbus")) {
+        assert!(["XDG_CONFIG_HOME", "PATH", "XDG_SESSION_ID", "--all"].iter().all(|k| !l.contains(k)), "{l}");
+    }
     assert!(!w.dir.join("run/yggdrasil-safe").exists(), "the empty settings folder is gone with the session");
     assert!(w.log("power").is_empty());
     let journal = w.log("systemd-cat").join("\n");
@@ -282,6 +289,7 @@ fn what_the_menu_starts_in_the_desktop_does_not_end_with_the_menus_window() {
         .env("HOME", w.dir.join("home"))
         .env("XDG_RUNTIME_DIR", w.dir.join("run"))
         .env("WAYLAND_DISPLAY", "wayland-test")
+        .env("XDG_SESSION_ID", "c7")
         .env("YGGDRASIL_SAFE", "1")
         .env("XDG_CONFIG_HOME", w.dir.join("run/empty"))
         .env("YGGDRASIL_SAFE_KEPT", w.dir.join("kept"))
@@ -301,6 +309,7 @@ fn what_the_menu_starts_in_the_desktop_does_not_end_with_the_menus_window() {
         run[0]
     );
     assert!(run[1].ends_with(&format!(" {bin}/yggdrasil-logout reboot")), "{}", run[1]);
+    assert!(run.iter().all(|r| r.contains(" --setenv=XDG_SESSION_ID=c7 ")), "the login session they belong to: {run:?}");
     assert!(w.log("power").is_empty(), "the restart is the careful log-out's, once every window has closed");
 }
 

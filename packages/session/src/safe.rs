@@ -54,8 +54,11 @@ const TERMINALS: [&str; 5] = ["ghostty", "foot", "kitty", "alacritty", "xterm"];
 const SOFTWARE: [&str; 4] =
     ["YGGDRASIL_COMPOSITOR_RENDERER", "LIBGL_ALWAYS_SOFTWARE", "__GLX_VENDOR_LIBRARY_NAME", "__EGL_VENDOR_LIBRARY_FILENAMES"];
 /// What the session's own programs are given beside the display (never handed to the user manager: it outlives the session).
-const FOR_PROGRAMS: [&str; 7] = [
+/// XDG_SESSION_ID says which login session they belong to, since a unit of the user manager is in none: the password box
+/// registers with polkit for it, and the idle watch locks it. The normal session hands its whole environment on.
+const FOR_PROGRAMS: [&str; 8] = [
     "PATH",
+    "XDG_SESSION_ID",
     "XDG_CONFIG_HOME",
     "YGGDRASIL_SAFE",
     "YGGDRASIL_SAFE_SETTINGS",
@@ -400,7 +403,7 @@ pub fn menu_text(v: &View) -> String {
     out += "\n";
     // without the operating system's way to undo an update (its recovery integration) the entry is not there at all
     if v.undo {
-        out += "  1  Undo the last update\n";
+        out += "  1  Undo the last update (the system goes back to right before it)\n";
     }
     out += match v.network {
         Some(true) => "  2  Switch the network off\n",
@@ -493,6 +496,13 @@ fn detached(cmd: &[OsString]) -> bool {
     c.args(cmd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
+/// Said before the undo asks for the password. The desktop's box asks for one account's; without it (a console) pkexec asks in
+/// the terminal, and where there are several administrators for a number first: the first one's is not always the reader's.
+const UNDO_WORDS: &str = "This goes back to right before programs were last installed, updated\n\
+    or removed. It needs an administrator's password. If accounts are\n\
+    listed with numbers here, type the number of the account whose\n\
+    password you will give, then that password.\n";
+
 fn menu() -> i32 {
     let graphical = var("WAYLAND_DISPLAY").is_some();
     loop {
@@ -502,6 +512,7 @@ fn menu() -> i32 {
         match choice(&line, &v) {
             Some(Choice::Undo) => {
                 if let Some(cmd) = undo_command() {
+                    println!("\n{UNDO_WORDS}");
                     let ok = Command::new("pkexec").args(&cmd).status().is_ok_and(|s| s.success());
                     println!("{}", if ok { "Done." } else { "The update was not undone." });
                 }
@@ -723,7 +734,10 @@ mod tests {
         assert!(t.starts_with("Yggdrasil: Safe Mode\n"), "{t}");
         assert!(t.contains("the one that last worked, kept 2026-11-29 14:05"), "{t}");
         assert!(t.contains("The network is off.") && t.contains("2  Switch the network on\n"), "{t}");
-        assert!(t.contains("1  Undo the last update\n") && t.contains("5  Restart normally\n"), "{t}");
+        assert!(
+            t.contains("1  Undo the last update (the system goes back to right before it)\n") && t.contains("5  Restart normally\n"),
+            "{t}"
+        );
         assert_eq!(choice("1\n", &v), Some(Choice::Undo));
         assert_eq!(choice(" 2 ", &v), Some(Choice::Network));
         assert_eq!(choice("3", &v), Some(Choice::Terminal));
