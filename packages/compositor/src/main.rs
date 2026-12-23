@@ -324,7 +324,9 @@ fn run_headless(opts: &[String], run: Vec<Vec<String>>) -> Result<(), Box<dyn st
     let display = new_display()?;
     let dh = display.handle();
     let (ping, ping_source) = smithay::reexports::calloop::ping::make_ping()?;
-    let outputs: Vec<_> = specs.iter().enumerate().map(|(i, s)| headless::make_output(format!("HEADLESS-{}", i + 1), s)).collect();
+    let named = |(i, s)| headless::Connector::new(format!("HEADLESS-{}", i + 1), s);
+    let connectors: Vec<_> = specs.iter().copied().enumerate().map(named).collect();
+    let outputs: Vec<_> = connectors.iter().map(|c| c.output()).collect();
     toplevels::create_global(&dh);
     // the workspaces for other programs (ext-workspace: a bar, a pager)
     workspaces::create_global(&dh);
@@ -344,7 +346,7 @@ fn run_headless(opts: &[String], run: Vec<Vec<String>>) -> Result<(), Box<dyn st
     app.reload_monitors();
     outputmgmt::create_global(&dh);
     serve(&event_loop, display, &mut app, run, false)?;
-    headless::run(event_loop, app, ping_source, runtime)
+    headless::run(event_loop, app, ping_source, runtime, connectors)
 }
 
 /// The nested backend: a window on the running desktop (winit), drawn with the GPU.
@@ -446,10 +448,14 @@ fn run_nested(
                 filter.add_states_to(states);
             }
             // only what changed is sent on; a frame with no change at all is not even submitted
-            if let Some(d) = damage.flatten() {
-                let _ = backend.submit(Some(&d));
-            }
+            let shown_now = match damage.flatten() {
+                Some(d) => backend.submit(Some(&d)).is_ok(),
+                None => states.is_some(),
+            };
             drop(backend);
+            if shown_now {
+                app.lock_frame_shown(&output, app.lock_frame());
+            }
             // an animation running: the next frame
             if app.animating() {
                 app.wake();
@@ -480,9 +486,7 @@ fn run_nested(
 
     // Replies go out after every pass of the loop, not only after a frame: while nothing is drawn (the idle case) a program
     // waiting on a round trip would otherwise wait until something else woke the loop (vkcube never got its window up).
-    event_loop.run(None, &mut app, |app| {
-        let _ = app.display_handle.flush_clients();
-    })?;
+    event_loop.run(None, &mut app, |app| app.turn_done())?;
     xwayland::remove_display_files(&app);
     Ok(())
 }

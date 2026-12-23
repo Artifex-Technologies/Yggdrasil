@@ -3,7 +3,7 @@
 //! frame that never came back from the kernel, and the screen stayed frozen until the power button.
 //!
 //! Each screen has its own ladder, climbed one step at a time while its frames fail and left at the first frame that goes out:
-//! 1. a failed frame is tried again at the next refresh (as before);
+//! 1. after a failed frame the screen is drawn again at the next refresh, whole, whether anything changed or not;
 //! 2. after FAILS_BEFORE_RESET failures in a row, or RESET_AFTER since the first of them, the screen's state is read again from
 //!    the kernel and its next frame is drawn whole (`reset`: no modeset, nothing goes dark);
 //! 3. failing still MODESET_AFTER[0] after that, the screen is set up anew: its CRTC is cleared and the next frame sets its mode
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 /// Failed frames in a row that make the screen's state be read again.
 pub const FAILS_BEFORE_RESET: u32 = 3;
-/// Or this long since the first failed frame (a screen that changes rarely tries few frames).
+/// Or this long since the first failed frame (a commit can take long to fail).
 pub const RESET_AFTER: Duration = Duration::from_secs(1);
 /// How long frames may keep failing after the reset before the first modeset, then between modesets (the last again and
 /// again).

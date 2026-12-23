@@ -134,7 +134,8 @@ fails otherwise.
    off (`YGGDRASIL_A11Y=off`) every check of the tree fails.
 2. **The lock screen speaks** (YGG-27; `packages/lock/src/a11y.rs`): a screen reader finds its window
    ("Screen locked"), the password field ("Password for NAME"; never what was typed, nor how much) and a log it reads out as it
-   comes: "Screen locked. Enter your password" when the screen locks, "Wrong password" after each wrong one. While a reader
+   comes: "Screen locked. Enter your password" when the screen locks, "Checking" when a password's check takes longer than half
+   a second, "Wrong password" after each wrong one. While a reader
    listens, each also plays a short sound (freedesktop's dialog-information and dialog-warning, through pw-play or paplay).
    `tests/a11y/lock_a11y.sh` checks it as panel_a11y.sh does, with the lock's test build typing a wrong password. Both tests run in CI (the `compositor-headless` job). Not heard with Orca on a real session yet.
 3. **No keyboard path to the dock, bar, tray and toast buttons:** they are mouse-only, the Allow / Deny prompts of "Ask before

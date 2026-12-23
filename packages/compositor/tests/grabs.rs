@@ -360,7 +360,7 @@ fn an_x11_window_moves_only_with_a_press_on_itself() {
     conn.map_window(after).unwrap();
     conn.flush().unwrap();
     comp.wait(10, "the window shown after the requests managed", |c| c.window("After").is_some());
-    comp.must(&format!("place {} 900 500 50 50", id_of(&comp, "After")));
+    comp.wait(10, "the window shown after them placed", |c| c.ctl(&format!("place {} 900 500 50 50", id_of(c, "After"))).is_ok());
     comp.must(&format!("pointer {} {}", px - 200, py + 150));
     a.roundtrip();
     let now = comp.window("X11moved").unwrap();

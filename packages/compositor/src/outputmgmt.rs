@@ -10,7 +10,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use smithay::output::Mode;
+use smithay::output::{Mode, Output};
 use smithay::reexports::wayland_server::protocol::wl_output::Transform;
 use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
 use smithay::utils::{Logical, Point};
@@ -34,6 +34,8 @@ pub fn create_global(dh: &DisplayHandle) {
 /// A screen as programs are told it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeadState {
+    /// which one it is: another monitor may come under the name of one that went
+    output: Output,
     pub name: String,
     pub description: String,
     pub make: String,
@@ -53,6 +55,7 @@ impl HeadState {
         let o = &h.output;
         let p = o.physical_properties();
         HeadState {
+            output: o.clone(),
             name: o.name(),
             description: format!("{} {} ({})", p.make, p.model, o.name()),
             make: p.make,
@@ -186,7 +189,7 @@ impl Mgmt {
         for bound in &mut self.bound {
             let Some(client) = bound.manager.client() else { continue };
             bound.heads.retain(|b| {
-                let keep = heads.iter().any(|s| s.name == b.told.name);
+                let keep = heads.iter().any(|s| s.output == b.told.output);
                 if !keep {
                     for (m, _) in &b.modes {
                         m.finished();
@@ -196,7 +199,7 @@ impl Mgmt {
                 keep
             });
             for s in heads {
-                match bound.heads.iter_mut().find(|b| b.told.name == s.name) {
+                match bound.heads.iter_mut().find(|b| b.told.output == s.output) {
                     Some(b) => update(dh, &client, b, s),
                     None => {
                         if let Some(b) = introduce(dh, &client, &bound.manager, s) {

@@ -45,6 +45,9 @@
 //!   devices                     the mice and keyboards: name and "pointer" or "keyboard" (tab separated); headless the virtual
 //!                               ones the control socket moves (Settings > Peripherals offers settings per mouse by these names)
 //!   pointer-held                what a game's constraint does to the pointer now: locked, confined or free (constraints.rs)
+//!   locker                      the session's lock and its lock screen: unlocked, missing (locked, and no lock screen is
+//!                               there to unlock it), waiting (a lock screen asked for the lock, and not every screen has
+//!                               shown it yet) or locked (state/lock.rs); yggdrasil-idle starts a lock screen by it
 //!   ctm                         each screen's colour matrix (Night Light, ctm.rs): its name and nine numbers, row by row
 //!   ctm set M0 .. M8 | clear    the desktop's tint for every screen, those plugged in later too (Night Light; YGG-219)
 //!   transform [NAME N]          a screen's turn (wl_output's numbers: 0 upright, 1 to 3 turned 90° counter-clockwise each
@@ -116,6 +119,7 @@ pub fn command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, Stri
             vec![]
         }),
         ["pointer-held"] => Ok(vec![app.pointer_held().unwrap_or("free").to_string()]),
+        ["locker"] => Ok(vec![app.locker_word().to_string()]),
         ["transform"] => Ok(app.transforms()),
         ["mounted"] => Ok(app.mounted()),
         ["transform", name, n] => n
