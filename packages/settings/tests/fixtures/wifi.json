@@ -21,7 +21,9 @@
   "lpstat",
   "ufw",
   "snapper",
-  "heimdall-wifi-guard"
+  "heimdall-wifi-guard",
+  "heimdall-multilink"
  ],
- "files": {"/etc/snapper/configs/root": "SUBVOLUME=\"/\"\nFSTYPE=\"btrfs\"\n"}
+ "files": {"/etc/snapper/configs/root": "SUBVOLUME=\"/\"\nFSTYPE=\"btrfs\"\n",
+  "/run/heimdall-multilink/status.json": {"state": "active", "reason": "", "since": 1, "new_links": "use", "combined_rate": 5250000, "probe4": ["9.9.9.9:443", "1.1.1.1:443"], "probe6": ["[2620:fe::fe]:443"], "links": [{"name": "wlan0", "role": "use", "up": true, "ipv4": true, "ipv6": true, "healthy4": true, "healthy6": true, "weight4": 70, "weight6": null, "rtt_ms": 12, "rate": 4000000, "peak": 5000000, "share_now": 76, "share_limit": null, "data_cap_mb": null, "period": "month", "used_bytes": 0, "over_cap": false}, {"name": "enp0s20f0u1", "role": "use", "up": true, "ipv4": true, "ipv6": false, "healthy4": true, "healthy6": false, "weight4": 30, "weight6": null, "rtt_ms": 40, "rate": 1250000, "peak": 1300000, "share_now": 24, "share_limit": null, "data_cap_mb": 2000, "period": "month", "used_bytes": 512000000, "over_cap": false}]}}
 }

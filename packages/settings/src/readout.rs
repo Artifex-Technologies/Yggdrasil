@@ -5,8 +5,8 @@
 use std::process::{Command, Stdio};
 
 use eframe::egui::{self, pos2, vec2, Margin, RichText, Sense, Shape, Stroke};
-use yggdrasil_ui::chrome;
 use yggdrasil_ui::theme::{self, Palette};
+use yggdrasil_ui::{chrome, winsize};
 
 use crate::{cpu, gpu, sys, ui};
 
@@ -19,9 +19,14 @@ pub fn slider_row(ui: &mut egui::Ui, pal: &Palette, first: bool, title: &str, su
     if ui.available_width() >= 600.0 {
         return ui::row(ui, pal, first, title, Some(sub), control);
     }
-    ui::row(ui, pal, first, title, Some(sub), |_| {});
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), egui::Layout::right_to_left(egui::Align::Center), control);
-    ui.add_space(4.0);
+    // (one part of the page, as above: see `ui::row_with`)
+    ui.scope(|ui| {
+        ui::row(ui, pal, first, title, Some(sub), |_| {});
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.name_inputs(title, control)
+        });
+        ui.add_space(4.0);
+    });
 }
 
 /// One reading: its name, its value (and a short detail after it) on the left, its last two minutes as a small graph on the
@@ -146,6 +151,8 @@ enum Body {
     Cpu(cpu::Panel),
 }
 
+const SIZES: winsize::Sizes = winsize::Sizes { usual: [460.0, 760.0], least: [380.0, 420.0] };
+
 struct Window {
     kind: Kind,
     body: Body,
@@ -154,6 +161,7 @@ struct Window {
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         theme::apply_accessibility(ui.ctx());
+        SIZES.keep(ui.ctx());
         let ctx = ui.ctx().clone();
         chrome::resize_edges(&ctx);
         let accent = theme::system_accent();
@@ -191,12 +199,7 @@ pub fn window_main(kind: Kind, signals: Option<std::fs::File>) -> eframe::Result
         return Ok(());
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([460.0, 760.0])
-            .with_min_inner_size([380.0, 420.0])
-            .with_title(kind.title())
-            .with_app_id(kind.app_id())
-            .with_decorations(false),
+        viewport: SIZES.open(egui::ViewportBuilder::default()).with_title(kind.title()).with_app_id(kind.app_id()).with_decorations(false),
         ..Default::default()
     };
     eframe::run_native(

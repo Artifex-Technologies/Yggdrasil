@@ -87,7 +87,7 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, d: &Displays, st: &mut State) -> O
                 act = Some(a);
             }
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui::beside(ui, |ui| {
                 if ui::quiet(ui, pal, "Identify").on_hover_text("Shows each display's number on it").clicked() {
                     let on: Vec<(String, u32)> =
                         displays::numbers(outs).into_iter().filter(|(n, _)| outs.iter().any(|o| o.name == *n && o.enabled)).collect();
@@ -316,7 +316,9 @@ fn arrangement(ui: &mut egui::Ui, pal: &Palette, outs: &[Output], st: &mut State
         let n = displays::number_of(outs, &o.name);
         let size = (r.height() * 0.45).clamp(12.0, 44.0);
         painter.text(r.center(), egui::Align2::CENTER_CENTER, n.to_string(), egui::FontId::proportional(size), text);
-        ui.interact(r, ui.scope_id().with(("display", &o.name)), Sense::click_and_drag())
+        let resp = ui.interact(r, ui.scope_id().with(("display", &o.name)), Sense::click_and_drag());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, sel, format!("Display {n}, {}", o.name)));
+        resp
     };
     let mut pick: Option<String> = None;
     let mut drag_from: Option<(String, egui::Pos2, egui::Rect)> = None;
@@ -385,22 +387,18 @@ pub fn prompt(ctx: &egui::Context, pal: &Palette, st: &mut State) {
     }
     let left = p.keep.left(Instant::now());
     let mut answer = None;
-    egui::Window::new("Keep these display settings?")
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .show(ctx, |ui| {
-            ui.label(format!("The previous display settings come back in {left} s."));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui::action(ui, pal, "Keep changes").clicked() {
-                    answer = Some(KEPT);
-                }
-                if ui::quiet(ui, pal, "Revert").clicked() {
-                    answer = Some(PUT_BACK);
-                }
-            });
+    ui::dialog("Keep these display settings?").show(ctx, |ui| {
+        ui.label(format!("The previous display settings come back in {left} s."));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui::action(ui, pal, "Keep changes").clicked() {
+                answer = Some(KEPT);
+            }
+            if ui::quiet(ui, pal, "Revert").clicked() {
+                answer = Some(PUT_BACK);
+            }
         });
+    });
     if let Some(a) = answer {
         let _ = p.answer.compare_exchange(WAITING, a, Ordering::AcqRel, Ordering::Acquire);
     }

@@ -54,6 +54,8 @@ pub fn row(ui: &mut egui::Ui, pal: &Palette, first: bool, title: &str, subtitle:
 /// To screen readers, `resp` (a row's click target, or its clicked title) is a button named `name` that opens a page, with
 /// `about` (the row's grey line) as its description. Nothing is done while no screen reader listens.
 pub fn opens_page(resp: &egui::Response, name: &str, about: Option<&str>) {
+    #[cfg(test)]
+    headless::opens(resp, name);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, resp.enabled(), name));
     resp.ctx.accesskit_node_builder(resp.id, |node| {
         // a clicked title label had its text (and the ›) as its value
@@ -101,6 +103,11 @@ pub fn link_row(
     clicked
 }
 
+/// The least room a row's text keeps beside its control. With less, the control goes on a line of its own under the text.
+const ROW_TEXT: f32 = 180.0;
+/// A row this wide (the usual window's) always has its control beside the text.
+const ROW_WIDE: f32 = 700.0;
+
 /// A row with anything as its title (a text box, for a name the person types), laid out as `row`.
 pub fn row_with(
     ui: &mut egui::Ui,
@@ -115,19 +122,52 @@ pub fn row_with(
         ui.painter().hline(r.left()..=r.right(), r.top(), Stroke::new(1.0, pal.border));
     }
     let min_h = if subtitle.is_some() { 50.0 } else { 40.0 };
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), min_h), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.set_min_height(min_h);
+    let text = |ui: &mut egui::Ui| {
+        ui.add_space(if subtitle.is_some() { 6.0 } else { 10.0 });
+        title(ui);
+        if let Some(s) = subtitle {
+            ui.add(egui::Label::new(RichText::new(s).size(12.0).color(pal.dim)).wrap());
+        }
+        ui.add_space(6.0);
+    };
+    // how wide the control is shows once it is drawn: remembered from the frame before, and this one drawn again when that
+    // moves the control
+    let room = ui.available_width();
+    let id = ui.auto_id_with("control");
+    let fits = |control: f32| room >= ROW_WIDE || control <= 0.0 || control + 12.0 + ROW_TEXT <= room;
+    let known: f32 = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let control = |ui: &mut egui::Ui| {
+        let right = ui.max_rect().right();
         control(ui);
-        ui.add_space(12.0);
-        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.add_space(if subtitle.is_some() { 6.0 } else { 10.0 });
-            title(ui);
-            if let Some(s) = subtitle {
-                ui.add(egui::Label::new(RichText::new(s).size(12.0).color(pal.dim)).wrap());
+        let mut now = right - ui.min_rect().left();
+        // on lines of its own it shows less than its width
+        if known > room {
+            now = now.max(known);
+        }
+        if now != known {
+            ui.data_mut(|d| d.insert_temp(id, now));
+            if fits(now) != fits(known) {
+                ui.ctx().request_discard("a row's control moves");
             }
-            ui.add_space(6.0);
+        }
+    };
+    if fits(known) {
+        ui.allocate_ui_with_layout(vec2(room, min_h), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.set_min_height(min_h);
+            control(ui);
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), text);
         });
-    });
+    } else {
+        // (one part of the page, as above: what follows stays the same thing to egui when a row changes)
+        ui.scope(|ui| {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), text);
+            let line = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(known > room);
+            let height = ui.spacing().interact_size.y;
+            ui.allocate_ui_with_layout(vec2(room, height), line, control);
+        });
+        ui.add_space(8.0);
+    }
 }
 
 /// Wi-Fi strength as four rising bars (0-100), the lit ones in the text colour.
@@ -233,6 +273,8 @@ fn info_button_over(
         row.ctx.accesskit_node_builder(row.id, |node| node.set_description(a));
     }
     let resp = ui.interact(info.expand(2.0), id.with("info"), Sense::click());
+    #[cfg(test)]
+    headless::opens(&resp, &format!("{title} details"));
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title} details")));
     resp
 }
@@ -304,17 +346,37 @@ pub fn status_row(
 /// The on/off switch, shared with the other apps (yggdrasil-ui).
 pub use yggdrasil_ui::widgets::switch;
 
-/// A row of mutually exclusive buttons; returns the index clicked. To screen readers they are radio buttons named by their
-/// words, the chosen one checked.
+/// A row of mutually exclusive buttons, in more than one line where they do not fit; returns the index clicked. To screen
+/// readers they are radio buttons named by their words, the chosen one checked.
 pub fn segmented(ui: &mut egui::Ui, pal: &Palette, options: &[&str], selected: usize) -> Option<usize> {
+    const GAP: f32 = 2.0;
     let mut clicked = None;
     let rtl = ui.layout().prefer_right_to_left();
-    egui::Frame::new().fill(pal.hover).corner_radius(CornerRadius::same(9)).inner_margin(Margin::same(3)).show(ui, |ui| {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let width = |o: &str| {
+        let words = ui.painter().layout_no_wrap(o.to_string(), font.clone(), pal.text).size().x;
+        (words + 2.0 * ui.spacing().button_padding.x).max(70.0)
+    };
+    let room = ui.available_width() - 6.0;
+    let mut lines: Vec<Vec<usize>> = vec![];
+    let mut left = 0.0;
+    for (i, o) in options.iter().enumerate() {
+        let w = width(o) + GAP;
+        match lines.last_mut() {
+            Some(line) if w - GAP <= left => line.push(i),
+            _ => {
+                lines.push(vec![i]);
+                left = room;
+            }
+        }
+        left -= w;
+    }
+    let mut draw = |ui: &mut egui::Ui, line: &[usize]| {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = GAP;
             // Rows are laid out right to left, which shows the options mirrored; drawing them last to first reads in the
             // order given. Anywhere else (left to right) they are drawn in order.
-            let order: Vec<usize> = if rtl { (0..options.len()).rev().collect() } else { (0..options.len()).collect() };
+            let order: Vec<usize> = if rtl { line.iter().rev().copied().collect() } else { line.to_vec() };
             for i in order {
                 let o = &options[i];
                 let sel = i == selected;
@@ -330,8 +392,163 @@ pub fn segmented(ui: &mut egui::Ui, pal: &Palette, options: &[&str], selected: u
                 }
             }
         });
+    };
+    egui::Frame::new().fill(pal.hover).corner_radius(CornerRadius::same(9)).inner_margin(Margin::same(3)).show(ui, |ui| match &lines[..] {
+        [line] => draw(ui, line),
+        _ => {
+            ui.with_layout(egui::Layout::top_down(if rtl { egui::Align::Max } else { egui::Align::Min }), |ui| {
+                ui.spacing_mut().item_spacing.y = GAP;
+                lines.iter().for_each(|line| draw(ui, line));
+            });
+        }
     });
     clicked
+}
+
+/// The inside of whatever is over the page: with its `edges` (a title, margins) it is never higher than Settings' window, and
+/// what does not fit in that scrolls. Opened again it is at its start.
+fn over_page<T>(ui: &mut egui::Ui, edges: f32, add: impl FnOnce(&mut egui::Ui) -> T) -> T {
+    let ctx = ui.ctx().clone();
+    ui.set_max_height(ctx.content_rect().height() - edges);
+    let (id, now) = (ui.scope_id().with("drawn"), ctx.cumulative_frame_nr());
+    let last = ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<u64>(id), now));
+    // (egui keeps 64 points for what scrolls otherwise, also where there are fewer)
+    let mut area = egui::ScrollArea::vertical().min_scrolled_height(0.0);
+    if last + 1 < now {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    area.show(ui, add).inner
+}
+
+/// A window of Settings' own over the page (a question, a form): in the middle, as big as what is in it, and never larger than
+/// Settings' window (`over_page`).
+#[cfg_attr(test, track_caller)]
+pub fn dialog<'a>(title: impl Into<String>) -> Dialog<'a> {
+    #[cfg(test)]
+    headless::shown_window(std::panic::Location::caller());
+    let title = title.into();
+    let id = egui::Id::unique(("dialog", &title));
+    let window = egui::Window::new(&title).id(id).collapsible(false).resizable(false);
+    Dialog { window, id, title, width: 326.0, lower: 0.0 }
+}
+
+pub struct Dialog<'a> {
+    window: egui::Window<'a>,
+    id: egui::Id,
+    title: String,
+    width: f32,
+    lower: f32,
+}
+
+impl<'a> Dialog<'a> {
+    /// With a close button.
+    pub fn open(self, open: &'a mut bool) -> Self {
+        Dialog { window: self.window.open(open), ..self }
+    }
+
+    /// Lower than the middle, where there is room for that: over another one, which stays in sight.
+    pub fn lower(self, by: f32) -> Self {
+        Dialog { lower: by, ..self }
+    }
+
+    /// At most this wide inside, for more than a question.
+    pub fn width(self, width: f32) -> Self {
+        Dialog { width, ..self }
+    }
+
+    pub fn show(self, ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui)) {
+        let width = self.width.min(ctx.content_rect().width() - 40.0);
+        // a title as wide as the window is no title bar (that has one line): it is the first words inside
+        let font = egui::TextStyle::Heading.resolve(&ctx.global_style());
+        let title = ctx.fonts_mut(|f| f.layout_no_wrap(self.title.clone(), font, Color32::WHITE)).size().x;
+        let bar = title < ctx.content_rect().width() - 80.0;
+        let below = ctx.memory(|m| m.area_rect(self.id)).map_or(0.0, |r| (ctx.content_rect().height() - r.height()) / 2.0);
+        let window = self.window.anchor(egui::Align2::CENTER_CENTER, vec2(0.0, self.lower.min(below).max(0.0)));
+        window.title_bar(bar).show(ctx, |ui| {
+            // its title and its edges
+            over_page(ui, 80.0, |ui| {
+                ui.set_max_width(width);
+                if !bar {
+                    ui.heading(self.title);
+                }
+                add(ui);
+            });
+        });
+    }
+}
+
+/// What covers the page until it is closed: Esc and a click beside it close it too (`should_close`). It is never higher than
+/// Settings' window (`over_page`). `name` is what screen readers call it.
+#[cfg_attr(test, track_caller)]
+pub fn modal(id: egui::Id, name: &str, frame: egui::Frame) -> Modal {
+    #[cfg(test)]
+    headless::shown_window(std::panic::Location::caller());
+    let area = egui::Modal::default_area(id).accessible_name(name);
+    Modal { modal: egui::Modal::new(id).area(area).frame(frame), edges: frame.total_margin().sum().y + 16.0 }
+}
+
+pub struct Modal {
+    modal: egui::Modal,
+    edges: f32,
+}
+
+impl Modal {
+    /// Along the left edge of the window, as high as it.
+    pub fn at_the_side(mut self) -> Self {
+        self.modal.area = self.modal.area.anchor(egui::Align2::LEFT_TOP, vec2(0.0, 0.0));
+        self.edges -= 16.0;
+        self
+    }
+
+    pub fn show<T>(self, ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui) -> T) -> egui::ModalResponse<T> {
+        self.modal.show(ctx, |ui| over_page(ui, self.edges, add))
+    }
+}
+
+/// How wide `text` is on one line.
+pub fn width_of(ui: &egui::Ui, text: &str, size: f32) -> f32 {
+    ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(size), Color32::WHITE).size().x
+}
+
+/// Words among the buttons of a line that wraps (`line`): where they do not fit beside them they get a line of
+/// their own, or more. (Left to egui, their second line touches the buttons.)
+pub fn words(ui: &mut egui::Ui, text: RichText) {
+    if width_of(ui, text.text(), egui::TextStyle::Body.resolve(ui.style()).size) <= ui.available_size_before_wrap().x {
+        ui.label(text);
+        return;
+    }
+    ui.end_row();
+    ui.vertical(|ui| ui.add(egui::Label::new(text).wrap()));
+    ui.end_row();
+}
+
+/// What stands beside each other where there is room for it, and one under the other where there is not.
+pub fn beside(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    on_one_line(ui, add, |ui, add| ui.vertical(add).response);
+}
+
+/// What stands on one line where there is room for it, and on more where there is not.
+pub fn line(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    on_one_line(ui, add, |ui, add| ui.horizontal_wrapped(add).response)
+}
+
+fn on_one_line<F>(ui: &mut egui::Ui, add: F, or: impl FnOnce(&mut egui::Ui, F) -> egui::Response) -> egui::Response
+where
+    F: FnOnce(&mut egui::Ui),
+{
+    let id = ui.auto_id_with("one line");
+    let known: f32 = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let room = ui.available_width();
+    if known > room {
+        return or(ui, add);
+    }
+    // how wide it is shows once it is drawn
+    let line = ui.horizontal(add).response;
+    if line.rect.width() > room {
+        ui.data_mut(|d| d.insert_temp(id, line.rect.width()));
+        ui.ctx().request_discard("it goes on more lines");
+    }
+    line
 }
 
 /// A flat button in the accent colour, for the main action of a row.
@@ -476,6 +693,37 @@ pub fn field(ui: &mut egui::Ui, pal: &Palette, text: &mut String, hint: &str, wi
         .inner
 }
 
+/// egui's button for a colour, and its picker over the page. egui's own (`color_edit_button_srgb`) is as high in every window,
+/// higher than a small one: this one takes the room there is.
+fn colour_button(ui: &mut egui::Ui, colour: &mut [u8; 3]) -> egui::Response {
+    use egui::color_picker::{color_picker_color32, Alpha};
+    let [r, g, b] = *colour;
+    let mut now = Color32::from_rgb(r, g, b);
+    let popup = ui.auto_id_with("popup");
+    let (rect, mut resp) = ui.allocate_exact_size(ui.spacing().interact_size, Sense::click());
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ColorWell, ui.is_enabled(), "Color");
+        info.current_text_value = Some(yggdrasil_conf::lighting::hex(*colour));
+        info
+    });
+    let look = if egui::Popup::is_id_open(ui.ctx(), popup) { ui.visuals().widgets.open } else { *ui.style().interact(&resp) };
+    let rect = rect.expand(look.expansion);
+    ui.painter().rect_filled(rect.shrink(1.0), look.corner_radius - CornerRadius::same(1), now);
+    ui.painter().rect_stroke(rect, look.corner_radius, Stroke::new(1.0, look.bg_fill), egui::StrokeKind::Inside);
+    let menu = egui::Popup::menu(&resp).id(popup).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let picked = menu.show(|ui| {
+        // over the square are three lines: the numbers, the colour and the hue
+        let line = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+        ui.spacing_mut().slider_width = (ui.ctx().content_rect().height() - 40.0 - 3.0 * line).clamp(120.0, 275.0);
+        over_page(ui, 24.0, |ui| color_picker_color32(ui, &mut now, Alpha::Opaque))
+    });
+    if picked.is_some_and(|p| p.inner) {
+        *colour = [now.r(), now.g(), now.b()];
+        resp.mark_changed();
+    }
+    resp
+}
+
 /// The colour picker, laid out right to left in a row's control (Peripherals > Lighting, the accent in Appearance): egui's own
 /// picker (a saturation and brightness square, a hue slider, the colour beside the one it had), a field that takes a colour as
 /// people write one (`yggdrasil_conf::lighting::parse_colour`: `#7c54d6`, `124,84,214`, `hsl(258 62% 59%)` ...) and the
@@ -491,7 +739,7 @@ pub fn colour_picker(
     let before = *colour;
     let mut typing = false;
     ui.push_id(salt, |ui| {
-        if egui::color_picker::color_edit_button_srgb(ui, colour).on_hover_text("Pick a colour").changed() {
+        if colour_button(ui, colour).on_hover_text("Pick a colour").changed() {
             *text = hex(*colour);
         }
         if text.is_empty() {
@@ -571,6 +819,25 @@ pub mod headless {
         texts
     }
 
+    /// Notes what opens a page (a row, an (i)) while it is drawn: the test of every page follows them (sizes.rs).
+    pub fn opens(resp: &egui::Response, name: &str) {
+        let (id, name) = (resp.id, name.to_string());
+        resp.ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<(egui::Id, String)>>(egui::Id::unique("opens")).push((id, name)));
+    }
+
+    /// What was noted since the last time this was asked.
+    pub fn opened(ctx: &egui::Context) -> Vec<(egui::Id, String)> {
+        ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default(egui::Id::unique("opens"))))
+    }
+
+    /// The windows of Settings' own shown in this process, by where the sources make them (file, line).
+    pub static WINDOWS: std::sync::Mutex<std::collections::BTreeSet<(String, u32)>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+    pub fn shown_window(at: &std::panic::Location) {
+        WINDOWS.lock().unwrap().insert((at.file().to_string(), at.line()));
+    }
+
     /// The events of a press and a release at `at`, each for a frame of its own (after one that moves the pointer there).
     pub fn click(at: egui::Pos2) -> [Vec<egui::Event>; 3] {
         let button = |pressed| egui::Event::PointerButton {
@@ -622,5 +889,31 @@ mod tests {
             frame(events, &mut colour, &mut text, &mut changed);
         }
         assert_eq!(text, "#ff0000");
+    }
+
+    /// A row's control is beside its text while that has room, and on a line of its own under it in a narrow window, from the
+    /// first frame on; options that do not fit in one line go on in the next.
+    #[test]
+    fn a_rows_control_goes_under_its_text_where_it_does_not_fit() {
+        let pal = yggdrasil_ui::theme::palette(true);
+        let draw = |width: f32| {
+            let texts = headless::frame_in(&egui::Context::default(), vec2(width, 400.0), vec![], |ui| {
+                row(ui, &pal, true, "Speed", Some("How fast the pointer goes"), |ui| {
+                    segmented(ui, &pal, &["Slow", "Usual", "Fast"], 0);
+                });
+            });
+            ["How fast the pointer goes", "Slow", "Usual", "Fast"].map(|name| {
+                let r = texts.iter().find(|(t, _)| t == name).unwrap_or_else(|| panic!("no {name}: {texts:?}")).1;
+                assert!(r.left() >= 0.0 && r.right() <= width, "{name} at {width}: {r}");
+                r
+            })
+        };
+        let [text, slow, usual, fast] = draw(1100.0);
+        assert!(slow.center().y < text.bottom() && slow.right() < usual.left() && usual.right() < fast.left());
+        let [text, slow, usual, fast] = draw(300.0);
+        assert!(slow.top() > text.bottom() && slow.right() < usual.left() && usual.right() < fast.left());
+        assert_eq!(slow.top(), fast.top());
+        let [text, slow, usual, fast] = draw(170.0);
+        assert!(slow.top() > text.bottom() && slow.top() == usual.top() && fast.top() > slow.bottom());
     }
 }

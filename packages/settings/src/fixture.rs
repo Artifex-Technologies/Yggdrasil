@@ -11,7 +11,7 @@
 //! the ones installed, and the compositor's devices from `run`'s `yggdrasil-compositor ctl devices`. `files` stands in for the
 //! files a page reads where it says so. `cleanup` is what Storage > Free up space finds (nothing when it is missing); nothing is
 //! removed. Release builds never read it. Examples: packages/settings/tests/fixtures/wifi.json,
-//! peripherals.json, holds.json, firmware.json.
+//! peripherals.json, holds.json, firmware.json. The test of every page (sizes.rs) lays them all out, with every file in that folder.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -35,7 +35,8 @@ pub struct Fixture {
     pub cameras: Vec<String>,
     /// Made-up files, by path: a string is the file's text, any other JSON is the file (as JSON). Read instead of the real
     /// ones where a page says so (Security > Remote-access holds: Heimdall's switch, its records and its unit; Restore points:
-    /// Snapper's configuration, and /etc/kernel/cmdline for a system on systemd-boot); a path not listed is missing.
+    /// Snapper's configuration, and /etc/kernel/cmdline for a system on systemd-boot; Users: /etc/passwd and /etc/group); a path
+    /// not listed is missing.
     #[serde(default)]
     pub files: BTreeMap<String, serde_json::Value>,
     /// Settings > General > Storage > Free up space: what there is to remove.

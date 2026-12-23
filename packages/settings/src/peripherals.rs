@@ -912,7 +912,7 @@ impl State {
     pub fn tool_rows(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         if self.tools.is_empty() && !self.openrazer {
             ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
+            ui::beside(ui, |ui| {
                 ui.label(
                     RichText::new("Lights, DPI and polling rate: install support for your devices from Agora > Devices.")
                         .size(12.5)

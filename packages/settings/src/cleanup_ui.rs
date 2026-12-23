@@ -159,8 +159,10 @@ pub struct Panel {
     drawn: usize,
     ask: Option<Ask>,
     clean: Option<Clean>,
-    result: Option<Vec<Outcome>>,
+    pub(crate) result: Option<Vec<Outcome>>,
     status: String,
+    /// The window is so low that the page itself ends with what the bar says (`bar`).
+    low: bool,
     /// Something was removed: Storage reads the disks again.
     cleaned: bool,
     /// The window was in front in the last frame.
@@ -196,6 +198,7 @@ impl Panel {
             clean: None,
             result: None,
             status: String::new(),
+            low: false,
             cleaned: false,
             front: true,
             look: None,
@@ -373,36 +376,41 @@ impl Panel {
         self.clean = Some(Clean { done, stop });
     }
 
-    /// The bar under the page, always in view: what is gained, and Clean up. Not there while there is nothing to clean.
-    pub fn bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        if self.clean.is_none() && self.found.values().all(|f| f.items.is_empty()) {
+    /// The bar under the page, always in view: what is gained, and Clean up. Not there while there is nothing to clean, and in a low
+    /// window it is the end of the page instead, which would have no room over it. `left` is the page's own margin.
+    pub fn bar(&mut self, ui: &mut egui::Ui, pal: &Palette, left: i8) {
+        self.low = ui.available_height() < 280.0;
+        if self.low || self.clean.is_none() && self.found.values().all(|f| f.items.is_empty()) {
             return;
         }
+        let frame = egui::Frame::new().fill(pal.sidebar).inner_margin(Margin { left, right: 26, top: 4, bottom: 6 });
+        let shown = egui::Panel::bottom("free-up-space").frame(frame).show(ui, |ui| self.gained(ui, pal));
+        let top = shown.response.rect;
+        ui.painter().hline(top.x_range(), top.top(), Stroke::new(1.0, pal.border));
+    }
+
+    /// What is gained, and Clean up; Stop while it cleans.
+    fn gained(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let chosen = self.chosen();
         let (head, line) = match &self.clean {
             Some(_) => ("Cleaning up\u{2026}".to_string(), "You can leave this page. Keep Settings open until it is done.".to_string()),
             None => gain(&chosen),
         };
         let mut ask = false;
-        let frame = egui::Frame::new().fill(pal.sidebar).inner_margin(Margin { left: 32, right: 26, top: 4, bottom: 6 });
-        let shown = egui::Panel::bottom("free-up-space").frame(frame).show(ui, |ui| {
-            let head = |ui: &mut egui::Ui| {
-                ui.add(egui::Label::new(RichText::new(head).size(15.0).strong()).wrap());
-            };
-            let button = |ui: &mut egui::Ui| match &self.clean {
-                Some(c) => {
-                    if ui::quiet(ui, pal, "Stop").clicked() {
-                        c.stop.stop();
-                    }
+        let head = |ui: &mut egui::Ui| {
+            ui.add(egui::Label::new(RichText::new(head).size(15.0).strong()).wrap());
+        };
+        let button = |ui: &mut egui::Ui| match &self.clean {
+            Some(c) => {
+                if ui::quiet(ui, pal, "Stop").clicked() {
+                    c.stop.stop();
                 }
-                None => ask = ui.add_enabled_ui(!chosen.is_empty(), |ui| ui::action(ui, pal, "Clean up")).inner.clicked(),
-            };
-            // as wide as the page's cards
-            let width = ui.available_width().min(766.0);
-            ui.allocate_ui(vec2(width, 0.0), |ui| ui::row_with(ui, pal, true, head, Some(&line), button));
-        });
-        let top = shown.response.rect;
-        ui.painter().hline(top.x_range(), top.top(), Stroke::new(1.0, pal.border));
+            }
+            None => ask = ui.add_enabled_ui(!chosen.is_empty(), |ui| ui::action(ui, pal, "Clean up")).inner.clicked(),
+        };
+        // as wide as the page's cards
+        let width = ui.available_width().min(766.0);
+        ui.allocate_ui(vec2(width, 0.0), |ui| ui::row_with(ui, pal, true, head, Some(&line), button));
         if ask {
             self.ask = Some(self.question());
         }
@@ -430,13 +438,13 @@ impl Panel {
         if !self.status.is_empty() {
             ui.colored_label(pal.red, &self.status);
         }
-        if self.clean.is_some() {
-            waiting(ui, "Cleaning up\u{2026}");
-            return;
-        }
         match self.open {
+            _ if self.clean.is_some() => waiting(ui, "Cleaning up\u{2026}"),
             Some(kind) => self.list(ui, pal, kind),
             None => self.kinds(ui, pal),
+        }
+        if self.low && (self.clean.is_some() || self.found.values().any(|f| !f.items.is_empty())) {
+            self.gained(ui, pal);
         }
         self.ask_window(ui.ctx(), pal);
     }
@@ -569,8 +577,8 @@ impl Panel {
         let (mut go, mut cancel) = (false, false);
         let screen = ctx.content_rect().size();
         let id = egui::Id::unique("cleanup-question");
-        let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name("Clean up?"));
-        let shown = modal.frame(egui::Frame::popup(&ctx.global_style()).inner_margin(16)).show(ctx, |ui| {
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(16);
+        let shown = ui::modal(id, "Clean up?", frame).show(ctx, |ui| {
             ui.set_width(440.0_f32.min(screen.x - 60.0));
             ui.label(RichText::new("Clean up?").size(18.0).strong());
             ui.add_space(4.0);
@@ -955,7 +963,7 @@ mod tests {
         fn draw(panel: &mut Panel, ui: &mut egui::Ui) {
             let pal = palette(true);
             panel.poll(&ui.ctx().clone());
-            panel.bar(ui, &pal);
+            panel.bar(ui, &pal, 32);
             egui::CentralPanel::default().show(ui, |ui| panel.show(ui, &pal));
         }
 

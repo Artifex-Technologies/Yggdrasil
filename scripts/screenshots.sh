@@ -150,7 +150,7 @@ shots() {
     shot settings-default-apps          desktop settings default system
     shot settings-games                 desktop settings games system
     shot settings-security              desktop settings security system
-    shot settings-security-privacy      desktop settings security system 560
+    shot settings-security-privacy      desktop settings security system 500
     shot settings-distress-open         desktop settings security:distress system
     shot settings-distress              desktop settings security:distress-demo system
     shot settings-distress-sections     desktop settings security:distress-demo-mid system
@@ -283,7 +283,7 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").save(f, optimize=True)' $(sh
 
 # bubblewrap: the host's programs and libraries read-only; a blank /home, /run, /tmp and /dev (so neither the desktop's runtime
 # folder nor its buses are there); the repository at /run/ygg/src and the output folder at /run/ygg/out; no network, no input
-# devices, no batteries; a made-up processor, memory, host name and accounts; the stand-ins over the programs the apps run directly
+# devices, no batteries; a made-up processor, memory, host name and accounts
 sandbox() {
     local machine=$1 out=$2 only=$3 from=$4
     command -v bwrap >/dev/null || { echo "screenshots: needs bwrap (the bubblewrap package)" >&2; exit 2; }
@@ -317,11 +317,6 @@ sandbox() {
         # find nothing) and an Intel Core i9-9900K
         args+=(--ro-bind "$data/drm" /sys/class/drm --ro-bind "$data/proc/cpuinfo" /proc/cpuinfo)
     fi
-    local p
-    for p in /usr/bin/yggdrasil-gpu-run /usr/lib/yggdrasil/game-fix /usr/bin/labyrinth-sarina-setting /usr/bin/labyrinth-quarantine \
-        /usr/bin/labyrinth-security-setting; do
-        [ -e "$p" ] && { [ "$machine" = desktop ] || [[ $p != /usr/lib/yggdrasil/* ]]; } && args+=(--ro-bind "$data/bin/standin" "$p")
-    done
     bwrap "${args[@]}" --setenv PATH /usr/bin --setenv OUT /run/ygg/out --setenv ONLY "$only" --setenv REPO /run/ygg/src \
         /usr/bin/bash /run/ygg/src/scripts/screenshots.sh --inside "$machine"
 }

@@ -147,7 +147,7 @@ impl App {
         ui.add_space(14.0);
         ui::field(ui, pal, &mut self.app_filter, "Search apps", ui.available_width() - 22.0, false);
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui::line(ui, |ui| {
             ui.label(RichText::new("Sort by").color(pal.dim));
             if let Some(i) = ui::segmented(ui, pal, &SORTS, self.app_sort) {
                 self.app_sort = i;
@@ -175,19 +175,22 @@ impl App {
     /// The rows of one card of the list: icon, name and what is known, and restart, close and remove on the right.
     fn app_rows(&self, ui: &mut egui::Ui, pal: &Palette, list: &[&AppInfo], action: &mut Option<(String, &'static str)>) {
         {
+            // the name over what is known of it, in the font there is
+            let line = |size| ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(size)));
+            let height = (2.0 + line(14.0) + ui.spacing().item_spacing.y + line(12.0) + 18.0).max(56.0);
             for (i, a) in list.iter().enumerate() {
                 if i > 0 {
                     let r = ui.available_rect_before_wrap();
                     ui.painter().hline(r.left()..=r.right(), r.top(), Stroke::new(1.0, pal.border));
                 }
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
                 ui::opens_page(&resp, &a.name, None);
                 if resp.hovered() {
                     ui.painter().rect_filled(rect.shrink2(vec2(-6.0, 2.0)), CornerRadius::same(8), pal.hover.gamma_multiply(0.6));
                 }
                 let mut left = ui.new_child(
                     UiBuilder::new()
-                        .max_rect(Rect::from_min_size(rect.min + vec2(0.0, 10.0), vec2(rect.width() - 120.0, 36.0)))
+                        .max_rect(Rect::from_min_size(rect.min + vec2(0.0, 10.0), vec2(rect.width() - 120.0, height - 20.0)))
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
                 app_icon(&mut left, pal, a, 34.0);
@@ -231,7 +234,7 @@ impl App {
                 });
                 let mut buttons = ui.new_child(
                     UiBuilder::new()
-                        .max_rect(Rect::from_min_size(pos2(rect.right() - 110.0, rect.top() + 13.0), vec2(110.0, 30.0)))
+                        .max_rect(Rect::from_min_size(pos2(rect.right() - 110.0, rect.center().y - 15.0), vec2(110.0, 30.0)))
                         .layout(egui::Layout::right_to_left(egui::Align::Center)),
                 );
                 if icon_button(&mut buttons, pal, Icon::Trash, "Remove", true, true).clicked() {
@@ -604,15 +607,12 @@ impl App {
         let mut close = false;
         let mut go = false;
         let owner = if matches!(c, Confirm::Remove(_)) { self.app_owner(&a) } else { None };
-        egui::Window::new(match c {
+        ui::dialog(match c {
             Confirm::Remove(_) => format!("Remove {}?", a.name),
             Confirm::ClearData(_) => format!("Clear {}'s data?", a.name),
         })
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .width(420.0)
         .show(ctx, |ui| {
-            ui.set_max_width(420.0);
             match &c {
                 Confirm::Remove(_) => {
                     match &owner {

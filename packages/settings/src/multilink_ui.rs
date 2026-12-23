@@ -21,7 +21,10 @@ const BIN: &str = "/usr/bin/heimdall-multilink";
 const STATUS: &str = "/run/heimdall-multilink/status.json";
 
 pub fn installed() -> bool {
-    std::path::Path::new(BIN).exists()
+    match crate::fixture::get() {
+        Some(f) => f.tools.iter().any(|t| t == "heimdall-multilink"),
+        None => std::path::Path::new(BIN).exists(),
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -211,13 +214,11 @@ pub struct Panel {
 }
 
 fn read() -> Option<Status> {
-    let st = match std::fs::read_to_string(STATUS).ok().and_then(|t| parse(&t)) {
-        Some(s) => s,
-        None => {
-            let o = Command::new(BIN).args(["status", "--json"]).stdin(std::process::Stdio::null()).output().ok()?;
-            parse(&String::from_utf8_lossy(&o.stdout))?
-        }
+    let file = match crate::fixture::get() {
+        Some(f) => f.file(STATUS),
+        None => std::fs::read_to_string(STATUS).ok(),
     };
+    let st = file.and_then(|t| parse(&t)).or_else(|| parse(&crate::sys::run(BIN, &["status", "--json"])?))?;
     // a made-up system has no trust levels (wifitrust.rs)
     let trusted = if crate::fixture::get().is_some() { None } else { std::fs::read_to_string(crate::wifitrust::TRUSTED).ok() };
     let active = crate::sys::run("nmcli", &["-t", "-f", "UUID,DEVICE", "connection", "show", "--active"]).unwrap_or_default();
@@ -471,7 +472,7 @@ impl Panel {
                         }
                     });
                     if open {
-                        ui.horizontal(|ui| {
+                        ui::line(ui, |ui| {
                             ui.add_space(12.0);
                             let hint = if fam == 4 { "9.9.9.9:443, 1.1.1.1:443" } else { "[2620:fe::fe]:443" };
                             ui::field(ui, pal, &mut self.probes_text, hint, 320.0, false);

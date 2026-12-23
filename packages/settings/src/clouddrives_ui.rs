@@ -21,7 +21,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, vec2, RichText};
+use eframe::egui::{self, RichText};
 use yggdrasil_clouddrives::{self as cd, Drive, Kind, Provider, Remote, SignIn, State, Sys};
 use yggdrasil_ui::theme::Palette;
 
@@ -509,11 +509,12 @@ impl Panel {
                 None => "Choose...",
             };
             let mut picked: Option<Choice> = None;
-            ui.horizontal(|ui| {
+            ui::line(ui, |ui| {
                 ui.label(RichText::new("What to add").color(pal.dim));
                 ui.add_space(8.0);
                 ui.add_enabled_ui(!running, |ui| {
-                    egui::ComboBox::from_id_salt("cloud-add-what").selected_text(current).width(260.0).height(400.0).show_ui(ui, |ui| {
+                    let width = 260.0_f32.min(ui.available_width());
+                    egui::ComboBox::from_id_salt("cloud-add-what").selected_text(current).width(width).height(400.0).show_ui(ui, |ui| {
                         // the providers and rclone's own remotes only with rclone (and a remote not listed yet); without it, the
                         // sync app's folder alone
                         if rclone {
@@ -805,32 +806,26 @@ impl Panel {
     fn remove_window(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(d) = self.confirm_remove.clone() else { return };
         let (mut go, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
-        egui::Window::new(format!("Remove {}?", d.label()))
-            .id(egui::Id::unique("cloud-remove"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                ui.set_max_width(420.0);
-                let what = match d.kind {
-                    Kind::Remote { .. } => format!(
-                        "{} is unmounted and its rclone sign-in and mount service are removed from this computer. Your files in \
+        ui::dialog(format!("Remove {}?", d.label())).width(420.0).show(ctx, |ui| {
+            let what = match d.kind {
+                Kind::Remote { .. } => format!(
+                    "{} is unmounted and its rclone sign-in and mount service are removed from this computer. Your files in \
                          the cloud are not touched; add it again to see them.",
-                        d.label()
-                    ),
-                    Kind::Folder { .. } => format!("{} leaves the list. The folder and its files stay where they are.", d.label()),
-                };
-                ui.add(egui::Label::new(what).wrap());
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new("Remove").color(egui::Color32::WHITE)).fill(pal.red)).clicked() {
-                        go = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                });
+                    d.label()
+                ),
+                Kind::Folder { .. } => format!("{} leaves the list. The folder and its files stay where they are.", d.label()),
+            };
+            ui.add(egui::Label::new(what).wrap());
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new("Remove").color(egui::Color32::WHITE)).fill(pal.red)).clicked() {
+                    go = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
             });
+        });
         if cancel {
             self.confirm_remove = None;
         }

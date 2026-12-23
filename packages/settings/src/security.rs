@@ -209,8 +209,8 @@ pub fn monitor_name(i: &Integration) -> String {
 /// Runs one of the integration's commands with more arguments: its output when it worked.
 fn run_cmd(i: &Integration, key: &str, extra: &[&str]) -> Option<String> {
     let cmd = i.command(key)?;
-    let out = std::process::Command::new(&cmd[0]).args(&cmd[1..]).args(extra).stdin(std::process::Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let args: Vec<&str> = cmd[1..].iter().map(String::as_str).chain(extra.iter().copied()).collect();
+    crate::sys::run(&cmd[0], &args)
 }
 
 fn quarantine_act(op: &str, id: &str) -> Result<(), String> {

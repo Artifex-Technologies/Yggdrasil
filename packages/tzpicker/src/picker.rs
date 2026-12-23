@@ -52,6 +52,7 @@ pub struct Picker {
     shown: Option<String>,
 }
 
+/// The least height of a row and of a heading: more in a font with high lines.
 const ROW: f32 = 46.0;
 const HEADER: f32 = 30.0;
 const AXIS: f32 = 38.0;
@@ -218,13 +219,15 @@ impl Picker {
             let t2 = one_line(ui, &mono, FontId::monospace(12.0), if hovered.is_some() { pal.dim } else { hi }, max);
             let bw = t1.size().x.max(t2.size().x) + 30.0;
             // bottom left: the South Pacific, where nobody's place is hidden
-            let b = Rect::from_min_size(rect.left_bottom() + vec2(12.0, -60.0), vec2(bw, 48.0));
+            let second = (7.0 + t1.size().y).max(27.0);
+            let bh = (second + t2.size().y + 5.0).max(48.0);
+            let b = Rect::from_min_size(rect.left_bottom() + vec2(12.0, -12.0 - bh), vec2(bw, bh));
             let fill = if light { Color32::from_white_alpha(235) } else { pal.field.gamma_multiply(0.92) };
             painter.rect_filled(b, CornerRadius::same(8), fill);
             painter.rect_stroke(b, CornerRadius::same(8), Stroke::new(1.0, pal.border), StrokeKind::Inside);
             painter.rect_filled(Rect::from_min_size(b.min, vec2(3.0, b.height())), CornerRadius { nw: 8, sw: 8, ne: 0, se: 0 }, pal.accent);
             painter.galley(b.min + vec2(16.0, 7.0), t1, pal.text);
-            painter.galley(b.min + vec2(16.0, 27.0), t2, pal.text);
+            painter.galley(b.min + vec2(16.0, second), t2, pal.text);
         }
         // zoom buttons
         if opts.enabled {
@@ -346,7 +349,11 @@ impl Picker {
             picked = rows.first().map(|&(_, m)| cat.zones[m].id.clone());
         }
         ui.add_space(6.0);
-        // the rows, under a heading for each offset
+        // the rows, under a heading for each offset, as high as their lines are
+        let line = |font: FontId| ui.fonts_mut(|f| f.row_height(&font));
+        let second = (5.0 + line(FontId::proportional(14.0))).max(24.0);
+        let row_h = (second + line(FontId::proportional(12.0)) + 7.0).max(ROW);
+        let header_h = (line(FontId::monospace(11.5)) + 14.0).max(HEADER);
         // (top, the row's group and member or None for a heading, the offset)
         type Item = (f32, Option<(usize, usize)>, i32);
         let mut items: Vec<Item> = vec![];
@@ -356,11 +363,11 @@ impl Picker {
             let off = cat.groups[g].standard;
             if last != Some(off) {
                 items.push((y, None, off));
-                y += HEADER;
+                y += header_h;
                 last = Some(off);
             }
             items.push((y, Some((g, m)), off));
-            y += ROW;
+            y += row_h;
         }
         let total = y;
         let list_h = (size.y - search_h - 6.0 - ui.spacing().item_spacing.y).max(80.0);
@@ -375,7 +382,13 @@ impl Picker {
             inner.add_space(10.0);
             inner.label(egui::RichText::new("No time zone matches").color(pal.dim));
         }
-        egui::ScrollArea::vertical().id_salt("tz-list").auto_shrink([false, false]).show_viewport(&mut inner, |ui, viewport| {
+        let mut area = egui::ScrollArea::vertical().id_salt("tz-list").auto_shrink([false, false]);
+        // (`scroll_to_rect` goes by the part of the list that shows: with none, under the edge of a low window, by nothing)
+        let in_sight = inner.clip_rect().intersect(outer).is_positive();
+        if let Some(y) = scroll_to.filter(|_| !in_sight) {
+            area = area.vertical_scroll_offset((y + (row_h - inner.max_rect().height()) / 2.0).max(0.0));
+        }
+        area.show_viewport(&mut inner, |ui, viewport| {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(egui::Role::ListBox);
                 node.set_label("Time zones");
@@ -383,12 +396,12 @@ impl Picker {
             let width = ui.available_width();
             let (all, _) = ui.allocate_exact_size(vec2(width, total), Sense::hover());
             let origin = all.min;
-            if let Some(y) = scroll_to {
-                ui.scroll_to_rect(Rect::from_min_size(origin + vec2(0.0, y), vec2(width, ROW)), Some(Align::Center));
+            if let Some(y) = scroll_to.filter(|_| in_sight) {
+                ui.scroll_to_rect(Rect::from_min_size(origin + vec2(0.0, y), vec2(width, row_h)), Some(Align::Center));
             }
-            let first = items.partition_point(|(y, ..)| *y + ROW < viewport.min.y);
+            let first = items.partition_point(|(y, ..)| *y + row_h < viewport.min.y);
             for &(y, row, off) in items[first.saturating_sub(1)..].iter().take_while(|(y, ..)| *y <= viewport.max.y) {
-                let r = Rect::from_min_size(origin + vec2(0.0, y), vec2(width, if row.is_some() { ROW } else { HEADER }));
+                let r = Rect::from_min_size(origin + vec2(0.0, y), vec2(width, if row.is_some() { row_h } else { header_h }));
                 let p = ui.painter();
                 let Some((g, m)) = row else {
                     p.text(r.left_bottom() + vec2(8.0, -7.0), Align2::LEFT_BOTTOM, utc_offset(off), FontId::monospace(11.5), pal.dim);
@@ -424,7 +437,7 @@ impl Picker {
                 let t1 = one_line(ui, &gr.name, FontId::proportional(14.0), pal.text, text_w);
                 let t2 = one_line(ui, &detail, FontId::proportional(12.0), pal.dim, text_w);
                 p.galley(body.min + vec2(14.0, 5.0), t1, pal.text);
-                p.galley(body.min + vec2(14.0, 24.0), t2, pal.dim);
+                p.galley(body.min + vec2(14.0, second), t2, pal.dim);
                 p.galley(Pos2::new(body.right() - 10.0 - tg.size().x, body.center().y - tg.size().y / 2.0), tg, pal.dim);
                 if resp.clicked() && (!chosen || shows != cur.unwrap_or(m)) {
                     picked = Some(cat.zones[shows].id.clone());
@@ -502,5 +515,31 @@ mod tests {
             assert!(named || !n.supports_action(Action::Click) || n.role() == Role::ScrollBar, "a {:?} without a name", n.role());
         }
         assert_eq!(row_said(-7 * 3600, "", "14:05"), "UTC-07:00 · 14:05", "a zone of one city: nothing more to say of it");
+    }
+
+    /// In a window so low that the list is under its edge (the text at 250 %, say) the list is at the chosen zone too.
+    #[test]
+    fn a_list_below_the_edge_is_at_the_chosen_zone() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let pal = yggdrasil_ui::theme::palette(true);
+        let mut picker = Picker::new(Arc::new(crate::catalog::tests::sample()));
+        for zone in ["America/Denver", "Asia/Kolkata"] {
+            let (mut end, mut nodes) = (0.0, vec![]);
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(540.0, 200.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        picker.show(ui, &pal, zone, Options { list_height: 160.0, ..Options::default() });
+                        end = ui.min_rect().bottom();
+                    });
+                });
+                out.textures_delta.clear();
+                nodes = out.platform_output.accesskit_update.expect("AccessKit is on").nodes;
+            }
+            let row = nodes.iter().find(|(_, n)| n.is_selected() == Some(true)).and_then(|(_, n)| n.bounds());
+            let row = row.unwrap_or_else(|| panic!("{zone} is not in the part of the list that shows"));
+            assert!(row.y0 > (end - 120.0).into() && row.y1 < end.into(), "{zone}: {row:?}, and the list ends at {end}");
+        }
     }
 }
