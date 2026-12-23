@@ -59,7 +59,11 @@ pub(crate) mod tests {
             out.textures_delta.clear();
             update = out.platform_output.accesskit_update;
         }
-        let update = update.expect("AccessKit is on");
+        in_order(update.expect("AccessKit is on"))
+    }
+
+    /// A tree in reading order.
+    pub fn in_order(update: egui::accesskit::TreeUpdate) -> Vec<(NodeId, Node)> {
         let mut todo = vec![update.tree.as_ref().map(|t| t.root).unwrap_or(update.focus)];
         let mut order = vec![];
         while let Some(id) = todo.pop() {

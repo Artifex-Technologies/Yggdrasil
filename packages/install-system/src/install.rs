@@ -145,6 +145,11 @@ impl Layout {
         }
     }
 
+    /// Whether a file of the new system is on one of them (both FAT, which keeps no mode of a file's own), and not on /.
+    fn on_fat(&self, path: &str) -> bool {
+        [Some(self.esp), self.xbootldr].into_iter().flatten().any(|at| path.strip_prefix(at).is_some_and(|below| below.starts_with('/')))
+    }
+
     /// Where a partition with this role in the plan is mounted: the EFI partition at `esp`, every other at its role.
     pub fn mount_of<'r>(&self, role: &'r str) -> &'r str {
         if role == ESP_ROLE {
@@ -575,12 +580,12 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
-    /// Every installed kernel back in /boot as its package has it (`/usr/lib/modules/VERSION/vmlinuz` to
-    /// `/boot/vmlinuz-PKGBASE`, for kernels with a package base), right before the images are built: a kernel the OS's
-    /// clean-up updated while the image hook was masked left its old copy in /boot, which that hook would have replaced. On
-    /// systemd-boot's FAT /boot it keeps no mode of its own (fstab's umask decides).
-    fn kernels_to_boot(&mut self) -> R<()> {
-        let fat = self.os.boot_loader == Loader::SystemdBoot;
+    /// Every installed kernel's copy as its package has it (`/usr/lib/modules/VERSION/vmlinuz`, for kernels with a package
+    /// base, to `/boot/vmlinuz-PKGBASE`, or on systemd-boot to where its preset reads it: `kernel_copy`), right before the
+    /// images are built: a kernel the OS's clean-up updated while the image hook was masked left its old copy there, which that
+    /// hook would have replaced. On systemd-boot's FAT partitions it keeps no mode of its own (fstab's umask decides).
+    fn kernel_copies(&mut self) -> R<()> {
+        let systemd_boot = self.os.boot_loader == Loader::SystemdBoot;
         let modules = self.t("/usr/lib/modules");
         let mut dirs = py::listdir(&modules).unwrap_or_default();
         dirs.sort();
@@ -591,15 +596,19 @@ impl<'a> Ctx<'a> {
             };
             let base = String::from_utf8_lossy(&base).trim().to_string();
             let ok = !base.is_empty() && base.bytes().all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c));
-            let dst = self.t(&format!("/boot/vmlinuz-{base}"));
-            if !ok || std::fs::read(&dst).is_ok_and(|have| have == kernel) {
+            if !ok {
+                continue;
+            }
+            let place = if systemd_boot { self.kernel_copy(&base) } else { format!("/boot/vmlinuz-{base}") };
+            let dst = self.t(&place);
+            if std::fs::read(&dst).is_ok_and(|have| have == kernel) {
                 continue;
             }
             let part = format!("{dst}.part");
             write_bytes(&part, &kernel)
-                .and_then(|()| if fat { Ok(()) } else { py::chmod(&part, 0o644) })
+                .and_then(|()| if self.layout.on_fat(&place) { Ok(()) } else { py::chmod(&part, 0o644) })
                 .and_then(|()| std::fs::rename(&part, &dst).map_err(|e| py::oserror(&e, &dst)))?;
-            self.say("INFO", &format!("the kernel in /boot follows its package: {base}"))?;
+            self.say("INFO", &format!("the kernel copy {place} follows its package"))?;
         }
         Ok(())
     }
@@ -1799,11 +1808,11 @@ impl<'a> Ctx<'a> {
         Ok(format!(" {} ", hooks.replace(['(', ')'], " ")).contains(" systemd "))
     }
 
-    /// The start-up images and, at the same time, the boot loader on the EFI partition (`loader`: GRUB's grub-install calls,
-    /// one after the other since they share /boot/grub/x86_64-efi, or `bootctl install`; they write other files than
-    /// mkinitcpio; none for systemd-boot on an EFI partition kept as it is). The menu waits for both.
-    fn initramfs(&mut self, encrypted: bool, loader: Vec<Vec<String>>) -> R<()> {
-        self.kernels_to_boot()?;
+    /// The start-up images and, at the same time, GRUB on the EFI partition (`grub`: its grub-install calls, one after the
+    /// other since they share /boot/grub/x86_64-efi; they write other files than mkinitcpio; none on systemd-boot, whose
+    /// program is there before: `bootctl`). The menu waits for both.
+    fn initramfs(&mut self, encrypted: bool, grub: Vec<Vec<String>>) -> R<()> {
+        self.kernel_copies()?;
         py::makedirs(&self.t("/etc/mkinitcpio.conf.d"))?;
         if encrypted {
             // GRUB: whichever the image is built with, and the key file inside it; systemd-boot: sd-encrypt (for an image built
@@ -1853,23 +1862,19 @@ fi
             presets.iter().map(|p| vec![strings(&["mkinitcpio", "-p", p])]).collect()
         };
         let images = jobs.len();
-        let with_loader = !loader.is_empty();
-        let name = if with_loader {
-            jobs.push(loader);
+        let with_grub = !grub.is_empty();
+        let name = if with_grub {
+            jobs.push(grub);
             "start-up images and boot loader, together"
         } else {
             "start-up images"
         };
         let done = self.timed(name, |me| me.inside_together(&jobs))?;
         self.timing.part("start-up images (mkinitcpio)", done[..images].iter().map(|j| j.ms).max().unwrap_or(0));
-        if with_loader {
-            let part = match self.os.boot_loader {
-                Loader::Grub => "boot loader (grub-install)",
-                Loader::SystemdBoot => "boot loader (bootctl)",
-            };
-            self.timing.part(part, done[images].ms);
+        if with_grub {
+            self.timing.part("boot loader (grub-install)", done[images].ms);
         }
-        // the images first, then the boot loader's own install (GRUB's fallback copy may fail: never a reason to stop)
+        // the images first, then GRUB's own install (its fallback copy may fail: never a reason to stop)
         for (job, result) in jobs.iter().zip(&done).take(images + 1) {
             for (argv, out) in job.iter().zip(&result.outputs).take(1) {
                 checked(&self.inside_argv(argv), out.clone())?;
@@ -2292,13 +2297,13 @@ fi
                 // partition and checked
                 let secure_boot = self.secure_boot_decision()?;
                 let ukis = self.uki_presets()?;
-                // bootctl only onto an EFI partition made or formatted now; one kept as it is waits for the Install click
-                let loader = if esp_formatted { self.bootctl() } else { vec![] };
-                self.initramfs(encrypted, loader)?;
-                self.ukis_made(&ukis)?;
+                // only onto an EFI partition made or formatted now; one kept as it is waits for the Install click
                 if esp_formatted {
+                    self.timed("boot loader (bootctl)", |me| me.bootctl())?;
                     self.loader_settings(false)?;
                 }
+                self.initramfs(encrypted, vec![])?;
+                self.ukis_made(&ukis)?;
                 secure_boot
             }
         };

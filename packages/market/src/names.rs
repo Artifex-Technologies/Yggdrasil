@@ -97,10 +97,10 @@ pub fn exec_of(id: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn entry(id: &str, name: &str, reviewed: bool, from: &str, source: Source) -> Entry {
+    pub fn entry(id: &str, name: &str, reviewed: bool, from: &str, source: Source) -> Entry {
         Entry {
             id: id.into(),
             name: name.into(),

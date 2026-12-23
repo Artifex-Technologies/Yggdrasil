@@ -106,7 +106,7 @@ mod tests {
     fn a_watcher_that_stops_reading_is_let_go() {
         let mut w = Watchers::default();
         let (ours, mut theirs) = UnixStream::pair().unwrap();
-        let (other, _keep) = UnixStream::pair().unwrap();
+        let (other, reader) = UnixStream::pair().unwrap();
         assert!(w.add("DP-1", 60_000, ours));
         assert!(w.add("DP-2", 144_000, other));
         let mut header = [0u8; 30];
@@ -123,9 +123,14 @@ mod tests {
         }
         assert!(!w.watching("DP-1"), "a full socket ends the watch");
         assert!(w.watching("DP-2"));
-        // one that has gone is let go at the next flip
-        drop(_keep);
-        w.push("DP-2", &r);
+        // one that has gone is let go at the next flip. A program that another test starts has a copy of the socket for a moment,
+        // and it is gone only when that is
+        drop(reader);
+        let start = std::time::Instant::now();
+        while w.watching("DP-2") && start.elapsed() < Duration::from_secs(5) {
+            w.push("DP-2", &r);
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert!(!w.watching("DP-2"));
     }
 }

@@ -9,8 +9,9 @@ Corsair Commander Pro's two LED channels.
                              (an effect that is drawn is not: only `watch` draws)
     yggdrasil-lights plan    what `apply` would send now, one line each, and what `watch` would draw; nothing is sent
     yggdrasil-lights watch   apply, then again when a device is plugged in, OpenRazer's daemon starts, or the choice or the
-                             desktop's accent colour changes, and draw the effects a device lacks (started with the
-                             session: /etc/xdg/autostart)
+                             desktop's accent colour changes, and draw the effects a device lacks (started with
+                             Yggdrasil's session: /etc/xdg/autostart; under another desktop nothing of it starts by
+                             itself)
 
 What to show is Settings > Peripherals > Lighting's file, `~/.config/yggdrasil/lighting.conf` (read and written by
 `yggdrasil_conf::lighting`). Without a file the lights take the desktop's accent colour (`appearance.conf`; Labyrinth's
@@ -144,7 +145,8 @@ every command is sent exactly once (an answer that never comes went to the fan d
 effect a zone lacks, two colours and random ones where a zone has them and one colour where it does not, nothing sent to a
 device that is already right, which effects are drawn for which device and that a drawn device gets no effect of its own;
 `plan.rs`), OpenRazer's answers read and its calls made against a stand-in daemon on a private bus (`razer.rs`: the frame
-size, a frame and `setCustom`, the syncing turned off), the drawn effects (`draw.rs`: a frame's bytes, breathing in and out
+size, a frame and `setCustom`, the syncing turned off), the start in Yggdrasil's session and no other, by the unit systemd's
+own generator makes of the recipe's entry (`tests/autostart.rs`), the drawn effects (`draw.rs`: a frame's bytes, breathing in and out
 in each colour, stars that come and go at their speed in one, two and random colours, a flame hot at the bottom and
 flickering, frames only while there is a job and the lights are not held off, a device that refuses dropped, frames
 reaching the stand-in daemon); the lighting file's reading, writing and the colour codes are tested

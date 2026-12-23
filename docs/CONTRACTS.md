@@ -46,6 +46,21 @@ hook; otherwise the plan is refused before anything changes), and what the OS's 
 `systemd` and `sd-encrypt` hooks in every image ("systemd-boot installs", below). Used by: Labyrinth OS's installer
 integration (LykanOS's names no boot loader and installs GRUB).
 
+A packages integration may say `joined`, a command that prints the packages that are part of the operating system, that this
+system does not have and that an update shall bring: one name a line, exit code 0; any other exit code means it could not tell,
+and nothing counts. It runs as the signed-in user and changes nothing. It leaves out what must stay away: what was removed on
+this system, also when it would come back because another package needs it, and what `/etc/pacman.conf` ignores. Agora lists what
+it prints on its Updates page and installs it with a full update, after the repositories' packages; Settings > General >
+Software Update says that it waits when there is no update ([INTEGRATIONS.md](INTEGRATIONS.md), "packages"). The key is read from the first `packages` file
+that has it, so it may come in a file of its own. An older Yggdrasil ignores the key: its updates bring nothing new. Used by:
+Labyrinth OS (`labyrinth-tools.conf`, with `labyrinth-apps joined`, both of its `labyrinth-tools` package).
+
+For whoever undoes an update: a press of Agora's Update all is one update. When its first part changed something, the install of
+what joined runs with snap-pac's `SNAP_PAC_SKIP=y`, so no snapshot is taken between the two, and the one from before the update
+is also from before the new packages. When there was nothing to update, that install has snapshots of its own, as any install
+has, and so has each install of an app from the AUR, which comes last. Used by: Labyrinth OS's `labyrinth-rollback last-update`
+(Safe Mode's **Undo the last update**).
+
 The recovery integration may say `rollback`, a program that takes `list`, a restore point's number and `undo`, and `boot_menu`,
 in words, which restore points the boot menu of a system that starts through systemd-boot offers as older versions; Settings >
 Restore points then says how to use them ([INTEGRATIONS.md](INTEGRATIONS.md), "recovery"). An older Yggdrasil ignores both.
@@ -75,9 +90,18 @@ What a system installed on systemd-boot looks like, for the programs that keep i
   preset, would lack either. The OS's own drop-ins keep both (a `HOOKS=` list of their own, read after the installer's,
   would drop `sd-encrypt`), and a preset that names a configuration file of its own, with which mkinitcpio reads no
   drop-in, lists both there.
-- The main unified kernel images are `/boot/EFI/Linux/<id>-<pkgbase>.efi` (`<id>` is os-release's `ID`), made by mkinitcpio
-  from the OS's presets (`default_uki`), which the OS writes; the installer checks them before the first build, and that
-  each made its image after it.
+- The main unified kernel images are `/boot/EFI/Linux/<id>-<pkgbase>.efi` (`<id>` is os-release's `ID`). The OS writes the
+  presets, and each has its image made in one of two ways: by mkinitcpio, when the preset names it (`default_uki`), or by the
+  OS's own hook after mkinitcpio's image (a program in `/etc/initcpio/post`), when the preset has only a `default_image`.
+  The installer checks the presets before the first build, and that every image is there after it. Such a hook has to
+  - wait for its turn when two builds run at once (the installer builds every kernel's images at the same time),
+  - end with an error code when it made no image, so that `mkinitcpio -p` does too, and say why on standard error, which the
+    installer shows.
+
+  In the installer nothing else writes to `/boot` while the images are built.
+- The kernel each image is built from is the file its preset reads (`default_kver`, else `ALL_kver`): a copy the OS keeps in
+  `/boot`, or on `/`. The installer puts the package's own kernel there right before the images are built
+  (`/boot/vmlinuz-<pkgbase>` for a preset that names no such file).
 - Snapshot entries are `/boot/loader/entries/snapshot-*.conf`, each with `sort-key <id>-snapshot-N` and a `uki` line naming
   its file under `/boot/snapshots/` (Labyrinth OS's keeper); a rollback's replaced files are kept in
   `/boot/rollback/<subvolume>/`. On an EFI partition kept as it is, the installer removes, after the Install click, an
@@ -272,7 +296,7 @@ Used by: Labyrinth OS and LykanOS (`/etc/greetd/config.toml`, and the live mediu
 | --- | --- | --- |
 | `heimdall-fileguard scan --json` and `extract --json` | Heimdall | Settings > Appearance > Fonts (every added font file); Minos unpacks ZIP, tar and single-file compressions with `extract` and reads `refused`, `kind`, `limit`, `value`, `max`, `allowable`, `scan` and each file's `path` and `clamav` (`packages/minos/src/archive.rs`, `guard_extract`) |
 | `~/.config/heimdall/privacy.json` (`downloads_guard`, `remove_hidden_info`, `lookalike_warnings`, ...) | Heimdall | Settings > Security > Privacy writes it (`yggdrasil_ui::privacy_prefs`); Minos, Settings and Agora read it |
-| the security monitor's loopback API (the `security` integration's `api`): `GET /v1/alerts?n=60` and, to wait for the next alert, `GET /v1/alerts/wait?after=N&timeout=S` (`{"seq":M}`; a 404 means it cannot be waited on) | Heimdall | the panel's security notifications (`packages/panel/src/notify.rs`, `AlertWatch`) |
+| the security monitor's loopback API (the `security` integration's `api`): `GET /v1/alerts?n=500` and, to wait for the next alert, `GET /v1/alerts/wait?after=N&timeout=S` (`{"seq":M}`; a 404 means it cannot be waited on); an alert's `time` and `fields.since` (what a critical one is known by; `since` is the same over Heimdall's restarts, and missing for an event of its own moment and from a Heimdall before 2026-12-23); `fields.sha256` with `GET /v1/quarantine` (`sha256`, `status` "released": the file was judged good, "immune" with `confirmed`: malware since then) | Heimdall | the panel's security notifications (`packages/panel/src/notify.rs`, `AlertWatch`, `Feed`) |
 | `heimdall-multilink status --json` | Heimdall | Settings > Wi-Fi & Network > Several connections at once |
 | `heimdall-net-gate get`, `pkexec /usr/bin/heimdall-net-gate set yes\|no` | Heimdall | Settings > Wi-Fi & Network > Connect before sign-in; Safe Mode without network asks `get` and waits for the gate to let go before it switches networking off |
 | Remote-access holds: the switch `/etc/heimdall/remote-access-holds.json` (`{"auto_hold": true}`), the records `/var/lib/heimdall-holds/holds.json`, `heimdall-respond.path`; changed with `pkexec /usr/bin/heimdalld respond on\|off` (exit 0 done, 1 not changed; on starts the unit too) and `pkexec /usr/bin/heimdalld respond release ID\|all` (exit 0 released, 1 not fully, 2 no such hold), under Heimdall's polkit action `org.heimdall.respond`. A Heimdall without `/usr/share/polkit-1/actions/org.heimdall.respond.policy` is one from before `respond on\|off`: for it the switch is written with `pkexec /usr/bin/tee` and the unit started with `pkexec /usr/bin/systemctl enable --now heimdall-respond.path` | Heimdall | Settings > Security > Remote-access holds (`packages/settings/src/holds_ui.rs`) |

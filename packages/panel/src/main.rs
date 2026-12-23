@@ -3006,31 +3006,10 @@ impl State {
     fn on_notif(&mut self, msg: notify::NMsg) {
         match msg {
             notify::NMsg::New(n) => {
-                let n = *n;
-                let (id, asker) = (n.id, n.asks.clone());
-                // the app is noted so Settings can offer to mute it
-                let key = n.group_key();
-                yggdrasil_conf::notifyrules::remember_app(&key, if n.app.is_empty() { &key } else { &n.app });
-                let pops = self.model.conf.notify_toasts && n.urgency > 0 && self.pops_up(&NotifyRules::load(), &n);
-                self.toasts_stale |= asker.is_some();
-                // a question whose text alone changed (a counter does that all the time) keeps its pop-up as it is, unheard, and one
-                // that was closed stays closed
-                let goes_on = self.model.notifs.get(id).is_some_and(|old| notify::same_question(old, &n));
-                if !self.model.notifs.add(n) {
-                    // the list is full of questions, so this one can never be answered: its program is told (4: no reason of the others)
-                    notify::emit_closed(id, asker.as_ref(), 4);
-                    self.toasts.remove(id);
-                } else if pops {
-                    if !goes_on {
-                        self.toasts.add(id);
-                    }
-                } else if self.toasts.is_up(id) {
-                    // a question on screen that its app changed into something that does not pop up now
-                    self.time_toast(id);
-                } else {
-                    self.toasts.remove(id);
-                }
-                self.toasts_changed();
+                self.take_in(*n);
+            }
+            notify::NMsg::Alert(n, kept) => {
+                let _ = kept.send(self.take_in(*n));
             }
             notify::NMsg::Close(id) => self.remove_notif(id, 3),
             notify::NMsg::Gone(sender) => {
@@ -3047,6 +3026,36 @@ impl State {
                 self.toasts_changed();
             }
         }
+    }
+
+    /// Keeps a notification in the list and pops it up; whether the list is written.
+    fn take_in(&mut self, n: notify::Notif) -> bool {
+        let (id, asker) = (n.id, n.asks.clone());
+        // the app is noted so Settings can offer to mute it
+        let key = n.group_key();
+        yggdrasil_conf::notifyrules::remember_app(&key, if n.app.is_empty() { &key } else { &n.app });
+        let pops = self.model.conf.notify_toasts && n.urgency > 0 && self.pops_up(&NotifyRules::load(), &n);
+        self.toasts_stale |= asker.is_some();
+        // a question whose text alone changed (a counter does that all the time) keeps its pop-up as it is, unheard, and one
+        // that was closed stays closed
+        let goes_on = self.model.notifs.get(id).is_some_and(|old| notify::same_question(old, &n));
+        let written = self.model.notifs.add(n);
+        if self.model.notifs.get(id).is_none() {
+            // the list is full of questions, so this one can never be answered: its program is told (4: no reason of the others)
+            notify::emit_closed(id, asker.as_ref(), 4);
+            self.toasts.remove(id);
+        } else if pops {
+            if !goes_on {
+                self.toasts.add(id);
+            }
+        } else if self.toasts.is_up(id) {
+            // a question on screen that its app changed into something that does not pop up now
+            self.time_toast(id);
+        } else {
+            self.toasts.remove(id);
+        }
+        self.toasts_changed();
+        written
     }
 
     /// Takes a notification away for good (reason 2: the user did it, 3: the app asked) and tells its app.
