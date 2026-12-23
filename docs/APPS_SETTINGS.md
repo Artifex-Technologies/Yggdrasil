@@ -132,8 +132,10 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   which I left out.
 
 - **Wi-Fi & Network** (`src/wifi_ui.rs`): joining goes through `packages/netjoin` (shared with the installer), NetworkManager's
-  AddAndActivateConnection over D-Bus with the password inside the message. A network that joins but gives out no address
-  (NetworkManager's "IP configuration could not be reserved" or "the base network connection was interrupted", as a phone's
+  AddAndActivateConnection over D-Bus with the password inside the message. A password no WPA or WPA2 network can have (under 8
+  bytes, or over 63: a letter with an accent counts as two) is said to be too short or too long at once, and NetworkManager is not
+  asked. A refused password is said in the same place, and the desktop's password box does not open for it.
+  A network that joins but gives out no address (NetworkManager's "IP configuration could not be reserved" or "the base network connection was interrupted", as a phone's
   hotspot does with a weak mobile signal) is said in plain words (`src/noaddress.rs`): the first time "joined but gave no
   address this time", the second in a row "Joined NAME, but it is not giving out an address", with the phone's signal to
   check. Other Networks ends with

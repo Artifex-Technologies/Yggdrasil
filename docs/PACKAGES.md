@@ -47,13 +47,13 @@ Every folder under `packages/`, the programs it builds and what they are. Each i
 | `packages/cleanup` | | what Settings > General > Storage > Free up space counts and removes: app caches, picture previews, game shaders, the trash and old downloads, from a fixed list, never through a link and never on another drive ([README](../packages/cleanup/README.md)) |
 | `packages/trash` | | the trash's files, shared by Minos and Free up space: listing, emptying, deleting chosen items and putting something in it, by open folder handles, so nothing planted in the trash leads out of it |
 | `packages/tags` | | file tags shared by Saga (Notes) and Minos: the `user.xdg.tags` extended attribute, a fallback store for disks without one (FAT, exFAT), the seven colours and own tags, one lock for every change ([README](../packages/tags/README.md)) |
-| `packages/netjoin` | | joining a Wi-Fi network through NetworkManager's D-Bus call (the password never on a command line; a profile that failed is deleted) and nmcli's adapters and network list, shared by Settings and the installer's Network step |
+| `packages/netjoin` | | joining a Wi-Fi network through NetworkManager's D-Bus call (the password never on a command line; one that is too short or too long said so; a refused one opens no password box; a profile that failed is deleted) and nmcli's adapters and network list, shared by Settings and the installer's Network step |
 | `packages/wifiscan` | | what nearby Wi-Fi networks broadcast, for Settings: the kernel's last scan read over nl80211 (no root, nothing sent), the information elements parsed as hostile input (property-tested), the vendor extras it recognises (makers come from Heimdall's `heimdall-macvendor` crate: all four IEEE registries, longest prefix first) |
 | `packages/agent-usage` | `yggdrasil-agent-usage` | two top bar add-ons: how much of Claude's weekly and 5-hour limits is used, and Agents (every AI agent running, its state, usage and last activity) |
 | `packages/browser-warm` | `yggdrasil-browser-warm` | keeps the default browser running with no windows, so new windows and links open almost at once |
 | `packages/game-2048`, `packages/sudoku` | `yggdrasil-2048`, `yggdrasil-sudoku` | games: 2048 and Sudoku |
 | `packages/pycompat` | | the few Python behaviours the Rust ports keep (how json.dumps prints, int() and strip() on text ...), so they print and decide as the scripts did |
-| `packages/yggdrasil-ui`, `packages/yggdrasil-conf` | | the shared look (egui theme, icons, window chrome) and the shared settings and integration files |
+| `packages/yggdrasil-ui`, `packages/yggdrasil-conf` | | the shared look (egui theme, icons, window chrome, the ring around what has the keyboard) and the shared settings and integration files |
 | `packages/liki` | `liki-build` and others | **Liki**, the icon pack ([docs/LIKI.md](LIKI.md)) |
 | `packages/theme` | `ygg-theme`, `ygg-cursors` | the look of GTK and Qt programs (dark mode included) and the mouse pointer ([docs/THEME.md](THEME.md)) |
 | `packages/pkgbuilds` | | an Arch package recipe for each program, built from this repository |

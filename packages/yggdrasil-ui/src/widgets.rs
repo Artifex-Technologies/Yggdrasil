@@ -52,7 +52,7 @@ pub fn icon_button(ui: &mut egui::Ui, pal: &Palette, glyph: Glyph, name: &str, h
         p.rect_filled(rect, CornerRadius::same(4), pal.hover);
     }
     if resp.has_focus() {
-        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.5, pal.accent), StrokeKind::Inside);
+        p.rect_stroke(rect, CornerRadius::same(4), crate::focus::stroke(pal), StrokeKind::Inside);
     }
     let ink = Stroke::new(1.5, if enabled { pal.text } else { pal.dim.gamma_multiply(0.6) });
     let c = rect.center();
@@ -74,6 +74,11 @@ pub fn icon_button(ui: &mut egui::Ui, pal: &Palette, glyph: Glyph, name: &str, h
 pub const LAYOUTS: [(DesktopLayout, &str, &str); 2] =
     [(DesktopLayout::MacOs, "macOS-style", "Top bar and dock"), (DesktopLayout::Windows, "Windows-style", "Taskbar")];
 
+/// A layout's card in `layout_choice`, for an app that gives it the keyboard.
+pub fn layout_card(layout: DesktopLayout) -> egui::Id {
+    egui::Id::unique(("layout-card", layout.as_str()))
+}
+
 /// The layout choice: a card for each layout with a small picture of it, its name and what it has, the one in use outlined in
 /// the accent. Returns the layout clicked when it is not the one in use. To screen readers each card is a radio button named
 /// after its layout, checked when in use.
@@ -83,7 +88,8 @@ pub fn layout_choice(ui: &mut egui::Ui, pal: &Palette, current: DesktopLayout) -
         ui.spacing_mut().item_spacing.x = 12.0;
         for (layout, name, what) in LAYOUTS {
             let on = layout == current;
-            let (rect, resp) = ui.allocate_exact_size(vec2(172.0, 150.0), Sense::click());
+            let (rect, _) = ui.allocate_exact_size(vec2(172.0, 150.0), Sense::hover());
+            let resp = ui.interact(rect, layout_card(layout), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), on, name));
             let p = ui.painter();
             let fill = if resp.hovered() && !on { pal.hover } else { pal.field };
