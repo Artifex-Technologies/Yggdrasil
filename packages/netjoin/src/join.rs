@@ -29,7 +29,8 @@ const PRIVACY: u32 = 0x1;
 /// NM_ACTIVE_CONNECTION_STATE_ACTIVATED and _DEACTIVATED
 const ACTIVATED: u32 = 2;
 const DEACTIVATED: u32 = 4;
-/// NM_DEVICE_STATE_REASON_NO_SECRETS and _SUPPLICANT_DISCONNECT: how a refused password ends
+/// NM_DEVICE_STATE_REASON_NO_SECRETS and _SUPPLICANT_DISCONNECT: how a refused password ends (an open network that ends the
+/// connection gives the second one too)
 const NO_SECRETS: u32 = 7;
 const SUPPLICANT_DISCONNECT: u32 = 8;
 
@@ -185,7 +186,7 @@ pub fn join_on(bus: &Connection, r: &Request, limit: Duration, every: Duration) 
     }
     Err(if timed_out {
         format!("“{ssid}” did not answer in time.")
-    } else if matches!(reason, Some(NO_SECRETS | SUPPLICANT_DISCONNECT)) {
+    } else if !r.password.is_empty() && matches!(reason, Some(NO_SECRETS | SUPPLICANT_DISCONNECT)) {
         REFUSED.to_string()
     } else {
         format!("Could not connect to “{ssid}”.")
@@ -267,6 +268,13 @@ mod tests {
         let p = profile(&Request { real_address: true, hidden: true, ..Request::new("Quiet", "") }, None);
         assert_eq!(p["802-11-wireless"]["assigned-mac-address"], Value::from("permanent"));
         assert_eq!(p["802-11-wireless"]["hidden"], Value::from(true));
+    }
+
+    #[test]
+    fn an_open_network_that_hangs_up_refused_no_password() {
+        let w = world(vec![1, DEACTIVATED], SUPPLICANT_DISCONNECT, Offer::default());
+        assert_eq!(join_on(&w.bus, &Request::new("Home", ""), Duration::from_secs(10), FAST), Err("Could not connect to “Home”.".into()));
+        assert!(*w.deleted.lock().unwrap());
     }
 
     #[test]

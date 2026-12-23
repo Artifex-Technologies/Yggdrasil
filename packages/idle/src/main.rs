@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use policy::{blocked_by_inhibitors, due_at, marks, Config, Step};
+use wayland_client::backend::WaylandError;
 use wayland_client::globals::{registry_queue_init, GlobalList, GlobalListContents};
 use wayland_client::protocol::{wl_registry, wl_seat};
 use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
@@ -190,7 +191,7 @@ impl Dispatch<ExtIdleNotificationV1, u32> for App {
                     let _ = c.wait();
                 }
                 if let Some(p) = app.power.as_mut().filter(|p| p.off) {
-                    p.set(true);
+                    p.set(&app.globals, &app.qh, true);
                 }
                 if app.lights_out {
                     app.lights_out = false;
@@ -246,7 +247,7 @@ impl App {
                 run("loginctl", &["lock-session"]);
             }
             Step::DisplayOff => match self.power.as_mut() {
-                Some(p) => p.set(false),
+                Some(p) => p.set(&self.globals, &self.qh, false),
                 None => log("cannot turn the displays off: the compositor lacks output-power management"),
             },
             Step::Suspend => {
@@ -361,6 +362,10 @@ fn main() {
     }
     // the same for lights an earlier run (or session) turned off and never put back: with nothing to put back, nothing is done
     lights(lights::Op::On);
+    // and for screens an earlier run turned off: this one would not know, and the first input would leave them black
+    if let Some(p) = app.power.as_mut() {
+        p.set(&app.globals, &app.qh, true);
+    }
     let mut last_check = Instant::now();
     loop {
         if queue.dispatch_pending(&mut app).is_err() || conn.flush().is_err() {
@@ -371,7 +376,7 @@ fn main() {
         if let Some(on) = take_sleep_screens() {
             if let Some(p) = app.power.as_mut() {
                 if on == p.off {
-                    p.set(on);
+                    p.set(&app.globals, &app.qh, on);
                 }
             }
             let _ = conn.flush();
@@ -383,9 +388,17 @@ fn main() {
             let mut pfd = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
             let timeout = if animating { 16 } else { 1000 };
             let n = unsafe { libc::poll(&mut pfd, 1, timeout) };
-            if n > 0 && guard.read().is_err() {
-                eprintln!("yggdrasil-idle: the Wayland connection ended");
-                std::process::exit(1);
+            if n > 0 {
+                match guard.read() {
+                    // only the server's own bookkeeping came (the number of an object given back is free again): nothing for this
+                    // program, and no fault. Taken for one, it would end here right after it turned the screens off
+                    Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) => {
+                        eprintln!("yggdrasil-idle: the Wayland connection ended: {e}");
+                        std::process::exit(1);
+                    }
+                    Ok(_) => {}
+                }
             }
         }
         if animating {

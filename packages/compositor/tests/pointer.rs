@@ -349,3 +349,24 @@ fn yggdrasils_own_pointer_is_drawn() {
     assert!(changed.iter().any(|&(x, y)| pic.at(x, y) == (255, 255, 255)), "white inside");
     snapshot!(pic, "pointer-yggdrasil");
 }
+
+/// A program that is busy for a while (a game that loads) is not thrown out because the mouse moves over it: what it has not read
+/// waits for it, a few seconds of a 1000 Hz mouse, and it then hears where the pointer is.
+#[test]
+fn a_busy_program_stays_while_the_mouse_moves_over_it() {
+    let _l = limit(60, "a busy program");
+    let comp = Compositor::start(&["--size", "640x480"]);
+    let mut c = comp.connect();
+    let (_k, _pointer) = c.input();
+    let w = c.window("test.busy", "Loading");
+    c.draw(&w, (400, 300), BLUE);
+    let at = comp.window("test.busy").unwrap().at;
+    comp.must(&format!("pointer {} {}", at.0 + 10, at.1 + 10));
+    c.until("the pointer on the window", |s| s.pointer_on.is_some());
+    for i in 0..5000 {
+        comp.must(&format!("pointer {} {}", at.0 + 20 + i % 300, at.1 + 20 + i % 200));
+    }
+    comp.must(&format!("pointer {} {}", at.0 + 123, at.1 + 45));
+    c.until("the pointer's last place", |s| s.pointer_at == (123.0, 45.0));
+    assert!(comp.window("test.busy").is_some());
+}
