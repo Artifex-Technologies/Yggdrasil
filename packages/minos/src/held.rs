@@ -1710,7 +1710,9 @@ mod tests {
         mode(0o555);
         let done = d.park();
         mode(0o755);
-        assert!(done.is_err() && d.root.join("vfs/Locked/a").exists(), "{done:?}");
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(done.is_err() && d.root.join("vfs/Locked/a").exists(), "{done:?}");
+        }
     }
 
     /// rclone would try for ever to upload a file where another computer made a folder, and the drive could not show what is in that.

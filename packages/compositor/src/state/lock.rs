@@ -338,16 +338,18 @@ impl App {
         Some(w)
     }
 
-    /// After every turn of the loop, on every backend: what the programs are to be told goes out, and a locker that went (it
-    /// ended, or a protocol error ended it) is noticed, as is a lock surface it gave up by its role alone: Smithay tells the
-    /// compositor nothing of either.
+    /// After every turn of the loop, on every backend: the pointer is on what is under it now, what the programs are to be told
+    /// goes out, and a locker that went (it ended, or a protocol error ended it) is noticed, as is a lock surface it gave up by its
+    /// role alone: Smithay tells the compositor nothing of either.
     pub fn turn_done(&mut self) {
         let given: Vec<WlSurface> = self.lock.surfaces.iter().filter(|(_, l)| given_up(l)).map(|(_, l)| l.wl_surface().clone()).collect();
         given.iter().for_each(|s| self.lock_surface_gone(s));
+        self.renew_pointer(false);
         let _ = self.display_handle.flush_clients();
         if self.lock.owner.as_ref().is_some_and(|l| !l.is_alive()) {
             self.locker_went();
         }
+        self.note_shown();
     }
 
     /// The program that held the lock, or waited for its answer, is gone: the session stays locked, all black, and one that

@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::{Model, PowerAct, StartAct};
+use crate::started;
 use yggdrasil_conf::nightlight;
 use yggdrasil_conf::wallpapers;
 
@@ -57,6 +58,19 @@ pub enum WallMenu {
     Every,
 }
 
+// the keys the notch and the notification list take, by their evdev codes, as Wayland sends them
+const ESC: u32 = 1;
+pub const TAB: u32 = 15;
+pub const ENTER: u32 = 28;
+pub const SPACE: u32 = 57;
+pub const KP_ENTER: u32 = 96;
+const HOME: u32 = 102;
+pub const UP: u32 = 103;
+pub const LEFT: u32 = 105;
+pub const RIGHT: u32 = 106;
+const END: u32 = 107;
+pub const DOWN: u32 = 108;
+
 /// What a key does in the notch (`key_act`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyAct {
@@ -77,15 +91,6 @@ pub enum KeyAct {
 /// last; Enter or Space opens the focused section. Escape closes a drop-down that is open over the card, as a click away from
 /// it does, and otherwise the notch. The titles are one row, so Up and Down do nothing.
 pub fn key_act(st: &FyState, titles: bool, key: u32, shift: bool) -> KeyAct {
-    const ESC: u32 = 1;
-    const TAB: u32 = 15;
-    const ENTER: u32 = 28;
-    const SPACE: u32 = 57;
-    const KP_ENTER: u32 = 96;
-    const HOME: u32 = 102;
-    const LEFT: u32 = 105;
-    const RIGHT: u32 = 106;
-    const END: u32 = 107;
     if key == ESC {
         let dropped = (st.section == CONTROLS && (st.picker || st.night)) || (st.section == WALLPAPER && st.wall_menu.is_some());
         return if titles && dropped { KeyAct::CloseDropDown } else { KeyAct::Close };
@@ -719,8 +724,8 @@ fn voice_dir() -> Option<PathBuf> {
     Some(d)
 }
 
-fn quiet(mut c: Command) -> Option<Child> {
-    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
+fn quiet(mut c: Command) {
+    started::start(c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()));
 }
 
 /// The node properties of the voice-input recording. Heimdall's private microphone knows Sarina's voice input by
@@ -794,11 +799,7 @@ pub fn speak(text: &str) {
 pub fn stop_speaking() {
     if let Some(mut c) = crate::assistant::get().and_then(|a| a.speak()) {
         c.arg("--stop");
-        if let Some(mut ch) = quiet(c) {
-            std::thread::spawn(move || {
-                let _ = ch.wait();
-            });
-        }
+        quiet(c);
     }
 }
 
@@ -829,9 +830,7 @@ impl Speaker {
     /// The answer is complete: the voice finishes what it has and ends.
     pub fn end(mut self) {
         drop(self.stdin.take());
-        std::thread::spawn(move || {
-            let _ = self.child.wait();
-        });
+        started::leave(self.child);
     }
 }
 
@@ -976,7 +975,9 @@ pub struct FHit {
 }
 
 fn run(cmd: &str, args: &[&str]) {
-    let _ = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let mut c = Command::new(cmd);
+    c.args(args);
+    quiet(c);
 }
 
 pub fn media_control(bus: &str, method: &str) {
@@ -1064,13 +1065,21 @@ pub fn titles(st: &FyState) -> bool {
     st.open
 }
 
+const NOTIFS_H: f32 = 372.0;
+
+/// How high the notification list is in its card on a surface `h` high: on a small screen with large text the card ends where the
+/// screen does.
+pub fn notifs_h(h: f32) -> f32 {
+    NOTIFS_H.min(h) - 22.0
+}
+
 /// The card's size in logical pixels for what it is showing.
 pub fn card_size(m: &Model, st: &FyState) -> (f32, f32) {
     if st.open {
         return match st.section {
             0 => (440.0, controls_height(m, st)),
             2 => (crate::stats::CARD_W, crate::stats::card_h(m)),
-            NOTIFS => (440.0, 372.0),
+            NOTIFS => (440.0, NOTIFS_H),
             WALLPAPER => (440.0, wallpaper_height(m, st)),
             _ => (440.0, 192.0),
         };
@@ -1855,7 +1864,12 @@ pub fn paint(
     if !visible(m, st) {
         return ((w / 2.0, 0.0, 0.0, 0.0), vec![]);
     }
-    let card = card_rect(w, card_size(m, st), slide);
+    let mut size = card_size(m, st);
+    let list_h = notifs_h(pix.height() as f32 / s);
+    if st.open && st.section == NOTIFS {
+        size.1 = list_h + 22.0;
+    }
+    let card = card_rect(w, size, slide);
     let (cx, cy, cw, ch) = card;
     // pure black, square at the top where it joins the bar, round at the bottom
     paint::fill_rounded(pix, cx * s, (cy - 20.0) * s, cw * s, (ch + 20.0) * s, 20.0 * s, (0, 0, 0, 255));
@@ -1919,8 +1933,9 @@ pub fn paint(
         }
         2 => crate::stats::paint(pix, s, m, card, pointer, fonts, icons, &mut hits),
         NOTIFS => {
-            let area = (x0, cy + 14.0, inner, ch - 22.0);
-            for (rect, act) in crate::notify::paint_list(pix, s, area, &m.notifs, pointer, crate::notify::now_secs(), fonts, icons) {
+            let area = (x0, cy + 14.0, inner, list_h);
+            let now = crate::notify::now_secs();
+            for (rect, act) in crate::notify::paint_list(pix, s, area, &m.notifs, &crate::notify::on_black(), pointer, now, fonts, icons) {
                 hits.push(FHit { rect, act: FAct::Notif(act) });
             }
         }

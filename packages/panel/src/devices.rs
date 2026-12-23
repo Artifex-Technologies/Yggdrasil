@@ -77,7 +77,7 @@ fn announce(tx: &calloop::channel::Sender<NMsg>, d: &Drive, arrived: bool) {
         link: if arrived { format!("mount:{}", d.device) } else { String::new() },
         image: String::new(),
         sound: String::new(),
-        asks: false,
+        asks: None,
         reply: String::new(),
     };
     let _ = tx.send(NMsg::New(Box::new(n)));

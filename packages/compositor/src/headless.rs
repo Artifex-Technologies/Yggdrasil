@@ -46,6 +46,8 @@
 //!                                its link comes back: with the monitor it had, or with another one of that size on the same
 //!                                connector; `unreadable`: one whose EDID cannot be read, which counts as the one it had
 //!   lid open|closed              a laptop's lid (laptop.rs): closed, its own screen (eDP-1) goes while another is connected and on
+//!   away on|off                  another terminal has the screens, as when the session is switched away from on the hardware:
+//!                                programs' frames are shown nowhere (`shown`, present.rs)
 //!   screenshot NAME FILE.png [pointer]
 //!                                draw what is pending and write the output's picture as a PNG; with "pointer", the pointer
 //!                                painted over it, as the screen shows it (pointer.rs: drawn as a cursor plane, not in the picture)
@@ -81,6 +83,8 @@
 //!   pointer-move DX DY           move the virtual mouse: the pointer goes as far as its speed in input.conf says (and a game
 //!                                hears it as relative motion; a pointer lock holds the pointer where it is)
 //!   scroll DY [DX]               turn its wheel (input.conf's scroll factor and natural scrolling applied)
+//!   wheel N                      turn it by N notches, down or (less than 0) up, with the steps a mouse's wheel tells: the panel
+//!                                scrolls by those
 //!   input                        the mouse and keyboard settings in force (input.rs: Settings > Peripherals' input.conf)
 //!   leds                         the locks' lights as they were last told to the keyboards: num=on|off caps=on|off scroll=on|off
 //!                                (Num Lock is on at the start unless input.conf's `numlock` says off, or remember and the
@@ -430,11 +434,11 @@ pub struct Headless {
 
 /// The commands, for an unknown one's answer: this backend's own (`command`), the common ones (control.rs) and the tools'
 /// (wmctl.rs).
-const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, add-output WxH[@S[@HZ]] [NAME] (S the scale), \
+const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, shown NAME, add-output WxH[@S[@HZ]] [NAME] (S the scale), \
                      remove-output NAME, refuse-mode NAME WxH[@HZ] (HZ the rate), refuse-frames NAME on|off, flips NAME stop|one|run, announce NAME off|on, unplug NAME, \
-                     replug NAME [WxH[@S[@HZ]] [unreadable]], lid open|closed, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
+                     replug NAME [WxH[@S[@HZ]] [unreadable]], lid open|closed, away on|off, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
                      lock, switcher, hint, frames, key COMBO..., key-down COMBO, key-up COMBO, type TEXT, pointer X Y, click [BUTTON], \
-                     press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], input, leds, touch-down ID X Y, \
+                     press [BUTTON], release [BUTTON], pointer-move DX DY, scroll DY [DX], wheel N, input, leds, touch-down ID X Y, \
                      touch-move ID X Y, touch-up ID, touch-cancel, protocol-error lock|NAME, cut lock|NAME, clock [stop|run|+MS], watch, frame-times NAME, quit; for the \
                      tools: clients, \
                      active, workspaces, workspace N, activate ID, close ID, minimize ID, maximize ID on|off|toggle, send ID N, \
@@ -444,7 +448,7 @@ const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, 
                      transform [NAME N], mounted, exit";
 
 /// This backend's own commands (`own_command`; the touch ones are `touch_command`'s).
-const OWN: [&str; 27] = [
+const OWN: [&str; 29] = [
     "resize",
     "add-output",
     "remove-output",
@@ -455,6 +459,7 @@ const OWN: [&str; 27] = [
     "unplug",
     "replug",
     "lid",
+    "away",
     "screenshot",
     "key",
     "key-down",
@@ -466,6 +471,7 @@ const OWN: [&str; 27] = [
     "release",
     "pointer-move",
     "scroll",
+    "wheel",
     "input",
     "leds",
     "protocol-error",
@@ -1386,6 +1392,11 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
             h.look(app);
             Ok(vec![])
         }
+        ["away", how @ ("on" | "off")] => {
+            app.session_paused = *how == "on";
+            app.wake();
+            Ok(vec![])
+        }
         ["screenshot", name, path, rest @ ..] if rest.is_empty() || rest == ["pointer"] => {
             if app.head(name).is_none_or(|hd| !hd.enabled) {
                 return Err(format!("no output {name} that is on"));
@@ -1530,6 +1541,21 @@ fn own_command(words: &[&str], app: &mut App, h: &mut Headless) -> Result<Vec<St
             }
             pointer.axis(app, frame);
             pointer.frame(app);
+            Ok(vec![])
+        }
+        ["wheel", n] => {
+            use smithay::backend::input::{AxisSource, InputTime};
+            let n = n.parse::<i16>().map_err(|_| "wheel N: notches, down or (less than 0) up")?;
+            let m = crate::input::mouse(&app.input, crate::input::HEADLESS_MOUSE);
+            // as libinput tells it: 15 and 120 steps a notch, the other way round with natural scrolling
+            let n = f64::from(n) * if m.natural { -1.0 } else { 1.0 };
+            let turn = (Some(15.0 * n), Some(120.0 * n));
+            app.wake();
+            if let Some(frame) = crate::input::axis_frame(InputTime::now(), AxisSource::Wheel, m.scroll, (None, None), turn) {
+                let pointer = app.pointer.clone();
+                pointer.axis(app, frame);
+                pointer.frame(app);
+            }
             Ok(vec![])
         }
         ["input"] => {

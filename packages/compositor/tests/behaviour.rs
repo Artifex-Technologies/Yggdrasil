@@ -914,41 +914,6 @@ fn only_the_media_keys_work_on_the_lock_screen() {
     assert!(ran("files"), "unlocked, Super+E runs again");
 }
 
-/// One screen copy through wlr-screencopy: the picture, and the copy's events.
-fn copy(
-    c: &mut Client,
-    mgr: &ZwlrScreencopyManagerV1,
-    output: usize,
-    region: Option<(i32, i32, i32, i32)>,
-    with_damage: bool,
-) -> (Picture, CopyState) {
-    let i = c.state.copies.len();
-    c.state.copies.push(CopyState::default());
-    let o = c.wl_outputs[output].clone();
-    let frame = match region {
-        None => mgr.capture_output(0, &o, &c.qh, i),
-        Some((x, y, w, h)) => mgr.capture_output_region(0, &o, x, y, w, h, &c.qh, i),
-    };
-    c.until("the copy's buffer size", |s| s.copies[i].buffer_done || s.copies[i].failed);
-    let (fmt, w, h, stride) = c.state.copies[i].buffer.expect("a buffer size");
-    assert_eq!(fmt, 1, "XRGB8888");
-    let (pool, file) = c.pool((stride * h) as i32);
-    let buf = pool.create_buffer(0, w as i32, h as i32, stride as i32, wayland_client::protocol::wl_shm::Format::Xrgb8888, &c.qh, ());
-    pool.destroy();
-    if with_damage {
-        frame.copy_with_damage(&buf);
-    } else {
-        frame.copy(&buf);
-    }
-    c.until("the copy", |s| s.copies[i].ready || s.copies[i].failed);
-    assert!(!c.state.copies[i].failed, "the copy failed");
-    let mut data = vec![0u8; (stride * h) as usize];
-    file.read_exact_at(&mut data, 0).unwrap();
-    frame.destroy();
-    buf.destroy();
-    (Picture::from_xrgb(w as usize, h as usize, stride as usize, &data), c.state.copies[i].clone())
-}
-
 #[test]
 fn screen_copies_return_what_is_shown() {
     let _l = limit(90, "screencopy");

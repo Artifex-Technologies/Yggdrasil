@@ -6,13 +6,17 @@ Yggdrasil's own notification service lives in the panel (`packages/panel/src/not
 - Serves `org.freedesktop.Notifications` (Notify, CloseNotification, GetCapabilities, GetServerInformation, and the
   NotificationClosed / ActionInvoked / NotificationReplied signals). Any app that uses `notify-send` or libnotify just works.
 - Keeps up to 200 notifications in `~/.local/state/yggdrasil/notifications.json` until you open or clear them (they survive a
-  panel restart or a reboot).
+  panel restart or a reboot). When it is full the oldest goes for a new one, but never a question that waits.
 - Shows them **grouped by app, the groups ordered by their newest notification**. A group with more than one has a count badge;
   clicking it opens it out to list them all (newest first); clicking again folds it. Clicking one notification (or a group of one)
   **goes to the app**: it sends the app its `default` action (apps like chat and mail clients use that to open the right
-  conversation or message), then brings the app's window forward, or starts the app. The notification is then removed.
-- **Pop-ups**: a new notification slides in at the bottom right of the main screen for 7 s (14 s if critical, and it stays while the
-  pointer is on it), counted from when it is first drawn, so one that comes while the desktop starts is seen; up to three stack.
+  conversation or message), then brings the app's window forward, or starts the app. The notification is then removed. A question
+  that waits has only its buttons for that (below).
+- **Pop-ups**: a new notification slides in at the bottom right of the main screen for 7 s (14 s if critical), counted from when it
+  is first drawn, so one that comes while the desktop starts is seen; up to three stack. One that I move the pointer onto stays
+  until the pointer leaves it, and so do those below it, or it would slide from under the pointer; those above it go in their time.
+  One that comes up under a pointer at rest does not stay for it.
+  A question that waits for an answer stays until it has one, two of them at most ("A question that waits for an answer", below).
   Low-urgency ones skip the pop-up, and so do most while a full-screen window has the focus (below). Clicking the pop-up opens it;
   the x puts it away but keeps it in the list.
 - **Security alerts** (Heimdall's, or any security monitor's: the OS's `security` integration, docs/INTEGRATIONS.md) arrive as
@@ -48,9 +52,110 @@ Only one program can own the name `org.freedesktop.Notifications`. What decides 
 - Tested on my machine: with the panel killed, `notify-send` started the panel through D-Bus and the notification landed.
 
 ## Buttons, Do not disturb, unread count
-- **Buttons on pop-ups:** an app's own actions (besides "default", which is a click on the pop-up) show as up to three buttons on its pop-up (long labels are shortened to fit); pressing one tells the app (`ActionInvoked`) and removes the notification. Rendered and tested with `notify-send -A key=Label`; the click path itself was not exercised end to end yet. (This is the piece the future Allow / Deny prompts for apps build on.)
+- **Buttons on pop-ups:** an app's own actions (besides "default", which is a click on the pop-up) show as up to three buttons on its pop-up (long labels are shortened to fit); pressing one tells the app (`ActionInvoked`) and removes the notification. The firewall's Allow / Allow all / Deny are such buttons. In the list only a question that still waits shows them (next section).
 - **Do not disturb:** a switch at the bottom of the list and in Settings > Appearance > Notifications (`notify_dnd`). No pop-ups and no sounds while on, but for two kinds that would do harm unseen ("Full screen, and what always shows", below), which also stay when it is turned on while they are up; everything is still kept.
 - **Unread badge:** a purple count beside the clock in the bar for notifications that arrived since the list was last looked at (Fylgja's Notifications section, or the pane, counts as looking). Click it to open the list. Kept in memory only.
+
+## A question that waits for an answer
+A question is a notification with two buttons or more that its app asked to keep until it is answered (`expire_timeout` 0,
+`notify-send -t 0 -A ... -A ...`), as the firewall's Allow / Allow all / Deny, whose program waits up to five minutes. I can answer
+it for as long as it is asked:
+- **Its pop-up stays** until I answer it, close it with the x, or its app takes it back (`CloseNotification`). The x only puts the
+  pop-up away: the question still waits in the list.
+- **One press answers one question, and only one I could read.** A button takes a click, a tap or Enter once its question has been
+  in that place, with those words, for half a second. So a double click does not answer the next question as it slides into the
+  place of the first, and one that comes, moves or changes under my finger is not answered by a press meant for something else.
+  While its screen is off or covered whole (by the lock screen, the screensaver, the idle watch's dimmed or black cover, the frozen
+  picture of a screenshot) I do not see the question: the click that wakes the screen answers nothing, and the half second starts
+  when the desktop is back. Nothing is timed for this: at the press the panel compares when the question came there, and asks the
+  compositor since when the screen shows the desktop (`shown`). A screen reader's click names its button, so it counts at once (and
+  finds nothing once the app asks something else there). Other notifications' buttons are as quick as ever.
+- **What the compositor draws over the panels** hides a question too, wherever it is on that screen: the window switcher, its hint
+  "No windows open", the question on an empty desktop, and the picture of something I drag (on any screen); an X11 program's menu or
+  tooltip only where it lies over a pop-up or a card. The half second starts when that is gone.
+- **A reply is sent on the same terms**: Enter in a question's reply field, and Send, do nothing within that half second. What I
+  typed stays in the field, and the next Enter sends it.
+- **A question that something of the panel's own lies over takes no press**: a menu, a card, the shortcuts, the volume, a screen's
+  number, also when it hides only a part of the question or lets clicks through. When that goes or gets smaller the half second
+  starts again. The compositor does its part: a press goes to what is on the screen at that place, also when that came there under
+  a mouse at rest ([COMPOSITOR.md](COMPOSITOR.md), "The pointer and touch"). An auto-hidden taskbar that comes out or goes leaves
+  the pop-ups as they are, also what is being typed into one.
+- **A question whose text goes on changing** (a copy that counts, with Pause and Cancel) can be answered all the same. A new title,
+  another app name and other buttons always start the half second again. So does a new text, but not one that keeps changing: after
+  three changes with less than two seconds between them, those that follow as fast start nothing, until the text has stood still for
+  two seconds. They are counted on under a new title: a copy that names each of its files there can be answered half a second after
+  the name changed. A change of the text alone makes no sound, leaves the question in its place in the list with its time, and does
+  not bring back a pop-up that I closed.
+- **Putting it away** answers nothing, so the x, a group's x and Clear all wait for the question's place alone, never for what it
+  says.
+- **A question belongs to the program that asked it.** While that one is there and the question waits, another program's
+  notification with the question's number (`replaces_id`) becomes one of its own with a new number, and its `CloseNotification`
+  does nothing. The signals about the question go to the program that asked and to nobody else. A program that ended and asks again
+  at once with its old number does replace its question: when the number is another connection's, the panel asks the bus whether
+  that one is still there (0.3 s at most, and without an answer the number stays taken). Everything else is as open as ever,
+  since `notify-send -r` and `-p` come with a new connection each time: anyone can replace or close an ordinary notification and a
+  question whose program is gone, and their signals are heard by all.
+- **Only a button answers.** A click beside the buttons does nothing, on the pop-up and in the lists, unless the app said what it
+  means (its `default` action).
+- **The list shows its buttons**: in Fylgja's Notifications section, the right-hand pane and the Windows-style layout's notification
+  centre, also when its app's group is folded. A button there does what it does on the pop-up.
+- **There is always room for it in the list**, which opens at a question that waits and goes to a new one; once I turn the wheel it
+  stays where I put it. On a small screen or with large text the month makes way while a question waits, in the notification centre
+  the whole calendar card if need be. On a screen too low even for that, as much of the question shows as fits, and a button that
+  is cut off takes no press.
+- **With the keyboard**: Super+N opens the list (the pane opens with the calendar). From Fylgja's section title Down goes to the
+  first button, in the pane and the notification centre Down or Tab does. Left and Right move along a question's buttons, Up and
+  Down between questions, Tab through all of them; the button has a ring in the accent, and Enter or Space presses it. A button that
+  is out of view is not pressed: the list goes to it first. After an answer the keyboard is on no button, so Enter pressed twice
+  does not answer the next question; the same when the app gives its question other buttons. Escape closes the list.
+- **When nobody waits any more** the buttons go. The panel watches the program that asked on the bus (`NameOwnerChanged` for its
+  name): when it ends, as the firewall's does when its five minutes are over, what it asked is an ordinary notification, kept in
+  the list without buttons, and a pop-up that had its ordinary time goes. After a restart of the panel or a sign-in no kept
+  question has buttons: who waited is not written down, as the panel could not tell whether that program is still there.
+- **Two of the three pop-ups at most are questions**, so the third place is always there for everything else, the security
+  monitor's warnings among it. A further question waits its turn in the list and slides in, with its sound, when a place is free,
+  the one that waited longest first. A critical notification comes before them all.
+- **Over a full-screen window** a question pops up with its sound, but only for the ordinary 7 s, or not at all any more when it was
+  up longer before the window went full screen. What counts is the pop-ups' own screen and the window in front in their corner,
+  whichever screen has the keyboard. Once that one is not full screen any more (the film ended, its window was minimized or closed,
+  or I went to another desktop) the question is back, without a sound, if it still waits. Meanwhile I can answer it in the list:
+  Fylgja, the pane's calendar and the notification centre open over a full-screen window by their key, take the keyboard, and stay
+  until I close them. The bar, the dock and the taskbar stay away, so Fylgja is without its section titles there.
+- **While something of the panel's own is open in the pop-ups' corner** the same holds: the notification centre and the pane, which
+  have the buttons, quick settings, a menu or card that reaches there, the shortcuts. The question is back when it closes.
+- **An app I mute** while its question is on screen, or pop-ups switched off, take the pop-up away; the question stays in the list.
+- **Light**: while a question waits nothing is timed and the panel does not wake; the watch is a thread asleep on the bus, one for
+  each program that asks. The compositor is asked what is full screen only as a question comes, and while one waits when a window, a
+  desktop or a screen changed.
+- Notifications with buttons and an expiry of their own, or the usual one, and those without buttons go after their time as
+  ever, and show no buttons in the list.
+- Screen readers find the buttons under the notification in "Kept notifications", each by its label with the app and the title,
+  as long as it waits, also when the list is closed; a click there answers it, and the reader's focus follows the keyboard along
+  them.
+- Tested: the order, the places, the half second, the room and the keys in `packages/panel/src/notify.rs`, `centre.rs`, `wm.rs` and
+  `a11y.rs`; over AT-SPI in `tests/a11y/panel_a11y.sh`; and end to end on the headless compositor with `notify-send` as the one who
+  asks (`packages/compositor/tests/apps.rs`):
+  - `a_question_stays_on_screen_until_it_is_answered`: also withdrawn, closed by the x, its program ended; the wake-ups of all the
+    panel's threads counted. `a_question_is_its_askers_alone`: another program replaces it, closes it and listens, and its own
+    starts anew. `a_reply_to_a_question_and_its_clearing_are_its_askers_alone`.
+  - `one_press_answers_no_question_that_only_just_came_there` (clicks, taps and Enter over and over, on the pop-ups and in all
+    three lists), `a_press_on_a_screen_that_does_not_show_the_question_answers_nothing` (dark, black, locked),
+    `a_question_that_was_hidden_takes_no_press_at_once` (under a card, a list, a screen's number, the switcher and a pop-up),
+    `a_reply_is_not_sent_to_a_title_that_only_just_came`, `a_question_stays_as_it_is_while_the_taskbar_comes_and_goes` and
+    `a_press_is_for_what_is_under_the_pointer_now`.
+  - `a_question_that_counts_is_answered_and_put_away` and `a_pointer_at_rest_holds_the_pop_up_it_is_on` (a finger and typing too).
+  - `waiting_questions_leave_a_place_for_everything_else` and `a_warning_of_the_security_monitor_pops_up` (with two questions up).
+  - `a_question_over_a_full_screen_window_goes_and_comes_back_after_it` (one screen and two, minimized, another desktop, the film's
+    end), `a_question_is_answered_in_a_list_over_a_full_screen_window` (all three lists) and
+    `a_question_makes_way_for_what_the_panel_opens_in_its_corner`.
+  - `a_waiting_question_has_room_in_every_list` (1366x768 with text at 150 %, 1920x1080 at 175 %, and a screen too low for it).
+  - `a_question_is_answered_in_the_notchs_list` and `a_question_is_answered_in_the_list_at_the_right_edge` (mouse, keyboard, its
+    program ended, other buttons given, the panel restarted, the light and the high-contrast colours).
+  - `a_click_beside_a_questions_buttons_does_nothing` and `a_question_stays_in_the_list_without_its_pop_up` (its app muted, pop-ups
+    off, a list full of questions, which refuses one more).
+
+  A debug build of the panel reads the 7 seconds and the half second from `YGGDRASIL_PANEL_TOAST_MS` and `YGGDRASIL_PANEL_SEEN_MS`,
+  so that these tests need not wait them out; a release build never looks.
 
 ## Full screen, and what always shows
 While a full-screen window (a game, a video) has the focus, a new notification goes to the list without a pop-up and without its
@@ -66,14 +171,14 @@ quiet hours, a full-screen window and muted apps:
 | **a question that waits for an answer** (the firewall's Allow / Allow all / Deny) | shows | kept only |
 | anything else | kept only | kept only |
 
-- **A question** is a notification with two buttons or more that its app asked to keep until it is answered (`expire_timeout` 0,
-  `notify-send -t 0 -A ... -A ...`). Buttons alone do not make one: a message's "Mark as read", a lone "Settings" or an offer to
-  install something stays quiet. Before, a
-  question was held back by Do not disturb and the quiet hours, and nobody saw that something waited.
+- **A question** is what the section above says. Buttons alone do not make one: a message's "Mark as read", a lone "Settings" or an
+  offer to install something stays quiet. Before, a question was held back by Do not disturb and the quiet hours, and nobody saw
+  that something waited. Over a window that is full screen on its own screen its pop-up goes after its ordinary time, to be back
+  when full screen ends.
 - **Several screens**: pop-ups come on the main display only. A full-screen window with the focus keeps it quiet whichever screen it
   is on, because the sound is heard and the pop-up seen beside a game on the other screen too. When I click a window on another
   screen, that is what I work in: pop-ups come as usual, also while the game or video stays full screen beside it (the bar
-  and the dock follow the focus the same way).
+  and the dock follow the focus the same way). How long a question stays goes by the main display alone (above).
 - Tested: the rule in `notifyrules.rs`, what counts as a question in `packages/panel/src/notify.rs`, and end to end on the headless
   compositor with two screens, a full-screen stand-in window and a stand-in player
   (`a_full_screen_window_keeps_notifications_quiet` in `packages/compositor/tests/apps.rs`).
@@ -156,9 +261,12 @@ the rest stay in Heimdall's list there, as before.
 
 ## Known limitations
 - A reply is typed on the pop-up only: the kept list (Fylgja's section, the pane and the Windows-style notification centre)
-  shows no reply field, as it shows no buttons either.
-- A question's pop-up goes after 7 s as any other does (it stays while the pointer is on it), and the kept list has no buttons, so
-  it can be answered only while the pop-up is there.
+  shows no reply field.
+- The keyboard reaches a question's buttons in the list, not on the pop-up, which takes no keyboard.
+- An app that sends a question over a connection it closes at once (a script with `gdbus call` or `busctl call`) cannot hear the
+  answer there: its pop-up goes after the ordinary time, and the list shows no buttons.
+- A question kept from before a restart of the panel has no buttons, also when its program still waits.
+- With 200 questions waiting in the list a further one is not kept, and its app is told that it was closed.
 - A warning from an earlier session can show again when Heimdall restarts and raises it once more while I am signed in.
 - A program that runs as me can write or delete the file of the known alerts, and so keep an alert from before the sign-in silent (not
   one that comes while I am signed in, which it cannot name in advance). It is in Settings > Security > Heimdall all the same.
@@ -180,6 +288,6 @@ Settings > Appearance > Notifications: **Quiet hours** (a daily stretch, e.g. 22
 **Pop-ups by app** (a switch for every app that has sent a notification; a muted app's notifications are only kept in the
 Notification Center). A critical notification always pops up, so muting an app never hides a security alarm or a low battery
 ("Full screen, and what always shows", above, has the whole rule).
-The rules are `~/.config/yggdrasil/notifications.conf` (`yggdrasil_conf::notifyrules`), read by the panel at each notification;
-the apps seen are in `~/.local/state/yggdrasil/notification-apps`.
+The rules are `~/.config/yggdrasil/notifications.conf` (`yggdrasil_conf::notifyrules`), read by the panel at each notification
+and when they change, for the pop-ups on screen; the apps seen are in `~/.local/state/yggdrasil/notification-apps`.
 

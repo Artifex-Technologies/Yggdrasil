@@ -281,7 +281,7 @@ pub fn command(exec: &str) -> Vec<String> {
 /// The operating system's app launcher (its apps integration's `launch`), read once.
 fn launcher() -> Option<Vec<String>> {
     static LAUNCH: std::sync::OnceLock<Option<Vec<String>>> = std::sync::OnceLock::new();
-    LAUNCH.get_or_init(|| yggdrasil_conf::integrations::first("apps").and_then(|i| i.command("launch"))).clone()
+    LAUNCH.get_or_init(|| crate::addons::integration("apps").and_then(|i| i.command("launch"))).clone()
 }
 
 pub fn launch(app: &App) {
@@ -309,14 +309,15 @@ pub fn launch(app: &App) {
         }
     }
     let Some((prog, args)) = cmd.split_first() else { return };
-    let _ = std::process::Command::new("setsid")
-        .arg("-f")
-        .arg(prog)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    crate::started::start(
+        std::process::Command::new("setsid")
+            .arg("-f")
+            .arg(prog)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
 }
 
 /// Terminals a command-line app can be started in: (program, the arguments that come before the command), as Minos knows them.

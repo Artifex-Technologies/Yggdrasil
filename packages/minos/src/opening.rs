@@ -189,6 +189,9 @@ mod tests {
     /// YGG-534: a file of the same name out of another archive, and the same one again, is a copy of its own.
     #[test]
     fn two_archives_that_hold_one_name_open_the_right_file() {
+        if archive::find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
         let s = Scratch::new("open-names");
         let (a, b) = (zip(&s.0, "a.zip", "readme.txt", "from a"), zip(&s.0, "b.zip", "readme.txt", "from b"));
         let opened: Vec<_> = [(&a, "from a"), (&b, "from b"), (&a, "from a")]
@@ -205,6 +208,9 @@ mod tests {
 
     #[test]
     fn the_copy_and_its_folder_can_only_be_read() {
+        if archive::find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
         let s = Scratch::new("open-sealed");
         let f = open(&s.0, None, &zip(&s.0, "a.zip", "docs/note.txt", "n"), "docs/note.txt").unwrap().at;
         let dir = f.parent().unwrap();
@@ -214,6 +220,9 @@ mod tests {
     /// What somebody forced onto the copies of a Minos that is gone since is kept and said once; the others go.
     #[test]
     fn a_copy_that_was_changed_replaced_or_joined_by_another_file_is_kept() {
+        if archive::find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
         let s = Scratch::new("open-kept");
         let a = zip(&s.0, "a.zip", "readme.txt", "from a");
         let (base, gone) = (s.0.join("open"), s.0.join("open/4000000000"));
@@ -259,6 +268,9 @@ mod tests {
     /// Minos before YGG-534 put all it opened straight into the folder with its process id.
     #[test]
     fn the_folder_of_an_older_minos_is_kept_when_something_in_it_is_newer() {
+        if archive::find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
         let s = Scratch::new("open-older");
         let base = s.0.join("open");
         for (pid, time) in
@@ -278,6 +290,9 @@ mod tests {
     /// Minos before YGG-534 refused these too, by the archive's listing and by what came out.
     #[test]
     fn a_file_too_large_to_open_is_refused_and_nothing_of_it_stays() {
+        if archive::find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
         let s = Scratch::new("open-limit");
         let big = s.0.join("big.zip");
         fs::write(&big, zip_claiming("huge.bin", b"hello", 1 << 30)).unwrap();
@@ -313,6 +328,9 @@ mod tests {
     /// A link that comes out is not opened, and what it leads to stays as it is.
     #[test]
     fn a_link_out_of_an_archive_is_not_opened() {
+        if archive::find_7z().is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
         let s = Scratch::new("open-link");
         let mine = s.0.join("mine.txt");
         fs::write(&mine, "mine").unwrap();

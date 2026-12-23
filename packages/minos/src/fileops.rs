@@ -4183,8 +4183,8 @@ mod tests {
         if let Err(e) = name {
             assert_eq!((e.kind(), folder.unwrap_err().kind()), (io::ErrorKind::PermissionDenied, io::ErrorKind::PermissionDenied));
             assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed("Permission denied".into()))]);
+            assert!(src.exists());
         }
-        assert!(src.exists());
     }
 
     /// The name was looked for first and used later: of two that did so at once one failed, or wrote into the other's file.
@@ -4536,7 +4536,9 @@ mod tests {
             Err(cancelled())
         });
         rights(0o700);
-        assert_eq!(half.err().unwrap().to_string(), "cancelled. Part of the copy is still there");
+        // (root may take it away all the same)
+        let says = if unsafe { libc::geteuid() } == 0 { "cancelled" } else { "cancelled. Part of the copy is still there" };
+        assert_eq!(half.err().unwrap().to_string(), says);
     }
 
     thread_local! {
@@ -4641,6 +4643,9 @@ mod tests {
     #[test]
     fn without_a_lock_on_its_record_nothing_is_restored_by_copying() {
         use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return eprintln!("SKIPPED: root may lock every record");
+        }
         let Some(far) = other_filesystem("restore-unlocked").map(Scratch) else { return };
         let d = scratch("restore-unlocked");
         let root = d.join("Trash");
