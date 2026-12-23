@@ -3,14 +3,15 @@
 //! assistant's programs do the rest. With no assistant installed, none of this is offered.
 
 use std::path::PathBuf;
-use std::process::Command;
-use std::sync::OnceLock;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 
 pub struct Assistant {
     pub name: String,
     ask: Vec<String>,
     speak: Option<Vec<String>>,
     warm: Option<Vec<String>>,
+    rest: Option<Vec<String>>,
     runtime: Option<String>,
     /// The keys that talk to it ("Super+S"), as the integration names them, for messages.
     shortcut: String,
@@ -22,12 +23,14 @@ static ASSISTANT: OnceLock<Option<Assistant>> = OnceLock::new();
 pub fn get() -> Option<&'static Assistant> {
     ASSISTANT
         .get_or_init(|| {
-            let i = yggdrasil_conf::integrations::first("assistant")?;
+            let all = yggdrasil_conf::integrations::all_in(&crate::addons::integration_dirs());
+            let i = all.into_iter().find(|i| i.kind == "assistant")?;
             Some(Assistant {
                 name: i.get("name").unwrap_or("Assistant").to_string(),
                 ask: i.command("ask")?,
                 speak: i.command("speak"),
                 warm: i.command("warm"),
+                rest: i.command("rest"),
                 runtime: i.get("runtime").filter(|r| !r.contains('/') && !r.contains("..")).map(str::to_string),
                 shortcut: i.get("shortcut").unwrap_or("Super+S").to_string(),
             })
@@ -67,5 +70,51 @@ impl Assistant {
     pub fn runtime_dir(&self) -> Option<PathBuf> {
         let r = self.runtime.as_ref()?;
         std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join(r))
+    }
+}
+
+/// The process of the game the last look found: one game is told once.
+static GAME: Mutex<Option<u32>> = Mutex::new(None);
+
+/// Whether the assistant is told to leave the graphics card: a game runs, and the last look did not find it or a question was
+/// just `asked`.
+fn rests(last: &mut Option<u32>, game: Option<u32>, asked: bool) -> bool {
+    let new = *last != game;
+    *last = game;
+    game.is_some() && (new || asked)
+}
+
+/// A game gets the graphics card: while one runs, the assistant's models leave it (its `rest` command) once, when the game
+/// begins, and after each spoken question (`asked`). A window that appears is the moment to look, so nothing runs on a timer
+/// for this; the look through /proc happens beside the panel's own work, and not at all without such a command.
+pub fn rest_for_a_game(asked: bool) {
+    let Some(rest) = get().and_then(|a| a.rest.as_deref()) else { return };
+    std::thread::spawn(move || {
+        let told = {
+            let mut last = GAME.lock().unwrap_or_else(|e| e.into_inner());
+            rests(&mut last, crate::slideshow::game().map(|g| g.pid), asked)
+        };
+        if told {
+            let _ = command(rest).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rests;
+
+    #[test]
+    fn each_game_is_told_once_and_again_after_a_question() {
+        let mut last = None;
+        assert!(!rests(&mut last, None, false), "no game");
+        assert!(!rests(&mut last, None, true), "a question without a game leaves the models loaded for the next one");
+        assert!(rests(&mut last, Some(7), false), "a game begins");
+        assert!(!rests(&mut last, Some(7), false), "another window during it");
+        assert!(rests(&mut last, Some(7), true), "a question during it");
+        assert!(rests(&mut last, Some(9), false), "the next game, with no look in between");
+        assert!(!rests(&mut last, None, false), "it is over");
+        assert!(rests(&mut last, Some(9), true), "a game first seen after a question");
+        assert!(!rests(&mut last, Some(9), false));
     }
 }

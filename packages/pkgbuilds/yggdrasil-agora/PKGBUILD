@@ -13,7 +13,9 @@ conflicts=('labyrinth-market')
 replaces=('labyrinth-market')
 url="https://github.com/Artifex-Technologies/Yggdrasil"
 license=('MPL-2.0')
-depends=('gcc-libs' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libglvnd' 'fontconfig' 'curl' 'yay' 'ghostty' 'polkit')
+depends=('gcc-libs' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libglvnd' 'fontconfig' 'curl' 'yay' 'ghostty' 'polkit'
+         # Updates asks the servers with it (packages/updates)
+         'fakeroot')
 optdepends=('flatpak: apps from Flathub'
             'libnotify: the device-software offer asks through notify-send'
             'networkmanager: the device-software offer when the computer comes online')

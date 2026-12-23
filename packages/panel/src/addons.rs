@@ -244,9 +244,10 @@ fn expand(p: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(p.replace("%h", &home))
 }
 
-/// The folders the add-ons' integration files are read from: the system's, or only the one `YGGDRASIL_PANEL_ADDONS` names (the
-/// tests' own: a panel under test never runs the computer's add-ons, which may reach the network).
-fn integration_dirs() -> Vec<std::path::PathBuf> {
+/// The folders the integration files of the add-ons and the assistant are read from: the system's, or only the one
+/// `YGGDRASIL_PANEL_ADDONS` names (the tests' own: a panel under test never runs the computer's add-ons, which may reach the
+/// network, nor its assistant).
+pub fn integration_dirs() -> Vec<std::path::PathBuf> {
     match std::env::var_os("YGGDRASIL_PANEL_ADDONS") {
         Some(dir) => vec![dir.into()],
         None => vec![yggdrasil_conf::dirs::system_data().join("integrations"), yggdrasil_conf::dirs::system_config().join("integrations")],
