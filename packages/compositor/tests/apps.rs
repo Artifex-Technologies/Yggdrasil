@@ -1217,9 +1217,15 @@ fn ends_after_a_protocol_error(var: &str, name: &str, args: &[&str], code: i32) 
     let _l = limit(90, "a program's protocol error");
     let mut comp = Compositor::start(&["--size", "1280x720"]);
     let bus = Bus::start(&comp.dir);
-    // (no way to the computer's logind: the login screen asks it for the power buttons)
+    // (no way to the computer's logind: the login screen asks it for the power buttons; and an account to sign in to, which a
+    // build machine may not have)
     let nowhere = format!("unix:path={}/no-bus", comp.dir.display());
-    let env = [("YGGDRASIL_A11Y", "off"), ("XDG_CURRENT_DESKTOP", "Yggdrasil"), ("DBUS_SYSTEM_BUS_ADDRESS", nowhere.as_str())];
+    let env = [
+        ("YGGDRASIL_A11Y", "off"),
+        ("XDG_CURRENT_DESKTOP", "Yggdrasil"),
+        ("DBUS_SYSTEM_BUS_ADDRESS", nowhere.as_str()),
+        ("YGGDRASIL_GREETER_USERS", "robin:Robin Reed"),
+    ];
     let mut p = App::start_with(&comp, &bin, Some(&bus), &env, args);
     let there = |c: &Compositor| layer(&c.layers(), name).is_some_and(|l| l.size.0 > 0) || c.window(name).is_some_and(|w| w.size.0 > 0);
     wait_for(&comp, &mut p, 60, "it shows", there);
