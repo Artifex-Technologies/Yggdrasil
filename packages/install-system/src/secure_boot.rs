@@ -82,7 +82,8 @@ pub enum Decision {
 /// Whether Secure Boot is set up, from what the install found (all of it read once, at the start of step 7, before the boot
 /// loader is installed: GRUB's options depend on this), for an OS that asked for it. A TPM 2.0 is needed on GRUB only: its
 /// `tpm` module is what verifies the files GRUB loads (`GRUB_OPTIONS`). On systemd-boot the firmware itself checks each
-/// unified kernel image whole: kernel, start-up image and command line together.
+/// unified kernel image's file, with the kernel, start-up image and command line inside it (not what the image's stub takes from
+/// outside it, which is the OS's choice of stub in its presets).
 pub fn decide(
     state: State,
     loader: Loader,
