@@ -6,6 +6,13 @@ what is chosen checked or selected, and its drop-downs, search field and zoom bu
 readers"). The time zone picker is shared, so Settings > Date & time has the same list, search and buttons, and its map is no
 longer an unnamed Tab stop. Proof: `tests/a11y/installer_a11y.sh` (CI) reads every `--demo` page over AT-SPI and finds no
 field, combo box, dialog or control without a name and no "unknown" node. Not heard with Orca on a real session yet.
+It can be used with the keyboard alone: one ring around whatever has the keyboard, a sensible first control on each page, lists
+as one stop with the arrow keys, and no Enter that erases or installs by itself (docs/INSTALLER.md, "With the keyboard alone").
+Proof: `everything_the_keyboard_stops_at_shows_it` walks Tab through every page.
+
+**The window buttons** (Minimize, Maximize, Close) come last for Tab and for a screen reader in every app that draws them with
+`yggdrasil-ui`, after the window's own controls, and show a ring when they have the keyboard, in both layouts. Test:
+`the_window_buttons_come_last_for_tab_and_show_the_keyboard`.
 
 **What the egui apps draw by hand** has a name and a state for screen readers. The on/off
 switch (`yggdrasil_ui::widgets::switch`) is a toggle button named after its row, pressed when on. In Settings a row that opens a
@@ -103,13 +110,13 @@ mono audio (item 7 below).
 
 | Piece | Toolkit | Screen reader (AT-SPI) | Keyboard only | Notes |
 | --- | --- | --- | --- | --- |
-| Settings, Minos, admin password box (polkit), keyring-sync | egui/eframe 0.38 | **Yes** (YGG-229, YGG-234, above): the window by its title, egui's own widgets and what Settings and Minos draw by hand (rows that open a page, the on/off switches, Minos's files) by name and state | Tab and arrows work in egui widgets; Tab reaches the hand-drawn rows, switches and files too | Settings and Minos checked over AT-SPI (`tests/a11y/settings_a11y.sh`); not with Orca |
+| Settings, Minos, admin password box (polkit), keyring-sync | egui/eframe 0.38 | **Yes** (YGG-229, YGG-234, above): the window by its title, egui's own widgets and what Settings and Minos draw by hand (rows that open a page, the on/off switches, Minos's files) by name and state | Tab and arrows work in egui widgets; Tab reaches the hand-drawn rows, switches and files too; in Settings, as in the installer, an open drop-down closes when Tab goes on from it | Settings and Minos checked over AT-SPI (`tests/a11y/settings_a11y.sh`); not with Orca |
 | Top bar, dock, start menu, notification toasts, notification pane, tray | custom tiny-skia on layer-shell (`yggdrasil-panel`) | Bar, dock, pop-ups and kept notifications: yes (item 1); start menu, calendar and Fylgja's cards: no | Start menu: Super, typing, Tab/arrows/Enter/Escape. Dock, bar, tray and toast buttons: no keyboard path | text size (up to 1.75 times), high contrast and reduce motion (above); the dock's icons keep their own size |
 | Lock screen | custom (`yggdrasil-lock`) | **Yes**: its window, the password field and what it says (AccessKit over AT-SPI); its on-screen keyboard's button and keys | Password typing and Enter only | the account's own text size and high contrast; an on-screen keyboard of its own (item 8) |
 | Login screen | custom (`yggdrasil-greeter`, the lock's code) | **Yes**: the window "Sign in", the password field, the power buttons with their labels, the session and the account as combo boxes with their names (YGG-92) and what it says (the lock's a11y.rs) | Typing, Enter, Up/Down for the account, F2 for the session, Tab to the power buttons and Enter on them; by touch, drop-downs for the session and the account (item 8) | text size and high contrast when an account shares them (item 4); the lock screen's on-screen keyboard (item 8) |
 | Calculator | egui | as above | as above | |
 | Notes | egui (eframe 0.38) | every control by name, and a tab's name says when its text is not saved (its tests check the AccessKit tree; not checked over AT-SPI) | Tab and Shift+Tab reach every control (tested); in the text Tab types a tab and Esc leaves the text | |
-| Boot menu / installer | GRUB / `yggdrasil-installer` (egui, eframe 0.38) | installer: **Yes** (YGG-269, above): every page by name and state, the step it is on and why Next waits, checked over AT-SPI (`tests/a11y/installer_a11y.sh`); GRUB: none | installer: Tab and arrows in egui widgets | Labyrinth's live medium has a boot entry with speech (the console read aloud by espeakup; item 6); Calamares is no longer used (removed from Labyrinth's ISO on 2026-11-07) |
+| Boot menu / installer | GRUB / `yggdrasil-installer` (egui, eframe 0.38) | installer: **Yes** (YGG-269, above): every page by name and state, the step it is on and why Next waits, checked over AT-SPI (`tests/a11y/installer_a11y.sh`); GRUB: none | installer: **Yes** (above): everything with Tab, the arrows, Enter and Space, with a ring around what has the keyboard | Labyrinth's live medium has a boot entry with speech (the console read aloud by espeakup; item 6); Calamares is no longer used (removed from Labyrinth's ISO on 2026-11-07) |
 | Compositor features (zoom, high contrast colours, sticky keys) | Yggdrasil's compositor | | Super+Alt+= / - / 0 for the zoom | The compositor zooms around the pointer (also Zoom in Settings > Accessibility). High contrast is a palette of the egui apps, the panel and the lock and login screens, not the compositor's. **Sticky, slow and bounce keys are missing since KDE left** |
 
 ## Which property a screen reader sets

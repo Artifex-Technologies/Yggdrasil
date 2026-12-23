@@ -177,7 +177,7 @@ done_with() {
 running() { kill -0 "$installer_pid" 2> /dev/null; }
 shown_tree=""
 # PAGE STEP: each sample page, and the number of its step among the ten (0: a page after them, or a window of its own)
-for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-password-refused:3 keyboard:4 timezone:5 disk:6 disk-manual:6 disk-erase:6 disk-erase-battery:6 \
+for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-password-refused:3 error-network-password-short:3 keyboard:4 timezone:5 disk:6 disk-manual:6 disk-erase:6 disk-erase-battery:6 \
     disk-beside:6 disk-beside-full:6 disk-beside-shrink:6 disk-beside-shrink-ask:6 disk-beside-refused:6 disk-manual-full:6 \
     account:7 error-account-passwords-differ:7 browsers:8 extras:9 summary:10 summary-beside:10 summary-beside-shrink:10 \
     summary-battery:10 summary-started:10 installing:0 done:0 failed:0 close:7 already-running:0; do
@@ -241,6 +241,12 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             walk_until "$W/hidden2.tree" ' +entry "Network name" - .*'
             check "$page: its name left empty, what it needs its description" \
                 has "$W/hidden2.tree" " +entry \"Network name\" - Type the network's name actions=.*"
+            ;;
+        error-network-password-short)
+            check "$page: the password field, still open, why it cannot be one its description" \
+                has "$t" ' +password text "Password for “Example-5G”" - This password is too short: a Wi-Fi password has at least 8 characters\. actions=.*'
+            check "$page: and on the page, under the field" \
+                has "$t" ' +label "This password is too short: a Wi-Fi password has at least 8 characters\."'
             ;;
         keyboard)
             check "$page: the arrangement chosen, checked" has "$t" ' +radio button "QWERTY" - Most keyboards \[checked\] actions=click'

@@ -399,6 +399,190 @@ fn a_nearly_full_drive_is_told_once_and_its_button_opens_storage() {
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 
+/// A stand-in for the security monitor's API on loopback: its list of alerts (newest first), and a wait that is answered once one
+/// more was raised.
+struct Monitor {
+    addr: String,
+    alerts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    raised: std::sync::atomic::AtomicU32,
+}
+
+impl Monitor {
+    fn start() -> Monitor {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let m = Monitor {
+            addr: l.local_addr().unwrap().to_string(),
+            alerts: Default::default(),
+            asked: Default::default(),
+            raised: Default::default(),
+        };
+        let (alerts, asked) = (m.alerts.clone(), m.asked.clone());
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let (alerts, asked) = (alerts.clone(), asked.clone());
+                std::thread::spawn(move || {
+                    let mut line = String::new();
+                    let _ = BufReader::new(&s).read_line(&mut line);
+                    let path = line.split_whitespace().nth(1).unwrap_or_default().to_string();
+                    asked.lock().unwrap().push(path.clone());
+                    let count = || alerts.lock().unwrap().len();
+                    let body = if let Some(q) = path.strip_prefix("/v1/alerts/wait") {
+                        let after = q.strip_prefix("?after=").and_then(|q| q.split('&').next()?.parse().ok());
+                        let until = Instant::now() + Duration::from_secs(55);
+                        while Some(count()) == after && Instant::now() < until {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        format!("{{\"seq\":{}}}", count())
+                    } else {
+                        format!("[{}]", alerts.lock().unwrap().iter().rev().cloned().collect::<Vec<_>>().join(","))
+                    };
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                });
+            }
+        });
+        m
+    }
+
+    fn raise(&self, severity: &str, detector: &str, summary: &str) {
+        self.raise_with(severity, detector, summary, "{}");
+    }
+
+    fn raise_with(&self, severity: &str, detector: &str, summary: &str, fields: &str) {
+        let mut a = self.alerts.lock().unwrap();
+        // its own moment, as every alert has
+        let time = format!("2026-12-20T08:00:00.{:09}Z", self.raised.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        a.push(format!(
+            r#"{{"time":"{time}","detector_id":"{detector}","severity":"{severity}","summary":"{summary}","event_kind":"x","event_text":"x","fields":{fields}}}"#
+        ));
+    }
+
+    /// The monitor starts again: its list is empty.
+    fn restart(&self) {
+        self.alerts.lock().unwrap().clear();
+    }
+
+    /// How often the list was read.
+    fn reads(&self) -> usize {
+        self.asked.lock().unwrap().iter().filter(|p| p.starts_with("/v1/alerts?")).count()
+    }
+}
+
+/// YGG-536: critical alerts raised while this account was not signed in pop up once at the sign-in, several as one that opens the
+/// security page; what was there at the very first sign-in, a warning, and what popped up before stay silent. What still stands
+/// when the monitor starts again is no new alert; the same words about a new event are.
+#[test]
+fn critical_alerts_from_before_the_sign_in_pop_up_once() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(240, "alerts from before the sign-in");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let bus = Bus::start(&comp.dir);
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    let no_system_bus = format!("unix:path={}/no-system-bus", comp.dir.display());
+    let monitor = Monitor::start();
+    let fixture = comp.dir.join("fixture.json");
+    std::fs::write(&fixture, format!(r#"{{"monitor": "{}"}}"#, monitor.addr)).unwrap();
+    let (bin, opened) = (comp.dir.join("bin"), comp.dir.join("opened"));
+    std::fs::create_dir_all(&bin).unwrap();
+    let settings = bin.join("yggdrasil-settings");
+    std::fs::write(&settings, format!("#!/bin/sh\necho \"$@\" >> {}\n", opened.display())).unwrap();
+    std::fs::set_permissions(&settings, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin", bin.display());
+    let env = [
+        ("YGGDRASIL_A11Y", "off"),
+        ("XDG_CURRENT_DESKTOP", "Yggdrasil"),
+        ("PATH", path.as_str()),
+        ("YGGDRASIL_PANEL_FIXTURE", fixture.to_str().unwrap()),
+        ("DBUS_SYSTEM_BUS_ADDRESS", no_system_bus.as_str()),
+    ];
+    let toast = |c: &Compositor| layer(&c.layers(), "yggdrasil-toast").filter(|l| l.size.0 > 0).cloned();
+    let kept = || std::fs::read_to_string(comp.dir.join("home/.local/state/yggdrasil/notifications.json")).unwrap_or_default();
+    let sign_in = || {
+        let before = monitor.reads();
+        let mut p = App::start(&comp, &panel, Some(&bus), &env);
+        wait_for(&comp, &mut p, 60, "the bar", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|x| x.size.0 > 0));
+        wait_for(&comp, &mut p, 20, "the list of alerts read", |_| monitor.reads() > before);
+        p
+    };
+    let sign_out = |p: App| {
+        drop(p);
+        comp.wait(10, "the panel gone", |c| layer(&c.layers(), "yggdrasil-panel").is_none());
+    };
+    let silent = |p: &App, what: &str| {
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            assert!(toast(&comp).is_none(), "{what}: {} {}", kept(), p.log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    let stands = || {
+        let since = r#"{"since":"2026-12-20T07:00:00.5Z"}"#;
+        monitor.raise_with("critical", "remote-access", "there before this account's first sign-in", since);
+    };
+    stands();
+    let p = sign_in();
+    silent(&p, "the very first sign-in");
+    sign_out(p);
+
+    monitor.restart();
+    stands();
+    monitor.raise("critical", "file-watch", "a new file appeared in a watched folder: /etc/made-up");
+    monitor.raise("warning", "connection-watch", "a warning");
+    monitor.raise("critical", "limbo-guest", "guest made-up started with no firewall policy applied first");
+    let mut p = sign_in();
+    wait_for(&comp, &mut p, 10, "the pop-up", |c| toast(c).is_some());
+    let t = toast(&comp).unwrap();
+    // the pointer on the card holds it
+    comp.must(&format!("pointer {} {}", t.at.0 + 100, t.at.1 + t.size.1 - 29));
+    comp.wait(10, "one notification", |_| kept().matches("raised earlier").count() == 1);
+    assert!(kept().contains("2 critical alerts, raised earlier"), "{}", kept());
+    std::thread::sleep(Duration::from_millis(500));
+    keep_shot(&comp.screenshot("HEADLESS-1"), "alerts-from-before-several");
+    comp.must("click");
+    let asked = || std::fs::read_to_string(&opened).unwrap_or_default();
+    comp.wait(10, "Settings asked for a page", |_| asked().ends_with('\n'));
+    assert_eq!(asked(), "security:monitor\n");
+    wait_for(&comp, &mut p, 10, "the pop-up gone", |c| toast(c).is_none());
+    sign_out(p);
+
+    // the panel starts again; then one is raised while it runs, and it is known at the next start too
+    let mut p = sign_in();
+    silent(&p, "announced twice");
+    monitor.raise("critical", "crossview", "a process that hides itself");
+    wait_for(&comp, &mut p, 10, "a pop-up while signed in", |c| toast(c).is_some());
+    comp.wait(10, "kept", |_| kept().contains("Critical · crossview"));
+    // known only once the list has kept it
+    let state = |name: &str| comp.dir.join("home/.local/state/yggdrasil").join(name);
+    let known = || std::fs::read_to_string(state("security-alerts.json")).unwrap_or_default().matches(',').count() + 1;
+    comp.wait(10, "known", |_| known() == 4);
+    let written = |name: &str| std::fs::metadata(state(name)).unwrap().modified().unwrap();
+    assert!(written("notifications.json") < written("security-alerts.json"));
+    wait_for(&comp, &mut p, 30, "the pop-up gone", |c| toast(c).is_none());
+    // the monitor starts again while the panel runs
+    monitor.restart();
+    stands();
+    silent(&p, "it still stands");
+    monitor.raise("critical", "crossview", "a process that hides itself");
+    wait_for(&comp, &mut p, 10, "the same words about a new event", |c| toast(c).is_some());
+    comp.wait(10, "kept", |_| kept().matches("Critical · crossview").count() == 2);
+    comp.wait(10, "known", |_| known() == 5);
+    sign_out(p);
+    let p = sign_in();
+    silent(&p, "announced twice");
+    sign_out(p);
+
+    // a single one is itself
+    monitor.raise("critical", "remote-access", "made-up is a remote-access tool the owner has not approved");
+    let mut p = sign_in();
+    wait_for(&comp, &mut p, 10, "the pop-up of one", |c| toast(c).is_some());
+    comp.wait(10, "its words", |_| kept().contains("Critical · remote-access · raised earlier"));
+    std::thread::sleep(Duration::from_millis(500));
+    keep_shot(&comp.screenshot("HEADLESS-1"), "alerts-from-before-one");
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
 /// YGG-320: while a full-screen window (a game's stand-in) has the focus, a notification is kept without a pop-up and without its
 /// sound, and a pop-up on screen when it goes full screen is put away; a critical one and a question that waits for an answer
 /// come all the same, with their sound. Leaving full screen shows nothing old and keeps a question that is still up. A game on
@@ -1855,6 +2039,109 @@ fn the_notch_marks_the_wallpaper_in_use_and_the_slideshow_changes_it() {
     std::thread::sleep(Duration::from_secs(2));
     let idle = wakeups(&p, 3000);
     assert!(idle <= 6, "the slideshow on: {idle} wake-ups in 3 s");
+    assert!(p.running(), "the panel is still running: {}", p.log());
+}
+
+/// A game gets the graphics card (YGG-539): the assistant's `rest` command runs when a game's first window appears, once for each
+/// game, and when a conversation during one is over, whether it was answered or given up, but not between its questions. Without
+/// a game, and at the game's other windows, it does not run; and nothing looks on a timer, so a game's process alone changes
+/// nothing. The assistant, the microphone and /proc are stand-ins; animations are off, so the voice island goes at once and not
+/// half a second later.
+#[test]
+fn the_assistant_leaves_the_graphics_card_to_a_game() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(150, "the assistant and a game");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let bus = Bus::start(&comp.dir);
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/dock"), NOTHING_PINNED).unwrap();
+    std::fs::write(comp.dir.join("home/.config/yggdrasil/panel.conf"), "reduce_motion = yes\n").unwrap();
+    let (bin, addons) = (comp.dir.join("bin"), comp.dir.join("addons"));
+    let (rested, listened) = (comp.dir.join("rested"), comp.dir.join("listened"));
+    let talks = comp.dir.join("run/stand-in");
+    for d in [&bin, &addons, &talks] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    write_script(&bin.join("rest"), &format!("#!/bin/sh\necho rest >> '{}'\n", rested.display()));
+    write_script(&bin.join("pw-record"), &format!("#!/bin/sh\necho listens >> '{}'\nexec sleep 100\n", listened.display()));
+    write_script(&bin.join("ask"), "#!/bin/sh\necho 'Heard: \"is it done?\"'\necho It is done.\n");
+    let talking = talks.join("speaking.pid");
+    write_script(&bin.join("speak"), &format!("#!/bin/sh\necho $$ > '{0}'\ncat > /dev/null\nsleep 1\nrm '{0}'\n", talking.display()));
+    let file: String = ["ask", "speak", "rest"].iter().map(|p| format!("{p} = {}\n", bin.join(p).display())).collect();
+    std::fs::write(addons.join("stand-in.conf"), format!("kind = assistant\nname = Stand-in\nruntime = stand-in\n{file}")).unwrap();
+    let path = format!("{}:/usr/bin", bin.display());
+    let env = [
+        ("YGGDRASIL_A11Y", "off"),
+        ("XDG_CURRENT_DESKTOP", "Yggdrasil"),
+        ("PATH", path.as_str()),
+        ("YGGDRASIL_PANEL_ADDONS", addons.to_str().unwrap()),
+    ];
+    let mut p = App::start(&comp, &panel, Some(&bus), &env);
+    wait_for(&comp, &mut p, 60, "the bar", |c| layer(&c.layers(), "yggdrasil-panel").is_some_and(|x| x.size.0 > 0));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !bus.has("org.yggdrasil.Panel") {
+        assert!(Instant::now() < deadline, "the panel's bus name: {}", p.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let lines = |f: &Path| std::fs::read_to_string(f).unwrap_or_default().lines().count();
+    let times = || lines(&rested);
+    let still = |n: usize, what: &str| {
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(times(), n, "{what}");
+    };
+    let runs = |pid: u32| {
+        let dir = comp.dir.join("proc").join(pid.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cmdline"), b"gamescope\0-f\0").unwrap();
+    };
+    let ends = |pid: u32| std::fs::remove_dir_all(comp.dir.join("proc").join(pid.to_string())).unwrap();
+    // the talk key starts a conversation, and again ends it: the voice island comes and goes
+    let tell = |method: &str| bus.call(&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel", method]).expect(method);
+    let talk_key = |p: &mut App, shows: bool| {
+        tell("AskPress");
+        let what = if shows { "it listens" } else { "the conversation is over" };
+        wait_for(&comp, p, 10, what, |c| layer(&c.layers(), "yggdrasil-voice").is_some() == shows);
+    };
+    let mut c = comp.connect();
+    let mut kept = vec![];
+    let mut window = |name: &str| {
+        let w = c.window(name, name);
+        c.draw(&w, (300, 200), BLUE);
+        kept.push(w);
+    };
+
+    window("test.editor");
+    talk_key(&mut p, true);
+    talk_key(&mut p, false);
+    still(0, "no game: neither a window nor a conversation");
+    runs(4242);
+    still(0, "a game's process alone, before it has a window");
+    window("test.game");
+    wait_for(&comp, &mut p, 10, "the game begins", |_| times() == 1);
+    window("test.launcher");
+    still(1, "another window during the game");
+    // a question given up
+    talk_key(&mut p, true);
+    talk_key(&mut p, false);
+    wait_for(&comp, &mut p, 10, "a conversation during the game is over", |_| times() == 2);
+    // one that is answered aloud, after which it listens again by itself
+    let before = lines(&listened);
+    talk_key(&mut p, true);
+    tell("Ask");
+    wait_for(&comp, &mut p, 10, "the answer is said", |_| talking.exists());
+    wait_for(&comp, &mut p, 10, "it listens again", |_| lines(&listened) == before + 2);
+    still(2, "between two questions of a conversation");
+    talk_key(&mut p, false);
+    wait_for(&comp, &mut p, 10, "the longer conversation is over", |_| times() == 3);
+    ends(4242);
+    runs(4300);
+    window("test.next");
+    wait_for(&comp, &mut p, 10, "the next game begins", |_| times() == 4);
+    ends(4300);
+    window("test.after");
+    talk_key(&mut p, true);
+    talk_key(&mut p, false);
+    still(4, "the games are over");
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
 

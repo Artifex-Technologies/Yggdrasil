@@ -428,6 +428,8 @@ struct State {
     dock_peek: Option<(u32, Option<Instant>)>,
     /// The windows changed since `covered` was worked out.
     covered_stale: bool,
+    /// A window appeared since the last look for a game (assistant::rest_for_a_game).
+    new_window: bool,
     cursor: Option<WpCursorShapeDeviceV1>,
     cursor_mgr: Option<WpCursorShapeManagerV1>,
     seat: Option<WlSeat>,
@@ -2196,6 +2198,10 @@ impl State {
         // reduce motion: it is there, or gone, at once
         v.shown = if paint::reduce_motion() { target } else { v.shown + (target - v.shown) * 0.22 };
         if mode.is_none() && v.shown < 0.03 {
+            // the conversation is over, however it ended; one that goes on listens again in a moment
+            if self.listen_at.is_none() {
+                assistant::rest_for_a_game(true);
+            }
             self.viz = None;
             self.viz_alive.store(false, Ordering::Release);
             if let Some(i) = self.surfs.iter().position(|s| s.kind == Kind::Voice) {
@@ -2821,32 +2827,40 @@ impl State {
     fn on_notif(&mut self, msg: notify::NMsg) {
         match msg {
             notify::NMsg::New(n) => {
-                let n = *n;
-                let (id, urgency) = (n.id, n.urgency);
-                // the app is noted so Settings can offer to mute it
-                let key = n.group_key();
-                yggdrasil_conf::notifyrules::remember_app(&key, if n.app.is_empty() { &key } else { &n.app });
-                let pops = self.pops_up(&n);
-                let sound = n.sound.clone();
-                self.model.notifs.add(n);
-                if self.model.conf.notify_toasts && urgency > 0 && pops {
-                    if self.model.conf.notify_sound {
-                        if let Some(cmd) = notify::sound_command(&sound, notify::sound_player()) {
-                            run(&cmd.iter().map(String::as_str).collect::<Vec<_>>());
-                        }
-                    }
-                    self.toasts.retain(|t| *t != id);
-                    self.toasts.push(id);
-                    while self.toasts.len() > 3 {
-                        self.toasts.remove(0);
-                    }
-                    self.toasts_new.push(id);
-                    self.sync_toasts();
-                }
-                self.dirty = true;
+                self.take_in(*n);
+            }
+            notify::NMsg::Alert(n, kept) => {
+                let _ = kept.send(self.take_in(*n));
             }
             notify::NMsg::Close(id) => self.remove_notif(id, 3),
         }
+    }
+
+    /// Keeps a notification in the list and pops it up; whether the list is written.
+    fn take_in(&mut self, n: notify::Notif) -> bool {
+        let (id, urgency) = (n.id, n.urgency);
+        // the app is noted so Settings can offer to mute it
+        let key = n.group_key();
+        yggdrasil_conf::notifyrules::remember_app(&key, if n.app.is_empty() { &key } else { &n.app });
+        let pops = self.pops_up(&n);
+        let sound = n.sound.clone();
+        let kept = self.model.notifs.add(n);
+        if self.model.conf.notify_toasts && urgency > 0 && pops {
+            if self.model.conf.notify_sound {
+                if let Some(cmd) = notify::sound_command(&sound, notify::sound_player()) {
+                    run(&cmd.iter().map(String::as_str).collect::<Vec<_>>());
+                }
+            }
+            self.toasts.retain(|t| *t != id);
+            self.toasts.push(id);
+            while self.toasts.len() > 3 {
+                self.toasts.remove(0);
+            }
+            self.toasts_new.push(id);
+            self.sync_toasts();
+        }
+        self.dirty = true;
+        kept
     }
 
     /// Takes a notification away for good (reason 2: the user did it, 3: the app asked) and tells its app.
@@ -5940,6 +5954,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for State {
                 steam: None,
                 steam_for: String::new(),
             });
+            state.new_window = true;
         }
     }
 
@@ -6179,6 +6194,7 @@ fn main() {
         covered: vec![],
         dock_peek: None,
         covered_stale: false,
+        new_window: false,
         cursor: None,
         cursor_mgr,
         seat: None,
@@ -6708,6 +6724,9 @@ fn main() {
         }
         if st.dirty {
             st.redraw();
+        }
+        if std::mem::take(&mut st.new_window) {
+            assistant::rest_for_a_game(false);
         }
     });
     if let Err(e) = ran {

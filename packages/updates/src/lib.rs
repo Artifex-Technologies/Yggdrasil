@@ -40,6 +40,7 @@
 //! `yggdrasil-updates` is removed and the folder made. Either way the download sizes are asked.
 
 pub mod history;
+pub mod joined;
 pub mod pause;
 
 use std::ffi::OsString;
@@ -523,6 +524,18 @@ fn check(setup: &Setup, size: bool) -> Check {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// The check runs its refresh under fakeroot, which nothing else brings: without it no update is ever offered (YGG-541).
+    #[test]
+    fn the_packages_that_check_bring_fakeroot() {
+        for package in ["yggdrasil-settings", "yggdrasil-agora"] {
+            let recipe = Path::new(env!("CARGO_MANIFEST_DIR")).join("../pkgbuilds").join(package).join("PKGBUILD");
+            let recipe = std::fs::read_to_string(&recipe).unwrap();
+            let depends =
+                recipe.split("\ndepends=(").nth(1).and_then(|r| r.split("\noptdepends=(").next()).expect("depends, then optdepends");
+            assert!(depends.contains("'fakeroot'"), "{package}: {depends}");
+        }
+    }
 
     #[test]
     fn update_lines_are_read() {

@@ -7,11 +7,12 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
+use yggdrasil_conf::integrations::{self, Integration};
 
 /// The operating system's `packages` integration, if it has one.
-fn os() -> Option<&'static yggdrasil_conf::integrations::Integration> {
-    static OS: std::sync::OnceLock<Option<yggdrasil_conf::integrations::Integration>> = std::sync::OnceLock::new();
-    OS.get_or_init(|| yggdrasil_conf::integrations::first("packages")).as_ref()
+fn os() -> Option<&'static Integration> {
+    static OS: std::sync::OnceLock<Option<Integration>> = std::sync::OnceLock::new();
+    OS.get_or_init(|| integrations::first("packages")).as_ref()
 }
 
 /// Whose reviewed catalog this is ("Reviewed by ..."): the integration's `name`, else the system's name from /etc/os-release.
@@ -20,6 +21,12 @@ pub fn os_name() -> &'static str {
     NAME.get_or_init(|| {
         os().and_then(|i| i.get("name")).map(str::to_string).or_else(|| os_release("NAME")).unwrap_or_else(|| "this system".into())
     })
+}
+
+/// What the system calls itself (NAME in /etc/os-release), for what is new in it; without one, whose catalog this is.
+pub fn system_name() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| os_release("NAME").unwrap_or_else(|| os_name().to_string()))
 }
 
 /// The operating system's own catalog file (its text), if it declares one.
@@ -168,6 +175,13 @@ fn strings(v: &Value) -> Vec<String> {
     v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }
 
+/// Whether a package's or an app's name is a plain one. Such names go to a shell: refuse anything else. And to pacman, yay and
+/// flatpak, which read a name that starts with "-" as an option: "--noconfirm" among an entry's packages would answer the very
+/// prompts the terminal is there to show (no package, Flatpak or component is named like that).
+fn plain(x: &str) -> bool {
+    !x.is_empty() && !x.starts_with('-') && x.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+@".contains(c))
+}
+
 /// Read a catalog file. `trusted` (the operating system's own catalog only) allows reviewed entries and components.
 pub fn parse_catalog(text: &str, from: &str, trusted: bool) -> Result<Catalog, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("not a catalog: {e}"))?;
@@ -188,10 +202,6 @@ pub fn parse_catalog(text: &str, from: &str, trusted: bool) -> Result<Catalog, S
         if id.is_empty() || name.is_empty() {
             continue;
         }
-        // package and app names go to a shell: refuse anything but plain names. And to pacman, yay and flatpak, which read a
-        // name that starts with "-" as an option: "--noconfirm" among an entry's packages would answer the very prompts the
-        // terminal is there to show (no package, Flatpak or component is named like that)
-        let plain = |x: &str| !x.is_empty() && !x.starts_with('-') && x.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+@".contains(c));
         // the launch (else the id) goes to gtk-launch on Open and names a .desktop file: plain names too (YGG-404)
         let launch = s(a, "launch");
         if !plain(&id) || !(launch.is_empty() || plain(&launch)) {
@@ -686,11 +696,13 @@ fn newer(new: &str, old: &str) -> bool {
 }
 
 /// What a look for updates found: the updates a full update takes, and the AUR updates it holds back (YGG-224: a package
-/// installed outside Agora, whose name goes to pacman's `--ignore`, `aur_ignore`), each sorted by name.
+/// installed outside Agora, whose name goes to pacman's `--ignore`, `aur_ignore`), each sorted by name; and the packages that
+/// joined the operating system, which a full update from here installs after them (YGG-353).
 #[derive(Clone, Debug, Default)]
 pub struct Found {
     pub updates: Vec<Update>,
     pub held: Vec<Update>,
+    pub joined: Vec<Joined>,
     /// Whether the repositories' servers answered, and why not (YGG-497).
     pub asked: yggdrasil_updates::Asked,
 }
@@ -699,7 +711,7 @@ impl Found {
     /// Splits a list by the names a full update ignores.
     pub fn split(list: Vec<Update>, ignore: &[String]) -> Found {
         let (held, updates) = list.into_iter().partition(|u| u.aur && ignore.contains(&u.name));
-        Found { updates, held, asked: Default::default() }
+        Found { updates, held, ..Default::default() }
     }
 
     /// A held package that may update from the AUR from now on (remembered by the caller): it joins the updates.
@@ -711,20 +723,97 @@ impl Found {
     }
 }
 
+/// A package that is part of the operating system and that this computer does not have (YGG-353): an update brings newer
+/// versions of what is installed, never a package that is new to the system.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Joined {
+    pub package: String,
+    /// Its name and a line about it: the app's where the operating system's own catalog lists the package, else the package's.
+    pub name: String,
+    pub line: String,
+}
+
+/// Those packages: the names the operating system's `joined` command prints (`yggdrasil_updates::joined`), as far as a
+/// repository has them. The command and what it knows come with updates too, so its integration is read each time.
+pub fn joined() -> Vec<Joined> {
+    joined_in(&integrations::all(), package_info)
+}
+
+/// `pacman -Si` of packages, in English, as `described` reads it; pacman ends with an error when no repository has one of
+/// them, and prints the others.
+fn package_info(names: &[String]) -> String {
+    let said = std::process::Command::new("pacman").arg("-Si").args(names).env("LC_ALL", "C").output();
+    said.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+}
+
+/// `joined` by the integration files given. An operating system can have several of kind `packages`, and any of them may name
+/// the command: Labyrinth's comes with the program that answers it, not with the catalog. `info`: `package_info`.
+fn joined_in(files: &[Integration], info: impl Fn(&[String]) -> String) -> Vec<Joined> {
+    let packages = || files.iter().filter(|i| i.kind == "packages");
+    let names = packages().find_map(|i| i.command("joined")).map(|c| yggdrasil_updates::joined::names(&c)).unwrap_or_default();
+    if names.is_empty() {
+        return vec![];
+    }
+    let own = packages().find_map(|i| i.path("catalog")).and_then(|p| std::fs::read_to_string(p).ok());
+    let own = own.and_then(|text| parse_catalog(&text, "os", true).ok()).unwrap_or_default();
+    let said = info(&names);
+    described(names, &said, &own.apps)
+}
+
+/// Those of `names` that `info` (`pacman -Si`) describes, in the order given, as the catalog's apps `own` name them; a package
+/// that several repositories have is described by the first, which is the one pacman installs from.
+fn described(names: Vec<String>, info: &str, own: &[Entry]) -> Vec<Joined> {
+    let mut known = std::collections::HashMap::new();
+    let mut name = "";
+    for (key, value) in info.lines().filter_map(|l| l.split_once(" : ")) {
+        match key.trim_end() {
+            "Name" => name = value,
+            "Description" => {
+                known.entry(name).or_insert(value);
+            }
+            _ => {}
+        }
+    }
+    let of = |package: String| {
+        let about = known.remove(package.as_str())?;
+        let app = own.iter().find(|e| matches!(&e.source, Source::Pacman(p) if p.iter().eq([&package])));
+        let (name, line) = app.map_or((package.as_str(), about), |e| (&e.name, &e.subtitle));
+        Some(Joined { name: name.to_string(), line: line.to_string(), package })
+    };
+    names.into_iter().filter_map(of).collect()
+}
+
 /// What can be updated right now: the repositories asked afresh through the shared checker (packages/updates: a private
 /// database refreshed without root, like checkupdates does, kept in the runtime folder, the lists the system is up to date for
 /// linked to the system's own), the AUR through yay; the operating system's own builds and anything that would go backwards
-/// are left out, and what a full update would hold back is listed apart. Needs the network.
+/// are left out, and what a full update would hold back is listed apart, as is what joined the operating system (`joined`).
+/// Needs the network.
 pub fn check_updates() -> Found {
-    let yggdrasil_updates::Check { updates: mut out, asked, .. } = yggdrasil_updates::check_repos(false);
     let skip = local_builds();
-    for u in yggdrasil_updates::parse_updates(&run("yay", &["-Qua"]), true) {
-        if !skip.contains(&u.name) && newer(&u.new, &u.old) && !out.iter().any(|x| x.name == u.name) {
-            out.push(u);
+    let ignore = aur_ignore(&foreign_packages(), &aur_allowed(), &skip);
+    let repos = yggdrasil_updates::check_repos(false);
+    let mut aur = yggdrasil_updates::parse_updates(&run("yay", &["-Qua"]), true);
+    aur.retain(|u| !skip.contains(&u.name) && newer(&u.new, &u.old));
+    found(repos, aur, &ignore, &integrations::all(), package_info)
+}
+
+/// Those answers as one: the AUR's update only where no repository has one, what a full update ignores (`ignore`) apart, and
+/// what joined the operating system by its integration `files` (`joined_in`).
+fn found(
+    repos: yggdrasil_updates::Check,
+    aur: Vec<Update>,
+    ignore: &[String],
+    files: &[Integration],
+    info: impl Fn(&[String]) -> String,
+) -> Found {
+    let mut list = repos.updates;
+    for u in aur {
+        if !list.iter().any(|x| x.name == u.name) {
+            list.push(u);
         }
     }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    Found { asked, ..Found::split(out, &aur_ignore(&foreign_packages(), &aur_allowed(), &skip)) }
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    Found { asked: repos.asked, joined: joined_in(files, info), ..Found::split(list, ignore) }
 }
 
 /// Distinct sub-categories of a category among the listed entries (`listed`), sorted.
@@ -987,6 +1076,42 @@ mod tests {
             let c = parse_catalog(t, "x", trusted).unwrap();
             assert_eq!(c.apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["e"], "a dash inside a name is fine");
         }
+    }
+
+    /// YGG-353: a look for updates asks what joined the operating system too, by whichever of its `packages` files names the
+    /// command (Labyrinth's first one, by name, is the catalog's and does not), and each is named as its catalog has it, else
+    /// as the first repository that has the package describes it; what no repository has cannot be installed and is left out.
+    #[test]
+    fn a_look_for_updates_finds_what_joined_the_system() {
+        let d = std::env::temp_dir().join(format!("agora-joined-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let file = |name: &str, text: String| std::fs::write(d.join(name), text).unwrap();
+        file("a-assistant.conf", "kind = assistant\njoined = /bin/echo not-this\n".into());
+        file("os-packages.conf", format!("kind = packages\nname = OS\ncatalog = {}/catalog.json\n", d.display()));
+        file("os-tools.conf", format!("kind = packages\njoined = /bin/cat {}/joined\n", d.display()));
+        file("joined", "saga-git\ngone\ngparted\n".into());
+        let own = r#"{"apps":[
+          {"id":"notes","name":"Notes","subtitle":"Text in tabs","source":{"type":"pacman","packages":["saga-git"]}},
+          {"id":"disks","name":"Disk tools","subtitle":"Two packages","source":{"type":"pacman","packages":["gparted","other"]}}]}"#;
+        file("catalog.json", own.into());
+        let info = |names: &[String]| {
+            assert_eq!(names, ["saga-git", "gone", "gparted"]);
+            "Repository      : extra-v3\nName            : gparted\nVersion         : 1.8-2\nDescription     : Partitions : all of them\n\n\
+             Repository      : extra\nName            : gparted\nVersion         : 1.8-1\nDescription     : the second's\n\n\
+             Repository      : os\nName            : saga-git\nVersion         : 1.0-1\nDescription     : Saga: notes in tabs\n"
+                .to_string()
+        };
+        let up = |name: &str, aur: bool| Update { name: name.into(), old: "1".into(), new: "2".into(), aur, size: 0, repo: String::new() };
+        let repos = yggdrasil_updates::Check { updates: vec![up("mesa", false)], asked: yggdrasil_updates::Asked::NoAnswer, download: 0 };
+        let aur = vec![up("spotify", true), up("mesa", true), up("by-hand", true)];
+        let found = found(repos, aur, &["by-hand".to_string()], &integrations::all_in(std::slice::from_ref(&d)), info);
+        std::fs::remove_dir_all(&d).unwrap();
+        let joined = |package: &str, name: &str, line: &str| Joined { package: package.into(), name: name.into(), line: line.into() };
+        // a set of packages is not the one package
+        assert_eq!(found.joined, [joined("saga-git", "Notes", "Text in tabs"), joined("gparted", "gparted", "Partitions : all of them")]);
+        assert_eq!((found.updates, found.held), (vec![up("mesa", false), up("spotify", true)], vec![up("by-hand", true)]));
+        assert_eq!(found.asked, yggdrasil_updates::Asked::NoAnswer);
     }
 
     #[test]

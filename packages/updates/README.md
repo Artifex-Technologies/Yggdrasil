@@ -2,7 +2,8 @@
 
 What the package repositories can update, asked without root and without touching pacman's own databases (a private pacman
 database refreshed with `fakeroot pacman -Sy --dbpath`, as checkupdates does). One checker for Agora's Updates and Settings >
-General > Software Update, so both say the same.
+General > Software Update, so both say the same. Beside the updates both ask which packages joined the operating system and are
+not on this computer (`src/joined.rs`: the plain names its `joined` command prints, docs/INTEGRATIONS.md).
 
 The private database is kept between checks in the session's runtime folder, `$XDG_RUNTIME_DIR/yggdrasil-updates`. It is used
 only when `$XDG_RUNTIME_DIR` is an absolute path to a real folder (not a link) that is the user's, with no group or other
