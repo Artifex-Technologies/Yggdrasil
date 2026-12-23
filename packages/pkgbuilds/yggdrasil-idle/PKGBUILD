@@ -38,6 +38,7 @@ Type=Application
 Name=Yggdrasil idle watch
 Comment=Logs how long you have been away (observe-only unless idle.conf says mode = act)
 Exec=/usr/bin/yggdrasil-idle
+OnlyShowIn=Yggdrasil;
 NoDisplay=true
 EOT
   # its unit starts it again after a crash and leaves the lock screen it started alone (the comments in the file)
