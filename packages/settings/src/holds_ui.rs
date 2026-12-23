@@ -604,7 +604,7 @@ pub struct Panel {
     state: Option<State>,
     busy: bool,
     /// Turning on was asked: the explanation is shown with Turn on and Cancel.
-    confirming: bool,
+    pub confirming: bool,
     outcome: Option<Outcome>,
     /// pkexec (a test's panel has a stand-in that refuses everything).
     root: Root,

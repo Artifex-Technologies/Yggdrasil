@@ -81,10 +81,13 @@ fn really_maximized(flag: Option<bool>, inner: Option<Rect>, monitor: Option<egu
         }
 }
 
+/// What a bar and a dock may take of a screen, either way.
+pub(crate) const PANELS: f32 = 160.0;
+
 /// Whether a window of this size fills a screen of that size, allowing for a bar and a dock (a maximized window leaves
 /// room for them).
 pub fn fills(w: f32, h: f32, screen_w: f32, screen_h: f32) -> bool {
-    w + 160.0 >= screen_w && h + 160.0 >= screen_h
+    w + PANELS >= screen_w && h + PANELS >= screen_h
 }
 
 /// The rest of the strip: drag to move the window, double-click to maximize or restore. For the pointer and fingers only: it

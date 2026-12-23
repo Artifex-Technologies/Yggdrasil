@@ -517,7 +517,7 @@ impl Panel {
                 ui.add_space(6.0);
                 self.curve_editor(ui, pal, &f, now);
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                ui::line(ui, |ui| {
                     if ui.add_enabled(self.curve_edited && !self.busy, egui::Button::new("Apply")).clicked() {
                         change = Some(curve_arg(&self.curve));
                     }
@@ -525,7 +525,7 @@ impl Panel {
                         self.curve = f.curve.clone();
                         self.curve_edited = false;
                     }
-                    ui.label(RichText::new("Drag a point; Apply saves it.").size(11.5).color(pal.dim));
+                    ui::words(ui, RichText::new("Drag a point; Apply saves it.").size(11.5).color(pal.dim));
                 });
                 ui.add_space(6.0);
             }

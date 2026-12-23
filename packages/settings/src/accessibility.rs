@@ -144,15 +144,18 @@ impl App {
             );
             let (title, about) = filter_words(conf.color_filter);
             ui::row(ui, pal, false, "Colour filters", Some(about), |ui| {
-                egui::ComboBox::from_id_salt("colour-filter").selected_text(title).width(220.0).show_ui(ui, |ui| {
-                    for f in ColorFilter::ALL {
-                        if ui.selectable_label(f == conf.color_filter, filter_words(f).0).clicked() && f != conf.color_filter {
-                            conf.color_filter = f;
-                            conf_changed = true;
-                            reload = true;
+                egui::ComboBox::from_id_salt("colour-filter").selected_text(title).width(220.0_f32.min(ui.available_width())).show_ui(
+                    ui,
+                    |ui| {
+                        for f in ColorFilter::ALL {
+                            if ui.selectable_label(f == conf.color_filter, filter_words(f).0).clicked() && f != conf.color_filter {
+                                conf.color_filter = f;
+                                conf_changed = true;
+                                reload = true;
+                            }
                         }
-                    }
-                });
+                    },
+                );
             });
             ui::row(ui, pal, false, "Pointer size", None, |ui| {
                 let labels: Vec<String> = CURSOR_SIZES.iter().map(|s| s.to_string()).collect();

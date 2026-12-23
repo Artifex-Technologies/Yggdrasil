@@ -80,15 +80,17 @@ pub fn layout_card(layout: DesktopLayout) -> egui::Id {
 }
 
 /// The layout choice: a card for each layout with a small picture of it, its name and what it has, the one in use outlined in
-/// the accent. Returns the layout clicked when it is not the one in use. To screen readers each card is a radio button named
-/// after its layout, checked when in use.
+/// the accent; one under the other where there is no room for them beside each other. Returns the layout clicked when it is not
+/// the one in use. To screen readers each card is a radio button named after its layout, checked when in use.
 pub fn layout_choice(ui: &mut egui::Ui, pal: &Palette, current: DesktopLayout) -> Option<DesktopLayout> {
+    const SIZE: egui::Vec2 = vec2(172.0, 150.0);
+    const GAP: f32 = 12.0;
     let mut out = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.0;
+    let cards = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
         for (layout, name, what) in LAYOUTS {
             let on = layout == current;
-            let (rect, _) = ui.allocate_exact_size(vec2(172.0, 150.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(SIZE, Sense::hover());
             let resp = ui.interact(rect, layout_card(layout), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), on, name));
             let p = ui.painter();
@@ -106,7 +108,12 @@ pub fn layout_choice(ui: &mut egui::Ui, pal: &Palette, current: DesktopLayout) -
                 out = Some(layout);
             }
         }
-    });
+    };
+    if ui.available_width() < 2.0 * SIZE.x + GAP {
+        ui.vertical(cards);
+    } else {
+        ui.horizontal(cards);
+    }
     out
 }
 

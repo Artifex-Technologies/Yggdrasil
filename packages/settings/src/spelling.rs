@@ -216,16 +216,19 @@ impl App {
             ui::row(ui, pal, true, "Add a word", Some("Known to every app from then on"), |ui| {
                 // the row lays its controls out from the right: the button first, so it ends up right of the box
                 let clicked = ui::action(ui, pal, "Add").clicked();
-                let enter =
-                    ui.add(egui::TextEdit::singleline(&mut self.spell.new_word).hint_text("Word").desired_width(180.0)).lost_focus()
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let enter = ui
+                    .add(egui::TextEdit::singleline(&mut self.spell.new_word).hint_text("Word").desired_width(180.0))
+                    .accessible_name("Add a word")
+                    .lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (clicked || enter) && !self.spell.new_word.trim().is_empty() {
                     add = Some(self.spell.new_word.trim().to_string());
                 }
             });
             if words.len() > 8 {
                 ui::row(ui, pal, false, "Find", None, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.spell.filter).hint_text("Search your words").desired_width(220.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.spell.filter).hint_text("Search your words").desired_width(220.0))
+                        .accessible_name("Search your words");
                 });
             }
             let q = self.spell.filter.to_lowercase();
