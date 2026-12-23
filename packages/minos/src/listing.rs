@@ -27,7 +27,7 @@ pub enum SortKey {
     Created,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sort {
     pub key: SortKey,
     pub descending: bool,

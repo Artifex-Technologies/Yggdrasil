@@ -15,6 +15,7 @@ pub mod grouping;
 pub mod held;
 pub mod listing;
 pub mod opener;
+mod opening;
 pub mod places;
 pub mod preview;
 pub mod privacy;

@@ -3,7 +3,9 @@
 //! progress bar for everything, "477 of 1515 transfers completed", and the files the worker has reached, each with a mark and
 //! what became of it (failures first). Collapsed, only a slim bar and a line in the bottom bar's right end. The question about
 //! a file that already exists stays a dialog in the middle of the window. Extracting an archive is a transfer too: the same
-//! list, bar, speed and Cancel, with the bytes counted from what has come out against what the archive's listing says.
+//! list, bar, speed and Cancel, with the bytes counted from what has come out against what the archive's listing says. So is a
+//! file pasted or opened out of an archive (YGG-378). Nobody waits behind a long copy for a file to open, so that runs beside the
+//! queue; nothing of it shows for the first half second, and once the file is open its line is gone.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -13,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense};
-use minos_core::archive;
+use minos_core::archive::{self, ExtractSpec, Out, Put};
 use minos_core::fileops::{self, FileEntry, FileState, Progress};
 use minos_core::listing;
 use minos_core::queue::{Phase, Queue, Slot};
@@ -31,27 +33,47 @@ enum TEvent {
         done: Done,
         stopped: bool,
     },
-    /// An extraction ended: well, or with why not (`archive::STOPPED` when Cancel stopped it).
-    Extracted(Result<(), String>),
+    /// An extraction ended: where it went, or why not (`archive::STOPPED` when Cancel stopped it).
+    Extracted(Result<Out, String>),
 }
 
-/// One archive to extract: everything (`inner` empty) or one entry, into `dest`; `here` for Extract Here's wording.
-#[derive(Clone)]
-pub struct ExtractSpec {
-    pub archive: PathBuf,
-    pub dest: PathBuf,
-    pub inner: String,
-    pub here: bool,
-    /// Run Heimdall's file guard with `--allow-large`: set only when the person allowed this one archive after a refusal.
-    pub allow_large: bool,
-}
-
-/// How an extraction ended, for the status line.
+/// How an extraction ended.
 pub struct Extracted {
     pub spec: ExtractSpec,
-    pub result: Result<(), String>,
+    pub result: Result<Out, String>,
     /// Heimdall's file guard refused the archive: why, for the pop-up.
     pub refusal: Option<archive::Refusal>,
+}
+
+impl Extracted {
+    /// What the status line says of it.
+    pub fn said(&self) -> String {
+        let name = self.spec.name();
+        let what = self.spec.items().unwrap_or_else(|| name.clone());
+        let opening = self.spec.put == Put::Open;
+        match &self.result {
+            Ok(out) => match self.spec.put {
+                Put::Here => format!("Extracted {what}"),
+                Put::NewFolder => format!("Extracted to {}", out.at.display()),
+                Put::Paste => format!("Copied {what} out of {name}"),
+                Put::Open => {
+                    let kept = match out.kept.as_slice() {
+                        [] => String::new(),
+                        [one] => format!(". A copy opened earlier was changed, it is kept in {}", one.display()),
+                        more => {
+                            format!(". {} copies opened earlier were changed, they are kept in {}", more.len(), self.spec.dest.display())
+                        }
+                    };
+                    format!("{what} is a read-only copy out of {name}: to keep changes, save them as a file of your own{kept}")
+                }
+            },
+            Err(e) if e == archive::STOPPED => format!("Stopped {} {what}", if opening { "opening" } else { "extracting" }),
+            // the pop-up says why
+            Err(_) if self.refusal.is_some() => format!("Not unpacked: {name}"),
+            Err(e) if opening => format!("Could not open {what}: {e}"),
+            Err(e) => format!("{}: {e}", self.spec.archive.display()),
+        }
+    }
 }
 
 /// A transfer that has just ended, for the window to act on (moved items' tags follow them, the folders are read again).
@@ -74,6 +96,7 @@ pub struct Job {
     dest: PathBuf,
     prog: Arc<Progress>,
     rx: Option<Receiver<TEvent>>,
+    asked: Instant,
     started: Option<Instant>,
     /// Recent (seconds, bytes done) readings, for the speed.
     samples: VecDeque<(f64, u64)>,
@@ -89,6 +112,8 @@ pub struct Job {
     stopped: bool,
     /// An extraction instead of a copy or move.
     extract: Option<ExtractSpec>,
+    /// Heimdall's file guard unpacks it, and checks what came out before it is done.
+    checked: bool,
 }
 
 impl Job {
@@ -107,6 +132,7 @@ impl Job {
             dest,
             prog: Arc::new(Progress::default()),
             rx: None,
+            asked: Instant::now(),
             started: None,
             samples: VecDeque::new(),
             speed: 0.0,
@@ -116,20 +142,26 @@ impl Job {
             all: false,
             stopped: false,
             extract: None,
+            checked: false,
         }
     }
 
     fn extraction(spec: ExtractSpec) -> Self {
-        let name = spec.archive.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         let mut job = Self::new(vec![], spec.dest.clone(), false);
-        job.what = format!("Extracting {name}");
+        let (name, items) = (spec.name(), spec.items());
+        job.checked = archive::checked(&spec.archive);
         job.extract = Some(spec);
+        job.what = match items {
+            Some(items) => format!("{} {items} from {name}", job.verb()),
+            None => format!("{} {name}", job.verb()),
+        };
         job
     }
 
-    /// "Extracting", "Moving" or "Copying".
+    /// "Opening", "Extracting", "Moving" or "Copying".
     fn verb(&self) -> &'static str {
         match (&self.extract, self.mv) {
+            (Some(x), _) if x.put == Put::Open => "Opening",
             (Some(_), _) => "Extracting",
             (None, true) => "Moving",
             (None, false) => "Copying",
@@ -142,13 +174,20 @@ impl Job {
         self.extract.is_some() && !self.prog.scanning.load(Relaxed) && self.prog.total_bytes.load(Relaxed) == 0
     }
 
-    /// An extraction starts on a thread of its own; its line in the list is the archive, with the bytes unpacked so far.
+    /// All of it came out, and Heimdall still checks it (its virus scanner alone takes seconds to start).
+    fn checking(&self) -> bool {
+        let (done, total) = (self.prog.done_bytes.load(Relaxed), self.prog.total_bytes.load(Relaxed));
+        self.checked && self.rx.is_some() && total > 0 && done >= total
+    }
+
+    /// An extraction starts on a thread of its own; its line in the list is the archive, or the item taken out of it, with the
+    /// bytes unpacked so far.
     fn start_extract(&mut self, ctx: &egui::Context, spec: ExtractSpec) {
         let (tx, rx) = channel();
         let (c, p) = (ctx.clone(), self.prog.clone());
         if let Ok(mut log) = p.log.lock() {
             log.recent.push_back(FileEntry {
-                name: spec.archive.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
+                name: spec.items().unwrap_or_else(|| spec.name()),
                 src: spec.archive.clone(),
                 dst: spec.dest.clone(),
                 is_dir: false,
@@ -158,7 +197,7 @@ impl Job {
             });
         }
         std::thread::spawn(move || {
-            let r = archive::extract_with_progress(&spec.archive, &spec.inner, &spec.dest, &p, spec.allow_large);
+            let r = archive::extract_with_progress(&spec, &p);
             let _ = tx.send(TEvent::Extracted(r));
             c.request_repaint();
         });
@@ -171,11 +210,11 @@ impl Job {
 
     /// The extraction's line in the list ends well, stopped, or failed with the reason (`refused`: only "Not unpacked"). When it
     /// ended well, the files the virus scanner did not check in full are listed under it.
-    fn finish_extract(&mut self, result: &Result<(), String>, refused: bool) {
+    fn finish_extract(&mut self, result: &Result<Out, String>, refused: bool) {
         let Ok(mut log) = self.prog.log.lock() else { return };
         let Some(mut e) = log.recent.pop_back() else { return };
         match result {
-            Ok(()) => {
+            Ok(_) => {
                 let unscanned = self.prog.unscanned.lock().map(|mut u| std::mem::take(&mut *u)).unwrap_or_default();
                 log.unscanned = unscanned.len() as u64;
                 // the list shows the newest line first: the archive's own is added last, and these in front of it backwards
@@ -283,6 +322,15 @@ impl Job {
     }
 }
 
+/// How long a file may take to open, or a folder to be listed, before the window says so: most are there sooner, and nothing is to
+/// flash up for them.
+pub const HUSH: Duration = Duration::from_millis(500);
+
+/// A file to open that has not taken that long yet.
+fn hushed(s: &Slot<Job>) -> bool {
+    s.aside && s.phase != Phase::Finished && s.job.asked.elapsed() < HUSH
+}
+
 /// Every transfer's numbers together, for the title, the bar and the bottom bar's line.
 #[derive(Default)]
 struct Totals {
@@ -296,12 +344,14 @@ struct Totals {
     /// Files unpacked that the virus scanner did not check in full.
     unscanned: u64,
     queued: usize,
-    /// The running one: "Copying", "Moving" or "Extracting", its speed, and its own bytes left.
+    /// The running one: "Copying", "Moving", "Extracting" or "Opening", its speed, and its own bytes left.
     running: Option<(&'static str, f64, u64)>,
     stopped: bool,
     /// The running one is an extraction, and how long it has run when its total is not known (the bar then only moves).
     extracting: bool,
     unknown: Option<u64>,
+    /// All of the running one is there, and Heimdall still checks it.
+    checking: bool,
 }
 
 impl Totals {
@@ -341,6 +391,9 @@ pub fn duration(secs: u64) -> String {
 const NOT_FULLY_SCANNED: &str =
     "Unpacked, but the virus scanner did not check everything (large files are over its limits). Show which files";
 
+/// What the bar says when nothing more comes out and it is not done.
+const CHECKING: &str = " · Heimdall is checking it…";
+
 /// How tall one line of the panel's list is.
 const ROW_H: f32 = 44.0;
 const PANEL_W: f32 = 440.0;
@@ -357,37 +410,70 @@ impl Transfers {
     /// A copy or move of `paths` into `dest`, merging with what is there. It starts at once when nothing else runs, else it
     /// waits its turn. How many are before it.
     pub fn push(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, dest: PathBuf, mv: bool) -> usize {
-        let ahead = self.q.iter().filter(|s| s.phase != Phase::Finished).count();
+        let ahead = self.q.iter().filter(|s| s.phase != Phase::Finished && !s.aside).count();
         self.q.push(Job::new(paths, dest, mv));
         ctx.request_repaint();
         ahead
     }
 
+    /// What there is to see.
+    fn shown(&self) -> impl Iterator<Item = &Slot<Job>> {
+        self.q.listed().filter(|s| !hushed(s))
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.q.is_empty()
+        self.shown().next().is_none()
     }
 
-    /// An archive to extract (see `ExtractSpec`), in the same list; it starts at once when nothing else runs, else it waits its
-    /// turn. How many are before it.
-    pub fn push_extract(&mut self, ctx: &egui::Context, spec: ExtractSpec) -> usize {
-        let ahead = self.q.iter().filter(|s| s.phase != Phase::Finished).count();
-        self.q.push(Job::extraction(spec));
+    /// Whether something that shows runs or waits.
+    fn busy(&self) -> bool {
+        self.shown().any(|s| s.phase != Phase::Finished)
+    }
+
+    /// The running one the title and the bars are about: of a file being opened and a copy it runs beside, the file, which was
+    /// asked for last and is soon done.
+    fn current(&self) -> Option<&Slot<Job>> {
+        self.shown().filter(|s| s.phase == Phase::Running).max_by_key(|s| s.aside)
+    }
+
+    /// Something to take out of an archive (see `ExtractSpec`), in the same list and waiting its turn as a copy does. A file to
+    /// open runs beside them, and is not opened twice when it is asked for again while it is on its way.
+    pub fn push_extract(&mut self, ctx: &egui::Context, spec: ExtractSpec) {
+        if spec.put != Put::Open {
+            self.q.push(Job::extraction(spec));
+        } else if !self.q.iter().any(|s| s.phase != Phase::Finished && s.job.extract.as_ref() == Some(&spec)) {
+            self.q.push_aside(Job::extraction(spec));
+        }
         ctx.request_repaint();
-        ahead
     }
 
-    /// Quitting: the running transfer is cancelled and given up to `wait` to stop (an extraction kills its tool and removes
-    /// its hidden folder; a copy removes its half-written file). A question it waits on is answered Stop. Whether it stopped
-    /// in time; the waiting ones never start.
+    /// Nothing runs or waits, whether it shows or not.
+    #[cfg(test)]
+    pub fn idle(&self) -> bool {
+        !self.q.busy()
+    }
+
+    /// The title of each that has not ended.
+    #[cfg(test)]
+    pub fn titles(&self) -> Vec<&str> {
+        self.q.iter().filter(|s| s.phase != Phase::Finished).map(|s| s.job.what.as_str()).collect()
+    }
+
+    /// Quitting: what runs is cancelled and given up to `wait` to stop (an extraction kills its tool and removes its hidden
+    /// folder; a copy removes its half-written file). A question it waits on is answered Stop. Whether all of it stopped in
+    /// time; the waiting ones never start.
     pub fn stop_for_exit(&mut self, wait: Duration) -> bool {
-        let Some(Slot { id, job, .. }) = self.q.running_mut() else { return true };
-        let id = *id;
-        job.cancel();
-        let stopped = match &job.rx {
-            None => true,
-            Some(rx) => {
-                let end = Instant::now() + wait;
-                loop {
+        let end = Instant::now() + wait;
+        let running: Vec<u64> = self.q.running().map(|s| s.id).collect();
+        for &id in &running {
+            self.cancel(id);
+        }
+        let mut all = true;
+        for id in running {
+            let Some(Slot { job, .. }) = self.q.get_mut(id) else { continue };
+            let stopped = match &job.rx {
+                None => true,
+                Some(rx) => loop {
                     match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
                         Ok(TEvent::Conflict(_, _, reply)) => {
                             let _ = reply.send(None);
@@ -397,25 +483,36 @@ impl Transfers {
                         }
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break false,
                     }
-                }
+                },
+            };
+            if stopped {
+                job.stopped = true;
+                job.rx = None;
+                self.q.finish(id);
             }
-        };
-        if stopped {
-            job.stopped = true;
-            job.rx = None;
-            self.q.finish(id);
+            all &= stopped;
         }
-        stopped
+        all
     }
 
-    /// Takes what the running transfer reports, shows the "already exists" dialog while it waits for an answer, and starts
-    /// the next one when it ends. The one that ended, if one did.
-    pub fn poll(&mut self, ctx: &egui::Context) -> Option<Finished> {
-        let mut out = None;
-        let mut ended = None;
-        if let Some(Slot { id, job, .. }) = self.q.running_mut() {
+    /// Cancel: a waiting one is taken off the list, a running one stops.
+    fn cancel(&mut self, id: u64) {
+        if self.q.cancel_queued(id).is_none() {
+            if let Some(s) = self.q.get_mut(id) {
+                s.job.cancel();
+            }
+        }
+    }
+
+    /// Takes what the running transfers report, shows the "already exists" dialog while one waits for an answer, and starts
+    /// the next one when one ends. The ones that ended.
+    pub fn poll(&mut self, ctx: &egui::Context) -> Vec<Finished> {
+        let mut out = vec![];
+        let running: Vec<u64> = self.q.running().map(|s| s.id).collect();
+        for id in running {
+            let Some(Slot { job, aside, .. }) = self.q.get_mut(id) else { continue };
             let mut finished: Option<(fileops::Stats, Done, bool)> = None;
-            let mut extracted: Option<Result<(), String>> = None;
+            let mut extracted: Option<Result<Out, String>> = None;
             if let Some(rx) = &job.rx {
                 while let Ok(ev) = rx.try_recv() {
                     match ev {
@@ -440,13 +537,18 @@ impl Transfers {
                     job.rx = None;
                     job.ask = None;
                     job.speed = 0.0;
-                    ended = Some(*id);
                     let extracted = extracted.zip(job.extract.clone()).map(|(result, spec)| {
                         let refusal = job.prog.refused.lock().ok().and_then(|mut r| r.take());
                         job.finish_extract(&result, refusal.is_some());
                         Extracted { spec, result, refusal }
                     });
-                    out = Some(Finished { stats, done, mv: job.mv, stopped, dest: job.dest.clone(), extracted });
+                    out.push(Finished { stats, done, mv: job.mv, stopped, dest: job.dest.clone(), extracted });
+                    // an open file needs no line, unless there is something to say of it
+                    let over = *aside && job.prog.log.lock().is_ok_and(|l| l.failures == 0 && l.unscanned == 0);
+                    self.q.finish(id);
+                    if over {
+                        self.q.dismiss(id);
+                    }
                 }
                 None => {
                     ask_dialog(ctx, job);
@@ -456,15 +558,12 @@ impl Transfers {
                 }
             }
         }
-        if let Some(id) = ended {
-            self.q.finish(id);
-        }
-        if let Some(slot) = self.q.start_next() {
+        while let Some(slot) = self.q.start_next() {
             slot.job.start(ctx);
         }
         if self.q.busy() {
             // an indeterminate bar moves, so it is drawn more often
-            let moving = self.q.running().is_some_and(|s| s.job.unknown_total());
+            let moving = self.current().is_some_and(|s| s.job.unknown_total());
             ctx.request_repaint_after(Duration::from_millis(if moving { 60 } else { 250 }));
         }
         out
@@ -473,9 +572,9 @@ impl Transfers {
     /// The numbers shown: while one runs, its own (as "Copying 477 of 1515" says); when none runs, all the finished ones
     /// together. The failures and the files not fully scanned are always all of them.
     fn totals(&self) -> Totals {
-        let mut t = Totals { queued: self.q.queued(), ..Default::default() };
-        let running = self.q.running().map(|s| s.id);
-        for s in self.q.iter() {
+        let mut t = Totals { queued: self.shown().filter(|s| s.phase == Phase::Queued).count(), ..Default::default() };
+        let running = self.current().map(|s| s.id);
+        for s in self.shown() {
             if s.phase == Phase::Queued {
                 continue;
             }
@@ -498,6 +597,7 @@ impl Transfers {
                 t.scanning = p.scanning.load(Relaxed);
                 t.running = Some((s.job.verb(), s.job.speed, bt.saturating_sub(bd)));
                 t.extracting = s.job.extract.is_some();
+                t.checking = s.job.checking();
                 if s.job.unknown_total() {
                     t.unknown = Some(s.job.started.map_or(0, |at| at.elapsed().as_secs()));
                 }
@@ -510,14 +610,14 @@ impl Transfers {
 
     /// The panel's title: what runs, else how it all ended.
     fn title(&self, t: &Totals) -> String {
-        if let Some(s) = self.q.running() {
+        if let Some(s) = self.current() {
             return s.job.what.clone();
         }
         if t.failures > 0 {
             "Some items failed".into()
         } else if t.stopped {
             "Stopped".into()
-        } else if self.q.queued() > 0 {
+        } else if t.queued > 0 {
             "Waiting".into()
         } else {
             "All transfers done".into()
@@ -528,11 +628,11 @@ impl Transfers {
     /// scanned in amber, the failures in red, and a chevron; a click opens or closes the panel. Drawn right to left (the
     /// caller's layout).
     pub fn bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        if self.q.is_empty() {
+        if self.is_empty() {
             return;
         }
         let t = self.totals();
-        let busy = self.q.busy();
+        let busy = self.busy();
         if !busy && small_button(ui, pal, Icon::Close, "Clear the finished transfers").clicked() {
             self.q.dismiss_finished();
             return;
@@ -557,15 +657,15 @@ impl Transfers {
                 format!("{verb} · {} so far · {} elapsed", listing::human_size(t.bytes_done), duration(t.unknown.unwrap_or(0)))
             }
             Some((verb, ..)) => {
-                let mut s = format!(
-                    "{verb} {} of {}{} · {} of {}",
-                    t.files_done,
-                    t.files_total,
-                    if t.scanning { "+" } else { "" },
-                    listing::human_size(t.bytes_done),
-                    listing::human_size(t.bytes_total),
-                );
-                if let Some(left) = t.left() {
+                let what = match t.files_total {
+                    // one file out of an archive is known by its name
+                    1 if t.extracting => self.title(&t),
+                    all => format!("{verb} {} of {all}{}", t.files_done, if t.scanning { "+" } else { "" }),
+                };
+                let mut s = format!("{what} · {} of {}", listing::human_size(t.bytes_done), listing::human_size(t.bytes_total));
+                if t.checking {
+                    s += CHECKING;
+                } else if let Some(left) = t.left() {
                     s += " · ";
                     s += &left;
                 }
@@ -588,18 +688,17 @@ impl Transfers {
     /// The expanded panel, anchored bottom right, `above` points over the window's bottom edge (the bottom bar's height). A
     /// folder to open when a failed file's "Open its folder" was chosen.
     pub fn panel(&mut self, ctx: &egui::Context, pal: &Palette, above: f32) -> Option<PathBuf> {
-        if !self.expanded || self.q.is_empty() {
+        if !self.expanded || self.is_empty() {
             return None;
         }
         let t = self.totals();
         let title = self.title(&t);
-        let busy = self.q.busy();
-        let several = self.q.len() > 1;
+        let busy = self.busy();
+        let several = self.shown().count() > 1;
         let mut open: Option<PathBuf> = None;
         let mut collapse = false;
         let mut clear = false;
-        let mut cancel_running = false;
-        let mut cancel_queued: Option<u64> = None;
+        let mut cancel: Option<u64> = None;
         let mut dismiss: Option<u64> = None;
         egui::Area::new(egui::Id::unique("minos-transfers"))
             .order(egui::Order::Foreground)
@@ -635,12 +734,14 @@ impl Transfers {
                                     if small_button(ui, pal, Icon::ChevronDown, "Hide (the bottom bar keeps the progress)").clicked() {
                                         collapse = true;
                                     }
-                                    if self.q.running().is_some() && ui.small_button("Cancel").clicked() {
-                                        cancel_running = true;
+                                    if let Some(s) = self.current() {
+                                        if ui.small_button("Cancel").clicked() {
+                                            cancel = Some(s.id);
+                                        }
                                     }
                                 });
                             });
-                            if let Some(s) = self.q.running() {
+                            if let Some(s) = self.current() {
                                 ui.add_space(6.0);
                                 let mut line = match t.unknown {
                                     Some(secs) => format!(
@@ -660,7 +761,9 @@ impl Transfers {
                                 if s.job.fspeed > 0.0 {
                                     line += &format!("  ·  {:.1} files/s", s.job.fspeed);
                                 }
-                                if let Some(left) = t.left() {
+                                if t.checking {
+                                    line += CHECKING;
+                                } else if let Some(left) = t.left() {
                                     line += "  ·  ";
                                     line += &left;
                                 }
@@ -674,7 +777,7 @@ impl Transfers {
                         ui.painter().rect_filled(line, 0.0, pal.border);
                         // the list: a line per job when there are several, and each job's files
                         let header = usize::from(several);
-                        let total: usize = self.q.listed().map(|s| header + s.job.prog.log.lock().map(|l| l.len()).unwrap_or(0)).sum();
+                        let total: usize = self.shown().map(|s| header + s.job.prog.log.lock().map(|l| l.len()).unwrap_or(0)).sum();
                         if total == 0 {
                             egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
                                 ui.label(RichText::new("Counting what to copy…").size(12.0).color(pal.dim));
@@ -688,7 +791,7 @@ impl Transfers {
                             |ui, range| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 let mut at = 0usize;
-                                for s in self.q.listed() {
+                                for s in self.shown() {
                                     let Ok(log) = s.job.prog.log.lock() else { continue };
                                     let n = header + log.len();
                                     if at + n <= range.start {
@@ -702,8 +805,7 @@ impl Transfers {
                                         let k = i - at;
                                         if several && k == 0 {
                                             match job_row(ui, pal, s, &log) {
-                                                Some(RowAct::Cancel) if s.phase == Phase::Running => cancel_running = true,
-                                                Some(RowAct::Cancel) => cancel_queued = Some(s.id),
+                                                Some(RowAct::Cancel) => cancel = Some(s.id),
                                                 Some(RowAct::Dismiss) => dismiss = Some(s.id),
                                                 None => {}
                                             }
@@ -721,13 +823,8 @@ impl Transfers {
                         );
                     });
             });
-        if cancel_running {
-            if let Some(s) = self.q.running_mut() {
-                s.job.cancel();
-            }
-        }
-        if let Some(id) = cancel_queued {
-            self.q.cancel_queued(id);
+        if let Some(id) = cancel {
+            self.cancel(id);
         }
         if let Some(id) = dismiss {
             self.q.dismiss(id);
@@ -781,8 +878,7 @@ impl Transfers {
         // running
         let id = self.q.push(Job::new(vec![pics.clone()], cloud.clone(), false));
         self.q.start_next();
-        if let Some(s) = self.q.running_mut() {
-            debug_assert_eq!(s.id, id);
+        if let Some(s) = self.q.get_mut(id) {
             let job = &mut s.job;
             job.what = "Copying 1515 items to Photos".into();
             job.speed = 7_400_000.0;
@@ -1036,7 +1132,7 @@ fn ask_dialog(ctx: &egui::Context, job: &mut Job) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn tmp(tag: &str) -> PathBuf {
@@ -1051,9 +1147,7 @@ mod tests {
         let mut out = vec![];
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            if let Some(f) = t.poll(ctx) {
-                out.push(f);
-            }
+            out.extend(t.poll(ctx));
             if !t.q.busy() {
                 return out;
             }
@@ -1082,7 +1176,7 @@ mod tests {
         // a third, cancelled while it waits: it never runs
         t.push(&ctx, vec![d.join("two.txt")], d.join("a"), false);
         t.poll(&ctx); // the first starts
-        assert_eq!(t.q.queued(), 2);
+        assert_eq!(t.totals().queued, 2);
         let third = t.q.iter().last().unwrap().id;
         assert!(t.q.cancel_queued(third).is_some());
         let ended = run_all(&mut t, &ctx);
@@ -1090,12 +1184,12 @@ mod tests {
         assert!(d.join("dest/a/one.txt").exists() && d.join("dest/two.txt").exists());
         assert!(!d.join("a/two.txt").exists(), "the cancelled one never ran");
         // both stay listed (finished) until cleared
-        assert_eq!(t.q.len(), 2);
+        assert_eq!(t.q.iter().count(), 2);
         let tot = t.totals();
         assert_eq!((tot.files_done, tot.files_total, tot.failures), (2, 2, 0));
         assert_eq!(tot.frac(), 1.0);
         t.q.dismiss_finished();
-        assert!(t.q.is_empty());
+        assert!(t.is_empty());
     }
 
     #[test]
@@ -1124,7 +1218,7 @@ mod tests {
     }
 
     fn spec(d: &Path, name: &str) -> ExtractSpec {
-        ExtractSpec { archive: d.join(name), dest: d.join("out"), inner: String::new(), here: false, allow_large: false }
+        ExtractSpec { dest: d.join("out"), ..ExtractSpec::all(d.join(name), Put::Here) }
     }
 
     /// The numbers the bar and the panel show for a running extraction: the share when the total is known, an indeterminate
@@ -1135,8 +1229,9 @@ mod tests {
         let mut t = Transfers::default();
         t.push_extract(&ctx, spec(Path::new("/x"), "big.zip"));
         t.q.start_next();
-        let p = t.q.running().unwrap().job.prog.clone();
-        assert_eq!(t.q.running().unwrap().job.what, "Extracting big.zip");
+        let Slot { id, job, .. } = t.q.running().next().unwrap();
+        let (id, p) = (*id, job.prog.clone());
+        assert_eq!(job.what, "Extracting big.zip");
         // total known
         p.total_bytes.store(1000, Relaxed);
         p.done_bytes.store(250, Relaxed);
@@ -1149,7 +1244,7 @@ mod tests {
         assert!(t.totals().scanning && t.totals().unknown.is_none());
         // unknown: indeterminate, with the time
         p.scanning.store(false, Relaxed);
-        t.q.running_mut().unwrap().job.started = Some(Instant::now() - Duration::from_secs(7));
+        t.q.get_mut(id).unwrap().job.started = Some(Instant::now() - Duration::from_secs(7));
         assert_eq!(t.totals().unknown, Some(7));
         // a copy never reports an unknown total
         let mut c = Transfers::default();
@@ -1159,10 +1254,102 @@ mod tests {
         assert_eq!(c.totals().running.map(|r| r.0), Some("Copying"));
     }
 
+    /// YGG-378: a file to open does not wait for a long copy. Nothing of it shows while it takes less than half a second; then the
+    /// title, the bar and Cancel are about it, and the copy goes on.
+    #[test]
+    fn a_file_to_open_runs_beside_a_copy_and_shows_only_when_it_takes_long() {
+        let ctx = egui::Context::default();
+        let mut t = Transfers::default();
+        let file = |name: &str| ExtractSpec { inner: vec![format!("docs/{name}")], put: Put::Open, ..spec(Path::new("/x"), "a.zip") };
+        t.push_extract(&ctx, file("readme.txt"));
+        let open = t.q.start_next().unwrap().id;
+        assert!(t.is_empty() && t.shown().next().is_none(), "nothing yet, not even an empty bar");
+        assert_eq!(t.push(&ctx, vec!["/nonexistent/film.mkv".into()], "/nonexistent/to".into(), false), 0, "it waits for no opening");
+        let copy = t.q.start_next().unwrap().id;
+        // asked for again, and another one
+        t.push_extract(&ctx, file("readme.txt"));
+        t.push_extract(&ctx, file("other.txt"));
+        assert!(t.q.start_next().is_none() && t.q.iter().count() == 3, "one at a time, and none twice");
+        let texts = |t: &Transfers| (t.title(&t.totals()), t.totals().running.unwrap().0, t.totals().queued, t.shown().count());
+        assert_eq!(texts(&t), ("Copying film.mkv to to".into(), "Copying", 0, 1));
+        for s in t.q.iter().map(|s| s.id).collect::<Vec<_>>() {
+            t.q.get_mut(s).unwrap().job.asked -= HUSH;
+        }
+        assert_eq!(texts(&t), ("Opening readme.txt from a.zip".into(), "Opening", 1, 3));
+        // Cancel stops that one, and takes the waiting one off
+        t.cancel(t.current().unwrap().id);
+        let stopped = |id| t.q.get(id).unwrap().job.prog.cancel.load(Relaxed);
+        assert_eq!((stopped(open), stopped(copy)), (true, false));
+        let waiting = t.shown().find(|s| s.phase == Phase::Queued).unwrap().id;
+        t.cancel(waiting);
+        assert_eq!(texts(&t).3, 2);
+    }
+
+    /// The bar while Heimdall's virus scanner starts, which is most of the time a small file takes.
+    #[test]
+    fn the_bar_names_the_one_file_and_says_when_it_is_only_being_checked() {
+        let pal = yggdrasil_ui::theme::palette_with(true, None, false);
+        let ctx = egui::Context::default();
+        let mut t = Transfers::default();
+        t.push_extract(&ctx, ExtractSpec { inner: vec!["readme.txt".into()], ..spec(Path::new("/x"), "a.zip") });
+        let id = t.q.start_next().unwrap().id;
+        let (_worker, rx) = channel();
+        let job = &mut t.q.get_mut(id).unwrap().job;
+        (job.rx, job.checked) = (Some(rx), true);
+        let p = job.prog.clone();
+        p.total_files.store(1, Relaxed);
+        p.total_bytes.store(5000, Relaxed);
+        let line = |t: &mut Transfers, done: u64| {
+            p.done_bytes.store(done, Relaxed);
+            let texts = drawn(&ctx, None, false, |ui| t.bar(ui, &pal));
+            texts.into_iter().map(|(s, _)| s).find(|s| s.contains("readme.txt")).unwrap()
+        };
+        assert_eq!(line(&mut t, 2000), "Extracting readme.txt from a.zip · 2.0 KB of 4.9 KB");
+        assert_eq!(line(&mut t, 5000), "Extracting readme.txt from a.zip · 4.9 KB of 4.9 KB · Heimdall is checking it…");
+        // nothing of what 7-Zip unpacks is checked
+        t.q.get_mut(id).unwrap().job.checked = false;
+        assert_eq!(line(&mut t, 5000), "Extracting readme.txt from a.zip · 4.9 KB of 4.9 KB");
+    }
+
+    #[test]
+    fn the_status_line_says_how_it_ended() {
+        let refusal =
+            || archive::Refusal { kind: "scan".into(), limit: None, value: 0, max: 0, allowable: false, why: "x".into(), listed: None };
+        let out = |at: &str, kept: &[&str]| Ok(Out { at: at.into(), kept: kept.iter().map(PathBuf::from).collect() });
+        let copy = "readme.txt is a read-only copy out of a.zip: to keep changes, save them as a file of your own";
+        let say = |put, inner: &[&str], result, refusal| {
+            let inner = inner.iter().map(|i| i.to_string()).collect();
+            Extracted { spec: ExtractSpec { inner, put, dest: "/c/open".into(), ..spec(Path::new("/x"), "a.zip") }, result, refusal }.said()
+        };
+        let one = &["docs/readme.txt"][..];
+        assert_eq!(say(Put::Here, &[], out("/x", &[]), None), "Extracted a.zip");
+        assert_eq!(say(Put::NewFolder, &[], out("/x/a", &[]), None), "Extracted to /x/a");
+        assert_eq!(say(Put::Paste, one, out("/y/readme.txt", &[]), None), "Copied readme.txt out of a.zip");
+        assert_eq!(say(Put::Paste, &["a", "b"], out("/y", &[]), None), "Copied 2 items out of a.zip");
+        assert_eq!(say(Put::Open, one, out("/c/open/1/1/readme.txt", &[]), None), copy);
+        assert_eq!(
+            say(Put::Open, one, out("/c/open/1/1/readme.txt", &["/c/open/kept-9-1"]), None),
+            format!("{copy}. A copy opened earlier was changed, it is kept in /c/open/kept-9-1")
+        );
+        assert_eq!(
+            say(Put::Open, one, out("/c/open/1/1/readme.txt", &["/c/open/kept-9-1", "/c/open/kept-9-2"]), None),
+            format!("{copy}. 2 copies opened earlier were changed, they are kept in /c/open")
+        );
+        let stopped = || Err(archive::STOPPED.to_string());
+        assert_eq!(say(Put::Open, one, stopped(), None), "Stopped opening readme.txt");
+        assert_eq!(say(Put::Here, &[], stopped(), None), "Stopped extracting a.zip");
+        assert_eq!(say(Put::Open, one, Err("Heimdall refused it: x".into()), Some(refusal())), "Not unpacked: a.zip");
+        assert_eq!(
+            say(Put::Open, one, Err("it is a link to another file".into()), None),
+            "Could not open readme.txt: it is a link to another file"
+        );
+        assert_eq!(say(Put::Paste, one, Err("no".into()), None), "/x/a.zip: no");
+    }
+
     #[test]
     fn an_extractions_line_ends_done_stopped_or_failed_with_its_reason() {
         for (result, refused, want) in [
-            (Ok(()), false, FileState::Done),
+            (Ok(Out { at: "/x/out".into(), kept: vec![] }), false, FileState::Done),
             (Err(archive::STOPPED.to_string()), false, FileState::Stopped),
             (
                 Err("Heimdall's file guard could not unpack it: x".to_string()),
@@ -1228,7 +1415,7 @@ mod tests {
             let mut t = Transfers::default();
             let id = t.q.push(Job::extraction(spec(Path::new("/x"), "holiday.zip")));
             t.q.start_next();
-            let job = &mut t.q.running_mut().unwrap().job;
+            let job = &mut t.q.get_mut(id).unwrap().job;
             job.prog.log.lock().unwrap().recent.push_back(FileEntry {
                 name: "holiday.zip".into(),
                 src: "/x/holiday.zip".into(),
@@ -1239,7 +1426,7 @@ mod tests {
                 state: FileState::Copying,
             });
             *job.prog.unscanned.lock().unwrap() = unscanned;
-            job.finish_extract(&Ok(()), false);
+            job.finish_extract(&Ok(Out { at: "/x/out".into(), kept: vec![] }), false);
             t.q.finish(id);
             t
         };
@@ -1308,8 +1495,17 @@ mod tests {
         assert!(hovered.iter().any(|(s, _)| *s == format!("/x/a.zip\n{why}")), "{hovered:?}");
     }
 
+    /// Held by a test for as long as it names a file guard of its own: all of them run in one process.
+    pub(crate) static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Makes `body` the script at `p`, in place of Heimdall's file guard (MINOS_FILEGUARD).
-    fn stand_in(p: &Path, body: &str) {
+    pub(crate) fn stand_in(p: &Path, body: &str) {
+        script(p, body);
+        std::env::set_var("MINOS_FILEGUARD", p);
+    }
+
+    /// Makes `body` the script at `p`.
+    pub(crate) fn script(p: &Path, body: &str) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::write(p, body).unwrap();
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1320,7 +1516,6 @@ mod tests {
                 _ => break,
             }
         }
-        std::env::set_var("MINOS_FILEGUARD", p);
     }
 
     /// Through the whole queue with a stand-in for Heimdall's file guard (MINOS_FILEGUARD): it finishes with the bytes counted
@@ -1329,6 +1524,7 @@ mod tests {
     #[test]
     fn extracting_runs_in_the_queue_and_cancel_removes_only_the_fresh_folder() {
         let d = tmp("extract");
+        let _one = GUARD.lock();
         let guard = d.join("guard");
         stand_in(
             &guard,
@@ -1356,14 +1552,15 @@ mod tests {
         t.push_extract(&ctx, s);
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            assert!(t.poll(&ctx).is_none());
-            if t.q.running().is_some_and(|s| s.job.prog.done_bytes.load(Relaxed) > 0) {
+            assert!(t.poll(&ctx).is_empty());
+            if t.q.running().any(|s| s.job.prog.done_bytes.load(Relaxed) > 0) {
                 break;
             }
             assert!(Instant::now() < deadline, "it never started");
             std::thread::sleep(Duration::from_millis(20));
         }
-        t.q.running_mut().unwrap().job.cancel();
+        let id = t.q.running().next().unwrap().id;
+        t.cancel(id);
         let out = run_all(&mut t, &ctx);
         assert!(out[0].stopped);
         assert_eq!(out[0].extracted.as_ref().unwrap().result, Err(archive::STOPPED.to_string()));
@@ -1376,8 +1573,8 @@ mod tests {
         s.dest = d.join("quit");
         t.push_extract(&ctx, s);
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !t.q.running().is_some_and(|s| s.job.prog.done_bytes.load(Relaxed) > 0) {
-            assert!(t.poll(&ctx).is_none());
+        while !t.q.running().any(|s| s.job.prog.done_bytes.load(Relaxed) > 0) {
+            assert!(t.poll(&ctx).is_empty());
             assert!(Instant::now() < deadline, "it never started");
             std::thread::sleep(Duration::from_millis(20));
         }

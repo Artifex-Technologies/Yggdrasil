@@ -41,7 +41,7 @@ pub struct View<'a> {
     pub filter: &'a str,
     pub hidden: bool,
     pub selected: &'a BTreeSet<PathBuf>,
-    /// The listing is still on its way (a slow drive).
+    /// The listing is still on its way (a slow drive, a large archive).
     pub loading: bool,
     /// Show the items and sizes (not in the open and save dialog).
     pub counts: bool,
@@ -332,7 +332,7 @@ impl StatusBar {
             ui.label(RichText::new(l).size(12.5).color(pal.text));
         }
         if v.counts && v.loading {
-            ui.label(dim("Reading the folder…".into()));
+            ui.label(dim("Reading…".into()));
         } else if v.counts {
             let n = self.direct.items;
             let noun = if kind == Kind::Results { plural(n, "result", "results") } else { plural(n, "item", "items") };
