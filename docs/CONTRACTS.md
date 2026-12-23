@@ -277,6 +277,8 @@ The program Super+Alt+S runs (package `yggdrasil-session-base`, `packages/sessio
 arguments it starts Orca in a session of its own when no process named `orca` runs, and stops Orca when one does; its exit
 code is its notification's. `yggdrasil-session.target` (the session's start) binds `graphical-session.target` and wants
 `xdg-desktop-autostart.target`, so a user unit linked into that target's wants starts with every session.
+Yggdrasil's own entries in `/etc/xdg/autostart` (the panel, idle, the password box and the rest) say `OnlyShowIn=Yggdrasil`: in
+another desktop's session on the same computer none of them starts (`tests/pkgbuilds/autostart_entries.sh` holds it there).
 Used by: Labyrinth OS's live medium (`labyrinth-live-screen-reader.service`: after its boot entry with speech the live
 session runs the switch by itself, so Orca reads the installer).
 
